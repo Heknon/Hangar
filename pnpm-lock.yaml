@@ -63,6 +63,9 @@ importers:
       yaml:
         specifier: ^2.8.1
         version: 2.9.1
+      zod:
+        specifier: ^4.1.12
+        version: 4.6.7
 
   packages/bundle:
     dependencies:
@@ -127,6 +130,9 @@ importers:
       '@hangar/provider-kit':
         specifier: workspace:*
         version: link:../../packages/provider-kit
+      zod:
+        specifier: ^4.1.12
+        version: 4.6.7
 
   providers/docker:
     dependencies:
@@ -139,6 +145,9 @@ importers:
       '@hangar/provider-kit':
         specifier: workspace:*
         version: link:../../packages/provider-kit
+      zod:
+        specifier: ^4.1.12
+        version: 4.6.7
 
   providers/kubernetes:
     dependencies:
@@ -154,6 +163,9 @@ importers:
       yaml:
         specifier: ^2.8.1
         version: 2.9.1
+      zod:
+        specifier: ^4.1.12
+        version: 4.6.7
 
   providers/memory:
     dependencies:

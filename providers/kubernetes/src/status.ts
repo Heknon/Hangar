@@ -1,0 +1,91 @@
+import type { BootstrapReport, State } from "@hangar/protocol";
+import type { KubeObject } from "./kube.ts";
+import { MAIN } from "./manifests.ts";
+
+interface Condition {
+  type: string;
+  status: string;
+  reason?: string;
+  message?: string;
+  lastTransitionTime?: string;
+}
+interface ContainerStatus {
+  name: string;
+  ready?: boolean;
+  state?: { waiting?: { reason?: string; message?: string }; running?: object; terminated?: { exitCode?: number; reason?: string; message?: string } };
+  lastState?: { terminated?: { exitCode?: number; reason?: string } };
+}
+
+export interface Observed {
+  state: State;
+  phase?: string;
+  message?: string;
+  /** The main container is up: bootstrap.json can (and should) be read through exec. */
+  readBootstrap?: boolean;
+}
+
+export const conditions = (object: KubeObject | undefined): Condition[] => ((object?.status?.conditions as Condition[] | undefined) ?? []);
+const condition = (object: KubeObject | undefined, type: string) => conditions(object).find((c) => c.type === type);
+
+/** Pull problems that need an operator rather than more time. */
+const FATAL_WAITING = new Set(["InvalidImageName", "ErrImageNeverPull", "CreateContainerConfigError", "CreateContainerError", "RunContainerError"]);
+
+/** Map agent-sandbox and pod state to a Hangar state, before looking inside the container. */
+export function observe(anchor: KubeObject, sandbox: KubeObject | undefined, pod: KubeObject | undefined, warm: boolean): Observed {
+  if (anchor.metadata.deletionTimestamp) return { state: "deleted" };
+  if (warm) {
+    const ready = condition(anchor, "Ready");
+    if (ready?.status === "False" && ready.reason === "ClaimExpired") return { state: "failed", message: "the sandbox claim expired" };
+    if (!sandbox) return { state: "pending", phase: "claim", ...(ready?.message ? { message: ready.message } : {}) };
+  }
+  if (!sandbox) return { state: "pending" };
+  if ((sandbox.spec as { operatingMode?: string } | undefined)?.operatingMode === "Suspended") {
+    return condition(sandbox, "Suspended")?.status === "True" ? { state: "stopped" } : { state: "stopping" };
+  }
+  const finished = condition(sandbox, "Finished");
+  if (finished?.status === "True") return { state: "failed", message: finished.message ?? finished.reason ?? "the sandbox pod finished" };
+  // A cold pod is Ready only when bootstrap reports ready (readiness probe). Warm pods are also Ready while idle.
+  if (condition(sandbox, "Ready")?.status === "True" && !warm) return { state: "ready" };
+  if (!pod || pod.metadata.deletionTimestamp) return { state: "pending" };
+
+  const status = (pod.status ?? {}) as { phase?: string; conditions?: Condition[]; initContainerStatuses?: ContainerStatus[]; containerStatuses?: ContainerStatus[] };
+  if (status.phase === "Failed" || status.phase === "Succeeded") return { state: "failed", message: `pod ${status.phase.toLowerCase()}` };
+  const scheduled = status.conditions?.find((c) => c.type === "PodScheduled");
+  if (scheduled?.status !== "True") return { state: "pending", ...(scheduled?.message ? { message: scheduled.message } : {}) };
+
+  const waiting = (container: ContainerStatus | undefined) => container?.state?.waiting;
+  const init = status.initContainerStatuses?.[0];
+  if (init && !init.state?.terminated) {
+    const w = waiting(init);
+    if (w?.reason && FATAL_WAITING.has(w.reason)) return { state: "failed", phase: "bundle", message: `${w.reason}: ${w.message ?? ""}`.trim() };
+    return { state: "provisioning", phase: "bundle", ...(w?.reason && w.reason !== "PodInitializing" ? { message: w.reason } : {}) };
+  }
+  if (init?.state?.terminated && init.state.terminated.exitCode !== 0) {
+    return { state: "failed", phase: "bundle", message: `bundle copy exited ${init.state.terminated.exitCode}` };
+  }
+  const main = status.containerStatuses?.find((c) => c.name === MAIN);
+  const w = waiting(main);
+  if (w?.reason === "CrashLoopBackOff") {
+    return { state: "failed", phase: "init", message: `hangar-init exited ${main?.lastState?.terminated?.exitCode ?? "?"} (restarting)` };
+  }
+  if (w?.reason && FATAL_WAITING.has(w.reason)) return { state: "failed", phase: "image", message: `${w.reason}: ${w.message ?? ""}`.trim() };
+  if (!main?.state?.running) return { state: "provisioning", phase: "image", ...(w?.reason && w.reason !== "ContainerCreating" ? { message: w.reason } : {}) };
+  return { state: "bootstrapping", phase: "init", readBootstrap: true };
+}
+
+/** Refine a running container's state with /run/hangar/bootstrap.json (undefined: not written yet). */
+export function withBootstrap(observed: Observed, report: BootstrapReport | undefined, warm: boolean): Observed {
+  if (!report) return { state: "bootstrapping", phase: "inputs" };
+  if (report.state === "failed") {
+    const tail = report.log.slice(-5).join("\n");
+    return { state: "failed", ...(report.step ? { phase: report.step } : {}), message: [report.message ?? "bootstrap failed", tail].filter(Boolean).join("\n") };
+  }
+  // A warm pod is ready once bootstrap says so; a cold one waits for the readiness probe to catch up.
+  if (report.state === "ready") return warm ? { state: "ready" } : { state: "bootstrapping", phase: "runtimes" };
+  return { state: "bootstrapping", phase: report.step ?? observed.phase ?? "init", ...(report.message ? { message: report.message } : {}) };
+}
+
+export function lastActiveAt(...objects: (KubeObject | undefined)[]): string | undefined {
+  const times = objects.flatMap((o) => [o?.metadata.creationTimestamp, ...conditions(o).map((c) => c.lastTransitionTime)]).filter((t): t is string => !!t);
+  return times.sort().at(-1);
+}

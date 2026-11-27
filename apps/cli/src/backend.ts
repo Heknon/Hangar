@@ -1,0 +1,169 @@
+import { userInfo } from "node:os";
+import { z } from "zod";
+import {
+  ConnectResponse,
+  Environment,
+  HangarError,
+  type RuntimeRequest,
+  type Spec,
+  type Status,
+} from "@hangar/protocol";
+import { checkPolicy, permissivePolicy, resolveSpec, specHash } from "@hangar/core";
+import { cliClient, type ProviderClient } from "@hangar/provider-kit";
+import { randomUUID } from "node:crypto";
+import type { BrokerClient } from "./broker.ts";
+import { UsageError } from "./io.ts";
+
+export interface CreateInput {
+  template?: string | undefined;
+  spec?: Spec | undefined;
+  repo?: { url: string; ref?: string } | undefined;
+  useRepoConfig?: boolean | undefined;
+  runtimes: RuntimeRequest[];
+  labels: Record<string, string>;
+  provider?: string | undefined;
+}
+
+/** What the environment commands need, served by a broker or by a provider called directly. */
+export interface Backend {
+  readonly mode: "broker" | "direct";
+  create(input: CreateInput): Promise<Environment>;
+  list(all: boolean): Promise<Environment[]>;
+  status(envId: string): Promise<Environment>;
+  start(envId: string): Promise<void>;
+  stop(envId: string): Promise<void>;
+  delete(envId: string, keepDisk: boolean): Promise<void>;
+  connect(envId: string): Promise<ConnectResponse>;
+  /** Feed status changes to `done` until it returns true (it may throw to abort). */
+  follow(envId: string, done: (env: Environment) => boolean, timeoutMs: number): Promise<Environment>;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const timedOut = (envId: string, last: Environment | undefined) =>
+  new HangarError("internal", `timed out waiting for ${envId}${last ? `; last state ${last.state}` : ""}`, { retryable: true });
+
+const envPath = (envId: string, suffix = "") => `/v1/environments/${encodeURIComponent(envId)}${suffix}`;
+const OneEnvironment = z.union([z.object({ environment: Environment }).transform((v) => v.environment), Environment]);
+const Environments = z.union([z.array(Environment), z.object({ items: z.array(Environment) }).transform((v) => v.items)]);
+
+export function brokerBackend(client: BrokerClient): Backend {
+  const status = (envId: string) => client.json(OneEnvironment, "GET", envPath(envId));
+  return {
+    mode: "broker",
+    create: (input) =>
+      client.json(OneEnvironment, "POST", "/v1/environments", {
+        body: {
+          requestId: randomUUID(),
+          ...(input.template ? { template: input.template } : {}),
+          ...(input.spec ? { spec: input.spec } : {}),
+          ...(input.repo ? { repo: input.repo } : {}),
+          ...(input.useRepoConfig === undefined ? {} : { useRepoConfig: input.useRepoConfig }),
+          runtimes: input.runtimes,
+          labels: input.labels,
+          ...(input.provider ? { provider: input.provider } : {}),
+        },
+      }),
+    list: (all) => client.json(Environments, "GET", "/v1/environments", { query: { all: all ? "1" : undefined } }),
+    status,
+    start: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":start"))),
+    stop: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":stop"))),
+    delete: async (envId, keepDisk) => void (await client.json(z.unknown(), "DELETE", envPath(envId), { query: { keepDisk: keepDisk ? "1" : undefined } })),
+    connect: (envId) => client.json(ConnectResponse, "POST", envPath(envId, ":connect")),
+    async follow(envId, done, timeoutMs) {
+      const deadline = Date.now() + timeoutMs;
+      let last: Environment | undefined;
+      const check = (env: Environment) => {
+        last = env;
+        return done(env);
+      };
+      const initial = await status(envId);
+      if (check(initial)) return initial;
+      for (;;) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
+        try {
+          if ((await client.events(envId, check, controller.signal)) === "stopped") return last ?? initial;
+        } catch (error) {
+          if (controller.signal.aborted) throw timedOut(envId, last);
+          throw error;
+        } finally {
+          clearTimeout(timer);
+        }
+        const env = await status(envId);
+        if (check(env)) return env;
+        if (Date.now() > deadline) throw timedOut(envId, last);
+        await sleep(500);
+      }
+    },
+  };
+}
+
+export function localOwner(env: Record<string, string | undefined>): string {
+  try {
+    return userInfo().username;
+  } catch {
+    return env.USER ?? "local";
+  }
+}
+
+export interface DirectOptions {
+  command: string[];
+  env: Record<string, string | undefined>;
+  pollMs?: number;
+}
+
+/** Talk to a CLI provider with no broker: resolve locally with a permissive policy; owner is the local user. */
+export function directBackend(options: DirectOptions): Backend {
+  const client: ProviderClient = cliClient(options.command, { env: options.env as NodeJS.ProcessEnv });
+  const owner = localOwner(options.env);
+  const toEnv = (status: Status): Environment => ({ ...status, provider: "direct" });
+  const status = async (envId: string) => toEnv(await client.call("status", { envId }));
+  return {
+    mode: "direct",
+    async create(input) {
+      if (input.template) throw new UsageError("--template needs a broker; in direct mode pass -f devcontainer.json or --image");
+      if (input.provider) throw new UsageError("--provider <name> selects a broker provider; in direct mode the provider is the command itself");
+      const hangar = {
+        ...(input.repo ? { repo: input.repo } : {}),
+        ...(input.runtimes.length ? { runtimes: input.runtimes.map((r) => (r.version ? `${r.name}@${r.version}` : r.name)) } : {}),
+      };
+      const resolved = resolveSpec({
+        defaults: input.spec ?? {},
+        ...(Object.keys(hangar).length ? { request: { customizations: { hangar } } } : {}),
+      });
+      const spec = checkPolicy(resolved.spec, permissivePolicy(), { user: owner, runtimes: input.runtimes });
+      const { envId } = await client.call("create", {
+        requestId: randomUUID(),
+        owner,
+        spec,
+        specHash: specHash(spec),
+        labels: input.labels,
+        runtimes: input.runtimes,
+      });
+      return status(envId);
+    },
+    list: async (all) => (await client.call("list", all ? {} : { owner })).items.map(toEnv),
+    status,
+    start: async (envId) => void (await client.call("start", { envId })),
+    stop: async (envId) => void (await client.call("stop", { envId })),
+    delete: async (envId, keepDisk) => void (await client.call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) })),
+    connect: (envId) => client.call("connect", { envId }),
+    async follow(envId, done, timeoutMs) {
+      const deadline = Date.now() + timeoutMs;
+      let last: Environment | undefined;
+      for (;;) {
+        let env: Environment;
+        try {
+          env = await status(envId);
+        } catch (error) {
+          if (!(last && error instanceof HangarError && error.code === "not_found")) throw error;
+          env = { ...last, state: "deleted" };
+        }
+        last = env;
+        if (done(env)) return env;
+        if (Date.now() > deadline) throw timedOut(envId, last);
+        await sleep(options.pollMs ?? 250);
+      }
+    },
+  };
+}

@@ -15,6 +15,8 @@ export const Inputs = z
     runtimes: z.array(RuntimeRequest).default([]),
     secrets: z.record(SecretName, z.string()).default({}),
     git: z.object({ username: z.string().min(1).default("oauth2"), secret: SecretName }).optional(),
+    /** How runtimes verify the gateway's X-Hangar-Assertion JWT. */
+    assertion: z.object({ issuer: z.string().min(1), jwksUrl: z.url() }).optional(),
   })
   .superRefine((inputs, ctx) => {
     if (inputs.git && !(inputs.git.secret in inputs.secrets)) {

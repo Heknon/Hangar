@@ -37,6 +37,17 @@ export function defaultWorkspace(inputs: Inputs): string {
   return inputs.spec.workspaceFolder ?? `/workspaces/${name || "workspace"}`;
 }
 
+/** Who the environment belongs to, and how to verify the gateway's X-Hangar-Assertion. */
+export function identityEnv(inputs: Inputs): Record<string, string> {
+  return {
+    HANGAR_ENV_ID: inputs.envId,
+    HANGAR_OWNER: inputs.owner,
+    ...(inputs.assertion
+      ? { HANGAR_ASSERTION_ISSUER: inputs.assertion.issuer, HANGAR_ASSERTION_JWKS_URL: inputs.assertion.jwksUrl }
+      : {}),
+  };
+}
+
 function currentUser(): UserInfo {
   const info = userInfo();
   return { name: info.username, uid: info.uid, gid: info.gid, home: process.env.HOME ?? info.homedir, shell: info.shell ?? "/bin/sh" };
@@ -197,7 +208,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
         continue;
       }
       const runtime = supervise(entry, {
-        env,
+        env: { ...env, ...identityEnv(inputs) },
         cwd,
         user: identity,
         bundleHome: paths.home,

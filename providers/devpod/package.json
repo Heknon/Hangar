@@ -12,6 +12,7 @@
   "dependencies": {
     "@hangar/protocol": "workspace:*",
     "@hangar/core": "workspace:*",
-    "@hangar/provider-kit": "workspace:*"
+    "@hangar/provider-kit": "workspace:*",
+    "zod": "^4.1.12"
   }
 }

@@ -1,0 +1,104 @@
+import { readFileSync } from "node:fs";
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
+import { HangarError } from "@hangar/protocol";
+
+const LabelMap = z.record(z.string(), z.string());
+const Selector = z.strictObject({ namespaceSelector: LabelMap.optional(), podSelector: LabelMap.optional() });
+
+const CIDR = /^[0-9a-fA-F:.]+\/\d{1,3}$/;
+
+/**
+ * One egress rule. NetworkPolicy matches IP blocks only, so a hostname needs the operator to
+ * supply the CIDRs it resolves to: `{ host: "github.com", cidrs: ["140.82.112.0/20"], ports: [443] }`.
+ * The string form is `CIDR` or `CIDR:port[,port]`.
+ */
+const EgressRule = z.union([
+  z.string().transform((value, ctx) => {
+    const match = /^([0-9a-fA-F:.]+\/\d{1,3})(?::(\d+(?:,\d+)*))?$/.exec(value);
+    if (!match) {
+      ctx.addIssue({ code: "custom", message: `${value} is not a CIDR; for a hostname write { host, cidrs, ports }` });
+      return z.NEVER;
+    }
+    return { cidrs: [match[1]!], ports: match[2] ? match[2].split(",").map(Number) : [] };
+  }),
+  z.strictObject({
+    host: z.string().optional(),
+    cidrs: z.array(z.string().regex(CIDR, "expected a CIDR like 10.0.0.0/8")).min(1),
+    ports: z.array(z.number().int().min(1).max(65535)).default([]),
+  }),
+]);
+export type EgressRule = z.output<typeof EgressRule>;
+
+export const KubernetesConfig = z.strictObject({
+  /** Kubeconfig path; omitted means the in-cluster service account, then $KUBECONFIG / ~/.kube/config. */
+  kubeconfig: z.string().optional(),
+  context: z.string().optional(),
+  namespace: z.string().default("hangar"),
+  bundleImage: z.string().min(1),
+  bundleImagePullPolicy: z.enum(["Always", "IfNotPresent", "Never"]).default("IfNotPresent"),
+  /** How the init container copies the bundle into the shared emptyDir (mounted at /mnt/hangar). */
+  bundleCopyCommand: z.array(z.string()).default(["/bin/sh", "-c", "cp -R /opt/hangar/. /mnt/hangar/"]),
+  imagePullPolicy: z.enum(["Always", "IfNotPresent", "Never"]).default("IfNotPresent"),
+  imagePullSecrets: z.array(z.string()).default([]),
+  storageClass: z.string().optional(),
+  /** Disk size when the spec has no hostRequirements.storage. */
+  defaultStorage: z.string().default("10gb"),
+  /** OpenShift restricted SCC / PSA restricted: run as the image (or assigned) user, no root. */
+  restricted: z.boolean().default(false),
+  /** With `restricted`, the uid to run as on clusters that do not assign one (vanilla PSA). */
+  runAsUser: z.number().int().optional(),
+  /** Capabilities init keeps when running as root (all others are dropped). */
+  rootCapabilities: z.array(z.string()).default(["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"]),
+  /** policy runtime.isolation: "sandboxed" sets runtimeClassName. */
+  isolation: z.enum(["standard", "sandboxed"]).default("standard"),
+  runtimeClassName: z.string().default("gvisor"),
+  gpuResource: z.string().default("nvidia.com/gpu"),
+  /** Hangar template name → warm pool size. Environments of those templates are SandboxClaims. */
+  warmPools: z.record(z.string(), z.strictObject({ replicas: z.number().int().min(0) })).default({}),
+  /** Network profile name → egress allowlist. DNS is always allowed. */
+  networkProfiles: z.record(z.string(), z.strictObject({ egress: z.array(EgressRule).default([]) })).default({}),
+  /** Profile for specs that name none; unset means DNS only. */
+  defaultNetworkProfile: z.string().optional(),
+  /** Who may reach environments (the gateway). */
+  gateway: Selector.default({
+    namespaceSelector: { "kubernetes.io/metadata.name": "hangar" },
+    podSelector: { "app.kubernetes.io/name": "hangar-gateway" },
+  }),
+  /** Where DNS lives; OpenShift: openshift-dns / dns.operator.openshift.io/daemonset-dns=default, port 5353. */
+  dns: Selector.extend({ ports: z.array(z.number().int()).default([53]) }).default({
+    namespaceSelector: { "kubernetes.io/metadata.name": "kube-system" },
+    podSelector: { "k8s-app": "kube-dns" },
+    ports: [53],
+  }),
+  /** Fallback ws ports by runtime name, used when bootstrap.json cannot be read. */
+  runtimePorts: z.record(z.string(), z.number().int()).default({}),
+});
+export type KubernetesConfig = z.output<typeof KubernetesConfig>;
+export type KubernetesConfigInput = z.input<typeof KubernetesConfig>;
+
+export function parseConfig(value: unknown, source = "kubernetes provider config"): KubernetesConfig {
+  const parsed = KubernetesConfig.safeParse(value);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    throw new HangarError("invalid_spec", `${source}: ${issue.path.join(".") || "(root)"}: ${issue.message}`);
+  }
+  return parsed.data;
+}
+
+/** YAML or JSON file; `HANGAR_K8S_*` env vars fill in the common fields. */
+export function loadConfig(path: string | undefined, env: NodeJS.ProcessEnv = process.env): KubernetesConfig {
+  const file = path ? (parseYaml(readFileSync(path, "utf8")) as Record<string, unknown>) : {};
+  const fromEnv = Object.fromEntries(
+    (
+      [
+        ["kubeconfig", env.HANGAR_K8S_KUBECONFIG],
+        ["context", env.HANGAR_K8S_CONTEXT],
+        ["namespace", env.HANGAR_K8S_NAMESPACE],
+        ["bundleImage", env.HANGAR_K8S_BUNDLE_IMAGE],
+        ["storageClass", env.HANGAR_K8S_STORAGE_CLASS],
+      ] as const
+    ).filter(([, v]) => v),
+  );
+  return parseConfig({ ...fromEnv, ...file }, path ?? "environment");
+}

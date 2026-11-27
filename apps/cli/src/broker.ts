@@ -1,0 +1,180 @@
+import { z } from "zod";
+import { Environment, ErrorResponse, HangarError, type ErrorCode } from "@hangar/protocol";
+import { discover, refreshTokens } from "./auth.ts";
+import type { SelectedServer, ServerEntry } from "./config.ts";
+
+const REFRESH_EARLY_MS = 30_000;
+
+const STATUS_CODES: Record<number, ErrorCode> = { 400: "invalid_spec", 401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict", 429: "quota_exceeded" };
+
+export interface RequestOptions {
+  body?: unknown;
+  query?: Record<string, string | undefined>;
+  signal?: AbortSignal;
+  accept?: string;
+}
+
+/** The Hangar API over fetch: bearer auth with automatic OIDC refresh, and `{error}` bodies turned into HangarErrors. */
+export class BrokerClient {
+  readonly server: SelectedServer;
+  private entry: ServerEntry;
+
+  constructor(server: SelectedServer) {
+    this.server = server;
+    this.entry = server.entry;
+  }
+
+  get url(): string {
+    return this.entry.url.replace(/\/+$/, "");
+  }
+
+  private async refresh(): Promise<boolean> {
+    const { refreshToken } = this.entry;
+    if (!refreshToken) return false;
+    let { issuer, clientId } = this.entry;
+    if (!issuer || !clientId) {
+      const { wellKnown } = await discover(this.url);
+      issuer = wellKnown.auth.issuer;
+      clientId = wellKnown.auth.clientId;
+      if (!issuer || !clientId) return false;
+    }
+    const tokens = await refreshTokens(issuer, clientId, refreshToken);
+    const { expiresAt: _old, ...rest } = this.entry;
+    this.entry = { ...rest, ...tokens, issuer, clientId };
+    this.server.save(this.entry);
+    return true;
+  }
+
+  private expiresSoon(): boolean {
+    const { expiresAt } = this.entry;
+    return expiresAt !== undefined && Date.parse(expiresAt) - REFRESH_EARLY_MS < Date.now();
+  }
+
+  /** Raw request; refreshes once on an expiring token or a 401. Throws HangarError on any non-2xx. */
+  async fetch(method: string, path: string, options: RequestOptions = {}): Promise<Response> {
+    if (this.expiresSoon()) await this.refresh();
+    let response = await this.send(method, path, options);
+    if (response.status === 401 && this.entry.refreshToken) {
+      await response.body?.cancel();
+      if (await this.refresh()) response = await this.send(method, path, options);
+    }
+    if (!response.ok) throw await errorFrom(response, `${method} ${path}`);
+    return response;
+  }
+
+  private async send(method: string, path: string, options: RequestOptions): Promise<Response> {
+    const url = new URL(`${this.url}${path}`);
+    for (const [key, value] of Object.entries(options.query ?? {})) if (value !== undefined) url.searchParams.set(key, value);
+    const headers: Record<string, string> = { accept: options.accept ?? "application/json" };
+    if (this.entry.token) headers.authorization = `Bearer ${this.entry.token}`;
+    if (options.body !== undefined) headers["content-type"] = "application/json";
+    try {
+      return await fetch(url, {
+        method,
+        headers,
+        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      throw new HangarError("backend_unavailable", `cannot reach broker at ${this.url}: ${error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : String(error)}`);
+    }
+  }
+
+  /** JSON request validated against `schema`; an empty body parses as `{}`. */
+  async json<T extends z.ZodType>(schema: T, method: string, path: string, options: RequestOptions = {}): Promise<z.output<T>> {
+    const response = await this.fetch(method, path, options);
+    const text = await response.text();
+    let body: unknown = {};
+    if (text.trim()) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw new HangarError("internal", `${method} ${path}: broker returned invalid JSON`);
+      }
+    }
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      throw new HangarError("internal", `${method} ${path}: unexpected response from broker (${issue ? `${issue.path.join(".") || "(root)"}: ${issue.message}` : "invalid"})`);
+    }
+    return parsed.data;
+  }
+
+  /** Follow `GET /v1/environments/{id}/events` and call `onEnvironment` per status event until the stream ends or `signal` aborts. */
+  async events(envId: string, onEnvironment: (env: Environment) => boolean | void, signal?: AbortSignal): Promise<"ended" | "stopped"> {
+    const response = await this.fetch("GET", `/v1/environments/${encodeURIComponent(envId)}/events`, { accept: "text/event-stream", ...(signal ? { signal } : {}) });
+    if (!response.body) return "ended";
+    for await (const event of readSse(response.body)) {
+      if (event.event !== "status" && event.event !== "message") continue;
+      const env = parseEventData(event.data);
+      if (env && onEnvironment(env) === true) {
+        await response.body.cancel().catch(() => {});
+        return "stopped";
+      }
+    }
+    return "ended";
+  }
+}
+
+export async function errorFrom(response: Response, what: string): Promise<HangarError> {
+  const body: unknown = await response.json().catch(() => undefined);
+  const parsed = ErrorResponse.safeParse(body);
+  if (parsed.success) return HangarError.from(parsed.data.error);
+  const code = STATUS_CODES[response.status] ?? (response.status >= 500 ? "backend_unavailable" : "internal");
+  return new HangarError(code, `${what} returned HTTP ${response.status}`);
+}
+
+/** Event data is the Environment JSON; `{type, environment}` (EnvironmentEvent) is accepted too. */
+function parseEventData(data: string): Environment | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  const wrapped = z.object({ environment: z.unknown() }).safeParse(value);
+  const parsed = Environment.safeParse(wrapped.success ? wrapped.data.environment : value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+export interface SseEvent {
+  event: string;
+  data: string;
+  id?: string;
+}
+
+/** A minimal text/event-stream parser (WHATWG rules for event, data, id and comments). */
+export async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator<SseEvent> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let event = "";
+  let data: string[] = [];
+  let id: string | undefined;
+  const flush = (): SseEvent | undefined => {
+    const out = data.length ? { event: event || "message", data: data.join("\n"), ...(id === undefined ? {} : { id }) } : undefined;
+    event = "";
+    data = [];
+    return out;
+  };
+  for await (const chunk of body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let newline: number;
+    while ((newline = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, newline).replace(/\r$/, "");
+      buffer = buffer.slice(newline + 1);
+      if (line === "") {
+        const out = flush();
+        if (out) yield out;
+        continue;
+      }
+      if (line.startsWith(":")) continue;
+      const colon = line.indexOf(":");
+      const field = colon === -1 ? line : line.slice(0, colon);
+      const value = colon === -1 ? "" : line.slice(colon + 1).replace(/^ /, "");
+      if (field === "event") event = value;
+      else if (field === "data") data.push(value);
+      else if (field === "id") id = value;
+    }
+  }
+}
