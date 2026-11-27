@@ -13,6 +13,9 @@ import {
   type Environment,
   type HelloResponse,
   type Policy,
+  type Problem,
+  type ProblemCode,
+  type Recovery,
   type ResolvedSpec,
   type RuntimeRequest,
   type Spec,
@@ -50,11 +53,19 @@ import { ldapBackend, type PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
 import { gitRepoReader, repoHost, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox } from "./secretbox.ts";
-import { Store, type EnvRow } from "./store.ts";
+import { Store, type EnvRow, type RecoveryRecord } from "./store.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
 export const SHARE_LABEL = "hangar.dev/share-with";
 const TOKEN_TTL_MS = 15 * 60_000;
+/** When recovery attempts happen, from the moment the environment was first seen down. */
+const RECOVERY_DELAYS_MS = [0, 30_000, 2 * 60_000, 10 * 60_000];
+const RECOVERY_RESET_MS = 15 * 60_000;
+const DEGRADED_GRACE_MS = 90_000;
+const RESTART_GRACE_MS = 60_000;
+/** Not retryable, but worth one restart: the cause may have been transient. */
+const ONE_ATTEMPT: ReadonlySet<ProblemCode> = new Set(["out_of_memory", "environment_crashed", "unknown"]);
+const recovering = (record: RecoveryRecord | undefined) => !!record && record.attempts.length > 0 && !record.gaveUp && !record.readySince;
 const ACTIVE: ReadonlySet<State> = new Set(["pending", "provisioning", "bootstrapping", "ready"]);
 /** Lowercase DNS-label-safe, and no `--` so `<envId>--<runtime>` host routing splits unambiguously. */
 export const ENV_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -308,6 +319,8 @@ export class Broker {
       const provider = await this.providers.forEnv(row);
       const { state } = await provider.call("start", { envId, secrets, assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl }, ...(git ? { git } : {}) });
       await this.store.setState(envId, state);
+      await this.store.setDesired(envId, "running");
+      await this.store.setRecovery(envId, undefined);
       await this.store.touch([envId], new Date(this.#now()).toISOString());
       return this.#toEnvironment((await this.store.getEnv(envId))!, { state });
     });
@@ -317,6 +330,8 @@ export class Broker {
     return this.#verb(user, "stop", envId, async (row) => {
       const { state } = await (await this.providers.forEnv(row)).call("stop", { envId });
       await this.store.setState(envId, state);
+      await this.store.setDesired(envId, "stopped");
+      await this.store.setRecovery(envId, undefined);
       return this.#toEnvironment(row, { state });
     });
   }
@@ -325,6 +340,7 @@ export class Broker {
     return this.#verb(user, "delete", envId, async (row) => {
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
       await this.store.setState(envId, "deleted");
+      await this.store.setDesired(envId, "deleted");
       return this.#toEnvironment(row, { state: "deleted" });
     });
   }
@@ -502,6 +518,7 @@ export class Broker {
       const quietFor = (at: string) => now - Date.parse(at);
       const over = (at: string, limit: number | undefined) => limit !== undefined && quietFor(at) > limit;
       if (!over(row.lastActiveAt, idleMs) && !over(row.lastActiveAt, ttlMs)) continue;
+      if (recovering(row.recovery)) continue;
 
       let reported: Status;
       try {
@@ -511,13 +528,17 @@ export class Broker {
         continue;
       }
       // A stopped environment's provider only knows when it stopped; its clock runs from the last activity.
-      const lastActiveAt = ACTIVE.has(reported.state) ? (latest(row.lastActiveAt, reported.lastActiveAt) ?? row.lastActiveAt) : row.lastActiveAt;
+      // A restart by the recovery loop resets the provider's start time; that is not user activity.
+      const restartedAt = Date.parse(row.recovery?.lastAttemptAt ?? "");
+      const providerActive = ACTIVE.has(reported.state) && !(Date.parse(reported.lastActiveAt) <= restartedAt + RESTART_GRACE_MS);
+      const lastActiveAt = providerActive ? (latest(row.lastActiveAt, reported.lastActiveAt) ?? row.lastActiveAt) : row.lastActiveAt;
       if (lastActiveAt !== row.lastActiveAt) await this.store.touch([row.envId], lastActiveAt);
 
       if (over(lastActiveAt, ttlMs)) {
         await this.#verb("system", "reap.ttl", row.envId, async () => {
           await (await this.providers.forEnv(row)).call("delete", { envId: row.envId });
           await this.store.setState(row.envId, "deleted");
+          await this.store.setDesired(row.envId, "deleted");
         }).then(
           () => acted.push(row.envId),
           (error: unknown) => this.#log(`reaper: deleting ${row.envId} failed: ${HangarError.wrap(error).message}`),
@@ -530,6 +551,102 @@ export class Broker {
       }
     }
     return acted;
+  }
+
+  /**
+   * Bring back environments meant to be running that went down unexpectedly: failed, stopped, or
+   * degraded for a while. Retryable problems get up to four attempts with backoff; a few uncertain
+   * ones get one; deterministic ones (bad config, missing image, denied) none. Returns the envIds restarted.
+   */
+  async recover(): Promise<string[]> {
+    const now = this.#now();
+    const at = new Date(now).toISOString();
+    const restarted: string[] = [];
+    for (const row of await this.store.liveEnvs()) {
+      if (row.desiredState !== "running") continue;
+      let reported: Status;
+      try {
+        reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
+      } catch (error) {
+        this.#log(`recovery: skipping ${row.envId}: its provider did not answer status: ${HangarError.wrap(error).message}`);
+        continue;
+      }
+      await this.#observe(row, reported.state);
+      const record: RecoveryRecord = row.recovery ?? { attempts: [] };
+      const save = (next: RecoveryRecord) => (JSON.stringify(next) === JSON.stringify(row.recovery ?? { attempts: [] }) ? undefined : this.store.setRecovery(row.envId, next));
+      const degraded = reported.state === "ready" && reported.phase === "degraded";
+
+      if (reported.state === "ready" && !degraded) {
+        if (!record.attempts.length && !record.degradedSince && !record.gaveUp) continue;
+        const readySince = record.readySince ?? at;
+        const stable = now - Date.parse(readySince) >= RECOVERY_RESET_MS;
+        await save(stable ? { attempts: [], ...(record.lastAttemptAt ? { lastAttemptAt: record.lastAttemptAt } : {}) } : { ...record, readySince, degradedSince: undefined, gaveUp: undefined });
+        continue;
+      }
+      if (degraded && now - Date.parse(record.degradedSince ?? at) < DEGRADED_GRACE_MS) {
+        await save({ ...record, degradedSince: record.degradedSince ?? at, readySince: undefined });
+        continue;
+      }
+      if (!degraded && reported.state !== "failed" && reported.state !== "stopped") continue;
+      if (record.gaveUp) continue;
+
+      const problem: Problem = reported.problem ?? {
+        code: "environment_crashed",
+        message: reported.state === "stopped" ? "The environment stopped unexpectedly" : (reported.message?.split("\n")[0] ?? "The environment failed"),
+        retryable: true,
+        phase: "running",
+        since: at,
+      };
+      const maxAttempts = problem.retryable ? RECOVERY_DELAYS_MS.length : ONE_ATTEMPT.has(problem.code) ? 1 : 0;
+      if (maxAttempts === 0) continue;
+      const startedAt = record.attempts.length ? (record.startedAt ?? at) : at;
+      if (record.attempts.length >= maxAttempts) {
+        await save({ ...record, maxAttempts, lastProblem: problem, gaveUp: true });
+        this.#audit({ ts: at, user: "system", action: "recover.gave-up", envId: row.envId, specHash: row.specHash, result: problem.code });
+        continue;
+      }
+      if (now < Date.parse(startedAt) + RECOVERY_DELAYS_MS[record.attempts.length]!) {
+        await save({ ...record, maxAttempts, startedAt, lastProblem: problem, readySince: undefined });
+        continue;
+      }
+
+      const attempted: RecoveryRecord = { attempts: [...record.attempts, at], maxAttempts, startedAt, lastProblem: problem, lastAttemptAt: at };
+      await this.store.setRecovery(row.envId, attempted);
+      try {
+        const provider = await this.providers.forEnv(row);
+        // A running container or pod that is degraded or failed in place needs a real restart.
+        if (reported.state !== "stopped") await provider.call("stop", { envId: row.envId });
+        const { secrets, git } = await this.#secrets(row.owner, row.spec);
+        const { state } = await provider.call("start", { envId: row.envId, secrets, assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl }, ...(git ? { git } : {}) });
+        await this.store.setState(row.envId, state);
+        restarted.push(row.envId);
+        this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: "ok", problem: problem.code });
+      } catch (error) {
+        const code = HangarError.wrap(error).code;
+        this.#log(`recovery: restarting ${row.envId} failed: ${HangarError.wrap(error).message}`);
+        this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: code, problem: problem.code });
+      }
+    }
+    return restarted;
+  }
+
+  #recoveryView(row: EnvRow): { recovery?: Recovery; gaveUp?: Problem } {
+    const record = row.recovery;
+    if (!record?.lastProblem || !(record.attempts.length || record.gaveUp) || record.readySince) return {};
+    const maxAttempts = record.maxAttempts ?? RECOVERY_DELAYS_MS.length;
+    const delay = RECOVERY_DELAYS_MS[record.attempts.length];
+    const next = !record.gaveUp && record.attempts.length < maxAttempts && delay !== undefined && record.startedAt ? new Date(Date.parse(record.startedAt) + delay).toISOString() : undefined;
+    const recovery: Recovery = {
+      attempt: record.attempts.length,
+      maxAttempts,
+      startedAt: record.startedAt ?? record.attempts[0] ?? record.lastProblem.since,
+      ...(next ? { nextAttemptAt: next } : {}),
+      ...(record.gaveUp ? { gaveUp: true } : {}),
+      lastProblem: record.lastProblem,
+    };
+    if (!record.gaveUp) return { recovery };
+    const n = record.attempts.length;
+    return { recovery, gaveUp: { ...record.lastProblem, message: `${record.lastProblem.message} — gave up after ${n} attempt${n === 1 ? "" : "s"}` } };
   }
 
   #gatewayUrl(envId: string, runtime: string): string {
@@ -586,7 +703,7 @@ export class Broker {
 
   async #view(row: EnvRow): Promise<Environment> {
     if (row.state === "deleted") return this.#toEnvironment(row, { state: "deleted" });
-    let status: Pick<Status, "state" | "phase" | "message" | "diagnostics"> & { lastActiveAt?: string };
+    let status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem"> & { lastActiveAt?: string };
     try {
       status = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
     } catch (error) {
@@ -601,16 +718,20 @@ export class Broker {
     if (state !== row.state) await this.store.setState(row.envId, state);
   }
 
-  #toEnvironment(row: EnvRow, status: Pick<Status, "state" | "phase" | "message" | "diagnostics"> & { lastActiveAt?: string }): Environment & { spec: ResolvedSpec } {
+  #toEnvironment(row: EnvRow, status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem"> & { lastActiveAt?: string }): Environment & { spec: ResolvedSpec } {
     // A busy runtime counts as activity: show the later of the broker's and the provider's clocks while it runs.
     const lastActiveAt = (ACTIVE.has(status.state) ? latest(row.lastActiveAt, status.lastActiveAt) : undefined) ?? row.lastActiveAt;
+    const { recovery, gaveUp } = status.state === "deleted" ? {} : this.#recoveryView(row);
+    const problem = gaveUp ?? status.problem ?? recovery?.lastProblem;
     return {
       envId: row.envId,
       owner: row.owner,
-      state: status.state,
+      state: gaveUp ? "failed" : status.state,
       ...(status.phase ? { phase: status.phase } : {}),
       ...(status.message ? { message: status.message } : {}),
+      ...(problem ? { problem } : {}),
       ...(status.diagnostics ? { diagnostics: status.diagnostics } : {}),
+      ...(recovery ? { recovery } : {}),
       createdAt: row.createdAt,
       lastActiveAt,
       specHash: row.specHash,

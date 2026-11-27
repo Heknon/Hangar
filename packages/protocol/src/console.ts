@@ -94,7 +94,8 @@ export type ProviderView = z.infer<typeof ProviderView>;
 export const ProviderTestResult = z.object({
   ok: z.boolean(),
   testedAt: z.string(),
-  checks: z.array(z.object({ name: z.string(), ok: z.boolean(), message: z.string() })),
+  /** A failed `warning` check does not fail the test: it only limits diagnostics. */
+  checks: z.array(z.object({ name: z.string(), ok: z.boolean(), message: z.string(), warning: z.boolean().optional() })),
 });
 export type ProviderTestResult = z.infer<typeof ProviderTestResult>;
 

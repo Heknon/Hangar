@@ -102,8 +102,13 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     // Small values such as the key check that catches a wrong encryption key at startup.
     `create table meta (key text primary key, value text not null)`,
   ],
-  // maxLifetime (a cap from creation) gave way to ttl (delete after this long without activity).
-  [`alter table environments drop column max_lifetime`, `alter table environments add column ttl text`],
+  // maxLifetime (a cap from creation) gave way to ttl (delete after this long without activity); recovery needs the desired state.
+  [
+    `alter table environments drop column max_lifetime`,
+    `alter table environments add column ttl text`,
+    `alter table environments add column desired_state text not null default 'running' check (desired_state in ('running', 'stopped', 'deleted'))`,
+    `alter table environments add column recovery jsonb`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

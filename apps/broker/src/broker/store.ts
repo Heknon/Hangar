@@ -1,4 +1,4 @@
-import { HangarError, type ClusterAuth, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import { HangarError, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
 import type { Db, Queryable } from "./db.ts";
 import { migrate } from "./migrations.ts";
 import type { SecretBox } from "./secretbox.ts";
@@ -23,6 +23,28 @@ export interface EnvRow {
   lastActiveAt: string;
   idleTimeout: string | undefined;
   ttl: string | undefined;
+  /** What the user (or the reaper) last asked for; recovery only brings back environments meant to run. */
+  desiredState: DesiredState;
+  recovery: RecoveryRecord | undefined;
+}
+
+export type DesiredState = "running" | "stopped" | "deleted";
+
+/** The broker's bookkeeping for bringing an environment back after it went down unexpectedly. */
+export interface RecoveryRecord {
+  /** When each start attempt was made. */
+  attempts: string[];
+  maxAttempts?: number;
+  /** When it was first seen down in this episode. */
+  startedAt?: string;
+  lastProblem?: Problem;
+  gaveUp?: boolean;
+  /** First seen ready but degraded; recovered only after it stays so. */
+  degradedSince?: string;
+  /** Healthy again since; the record resets once this is old enough. */
+  readySince?: string;
+  /** The last attempt of any episode: a restart is not user activity. */
+  lastAttemptAt?: string;
 }
 
 export interface UserRow {
@@ -118,6 +140,8 @@ const envFrom = (r: Raw): EnvRow => ({
   lastActiveAt: iso(r.last_active_at),
   idleTimeout: str(r.idle_timeout),
   ttl: str(r.ttl),
+  desiredState: (r.desired_state ?? "running") as DesiredState,
+  recovery: (r.recovery ?? undefined) as RecoveryRecord | undefined,
 });
 
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true });
@@ -199,7 +223,7 @@ export class Store {
 
   // Environments
 
-  async insertEnv(row: EnvRow): Promise<void> {
+  async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery">): Promise<void> {
     await this.db.query(
       `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at, idle_timeout, ttl)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) on conflict do nothing`,
@@ -262,6 +286,14 @@ export class Store {
 
   async setState(envId: string, state: State): Promise<void> {
     await this.db.query("update environments set state = $2 where env_id = $1", [envId, state]);
+  }
+
+  async setDesired(envId: string, desired: DesiredState): Promise<void> {
+    await this.db.query("update environments set desired_state = $2 where env_id = $1", [envId, desired]);
+  }
+
+  async setRecovery(envId: string, recovery: RecoveryRecord | undefined): Promise<void> {
+    await this.db.query("update environments set recovery = $2 where env_id = $1", [envId, recovery === undefined ? null : jsonb(recovery)]);
   }
 
   async touch(envIds: readonly string[], at: string): Promise<void> {

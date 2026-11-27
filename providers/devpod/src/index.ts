@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { BootstrapReport, HangarError, REQUIRED_FIELDS, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
+import { BootstrapReport, HangarError, REQUIRED_FIELDS, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
 import { sha256 } from "@hangar/core";
-import { defineProvider, latest, readyStatus, type Provider } from "@hangar/provider-kit";
+import { bootstrapProblem, defineProvider, latest, problem, readyStatus, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DevpodConfig, type DevpodConfigInput } from "./config.ts";
 import { devcontainerFor, FEATURE_DIR, isLocalFeature } from "./devcontainer.ts";
 import { invocation, lastLines, READ_BOOTSTRAP, runDevpod, sshArgs } from "./devpod.ts";
@@ -34,6 +34,7 @@ interface Observed {
   state: State;
   phase?: string;
   message?: string;
+  problem?: Problem;
   /** From bootstrap.json: when a runtime was last busy. */
   activeAt?: string;
 }
@@ -97,22 +98,29 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
   const observe = async (envId: string): Promise<Observed> => {
     const op = opOf(envId);
     if (running(op)) return { state: "provisioning", phase: "devpod up" };
-    if (op && !op.finishedAt) return { state: "failed", message: "the devpod up worker exited without finishing" };
-    if (op?.error) return { state: "failed", message: op.error };
+    if (op && !op.finishedAt) return { state: "failed", message: "the devpod up worker exited without finishing", problem: problem("unknown", "devpod up exited without finishing", { phase: "provisioning" }) };
+    if (op?.error) return { state: "failed", message: op.error, problem: problem("unknown", op.error, { phase: "provisioning" }) };
     const result = await devpod(["status", workspaceOf(envId), "--output", "json"]);
     if (result.code !== 0) {
-      if (/doesn't exist|not found/i.test(result.stderr)) return { state: "failed", message: "the DevPod workspace is gone" };
+      if (/doesn't exist|not found/i.test(result.stderr)) return { state: "failed", message: "the DevPod workspace is gone", problem: problem("node_lost", "The DevPod workspace is gone", { retryable: false }) };
       throw new HangarError("backend_unavailable", `devpod status failed: ${lastLines(result.stderr)}`);
     }
     const state = (JSON.parse(result.stdout) as { state?: string }).state;
     if (state === "Stopped") return { state: "stopped" };
     if (state === "Busy") return { state: "provisioning", phase: "devpod" };
-    if (state !== "Running") return { state: "failed", message: `DevPod reports the workspace as ${state ?? "unknown"}` };
+    if (state !== "Running") {
+      return { state: "failed", message: `DevPod reports the workspace as ${state ?? "unknown"}`, problem: problem("environment_crashed", `DevPod reports the workspace as ${state ?? "unknown"}`, { detail: state }) };
+    }
     const report = await readBootstrap(envId);
     if (!report) return { state: "bootstrapping", phase: "inputs" };
     if (report.state === "ready") return { ...readyStatus(report), ...(report.activeAt ? { activeAt: report.activeAt } : {}) };
     if (report.state === "failed") {
-      return { state: "failed", ...(report.step ? { phase: report.step } : {}), message: [report.message ?? "bootstrap failed", ...report.log.slice(-5)].join("\n") };
+      return {
+        state: "failed",
+        ...(report.step ? { phase: report.step } : {}),
+        message: [report.message ?? "bootstrap failed", ...report.log.slice(-5)].join("\n"),
+        problem: bootstrapProblem(report),
+      };
     }
     return { state: "bootstrapping", phase: report.step ?? "init", ...(report.message ? { message: report.message } : {}) };
   };

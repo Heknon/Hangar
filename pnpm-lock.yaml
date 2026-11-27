@@ -60,6 +60,9 @@ importers:
       '@electric-sql/pglite':
         specifier: ^0.6.1
         version: 0.6.1
+      '@hangar/provider-docker':
+        specifier: workspace:*
+        version: link:../../providers/docker
       '@hangar/provider-memory':
         specifier: workspace:*
         version: link:../../providers/memory
@@ -149,6 +152,9 @@ importers:
         specifier: ^4.1.12
         version: 4.6.7
     devDependencies:
+      '@hangar/provider-docker':
+        specifier: workspace:*
+        version: link:../../providers/docker
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.2

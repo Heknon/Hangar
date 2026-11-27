@@ -9,13 +9,14 @@ import {
   SECRET_REF,
   type Diagnostics,
   type ParsedRequest,
+  type Problem,
   type RuntimeRequest,
   type Spec,
   type State,
   type Status,
 } from "@hangar/protocol";
 import { parseSize } from "@hangar/core";
-import { boundDiagnostics, defineProvider, latest, readyStatus, type Provider } from "@hangar/provider-kit";
+import { bootstrapProblem, boundDiagnostics, defineProvider, latest, problem, readyStatus, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
 
@@ -56,6 +57,7 @@ export interface Inspect {
   Created: string;
   State: { Status: string; ExitCode: number; OOMKilled?: boolean; Error?: string; StartedAt: string; FinishedAt: string };
   Config: { Labels: Record<string, string> | null };
+  HostConfig?: { Memory?: number };
   NetworkSettings: { Ports: Record<string, { HostIp: string; HostPort: string }[] | null> | null };
 }
 
@@ -239,8 +241,24 @@ export function inspectEvents(info: Inspect): Diagnostics["events"] {
   ];
 }
 
+const DISK_FULL = /no space left on device|disk quota exceeded/i;
+
+/** What took a stopped or failed container down, in provider-neutral terms. */
+export function containerProblem(info: Inspect, logTail: string | undefined): Problem {
+  const s = info.State;
+  const since = time(s.FinishedAt) ?? time(s.StartedAt);
+  const text = `${s.Error ?? ""}\n${logTail ?? ""}`;
+  if (s.OOMKilled) {
+    const limit = info.HostConfig?.Memory ? ` (limit ${Math.round(info.HostConfig.Memory / 1e6)} MB)` : "";
+    return problem("out_of_memory", `Ran out of memory${limit}`, { phase: "running", since, detail: "OOMKilled" });
+  }
+  if (DISK_FULL.test(text)) return problem("out_of_disk", "The disk is full", { phase: "running", since, detail: text.split("\n").find((l) => DISK_FULL.test(l))?.trim() });
+  if (s.Status === "created") return problem("environment_crashed", `The container could not start: ${s.Error ?? "unknown error"}`, { phase: "container", since, detail: s.Error });
+  return problem("environment_crashed", `The container exited with code ${s.ExitCode}`, { phase: "running", since, detail: s.Error || `exit ${s.ExitCode}` });
+}
+
 /** Map an inspected container (plus bootstrap.json when running) to a protocol state. */
-export function mapState(info: Inspect, report: unknown, logTail: string | undefined): { state: State; phase?: string; message?: string } {
+export function mapState(info: Inspect, report: unknown, logTail: string | undefined): { state: State; phase?: string; message?: string; problem?: Problem } {
   const s = info.State;
   switch (s.Status) {
     case "running": {
@@ -250,12 +268,12 @@ export function mapState(info: Inspect, report: unknown, logTail: string | undef
       if (r.state === "ready") return readyStatus(r);
       if (r.state === "failed") {
         const message = [`${r.step ?? "bootstrap"}: ${r.message ?? "failed"}`, ...r.log.slice(-10)].join("\n");
-        return { state: "failed", ...(r.step ? { phase: r.step } : {}), message };
+        return { state: "failed", ...(r.step ? { phase: r.step } : {}), message, problem: bootstrapProblem(r) };
       }
       return { state: "bootstrapping", ...(r.step ? { phase: r.step } : {}) };
     }
     case "created":
-      return s.Error ? { state: "failed", message: s.Error } : { state: "provisioning", phase: "container" };
+      return s.Error ? { state: "failed", message: s.Error, problem: containerProblem(info, logTail) } : { state: "provisioning", phase: "container" };
     case "restarting":
       return { state: "bootstrapping", phase: "init" };
     case "paused":
@@ -268,9 +286,10 @@ export function mapState(info: Inspect, report: unknown, logTail: string | undef
       return {
         state: "failed",
         message: `container exited with code ${s.ExitCode}${s.OOMKilled ? " (out of memory)" : ""}${s.Error ? `: ${s.Error}` : ""}${logTail ? `\n${logTail}` : ""}`,
+        problem: containerProblem(info, logTail),
       };
     default:
-      return { state: "failed", message: `container is ${s.Status}${s.Error ? `: ${s.Error}` : ""}` };
+      return { state: "failed", message: `container is ${s.Status}${s.Error ? `: ${s.Error}` : ""}`, problem: containerProblem(info, logTail) };
   }
 }
 

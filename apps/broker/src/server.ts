@@ -15,7 +15,7 @@ export interface RunningBroker {
 
 export interface StartBrokerOptions extends Omit<BrokerOptions, "config"> {
   eventPollMs?: number;
-  /** Disable the reaper timer (tests call `broker.reap()` directly). */
+  /** Disable the reaper and recovery timers (tests call `broker.reap()` and `broker.recover()` directly). */
   reaper?: boolean;
 }
 
@@ -37,12 +37,15 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
   }
   const timer = reaper === false ? undefined : setInterval(() => void broker.reap().catch(() => undefined), config.reaper.intervalSeconds * 1000);
   timer?.unref();
+  const recovery = reaper === false ? undefined : setInterval(() => void broker.recover().catch(() => undefined), config.reaper.recoverIntervalSeconds * 1000);
+  recovery?.unref();
   return {
     broker,
     server,
     url: urlOf(server, config.listen.host),
     async close() {
       clearInterval(timer);
+      clearInterval(recovery);
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await broker.close();

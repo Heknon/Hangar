@@ -8,6 +8,8 @@ export interface AuditEntry {
   envId: string | null;
   specHash: string | null;
   result: string;
+  /** For recovery: the problem code that took the environment down. */
+  problem?: string;
 }
 
 export type AuditLog = (entry: AuditEntry) => void;

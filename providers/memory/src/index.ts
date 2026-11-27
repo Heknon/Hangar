@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type State, type Status } from "@hangar/protocol";
+import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Problem, type State, type Status } from "@hangar/protocol";
 import { defineProvider, type Provider } from "@hangar/provider-kit";
 
 interface Record_ {
@@ -9,6 +9,8 @@ interface Record_ {
   /** When the current transition started; the visible state is derived from elapsed time. */
   since: number;
   target: "ready" | "stopped" | "deleted";
+  /** Set by `crash`; cleared by the next start or stop. */
+  crash?: { state: State; phase?: string; problem: Problem };
 }
 
 interface Store {
@@ -27,7 +29,13 @@ export interface MemoryProviderOptions {
  * A provider with no backend: environments are records whose state advances with time.
  * Used to test the kit, the broker and harnesses, and as the smallest example of a provider.
  */
-export function memoryProvider(options: MemoryProviderOptions = {}): Provider & { setLastActiveAt(envId: string, at: string): void } {
+export interface MemoryTestHooks {
+  setLastActiveAt(envId: string, at: string): void;
+  /** Take a ready environment down as `problem` would (`degraded`: stay ready with an unhealthy runtime). */
+  crash(envId: string, problem: Problem, options?: { state?: "failed" | "stopped"; degraded?: boolean }): void;
+}
+
+export function memoryProvider(options: MemoryProviderOptions = {}): Provider & MemoryTestHooks {
   const now = options.now ?? Date.now;
   const readyAfter = options.readyAfterMs ?? 300;
   let memory: Store = { envs: {} };
@@ -46,6 +54,10 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
   };
 
   const view = (record: Record_): Status => {
+    if (record.crash) {
+      const { state, phase, problem } = record.crash;
+      return { ...record.status, state, ...(phase ? { phase } : {}), message: problem.message, problem };
+    }
     const elapsed = now() - record.since;
     let state: State = record.status.state;
     let phase: string | undefined;
@@ -100,7 +112,9 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     start: ({ envId }) => {
       const store = load();
       const record = get(store, envId);
-      if (view(record).state !== "ready") {
+      const crashed = !!record.crash;
+      delete record.crash;
+      if (crashed || view(record).state !== "ready") {
         record.target = "ready";
         record.since = now();
         record.status.state = "pending";
@@ -111,6 +125,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     stop: ({ envId }) => {
       const store = load();
       const record = get(store, envId);
+      delete record.crash;
       if (record.target !== "stopped") {
         record.target = "stopped";
         record.since = now();
@@ -153,5 +168,11 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     get(store, envId).status.lastActiveAt = at;
     save(store);
   };
-  return Object.assign(provider, { setLastActiveAt });
+  const crash: MemoryTestHooks["crash"] = (envId, problem, crashOptions = {}) => {
+    const store = load();
+    const record = get(store, envId);
+    record.crash = crashOptions.degraded ? { state: "ready", phase: "degraded", problem } : { state: crashOptions.state ?? "failed", problem };
+    save(store);
+  };
+  return Object.assign(provider, { setLastActiveAt, crash });
 }

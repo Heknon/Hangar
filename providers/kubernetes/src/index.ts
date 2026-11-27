@@ -38,7 +38,7 @@ import {
   type EnvIdentity,
   type InputsFile,
 } from "./manifests.ts";
-import { conditions, lastActiveAt, observe, withBootstrap, type Observed } from "./status.ts";
+import { conditions, lastActiveAt, observe, withBootstrap, withFallbackProblem, type Observed } from "./status.ts";
 
 export { parseConfig, loadConfig, KubernetesConfig, OPENSHIFT_DEFAULTS, type KubernetesConfigInput } from "./config.ts";
 export { kubeAuthFromValues, kubeClient, loadKubeAuth, parseKubeconfig, type KubeAuth, type KubeAuthValues, type KubeClient, type KubeObject } from "./kube.ts";
@@ -230,6 +230,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       state: observed.state,
       ...(observed.phase ? { phase: observed.phase } : {}),
       ...(observed.message ? { message: observed.message } : {}),
+      ...(observed.problem ? { problem: observed.problem } : {}),
       ...(extra.diagnostics ? { diagnostics: extra.diagnostics } : {}),
       createdAt: created,
       lastActiveAt: latest(lastActiveAt(env.anchor, env.sandbox, extra.pod), extra.report?.activeAt) ?? created,
@@ -244,7 +245,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return toStatus(env, observed, { ...(pod ? { pod } : {}), ...(report ? { report } : {}) });
     }
     const { observed: explained, diagnostics } = await diagnose(env, observed, pod);
-    return toStatus(env, explained, { ...(pod ? { pod } : {}), ...(report ? { report } : {}), diagnostics });
+    return toStatus(env, withFallbackProblem(explained), { ...(pod ? { pod } : {}), ...(report ? { report } : {}), diagnostics });
   };
 
   const setMode = async (env: Env, operatingMode: "Running" | "Suspended") => {

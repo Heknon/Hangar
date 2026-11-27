@@ -16,7 +16,8 @@
     "zod": "^4.1.12"
   },
   "devDependencies": {
-    "esbuild": "^0.25.12",
-    "@types/ws": "^8.18.1"
+    "@hangar/provider-docker": "workspace:*",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.25.12"
   }
 }

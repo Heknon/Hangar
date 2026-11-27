@@ -91,6 +91,68 @@ export const PodSummary = z.object({
 });
 export type PodSummary = z.infer<typeof PodSummary>;
 
+/** Provider-neutral causes of an unhealthy environment. Providers map into these and never invent others. */
+export const ProblemCode = z.enum([
+  "out_of_memory",
+  "out_of_disk",
+  "evicted",
+  "node_lost",
+  "insufficient_resources",
+  "image_unavailable",
+  "disk_unavailable",
+  "admission_denied",
+  "quota_exceeded",
+  "backend_unavailable",
+  "bootstrap_failed",
+  "runtime_crashed",
+  "environment_crashed",
+  "unknown",
+]);
+export type ProblemCode = z.infer<typeof ProblemCode>;
+
+/** Whether trying again plausibly helps, absent anything more specific. */
+export const PROBLEM_RETRYABLE: Record<ProblemCode, boolean> = {
+  out_of_memory: false,
+  out_of_disk: false,
+  evicted: true,
+  node_lost: true,
+  insufficient_resources: true,
+  image_unavailable: false,
+  disk_unavailable: true,
+  admission_denied: false,
+  quota_exceeded: false,
+  backend_unavailable: true,
+  bootstrap_failed: false,
+  runtime_crashed: true,
+  environment_crashed: true,
+  unknown: false,
+};
+
+export const Problem = z.object({
+  code: ProblemCode,
+  /** One human line, e.g. "Ran out of memory (limit 8 GB)". */
+  message: z.string(),
+  retryable: z.boolean(),
+  /** `scheduling`, `image`, `disk`, `bootstrap:<step>`, `runtime:<name>` or `running`. */
+  phase: z.string().optional(),
+  since: z.string(),
+  /** The provider's raw reason, e.g. `OOMKilled` or `ImagePullBackOff`. */
+  detail: z.string().optional(),
+});
+export type Problem = z.infer<typeof Problem>;
+
+/** The broker bringing an environment that went down unexpectedly back up. */
+export const Recovery = z.object({
+  attempt: z.number().int(),
+  maxAttempts: z.number().int(),
+  startedAt: z.string(),
+  nextAttemptAt: z.string().optional(),
+  /** Set once the broker stopped trying. */
+  gaveUp: z.boolean().optional(),
+  lastProblem: Problem,
+});
+export type Recovery = z.infer<typeof Recovery>;
+
 /** Why an environment is not healthy. Providers fill it only then, so healthy status stays small. */
 export const Diagnostics = z.object({
   pod: PodSummary.optional(),
@@ -112,7 +174,10 @@ export const Status = z.object({
   specHash: z.string(),
   labels: Labels.default({}),
   runtimes: z.array(RuntimeRequest).default([]),
+  problem: Problem.optional(),
   diagnostics: Diagnostics.optional(),
+  /** Set by the broker, never by providers. */
+  recovery: Recovery.optional(),
 });
 export type Status = z.infer<typeof Status>;
 

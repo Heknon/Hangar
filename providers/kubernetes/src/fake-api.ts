@@ -45,13 +45,16 @@ export class FakeKubeApi {
   exec: ExecHandler = () => ({ exitCode: 0 });
   routes: FakeRoute[] = [];
   token = "test-token";
+  /** Pod logs by `<pod>/<container>`, with ` (previous)` for the prior instance. */
+  logs = new Map<string, string>();
   private server: Server | undefined;
 
   async listen(): Promise<string> {
     this.server = createServer((req, res) => {
       void this.handle(req).then(({ status, body }) => {
-        res.writeHead(status, { "content-type": "application/json" });
-        res.end(JSON.stringify(body));
+        const text = typeof body === "string";
+        res.writeHead(status, { "content-type": text ? "text/plain" : "application/json" });
+        res.end(text ? body : JSON.stringify(body));
       });
     });
     this.server.on("upgrade", (req, socket) => this.upgrade(req, socket));
@@ -92,9 +95,20 @@ export class FakeKubeApi {
     const notFound = { status: 404, body: { kind: "Status", message: `${path} not found` } };
     switch (req.method) {
       case "GET": {
+        const log = /\/pods\/([^/]+)\/log$/.exec(path);
+        if (log) {
+          const key = `${log[1]}/${url.searchParams.get("container")}${url.searchParams.get("previous") === "true" ? " (previous)" : ""}`;
+          const text = this.logs.get(key);
+          if (text === undefined) return { status: 400, body: { message: `container ${key} is waiting to start` } };
+          const tail = Number(url.searchParams.get("tailLines") ?? "0");
+          return { status: 200, body: tail ? text.split("\n").slice(-tail - 1).join("\n") : text };
+        }
         if (existing) return { status: 200, body: existing };
-        const items = this.list(path).filter((o) => matches(o.metadata.labels, url.searchParams.get("labelSelector")));
-        if (items.length || /\/(sandboxes|sandboxclaims|secrets|pods|services)$/.test(path)) return { status: 200, body: { items } };
+        const field = /^involvedObject\.name=(.+)$/.exec(url.searchParams.get("fieldSelector") ?? "")?.[1];
+        const items = this.list(path)
+          .filter((o) => matches(o.metadata.labels, url.searchParams.get("labelSelector")))
+          .filter((o) => !field || (o.involvedObject as { name?: string } | undefined)?.name === field);
+        if (items.length || /\/(sandboxes|sandboxclaims|secrets|pods|services|events)$/.test(path)) return { status: 200, body: { items } };
         return notFound;
       }
       case "POST": {

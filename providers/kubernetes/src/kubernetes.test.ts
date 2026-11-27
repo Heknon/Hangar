@@ -27,7 +27,7 @@ const spec = (extra: Record<string, unknown> = {}): ResolvedSpec =>
       hostRequirements: { cpus: 2, memory: "4gb", storage: "20gb" },
       containerEnv: { LANG: "C.UTF-8", TOKEN: "${secret:llm-key}" },
       remoteUser: "dev",
-      customizations: { hangar: { network: "restricted", lifecycle: { persistent: true }, secrets: ["llm-key"] } },
+      customizations: { hangar: { network: "restricted", secrets: ["llm-key"] } },
       ...extra,
     },
   }).spec;
@@ -35,7 +35,7 @@ const spec = (extra: Record<string, unknown> = {}): ResolvedSpec =>
 const id = { envId: "env-abc", owner: "alice", requestId: "req-1", specHash: "sha256:x", labels: { team: "a" }, runtimes: [{ name: "t3-server" }] };
 
 describe("manifests", () => {
-  it("builds the cold-path Sandbox per the bundle contract", () => {
+  it("builds the cold-path Sandbox per the bundle contract (persistent by default)", () => {
     const object = sandbox(id, spec(), config);
     expect(object.apiVersion).toBe("agents.x-k8s.io/v1beta1");
     expect(object.metadata).toEqual({
@@ -129,6 +129,9 @@ describe("manifests", () => {
     });
     expect(pod.containers[0]!.env).toContainEqual({ name: "HOME", value: "/home/hangar" });
     expect(pod.volumes).toContainEqual({ name: DISK, emptyDir: {} });
+    const explicit = sandbox(id, spec({ customizations: { hangar: { secrets: ["llm-key"], lifecycle: { persistent: true } } } }), config).spec as { volumeClaimTemplates?: unknown[] };
+    expect(explicit.volumeClaimTemplates).toHaveLength(1);
+    expect((sandbox(id, spec({ customizations: { hangar: { secrets: ["llm-key"], lifecycle: { persistent: false } } } }), config).spec as { volumeClaimTemplates?: unknown[] }).volumeClaimTemplates).toBeUndefined();
   });
 
   it("builds a default-deny NetworkPolicy with DNS, the profile and gateway ingress", () => {
@@ -237,13 +240,16 @@ describe("status mapping", () => {
     const report = (state: "running" | "ready" | "failed", extra: object = {}) => ({ state, log: [], runtimes: [], updatedAt: "now", ...extra });
     expect(withBootstrap(running, undefined, false)).toEqual({ state: "bootstrapping", phase: "inputs" });
     expect(withBootstrap(running, report("running", { step: "clone" }), false)).toEqual({ state: "bootstrapping", phase: "clone" });
-    expect(withBootstrap(running, report("failed", { step: "postCreateCommand", message: "exit 1", log: ["a", "b"] }), false)).toEqual({
+    expect(withBootstrap(running, report("failed", { step: "postCreateCommand", message: "exit 1", log: ["a", "b"] }), false)).toMatchObject({
       state: "failed",
       phase: "postCreateCommand",
       message: "exit 1\na\nb",
+      problem: { code: "bootstrap_failed", phase: "bootstrap:postCreateCommand", retryable: false },
     });
     expect(withBootstrap(running, report("ready"), false)).toEqual({ state: "bootstrapping", phase: "runtimes" });
     expect(withBootstrap(running, report("ready"), true)).toEqual({ state: "ready" });
+    expect(withBootstrap({ state: "ready", readBootstrap: true }, report("ready"), false)).toEqual({ state: "ready" });
+    expect(withBootstrap({ state: "ready", readBootstrap: true }, undefined, false)).toEqual({ state: "ready" });
   });
 });
 

@@ -1,5 +1,5 @@
-import type { BootstrapReport, State } from "@hangar/protocol";
-import { readyStatus } from "@hangar/provider-kit";
+import type { BootstrapReport, Problem, State } from "@hangar/protocol";
+import { bootstrapProblem, problem, readyStatus } from "@hangar/provider-kit";
 import type { KubeObject } from "./kube.ts";
 import { MAIN } from "./manifests.ts";
 
@@ -21,6 +21,7 @@ export interface Observed {
   state: State;
   phase?: string;
   message?: string;
+  problem?: Problem;
   /** The main container is up: bootstrap.json can (and should) be read through exec. */
   readBootstrap?: boolean;
 }
@@ -81,7 +82,12 @@ export function withBootstrap(observed: Observed, report: BootstrapReport | unde
   if (!report) return probedReady ? { state: "ready" } : { state: "bootstrapping", phase: "inputs" };
   if (report.state === "failed") {
     const tail = report.log.slice(-5).join("\n");
-    return { state: "failed", ...(report.step ? { phase: report.step } : {}), message: [report.message ?? "bootstrap failed", tail].filter(Boolean).join("\n") };
+    return {
+      state: "failed",
+      ...(report.step ? { phase: report.step } : {}),
+      message: [report.message ?? "bootstrap failed", tail].filter(Boolean).join("\n"),
+      problem: bootstrapProblem(report),
+    };
   }
   // A warm pod is ready once bootstrap says so; a cold one waits for the readiness probe to catch up.
   if (report.state === "ready") return warm || probedReady ? readyStatus(report) : { state: "bootstrapping", phase: "runtimes" };
@@ -93,4 +99,11 @@ export function lastActiveAt(...objects: (KubeObject | undefined)[]): string | u
     .flatMap((o) => [o?.metadata.creationTimestamp, (o?.status as { startTime?: string } | undefined)?.startTime, ...conditions(o).map((c) => c.lastTransitionTime)])
     .filter((t): t is string => !!t);
   return times.sort().at(-1);
+}
+
+/** A failure nothing more specific explained. */
+export function withFallbackProblem(observed: Observed): Observed {
+  if (observed.state !== "failed" || observed.problem) return observed;
+  const image = observed.phase === "image" || observed.phase === "bundle";
+  return { ...observed, problem: problem(image ? "image_unavailable" : "environment_crashed", observed.message ?? "the environment failed", { phase: image ? "image" : "running" }) };
 }

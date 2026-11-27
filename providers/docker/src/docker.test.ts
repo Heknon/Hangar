@@ -163,7 +163,7 @@ describe("mapState", () => {
 
   it.each([
     ["created", info("created"), undefined, { state: "provisioning", phase: "container" }],
-    ["start error", info("created", 0, { Error: "mount failed" }), undefined, { state: "failed", message: "mount failed" }],
+    ["start error", info("created", 0, { Error: "mount failed" }), undefined, { state: "failed", message: "mount failed", problem: expect.objectContaining({ code: "environment_crashed" }) }],
     ["running, no report yet", info("running"), undefined, { state: "bootstrapping", phase: "init" }],
     ["running step", info("running"), report("running", { step: "clone" }), { state: "bootstrapping", phase: "clone" }],
     ["ready", info("running"), report("ready"), { state: "ready" }],
@@ -175,8 +175,19 @@ describe("mapState", () => {
 
   it("reports bootstrap failures and unexpected exits with their logs", () => {
     const failed = mapState(info("running"), report("failed", { step: "clone", message: "auth", log: ["a", "b"] }), undefined);
-    expect(failed).toEqual({ state: "failed", phase: "clone", message: "clone: auth\na\nb" });
-    expect(mapState(info("exited", 1), undefined, "boom")).toEqual({ state: "failed", message: "container exited with code 1\nboom" });
+    expect(failed).toMatchObject({ state: "failed", phase: "clone", message: "clone: auth\na\nb", problem: { code: "bootstrap_failed", retryable: false, phase: "bootstrap:clone" } });
+    expect(mapState(info("exited", 1), undefined, "boom")).toMatchObject({
+      state: "failed",
+      message: "container exited with code 1\nboom",
+      problem: { code: "environment_crashed", retryable: true, message: "The container exited with code 1" },
+    });
+    expect(mapState({ ...info("exited", 137, { OOMKilled: true }), HostConfig: { Memory: 8e9 } }, undefined, undefined).problem).toMatchObject({
+      code: "out_of_memory",
+      message: "Ran out of memory (limit 8000 MB)",
+      retryable: false,
+      detail: "OOMKilled",
+    });
+    expect(mapState(info("exited", 1), undefined, "write /workspace/x: no space left on device").problem?.code).toBe("out_of_disk");
     expect(mapState(info("exited", 137, { OOMKilled: true }), undefined, undefined).state).toBe("failed");
     expect(inspectEvents(info("exited", 137, { OOMKilled: true, Error: "x" })).map((e) => [e.reason, e.object])).toEqual([
       ["OOMKilled", "Container/hangar-env-x"],
@@ -193,6 +204,7 @@ describe("mapState", () => {
       state: "ready",
       phase: "degraded",
       message: "unhealthy runtime: t3-server (Error: EADDRINUSE)",
+      problem: { code: "runtime_crashed", message: "t3-server keeps exiting: Error: EADDRINUSE", retryable: true, phase: "runtime:t3-server", since: "2026-01-01T00:00:00Z", detail: "Error: EADDRINUSE" },
     });
   });
 });
@@ -241,6 +253,11 @@ describe("docker provider with a fake runner", () => {
     const failed = await client.call("status", { envId });
     expect(failed).toMatchObject({ state: "failed", message: "container exited with code 1\nlast line" });
     expect(failed.diagnostics?.logs[0]!.lines).toEqual(["last line"]);
+  });
+
+  it("reports an unreachable daemon as backend_unavailable", async () => {
+    const down = dockerProvider({ bundleDir: "/b" }, { ...silent, runner: async () => ({ code: 1, stdout: "", stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" }) });
+    await expect(inProcessClient(down).call("status", { envId: "env-abc" })).rejects.toMatchObject({ code: "backend_unavailable", retryable: true });
   });
 
   it("is idempotent by requestId and does not create twice", async () => {

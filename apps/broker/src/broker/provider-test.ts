@@ -12,6 +12,9 @@ const ACCESS = [
   { name: "persistentvolumeclaims", group: "", resource: "persistentvolumeclaims", verbs: ["create", "get", "delete"] },
   { name: "pods", group: "", resource: "pods", verbs: ["get"] },
   { name: "pods/exec", group: "", resource: "pods", subresource: "exec", verbs: ["create"] },
+  // Only for explaining failures (status diagnostics): missing them is a warning.
+  { name: "events", group: "", resource: "events", verbs: ["list"], diagnostics: true },
+  { name: "pods/log", group: "", resource: "pods", subresource: "log", verbs: ["get"], diagnostics: true },
 ] as const;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -94,9 +97,10 @@ export async function testCluster(kube: KubeClient, namespace: string, now: () =
             if (review.status?.allowed !== true) denied.push(verb);
           }),
         );
-        const verbs = access.verbs.filter((v) => !denied.includes(v));
+        const verbs: readonly string[] = access.verbs.filter((v) => !denied.includes(v));
+        const warning = "diagnostics" in access ? { warning: true } : {};
         return denied.length
-          ? { name, ok: false, message: `missing ${denied.join(", ")} on ${access.name} in ${namespace}` }
+          ? { name, ok: false, message: `missing ${denied.join(", ")} on ${access.name} in ${namespace}${"diagnostics" in access ? " (failures will be explained without them)" : ""}`, ...warning }
           : { name, ok: true, message: `can ${verbs.join(", ")} ${access.name}` };
       } catch (error) {
         return { name, ok: false, message: message(error) };
@@ -104,5 +108,5 @@ export async function testCluster(kube: KubeClient, namespace: string, now: () =
     }),
   ]);
   checks.push(namespaceCheck!, crdCheck!, ...accessChecks);
-  return { ok: checks.every((c) => c.ok), testedAt: new Date(now()).toISOString(), checks };
+  return { ok: checks.every((c) => c.ok || c.warning), testedAt: new Date(now()).toISOString(), checks };
 }

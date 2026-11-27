@@ -1,4 +1,5 @@
-import type { DiagnosticEvent, Diagnostics, PodSummary } from "@hangar/protocol";
+import type { DiagnosticEvent, Diagnostics, PodSummary, ProblemCode } from "@hangar/protocol";
+import { problem } from "@hangar/provider-kit";
 import type { KubeObject } from "./kube.ts";
 import { MAIN } from "./manifests.ts";
 import type { Observed } from "./status.ts";
@@ -150,35 +151,54 @@ export function explain(observed: Observed, gathered: Gathered): Observed {
   const status = podStatus(pod);
   const spec = podSpec(pod);
   const warnings = events.filter((e) => e.type === "Warning");
-  const keep = (phase: string, message: string, hard = false): Observed => ({ state: withState(observed, gathered, hard), phase, message });
+  const since = warnings[0]?.lastSeen;
+  const keep = (phase: string, message: string, code: ProblemCode, where: string, options: { hard?: boolean; detail?: string | undefined; retryable?: boolean } = {}): Observed => ({
+    state: withState(observed, gathered, options.hard ?? false),
+    phase,
+    message,
+    problem: problem(code, message, { phase: where, since, detail: options.detail, ...(options.retryable === undefined ? {} : { retryable: options.retryable }) }),
+  });
 
   if (pod && status.phase === "Failed") {
     const reason = status.reason ?? "";
     const message = status.message ?? `pod failed (${reason || "no reason given"})`;
-    if (reason === "Evicted") return keep("evicted", evictionMessage(message));
-    if (/^Out(of|Of)(memory|cpu)/i.test(reason)) return keep("node-resources", `${reason}: ${message}`);
-    if (reason === "UnexpectedAdmissionError") return keep("admission", `${reason}: ${message}`);
-    if (/NodeLost|Shutdown|Terminated/i.test(reason)) return keep("node-lost", `${reason}: ${message}`);
+    const detail = `${reason}: ${message}`;
+    if (reason === "Evicted") {
+      const disk = /low on resource: ephemeral-storage/i.test(message);
+      return keep("evicted", evictionMessage(message), disk ? "out_of_disk" : "evicted", "running", { detail, ...(disk ? { retryable: false } : {}) });
+    }
+    if (/^Out(of|Of)(memory|cpu)/i.test(reason)) return keep("node-resources", detail, "insufficient_resources", "scheduling", { detail });
+    if (reason === "UnexpectedAdmissionError") return keep("admission", detail, "evicted", "scheduling", { detail });
+    if (/NodeLost|Shutdown|Terminated/i.test(reason)) return keep("node-lost", detail, "node_lost", "running", { detail });
   }
   const disruption = status.conditions?.find((c) => c.type === "DisruptionTarget" && c.status === "True");
   if (disruption) {
     const phase = disruption.reason === "PreemptionByScheduler" ? "preempted" : disruption.reason === "DeletionByTaintManager" ? "node-lost" : "evicted";
-    return keep(phase, `${disruption.reason ?? "Disrupted"}: ${disruption.message ?? "the pod is being terminated"}`);
+    const message = `${disruption.reason ?? "Disrupted"}: ${disruption.message ?? "the pod is being terminated"}`;
+    return keep(phase, message, phase === "node-lost" ? "node_lost" : "evicted", "running", { detail: disruption.reason });
   }
 
   if (!pod) {
     const denied = warnings.find((e) => ADMISSION.test(e.message));
-    if (denied) return { state: "failed", phase: "admission", message: denied.message };
+    if (denied) {
+      const quota = /exceeded quota|LimitRange|must be less than or equal to/i.test(denied.message);
+      return {
+        state: "failed",
+        phase: "admission",
+        message: denied.message,
+        problem: problem(quota ? "quota_exceeded" : "admission_denied", denied.message, { phase: "scheduling", since: denied.lastSeen, detail: denied.reason }),
+      };
+    }
   }
 
   const scheduled = status.conditions?.find((c) => c.type === "PodScheduled");
   if (pvc && (pvc.status as { phase?: string } | undefined)?.phase === "Pending" && !(status.phase === "Running")) {
     const why = warnings.find((e) => e.object === `PersistentVolumeClaim/${pvc.metadata.name}`)?.message;
-    return keep("disk", `PVC ${pvc.metadata.name} is Pending${why ? `: ${why}` : ": waiting for a volume"}`);
+    return keep("disk", `PVC ${pvc.metadata.name} is Pending${why ? `: ${why}` : ": waiting for a volume"}`, "disk_unavailable", "disk", { detail: "Pending" });
   }
   if (pod && !spec.nodeName && scheduled?.status === "False") {
     const why = scheduled.message ?? warnings.find((e) => e.reason === "FailedScheduling")?.message ?? "no node can run the pod";
-    return keep("unschedulable", why);
+    return keep("unschedulable", why, "insufficient_resources", "scheduling", { detail: scheduled.reason });
   }
 
   const containers = [...(status.initContainerStatuses ?? []).map((c) => ({ c, init: true })), ...(status.containerStatuses ?? []).map((c) => ({ c, init: false }))];
@@ -189,13 +209,14 @@ export function explain(observed: Observed, gathered: Gathered): Observed {
       const failure = warnings.find((e) => e.reason === "Failed" && /pull/i.test(e.message))?.message ?? waiting.message ?? "";
       const detail = failure.split(": ").at(-1)?.trim();
       const message = `Back-off pulling image ${image}${detail && !/^Back-off pulling/.test(failure) ? `: ${detail}` : ""}`;
-      return keep("image-pull", message, waiting.reason === "ImagePullBackOff" && HARD_PULL.test(failure));
+      const hard = waiting.reason === "ImagePullBackOff" && HARD_PULL.test(failure);
+      return keep("image-pull", message, "image_unavailable", "image", { hard, detail: waiting.reason, retryable: !hard });
     }
     if (waiting?.reason === "InvalidImageName" || waiting?.reason === "ErrImageNeverPull") {
-      return keep("image", `${waiting.reason}: ${waiting.message ?? image}`, true);
+      return keep("image", `${waiting.reason}: ${waiting.message ?? image}`, "image_unavailable", "image", { hard: true, detail: waiting.reason });
     }
     if (waiting?.reason && /^(CreateContainerConfigError|CreateContainerError|RunContainerError)$/.test(waiting.reason)) {
-      return keep("config", `${waiting.reason}: ${waiting.message ?? ""}`.trim(), true);
+      return keep("config", `${waiting.reason}: ${waiting.message ?? ""}`.trim(), "unknown", "running", { hard: true, detail: waiting.reason });
     }
     const oom = [c.state?.terminated, c.lastState?.terminated].find((t) => t?.reason === "OOMKilled");
     if (oom) {
@@ -205,18 +226,20 @@ export function explain(observed: Observed, gathered: Gathered): Observed {
       return keep(
         "out-of-memory",
         `${c.name} was OOMKilled (exit ${oom.exitCode ?? 137})${restarts} ${limit ? `at its ${limit} memory limit` : "with no memory limit; the node ran out"} — raise hostRequirements.memory`,
-        looping,
+        "out_of_memory",
+        "running",
+        { hard: looping, detail: "OOMKilled" },
       );
     }
     if (waiting?.reason === "CrashLoopBackOff") {
       const lastLine = gathered.logs.find((l) => l.source === `${pod!.metadata.name}/${c.name} (previous)`)?.lines.filter((l) => l.trim()).at(-1);
       const code = c.lastState?.terminated?.exitCode ?? "?";
       const who = c.name === MAIN ? "hangar-init" : c.name;
-      return keep(init ? "bundle" : "crash-loop", `${who} exited ${code} (restarting)${lastLine ? `: ${lastLine}` : ""}`, true);
+      return keep(init ? "bundle" : "crash-loop", `${who} exited ${code} (restarting)${lastLine ? `: ${lastLine}` : ""}`, "environment_crashed", "running", { hard: true, detail: "CrashLoopBackOff" });
     }
     if (waiting?.reason === "ContainerCreating" || waiting?.reason === "PodInitializing") {
       const mount = warnings.find((e) => e.reason === "FailedMount" || e.reason === "FailedAttachVolume");
-      if (mount) return keep("volume", mount.message);
+      if (mount) return keep("volume", mount.message, "disk_unavailable", "disk", { detail: mount.reason });
     }
   }
   return observed;
