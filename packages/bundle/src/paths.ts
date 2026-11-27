@@ -1,0 +1,20 @@
+import { join } from "node:path";
+
+export function bundlePaths(env: NodeJS.ProcessEnv = process.env) {
+  const run = env.HANGAR_RUN_DIR ?? "/run/hangar";
+  const home = env.HANGAR_HOME ?? "/opt/hangar";
+  return {
+    run,
+    home,
+    inputs: env.HANGAR_INPUTS ?? join(run, "inputs.json"),
+    secrets: join(run, "secrets"),
+    logs: join(run, "logs"),
+    report: join(run, "bootstrap.json"),
+    materialized: join(run, "materialized.json"),
+    tmp: join(run, "tmp"),
+    runtimes: join(home, "runtimes"),
+    agentsBin: join(home, "agents", "bin"),
+    nodeBin: join(home, "bin"),
+  };
+}
+export type BundlePaths = ReturnType<typeof bundlePaths>;

@@ -73,3 +73,12 @@ export function parseRuntimeRef(ref: string | RuntimeRequest): RuntimeRequest {
   const at = ref.indexOf("@", 1);
   return at === -1 ? { name: ref } : { name: ref.slice(0, at), version: ref.slice(at + 1) };
 }
+
+/** Collection responses are wrapped so they can grow fields (paging) without breaking clients. */
+export const ListResponse = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item) });
+
+/** PUT /v1/me/credentials/{name} */
+export const CredentialBody = z.object({ value: z.string().min(1) });
+
+/** POST /v1/internal/activity (gateway → broker) */
+export const ActivityReport = z.object({ envIds: z.array(z.string()) });

@@ -21,6 +21,7 @@ import {
 } from "@hangar/protocol";
 import {
   checkPolicy,
+  checkUserLayer,
   loadPolicy,
   parseDuration,
   parseOrThrow,
@@ -191,6 +192,7 @@ export class Broker {
         labels: request.labels,
         runtimes,
         secrets,
+        assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
       });
       if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${providerName} returned an invalid envId ${created.envId}`);
       const at = new Date(this.#now()).toISOString();
@@ -246,7 +248,7 @@ export class Broker {
         }
       }
       const secrets = await this.#secrets(row.owner, row.spec);
-      const { state } = await this.#provider(row).call("start", { envId, secrets });
+      const { state } = await this.#provider(row).call("start", { envId, secrets, assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl } });
       this.store.setState(envId, state);
       this.store.touch(envId, new Date(this.#now()).toISOString());
       return this.#toEnvironment(this.store.getEnv(envId)!, { state });
@@ -320,12 +322,7 @@ export class Broker {
   putOverrides(user: Principal, body: unknown): Spec {
     return this.#auditedSync(user.id, "overrides.put", () => {
       const spec = validateSpec(body, "overrides");
-      try {
-        resolveSpec({ defaults: { image: "overrides-check" }, user: spec });
-      } catch (error) {
-        // Only the user-layer rule matters here; secret refs may be declared by the template.
-        if (error instanceof HangarError && error.code === "forbidden") throw error;
-      }
+      checkUserLayer(spec);
       this.store.setOverrides(user.id, spec);
       return spec;
     });

@@ -1,0 +1,9 @@
+{
+  "name": "echo",
+  "version": "0.1.0",
+  "description": "HTTP + WebSocket echo server for end-to-end tests.",
+  "kind": "ws",
+  "port": 8080,
+  "start": { "command": ["${HANGAR_HOME}/bin/node", "${HANGAR_HOME}/runtimes/echo/server.mjs"] },
+  "health": { "http": "/healthz" }
+}

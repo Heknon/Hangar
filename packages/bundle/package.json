@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "scripts": {
+    "build": "node src/build.ts"
+  },
   "dependencies": {
     "@hangar/protocol": "workspace:*",
     "@hangar/core": "workspace:*",

@@ -96,7 +96,8 @@ export function mergeLayers(layers: readonly Layer[]): Record<string, unknown> {
   return merged;
 }
 
-function checkUserLayer(spec: Spec): void {
+/** Per-user overrides may only change mcp, skills and remoteEnv; throws `forbidden` otherwise. */
+export function checkUserLayer(spec: Spec): void {
   const paths: string[] = [];
   const walk = (value: unknown, prefix: string) => {
     if (USER_ALLOWED.includes(prefix)) return;

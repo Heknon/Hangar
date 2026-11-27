@@ -89,6 +89,10 @@ export type Endpoint = z.infer<typeof Endpoint>;
 export type WsEndpoint = z.infer<typeof WsEndpoint>;
 export type SshEndpoint = z.infer<typeof SshEndpoint>;
 
+/** How the environment can verify gateway-forwarded `X-Hangar-Assertion` tokens. */
+export const AssertionConfig = z.object({ issuer: z.string(), jwksUrl: z.string() });
+export type AssertionConfig = z.infer<typeof AssertionConfig>;
+
 /** Every provider request carries the protocol version. */
 const Req = <T extends z.ZodRawShape>(shape: T) =>
   z.object({ protocol: z.string().default(PROTOCOL), ...shape });
@@ -117,11 +121,12 @@ export const Verbs = {
       runtimes: z.array(RuntimeRequest).default([]),
       /** Resolved secret values, by name. Sent only on create and start; never stored in status. */
       secrets: z.record(z.string(), z.string()).default({}),
+      assertion: AssertionConfig.optional(),
     }),
     response: z.object({ envId: z.string(), state: State }),
   },
   start: {
-    request: Req({ envId: z.string(), secrets: z.record(z.string(), z.string()).optional() }),
+    request: Req({ envId: z.string(), secrets: z.record(z.string(), z.string()).optional(), assertion: AssertionConfig.optional() }),
     response: z.object({ state: State }),
   },
   stop: {

@@ -57,7 +57,8 @@ entrypoint, as root when the backend allows it.
   "spec": { /* resolved spec */ },
   "runtimes": [{ "name": "t3-server", "version": ">=0.0.40" }],
   "secrets": { "llm-key": "…" },           // values; written to /run/hangar/secrets/<name> mode 0400
-  "git": { "username": "oauth2", "secret": "gitlab-token" }   // optional: which secret clones the repo
+  "git": { "username": "oauth2", "secret": "gitlab-token" },  // optional: which secret clones the repo
+  "assertion": { "issuer": "https://hangar.internal", "jwksUrl": "https://hangar.internal/.well-known/jwks.json" }  // optional
 }
 ```
 
@@ -100,10 +101,24 @@ ES256 JWT:
 | `upstream` | the provider's endpoint URL |
 | `runtime` | the runtime name |
 
-and returns `wss://<gateway>/e/<envId>/<runtime>/` with that token. The gateway is stateless: it
-verifies the JWT against the broker's JWKS (`/.well-known/jwks.json`), checks `aud` against the path,
-and proxies HTTP and WebSocket traffic to `upstream`, stripping the `/e/<envId>/<runtime>` prefix.
-It accepts the token as `Authorization: Bearer`, `?hangar_token=`, or the cookie it sets on first use.
-It reports activity to the broker so the idle reaper knows the environment is in use.
+and returns a gateway URL with that token. The gateway is stateless: it verifies the JWT against the
+broker's JWKS (`/.well-known/jwks.json`) and proxies HTTP and WebSocket traffic to `upstream`.
+
+**Routing.** With `gatewayHostSuffix` set, URLs are `https://<envId>--<runtime>.<suffix>/` and the path
+passes through unchanged. This is the form harnesses should use: T3 Code's client, for one, always
+connects to `/ws` at the origin's root, so it cannot live under a path prefix. Without a host suffix,
+URLs are `https://<gateway>/e/<envId>/<runtime>/` and the prefix is stripped. envIds never contain
+`--`, so the host split is unambiguous.
+
+**Tokens.** The gateway accepts `Authorization: Bearer`, `X-Hangar-Token`, `?hangar_token=` (then sets
+an HttpOnly cookie and strips the parameter) and that cookie, and uses the first one that verifies.
+A harness whose app needs its own `Authorization` header sends the Hangar token another way; the
+app's header then passes through untouched.
+
+**Identity upstream.** The gateway strips any client-sent `X-Hangar-*` headers, then sets
+`X-Hangar-Assertion: <the verified JWT>` and `X-Hangar-User: <sub>`. The broker hands the environment
+its issuer and JWKS URL (`assertion` in create/start, then in inputs), so an app inside can verify
+the assertion itself and trust the gateway's user without a shared secret. It reports activity to
+the broker so the idle reaper knows the environment is in use.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
