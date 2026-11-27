@@ -9,6 +9,7 @@ import {
   type RuntimeRequest,
   type Status,
 } from "@hangar/protocol";
+import { setTimeout as sleep } from "node:timers/promises";
 import { sha256 } from "@hangar/core";
 import { boundDiagnostics, defineProvider, latest, MAX_LOG_LINES, type Provider } from "@hangar/provider-kit";
 import { explain, logTargets, newestFirst, podSummary, toEvent, type KubeEvent } from "./diagnose.ts";
@@ -253,6 +254,23 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     await kube.request("PATCH", `${paths.sandboxes(ns)}/${env.sandbox.metadata.name}`, { spec: { operatingMode } }, MERGE);
   };
 
+  /**
+   * A restart is Suspended then Running. If agent-sandbox has not deleted the pod in between, flipping
+   * back to Running is a no-op and the old pod (with its old inputs) keeps running, so wait for it to go.
+   */
+  const untilSuspended = async (env: Env): Promise<Env> => {
+    if ((env.sandbox?.spec as { operatingMode?: string } | undefined)?.operatingMode !== "Suspended") return env;
+    const deadline = now() + config.suspendTimeoutSeconds * 1000;
+    let current = env;
+    for (;;) {
+      const suspended = conditions(current.sandbox).some((c) => c.type === "Suspended" && c.status === "True");
+      if (suspended || !(await podOf(current))) return current;
+      if (now() > deadline) throw new HangarError("backend_unavailable", `environment ${env.envId} did not finish stopping within ${config.suspendTimeoutSeconds}s; try again`);
+      await sleep(config.suspendPollMs);
+      current = await mustFind(env.envId);
+    }
+  };
+
   return defineProvider("kubernetes", {
     capabilities: () => ({
       provider: { name: "kubernetes", version: VERSION },
@@ -263,7 +281,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       persistentDisk: true,
     }),
 
-    async create({ requestId, owner, spec, specHash, labels, runtimes, secrets }) {
+    async create({ requestId, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar }) {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined) throw new HangarError("unsupported_field", `the kubernetes provider does not support ${field}`, { path: field });
       }
@@ -280,7 +298,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const pool = template === undefined ? undefined : config.warmPools[template];
       const shape = shapeHash(resolved, config);
       const childLabels = { [LABEL.managed]: "true", [LABEL.envId]: envId, [LABEL.ownerHash]: ownerHash(owner) };
-      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets };
+      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
 
       const secretPath = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
       const secret = inputsSecret(envId, inputs, config, childLabels);
@@ -298,14 +316,16 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { envId, state: "pending" };
     },
 
-    async start({ envId, secrets }) {
-      const env = await mustFind(envId);
-      if (secrets) {
+    async start({ envId, secrets, assertion, git, hangar }) {
+      let env = await mustFind(envId);
+      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
+      if (Object.keys(fresh).length) {
         const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
         const current = await get(path);
         const inputs = JSON.parse(Buffer.from(current?.data?.["inputs.json"] ?? "", "base64").toString("utf8") || "{}") as InputsFile;
-        await kube.request("PATCH", path, { data: { "inputs.json": Buffer.from(JSON.stringify({ ...inputs, secrets })).toString("base64") } }, MERGE);
+        await kube.request("PATCH", path, { data: { "inputs.json": Buffer.from(JSON.stringify({ ...inputs, ...fresh })).toString("base64") } }, MERGE);
       }
+      env = await untilSuspended(env);
       await setMode(env, "Running");
       return { state: (await status(envId)).state };
     },

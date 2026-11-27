@@ -221,6 +221,13 @@ export type AssertionConfig = z.infer<typeof AssertionConfig>;
 export const GitCredential = z.object({ username: z.string().default("oauth2"), secret: z.string() });
 export type GitCredential = z.infer<typeof GitCredential>;
 
+/**
+ * How the environment reaches the broker for its owner's forge tokens: a per-environment credential,
+ * minted at create and rotated at every start, that can only read those tokens.
+ */
+export const HangarAccess = z.object({ url: z.string().min(1), token: z.string().min(1) });
+export type HangarAccess = z.infer<typeof HangarAccess>;
+
 /** Every provider request carries the protocol version. */
 const Req = <T extends z.ZodRawShape>(shape: T) =>
   z.object({ protocol: z.string().default(PROTOCOL), ...shape });
@@ -251,11 +258,18 @@ export const Verbs = {
       secrets: z.record(z.string(), z.string()).default({}),
       assertion: AssertionConfig.optional(),
       git: GitCredential.optional(),
+      hangar: HangarAccess.optional(),
     }),
     response: z.object({ envId: z.string(), state: State }),
   },
   start: {
-    request: Req({ envId: z.string(), secrets: z.record(z.string(), z.string()).optional(), assertion: AssertionConfig.optional(), git: GitCredential.optional() }),
+    request: Req({
+      envId: z.string(),
+      secrets: z.record(z.string(), z.string()).optional(),
+      assertion: AssertionConfig.optional(),
+      git: GitCredential.optional(),
+      hangar: HangarAccess.optional(),
+    }),
     response: z.object({ state: State }),
   },
   stop: {

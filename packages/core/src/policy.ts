@@ -118,6 +118,10 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
     if (!globAny(policy.runtimes.allow, runtime.name)) deny("runtimes", `runtime ${runtime.name} is not allowed by policy`);
   }
 
+  for (const host of hangar.forges ?? []) {
+    if (!globAny(policy.forges.allow, host)) deny("customizations.hangar.forges", `forge ${host} is not allowed by policy`);
+  }
+
   const lifecycle = lifecycleWithin(hangar.lifecycle ?? {}, policy);
   if (Object.keys(lifecycle).length) hangar.lifecycle = lifecycle;
 

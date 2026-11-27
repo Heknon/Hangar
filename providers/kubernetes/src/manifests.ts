@@ -1,4 +1,4 @@
-import { HangarError, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
+import { HangarError, type AssertionConfig, type GitCredential, type HangarAccess, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
 import { canonicalJson, parseSize, sha256 } from "@hangar/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeObject } from "./kube.ts";
@@ -234,7 +234,11 @@ function networkRules(spec: ResolvedSpec, config: KubernetesConfig) {
     to: rule.cidrs.map((cidr) => ({ ipBlock: { cidr } })),
     ...(rule.ports.length ? { ports: rule.ports.map((port) => ({ protocol: "TCP", port })) } : {}),
   }));
-  return { ingress: [{ from: [peer(config.gateway)] }], egress: [dns, ...allow] };
+  const broker = config.brokerEgress.map((rule) => ({
+    to: [{ ipBlock: { cidr: rule.cidr } }],
+    ...(rule.ports.length ? { ports: rule.ports.map((port) => ({ protocol: "TCP", port })) } : {}),
+  }));
+  return { ingress: [{ from: [peer(config.gateway)] }], egress: [dns, ...broker, ...allow] };
 }
 
 export function networkPolicy(envId: string, spec: ResolvedSpec, config: KubernetesConfig, metadata: { labels: Record<string, string> }): KubeObject {
@@ -252,6 +256,9 @@ export interface InputsFile {
   spec: ResolvedSpec;
   runtimes: RuntimeRequest[];
   secrets: Record<string, string>;
+  assertion?: AssertionConfig;
+  git?: GitCredential;
+  hangar?: HangarAccess;
 }
 
 export function inputsSecret(envId: string, inputs: InputsFile, config: KubernetesConfig, labels: Record<string, string>): KubeObject {

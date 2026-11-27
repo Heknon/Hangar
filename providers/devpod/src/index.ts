@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { BootstrapReport, HangarError, REQUIRED_FIELDS, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
+import { BootstrapReport, HangarError, REQUIRED_FIELDS, type HangarAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
 import { sha256 } from "@hangar/core";
 import { bootstrapProblem, defineProvider, latest, problem, readyStatus, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DevpodConfig, type DevpodConfigInput } from "./config.ts";
@@ -72,9 +72,9 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
   const running = (op: OpRecord | undefined) => !!op && !op.finishedAt && alive(op.pid);
 
   /** Run `devpod up` and the inputs delivery in a detached worker, so create and start return at once. */
-  const launchUp = (sidecar: Sidecar, upArgs: string[], secrets: Record<string, string>) => {
+  const launchUp = (sidecar: Sidecar, upArgs: string[], secrets: Record<string, string>, hangar: HangarAccess | undefined) => {
     const opFile = join(envDir(sidecar.envId), "op.json");
-    const inputs = JSON.stringify({ envId: sidecar.envId, owner: sidecar.owner, spec: sidecar.spec, runtimes: sidecar.runtimes, secrets });
+    const inputs = JSON.stringify({ envId: sidecar.envId, owner: sidecar.owner, spec: sidecar.spec, runtimes: sidecar.runtimes, secrets, ...(hangar ? { hangar } : {}) });
     const request: OpRequest = { invocation: inv, ...ctx, upArgs, workspace: workspaceOf(sidecar.envId), user: config.adminUser, inputs, opFile, timeoutMs: 30 * 60_000 };
     const child = spawn(process.execPath, [OP_SCRIPT], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
     writeFileSync(opFile, JSON.stringify({ kind: "up", pid: child.pid!, startedAt: new Date().toISOString() } satisfies OpRecord));
@@ -150,7 +150,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       persistentDisk: true,
     }),
 
-    async create({ requestId, owner, spec, specHash, labels, runtimes, secrets }) {
+    async create({ requestId, owner, spec, specHash, labels, runtimes, secrets, hangar }) {
       const resolved = spec as ResolvedSpec;
       if (!resolved.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
       const devcontainer = devcontainerFor(resolved, config);
@@ -178,16 +178,16 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       };
       writeFileSync(join(dir, "hangar.json"), JSON.stringify(sidecar, null, 2));
       const providerOptions = Object.entries(config.providerOptions).flatMap(([k, v]) => ["--provider-option", `${k}=${v}`]);
-      launchUp(sidecar, ["up", join(dir, "workspace"), "--id", workspaceOf(envId), "--ide", "none", "--provider", config.provider, "--configure-ssh=false", ...providerOptions], secrets);
+      launchUp(sidecar, ["up", join(dir, "workspace"), "--id", workspaceOf(envId), "--ide", "none", "--provider", config.provider, "--configure-ssh=false", ...providerOptions], secrets, hangar);
       return { envId, state: "pending" };
     },
 
-    async start({ envId, secrets }) {
+    async start({ envId, secrets, hangar }) {
       const sidecar = mustSidecar(envId);
       const current = await observe(envId);
       if (current.state === "ready" || current.state === "bootstrapping" || current.state === "provisioning") return { state: current.state };
       // DevPod keeps no copy of the secrets; a start without them delivers none.
-      launchUp(sidecar, ["up", workspaceOf(envId), "--ide", "none", "--configure-ssh=false"], secrets ?? {});
+      launchUp(sidecar, ["up", workspaceOf(envId), "--ide", "none", "--configure-ssh=false"], secrets ?? {}, hangar);
       return { state: "provisioning" };
     },
 

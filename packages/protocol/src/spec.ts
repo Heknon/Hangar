@@ -56,6 +56,8 @@ export const HangarCustomizations = z.strictObject({
   lifecycle: Lifecycle.optional(),
   mcp: z.record(z.string(), McpServer.nullable()).optional(),
   skills: z.array(z.string()).optional(),
+  /** Forge hosts whose tokens the environment receives; omitted means every connected forge policy allows. */
+  forges: z.array(z.string().min(1)).optional(),
   locked: z.array(z.string()).optional(),
 });
 export type HangarCustomizations = z.infer<typeof HangarCustomizations>;

@@ -109,6 +109,37 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table environments add column desired_state text not null default 'running' check (desired_state in ('running', 'stopped', 'deleted'))`,
     `alter table environments add column recovery jsonb`,
   ],
+  // Connected forge accounts, the OAuth flows in progress, and each environment's credential for fetching their tokens.
+  [
+    `create table forge_accounts (
+      owner text not null,
+      host text not null,
+      kind text not null check (kind in ('gitlab', 'github')),
+      via text not null check (via in ('oauth', 'token')),
+      access_token text not null,
+      refresh_token text,
+      expires_at timestamptz,
+      scopes jsonb not null default '[]',
+      account text,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now(),
+      last_refreshed_at timestamptz,
+      last_error text,
+      refreshing_until timestamptz,
+      primary key (owner, host)
+    )`,
+    `create index forge_accounts_expiry on forge_accounts (expires_at) where refresh_token is not null`,
+    `create table oauth_states (
+      state_hash text primary key,
+      owner text not null,
+      host text not null,
+      verifier text not null,
+      browser_hash text not null,
+      expires_at timestamptz not null
+    )`,
+    `alter table environments add column env_token_hash text`,
+    `create unique index environments_env_token on environments (env_token_hash) where env_token_hash is not null`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

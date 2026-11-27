@@ -108,6 +108,30 @@ export interface ImageRow {
   createdAt: string;
 }
 
+export interface ForgeAccountRow {
+  owner: string;
+  host: string;
+  kind: "gitlab" | "github";
+  via: "oauth" | "token";
+  accessToken: string;
+  refreshToken: string | undefined;
+  expiresAt: string | undefined;
+  scopes: string[];
+  account: string | undefined;
+  createdAt: string;
+  updatedAt: string;
+  lastRefreshedAt: string | undefined;
+  lastError: string | undefined;
+}
+
+export interface OAuthStateRow {
+  owner: string;
+  host: string;
+  verifier: string;
+  browserHash: string;
+  expiresAt: string;
+}
+
 export interface CatalogFilter {
   q?: string | undefined;
   tag?: string | undefined;
@@ -531,6 +555,123 @@ export class Store {
 
   async deleteImage(owner: string, id: string): Promise<boolean> {
     return (await this.db.query("delete from images where owner = $1 and id = $2 returning id", [owner, id])).rows.length > 0;
+  }
+
+  // Forge accounts and OAuth flows
+
+  #forgeFrom = (r: Raw): ForgeAccountRow => ({
+    owner: String(r.owner),
+    host: String(r.host),
+    kind: r.kind as ForgeAccountRow["kind"],
+    via: r.via as ForgeAccountRow["via"],
+    accessToken: this.#box.decrypt(String(r.access_token)),
+    refreshToken: r.refresh_token === null || r.refresh_token === undefined ? undefined : this.#box.decrypt(String(r.refresh_token)),
+    expiresAt: isoOpt(r.expires_at),
+    scopes: r.scopes as string[],
+    account: str(r.account),
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+    lastRefreshedAt: isoOpt(r.last_refreshed_at),
+    lastError: str(r.last_error),
+  });
+
+  async listForgeAccounts(owner: string): Promise<ForgeAccountRow[]> {
+    return (await this.db.query("select * from forge_accounts where owner = $1 order by host", [owner])).rows.map(this.#forgeFrom);
+  }
+
+  async getForgeAccount(owner: string, host: string): Promise<ForgeAccountRow | undefined> {
+    const raw = await this.#one("select * from forge_accounts where owner = $1 and host = $2", [owner, host]);
+    return raw && this.#forgeFrom(raw);
+  }
+
+  /** Connecting again replaces the account, token and error. */
+  async putForgeAccount(row: Pick<ForgeAccountRow, "owner" | "host" | "kind" | "via" | "accessToken" | "refreshToken" | "expiresAt" | "scopes" | "account">, at: string): Promise<void> {
+    await this.db.query(
+      `insert into forge_accounts (owner, host, kind, via, access_token, refresh_token, expires_at, scopes, account, created_at, updated_at, last_refreshed_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $10)
+       on conflict (owner, host) do update set kind = excluded.kind, via = excluded.via, access_token = excluded.access_token,
+         refresh_token = excluded.refresh_token, expires_at = excluded.expires_at, scopes = excluded.scopes, account = excluded.account,
+         updated_at = excluded.updated_at, last_refreshed_at = excluded.last_refreshed_at, last_error = null, refreshing_until = null`,
+      [
+        row.owner,
+        row.host,
+        row.kind,
+        row.via,
+        this.#box.encrypt(row.accessToken),
+        row.refreshToken === undefined ? null : this.#box.encrypt(row.refreshToken),
+        row.expiresAt ?? null,
+        jsonb(row.scopes),
+        row.account ?? null,
+        at,
+      ],
+    );
+  }
+
+  async setForgeTokens(owner: string, host: string, tokens: { accessToken: string; refreshToken: string | undefined; expiresAt: string | undefined; scopes: string[] }, at: string): Promise<void> {
+    await this.db.query(
+      `update forge_accounts set access_token = $3, refresh_token = $4, expires_at = $5, scopes = $6, last_refreshed_at = $7, updated_at = $7,
+         last_error = null, refreshing_until = null where owner = $1 and host = $2`,
+      [owner, host, this.#box.encrypt(tokens.accessToken), tokens.refreshToken === undefined ? null : this.#box.encrypt(tokens.refreshToken), tokens.expiresAt ?? null, jsonb(tokens.scopes), at],
+    );
+  }
+
+  async setForgeError(owner: string, host: string, error: string): Promise<void> {
+    await this.db.query("update forge_accounts set last_error = $3, refreshing_until = null where owner = $1 and host = $2", [owner, host, error]);
+  }
+
+  async deleteForgeAccount(owner: string, host: string): Promise<boolean> {
+    return (await this.db.query("delete from forge_accounts where owner = $1 and host = $2 returning host", [owner, host])).rows.length > 0;
+  }
+
+  /** A short lease so only one replica refreshes an account at a time (GitLab rotates refresh tokens). */
+  async claimForgeRefresh(owner: string, host: string, now: string, until: string): Promise<boolean> {
+    const { rows } = await this.db.query(
+      "update forge_accounts set refreshing_until = $4 where owner = $1 and host = $2 and (refreshing_until is null or refreshing_until < $3) returning host",
+      [owner, host, now, until],
+    );
+    return rows.length > 0;
+  }
+
+  /** OAuth accounts that can refresh and expire before `before`. */
+  async forgeAccountsExpiringBefore(before: string): Promise<{ owner: string; host: string }[]> {
+    const { rows } = await this.db.query<{ owner: string; host: string }>(
+      "select owner, host from forge_accounts where refresh_token is not null and expires_at is not null and expires_at < $1 order by expires_at",
+      [before],
+    );
+    return rows.map((r) => ({ owner: r.owner, host: r.host }));
+  }
+
+  async insertOAuthState(stateHash: string, row: OAuthStateRow): Promise<void> {
+    await this.db.query("insert into oauth_states (state_hash, owner, host, verifier, browser_hash, expires_at) values ($1, $2, $3, $4, $5, $6)", [
+      stateHash,
+      row.owner,
+      row.host,
+      this.#box.encrypt(row.verifier),
+      row.browserHash,
+      row.expiresAt,
+    ]);
+  }
+
+  /** Single use: the state is deleted as it is read. */
+  async takeOAuthState(stateHash: string): Promise<OAuthStateRow | undefined> {
+    const raw = await this.#one("delete from oauth_states where state_hash = $1 returning *", [stateHash]);
+    if (!raw) return undefined;
+    return { owner: String(raw.owner), host: String(raw.host), verifier: this.#box.decrypt(String(raw.verifier)), browserHash: String(raw.browser_hash), expiresAt: iso(raw.expires_at) };
+  }
+
+  async deleteExpiredOAuthStates(now: string): Promise<void> {
+    await this.db.query("delete from oauth_states where expires_at <= $1", [now]);
+  }
+
+  // Environment credentials
+
+  async setEnvToken(envId: string, tokenHash: string | undefined): Promise<void> {
+    await this.db.query("update environments set env_token_hash = $2 where env_id = $1", [envId, tokenHash ?? null]);
+  }
+
+  async envByToken(tokenHash: string): Promise<EnvRow | undefined> {
+    const raw = await this.#one("select * from environments where env_token_hash = $1 and state <> 'deleted'", [tokenHash]);
+    return raw && envFrom(raw);
   }
 
   // Signing key

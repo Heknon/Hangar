@@ -28,6 +28,8 @@ export const Policy = z.strictObject({
     .default({ allowHttp: [], allowStdio: [] }),
   skills: z.strictObject({ allow: z.array(Glob).default([]) }).default({ allow: [] }),
   runtimes: z.strictObject({ allow: z.array(Glob).default(["**"]) }).default({ allow: ["**"] }),
+  /** Forge hosts (from the broker's `forges`) whose tokens environments may receive. */
+  forges: z.strictObject({ allow: z.array(Glob).default(["**"]) }).default({ allow: ["**"] }),
   limits: z
     .strictObject({
       perEnv: z

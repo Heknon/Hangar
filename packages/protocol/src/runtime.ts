@@ -49,6 +49,8 @@ export const BootstrapReport = z.object({
       }),
     )
     .default([]),
+  /** The forge credential agent: never fails bootstrap, only notes its last refresh and error. */
+  forge: z.object({ lastRefreshAt: z.string().optional(), hosts: z.array(z.string()).default([]), error: z.string().optional() }).optional(),
   /** Newest mtime under /run/hangar/activity: a runtime was busy on a user's behalf (e.g. an agent turn). */
   activeAt: z.string().optional(),
   updatedAt: z.string(),

@@ -170,3 +170,48 @@ export const SpecPreviewResponse = z.object({
   unsupported: z.array(z.string()).default([]),
 });
 export type SpecPreviewResponse = z.infer<typeof SpecPreviewResponse>;
+
+/**
+ * Forges (GitLab, GitHub) the operator configured, and the caller's connected account on each.
+ * - GET /v1/forges → { items: ForgeView[] }
+ * - POST /v1/forges/{host}/oauth:start → { authorizeUrl }; the browser goes there, and the forge
+ *   sends it back to GET /v1/oauth/callback, which redirects to `/account?forge=<host>&connected=1` (or `&error=…`).
+ * - PUT /v1/forges/{host}/token { token } — a personal access token instead of OAuth, checked against the forge.
+ * - DELETE /v1/forges/{host} — revokes an OAuth grant at the forge where it can, then forgets the account.
+ * Tokens are write-only: never returned here. Environments get them from GET /v1/environment/forge-tokens.
+ */
+export const ForgeKind = z.enum(["gitlab", "github"]);
+export type ForgeKind = z.infer<typeof ForgeKind>;
+export const ForgeView = z.object({
+  host: z.string(),
+  kind: ForgeKind,
+  label: z.string(),
+  /** Whether Connect (OAuth) is available; a token always is. */
+  oauth: z.boolean(),
+  connected: z.boolean(),
+  via: z.enum(["oauth", "token"]).optional(),
+  account: z.string().optional(),
+  scopes: z.array(z.string()).optional(),
+  expiresAt: z.string().optional(),
+  lastRefreshedAt: z.string().optional(),
+  /** The last refresh failure; the account stays connected until its token expires. */
+  error: z.string().optional(),
+});
+export type ForgeView = z.infer<typeof ForgeView>;
+export const ForgeTokenRequest = z.object({ token: z.string().min(1).max(4096) });
+export const OAuthStartResponse = z.object({ authorizeUrl: z.string() });
+
+/** GET /v1/environment/forge-tokens, authenticated with the environment's own `hgv_` credential. */
+export const EnvironmentForgeToken = z.object({
+  host: z.string(),
+  kind: ForgeKind,
+  token: z.string(),
+  /** The username git sends with the token: `oauth2` for GitLab, `x-access-token` for GitHub. */
+  username: z.string(),
+  /** The forge account's name, for the CLIs' config. */
+  account: z.string().optional(),
+  apiHost: z.string().optional(),
+  expiresAt: z.string().optional(),
+});
+export type EnvironmentForgeToken = z.infer<typeof EnvironmentForgeToken>;
+export const EnvironmentForgeTokens = z.object({ items: z.array(EnvironmentForgeToken) });

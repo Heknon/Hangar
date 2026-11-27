@@ -80,6 +80,32 @@ const UserProviders = z.strictObject({
   networkProfiles: KubernetesConfig.shape.networkProfiles,
 });
 
+const ForgeOAuth = z
+  .strictObject({
+    clientId: z.string().min(1),
+    clientSecret: z.string().optional(),
+    /** Name of the environment variable holding the client secret. */
+    clientSecretEnv: z.string().optional(),
+    /** Defaults: GitLab `api write_repository`, GitHub `repo read:org workflow`. */
+    scopes: z.array(z.string()).optional(),
+    authorizeUrl: z.url().optional(),
+    tokenUrl: z.url().optional(),
+  })
+  .refine((o) => o.clientSecret !== undefined || o.clientSecretEnv !== undefined, "oauth needs clientSecret or clientSecretEnv");
+
+/** A GitLab or GitHub instance users connect their accounts to. */
+export const ForgeConfig = z.strictObject({
+  host: z
+    .string()
+    .regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/, "a lowercase hostname, optionally with :port"),
+  kind: z.enum(["gitlab", "github"]),
+  label: z.string().optional(),
+  /** Defaults: `https://<host>/api/v4` (GitLab), `https://api.github.com` (github.com), `https://<host>/api/v3` (GitHub Enterprise). */
+  apiUrl: z.url().optional(),
+  oauth: ForgeOAuth.optional(),
+});
+export type ForgeConfig = z.infer<typeof ForgeConfig>;
+
 const Base64Key = z.string().refine((v) => Buffer.from(v, "base64").length === 32, "must be 32 bytes, base64-encoded");
 
 const ProviderConfig = z.union([
@@ -141,6 +167,10 @@ export const BrokerConfig = z.strictObject({
     allowInsecureTls: false,
     networkProfiles: {},
   }),
+  /** Forges users connect accounts to; environments then get fresh tokens for them. */
+  forges: z.array(ForgeConfig).default([]).refine((f) => new Set(f.map((x) => x.host)).size === f.length, "forge hosts must be unique"),
+  /** The broker URL environments reach for their forge tokens; defaults to publicUrl. */
+  environmentBrokerUrl: z.url().optional(),
   /** Base images the console's builder offers to everyone. */
   images: z.array(z.strictObject({ ref: z.string().min(1), label: z.string().min(1), description: z.string().optional(), defaultUser: z.string().optional() })).default([]),
   /** The web console; `dir` defaults to apps/web/dist in this repository when it exists. */

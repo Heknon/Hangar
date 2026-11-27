@@ -15,7 +15,7 @@ describe("migrations", () => {
        values ('env-old', 'shared', 'local', 'alice', 'r1', 'h', '{}', '[]', '{}', 'ready', now(), now(), '2h', '7d')`,
     );
 
-    expect(await migrate(db)).toEqual([2]);
+    expect(await migrate(db)).toEqual([2, 3]);
     const { rows } = await db.query<{ env_id: string; idle_timeout: string; ttl: string | null }>("select * from environments");
     expect(rows).toMatchObject([{ env_id: "env-old", idle_timeout: "2h", ttl: null }]);
     expect(Object.keys(rows[0]!)).not.toContain("max_lifetime");

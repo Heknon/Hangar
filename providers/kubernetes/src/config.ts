@@ -68,6 +68,11 @@ export const KubernetesConfig = z.strictObject({
     podSelector: { "k8s-app": "kube-dns" },
     ports: [53],
   }),
+  /** How long start waits for a suspending Sandbox's pod to go before setting it Running again. */
+  suspendTimeoutSeconds: z.number().positive().default(120),
+  suspendPollMs: z.number().int().positive().default(1000),
+  /** Egress every environment gets regardless of network profile, e.g. the broker for forge tokens. */
+  brokerEgress: z.array(z.strictObject({ cidr: z.string().regex(CIDR, "expected a CIDR like 10.0.0.0/8"), ports: z.array(z.number().int().min(1).max(65535)).default([]) })).default([]),
   /** Fallback ws ports by runtime name, used when bootstrap.json cannot be read. */
   runtimePorts: z.record(z.string(), z.number().int()).default({}),
 });
