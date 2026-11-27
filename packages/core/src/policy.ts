@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { HangarError, OS_ECOSYSTEMS, Policy, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
+import { HangarError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
 import { joinInstructions, operatorInstructions } from "./instructions.ts";
 import { parseOrThrow } from "./parse.ts";
 import { globAny, parseDuration, parseSize } from "./util.ts";
@@ -145,6 +145,10 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
     if (!globAny(policy.forges.allow, host)) deny("customizations.hangar.forges", `forge ${host} is not allowed by policy`);
   }
 
+  // The volume is policy's to describe: whatever a layer wrote there is replaced.
+  delete hangar.volume;
+  if (hangar.storage !== undefined) hangar.volume = resolveVolume(hangar.storage, hangar.template, policy, context.user);
+
   const operator = operatorEnvironment(policy, hangar.packages);
   delete hangar.packages;
   if (operator) hangar.operator = operator;
@@ -161,6 +165,25 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
     ...spec,
     ...(Object.keys(hostRequirements).length ? { hostRequirements } : {}),
     customizations: { ...spec.customizations, hangar },
+  };
+}
+
+/** The volume a spec's `storage` names, keyed for its scope. */
+function resolveVolume(name: string, template: string | undefined, policy: Policy, user: string): ResolvedVolume {
+  const path = "customizations.hangar.storage";
+  const volume = policy.storage[name];
+  if (!volume) return deny(path, `storage volume ${name} is not defined by policy`);
+  if (!volume.allow.includes("*") && !volume.allow.includes(user)) deny(path, `user ${user} may not use storage volume ${name}`);
+  if (volume.scope === "template" && template === undefined) deny(path, `storage volume ${name} is shared per template, and this environment has none`);
+  if (volume.size !== undefined) parseSize(volume.size);
+  const key = volume.scope === "template" ? template : volume.scope === "user" ? user : undefined;
+  return {
+    name,
+    scope: volume.scope,
+    ...(key ? { key } : {}),
+    ...(volume.size ? { size: volume.size } : {}),
+    access: volume.access,
+    ...(volume.class ? { class: volume.class } : {}),
   };
 }
 

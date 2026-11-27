@@ -114,6 +114,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
     if (method === "GET" && path === "/v1/secrets") return sendJson(res, 200, { items: broker.secrets(user) });
     if (method === "GET" && path === "/v1/network-profiles") return sendJson(res, 200, { items: broker.networkProfiles() });
+    if (method === "GET" && path === "/v1/storage-volumes") return sendJson(res, 200, { items: broker.storageVolumes(user) });
     if (method === "GET" && path === "/v1/environments/events") return streamAll(broker, user, req, res, options.eventPollMs);
     if (method === "POST" && path === "/v1/hello") return sendJson(res, 200, await broker.hello(user, await readJson(req)));
     if (method === "POST" && path === "/v1/specs:preview") return sendJson(res, 200, await broker.previewSpec(user, await readJson(req)));

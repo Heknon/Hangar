@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ArtifactoryPolicy } from "./packages.ts";
-import { Duration } from "./spec.ts";
+import { Duration, StorageScope } from "./spec.ts";
 
 const Glob = z.string();
 
@@ -20,6 +20,22 @@ export const Policy = z.strictObject({
       z.strictObject({
         /** env:NAME, file:/path, user:<provider> (per-user credential), or vault:<path>#<key>. */
         from: z.string(),
+        allow: z.array(z.string()).default(["*"]),
+      }),
+    )
+    .default({}),
+  /**
+   * Named storage volumes a spec's `customizations.hangar.storage` may pick. `exclusive` (ReadWriteOnce)
+   * volumes take one running environment at a time; `shared` (ReadWriteMany) need a storage class that supports it.
+   */
+  storage: z
+    .record(
+      z.string().regex(/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/, "volume names are lowercase letters, digits and dashes, at most 32"),
+      z.strictObject({
+        scope: StorageScope.default("environment"),
+        size: z.string().optional(),
+        access: z.enum(["exclusive", "shared"]).default("exclusive"),
+        class: z.string().optional(),
         allow: z.array(z.string()).default(["*"]),
       }),
     )

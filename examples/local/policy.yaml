@@ -9,6 +9,9 @@ mcp:
   allowStdio: ["/opt/**"]
 skills:
   allow: ["oci://**", "git+https://**"]
+# Named volumes templates can pick with customizations.hangar.storage. Shared scopes need kubernetes.
+storage:
+  scratch: { scope: environment, size: 20gb }
 limits:
   # Longer idleTimeout/ttl in specs are clamped to maxIdleTimeout/maxTtl, like resources.
   perEnv: { cpus: 4, memory: "8gb", maxIdleTimeout: 8h, maxTtl: 30d }

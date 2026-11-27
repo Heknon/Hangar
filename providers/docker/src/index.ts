@@ -16,7 +16,7 @@ import {
   type Status,
 } from "@hangar/protocol";
 import { parseSize } from "@hangar/core";
-import { bootstrapProblem, boundDiagnostics, defineProvider, latest, problem, readyStatus, type Provider } from "@hangar/provider-kit";
+import { bootstrapProblem, boundDiagnostics, defineProvider, latest, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
 
@@ -524,6 +524,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
     create: async (request) => {
       const { requestId, owner, spec } = request;
+      refuseSharedVolume(spec, "docker");
       const envId = `env-${sha256(`${owner}\0${requestId}`).slice(0, 12)}`;
       const inFlight = pending.get(envId);
       if (inFlight && !inFlight.cancelled) return { envId, state: pendingStatus(inFlight).state };

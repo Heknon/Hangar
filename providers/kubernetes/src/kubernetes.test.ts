@@ -502,3 +502,78 @@ describe("restart with graceful pod shutdown", () => {
     await expect(client.call("start", { envId })).rejects.toMatchObject({ code: "backend_unavailable", retryable: true });
   });
 });
+
+describe("storage volumes", () => {
+  const fake = new FakeKubeApi();
+  let url = "";
+  simulateCluster(fake);
+  beforeAll(async () => {
+    url = await fake.listen();
+  });
+  afterAll(() => fake.close());
+  const client = () => inProcessClient(kubernetesProvider({ config: baseConfig, client: kubeClient({ server: url, token: fake.token }) }));
+  /** What policy writes after resolving `storage`. */
+  const onVolume = (volume: Record<string, unknown>, template = "python"): ResolvedSpec => {
+    const s = resolveSpec({ defaults: spec(), template: { name: template, spec: {} } }).spec;
+    return { ...s, customizations: { ...s.customizations, hangar: { ...s.customizations.hangar, storage: volume.name as string, volume: volume as never } } };
+  };
+  const podOf = (envId: string) => fake.objects.get(`${paths.pods(NS)}/hangar-${envId}`)!;
+  const mounts = (envId: string) => (podOf(envId).spec as { containers: { volumeMounts: { name: string; subPath?: string }[] }[] }).containers[0]!.volumeMounts.filter((m) => m.name === DISK);
+  const claimOf = (envId: string) => ((podOf(envId).spec as { volumes: { name: string; persistentVolumeClaim?: { claimName: string } }[] }).volumes.find((v) => v.name === DISK)!.persistentVolumeClaim!.claimName);
+
+  it("a shared (RWX) volume per template: environments share one claim, each in its own directory, and warm pools stay out of it", async () => {
+    const c = client();
+    const shared = onVolume({ name: "team-cache", scope: "template", key: "python", size: "200gb", access: "shared", class: "cephfs" });
+    const a = await c.call("create", { requestId: "tpl-a", owner: "alice", spec: shared, specHash: "h" });
+    const b = await c.call("create", { requestId: "tpl-b", owner: "bob", spec: shared, specHash: "h" });
+    expect(claimOf(a.envId)).toBe(claimOf(b.envId));
+    expect(mounts(a.envId).map((m) => m.subPath)).toEqual([`envs/${a.envId}/workspace`, `envs/${a.envId}/home`]);
+    expect(mounts(b.envId).map((m) => m.subPath)).toEqual([`envs/${b.envId}/workspace`, `envs/${b.envId}/home`]);
+    const claim = fake.objects.get(`${paths.pvcs(NS)}/${claimOf(a.envId)}`)!;
+    expect(claim.metadata.labels).toMatchObject({ "hangar.dev/role": "volume", "hangar.dev/volume": "team-cache", "hangar.dev/scope": "template" });
+    expect(claim.spec).toEqual({ accessModes: ["ReadWriteMany"], storageClassName: "cephfs", resources: { requests: { storage: "200000M" } } });
+    expect(fake.list(paths.pods(NS)).filter((p) => p.metadata.labels?.["hangar.dev/pool"])).toEqual([]);
+
+    // Deleting an environment removes its directory, never the volume.
+    await c.call("delete", { envId: a.envId });
+    expect(fake.objects.has(`${paths.pvcs(NS)}/${claimOf(b.envId)}`)).toBe(true);
+    const cleanup = fake.objects.get(`${paths.pods(NS)}/hangar-${a.envId}-cleanup`)!;
+    expect((cleanup.spec as { containers: { command: string[] }[] }).containers[0]!.command).toEqual(["/bin/sh", "-c", `rm -rf /volume/envs/${a.envId}/`]);
+    expect(cleanup.metadata.labels).toMatchObject({ "hangar.dev/role": "cleanup", "hangar.dev/cleanup-of": a.envId });
+    await c.call("delete", { envId: b.envId });
+  });
+
+  it("an exclusive (RWO) volume per user takes one running environment at a time", async () => {
+    const c = client();
+    const home = onVolume({ name: "user-home", scope: "user", key: "alice", size: "5gb", access: "exclusive" }, "dev");
+    const first = await c.call("create", { requestId: "home-1", owner: "alice", spec: home, specHash: "h" });
+    await untilReady(c, first.envId);
+    await expect(c.call("create", { requestId: "home-2", owner: "alice", spec: home, specHash: "h" })).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining(`environment ${first.envId} is using it`),
+    });
+    await c.call("stop", { envId: first.envId });
+    const second = await c.call("create", { requestId: "home-3", owner: "alice", spec: home, specHash: "h" });
+    expect(claimOf(second.envId)).toMatch(/^hangar-vol-user-home-[0-9a-f]{10}$/);
+    await expect(c.call("start", { envId: first.envId })).rejects.toMatchObject({ code: "conflict" });
+    await c.call("delete", { envId: second.envId });
+    await c.call("start", { envId: first.envId });
+    await c.call("delete", { envId: first.envId });
+  });
+
+  it("a volume of scope environment is still the environment's own disk, with the volume's size, class and access", async () => {
+    const c = client();
+    const { envId } = await c.call("create", { requestId: "own", owner: "alice", spec: onVolume({ name: "scratch", scope: "environment", size: "50gb", access: "shared", class: "fast-rwx" }, "dev"), specHash: "h" });
+    expect(claimOf(envId)).toBe(diskName(`hangar-${envId}`));
+    expect(mounts(envId).map((m) => m.subPath)).toEqual(["workspace", "home"]);
+    expect(fake.objects.get(`${paths.pvcs(NS)}/${diskName(`hangar-${envId}`)}`)!.spec).toEqual({ accessModes: ["ReadWriteMany"], storageClassName: "fast-rwx", resources: { requests: { storage: "50000M" } } });
+    await c.call("delete", { envId });
+    expect(fake.objects.has(`${paths.pvcs(NS)}/${diskName(`hangar-${envId}`)}`)).toBe(false);
+  });
+
+  it("refuses a volume with persistent: false", async () => {
+    const s = onVolume({ name: "user-home", scope: "user", key: "alice", access: "exclusive" }, "dev");
+    s.customizations.hangar.lifecycle = { persistent: false };
+    await expect(client().call("create", { requestId: "np", owner: "alice", spec: s, specHash: "h" })).rejects.toMatchObject({ code: "invalid_spec" });
+  });
+});

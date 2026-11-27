@@ -166,6 +166,8 @@ describe("broker over HTTP", () => {
 
     expect((await t.alice("GET", "/v1/secrets")).body).toEqual({ items: [{ name: "gitlab-token", from: "user" }] });
     expect((await t.alice("GET", "/v1/network-profiles")).body).toEqual({ items: [{ name: "restricted", default: true }, { name: "open", default: false }] });
+    expect((await t.alice("GET", "/v1/storage-volumes")).body).toEqual({ items: [{ name: "user-home", scope: "user", access: "exclusive", size: "5gb" }] });
+    expect((await t.bob<Items<{ name: string }>>("GET", "/v1/storage-volumes")).body.items.map((v) => v.name)).toEqual(["user-home", "bob-only"]);
   });
 
   it("rejects missing and invalid credentials", async () => {

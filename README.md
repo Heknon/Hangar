@@ -160,6 +160,19 @@ A repo opts in with a standard devcontainer file at `.hangar/devcontainer.json` 
 
 `{ "image": "…" }` on its own is a valid spec; everything else comes from the operator's default template. Unknown keys under `customizations.hangar` fail loudly instead of being ignored.
 
+### Storage
+
+By default every environment gets a disk of its own, deleted with it. Policy can also define named volumes, and templates pick one with `customizations.hangar.storage`. A volume's `scope` says who shares it: `environment` (a disk of its own, with the volume's size and class), `template` (every environment of that template) or `user` (every environment of that user, whichever template, so several templates can share one home). Environments on a shared volume each get their own directory in it.
+
+```yaml
+# policy.yaml
+storage:
+  user-home:  { scope: user, size: 5gb }                                        # one at a time (ReadWriteOnce)
+  team-cache: { scope: template, size: 200gb, access: shared, class: cephfs }   # concurrent (ReadWriteMany)
+```
+
+`exclusive` volumes (the default) take one running environment at a time; a second gets a clear `conflict` until the first stops. Deleting an environment removes its directory from a shared volume, never the volume itself. Shared scopes need the kubernetes provider; the others refuse them. See [docs/architecture.md](docs/architecture.md#storage-volumes).
+
 ### Forges
 
 Users connect their GitLab and GitHub accounts once, on the console's Account page (OAuth, or a personal access token). Every environment then gets fresh tokens for them: the repo clones as the user, and `git push`, `gh`, `glab` and T3 Code's pull requests, issues and CI work immediately, across several forge hosts. The operator lists the forges in `broker.yaml`:

@@ -224,6 +224,26 @@ NetworkPolicy is written first, so the pod is never unselected. Inputs reach a c
 `exec`. A miss (no ready pod) falls back to a cold pod, and every create tops the pool up. A stopped
 warm environment restarts as an ordinary pod on the same disk.
 
+## Storage volumes
+
+`policy.storage` names volumes; a spec picks one with `customizations.hangar.storage` (lockable, like
+any template field). Policy resolves the name into `customizations.hangar.volume`, which no layer can
+write (policy replaces it): the volume's `scope`, its `key` (the template name for `template`, the
+user for `user`), `size`, `access` (`exclusive` = ReadWriteOnce, `shared` = ReadWriteMany) and storage
+`class`. Providers only ever see the resolved volume.
+
+On Kubernetes, a `template` or `user` volume is one PersistentVolumeClaim per volume and key
+(`hangar-vol-<name>-<hash(key)>`, labelled `hangar.dev/role=volume`); each environment mounts
+`envs/<envId>/workspace` and `envs/<envId>/home` from it. Before starting an environment on an
+exclusive volume the provider looks for another environment's live pod carrying the claim in
+`hangar.dev/volume`, and refuses with `conflict` naming it. Templates on a shared volume never use warm
+pools, whose pods bring a disk of their own. Deleting an environment runs a short cleanup pod (the
+bundle image, `rm -rf envs/<envId>/`) and keeps the claim: shared volumes outlive their environments,
+and operators remove them. `scope: environment` is an ordinary per-environment disk with the volume's
+size, class and access. A volume implies persistence, so `lifecycle.persistent: false` with a volume is
+`invalid_spec`. Providers whose disks are per environment (docker, ssh, devpod) refuse shared scopes
+with `unsupported_field` rather than quietly giving each environment its own disk.
+
 ## Broker state, accounts and tokens
 
 All broker state lives in Postgres. Migrations are ordered code in `apps/broker`, each applied once in

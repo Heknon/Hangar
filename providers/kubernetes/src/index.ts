@@ -19,6 +19,10 @@ import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./ku
 import {
   ANNOTATION,
   DELIVERED,
+  cleanupPod,
+  diskPlan,
+  volumeClaim,
+  type DiskMount,
   LABEL,
   MAIN,
   RUN_DIR,
@@ -272,10 +276,10 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
   const specOf = (env: Env): ResolvedSpec => (JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8")) as InputsFile).spec;
 
   /** A pod of the environment's own (every start after a stop, and the cold path), mounting its inputs Secret and disk. */
-  const createEnvPod = async (envId: string, owner: string, spec: ResolvedSpec, disk: string | undefined) => {
-    const labels = { ...envLabels(envId, owner), [LABEL.role]: "environment" };
+  const createEnvPod = async (envId: string, owner: string, spec: ResolvedSpec, disk: DiskMount | undefined) => {
+    const labels = { ...envLabels(envId, owner), [LABEL.role]: "environment", ...(disk?.subPathPrefix ? { [LABEL.volume]: disk.claimName } : {}) };
     try {
-      await createOrKeep(paths.pods(ns), podManifest(objectName(envId), labels, spec, config, { inputsSecret: inputsSecretName(envId), ...(disk ? { disk: { claimName: disk } } : {}) }));
+      await createOrKeep(paths.pods(ns), podManifest(objectName(envId), labels, spec, config, { inputsSecret: inputsSecretName(envId), ...(disk ? { disk } : {}) }));
     } catch (error) {
       // Admission (quota, SCC, PodSecurity) refused the pod: keep the reason on the anchor for status to explain.
       // An RBAC denial is the operator's to fix and fails the call.
@@ -283,6 +287,22 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const reason = error.message.replace(/^kubernetes RBAC denied POST [^:]+: /, "");
       await annotate(envId, { [ANNOTATION.podError]: reason });
     }
+  };
+
+  /** An exclusive (ReadWriteOnce) shared volume takes one running environment at a time. */
+  const assertVolumeFree = async (claim: string, envId: string) => {
+    const users = (await listBy(paths.pods(ns), `${LABEL.volume}=${claim}`)).filter(
+      (p) => p.metadata.labels?.[LABEL.envId] !== envId && !p.metadata.deletionTimestamp && !isPodDone(p),
+    );
+    const other = users[0]?.metadata.labels?.[LABEL.envId];
+    if (other) throw new HangarError("conflict", `storage volume ${claim} is exclusive and environment ${other} is using it; stop that environment first, or ask the operator for a shared volume`);
+  };
+
+  /** Shared volumes are not deleted with an environment: a short pod removes the environment's directory from it. */
+  const cleanUpShared = async (envId: string, claim: string) => {
+    const done = (await listBy(paths.pods(ns), `${LABEL.role}=cleanup`)).filter(isPodDone);
+    await Promise.all(done.filter((p) => (p.status as { phase?: string }).phase === "Succeeded").map((p) => remove(`${paths.pods(ns)}/${p.metadata.name}`)));
+    await createOrKeep(paths.pods(ns), cleanupPod(envId, claim, config));
   };
 
   /** Keep `replicas` warm pods of this template and shape; drop those of an older shape and any that finished. */
@@ -356,6 +376,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         return { envId, state: (await observeEnv(existing)).observed.state };
       }
       const { persistent } = podInputs(resolved, config);
+      const plan = diskPlan(resolved, objectName(envId), envId);
       const id: EnvIdentity = { envId, owner, requestId, specHash, labels, runtimes };
       const childLabels = envLabels(envId, owner);
       const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
@@ -366,22 +387,34 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const template = resolved.customizations.hangar.template;
       const pool = template === undefined ? undefined : config.warmPools[template];
       const shape = shapeHash(resolved, config);
-      const claimed = template !== undefined && pool ? await claimWarm(poolName(template, shape), envId, owner, persistent) : undefined;
+      // Warm pods bring a disk of their own: a template on a shared volume always starts cold.
+      const warm = template !== undefined && pool !== undefined && !plan?.shared;
+      if (plan?.shared) {
+        await createOrKeep(paths.pvcs(ns), volumeClaim(plan.claim, resolved, config));
+        if (plan.exclusive) await assertVolumeFree(plan.claim, envId);
+      }
+      const claimed = warm ? await claimWarm(poolName(template, shape), envId, owner, persistent) : undefined;
       const podName = claimed ?? objectName(envId);
-      const disk = persistent ? diskName(podName) : undefined;
-      const annotations: Record<string, string> = { [ANNOTATION.pod]: podName, [ANNOTATION.desired]: "running", ...(disk ? { [ANNOTATION.disk]: disk } : {}), ...(claimed ? { [ANNOTATION.delivery]: "exec" } : {}) };
+      const disk: DiskMount | undefined = plan?.shared ? { claimName: plan.claim, subPathPrefix: plan.prefix! } : persistent ? { claimName: diskName(podName) } : undefined;
+      const annotations: Record<string, string> = {
+        [ANNOTATION.pod]: podName,
+        [ANNOTATION.desired]: "running",
+        ...(disk ? { [ANNOTATION.disk]: disk.claimName } : {}),
+        ...(disk?.subPathPrefix ? { [ANNOTATION.diskPrefix]: disk.subPathPrefix } : {}),
+        ...(claimed ? { [ANNOTATION.delivery]: "exec" } : {}),
+      };
 
       const secretPath = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
       const secret = inputsSecret(id, inputs, config, annotations);
       if (!(await createOrKeep(paths.secrets(ns), secret))) await kube.request("PUT", `${secretPath}?fieldValidation=Strict`, secret);
 
       if (!claimed) {
-        if (disk) await createOrKeep(paths.pvcs(ns), diskClaim(disk, resolved, config, childLabels));
+        if (disk && !disk.subPathPrefix) await createOrKeep(paths.pvcs(ns), diskClaim(disk.claimName, resolved, config, childLabels));
         await createEnvPod(envId, owner, resolved, disk);
       }
       // Top the pool up, replacing the pod just claimed (or warming it for the next create after a miss).
       // Best effort: a full quota or a slow API must not fail the create the pool exists to speed up.
-      if (template !== undefined && pool) await fillPool(template, shape, resolved, pool.replicas, persistent).catch(() => undefined);
+      if (warm) await fillPool(template, shape, resolved, pool.replicas, persistent).catch(() => undefined);
       return { envId, state: "pending" };
     },
 
@@ -399,8 +432,11 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         if (env.pod && !env.pod.metadata.deletionTimestamp) await remove(`${paths.pods(ns)}/${env.podName}`);
         await untilPodGone(env);
         const owner = identity(env).owner;
+        const prefix = env.anchor.metadata.annotations?.[ANNOTATION.diskPrefix];
+        const spec = specOf(env);
+        if (env.disk && prefix && spec.customizations.hangar.volume?.access === "exclusive") await assertVolumeFree(env.disk, envId);
         await annotate(envId, { [ANNOTATION.pod]: objectName(envId), [ANNOTATION.desired]: "running", [ANNOTATION.delivery]: null, [ANNOTATION.podError]: null });
-        await createEnvPod(envId, owner, specOf(env), env.disk);
+        await createEnvPod(envId, owner, spec, env.disk ? { claimName: env.disk, ...(prefix ? { subPathPrefix: prefix } : {}) } : undefined);
       }
       return { state: (await status(envId)).state };
     },
@@ -416,7 +452,9 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const env = await findEnv(envId);
       const selector = `${LABEL.envId}=${envId}`;
       const [pods, disks] = await Promise.all([listBy(paths.pods(ns), selector), listBy(paths.pvcs(ns), selector)]);
-      const kept = keepDisk ? env?.disk : undefined;
+      const sharedDisk = env?.anchor.metadata.annotations?.[ANNOTATION.diskPrefix] ? env.disk : undefined;
+      // A shared volume is never the environment's to delete: only its directory goes, unless the disk is kept.
+      const kept = keepDisk && !sharedDisk ? env?.disk : undefined;
       if (kept) {
         // Kept disks leave the environment: no env-id label, so nothing sweeps them, but still marked as Hangar's.
         await kube.request("PATCH", `${paths.pvcs(ns)}/${kept}`, { metadata: { labels: { [LABEL.envId]: null, "hangar.dev/kept-from": envId } } }, MERGE).catch((error: unknown) => {
@@ -430,6 +468,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         remove(`${paths.services(ns)}/${objectName(envId)}`),
         remove(`${paths.networkPolicies(ns)}/${objectName(envId)}`),
       ]);
+      if (sharedDisk && !keepDisk) await cleanUpShared(envId, sharedDisk);
       return { state: "deleted" as const };
     },
 

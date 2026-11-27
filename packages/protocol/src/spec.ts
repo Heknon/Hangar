@@ -45,6 +45,25 @@ export const Lifecycle = z
     path: ["ttl"],
   });
 
+/** Who shares one volume: each environment its own, every environment of a template, or every environment of a user. */
+export const StorageScope = z.enum(["environment", "template", "user"]);
+export type StorageScope = z.infer<typeof StorageScope>;
+
+/**
+ * A storage volume after policy resolved the spec's `storage` name: what the provider builds. Environments
+ * of one `key` share the volume, each in `envs/<envId>/`; `exclusive` volumes take one environment at a time.
+ */
+export const ResolvedVolume = z.strictObject({
+  name: z.string().min(1),
+  scope: StorageScope,
+  /** The template name or the user for shared scopes; absent for `environment`. */
+  key: z.string().min(1).optional(),
+  size: z.string().optional(),
+  access: z.enum(["exclusive", "shared"]),
+  class: z.string().optional(),
+});
+export type ResolvedVolume = z.infer<typeof ResolvedVolume>;
+
 export const HangarCustomizations = z.strictObject({
   schemaVersion: z.literal(1).optional(),
   template: z.string().optional(),
@@ -59,6 +78,10 @@ export const HangarCustomizations = z.strictObject({
   skills: z.array(z.string()).optional(),
   /** Forge hosts whose tokens the environment receives; omitted means every connected forge policy allows. */
   forges: z.array(z.string().min(1)).optional(),
+  /** A storage volume policy defines, for the workspace and home directory; omitted means a disk of the environment's own. */
+  storage: z.string().min(1).optional(),
+  /** Set by policy from `storage`, never by a layer: what the provider mounts. */
+  volume: ResolvedVolume.optional(),
   /** Per-ecosystem default Artifactory repository, within policy's `artifactory.allowRepos`. */
   packages: PackageOverrides.optional(),
   /**

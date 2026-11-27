@@ -22,8 +22,12 @@ export const LABEL = {
   shape: "hangar.dev/shape",
   /** On warm pods and their disks until an environment claims them. */
   pool: "hangar.dev/pool",
-  /** `environment`, `disk` or `pool`: what a managed object is for. */
+  /** `environment`, `disk`, `volume`, `pool` or `cleanup`: what a managed object is for. */
   role: "hangar.dev/role",
+  /** On an environment's pod: the claim it mounts, so exclusive volumes can tell they are busy. */
+  volume: "hangar.dev/volume",
+  /** On a cleanup pod: the environment whose directory it removes from a shared volume. */
+  cleanupOf: "hangar.dev/cleanup-of",
 } as const;
 
 export const ANNOTATION = {
@@ -36,6 +40,8 @@ export const ANNOTATION = {
   pod: "hangar.dev/pod",
   /** The environment's PersistentVolumeClaim, when it is persistent. */
   disk: "hangar.dev/disk",
+  /** The environment's directory on a shared volume, e.g. `envs/env-abc/`. */
+  diskPrefix: "hangar.dev/disk-prefix",
   /** `running` or `stopped`: what the last start or stop asked for. */
   desired: "hangar.dev/desired",
   /** `exec` when the current pod receives inputs.json through exec (a claimed warm pod). */
@@ -100,9 +106,28 @@ export function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
     workspaceFolder: spec.workspaceFolder ?? "/workspace",
     remoteUser: spec.remoteUser,
     // Persistent unless the spec opts out: an idle stop must not wipe the workspace and the harness's state.
-    persistent: hangar.lifecycle?.persistent !== false,
+    persistent: hangar.lifecycle?.persistent !== false || hangar.volume !== undefined,
     network: profileName,
+    volume: hangar.volume,
   };
+}
+
+/** A shared volume's claim: one per volume name and scope key. */
+export const volumeClaimName = (name: string, key: string) => `hangar-vol-${name}-${sha256(key).slice(0, 10)}`;
+export const envPrefix = (envId: string) => `envs/${envId}/`;
+
+/** Where an environment's disk lives: a claim of its own, or its directory on a shared volume. */
+export function diskPlan(spec: ResolvedSpec, podName: string, envId: string): { claim: string; prefix?: string; shared: boolean; exclusive: boolean } | undefined {
+  const hangar = spec.customizations.hangar;
+  if (hangar.lifecycle?.persistent === false && hangar.volume) {
+    throw new HangarError("invalid_spec", "a storage volume keeps the workspace across stops; it cannot be combined with lifecycle.persistent: false", { path: "customizations.hangar.storage" });
+  }
+  const volume = hangar.volume;
+  if (volume && volume.scope !== "environment") {
+    return { claim: volumeClaimName(volume.name, volume.key ?? ""), prefix: envPrefix(envId), shared: true, exclusive: volume.access === "exclusive" };
+  }
+  if (hangar.lifecycle?.persistent === false) return undefined;
+  return { claim: diskName(podName), shared: false, exclusive: false };
 }
 
 /** The pod shape hash: one warm pool per Hangar template × shape. */
@@ -224,15 +249,62 @@ export function pod(name: string, labels: Record<string, string>, spec: Resolved
 }
 
 export function diskClaim(name: string, spec: ResolvedSpec, config: KubernetesConfig, labels: Record<string, string>): KubeObject {
-  const storage = spec.hostRequirements?.storage ?? config.defaultStorage;
+  const volume = spec.customizations.hangar.volume;
+  const storage = volume?.size ?? spec.hostRequirements?.storage ?? config.defaultStorage;
+  const storageClass = volume?.class ?? config.storageClass;
   return {
     apiVersion: "v1",
     kind: "PersistentVolumeClaim",
     metadata: { name, namespace: config.namespace, labels: { ...labels, [LABEL.role]: "disk" } },
     spec: {
-      accessModes: ["ReadWriteOnce"],
-      ...(config.storageClass ? { storageClassName: config.storageClass } : {}),
+      accessModes: [volume?.access === "shared" ? "ReadWriteMany" : "ReadWriteOnce"],
+      ...(storageClass ? { storageClassName: storageClass } : {}),
       resources: { requests: { storage: quantity(storage) } },
+    },
+  };
+}
+
+/** A volume shared by every environment of a template or a user. It outlives them: operators remove it. */
+export function volumeClaim(name: string, spec: ResolvedSpec, config: KubernetesConfig): KubeObject {
+  const volume = spec.customizations.hangar.volume!;
+  const claim = diskClaim(name, spec, config, { [LABEL.managed]: "true" });
+  return {
+    ...claim,
+    metadata: {
+      ...claim.metadata,
+      labels: { [LABEL.managed]: "true", [LABEL.role]: "volume", [LABEL.volume]: volume.name, "hangar.dev/scope": volume.scope },
+      annotations: { "hangar.dev/scope-key": volume.key ?? "" },
+    },
+  };
+}
+
+/** Removes one environment's directory from a shared volume, then exits. Uses the bundle image, which has a shell. */
+export function cleanupPod(envId: string, claim: string, config: KubernetesConfig): KubeObject {
+  const restricted = config.restricted;
+  const security = restricted
+    ? { runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, seccompProfile: { type: "RuntimeDefault" } }
+    : { runAsUser: 0, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"], add: ["DAC_OVERRIDE", "FOWNER"] } };
+  return {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name: `${objectName(envId)}-cleanup`, namespace: config.namespace, labels: { [LABEL.managed]: "true", [LABEL.role]: "cleanup", [LABEL.cleanupOf]: envId } },
+    spec: {
+      automountServiceAccountToken: false,
+      enableServiceLinks: false,
+      restartPolicy: "OnFailure",
+      securityContext: { seccompProfile: { type: "RuntimeDefault" }, ...(restricted && config.runAsUser !== undefined ? { runAsUser: config.runAsUser } : {}) },
+      ...(config.imagePullSecrets.length ? { imagePullSecrets: config.imagePullSecrets.map((n) => ({ name: n })) } : {}),
+      containers: [
+        {
+          name: "cleanup",
+          image: config.bundleImage,
+          imagePullPolicy: config.bundleImagePullPolicy,
+          command: ["/bin/sh", "-c", `rm -rf /volume/${envPrefix(envId)}`],
+          securityContext: security,
+          volumeMounts: [{ name: "volume", mountPath: "/volume" }],
+        },
+      ],
+      volumes: [{ name: "volume", persistentVolumeClaim: { claimName: claim } }],
     },
   };
 }

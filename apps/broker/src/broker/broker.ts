@@ -440,6 +440,13 @@ export class Broker {
       .map(([name, secret]) => ({ name, from: secret.from.split(":")[0]! }));
   }
 
+  /** Storage volumes this user may name in `customizations.hangar.storage`. */
+  storageVolumes(user: Principal): { name: string; scope: string; access: string; size?: string }[] {
+    return Object.entries(this.policy.storage)
+      .filter(([, v]) => v.allow.includes("*") || v.allow.includes(user.id))
+      .map(([name, v]) => ({ name, scope: v.scope, access: v.access, ...(v.size ? { size: v.size } : {}) }));
+  }
+
   networkProfiles(): { name: string; default: boolean }[] {
     const fallback = defaultNetworkProfile(this.policy);
     return Object.keys(this.policy.networkProfiles).map((name) => ({ name, default: name === fallback }));
