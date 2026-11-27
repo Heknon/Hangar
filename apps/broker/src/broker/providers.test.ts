@@ -110,6 +110,11 @@ describe("user-defined providers", () => {
     expect(result.body.checks.slice(0, 2).map((c) => c.message)).toEqual(["reached the API server (Kubernetes v1.31.2)", "authenticated as system:serviceaccount:team-a:hangar"]);
     expect((await t.alice<ProviderView>("GET", "/v1/providers/team-a")).body.lastTest).toEqual(result.body);
 
+    const edited = await t.alice<ProviderTestResult>("POST", "/v1/providers/team-a:test", { ...input(), name: undefined, auth: undefined, namespace: "other" });
+    expect(edited.body.checks.find((c) => c.name === "namespace")).toMatchObject({ ok: false, message: "namespace other does not exist" });
+    expect(edited.body.checks.find((c) => c.name === "credentials")!.ok).toBe(true);
+    expect((await t.alice<ProviderView>("GET", "/v1/providers/team-a")).body.lastTest).toEqual(result.body);
+
     denied = new Set(["create pods/exec", "delete secrets"]);
     fake.objects.delete("/apis/agents.x-k8s.io/v1beta1");
     const partial = (await t.alice<ProviderTestResult>("POST", "/v1/providers:test", input({ namespace: "missing" }))).body;

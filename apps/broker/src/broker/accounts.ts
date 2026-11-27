@@ -28,6 +28,12 @@ export class FailureLimiter {
     this.#now = options.now ?? Date.now;
   }
 
+  /** Seconds until `key` may try again (0 when it is not blocked). */
+  retryAfter(key: string): number {
+    if (!this.blocked(key)) return 0;
+    return Math.max(1, Math.ceil((this.#failures.get(key)!.since + this.#windowMs - this.#now()) / 1000));
+  }
+
   blocked(key: string): boolean {
     const entry = this.#failures.get(key);
     if (!entry) return false;
@@ -136,7 +142,11 @@ export class Accounts {
       if (!backend) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
       const { username, password } = parseOrThrow(LoginRequest, body, "login");
       const key = `${username.toLowerCase()}\0${clientAddress}`;
-      if (this.#limiter.blocked(key)) throw new HangarError("quota_exceeded", "too many failed sign-ins; try again later", { retryable: false });
+      const retryAfterSeconds = this.#limiter.retryAfter(key);
+      if (retryAfterSeconds > 0) {
+        // The HTTP layer turns retryAfterSeconds into a Retry-After header.
+        throw Object.assign(new HangarError("quota_exceeded", `too many failed sign-ins; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
+      }
 
       const started = this.#now();
       let identity;

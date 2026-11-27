@@ -13,8 +13,8 @@ export interface HttpOptions {
   ui?: StaticHandler | undefined;
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
   res.end(JSON.stringify(body));
 }
 
@@ -80,6 +80,9 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const token = TOKEN_ROUTE.exec(path);
     if (token && method === "DELETE") return (await accounts.deleteToken(user, decodeURIComponent(token[1]!)), sendJson(res, 200, {}));
 
+    if (method === "GET" && path === "/v1/secrets") return sendJson(res, 200, { items: broker.secrets(user) });
+    if (method === "GET" && path === "/v1/network-profiles") return sendJson(res, 200, { items: broker.networkProfiles() });
+    if (method === "GET" && path === "/v1/environments/events") return streamAll(broker, user, req, res, options.eventPollMs);
     if (method === "POST" && path === "/v1/hello") return sendJson(res, 200, await broker.hello(user, await readJson(req)));
     if (method === "POST" && path === "/v1/specs:preview") return sendJson(res, 200, await broker.previewSpec(user, await readJson(req)));
 
@@ -117,7 +120,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const provider = PROVIDER_ROUTE.exec(path);
     if (provider) {
       const name = decodeURIComponent(provider[1]!);
-      if (method === "POST" && provider[2]) return sendJson(res, 200, await providers.test(user, name));
+      if (method === "POST" && provider[2]) return sendJson(res, 200, await providers.test(user, name, await readJson(req)));
       if (method === "GET" && !provider[2]) return sendJson(res, 200, await providers.get(user, name));
       if (method === "PUT" && !provider[2]) return sendJson(res, 200, await providers.update(user, name, await readJson(req)));
       if (method === "DELETE" && !provider[2]) return (await providers.delete(user, name), sendJson(res, 200, {}));
@@ -178,8 +181,9 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       await route(req, res);
     } catch (cause) {
       const error = HangarError.wrap(cause);
+      const retryAfter = (cause as { retryAfterSeconds?: unknown }).retryAfterSeconds;
       if (res.headersSent) res.end();
-      else sendJson(res, error.httpStatus, { error: error.toBody() });
+      else sendJson(res, error.httpStatus, { error: error.toBody() }, typeof retryAfter === "number" ? { "retry-after": String(retryAfter) } : {});
     }
   };
 }
@@ -191,6 +195,15 @@ async function streamEvents(broker: Broker, user: Principal, envId: string, req:
   req.on("close", () => abort.abort());
   res.on("close", () => abort.abort());
   await broker.watch(user, envId, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`), abort.signal, pollMs);
+  res.end();
+}
+
+async function streamAll(broker: Broker, user: Principal, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+  const abort = new AbortController();
+  req.on("close", () => abort.abort());
+  res.on("close", () => abort.abort());
+  await broker.watchAll(user, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`), abort.signal, pollMs);
   res.end();
 }
 

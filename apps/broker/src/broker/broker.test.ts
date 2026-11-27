@@ -73,6 +73,8 @@ async function lifecycle(provider?: ProviderClient) {
 
   const events = await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "ready");
   expect(events.at(-1)!.state).toBe("ready");
+  const detail = await t.alice<Environment & { spec: Spec }>("GET", `/v1/environments/${env.envId}`);
+  expect(detail.body.spec.image).toBe("registry.internal/python:3.12");
 
   const connected = await t.alice<ConnectResponse>("POST", `/v1/environments/${env.envId}:connect`);
   expect(connected.status).toBe(200);
@@ -110,6 +112,23 @@ describe("broker over HTTP", () => {
       }),
     ));
 
+  it("streams status for all of the caller's environments on one connection", async () => {
+    const t = await setup({ limits: { running: 5, total: 5 } });
+    const { body: one } = await t.alice<Environment>("POST", "/v1/environments", {});
+    const { body: two } = await t.alice<Environment>("POST", "/v1/environments", {});
+    await t.bob("POST", "/v1/environments", {});
+    const ready = new Set<string>();
+    const events = await readEvents(`${t.url}/v1/environments/events`, TOKENS.alice, (e) => {
+      if (e.state === "ready") ready.add(e.envId);
+      return ready.size === 2;
+    });
+    expect(new Set(events.map((e) => e.envId))).toEqual(new Set([one.envId, two.envId]));
+    const deleted = readEvents(`${t.url}/v1/environments/events`, TOKENS.alice, (e) => e.envId === one.envId && e.state === "deleted");
+    await new Promise((r) => setTimeout(r, 50));
+    await t.alice("DELETE", `/v1/environments/${one.envId}`);
+    expect((await deleted).at(-1)).toMatchObject({ envId: one.envId, state: "deleted" });
+  });
+
   it("answers CORS preflights so browser harnesses can call the API", async () => {
     const t = await setup();
     const preflight = await fetch(`${t.url}/v1/environments`, {
@@ -144,6 +163,9 @@ describe("broker over HTTP", () => {
 
     const templates = await t.alice<Items<Template>>("GET", "/v1/templates");
     expect(templates.body.items.map((x) => x.name)).toEqual(["default", "python"]);
+
+    expect((await t.alice("GET", "/v1/secrets")).body).toEqual({ items: [{ name: "gitlab-token", from: "user" }] });
+    expect((await t.alice("GET", "/v1/network-profiles")).body).toEqual({ items: [{ name: "restricted", default: true }, { name: "open", default: false }] });
   });
 
   it("rejects missing and invalid credentials", async () => {

@@ -144,11 +144,19 @@ export class Providers {
     });
   }
 
-  /** Tests a saved provider and stores the result. */
-  async test(user: Principal, name: string): Promise<ProviderTestResult> {
+  /**
+   * Tests a saved provider and stores the result. A non-empty body (a ProviderUpdate) tests unsaved
+   * edits instead, with the stored credential when it has no `auth`; that result is not stored.
+   */
+  async test(user: Principal, name: string, body: unknown = {}): Promise<ProviderTestResult> {
     return this.#audited(user.id, `providers.test:${name}`, async () => {
       this.#requireEnabled();
       const row = await this.#own(user, name);
+      const edits = body !== null && typeof body === "object" && Object.keys(body).length > 0;
+      if (edits) {
+        const input = parseOrThrow(ProviderUpdate, body, "provider");
+        return this.#test(this.#definition(input, input.auth ?? row.auth));
+      }
       const result = await this.#test(row);
       await this.#store.setProviderTest(user.id, name, result);
       return result;

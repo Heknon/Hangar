@@ -24,6 +24,7 @@ import {
 import {
   checkPolicy,
   checkUserLayer,
+  defaultNetworkProfile,
   loadPolicy,
   parseDuration,
   parseOrThrow,
@@ -370,6 +371,47 @@ export class Broker {
   }
 
   /**
+   * Like `watch`, for every environment `list` shows the user: emits each one when it changes, and
+   * once more as `deleted` when it disappears.
+   */
+  async watchAll(user: Principal, onChange: (env: Environment) => void, signal: AbortSignal, pollMs = 1000): Promise<void> {
+    const last = new Map<string, { json: string; env: Environment }>();
+    while (!signal.aborted) {
+      const envs = await this.list(user).catch(() => undefined);
+      if (envs) {
+        const seen = new Set<string>();
+        for (const env of envs) {
+          seen.add(env.envId);
+          const json = JSON.stringify(env);
+          if (last.get(env.envId)?.json !== json) onChange(env);
+          last.set(env.envId, { json, env });
+        }
+        for (const [envId, { env }] of last) {
+          if (seen.has(envId)) continue;
+          last.delete(envId);
+          onChange({ ...env, state: "deleted" });
+        }
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, pollMs);
+        signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+      });
+    }
+  }
+
+  /** Policy secrets this user may request: names and backend kinds only, never refs or values. */
+  secrets(user: Principal): { name: string; from: string }[] {
+    return Object.entries(this.policy.secrets)
+      .filter(([, secret]) => secret.allow.includes("*") || secret.allow.includes(user.id))
+      .map(([name, secret]) => ({ name, from: secret.from.split(":")[0]! }));
+  }
+
+  networkProfiles(): { name: string; default: boolean }[] {
+    const fallback = defaultNetworkProfile(this.policy);
+    return Object.keys(this.policy.networkProfiles).map((name) => ({ name, default: name === fallback }));
+  }
+
+  /**
    * Resolves `source` as the template layer over the operator defaults and the user's overrides,
    * then checks policy. Spec problems are reported in `error`, not thrown.
    */
@@ -528,7 +570,7 @@ export class Broker {
     if (state !== row.state) await this.store.setState(row.envId, state);
   }
 
-  #toEnvironment(row: EnvRow, status: Pick<Status, "state" | "phase" | "message">): Environment {
+  #toEnvironment(row: EnvRow, status: Pick<Status, "state" | "phase" | "message">): Environment & { spec: ResolvedSpec } {
     return {
       envId: row.envId,
       owner: row.owner,
@@ -542,6 +584,8 @@ export class Broker {
       runtimes: row.runtimes,
       provider: row.provider,
       ...(row.template ? { template: row.template } : {}),
+      // Beyond the contract's fields: the resolved spec, for the console's details view.
+      spec: row.spec,
     };
   }
 
