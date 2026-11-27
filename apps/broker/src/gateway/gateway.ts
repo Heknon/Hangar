@@ -1,0 +1,297 @@
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { request as httpsRequest } from "node:https";
+import type { Socket } from "node:net";
+import type { Duplex } from "node:stream";
+import type { TLSSocket } from "node:tls";
+import { createRemoteJWKSet, jwtVerify } from "jose";
+import { HangarError } from "@hangar/protocol";
+import { ENV_ID } from "../broker/broker.ts";
+
+export const TOKEN_COOKIE = "hangar_token";
+const TOKEN_PARAM = "hangar_token";
+const HOP_BY_HOP = ["connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"];
+const CLIENT_STRIPPED = ["x-hangar-assertion", "x-hangar-user", "x-hangar-token"];
+
+export interface GatewayOptions {
+  /** Where the broker serves `/.well-known/jwks.json` and `/v1/internal/activity`. */
+  brokerUrl: string;
+  /** Expected `iss`: the broker's public URL. */
+  issuer: string;
+  gatewaySecret: string;
+  /** Route `<envId>--<runtime>.<hostSuffix>` hosts without path rewriting. */
+  hostSuffix?: string | undefined;
+  idleTimeoutMs?: number;
+  activityIntervalMs?: number;
+  fetch?: typeof fetch;
+}
+
+interface Route {
+  envId: string;
+  runtime: string;
+  /** Path and query after the route prefix. */
+  rest: string;
+  cookiePath: string;
+}
+
+type TokenSource = "authorization" | "header" | "query" | "cookie";
+
+interface Verified {
+  token: string;
+  source: TokenSource;
+  user: string;
+  upstream: URL;
+  expiresAt: number;
+  /** The request path with `hangar_token` removed. */
+  rest: string;
+}
+
+export interface Gateway {
+  readonly server: Server;
+  flushActivity(): Promise<void>;
+  close(): Promise<void>;
+}
+
+function routeOf(req: IncomingMessage, hostSuffix: string | undefined): Route | undefined {
+  const url = req.url ?? "/";
+  const host = (req.headers.host ?? "").replace(/:\d+$/, "").toLowerCase();
+  if (hostSuffix && host.endsWith(`.${hostSuffix.toLowerCase()}`)) {
+    const label = host.slice(0, -(hostSuffix.length + 1));
+    const parts = label.split("--");
+    if (!label.includes(".") && parts.length === 2 && ENV_ID.test(parts[0]!) && parts[1]) {
+      return { envId: parts[0]!, runtime: parts[1], rest: url, cookiePath: "/" };
+    }
+    return undefined;
+  }
+  const match = /^\/e\/([^/?]+)\/([^/?]+)(\/[^?]*)?(\?.*)?$/.exec(url);
+  if (!match || !ENV_ID.test(match[1]!)) return undefined;
+  return { envId: match[1]!, runtime: match[2]!, rest: `${match[3] ?? "/"}${match[4] ?? ""}`, cookiePath: `/e/${match[1]}/${match[2]}/` };
+}
+
+function readCookie(header: string | undefined, name: string): string | undefined {
+  for (const part of (header ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return value.join("=");
+  }
+  return undefined;
+}
+
+function withoutCookie(header: string | undefined, name: string): string | undefined {
+  const kept = (header ?? "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part && part.split("=")[0] !== name);
+  return kept.length ? kept.join("; ") : undefined;
+}
+
+/** Token candidates in precedence order, and the request path with `hangar_token` removed. */
+function findTokens(req: IncomingMessage, rest: string): { candidates: { token: string; source: TokenSource }[]; rest: string } {
+  const url = new URL(rest, "http://gateway");
+  const query = url.searchParams.get(TOKEN_PARAM);
+  url.searchParams.delete(TOKEN_PARAM);
+  const header = req.headers["x-hangar-token"];
+  const found: [string | undefined, TokenSource][] = [
+    [/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1], "authorization"],
+    [typeof header === "string" ? header : undefined, "header"],
+    [query ?? undefined, "query"],
+    [readCookie(req.headers.cookie, TOKEN_COOKIE), "cookie"],
+  ];
+  return {
+    candidates: found.filter((c): c is [string, TokenSource] => !!c[0]).map(([token, source]) => ({ token, source })),
+    rest: `${url.pathname}${url.search}`,
+  };
+}
+
+function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, upgrade: boolean): IncomingHttpHeaders {
+  const headers: IncomingHttpHeaders = { ...req.headers };
+  for (const name of CLIENT_STRIPPED) delete headers[name];
+  if (!upgrade) for (const name of HOP_BY_HOP) delete headers[name];
+  if (verified.source === "authorization") delete headers.authorization;
+  const cookie = withoutCookie(req.headers.cookie, TOKEN_COOKIE);
+  if (cookie) headers.cookie = cookie;
+  else delete headers.cookie;
+  headers.host = target.host;
+  headers["x-forwarded-host"] = req.headers.host;
+  headers["x-forwarded-proto"] = forwardedProto(req);
+  headers["x-forwarded-for"] = [req.headers["x-forwarded-for"], req.socket.remoteAddress].filter(Boolean).join(", ");
+  headers["x-hangar-assertion"] = verified.token;
+  headers["x-hangar-user"] = verified.user;
+  return headers;
+}
+
+function forwardedProto(req: IncomingMessage): string {
+  const header = req.headers["x-forwarded-proto"];
+  if (typeof header === "string" && header) return header.split(",")[0]!.trim();
+  return (req.socket as TLSSocket).encrypted ? "https" : "http";
+}
+
+function targetUrl(upstream: URL, rest: string): URL {
+  const target = new URL(upstream);
+  target.protocol = upstream.protocol === "wss:" || upstream.protocol === "https:" ? "https:" : "http:";
+  const restUrl = new URL(rest, "http://gateway");
+  target.pathname = `${upstream.pathname.replace(/\/$/, "")}${restUrl.pathname}`;
+  target.search = restUrl.search;
+  return target;
+}
+
+const send = (url: URL) => (url.protocol === "https:" ? httpsRequest : httpRequest);
+
+function errorResponse(res: ServerResponse, error: HangarError): void {
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  res.writeHead(error.httpStatus, { "content-type": "application/json" });
+  res.end(JSON.stringify({ error: error.toBody() }));
+}
+
+function socketError(socket: Duplex, error: HangarError): void {
+  const body = JSON.stringify({ error: error.toBody() });
+  socket.end(
+    `HTTP/1.1 ${error.httpStatus} ${error.code}\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`,
+  );
+}
+
+/** A stateless reverse proxy for environment runtimes, authorized by the broker's short-lived JWTs. */
+export function createGateway(options: GatewayOptions): Gateway {
+  const brokerUrl = options.brokerUrl.replace(/\/$/, "");
+  const jwks = createRemoteJWKSet(new URL(`${brokerUrl}/.well-known/jwks.json`));
+  const idleTimeoutMs = options.idleTimeoutMs ?? 60 * 60_000;
+  const fetchImpl = options.fetch ?? fetch;
+  const active = new Set<string>();
+  const tunnels = new Set<Duplex>();
+
+  const verifyOne = async (token: string, route: Route) => {
+    const { payload } = await jwtVerify(token, jwks, { issuer: options.issuer, audience: route.envId, algorithms: ["ES256"] });
+    if (payload.runtime !== route.runtime) throw new Error(`token is for runtime ${String(payload.runtime)}`);
+    if (typeof payload.upstream !== "string" || typeof payload.sub !== "string") throw new Error("token lacks upstream or sub");
+    const upstream = new URL(payload.upstream);
+    if (!["ws:", "wss:", "http:", "https:"].includes(upstream.protocol)) throw new Error(`unsupported upstream ${upstream.protocol}`);
+    return { user: payload.sub, upstream, expiresAt: (payload.exp ?? 0) * 1000 };
+  };
+
+  /**
+   * The first candidate that verifies wins, so an app's own `Authorization` header does not shadow
+   * an `X-Hangar-Token`, query or cookie token; it is then passed upstream untouched.
+   */
+  const verify = async (req: IncomingMessage, route: Route): Promise<Verified> => {
+    const { candidates, rest } = findTokens(req, route.rest);
+    if (!candidates.length) throw new HangarError("unauthorized", "missing token");
+    let firstError: unknown;
+    for (const candidate of candidates) {
+      try {
+        return { ...candidate, rest, ...(await verifyOne(candidate.token, route)) };
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    throw new HangarError("unauthorized", `invalid token: ${firstError instanceof Error ? firstError.message : String(firstError)}`);
+  };
+
+  const onRequest = async (req: IncomingMessage, res: ServerResponse) => {
+    const route = routeOf(req, options.hostSuffix);
+    if (!route) {
+      if (req.url === "/healthz") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('{"ok":true}');
+      } else errorResponse(res, new HangarError("not_found", "no such route"));
+      return;
+    }
+    let verified: Verified;
+    try {
+      verified = await verify(req, route);
+    } catch (error) {
+      errorResponse(res, HangarError.wrap(error));
+      return;
+    }
+    active.add(route.envId);
+    const target = targetUrl(verified.upstream, verified.rest);
+    const upstreamReq = send(target)(target, { method: req.method, headers: upstreamHeaders(req, verified, target, false) }, (upstreamRes) => {
+      const headers = { ...upstreamRes.headers };
+      if (verified.source === "query") {
+        const maxAge = Math.max(0, Math.floor((verified.expiresAt - Date.now()) / 1000));
+        const secure = forwardedProto(req) === "https" ? "; Secure" : "";
+        const cookie = `${TOKEN_COOKIE}=${verified.token}; Path=${route.cookiePath}; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
+        headers["set-cookie"] = [...(headers["set-cookie"] ?? []), cookie];
+      }
+      res.writeHead(upstreamRes.statusCode ?? 502, headers);
+      upstreamRes.pipe(res);
+    });
+    upstreamReq.on("error", (error) => errorResponse(res, new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`)));
+    req.pipe(upstreamReq);
+  };
+
+  const onUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    socket.on("error", () => socket.destroy());
+    const route = routeOf(req, options.hostSuffix);
+    if (!route) return socketError(socket, new HangarError("not_found", "no such route"));
+    let verified: Verified;
+    try {
+      verified = await verify(req, route);
+    } catch (error) {
+      return socketError(socket, HangarError.wrap(error));
+    }
+    active.add(route.envId);
+    const target = targetUrl(verified.upstream, verified.rest);
+    const upstreamReq = send(target)(target, { method: req.method, headers: upstreamHeaders(req, verified, target, true) });
+    upstreamReq.on("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
+      const lines = [`HTTP/1.1 101 ${upstreamRes.statusMessage ?? "Switching Protocols"}`];
+      for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) lines.push(`${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}`);
+      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+      if (upstreamHead.length) socket.write(upstreamHead);
+      if (head.length) upstreamSocket.write(head);
+      const close = () => {
+        socket.destroy();
+        upstreamSocket.destroy();
+      };
+      tunnels.add(socket);
+      upstreamSocket.on("error", close).on("close", close);
+      socket.on("close", () => (tunnels.delete(socket), close()));
+      socket.on("data", () => active.add(route.envId));
+      upstreamSocket.on("data", () => active.add(route.envId));
+      (socket as Socket).setTimeout(idleTimeoutMs, close);
+      upstreamSocket.pipe(socket);
+      socket.pipe(upstreamSocket);
+    });
+    upstreamReq.on("response", (upstreamRes) => {
+      const lines = [`HTTP/1.1 ${upstreamRes.statusCode} ${upstreamRes.statusMessage ?? ""}`];
+      for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) lines.push(`${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}`);
+      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+      upstreamRes.pipe(socket);
+    });
+    upstreamReq.on("error", (error) => socketError(socket, new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`)));
+    upstreamReq.end();
+  };
+
+  const flushActivity = async () => {
+    if (!active.size) return;
+    const envIds = [...active];
+    active.clear();
+    try {
+      const response = await fetchImpl(`${brokerUrl}/v1/internal/activity`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${options.gatewaySecret}` },
+        body: JSON.stringify({ envIds }),
+      });
+      if (!response.ok) throw new Error(`broker returned ${response.status}`);
+    } catch {
+      for (const envId of envIds) active.add(envId);
+    }
+  };
+
+  const server = createServer((req, res) => void onRequest(req, res));
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => void onUpgrade(req, socket, head));
+  const timer = setInterval(() => void flushActivity(), options.activityIntervalMs ?? 30_000);
+  timer.unref();
+
+  return {
+    server,
+    flushActivity,
+    async close() {
+      clearInterval(timer);
+      await flushActivity();
+      server.closeAllConnections();
+      for (const socket of tunnels) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}

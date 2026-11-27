@@ -1,0 +1,232 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { decodeJwt } from "jose";
+import type { ConnectResponse, Environment, HelloResponse, Spec, Template, VerbRequest } from "@hangar/protocol";
+import { cliClient, inProcessClient, type ProviderClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { startBroker, type RunningBroker } from "../server.ts";
+import { api, fakeRepoReader, readAudit, readEvents, spyClient, tempDir, testConfig, testPolicy, testTemplates, TOKENS, type ApiBody } from "../testkit.ts";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO = "https://gitlab.internal/acme/app.git";
+const REPO_FILE = `// the repo's own config
+{
+  "postCreateCommand": "make setup",
+  "customizations": { "hangar": { "template": "python", "agents": ["claude-code"] } },
+}`;
+
+type Items<T> = { items: T[] };
+
+let running: RunningBroker[] = [];
+afterEach(async () => {
+  await Promise.all(running.map((r) => r.close()));
+  running = [];
+});
+
+async function setup(
+  options: { provider?: ProviderClient; files?: Record<string, string>; limits?: { running: number; total: number }; now?: () => number; templates?: Map<string, Template> } = {},
+) {
+  const dataDir = tempDir();
+  const provider = spyClient(options.provider ?? inProcessClient(memoryProvider({ readyAfterMs: 30 })));
+  const repoReader = fakeRepoReader(options.files ?? { [REPO]: REPO_FILE });
+  const broker = await startBroker(testConfig(dataDir), {
+    providers: { local: provider },
+    repoReader,
+    policy: testPolicy(options.limits),
+    templates: options.templates ?? testTemplates(),
+    eventPollMs: 20,
+    reaper: false,
+    ...(options.now ? { now: options.now } : {}),
+  });
+  running.push(broker);
+  return { ...broker, dataDir, provider, repoReader, alice: api(broker.url, TOKENS.alice), bob: api(broker.url, TOKENS.bob), root: api(broker.url, TOKENS.root) };
+}
+
+async function lifecycle(provider?: ProviderClient) {
+  const t = await setup(provider ? { provider } : {});
+  const override: Spec = { customizations: { hangar: { mcp: { docs: { type: "http", url: "https://mcp.internal/docs" } } } } };
+  expect((await t.alice("PUT", "/v1/me/overrides", override)).status).toBe(200);
+  expect((await t.alice("PUT", "/v1/me/credentials/gitlab", { value: "glpat-secret" })).status).toBe(200);
+  expect((await t.alice("PUT", "/v1/me/credentials/gitlab.internal", { value: "git-token" })).status).toBe(200);
+  expect((await t.alice<Items<{ name: string }>>("GET", "/v1/me/credentials")).body).toEqual({ items: [{ name: "gitlab" }, { name: "gitlab.internal" }] });
+
+  const created = await t.alice<Environment>("POST", "/v1/environments", { requestId: "r1", repo: { url: REPO, ref: "main" }, runtimes: ["echo"] });
+  expect(created.status).toBe(202);
+  const env = created.body;
+  expect(env).toMatchObject({ owner: "alice", provider: "local", template: "python", runtimes: [{ name: "echo" }] });
+  expect(t.repoReader.credentials).toEqual(["git-token"]);
+
+  const createCall = t.provider.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">;
+  expect(createCall.secrets).toEqual({ "gitlab-token": "glpat-secret" });
+  const hangar = createCall.spec.customizations!.hangar!;
+  expect(createCall.spec.image).toBe("registry.internal/python:3.12");
+  expect(createCall.spec.postCreateCommand).toEqual({ "1-template": "uv sync", "2-repo": "make setup" });
+  expect(hangar).toMatchObject({ repo: { url: REPO, ref: "main" }, network: "restricted", agents: ["claude-code"], template: "python" });
+  expect(Object.keys(hangar.mcp ?? {})).toEqual(["docs"]);
+  expect(createCall.specHash).toBe(env.specHash);
+
+  const again = await t.alice<Environment>("POST", "/v1/environments", { requestId: "r1", repo: { url: REPO } });
+  expect(again.body.envId).toBe(env.envId);
+
+  const events = await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "ready");
+  expect(events.at(-1)!.state).toBe("ready");
+
+  const connected = await t.alice<ConnectResponse>("POST", `/v1/environments/${env.envId}:connect`);
+  expect(connected.status).toBe(200);
+  const endpoint = connected.body.endpoints[0]!;
+  expect(endpoint).toMatchObject({ runtime: "echo", kind: "ws", url: `wss://envs.test/e/${env.envId}/echo/` });
+  const claims = decodeJwt(endpoint.kind === "ws" ? endpoint.token! : "");
+  expect(claims).toMatchObject({ iss: "https://hangar.test", aud: env.envId, sub: "alice", runtime: "echo" });
+  expect(claims.upstream).toMatch(/^ws:\/\//);
+  expect(claims.exp! - claims.iat!).toBe(15 * 60);
+
+  expect((await t.alice<Environment>("POST", `/v1/environments/${env.envId}:stop`)).status).toBe(202);
+  await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "stopped");
+  expect((await t.alice<Environment>("POST", `/v1/environments/${env.envId}:start`)).status).toBe(202);
+  const startCall = t.provider.calls.find((c) => c.verb === "start")!.request as VerbRequest<"start">;
+  expect(startCall.secrets).toEqual({ "gitlab-token": "glpat-secret" });
+  await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "ready");
+
+  const deleted = await t.alice<Environment>("DELETE", `/v1/environments/${env.envId}`);
+  expect(deleted.body.state).toBe("deleted");
+  expect((await t.alice("GET", `/v1/environments/${env.envId}`)).status).toBe(404);
+  expect((await t.alice<Items<Environment>>("GET", "/v1/environments")).body.items).toEqual([]);
+
+  const audit = readAudit(t.dataDir).filter((e) => e.envId === env.envId);
+  expect(audit.map((e) => `${e.action}:${e.result}`)).toEqual(["create:ok", "connect:ok", "stop:ok", "start:ok", "delete:ok"]);
+  expect(audit.every((e) => e.user === "alice" && e.specHash === env.specHash)).toBe(true);
+}
+
+describe("broker over HTTP", () => {
+  it("runs the full lifecycle against the in-process memory provider", () => lifecycle());
+
+  it("runs the full lifecycle against the memory provider CLI", () =>
+    lifecycle(
+      cliClient([process.execPath, fileURLToPath(new URL("../../../../providers/memory/src/bin.ts", import.meta.url))], {
+        env: { ...process.env, HANGAR_MEMORY_STATE: join(tempDir(), "memory.json") },
+      }),
+    ));
+
+  it("serves discovery, JWKS, hello and templates", async () => {
+    const t = await setup();
+    const wellKnown = await api(t.url, undefined)("GET", "/.well-known/hangar");
+    expect(wellKnown.body).toMatchObject({ name: "hangar", instanceName: "test", protocols: ["hangar/1"], auth: { kind: "token" } });
+    const jwks = await api(t.url, undefined)<{ keys: { kty: string; kid: string; d?: string }[] }>("GET", "/.well-known/jwks.json");
+    expect(jwks.body.keys[0]).toMatchObject({ kty: "EC", alg: "ES256" });
+    expect(jwks.body.keys[0]!.d).toBeUndefined();
+
+    const hello = await t.alice<HelloResponse>("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["hangar/1"], runtimes: ["t3-server@>=0.0.40", "nope"] });
+    expect(hello.body).toEqual({
+      protocol: "hangar/1",
+      user: { id: "alice" },
+      quotas: { running: 2, total: 3, used: { running: 0, total: 0 } },
+      runtimes: [{ name: "t3-server", version: "0.0.40", kind: "ws" }],
+    });
+    const bad = await t.alice("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["hangar/2"] });
+    expect([bad.status, bad.body.error?.code]).toEqual([400, "unsupported_protocol"]);
+
+    const templates = await t.alice<Items<Template>>("GET", "/v1/templates");
+    expect(templates.body.items.map((x) => x.name)).toEqual(["default", "python"]);
+  });
+
+  it("rejects missing and invalid credentials", async () => {
+    const t = await setup();
+    const none = await api(t.url, undefined)("GET", "/v1/environments");
+    expect([none.status, none.body.error?.code]).toEqual([401, "unauthorized"]);
+    const wrong = await api(t.url, "not-a-real-token-at-all")("GET", "/v1/environments");
+    expect(wrong.status).toBe(401);
+    const activity = await api(t.url, "wrong-gateway-secret")("POST", "/v1/internal/activity", { envIds: [] });
+    expect(activity.status).toBe(401);
+  });
+
+  it("hides environments from other users unless shared, and lets admins see all", async () => {
+    const t = await setup();
+    const { body: env } = await t.alice<Environment>("POST", "/v1/environments", {});
+    const { body: shared } = await t.alice<Environment>("POST", "/v1/environments", { labels: { "hangar.dev/share-with": "carol, bob" } });
+
+    for (const [method, path] of [
+      ["GET", `/v1/environments/${env.envId}`],
+      ["POST", `/v1/environments/${env.envId}:connect`],
+      ["POST", `/v1/environments/${env.envId}:stop`],
+      ["DELETE", `/v1/environments/${env.envId}`],
+    ] as const) {
+      const response = await t.bob(method, path);
+      expect([response.status, response.body.error?.code]).toEqual([404, "not_found"]);
+    }
+    expect((await t.bob<Items<Environment>>("GET", "/v1/environments")).body.items.map((e) => e.envId)).toEqual([shared.envId]);
+    expect((await t.bob("GET", `/v1/environments/${shared.envId}`)).status).toBe(200);
+    expect((await t.bob<Items<Environment>>("GET", "/v1/environments?all=1")).body.items).toHaveLength(1);
+    expect((await t.root<Items<Environment>>("GET", "/v1/environments?all=1")).body.items).toHaveLength(2);
+    expect((await t.root("GET", `/v1/environments/${env.envId}`)).status).toBe(200);
+    expect(readAudit(t.dataDir).find((e) => e.user === "bob" && e.action === "stop")).toMatchObject({ envId: env.envId, result: "not_found" });
+  });
+
+  it("surfaces locked_field, policy_denied, forbidden overrides and quota_exceeded with their HTTP status", async () => {
+    const locked = `{ "customizations": { "hangar": { "template": "python", "network": "open" } } }`;
+    const t = await setup({ files: { [REPO]: locked }, limits: { running: 1, total: 2 } });
+
+    const lockedRes = await t.alice("POST", "/v1/environments", { repo: { url: REPO } });
+    expect([lockedRes.status, lockedRes.body.error?.code, lockedRes.body.error?.path]).toEqual([400, "locked_field", "customizations.hangar.network"]);
+
+    const denied = await t.alice("POST", "/v1/environments", { spec: { image: "docker.io/evil:latest" } });
+    expect([denied.status, denied.body.error?.code, denied.body.error?.path]).toEqual([403, "policy_denied", "image"]);
+
+    const badOverride = await t.alice("PUT", "/v1/me/overrides", { image: "registry.internal/other:1" });
+    expect([badOverride.status, badOverride.body.error?.code]).toEqual([403, "forbidden"]);
+    const invalid = await t.alice("PUT", "/v1/me/overrides", { customizations: { hangar: { bogus: true } } });
+    expect([invalid.status, invalid.body.error?.code]).toEqual([400, "invalid_spec"]);
+
+    const missingSecret = await t.alice("POST", "/v1/environments", { template: "python" });
+    expect([missingSecret.status, missingSecret.body.error?.code]).toEqual([403, "forbidden"]);
+
+    const first = await t.alice<Environment>("POST", "/v1/environments", {});
+    expect(first.status).toBe(202);
+    const overRunning = await t.alice("POST", "/v1/environments", {});
+    expect([overRunning.status, overRunning.body.error?.code, overRunning.body.error?.retryable]).toEqual([429, "quota_exceeded", false]);
+
+    await t.alice("POST", `/v1/environments/${first.body.envId}:stop`);
+    await readEvents(`${t.url}/v1/environments/${first.body.envId}/events`, TOKENS.alice, (e) => e.state === "stopped");
+    expect((await t.alice("POST", "/v1/environments", {})).status).toBe(202);
+    const overTotal = await t.alice("POST", "/v1/environments", {});
+    expect([overTotal.status, overTotal.body.error?.code]).toEqual([429, "quota_exceeded"]);
+
+    const results = readAudit(t.dataDir).filter((e) => e.action === "create").map((e) => e.result);
+    expect(results).toEqual(["locked_field", "policy_denied", "forbidden", "ok", "quota_exceeded", "ok", "quota_exceeded"]);
+  });
+
+  it("returns host-routed connect URLs when gatewayHostSuffix is set", async () => {
+    const dataDir = tempDir();
+    const broker = await startBroker(testConfig(dataDir, { gatewayUrl: "wss://envs.test:8443", gatewayHostSuffix: "envs.test" }), {
+      providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+      templates: testTemplates(),
+      policy: testPolicy(),
+      reaper: false,
+    });
+    running.push(broker);
+    const alice = api(broker.url, TOKENS.alice);
+    const { body: env } = await alice<Environment>("POST", "/v1/environments", { runtimes: ["echo"] });
+    const { body } = await alice<ConnectResponse>("POST", `/v1/environments/${env.envId}:connect`);
+    expect(body.endpoints[0]).toMatchObject({ url: `wss://${env.envId}--echo.envs.test:8443/` });
+    expect(broker.broker.issuer).toBe("https://hangar.test");
+    expect(broker.broker.jwksUrl).toBe("https://hangar.test/.well-known/jwks.json");
+  });
+
+  it("reaps idle environments, and gateway activity keeps them alive", async () => {
+    let clock = Date.now();
+    const t = await setup({ now: () => clock, limits: { running: 5, total: 5 } });
+    const { body: idle } = await t.alice<Environment>("POST", "/v1/environments", {});
+    const { body: busy } = await t.alice<Environment>("POST", "/v1/environments", {});
+    const { body: forever } = await t.alice<Environment>("POST", "/v1/environments", { spec: { customizations: { hangar: { lifecycle: { idleTimeout: "7d" } } } } });
+
+    clock += 50 * 60_000;
+    const activity = await api(t.url, "gateway-secret-0123456789")<ApiBody>("POST", "/v1/internal/activity", { envIds: [busy.envId] });
+    expect(activity.status).toBe(200);
+    clock += 20 * 60_000;
+
+    expect(await t.broker.reap()).toEqual([idle.envId]);
+    expect(t.broker.store.getEnv(busy.envId)!.lastActiveAt).toBe(new Date(clock - 20 * 60_000).toISOString());
+    expect(t.broker.store.getEnv(forever.envId)!.state).not.toBe("stopping");
+    expect(readAudit(t.dataDir).at(-1)).toMatchObject({ user: "system", action: "stop", envId: idle.envId, result: "ok" });
+    expect(await t.broker.reap()).toEqual([]);
+  });
+});
