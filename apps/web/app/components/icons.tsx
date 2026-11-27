@@ -1,0 +1,69 @@
+import type { SVGProps } from "react";
+
+/** A handful of stroke icons (24×24, currentColor), drawn for this console. */
+const paths = {
+  environments: "M4 6h16v5H4zM4 13h16v5H4zM7 8.5h.01M7 15.5h.01",
+  templates: "M5 4h9l5 5v11H5zM14 4v5h5M8 13h8M8 17h5",
+  catalog: "M4 5h7v7H4zM13 5h7v7h-7zM4 14h7v5H4zM13 14h7v5h-7z",
+  images: "M12 3 3 7.5l9 4.5 9-4.5zM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5",
+  providers: "M12 3 4 7v10l8 4 8-4V7zM12 12l8-5M12 12 4 7M12 12v9",
+  account: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0",
+  plus: "M12 5v14M5 12h14",
+  play: "M7 5v14l12-7z",
+  stop: "M6 6h12v12H6z",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  check: "M5 12.5 10 17 19 7",
+  x: "M6 6l12 12M18 6 6 18",
+  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  eyeOff: "M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.2M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2",
+  key: "M15 9a4 4 0 1 1-3.1 6.5L10 17.4V20H7v-3H4v-3l5.5-5.5A4 4 0 0 1 15 9zM16 8h.01",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
+  chevronDown: "M6 9l6 6 6-6",
+  chevronRight: "M9 6l6 6-6 6",
+  external: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
+  alert: "M12 3 2 20h20zM12 10v4M12 17h.01",
+  info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01",
+  refresh: "M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4",
+  upload: "M12 16V4M7 9l5-5 5 5M4 20h16",
+  logout: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10",
+  menu: "M4 7h16M4 12h16M4 17h16",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+  terminal: "M4 5h16v14H4zM7 9l3 3-3 3M12 15h5",
+  lock: "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3",
+  globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18",
+  dots: "M5 12h.01M12 12h.01M19 12h.01",
+} as const;
+
+export type IconName = keyof typeof paths;
+
+export function Icon({ name, size = 16, ...rest }: { name: IconName; size?: number } & SVGProps<SVGSVGElement>) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      {...rest}
+    >
+      <path d={paths[name]} />
+    </svg>
+  );
+}
+
+export function Logo({ size = 24 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="7" fill="var(--accent)" />
+      <path d="M6 22 16 9l10 13" fill="none" stroke="var(--accent-contrast)" strokeWidth="3" strokeLinejoin="round" />
+      <path d="M11 22h10" stroke="var(--accent-contrast)" strokeWidth="3" />
+    </svg>
+  );
+}
