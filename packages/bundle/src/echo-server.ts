@@ -4,10 +4,17 @@ import { WebSocketServer } from "ws";
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
 
+const IDENTITY = ["HANGAR_ENV_ID", "HANGAR_OWNER", "HANGAR_ASSERTION_ISSUER", "HANGAR_ASSERTION_JWKS_URL"];
+
 const server = createServer((request, response) => {
-  const healthz = request.url === "/healthz";
+  if (request.url === "/hangar-env") {
+    const env = Object.fromEntries(IDENTITY.filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ env, headers: { user: request.headers["x-hangar-user"] ?? null } }));
+    return;
+  }
   response.writeHead(200, { "content-type": "text/plain" });
-  response.end(healthz ? "ok\n" : "hangar echo\n");
+  response.end(request.url === "/healthz" ? "ok\n" : "hangar echo\n");
 });
 const wss = new WebSocketServer({ server });
 wss.on("connection", (socket) => {

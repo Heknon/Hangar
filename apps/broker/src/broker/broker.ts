@@ -78,6 +78,8 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
 }
 
 /** The Hangar API as a service: HTTP handlers, the CLI and MCP tools all call these methods. */
+const GIT_SECRET = "hangar-git";
+
 export class Broker {
   readonly config: BrokerConfig;
   readonly store: Store;
@@ -183,7 +185,7 @@ export class Broker {
       if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);
       if (used.running >= limits.running) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.running} of ${limits.running} running environments`);
 
-      const secrets = await this.#secrets(user.id, spec);
+      const { secrets, git } = await this.#secrets(user.id, spec);
       const created = await provider.call("create", {
         requestId: sha256(`${user.id}\0${requestId}`).slice(0, 32),
         owner: user.id,
@@ -193,6 +195,7 @@ export class Broker {
         runtimes,
         secrets,
         assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
+        ...(git ? { git } : {}),
       });
       if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${providerName} returned an invalid envId ${created.envId}`);
       const at = new Date(this.#now()).toISOString();
@@ -247,8 +250,8 @@ export class Broker {
           throw new HangarError("quota_exceeded", `user ${row.owner} already has ${used.running} running environments`);
         }
       }
-      const secrets = await this.#secrets(row.owner, row.spec);
-      const { state } = await this.#provider(row).call("start", { envId, secrets, assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl } });
+      const { secrets, git } = await this.#secrets(row.owner, row.spec);
+      const { state } = await this.#provider(row).call("start", { envId, secrets, assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl }, ...(git ? { git } : {}) });
       this.store.setState(envId, state);
       this.store.touch(envId, new Date(this.#now()).toISOString());
       return this.#toEnvironment(this.store.getEnv(envId)!, { state });
@@ -408,11 +411,17 @@ export class Broker {
     return [...byName.values()];
   }
 
-  #secrets(user: string, spec: ResolvedSpec): Promise<Record<string, string>> {
-    return resolveSecrets(secretNames(spec), this.policy, user, {
+  async #secrets(user: string, spec: ResolvedSpec): Promise<{ secrets: Record<string, string>; git?: { username: string; secret: string } }> {
+    const secrets = await resolveSecrets(secretNames(spec), this.policy, user, {
       env: this.#env,
       userCredential: async (owner, name) => this.store.getCredential(owner, name),
     });
+    // The user's credential for the repo's host clones it, under a reserved name specs cannot declare.
+    const repo = spec.customizations.hangar.repo;
+    const host = repo ? repoHost(repo.url) : undefined;
+    const credential = host ? this.store.getCredential(user, host) : undefined;
+    if (!credential) return { secrets };
+    return { secrets: { ...secrets, [GIT_SECRET]: credential }, git: { username: "oauth2", secret: GIT_SECRET } };
   }
 
   #usage(user: string): { running: number; total: number } {

@@ -227,6 +227,21 @@ describe("docker provider with a fake runner", () => {
     expect(JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!).secrets).toEqual({ "llm-key": "v2" });
   });
 
+  it("copies the assertion config into inputs.json on create and start, never into labels", async () => {
+    const { client, calls, containers } = setup();
+    const assertion = { issuer: "https://hangar.internal", jwksUrl: "https://hangar.internal/.well-known/jwks.json" };
+    const { envId } = await client.call("create", { ...createRequest, assertion });
+    const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
+    expect(inputs().assertion).toEqual(assertion);
+    expect(JSON.stringify(containers.get(`hangar-${envId}`)!.labels)).not.toContain("jwks");
+    await client.call("stop", { envId });
+    await client.call("start", { envId });
+    expect(inputs()).not.toHaveProperty("assertion");
+    await client.call("stop", { envId });
+    await client.call("start", { envId, assertion });
+    expect(inputs().assertion).toEqual(assertion);
+  });
+
   it("start without secrets works when none are declared", async () => {
     const { client } = setup();
     const { envId } = await client.call("create", createRequest);

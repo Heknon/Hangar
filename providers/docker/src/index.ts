@@ -411,13 +411,21 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     return network;
   };
 
-  const writeInputs = async (envId: string, info: { owner: string; spec: Spec; runtimes: RuntimeRequest[] }, secrets: Record<string, string>) => {
+  const writeInputs = async (
+    envId: string,
+    info: { owner: string; spec: Spec; runtimes: RuntimeRequest[] },
+    secrets: Record<string, string>,
+    assertion: ParsedRequest<"start">["assertion"],
+    git: ParsedRequest<"start">["git"],
+  ) => {
     const inputs = {
       envId,
       owner: info.owner,
       spec: { ...info.spec, workspaceFolder: workspaceOf(info.spec) },
       runtimes: info.runtimes,
       secrets,
+      ...(assertion ? { assertion } : {}),
+      ...(git ? { git } : {}),
     };
     await must("writing inputs.json", [
       "exec", "-i", containerName(config.namePrefix, envId), "sh", "-c",
@@ -451,7 +459,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     }
     await must("docker start", ["start", containerName(config.namePrefix, envId)]);
     phase("inputs");
-    await writeInputs(envId, request, request.secrets);
+    await writeInputs(envId, request, request.secrets, request.assertion, request.git);
   };
 
   const supportedFields = [
@@ -506,7 +514,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       return { envId, state: "provisioning" as const };
     },
 
-    start: async ({ envId, secrets }) => {
+    start: async ({ envId, secrets, assertion, git }) => {
       if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
       const info = await get(envId);
       if (info.State.Status === "running") return { state: (await toStatus(info)).state };
@@ -517,7 +525,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       }
       checkSecrets(spec, secrets ?? {});
       await must("docker start", ["start", containerName(config.namePrefix, envId)]);
-      await writeInputs(envId, { owner: labels[LABEL.owner] ?? "", spec, runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[] }, secrets ?? {});
+      await writeInputs(envId, { owner: labels[LABEL.owner] ?? "", spec, runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[] }, secrets ?? {}, assertion, git);
       return { state: "bootstrapping" as const };
     },
 
