@@ -707,6 +707,11 @@ export class Broker {
     try {
       status = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
     } catch (error) {
+      if (error instanceof HangarError && error.code === "backend_unavailable") {
+        // The environment may be fine; only its backend is out of reach. Show the last known state.
+        const at = new Date(this.#now()).toISOString();
+        return this.#toEnvironment(row, { state: row.state, message: error.message, problem: { code: "backend_unavailable", message: "The provider's backend is unreachable", retryable: true, since: at, detail: error.message } });
+      }
       if (!(error instanceof HangarError && error.code === "not_found")) throw error;
       status = { state: "deleted", message: "the provider no longer has this environment" };
     }

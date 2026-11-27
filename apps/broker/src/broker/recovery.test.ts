@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Environment, ProblemCode } from "@hangar/protocol";
-import { inProcessClient, problem } from "@hangar/provider-kit";
+import { HangarError } from "@hangar/protocol";
+import { inProcessClient, problem, type ProviderClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { principal, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";
@@ -17,10 +18,16 @@ const MIN = 60_000;
 async function setup() {
   const clock = { now: Date.parse("2026-05-01T09:00:00Z") };
   const memory = memoryProvider({ readyAfterMs: 0, now: () => clock.now });
+  const backend = { down: false };
+  const inner = inProcessClient(memory);
+  const client: ProviderClient = {
+    description: inner.description,
+    call: (verb, request) => (backend.down ? Promise.reject(new HangarError("backend_unavailable", "kubernetes API unreachable")) : inner.call(verb, request)),
+  };
   const dataDir = tempDir();
   const running_ = await startBroker(testConfig(dataDir), {
     db: testDb(),
-    providers: { local: inProcessClient(memory) },
+    providers: { local: client },
     policy: testPolicy({ running: 5, total: 5 }),
     templates: testTemplates(),
     reaper: false,
@@ -34,7 +41,7 @@ async function setup() {
     memory.crash(envId, problem(code, `went down: ${code}`, { since: new Date(clock.now).toISOString() }), options);
   const get = (envId: string): Promise<Environment> => broker.get(alice, envId);
   const advance = (ms: number) => (clock.now += ms);
-  return { broker, memory, clock, create, crash, get, advance, dataDir };
+  return { broker, memory, clock, create, crash, get, advance, dataDir, backend };
 }
 
 describe("recovery", () => {
@@ -132,5 +139,16 @@ describe("recovery", () => {
     t.advance(MIN);
     await t.broker.recover();
     expect(await t.broker.reap()).toEqual([envId]);
+  });
+
+  it("shows an unreachable backend as a problem, and neither recovers nor reaps on it", async () => {
+    const t = await setup();
+    const envId = await t.create({ customizations: { hangar: { lifecycle: { idleTimeout: "1h" } } } });
+    expect((await t.get(envId)).state).toBe("ready");
+    t.advance(2 * 60 * MIN);
+    t.backend.down = true;
+    expect(await t.get(envId)).toMatchObject({ state: "ready", problem: { code: "backend_unavailable", retryable: true } });
+    expect(await t.broker.recover()).toEqual([]);
+    expect(await t.broker.reap()).toEqual([]);
   });
 });

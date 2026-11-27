@@ -84,9 +84,21 @@ current user and root-only runtimes such as `sshd` are skipped with a message.
 
 **Status.** Providers read `/run/hangar/bootstrap.json` to map state: `running` → `bootstrapping`
 (phase = step), `ready` → `ready`, `failed` → `failed` with the step and last log lines in `message`.
+A ready report with any runtime `healthy: false` (one crash-looping after it first came up) is
+`ready` with `phase: "degraded"` and a message naming the runtimes and their last log line: the state
+stays `ready` so connect keeps working for the healthy ones. Providers read the report while ready too.
 
-**Persistence.** `workspaceFolder` and the user's home directory live on the environment's disk.
-A stopped persistent environment restarts with them intact; `/run/hangar` is always fresh.
+**Busy signal.** The idle reaper must not stop an environment while an agent works for a user who has
+closed their laptop. Init creates `/run/hangar/activity/` (owned by `remoteUser`) and gives every
+runtime `HANGAR_ACTIVITY_FILE=/run/hangar/activity/<runtime>`. A runtime doing work on a user's behalf
+touches that file at least every 60 s; init stats the directory every 30 s and records the newest
+mtime as `activeAt` in bootstrap.json. Providers report `lastActiveAt` as the later of the container's
+start and `activeAt`. Runtimes that never touch the file count only client traffic, as before.
+
+**Persistence.** `workspaceFolder` and the user's home directory live on the environment's disk,
+which survives a stop unless the spec sets `lifecycle.persistent: false` (then the disk is wiped on
+stop). Persistence is the default because an idle stop must not destroy the workspace or a harness's
+state in the home directory (T3 Code's thread database, for one); `/run/hangar` is always fresh.
 
 ## Connect, the gateway and tokens
 
@@ -121,9 +133,63 @@ app's header then passes through untouched.
 `X-Hangar-Assertion: <the verified JWT>` and `X-Hangar-User: <sub>`. The broker hands the environment
 its issuer and JWKS URL (`assertion` in create/start, then in inputs), so an app inside can verify
 the assertion itself and trust the gateway's user without a shared secret. It reports activity to
-the broker so the idle reaper knows the environment is in use.
+the broker so the idle reaper knows the environment is in use (see the busy signal for work that
+continues after the client leaves).
+
+**Gateway verdicts.** Responses the gateway writes itself carry `X-Hangar-Gateway` (exposed to browser
+clients through `Access-Control-Expose-Headers`): `token-rejected` on a 401 for a missing, expired,
+tampered or mismatched token, and `upstream-unavailable` on a 502 when the runtime's port does not
+answer (typically a stopped environment). A client that sees the first connects again for a fresh
+token; the second, starts the environment and connects again (a restart can change the upstream, so
+old tokens never revive). A response without the header came from the app.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
+
+## Lifecycle, problems and recovery
+
+`lifecycle.idleTimeout` stops an environment and `lifecycle.ttl` deletes it and its disk; both run
+from the last activity, so `idleTimeout: 2h, ttl: 14d` means "stopped 2 h after you leave, deleted 14
+days after you last used it", and `ttl` must be the longer. There is no cap from creation. Activity is
+the later of the broker's own record (gateway traffic, connect, start) and the provider's
+`lastActiveAt` (the busy signal). The reaper therefore asks the provider's `status` for each candidate
+before acting, persists the newer time, and skips the environment when the provider does not answer:
+it never stops or deletes on missing information. Policy can default and cap both durations; the
+resolved spec shows the effective values.
+
+Unhealthy environments carry two things. `problem` is provider-neutral and stable: a code from a fixed
+list, one human line, and whether retrying plausibly helps. `diagnostics` is the provider's evidence
+(Kubernetes: a pod summary, events and container logs; Docker: `docker logs`), filled only while the
+environment is unhealthy so healthy status stays small, bounded and with secret values redacted.
+Harnesses should branch on `problem.code`, never on messages or diagnostics. The codes:
+
+| Code | Meaning | Retryable |
+| --- | --- | --- |
+| `out_of_memory` | killed at its memory limit | no (one restart is still tried) |
+| `out_of_disk` | ephemeral storage or disk full, or evicted for it | no |
+| `evicted` | other node pressure or preemption | yes |
+| `node_lost` | the node or Docker daemon went away | yes |
+| `insufficient_resources` | cannot be scheduled (cpu, memory, gpu) | yes |
+| `image_unavailable` | the image cannot be pulled | no |
+| `disk_unavailable` | volume pending or not mountable | yes |
+| `admission_denied` | rejected by SCC, PodSecurity or a policy webhook | no |
+| `quota_exceeded` | the cluster's ResourceQuota or LimitRange (not Hangar's per-user quota) | no |
+| `backend_unavailable` | the cluster API or daemon is unreachable | yes |
+| `bootstrap_failed` | a clone, hook or materializer step failed: the user's config | no |
+| `runtime_crashed` | a runtime keeps exiting (the environment is `ready`, `degraded`) | yes |
+| `environment_crashed` | the main container or init exited unexpectedly | yes |
+| `unknown` | nothing more specific applies | no (one restart is tried) |
+
+**Recovery.** The broker records what the user asked for (`desiredState`: running after create and
+start, stopped after stop or an idle stop, deleted). Every 15 s it checks environments meant to run;
+one that reports `failed`, `stopped`, or `degraded` for over 90 s is restarted (stop then start, with
+secrets re-resolved), at 0 s, 30 s, 2 min and 10 min after it was first seen down. Retryable problems
+get four attempts, `out_of_memory`, `environment_crashed` and `unknown` at least one, and deterministic
+ones (`bootstrap_failed`, `image_unavailable`, `admission_denied`, `quota_exceeded`, `out_of_disk`)
+none: the next attempt would fail the same way. Fifteen minutes of healthy `ready` resets the count;
+after the last attempt the environment shows `failed` with "gave up". `recovery` on the environment
+shows the attempt, and `problem` the cause, while it comes back. Restarts are not user activity, the
+reaper leaves an environment alone mid-recovery, and an environment the user stopped is never
+recovered. Recovery lives in the broker rather than in providers because only the broker knows intent.
 
 ## Broker state, accounts and tokens
 
