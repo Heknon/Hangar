@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { OperatorEnvironment, PackageOverrides } from "./packages.ts";
 
 /** `${secret:<name>}` reference syntax, allowed only in env-like maps. */
 export const SECRET_REF = /\$\{secret:([A-Za-z0-9_.-]+)\}/g;
@@ -58,6 +59,14 @@ export const HangarCustomizations = z.strictObject({
   skills: z.array(z.string()).optional(),
   /** Forge hosts whose tokens the environment receives; omitted means every connected forge policy allows. */
   forges: z.array(z.string().min(1)).optional(),
+  /** Per-ecosystem default Artifactory repository, within policy's `artifactory.allowRepos`. */
+  packages: PackageOverrides.optional(),
+  /**
+   * Markdown for every agent's user-scope instructions, after the operator's. Layers add, not replace:
+   * resolution keys each layer's text (`1-template`, `3-user`) and policy joins them under headings.
+   */
+  instructions: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
+  operator: OperatorEnvironment.optional(),
   locked: z.array(z.string()).optional(),
 });
 export type HangarCustomizations = z.infer<typeof HangarCustomizations>;

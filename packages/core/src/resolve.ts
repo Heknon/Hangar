@@ -17,6 +17,7 @@ const MERGED_OBJECTS = new Set([
   "customizations.hangar.env",
   "customizations.hangar.mcp",
   "customizations.hangar.lifecycle",
+  "customizations.hangar.packages",
 ]);
 
 /** List fields that union in order with duplicates dropped. */
@@ -28,14 +29,16 @@ const UNION_LISTS = new Set([
 ]);
 
 const HOOKS = new Set(["onCreateCommand", "postCreateCommand", "postStartCommand"]);
+/** Each layer adds its own section; policy joins them after the operator's. */
+const INSTRUCTIONS = "customizations.hangar.instructions";
 
 /** Paths every template locks unless its own `locked` list says otherwise. */
 export const DEFAULT_LOCKED = ["secrets", "network"] as const;
 
 /** Per-user overrides may only touch these paths. */
-const USER_ALLOWED = ["customizations.hangar.mcp", "customizations.hangar.skills", "remoteEnv"];
+const USER_ALLOWED = ["customizations.hangar.mcp", "customizations.hangar.skills", INSTRUCTIONS, "remoteEnv"];
 
-const HANGAR_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "lifecycle", "mcp", "skills", "forges"]);
+const HANGAR_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "lifecycle", "mcp", "skills", "forges", "packages", "instructions"]);
 
 /** `network` → `customizations.hangar.network`; `hostRequirements` stays top-level. */
 export function expandLockPath(path: string): string {
@@ -44,7 +47,7 @@ export function expandLockPath(path: string): string {
 }
 
 function mergeValue(path: string, base: unknown, next: unknown, layerIndex: number, layerName: string): unknown {
-  if (HOOKS.has(path)) return concatHooks(base, next, layerIndex, layerName);
+  if (HOOKS.has(path) || path === INSTRUCTIONS) return concatHooks(base, next, layerIndex, layerName);
   if (UNION_LISTS.has(path) && Array.isArray(next)) {
     return [...new Set([...(Array.isArray(base) ? base : []), ...next])];
   }
@@ -57,7 +60,7 @@ function mergeValue(path: string, base: unknown, next: unknown, layerIndex: numb
       const childPath = `${path}.${key}`;
       if (value === null && MERGED_OBJECTS.has(path)) {
         delete out[key];
-      } else if (MERGED_OBJECTS.has(childPath) || UNION_LISTS.has(childPath) || childPath === "customizations.hangar") {
+      } else if (MERGED_OBJECTS.has(childPath) || UNION_LISTS.has(childPath) || childPath === "customizations.hangar" || childPath === INSTRUCTIONS) {
         out[key] = mergeValue(childPath, out[key], value, layerIndex, layerName);
       } else {
         out[key] = value;
@@ -96,7 +99,7 @@ export function mergeLayers(layers: readonly Layer[]): Record<string, unknown> {
   return merged;
 }
 
-/** Per-user overrides may only change mcp, skills and remoteEnv; throws `forbidden` otherwise. */
+/** Per-user overrides may only change mcp, skills, instructions and remoteEnv; throws `forbidden` otherwise. */
 export function checkUserLayer(spec: Spec): void {
   const paths: string[] = [];
   const walk = (value: unknown, prefix: string) => {

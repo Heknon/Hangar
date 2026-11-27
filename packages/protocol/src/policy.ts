@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ArtifactoryPolicy } from "./packages.ts";
 import { Duration } from "./spec.ts";
 
 const Glob = z.string();
@@ -47,6 +48,14 @@ export const Policy = z.strictObject({
     .default({ perEnv: {}, perUser: { running: 4, total: 20 } }),
   /** Applied when the resolved spec sets no lifecycle duration of its own. */
   lifecycle: z.strictObject({ defaultIdleTimeout: Duration.optional(), defaultTtl: Duration.optional() }).default({}),
+  /** Where environments get packages; see docs/architecture.md#artifactory. */
+  artifactory: ArtifactoryPolicy.optional(),
+  /** `allow`: a remoteUser may run apt-get/dnf install through a narrow sudo rule, when init runs as root. */
+  osPackages: z.enum(["allow", "deny"]).default("deny"),
+  /** Markdown every agent reads first (its user-scope CLAUDE.md/AGENTS.md); templates and users add after it. */
+  instructions: z.string().optional(),
+  /** PEM (or a path in policy.yaml) of a corporate CA environments trust, e.g. for a TLS-intercepting proxy. */
+  ca: z.string().optional(),
   runtime: z
     .strictObject({ isolation: z.enum(["standard", "sandboxed"]).default("standard") })
     .default({ isolation: "standard" }),

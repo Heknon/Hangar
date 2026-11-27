@@ -1,11 +1,34 @@
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { HangarError, Policy, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
+import { HangarError, OS_ECOSYSTEMS, Policy, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
+import { joinInstructions, operatorInstructions } from "./instructions.ts";
 import { parseOrThrow } from "./parse.ts";
 import { globAny, parseDuration, parseSize } from "./util.ts";
 
+/** Loads policy.yaml; certificate and key fields that are not inline PEM are read as paths relative to it. */
 export function loadPolicy(path: string): Policy {
-  return parsePolicyText(readFileSync(path, "utf8"), path);
+  const policy = parsePolicyText(readFileSync(path, "utf8"), path);
+  const read = (value: string | undefined) => (value === undefined || value.includes("-----BEGIN") ? value : readFileSync(resolve(dirname(path), value), "utf8"));
+  const artifactory = policy.artifactory;
+  const ecosystems = artifactory?.ecosystems;
+  return {
+    ...policy,
+    ...(policy.ca ? { ca: read(policy.ca) } : {}),
+    ...(artifactory
+      ? {
+          artifactory: {
+            ...artifactory,
+            ...(artifactory.ca ? { ca: read(artifactory.ca) } : {}),
+            ecosystems: {
+              ...ecosystems,
+              ...(ecosystems?.apt ? { apt: { ...ecosystems.apt, ...(ecosystems.apt.signingKey ? { signingKey: read(ecosystems.apt.signingKey) } : {}) } } : {}),
+              ...(ecosystems?.rpm ? { rpm: { ...ecosystems.rpm, ...(ecosystems.rpm.gpgKey ? { gpgKey: read(ecosystems.rpm.gpgKey) } : {}) } } : {}),
+            },
+          },
+        }
+      : {}),
+  };
 }
 
 export function parsePolicyText(text: string, source = "policy.yaml"): Policy {
@@ -122,6 +145,14 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
     if (!globAny(policy.forges.allow, host)) deny("customizations.hangar.forges", `forge ${host} is not allowed by policy`);
   }
 
+  const operator = operatorEnvironment(policy, hangar.packages);
+  delete hangar.packages;
+  if (operator) hangar.operator = operator;
+  else delete hangar.operator;
+  const instructions = joinInstructions(operatorInstructions(policy), hangar.instructions);
+  if (instructions) hangar.instructions = instructions;
+  else delete hangar.instructions;
+
   const lifecycle = lifecycleWithin(hangar.lifecycle ?? {}, policy);
   if (Object.keys(lifecycle).length) hangar.lifecycle = lifecycle;
 
@@ -164,4 +195,36 @@ function clampResources(
     if (limit !== undefined && value !== undefined && parseSize(value) > parseSize(limit)) out[key] = limit;
   }
   return out;
+}
+
+const overrideRepos = (value: { default: string | Record<string, string> } | undefined): string[] =>
+  value === undefined ? [] : typeof value.default === "string" ? [value.default] : Object.values(value.default);
+
+/**
+ * What policy gives the environment: Artifactory with each ecosystem's effective default (a template's
+ * override, when allowRepos permits it), the OS package rule and the trusted CAs. Undefined when policy sets none.
+ */
+export function operatorEnvironment(policy: Policy, overrides: PackageOverrides | undefined): OperatorEnvironment | undefined {
+  const artifactory = policy.artifactory;
+  const requested = Object.entries(overrides ?? {}) as [Ecosystem, { default: string | Record<string, string> } | undefined][];
+  if (requested.length && !artifactory) deny("customizations.hangar.packages", "package sources need Artifactory, which policy does not configure");
+  const ecosystems: ArtifactoryEcosystems = { ...artifactory?.ecosystems };
+  for (const [ecosystem, override] of requested) {
+    for (const repo of overrideRepos(override)) {
+      if (!globAny(artifactory!.allowRepos, repo)) deny(`customizations.hangar.packages.${ecosystem}.default`, `repository ${repo} is not allowed by policy (artifactory.allowRepos)`);
+    }
+    if (!override) continue;
+    const base = ecosystems[ecosystem] as Record<string, unknown> | undefined;
+    const value = OS_ECOSYSTEMS.includes(ecosystem)
+      ? { ...base, default: { ...(base?.default as Record<string, string> | undefined), ...(override.default as Record<string, string>) } }
+      : { ...base, default: override.default };
+    (ecosystems as Record<string, unknown>)[ecosystem] = value;
+  }
+  const ca = [policy.ca, artifactory?.ca].filter((pem): pem is string => !!pem?.trim()).map((pem) => pem.trim()).join("\n");
+  const out: OperatorEnvironment = {
+    ...(artifactory ? { artifactory: { url: artifactory.url.replace(/\/+$/, ""), ecosystems } } : {}),
+    ...(policy.osPackages === "allow" ? { osPackages: "allow" as const } : {}),
+    ...(ca ? { ca: `${ca}\n` } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
 }

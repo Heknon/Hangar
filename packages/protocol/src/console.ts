@@ -168,6 +168,12 @@ export const SpecPreviewResponse = z.object({
   error: z.object({ code: z.string(), message: z.string(), path: z.string().optional() }).optional(),
   /** Fields the chosen provider would refuse (unsupported_field), when `provider` is given. */
   unsupported: z.array(z.string()).default([]),
+  /** What agents will read (present when ok and there is any): the joined text, the operator's part, and placeholder values as the broker knows them. */
+  instructions: z.object({ text: z.string(), operator: z.string().optional(), placeholders: z.record(z.string(), z.string()) }).optional(),
+  /** The operator's Artifactory defaults per ecosystem, for the builder's Package sources. */
+  artifactory: z
+    .object({ url: z.string(), defaults: z.record(z.string(), z.union([z.string(), z.record(z.string(), z.string())])), allowRepos: z.array(z.string()), osPackages: z.enum(["allow", "deny"]) })
+    .optional(),
 });
 export type SpecPreviewResponse = z.infer<typeof SpecPreviewResponse>;
 
@@ -215,3 +221,30 @@ export const EnvironmentForgeToken = z.object({
 });
 export type EnvironmentForgeToken = z.infer<typeof EnvironmentForgeToken>;
 export const EnvironmentForgeTokens = z.object({ items: z.array(EnvironmentForgeToken) });
+
+/**
+ * The caller's Artifactory account (policy `artifactory`), connected with an access or identity token.
+ * - GET /v1/artifactory → ArtifactoryView ({ configured: false } when policy has none)
+ * - PUT /v1/artifactory/token { token, username? } — checked against Artifactory first
+ * - DELETE /v1/artifactory
+ * - GET /v1/artifactory/repositories?type=<ecosystem> → { items: ArtifactoryRepository[] }, read with the caller's token
+ */
+export const ArtifactoryView = z.object({
+  configured: z.boolean(),
+  url: z.string().optional(),
+  connected: z.boolean(),
+  username: z.string().optional(),
+  expiresAt: z.string().optional(),
+  connectedAt: z.string().optional(),
+});
+export type ArtifactoryView = z.infer<typeof ArtifactoryView>;
+export const ArtifactoryTokenRequest = z.object({ token: z.string().min(1).max(8192), username: z.string().min(1).max(200).optional() });
+export const ArtifactoryRepository = z.object({ key: z.string(), type: z.string(), packageType: z.string(), description: z.string().optional() });
+export type ArtifactoryRepository = z.infer<typeof ArtifactoryRepository>;
+
+/** The owner's Artifactory credential, as environments receive it. */
+export const EnvironmentArtifactory = z.object({ url: z.string(), username: z.string().optional(), token: z.string(), expiresAt: z.string().optional() });
+export type EnvironmentArtifactory = z.infer<typeof EnvironmentArtifactory>;
+/** GET /v1/environment/credentials (environment credential): every token the credential agent writes, in one fetch. */
+export const EnvironmentCredentials = z.object({ forges: z.array(EnvironmentForgeToken), artifactory: EnvironmentArtifactory.optional() });
+export type EnvironmentCredentials = z.infer<typeof EnvironmentCredentials>;
