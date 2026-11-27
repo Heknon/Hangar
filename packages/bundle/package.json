@@ -1,0 +1,19 @@
+{
+  "name": "@hangar/bundle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@hangar/protocol": "workspace:*",
+    "@hangar/core": "workspace:*",
+    "ws": "^8.18.3",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "@types/ws": "^8.18.1"
+  }
+}

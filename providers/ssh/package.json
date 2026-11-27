@@ -1,0 +1,17 @@
+{
+  "name": "@hangar/provider-ssh",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "hangar-provider-ssh": "./src/bin.ts"
+  },
+  "dependencies": {
+    "@hangar/protocol": "workspace:*",
+    "@hangar/core": "workspace:*",
+    "@hangar/provider-kit": "workspace:*"
+  }
+}

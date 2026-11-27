@@ -1,0 +1,18 @@
+{
+  "name": "@hangar/provider-kubernetes",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "hangar-provider-kubernetes": "./src/bin.ts"
+  },
+  "dependencies": {
+    "@hangar/protocol": "workspace:*",
+    "@hangar/core": "workspace:*",
+    "@hangar/provider-kit": "workspace:*",
+    "yaml": "^2.8.1"
+  }
+}

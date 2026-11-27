@@ -1,0 +1,109 @@
+# Architecture
+
+This page records the contracts between Hangar's components: what each one may assume about the
+others. The wire types live in [`packages/protocol`](../packages/protocol/src); this page explains
+the parts types cannot carry.
+
+```
+harness ──Hangar protocol──▶ broker ──provider protocol──▶ provider ──▶ environment
+   │                           │ mints JWT                                ▲
+   └──────── ws ─────────▶ gateway ──────── proxies to the runtime port ──┘
+```
+
+## Packages
+
+| Path | Role |
+| --- | --- |
+| `packages/protocol` | Zod schemas for every wire message. No runtime logic beyond `HangarError`. |
+| `packages/core` | JSONC parsing, the four-layer resolver, `specHash`, policy checks, secret resolution. |
+| `packages/provider-kit` | CLI and HTTP transports, provider clients, the conformance suite. |
+| `packages/bundle` | What runs inside an environment: `hangar-init`, bootstrap, the materializer, runtime manifests, and the bundle build. |
+| `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
+| `apps/broker` | The Hangar API, template catalog, policy, audit log, idle reaper, and the gateway. |
+| `apps/cli` | The `hangar` command, including `mirror` and `import`. |
+
+## Resolution
+
+The broker resolves a request into one spec before any provider sees it: operator defaults, then the
+template, then the repo's devcontainer file, then per-user overrides, then the request's own fields
+(repo and runtimes). Locked fields are checked against the template layer; policy runs on the result.
+Providers receive only the resolved spec and its `specHash`.
+
+Lifecycle hooks from several layers are merged into the devcontainer object form with keys like
+`1-template` and `2-repo`. The devcontainer spec runs object-form commands in parallel; Hangar's
+bootstrap runs them **in key order**, because a template's hook must finish before the repo's.
+
+## The bundle contract (provider ↔ environment)
+
+A provider that runs images unchanged makes the bundle available at `/opt/hangar` (read-only) and
+mounts a tmpfs at `/run/hangar`. It then runs `/opt/hangar/bin/hangar-init` as the container's
+entrypoint, as root when the backend allows it.
+
+```
+/opt/hangar/
+  bin/node              Node runtime (the image does not need one)
+  bin/hangar-init       POSIX sh: exec "$HANGAR_HOME/bin/node" "$HANGAR_HOME/lib/init.mjs" "$@"
+  lib/*.mjs             bundled init, bootstrap and materializer
+  runtimes/<name>/runtime.json   RuntimeManifest, plus that runtime's files
+  agents/               agent CLIs, when the bundle was built with them
+```
+
+**Inputs.** `hangar-init` waits for `/run/hangar/inputs.json` (or the path in `HANGAR_INPUTS`):
+
+```jsonc
+{
+  "envId": "env-7f3a",
+  "owner": "alice",
+  "spec": { /* resolved spec */ },
+  "runtimes": [{ "name": "t3-server", "version": ">=0.0.40" }],
+  "secrets": { "llm-key": "…" },           // values; written to /run/hangar/secrets/<name> mode 0400
+  "git": { "username": "oauth2", "secret": "gitlab-token" }   // optional: which secret clones the repo
+}
+```
+
+On Docker the provider writes it with `docker exec -i <c> sh -c 'umask 077; cat > /run/hangar/inputs.json'`
+after the container starts; on Kubernetes it is a mounted Secret. Init deletes `secrets` from the file
+after writing them out, so the only copies are the per-secret files on tmpfs.
+
+**Steps**, each recorded in `/run/hangar/bootstrap.json` (`BootstrapReport`) with logs under `/run/hangar/logs/`:
+
+1. Write secrets to `/run/hangar/secrets/<name>` and export env vars that reference them.
+2. Ensure `remoteUser` exists (append to `/etc/passwd` if needed) and owns the persistent paths.
+3. Clone `repo` at `ref` into `workspaceFolder` unless the disk already has it.
+4. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/hangar/created`).
+5. Run the materializer (agent configs, MCP, skills); write `/run/hangar/materialized.json`.
+6. `postStartCommand` (every start).
+7. Start each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
+8. Report `ready` once every runtime's health check passes; keep supervising them.
+
+User steps run as `remoteUser`. When init is not root (restricted platforms), everything runs as the
+current user and root-only runtimes such as `sshd` are skipped with a message.
+
+**Status.** Providers read `/run/hangar/bootstrap.json` to map state: `running` → `bootstrapping`
+(phase = step), `ready` → `ready`, `failed` → `failed` with the step and last log lines in `message`.
+
+**Persistence.** `workspaceFolder` and the user's home directory live on the environment's disk.
+A stopped persistent environment restarts with them intact; `/run/hangar` is always fresh.
+
+## Connect, the gateway and tokens
+
+Providers return endpoints that only the broker's network can reach (a published localhost port,
+a pod IP). The broker never hands those to a harness. For each `ws` endpoint it mints a short-lived
+ES256 JWT:
+
+| Claim | Value |
+| --- | --- |
+| `iss` | the broker's public URL |
+| `aud` | the envId |
+| `sub` | the user |
+| `exp` | now + 15 minutes |
+| `upstream` | the provider's endpoint URL |
+| `runtime` | the runtime name |
+
+and returns `wss://<gateway>/e/<envId>/<runtime>/` with that token. The gateway is stateless: it
+verifies the JWT against the broker's JWKS (`/.well-known/jwks.json`), checks `aud` against the path,
+and proxies HTTP and WebSocket traffic to `upstream`, stripping the `/e/<envId>/<runtime>` prefix.
+It accepts the token as `Authorization: Bearer`, `?hangar_token=`, or the cookie it sets on first use.
+It reports activity to the broker so the idle reaper knows the environment is in use.
+
+`ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
