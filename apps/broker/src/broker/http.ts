@@ -51,6 +51,10 @@ function secretMatches(header: string | undefined, secret: string): boolean {
 
 const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|resume)|\/(events|snapshots))?$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
+/** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
+const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
+const USER_ZONE_ROUTE = /^\/v1\/environments\/([^/:]+)\/zones(?:\/(z-[a-z0-9]+))?$/;
+const ZONE_REQUEST_ROUTE = /^\/v1\/zone-requests(?:\/([^/:]+):(approve|deny))?$/;
 const CREDENTIAL_ROUTE = /^\/v1\/me\/credentials\/([^/]+)$/;
 const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
 const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
@@ -102,6 +106,19 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         res.writeHead(200, { "content-type": "application/gzip", "content-length": String(archive.length), "cache-control": "no-store" });
         return void res.end(archive);
       }
+    }
+    const envZone = ENV_ZONE_ROUTE.exec(path);
+    if (envZone) {
+      const { env, zones } = await broker.environmentZones(req.headers.authorization);
+      const [, zoneId, verb, credentials] = envZone;
+      if (!zoneId && method === "GET") return sendJson(res, 200, { items: await zones.list(env) });
+      if (!zoneId && method === "POST") return sendJson(res, 201, await zones.request(env, await readJson(req)));
+      if (zoneId && credentials && method === "GET") return sendJson(res, 200, await zones.credentials(env, zoneId));
+      if (zoneId && verb === "resize" && method === "POST") return sendJson(res, 200, await zones.resize(env, zoneId, await readJson(req)));
+      if (zoneId && verb === "extend" && method === "POST") return sendJson(res, 200, await zones.extend(env, zoneId, await readJson(req)));
+      if (zoneId && verb === "touch" && method === "POST") return sendJson(res, 200, await zones.touch(env, zoneId, await readJson(req)));
+      if (zoneId && !verb && !credentials && method === "GET") return sendJson(res, 200, await zones.get(env, zoneId));
+      if (zoneId && !verb && !credentials && method === "DELETE") return sendJson(res, 200, await zones.release(env, zoneId, `env:${env.envId}`, "released by its environment"));
     }
     if (method === "GET" && path === "/v1/environment/forge-tokens") {
       return sendJson(res, 200, { items: await broker.environmentForgeTokens(req.headers.authorization) });
@@ -220,6 +237,18 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
         return sendJson(res, 200, await broker.delete(user, envId, keepDisk));
       }
+    }
+    const userZone = USER_ZONE_ROUTE.exec(path);
+    if (userZone) {
+      const [, envId, zoneId] = userZone;
+      if (!zoneId && method === "GET") return sendJson(res, 200, { items: await broker.listZones(user, decodeURIComponent(envId!)) });
+      if (zoneId && method === "DELETE") return sendJson(res, 200, await broker.releaseZone(user, decodeURIComponent(envId!), zoneId));
+    }
+    const zoneRequest = ZONE_REQUEST_ROUTE.exec(path);
+    if (zoneRequest) {
+      const [, requestId, decision] = zoneRequest;
+      if (!requestId && method === "GET") return sendJson(res, 200, { items: await broker.zoneApprovals(user) });
+      if (requestId && method === "POST") return sendJson(res, 200, await broker.decideZoneRequest(user, decodeURIComponent(requestId), decision === "approve", await readJson(req)));
     }
     const snapshot = SNAPSHOT_ROUTE.exec(path);
     if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeURIComponent(snapshot[1]!)), sendJson(res, 200, {}));

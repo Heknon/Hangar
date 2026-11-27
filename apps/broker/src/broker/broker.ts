@@ -59,6 +59,7 @@ import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { Store, type EnvRow, type RecoveryRecord } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { snapshotView, Snapshots } from "./snapshots.ts";
+import { Zones } from "./zones.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
 export const SHARE_LABEL = "hangar.dev/share-with";
@@ -163,6 +164,7 @@ export class Broker {
   readonly images: Images;
   readonly forges: Forges;
   readonly snapshots: Snapshots;
+  readonly zones: Zones;
   readonly #repoReader: RepoReader;
   readonly #envLimiter: EnvRateLimiter;
   readonly #audit: AuditLog;
@@ -202,6 +204,16 @@ export class Broker {
       now: this.#now,
       envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
+    });
+    this.zones = new Zones({
+      store,
+      policy: this.policy,
+      now: this.#now,
+      providerFor: (env) => this.providers.forEnv(env),
+      // Zones follow their environment: in use while it is meant to run (a crash being recovered included).
+      envActive: (env) => env.desiredState === "running",
+      audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
+      log: this.#log,
     });
   }
 
@@ -394,6 +406,8 @@ export class Broker {
 
   async delete(user: Principal, envId: string, keepDisk = false): Promise<Environment> {
     return this.#verb(user, "delete", envId, async (row) => {
+      // Zones go with their environment, before it: nothing of theirs outlives it.
+      await this.zones.releaseAll(row, user.id, "its environment was deleted");
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
       // With snapshots, the credential outlives the delete for one purpose: the snapshot taken as it shuts down.
       if (!this.snapshots.enabled) await this.store.setEnvToken(envId, undefined);
@@ -621,6 +635,29 @@ export class Broker {
     });
   }
 
+  /** /v1/environment/zones…: an environment's agent manages its own zones with the environment credential. */
+  async environmentZones(authorization: string | undefined): Promise<{ env: EnvRow; zones: Zones }> {
+    return { env: await this.#envFromToken(authorization, {}), zones: this.zones };
+  }
+
+  /** GET /v1/environments/{id}/zones: what an environment holds, for its owner (and admins). */
+  async listZones(user: Principal, envId: string) {
+    return this.zones.list(await this.#access(user, envId, { includeDeleted: true }));
+  }
+
+  /** DELETE /v1/environments/{id}/zones/{zoneId}: the owner releases a zone. */
+  async releaseZone(user: Principal, envId: string, zoneId: string) {
+    return this.zones.release(await this.#access(user, envId), zoneId, user.id, `released by ${user.id}`);
+  }
+
+  zoneApprovals(user: Principal) {
+    return this.zones.approvals(user);
+  }
+
+  decideZoneRequest(user: Principal, requestId: string, approve: boolean, body: unknown) {
+    return this.zones.decide(user, requestId, approve, body, (id) => this.store.getEnv(id));
+  }
+
   /** From the gateway: these environments had traffic. */
   recordActivity(envIds: readonly string[]): Promise<void> {
     return this.store.touch(envIds, new Date(this.#now()).toISOString());
@@ -675,6 +712,8 @@ export class Broker {
         );
       }
     }
+    const releasedZones = await this.zones.tick((id) => this.store.getEnv(id)).catch((error: unknown) => (this.#log(`reaper: zones failed: ${HangarError.wrap(error).message}`), []));
+    if (releasedZones.length) this.#debug(`reaper: released zones ${releasedZones.join(", ")}`);
     if (this.snapshots.enabled) {
       const pruned = await this.snapshots.prune().catch((error: unknown) => (this.#log(`reaper: pruning snapshots failed: ${HangarError.wrap(error).message}`), []));
       if (pruned.length) this.#debug(`reaper: pruned snapshots ${pruned.join(", ")}`);
@@ -786,7 +825,7 @@ export class Broker {
 
   /** A fresh environment credential, when there are forges to fetch tokens for. Only its hash is stored. */
   #envAccess(): { hangar: HangarAccess; hash: string } | undefined {
-    if (!this.config.forges.length && !this.snapshots.enabled) return undefined;
+    if (!this.config.forges.length && !this.snapshots.enabled && !this.zones.possible) return undefined;
     const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     return { hangar: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
   }

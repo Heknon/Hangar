@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { OperatorEnvironment, PackageOverrides } from "./packages.ts";
+import { ZoneCeiling } from "./zones.ts";
 
 /** `${secret:<name>}` reference syntax, allowed only in env-like maps. */
 export const SECRET_REF = /\$\{secret:([A-Za-z0-9_.-]+)\}/g;
@@ -28,9 +29,8 @@ export const McpServer = z.discriminatedUnion("type", [
 ]);
 export type McpServer = z.infer<typeof McpServer>;
 
-export const Duration = z.string().regex(/^\d+(s|m|h|d)$/, "expected a duration like 30m, 2h or 7d");
-const UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-export const durationMs = (duration: string) => Number(duration.slice(0, -1)) * UNIT_MS[duration.slice(-1)]!;
+import { Duration, durationMs } from "./duration.ts";
+export { Duration, durationMs } from "./duration.ts";
 
 /** Both clocks run from the last activity: `idleTimeout` stops the environment, `ttl` deletes it and its disk. */
 export const Lifecycle = z
@@ -98,6 +98,8 @@ export const HangarCustomizations = z.strictObject({
   state: z.array(z.string().regex(/^(~\/|\/)[^\0]*$/, "state paths start with ~/ or /")).optional(),
   /** Set by policy when snapshots are enabled, never by a layer. */
   snapshots: ResolvedSnapshots.optional(),
+  /** Zones this kind of environment may request (a template's ceiling; later layers can only narrow it). */
+  zones: ZoneCeiling.optional(),
   /** Per-ecosystem default Artifactory repository, within policy's `artifactory.allowRepos`. */
   packages: PackageOverrides.optional(),
   /**

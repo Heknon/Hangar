@@ -72,6 +72,7 @@ esac
 export PATH
 ${options.forge ? `export GH_CONFIG_DIR=${JSON.stringify(forge.gh)}
 export GLAB_CONFIG_DIR=${JSON.stringify(forge.glab)}
+export HANGAR_ACCESS_FILE=${JSON.stringify(paths.access)}
 ` : ""}`;
 }
 
@@ -171,6 +172,12 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     return items.map((item) => item.host);
   });
   if (inputs.hangar) env = { ...env, ...forgeEnv(env, forge, paths.gitHelper, forgeHosts) };
+  if (inputs.hangar) {
+    // For hangar-zone: the agent manages this environment's zones with the environment's own credential.
+    writeFileSync(paths.access, `${JSON.stringify(inputs.hangar)}\n`, { mode: 0o600 });
+    if (isRoot) chownSync(paths.access, user.uid, user.gid);
+    env.HANGAR_ACCESS_FILE = paths.access;
+  }
 
   await step("clone", async (log, logPath) => {
     if (!hangar.repo) return log("no repo to clone");

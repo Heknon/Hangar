@@ -6,3 +6,4 @@ export * from "./runtime.ts";
 export * from "./spec.ts";
 export * from "./console.ts";
 export * from "./packages.ts";
+export * from "./zones.ts";

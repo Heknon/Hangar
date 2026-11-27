@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Problem, type State, type Status } from "@hangar/protocol";
+import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
 import { defineProvider, type Provider } from "@hangar/provider-kit";
 
 interface Record_ {
@@ -13,8 +13,17 @@ interface Record_ {
   crash?: { state: State; phase?: string; problem: Problem };
 }
 
+interface ZoneRecord {
+  zoneId: string;
+  envId: string;
+  handle: string;
+  size: ZoneSize;
+  deleted?: boolean;
+}
+
 interface Store {
   envs: Record<string, Record_>;
+  zones?: Record<string, ZoneRecord>;
 }
 
 export interface MemoryProviderOptions {
@@ -88,7 +97,47 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       connectKinds: ["ws"],
       maxResources: {},
       persistentDisk: true,
+      zoneKinds: ["namespace"],
+      zoneTargets: ["dynamic", "fixed"],
     }),
+    // Zones are records too: a "namespace" named after the zone (or the fixed one), with fake credentials.
+    zoneCreate: ({ zoneId, envId, target, size }) => {
+      const store = load();
+      get(store, envId);
+      const zones = (store.zones ??= {});
+      const existing = zones[zoneId];
+      if (existing && !existing.deleted) return { zoneId, handle: existing.handle, state: "ready" as const };
+      const handle = target.mode === "fixed" ? target.namespace : `hangar-z-${zoneId.slice(2)}`;
+      zones[zoneId] = { zoneId, envId, handle, size };
+      save(store);
+      return { zoneId, handle, state: "ready" as const, warnings: target.mode === "fixed" ? [`namespace ${handle} is shared: only objects labelled hangar.dev/zone=${zoneId} are cleaned up`] : [] };
+    },
+    zoneResize: ({ zoneId, size }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      zone.size = size;
+      save(store);
+      return { state: "ready" as const };
+    },
+    zoneDelete: ({ zoneId }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      if (zone) zone.deleted = true;
+      save(store);
+      return { state: "deleted" as const };
+    },
+    zoneStatus: ({ zoneId }) => {
+      const zone = load().zones?.[zoneId];
+      if (!zone || zone.deleted) return { zoneId, state: "deleted" as const };
+      return { zoneId, state: "ready" as const, handle: zone.handle };
+    },
+    zoneCredentials: ({ zoneId }) => {
+      const zone = load().zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      const expiresAt = new Date(now() + 3_600_000).toISOString();
+      return { kind: "kubeconfig" as const, namespace: zone.handle, expiresAt, kubeconfig: `apiVersion: v1\nkind: Config\n# memory provider: no cluster\ncontexts: [{ name: ${zone.handle}, context: { namespace: ${zone.handle} } }]\n` };
+    },
     create: ({ requestId, owner, spec, specHash, labels, runtimes }) => {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined && !supported.includes(field)) {

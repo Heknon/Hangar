@@ -279,6 +279,45 @@ then the branch is set to the snapshot's commit and the working tree restored, c
 uncommitted. If the snapshot's base commit is gone from the remote (a force-push), the git bundle is
 kept at `~/.local/state/hangar/unrestored-wip.bundle` instead.
 
+## Zones
+
+A zone is capacity an environment requests beyond its own pod: today a Kubernetes namespace to deploy
+into, load-test and debug in. Three layers decide, and none can grant itself more:
+
+| Layer | Says |
+| --- | --- |
+| Template (`customizations.hangar.zones`) | The ceiling: which kinds, and the most CPU, memory and zones an environment of this kind may hold. Later layers can only narrow it; a template without zones gives none. Past the ceiling a request is denied, not approved. |
+| Policy (`zones`) | Default deny (or `default: allow`, one allow-all rule). Rules match users and templates (globs) and list targets: `dynamic` (a namespace made for the zone), `fixed` (a named, existing namespace, optionally `exclusive`) or `any`. Each target has a quota and a count per environment; each rule a budget across its live zones, `approval` (`none`, `above-quota`, `always`), `approvers`, and an optional `maxLifetime`. |
+| The agent | Asks, with a reason, through `hangar-zone` in the environment (the environment credential, `/v1/environment/zones`). |
+
+**Grant or ask.** Within the target's quota, the count, the rule's budget and its lifetime, a request
+is granted at once and provisioned. Past them it waits for an approver (the rule's, policy's, or an
+admin; never the requester) for `approvalTimeout`, then expires. Resizes and extensions follow the
+same rules: within limits immediately, beyond them for an approver, for exactly that growth. Declaring
+`duration` up front gets long work approved before it starts.
+
+**Lifetime.** A zone follows its environment: deleting the environment releases its zones first, and an
+environment that is no longer meant to run (stopped by the user or the idle reaper) releases them,
+except zones `touch`ed to outlive it for an unattended job. `maxLifetime` is a checkpoint, not a
+kill: `agentResponse` before it the zone enters `checkpoint` and the agent must `extend` (granted
+within `maxLifetime` from creation, otherwise sent to an approver on the approver's clock,
+`approvalResponse`) or release it. Silence from the agent at the deadline, or from the approver past
+theirs, releases the zone: nobody is watching it. The broker's reaper runs all of this.
+
+**On Kubernetes** (`zones` in the provider config): a dynamic zone is a namespace `hangar-z-<id>`
+(`zones.dynamic: namespace`, which needs a ClusterRole that creates namespaces and binds `admin` in
+them, or `projectrequest`, OpenShift's self-provisioning, which needs none). A fixed zone uses one of
+`zones.fixedNamespaces`. Either way the zone gets a ServiceAccount bound to `dynamicRole` (`admin`) or
+`fixedRole` (`edit`) in that namespace only, a ResourceQuota of its size (and, when dynamic, a
+LimitRange so pods without resources still fit), a default-deny NetworkPolicy that lets in the zone's
+own pods and the environment's pod, and, in the environment's namespace, an extra NetworkPolicy giving
+the environment's pod egress to the zone and `zones.apiServerEgress`. Credentials are a kubeconfig with
+a TokenRequest token (`tokenTtlSeconds`), fetched again when it expires. Every object carries
+`app.kubernetes.io/part-of: zone-<id>`, so the OpenShift console groups a zone as one application.
+Releasing deletes a dynamic namespace; in a fixed (shared) namespace it deletes only objects labelled
+`hangar.dev/zone=<id>`, which is why the zone warns its agent to label everything it creates.
+Providers without zones say so in `capabilities` (`zoneKinds: []`) and refuse the zone verbs.
+
 ## Broker state, accounts and tokens
 
 All broker state lives in Postgres. Migrations are ordered code in `apps/broker`, each applied once in

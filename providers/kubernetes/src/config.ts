@@ -73,6 +73,28 @@ export const KubernetesConfig = z.strictObject({
   suspendPollMs: z.number().int().positive().default(1000),
   /** Egress every environment gets regardless of network profile, e.g. the broker for forge tokens. */
   brokerEgress: z.array(z.strictObject({ cidr: z.string().regex(CIDR, "expected a CIDR like 10.0.0.0/8"), ports: z.array(z.number().int().min(1).max(65535)).default([]) })).default([]),
+  /** Zones (`namespace` kind): extra namespaces environments may request, within broker policy. Off unless configured. */
+  zones: z
+    .strictObject({
+      /** `namespace` needs a ClusterRole that creates namespaces and binds `dynamicRole` in them; `projectrequest` is OpenShift self-provisioning. */
+      dynamic: z.enum(["off", "namespace", "projectrequest"]).default("off"),
+      namespacePrefix: z.string().regex(/^[a-z0-9-]*$/).default("hangar-z-"),
+      /** Pre-existing namespaces zones may use (policy picks among them); the provider must be admin there. */
+      fixedNamespaces: z.array(z.string()).default([]),
+      /** The ClusterRole a zone's ServiceAccount gets in its own namespace, and in a shared fixed one. */
+      dynamicRole: z.string().default("admin"),
+      fixedRole: z.string().default("edit"),
+      /** The API server as environments reach it, and its CA (PEM or a path; defaults to the in-cluster CA). */
+      apiServer: z.string().default("https://kubernetes.default.svc"),
+      apiServerCa: z.string().optional(),
+      /** Environments with a zone may reach the API server here (NetworkPolicy matches IPs only). */
+      apiServerEgress: z.array(z.strictObject({ cidr: z.string().regex(CIDR), ports: z.array(z.number().int()).default([443, 6443]) })).default([]),
+      /** Where zone pods may connect besides DNS and their own zone. */
+      egress: z.array(z.strictObject({ cidr: z.string().regex(CIDR), ports: z.array(z.number().int()).default([]) })).default([]),
+      containerDefaults: z.strictObject({ cpu: z.string(), memory: z.string() }).default({ cpu: "250m", memory: "256Mi" }),
+      tokenTtlSeconds: z.number().int().min(600).max(86_400).default(3600),
+    })
+    .default({ dynamic: "off", namespacePrefix: "hangar-z-", fixedNamespaces: [], dynamicRole: "admin", fixedRole: "edit", apiServer: "https://kubernetes.default.svc", apiServerEgress: [], egress: [], containerDefaults: { cpu: "250m", memory: "256Mi" }, tokenTtlSeconds: 3600 }),
   /** Fallback ws ports by runtime name, used when bootstrap.json cannot be read. */
   runtimePorts: z.record(z.string(), z.number().int()).default({}),
 });

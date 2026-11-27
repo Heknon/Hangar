@@ -37,6 +37,12 @@ export const FORGE_CLIS = {
   },
 } as const;
 
+/** The agent's zone client; the broker credential file is written by bootstrap. */
+const HANGAR_ZONE = `#!/bin/sh
+HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
+exec "$HANGAR_HOME/bin/node" "$HANGAR_HOME/lib/zone.mjs" "$@"
+`;
+
 const HANGAR_INIT = `#!/bin/sh
 HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
 export HANGAR_HOME
@@ -186,6 +192,7 @@ export async function buildBundle(options: BuildOptions = {}) {
   chmodSync(join(root, "bin", "node"), 0o755);
   writeFileSync(join(root, "bin", "hangar-init"), HANGAR_INIT, { mode: 0o755 });
   writeFileSync(join(root, "bin", "git-credential-hangar"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
+  writeFileSync(join(root, "bin", "hangar-zone"), HANGAR_ZONE, { mode: 0o755 });
 
   const { build } = await import("esbuild");
   const common: import("esbuild").BuildOptions = {
@@ -198,6 +205,7 @@ export async function buildBundle(options: BuildOptions = {}) {
     logLevel: "warning",
   };
   await build({ ...common, entryPoints: [join(packageRoot, "src", "init.ts")], outfile: join(root, "lib", "init.mjs") });
+  await build({ ...common, entryPoints: [join(packageRoot, "src", "zone-cli.ts")], outfile: join(root, "lib", "zone.mjs") });
 
   for (const name of ["agents", "echo", "sshd", ...(options.t3 ? ["t3-server"] : [])]) {
     cpSync(join(packageRoot, "runtimes", name), join(root, "runtimes", name), { recursive: true });

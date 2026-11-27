@@ -46,6 +46,7 @@ import {
   type InputsFile,
 } from "./manifests.ts";
 import { lastActiveAt, observe, withBootstrap, withFallbackProblem, type Observed } from "./status.ts";
+import { zoneHandlers } from "./zones.ts";
 
 export { parseConfig, loadConfig, KubernetesConfig, OPENSHIFT_DEFAULTS, type KubernetesConfigInput } from "./config.ts";
 export { kubeAuthFromValues, kubeClient, loadKubeAuth, parseKubeconfig, type KubeAuth, type KubeAuthValues, type KubeClient, type KubeObject } from "./kube.ts";
@@ -353,6 +354,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     return undefined;
   };
 
+  const zonesOn = config.zones.dynamic !== "off" || config.zones.fixedNamespaces.length > 0;
+
   return defineProvider("kubernetes", {
     capabilities: () => ({
       provider: { name: "kubernetes", version: VERSION },
@@ -361,7 +364,10 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       connectKinds: ["ws"],
       maxResources: {},
       persistentDisk: true,
+      ...(zonesOn ? { zoneKinds: ["namespace" as const], zoneTargets: [...(config.zones.dynamic !== "off" ? ["dynamic" as const] : []), ...(config.zones.fixedNamespaces.length ? ["fixed" as const] : [])] } : {}),
     }),
+
+    ...(zonesOn ? zoneHandlers({ kube, config, now }) : {}),
 
     async create({ requestId, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar }) {
       for (const field of OPTIONAL_FIELDS) {

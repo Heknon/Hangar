@@ -1,5 +1,6 @@
-import { HangarError, type ResolvedSpec, type Spec } from "@hangar/protocol";
+import { HangarError, ZoneCeiling, type ResolvedSpec, type Spec } from "@hangar/protocol";
 import { canonicalJson, getPath, isPlainObject, specHash } from "./util.ts";
+import { checkZoneNarrowing } from "./zones.ts";
 
 export type LayerName = "defaults" | "template" | "repo" | "user" | "request";
 
@@ -168,6 +169,11 @@ export function resolveSpec(input: ResolveInput): Resolved {
   const merged = mergeLayers(layers);
   const customizations = isPlainObject(merged.customizations) ? merged.customizations : {};
   const hangar = isPlainObject(customizations.hangar) ? { ...customizations.hangar } : {};
+  // Zones are the template's to grant (with the operator defaults): later layers may only narrow them.
+  const ceiling = getPath(mergeLayers(layers.slice(0, lockedAfter)), "customizations.hangar.zones") as ZoneCeiling | undefined;
+  const zones = checkZoneNarrowing(ceiling && ZoneCeiling.parse(ceiling), hangar.zones === undefined ? undefined : ZoneCeiling.parse(hangar.zones));
+  if (zones) hangar.zones = zones;
+  else delete hangar.zones;
   delete hangar.locked;
   delete hangar.template;
   hangar.schemaVersion = 1;

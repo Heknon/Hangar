@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ArtifactoryPolicy } from "./packages.ts";
 import { Duration, StorageScope } from "./spec.ts";
+import { ZonePolicy } from "./zones.ts";
 
 const Glob = z.string();
 
@@ -54,6 +55,8 @@ export const Policy = z.strictObject({
       maxSize: z.string().default("256mb"),
     })
     .default({ enabled: false, interval: "30m", retention: "30d", keep: 3, maxSize: "256mb" }),
+  /** Who may request zones, where, and how much without approval. Default deny. */
+  zones: ZonePolicy.default({ default: "deny", approvers: [], approvalTimeout: "24h", rules: [] }),
   mcp: z
     .strictObject({ allowHttp: z.array(Glob).default([]), allowStdio: z.array(Glob).default([]) })
     .default({ allowHttp: [], allowStdio: [] }),

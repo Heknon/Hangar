@@ -158,7 +158,8 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
   delete hangar.packages;
   if (operator) hangar.operator = operator;
   else delete hangar.operator;
-  const instructions = joinInstructions(operatorInstructions(policy), hangar.instructions);
+  const joined = joinInstructions(operatorInstructions(policy), hangar.instructions);
+  const instructions = hangar.zones ? [joined, zonesInstructions(hangar.zones)].filter(Boolean).join("\n\n") : joined;
   if (instructions) hangar.instructions = instructions;
   else delete hangar.instructions;
 
@@ -171,6 +172,13 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
     ...(Object.keys(hostRequirements).length ? { hostRequirements } : {}),
     customizations: { ...spec.customizations, hangar },
   };
+}
+
+/** What agents read about zones when their template allows them. */
+function zonesInstructions(ceiling: NonNullable<ResolvedSpec["customizations"]["hangar"]["zones"]>): string {
+  return `## Zones
+
+This environment can request zones: Kubernetes namespaces of their own to deploy into, load-test and debug in, up to ${ceiling.max.count} zone(s), ${ceiling.max.cpus} CPUs and ${ceiling.max.memory} in total. Run \`hangar-zone --help\`. Small requests are granted at once; larger ones wait for a human approver, so give a real reason. Get a kubeconfig with \`hangar-zone kubeconfig <id>\`, and label everything you create with \`hangar-zone labels <id>\`. A zone in state \`checkpoint\` must be extended (\`hangar-zone extend <id> --by 4h --reason …\`) or released before its deadline, or it is released for you. Release zones when you are done.`;
 }
 
 /** The volume a spec's `storage` names, keyed for its scope. */

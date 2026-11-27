@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Spec } from "./spec.ts";
+import { ZoneCredentials, ZoneKind, ZoneSize, ZoneTarget } from "./zones.ts";
 
 export const PROTOCOL = "hangar/1";
 export const PROTOCOL_MAJOR = 1;
@@ -244,6 +245,9 @@ export const Verbs = {
         .object({ cpus: z.number().optional(), memory: z.string().optional(), storage: z.string().optional(), gpu: z.boolean().optional() })
         .default({}),
       persistentDisk: z.boolean().default(false),
+      /** Zone kinds the provider builds; empty means it has no zone verbs. */
+      zoneKinds: z.array(ZoneKind).default([]),
+      zoneTargets: z.array(z.enum(["dynamic", "fixed"])).default([]),
     }),
   },
   create: {
@@ -292,12 +296,53 @@ export const Verbs = {
     request: Req({ owner: z.string().optional(), labels: Labels.optional() }),
     response: z.object({ items: z.array(Status) }),
   },
+  zoneCreate: {
+    request: Req({
+      zoneId: z.string().regex(/^z-[a-z0-9]{6,20}$/),
+      envId: z.string(),
+      owner: z.string(),
+      kind: ZoneKind,
+      target: ZoneTarget,
+      size: ZoneSize,
+    }),
+    response: z.object({ zoneId: z.string(), handle: z.string(), state: z.enum(["provisioning", "ready"]), warnings: z.array(z.string()).default([]) }),
+  },
+  zoneResize: {
+    request: Req({ zoneId: z.string(), size: ZoneSize }),
+    response: z.object({ state: z.enum(["provisioning", "ready"]) }),
+  },
+  zoneDelete: {
+    request: Req({ zoneId: z.string() }),
+    /** `untracked`: objects in a fixed namespace Hangar could not tell were the zone's, left in place. */
+    response: z.object({ state: z.literal("deleted"), untracked: z.array(z.string()).default([]) }),
+  },
+  zoneStatus: {
+    request: Req({ zoneId: z.string() }),
+    response: z.object({
+      zoneId: z.string(),
+      state: z.enum(["provisioning", "ready", "failed", "deleted"]),
+      handle: z.string().optional(),
+      used: z.object({ cpus: z.number().optional(), memory: z.string().optional(), pods: z.number().int().optional() }).optional(),
+      message: z.string().optional(),
+    }),
+  },
+  zoneCredentials: {
+    request: Req({ zoneId: z.string() }),
+    response: ZoneCredentials,
+  },
 } as const;
+
+/** Verbs every provider implements; the zone verbs are optional (`capabilities.zoneKinds` says which a provider has). */
+export const CORE_VERBS = ["capabilities", "create", "start", "stop", "delete", "status", "connect", "list"] as const;
+export const ZONE_VERBS = ["zoneCreate", "zoneResize", "zoneDelete", "zoneStatus", "zoneCredentials"] as const;
+export type ZoneVerb = (typeof ZONE_VERBS)[number];
 
 export type Verb = keyof typeof Verbs;
 export const VERBS = Object.keys(Verbs) as Verb[];
 export type VerbRequest<V extends Verb> = z.input<(typeof Verbs)[V]["request"]>;
 export type ParsedRequest<V extends Verb> = z.output<(typeof Verbs)[V]["request"]>;
 export type VerbResponse<V extends Verb> = z.output<(typeof Verbs)[V]["response"]>;
+/** What a handler may return: fields with defaults can be left out. */
+export type VerbResponseInput<V extends Verb> = z.input<(typeof Verbs)[V]["response"]>;
 
 export type Capabilities = VerbResponse<"capabilities">;

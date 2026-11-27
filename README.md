@@ -187,6 +187,18 @@ snapshots: { enabled: true, interval: 30m, retention: 30d, keep: 3, maxSize: 256
 
 See [docs/architecture.md](docs/architecture.md#snapshots-and-resume).
 
+### Zones
+
+Because agents do not run on your laptop, they can do more than edit code: deploy what they changed, load-test it, reproduce an incident. A zone is a namespace an environment requests for that, within what its template allows and policy grants. Small requests are granted at once; larger ones, more of a zone, or more time wait for an approver. Zones are released with their environment, and a `maxLifetime` checkpoint asks the agent (then an approver) to justify more time: silence releases it.
+
+```bash
+# inside an environment, as the agent
+hangar-zone request --cpus 4 --memory 8gb --reason "load test the new cache at 200 rps"
+hangar-zone kubeconfig z-1a2b3c && export KUBECONFIG=~/.kube/hangar-z-1a2b3c.yaml
+```
+
+Approvers see pending requests at `GET /v1/zone-requests`. See [docs/architecture.md](docs/architecture.md#zones) and the example [policy](examples/local/policy.yaml) and [template](examples/local/templates/perf.jsonc).
+
 ### Forges
 
 Users connect their GitLab and GitHub accounts once, on the console's Account page (OAuth, or a personal access token). Every environment then gets fresh tokens for them: the repo clones as the user, and `git push`, `gh`, `glab` and T3 Code's pull requests, issues and CI work immediately, across several forge hosts. The operator lists the forges in `broker.yaml`:

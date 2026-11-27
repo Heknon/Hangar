@@ -577,3 +577,82 @@ describe("storage volumes", () => {
     await expect(client().call("create", { requestId: "np", owner: "alice", spec: s, specHash: "h" })).rejects.toMatchObject({ code: "invalid_spec" });
   });
 });
+
+describe("zones", () => {
+  const fake = new FakeKubeApi();
+  let url = "";
+  beforeAll(async () => {
+    url = await fake.listen();
+  });
+  afterAll(() => fake.close());
+  const CA = "-----BEGIN CERTIFICATE-----\nZONECA\n-----END CERTIFICATE-----\n";
+  const zoneConfig = {
+    ...baseConfig,
+    zones: { dynamic: "namespace", fixedNamespaces: ["team-perf"], apiServer: "https://10.0.0.1:443", apiServerCa: CA, apiServerEgress: [{ cidr: "10.0.0.1/32", ports: [443] }] },
+  };
+  const client = (config: Record<string, unknown> = zoneConfig) => inProcessClient(kubernetesProvider({ config: config as never, client: kubeClient({ server: url, token: fake.token }), now: () => Date.parse("2026-11-01T10:00:00Z") }));
+  fake.routes.push(({ method, path }) =>
+    method === "POST" && /\/serviceaccounts\/[^/]+\/token$/.test(path) ? { status: 201, body: { status: { token: "zone-token-123", expirationTimestamp: "2026-11-01T11:00:00Z" } } } : undefined,
+  );
+  const size = { cpus: 4, memory: "8gb" };
+
+  it("advertises zones only when configured", async () => {
+    expect(await client().call("capabilities", {})).toMatchObject({ zoneKinds: ["namespace"], zoneTargets: ["dynamic", "fixed"] });
+    expect(await client(baseConfig).call("capabilities", {})).toMatchObject({ zoneKinds: [], zoneTargets: [] });
+    await expect(client(baseConfig).call("zoneCreate", { zoneId: "z-abc123", envId: "env-x", owner: "alice", kind: "namespace", target: { mode: "dynamic" }, size })).rejects.toMatchObject({ code: "unsupported_field" });
+  });
+
+  it("a dynamic zone: its own namespace, a ServiceAccount bound to admin there, a quota, policies, and a kubeconfig", async () => {
+    const c = client();
+    const created = await c.call("zoneCreate", { zoneId: "z-dyn001", envId: "env-abc", owner: "alice", kind: "namespace", target: { mode: "dynamic" }, size });
+    expect(created).toEqual({ zoneId: "z-dyn001", handle: "hangar-z-dyn001", state: "ready", warnings: [] });
+    const zns = "hangar-z-dyn001";
+    expect(fake.objects.get(`/api/v1/namespaces/${zns}`)!.metadata.labels).toMatchObject({ "app.kubernetes.io/part-of": "zone-z-dyn001", "hangar.dev/zone": "z-dyn001", "hangar.dev/zone-env": "env-abc", "hangar.dev/managed": "true" });
+    expect(fake.objects.get(`/apis/rbac.authorization.k8s.io/v1/namespaces/${zns}/rolebindings/hangar-zone-z-dyn001`)).toMatchObject({
+      roleRef: { kind: "ClusterRole", name: "admin" },
+      subjects: [{ kind: "ServiceAccount", name: "hangar-zone-z-dyn001", namespace: zns }],
+    });
+    expect(fake.objects.get(`/api/v1/namespaces/${zns}/resourcequotas/hangar-zone-z-dyn001`)!.spec).toEqual({ hard: { "requests.cpu": "4", "limits.cpu": "4", "requests.memory": "8000M", "limits.memory": "8000M" } });
+    expect(fake.objects.has(`/api/v1/namespaces/${zns}/limitranges/hangar-zone-z-dyn001`)).toBe(true);
+    const envPolicy = fake.objects.get(`${paths.networkPolicies(NS)}/hangar-env-abc-z-dyn001`)!;
+    expect(envPolicy.spec).toEqual({
+      podSelector: { matchLabels: { "hangar.dev/env-id": "env-abc" } },
+      policyTypes: ["Egress"],
+      egress: [{ to: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": zns } } }] }, { to: [{ ipBlock: { cidr: "10.0.0.1/32" } }], ports: [{ protocol: "TCP", port: 443 }] }],
+    });
+    const zonePolicy = fake.objects.get(`/apis/networking.k8s.io/v1/namespaces/${zns}/networkpolicies/hangar-zone-z-dyn001`)!.spec as { ingress: { from: unknown[] }[] };
+    expect(zonePolicy.ingress[0]!.from).toContainEqual({ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": NS } }, podSelector: { matchLabels: { "hangar.dev/env-id": "env-abc" } } });
+
+    const credentials = await c.call("zoneCredentials", { zoneId: "z-dyn001" });
+    expect(credentials).toMatchObject({ kind: "kubeconfig", namespace: zns, expiresAt: "2026-11-01T11:00:00Z" });
+    expect(credentials.kubeconfig).toContain("server: https://10.0.0.1:443");
+    expect(credentials.kubeconfig).toContain("token: zone-token-123");
+    expect(credentials.kubeconfig).toContain(`namespace: ${zns}`);
+    expect(credentials.kubeconfig).toContain(`certificate-authority-data: ${Buffer.from(CA).toString("base64")}`);
+
+    await c.call("zoneResize", { zoneId: "z-dyn001", size: { cpus: 6, memory: "12gb", pods: 20 } });
+    expect((fake.objects.get(`/api/v1/namespaces/${zns}/resourcequotas/hangar-zone-z-dyn001`)!.spec as { hard: Record<string, string> }).hard).toMatchObject({ "limits.cpu": "6", pods: "20" });
+    expect(await c.call("zoneStatus", { zoneId: "z-dyn001" })).toMatchObject({ state: "ready", handle: zns });
+
+    await c.call("zoneDelete", { zoneId: "z-dyn001" });
+    expect(fake.objects.has(`/api/v1/namespaces/${zns}`)).toBe(false);
+    expect(fake.objects.has(`${paths.networkPolicies(NS)}/hangar-env-abc-z-dyn001`)).toBe(false);
+  });
+
+  it("a fixed zone in a shared namespace: edit only, and only its labelled objects are removed", async () => {
+    const c = client();
+    const created = await c.call("zoneCreate", { zoneId: "z-fix001", envId: "env-abc", owner: "alice", kind: "namespace", target: { mode: "fixed", namespace: "team-perf" }, size });
+    expect(created.warnings).toEqual(["namespace team-perf is shared: only objects labelled hangar.dev/zone=z-fix001 are cleaned up when the zone goes"]);
+    expect(fake.objects.get("/apis/rbac.authorization.k8s.io/v1/namespaces/team-perf/rolebindings/hangar-zone-z-fix001")).toMatchObject({ roleRef: { name: "edit" } });
+    expect(fake.objects.has("/api/v1/namespaces/team-perf/limitranges/hangar-zone-z-fix001")).toBe(false);
+    const deployments = "/apis/apps/v1/namespaces/team-perf/deployments";
+    fake.put(`${deployments}/load`, { metadata: { name: "load", labels: { "hangar.dev/zone": "z-fix001" } } });
+    fake.put(`${deployments}/teams-own`, { metadata: { name: "teams-own", labels: { app: "theirs" } } });
+    await c.call("zoneDelete", { zoneId: "z-fix001" });
+    expect(fake.objects.has(`${deployments}/load`)).toBe(false);
+    expect(fake.objects.has(`${deployments}/teams-own`)).toBe(true);
+    expect(fake.objects.has("/api/v1/namespaces/team-perf/serviceaccounts/hangar-zone-z-fix001")).toBe(false);
+    expect(await c.call("zoneStatus", { zoneId: "z-fix001" })).toMatchObject({ state: "deleted" });
+    await expect(c.call("zoneCreate", { zoneId: "z-fix002", envId: "env-abc", owner: "alice", kind: "namespace", target: { mode: "fixed", namespace: "prod" }, size })).rejects.toMatchObject({ code: "policy_denied" });
+  });
+});

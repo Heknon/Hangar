@@ -1,0 +1,417 @@
+import { randomBytes } from "node:crypto";
+import {
+  durationMs,
+  HangarError,
+  ZoneRequest,
+  ZoneSize,
+  zoneLabels,
+  type Policy,
+  type Zone,
+  type ZoneApproval,
+  type ZoneCredentials,
+} from "@hangar/protocol";
+import { canApprove, decideExtend, decideZone, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@hangar/core";
+import type { ProviderClient } from "@hangar/provider-kit";
+import type { Principal } from "./auth.ts";
+import type { EnvRow, Store, ZoneRequestRow, ZoneRow } from "./store.ts";
+
+/** States that hold capacity (count against limits and budgets). */
+const HOLDING = new Set(["provisioning", "ready", "checkpoint", "releasing"]);
+const LIVE = new Set(["pending", ...HOLDING]);
+const id = (prefix: string) => `${prefix}${randomBytes(8).toString("hex").slice(0, 12)}`;
+
+export interface ZonesOptions {
+  store: Store;
+  policy: Policy;
+  now: () => number;
+  providerFor: (env: EnvRow) => Promise<ProviderClient>;
+  /** Whether an environment counts as in use: zones follow it. */
+  envActive: (env: EnvRow) => boolean;
+  audit: (actor: string, action: string, envId: string, result: string) => void;
+  log: (line: string) => void;
+}
+
+/**
+ * Zones: capacity an environment requests beyond its own pod. The template is the ceiling, policy grants
+ * within its limits and sends the rest to an approver. A zone follows its environment (released when the
+ * environment is deleted, or idle and the zone not touched), and a maxLifetime checkpoint asks the agent,
+ * then an approver, to justify more time: silence releases it.
+ */
+export class Zones {
+  readonly #o: ZonesOptions;
+
+  constructor(options: ZonesOptions) {
+    this.#o = options;
+  }
+
+  get #iso() {
+    return new Date(this.#o.now()).toISOString();
+  }
+
+  /** Policy lets someone have zones at all (so environments need a credential to ask). */
+  get possible(): boolean {
+    return this.#o.policy.zones.default === "allow" || this.#o.policy.zones.rules.length > 0;
+  }
+
+  async #context(env: EnvRow, exclude?: string): Promise<ZoneContext> {
+    const live = (await this.#o.store.liveZones()).filter((z) => HOLDING.has(z.state) && z.zoneId !== exclude);
+    const counted = (z: ZoneRow): CountedZone => ({ zoneId: z.zoneId, envId: z.envId, rule: z.rule, target: z.target, size: z.size });
+    return {
+      user: env.owner,
+      template: env.template,
+      ceiling: env.spec.customizations.hangar.zones,
+      envZones: live.filter((z) => z.envId === env.envId).map(counted),
+      ruleZones: (rule) => live.filter((z) => z.rule === rule).map(counted),
+      inNamespace: (namespace) => {
+        const zone = live.find((z) => z.target.mode === "fixed" && z.target.namespace === namespace);
+        return zone && counted(zone);
+      },
+    };
+  }
+
+  #deny(decision: Extract<ZoneDecision, { decision: "deny" }>): never {
+    throw new HangarError(decision.code, decision.reason, decision.path ? { path: decision.path } : {});
+  }
+
+  async #pending(zoneId: string): Promise<ZoneRequestRow[]> {
+    return this.#o.store.pendingZoneRequests(zoneId);
+  }
+
+  async view(zone: ZoneRow): Promise<Zone> {
+    const pending = (await this.#pending(zone.zoneId)).map(approvalView);
+    return {
+      zoneId: zone.zoneId,
+      envId: zone.envId,
+      owner: zone.owner,
+      kind: zone.kind,
+      target: zone.target,
+      size: zone.size,
+      state: zone.state,
+      ...(zone.handle ? { handle: zone.handle } : {}),
+      rule: zone.rule,
+      reason: zone.reason,
+      createdAt: zone.createdAt,
+      ...(zone.expiresAt ? { expiresAt: zone.expiresAt } : {}),
+      ...(zone.keepUntil ? { keepUntil: zone.keepUntil } : {}),
+      ...(zone.checkpoint ? { checkpoint: zone.checkpoint } : {}),
+      pending,
+      labels: zoneLabels(zone.zoneId, zone.envId),
+      warnings: zone.warnings,
+      ...(zone.message ? { message: zone.message } : {}),
+    };
+  }
+
+  async list(env: EnvRow): Promise<Zone[]> {
+    return Promise.all((await this.#o.store.zonesOfEnv(env.envId)).map((z) => this.view(z)));
+  }
+
+  async #mustGet(env: EnvRow, zoneId: string): Promise<ZoneRow> {
+    const zone = await this.#o.store.getZone(zoneId);
+    if (!zone || zone.envId !== env.envId) throw new HangarError("not_found", `zone ${zoneId} not found`);
+    return zone;
+  }
+
+  async get(env: EnvRow, zoneId: string): Promise<Zone> {
+    return this.view(await this.#mustGet(env, zoneId));
+  }
+
+  /** Check the provider builds this kind of zone and target before asking anyone to approve it. */
+  async #assertProviderCan(env: EnvRow, kind: string, mode: string): Promise<ProviderClient> {
+    const provider = await this.#o.providerFor(env);
+    const caps = await provider.call("capabilities", {});
+    if (!caps.zoneKinds.includes(kind as never) || !caps.zoneTargets.includes(mode as never)) {
+      throw new HangarError("unsupported_field", `provider ${caps.provider.name} cannot build ${mode} ${kind} zones (it supports ${caps.zoneKinds.join(", ") || "no zones"})`, { path: "zones" });
+    }
+    return provider;
+  }
+
+  /** Make the zone on the backend: from granted (or approved) to ready. */
+  async #provision(env: EnvRow, zone: ZoneRow, provider?: ProviderClient): Promise<void> {
+    const client = provider ?? (await this.#o.providerFor(env));
+    const rule = zoneRuleByName(this.#o.policy, zone.rule);
+    const expiresIn = zone.duration ?? rule?.maxLifetime;
+    try {
+      const created = await client.call("zoneCreate", { zoneId: zone.zoneId, envId: env.envId, owner: env.owner, kind: zone.kind, target: zone.target, size: zone.size });
+      await this.#o.store.updateZone(zone.zoneId, {
+        state: created.state,
+        handle: created.handle,
+        warnings: [...zone.warnings, ...created.warnings],
+        ...(expiresIn ? { expiresAt: new Date(this.#o.now() + durationMs(expiresIn)).toISOString() } : {}),
+      });
+      this.#o.audit(env.owner, `zones.create:${zone.zoneId}`, env.envId, "ok");
+    } catch (error) {
+      const wrapped = HangarError.wrap(error);
+      await this.#o.store.updateZone(zone.zoneId, { state: "failed", message: wrapped.message });
+      this.#o.audit(env.owner, `zones.create:${zone.zoneId}`, env.envId, wrapped.code);
+      throw wrapped;
+    }
+  }
+
+  async #ask(zone: ZoneRow, type: ZoneRequestRow["type"], decision: Extract<ZoneDecision, { decision: "approve" }>, extra: { size?: ZoneSize; until?: string; reason: string; decideIn: string }): Promise<ZoneRequestRow> {
+    const row: ZoneRequestRow = {
+      id: id("zr-"),
+      zoneId: zone.zoneId,
+      envId: zone.envId,
+      owner: zone.owner,
+      type,
+      size: extra.size,
+      until: extra.until,
+      reason: extra.reason,
+      exceeds: decision.exceeds,
+      rule: decision.rule.name,
+      state: "pending",
+      createdAt: this.#iso,
+      decideBy: new Date(this.#o.now() + durationMs(extra.decideIn)).toISOString(),
+      decidedBy: undefined,
+      note: undefined,
+    };
+    await this.#o.store.insertZoneRequest(row);
+    this.#o.audit(zone.owner, `zones.ask:${type}:${zone.zoneId}`, zone.envId, "pending");
+    return row;
+  }
+
+  /** An agent asks for a zone: granted at once within policy's limits, sent to an approver beyond them, or refused. */
+  async request(env: EnvRow, body: unknown): Promise<Zone> {
+    const parsed = ZoneRequest.safeParse(body);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0]!;
+      throw new HangarError("invalid_spec", `zone request: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
+    }
+    const ask = parsed.data;
+    const decision = decideZone(this.#o.policy, await this.#context(env), ask);
+    if (decision.decision === "deny") this.#deny(decision);
+    const provider = await this.#assertProviderCan(env, ask.kind, ask.target.mode);
+    const zone: ZoneRow = {
+      zoneId: id("z-"),
+      envId: env.envId,
+      owner: env.owner,
+      kind: ask.kind,
+      target: ask.target,
+      size: ask.size,
+      state: decision.decision === "grant" ? "provisioning" : "pending",
+      handle: undefined,
+      rule: decision.rule.name,
+      reason: ask.reason,
+      duration: ask.duration,
+      createdAt: this.#iso,
+      expiresAt: undefined,
+      keepUntil: undefined,
+      checkpoint: undefined,
+      warnings: ask.target.mode === "fixed" ? [`namespace ${ask.target.namespace} is shared: Hangar only cleans up objects labelled hangar.dev/zone=<id>; label everything you create`] : [],
+      message: undefined,
+    };
+    await this.#o.store.insertZone(zone);
+    if (decision.decision === "grant") await this.#provision(env, zone, provider);
+    else await this.#ask(zone, "create", decision, { size: ask.size, reason: ask.reason, decideIn: this.#o.policy.zones.approvalTimeout });
+    return this.view((await this.#o.store.getZone(zone.zoneId))!);
+  }
+
+  /** More (or less) of a zone: within limits at once, beyond them for an approver. Shrinking is always granted. */
+  async resize(env: EnvRow, zoneId: string, body: unknown): Promise<Zone> {
+    const zone = await this.#mustGet(env, zoneId);
+    if (!HOLDING.has(zone.state)) throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}`);
+    const { size, reason } = parseOr(body, (b) => ({ size: ZoneSize.parse((b as { size?: unknown }).size), reason: String((b as { reason?: unknown }).reason ?? "") }));
+    if (!reason) throw new HangarError("invalid_spec", "a resize needs a reason, for the approver", { path: "reason" });
+    const decision = decideZone(this.#o.policy, await this.#context(env, zone.zoneId), { kind: zone.kind, target: zone.target, size });
+    if (decision.decision === "deny") this.#deny(decision);
+    if (decision.decision === "grant") {
+      await (await this.#o.providerFor(env)).call("zoneResize", { zoneId, size });
+      await this.#o.store.updateZone(zoneId, { size });
+      this.#o.audit(env.owner, `zones.resize:${zoneId}`, env.envId, "ok");
+    } else {
+      await this.#ask(zone, "resize", decision, { size, reason, decideIn: this.#o.policy.zones.approvalTimeout });
+    }
+    return this.view((await this.#o.store.getZone(zoneId))!);
+  }
+
+  /** Answer the maxLifetime checkpoint (or move it ahead early): `by` from the current expiry. */
+  async extend(env: EnvRow, zoneId: string, body: unknown): Promise<Zone> {
+    const zone = await this.#mustGet(env, zoneId);
+    if (!HOLDING.has(zone.state)) throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}`);
+    if (!zone.expiresAt) throw new HangarError("conflict", `zone ${zoneId} has no lifetime checkpoint to extend`);
+    const { by, reason } = parseOr(body, (b) => ({ by: String((b as { by?: unknown }).by ?? ""), reason: String((b as { reason?: unknown }).reason ?? "") }));
+    if (!/^\d+(s|m|h|d)$/.test(by)) throw new HangarError("invalid_spec", "extend needs `by`, a duration like 4h", { path: "by" });
+    if (!reason) throw new HangarError("invalid_spec", "an extension needs a reason, for the approver", { path: "reason" });
+    const until = new Date(Math.max(Date.parse(zone.expiresAt), this.#o.now()) + durationMs(by)).toISOString();
+    const decision = decideExtend(this.#o.policy, zone.rule, zone.createdAt, until);
+    if (decision.decision === "deny") this.#deny(decision);
+    if (decision.decision === "grant") {
+      await this.#o.store.updateZone(zoneId, { expiresAt: until, checkpoint: null, state: zone.state === "checkpoint" ? "ready" : zone.state });
+      this.#o.audit(env.owner, `zones.extend:${zoneId}`, env.envId, "ok");
+    } else {
+      const rule = decision.rule;
+      const request = await this.#ask(zone, "extend", decision, { until, reason, decideIn: rule.onMaxLifetime.approvalResponse });
+      // The agent answered: from here the clock is the approver's.
+      if (zone.state === "checkpoint") await this.#o.store.updateZone(zoneId, { checkpoint: { respondBy: request.decideBy, waitingFor: "approver" } });
+    }
+    return this.view((await this.#o.store.getZone(zoneId))!);
+  }
+
+  /** Keep a zone past its environment going idle (an unattended soak test), up to its checkpoint. */
+  async touch(env: EnvRow, zoneId: string, body: unknown): Promise<Zone> {
+    const zone = await this.#mustGet(env, zoneId);
+    if (!HOLDING.has(zone.state)) throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}`);
+    const { for: span } = parseOr(body, (b) => ({ for: String((b as { for?: unknown }).for ?? "1h") }));
+    if (!/^\d+(s|m|h|d)$/.test(span)) throw new HangarError("invalid_spec", "touch takes `for`, a duration like 2h", { path: "for" });
+    const until = this.#o.now() + durationMs(span);
+    const capped = zone.expiresAt ? Math.min(until, Date.parse(zone.expiresAt)) : until;
+    await this.#o.store.updateZone(zoneId, { keepUntil: new Date(capped).toISOString() });
+    return this.view((await this.#o.store.getZone(zoneId))!);
+  }
+
+  async credentials(env: EnvRow, zoneId: string): Promise<ZoneCredentials> {
+    const zone = await this.#mustGet(env, zoneId);
+    if (zone.state !== "ready" && zone.state !== "checkpoint") throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}, not ready`);
+    return (await this.#o.providerFor(env)).call("zoneCredentials", { zoneId });
+  }
+
+  /** Release: the backend's objects go, pending requests expire. Idempotent. */
+  async release(env: EnvRow, zoneId: string, actor: string, why: string): Promise<Zone> {
+    const zone = await this.#mustGet(env, zoneId);
+    for (const request of await this.#pending(zoneId)) await this.#o.store.decideZoneRequest(request.id, "expired", undefined, why, this.#iso);
+    if (zone.state === "released" || zone.state === "denied" || zone.state === "failed") return this.view(zone);
+    if (zone.state === "pending") {
+      await this.#o.store.updateZone(zoneId, { state: "denied", message: why });
+      return this.view((await this.#o.store.getZone(zoneId))!);
+    }
+    await this.#o.store.updateZone(zoneId, { state: "releasing", message: why });
+    const result = await (await this.#o.providerFor(env)).call("zoneDelete", { zoneId });
+    await this.#o.store.updateZone(zoneId, {
+      state: "released",
+      checkpoint: null,
+      message: why,
+      ...(result.untracked.length ? { warnings: [...zone.warnings, `left in place (not labelled as the zone's): ${result.untracked.join(", ")}`] } : {}),
+    });
+    this.#o.audit(actor, `zones.release:${zoneId}`, env.envId, "ok");
+    return this.view((await this.#o.store.getZone(zoneId))!);
+  }
+
+  /** Every live zone of an environment, e.g. when it is deleted. */
+  async releaseAll(env: EnvRow, actor: string, why: string): Promise<void> {
+    for (const zone of await this.#o.store.zonesOfEnv(env.envId)) {
+      if (LIVE.has(zone.state)) await this.release(env, zone.zoneId, actor, why).catch((error: unknown) => this.#o.log(`zones: releasing ${zone.zoneId} failed: ${HangarError.wrap(error).message}`));
+    }
+  }
+
+  // ---- approvers ----
+
+  async approvals(user: Principal): Promise<ZoneApproval[]> {
+    return (await this.#o.store.pendingZoneRequests()).filter((r) => canApprove(this.#o.policy, r.rule, user.id, user.admin)).map(approvalView);
+  }
+
+  async decide(user: Principal, requestId: string, approve: boolean, body: unknown, envOf: (envId: string) => Promise<EnvRow | undefined>): Promise<ZoneApproval> {
+    const request = await this.#o.store.getZoneRequest(requestId);
+    if (!request || !canApprove(this.#o.policy, request.rule, user.id, user.admin)) throw new HangarError("not_found", `zone request ${requestId} not found`);
+    if (request.owner === user.id && !user.admin) throw new HangarError("forbidden", "you cannot approve your own zone request");
+    const note = typeof (body as { note?: unknown })?.note === "string" ? (body as { note: string }).note.slice(0, 500) : undefined;
+    if (!(await this.#o.store.decideZoneRequest(requestId, approve ? "approved" : "denied", user.id, note, this.#iso))) {
+      throw new HangarError("conflict", `zone request ${requestId} was already decided`);
+    }
+    this.#o.audit(user.id, `zones.${approve ? "approve" : "deny"}:${request.type}:${request.zoneId}`, request.envId, "ok");
+    const zone = await this.#o.store.getZone(request.zoneId);
+    const env = await envOf(request.envId);
+    if (zone && env) await this.#apply(env, zone, request, approve, note);
+    return approvalView((await this.#o.store.getZoneRequest(requestId))!);
+  }
+
+  async #apply(env: EnvRow, zone: ZoneRow, request: ZoneRequestRow, approve: boolean, note: string | undefined): Promise<void> {
+    if (request.type === "create") {
+      if (!approve) return void (await this.#o.store.updateZone(zone.zoneId, { state: "denied", message: note ?? "an approver denied the request" }));
+      await this.#o.store.updateZone(zone.zoneId, { state: "provisioning" });
+      await this.#provision(env, zone).catch(() => undefined);
+    } else if (request.type === "resize") {
+      if (approve && request.size && HOLDING.has(zone.state)) {
+        await (await this.#o.providerFor(env)).call("zoneResize", { zoneId: zone.zoneId, size: request.size });
+        await this.#o.store.updateZone(zone.zoneId, { size: request.size });
+      }
+    } else if (approve && request.until) {
+      await this.#o.store.updateZone(zone.zoneId, { expiresAt: request.until, checkpoint: null, ...(zone.state === "checkpoint" ? { state: "ready" } : {}) });
+    } else if (!approve && zone.state === "checkpoint") {
+      // Refused more time: the zone ends at its checkpoint (now, if that has passed).
+      await this.#o.store.updateZone(zone.zoneId, { checkpoint: { respondBy: zone.expiresAt ?? this.#iso, waitingFor: "agent" } });
+    }
+  }
+
+  // ---- the reaper ----
+
+  /**
+   * Run every reaper pass. Expires unanswered requests, releases zones of deleted or idle environments,
+   * opens the maxLifetime checkpoint, and releases zones whose checkpoint went unanswered. Returns what it released.
+   */
+  async tick(envOf: (envId: string) => Promise<EnvRow | undefined>): Promise<string[]> {
+    const now = this.#o.now();
+    const released: string[] = [];
+    const release = async (env: EnvRow, zone: ZoneRow, why: string) => {
+      await this.release(env, zone.zoneId, "system", why).then(
+        () => released.push(zone.zoneId),
+        (error: unknown) => this.#o.log(`zones: releasing ${zone.zoneId} failed: ${HangarError.wrap(error).message}`),
+      );
+    };
+
+    for (const request of await this.#o.store.pendingZoneRequests()) {
+      if (Date.parse(request.decideBy) > now) continue;
+      if (!(await this.#o.store.decideZoneRequest(request.id, "expired", undefined, "no approver answered in time", this.#iso))) continue;
+      const zone = await this.#o.store.getZone(request.zoneId);
+      const env = await envOf(request.envId);
+      if (!zone || !env) continue;
+      if (request.type === "create") await this.#o.store.updateZone(zone.zoneId, { state: "denied", message: "no approver answered in time" });
+      // An extension nobody approved: the agent did ask, but nobody is watching, so the checkpoint ends it.
+      if (request.type === "extend" && zone.state === "checkpoint") await release(env, zone, "the extension went unapproved past its deadline");
+    }
+
+    for (const zone of await this.#o.store.liveZones()) {
+      if (!HOLDING.has(zone.state) || zone.state === "releasing") continue;
+      const env = await envOf(zone.envId);
+      if (!env) {
+        // No row to route through to a provider: nothing more Hangar can do but record it.
+        await this.#o.store.updateZone(zone.zoneId, { state: "released", message: "its environment is gone" });
+        continue;
+      }
+      if (env.state === "deleted" || env.desiredState === "deleted") {
+        await release(env, zone, "its environment was deleted");
+        continue;
+      }
+      if (!this.#o.envActive(env) && !(zone.keepUntil && Date.parse(zone.keepUntil) > now)) {
+        await release(env, zone, "its environment is no longer active and the zone was not kept");
+        continue;
+      }
+      if (!zone.expiresAt) continue;
+      const rule = zoneRuleByName(this.#o.policy, zone.rule);
+      const agentResponse = durationMs(rule?.onMaxLifetime.agentResponse ?? "15m");
+      const expires = Date.parse(zone.expiresAt);
+      if (zone.state === "ready" && now >= expires - agentResponse) {
+        await this.#o.store.updateZone(zone.zoneId, { state: "checkpoint", checkpoint: { respondBy: zone.expiresAt, waitingFor: "agent" } });
+        this.#o.audit("system", `zones.checkpoint:${zone.zoneId}`, zone.envId, "open");
+      } else if (zone.state === "checkpoint" && zone.checkpoint?.waitingFor === "agent" && now >= Date.parse(zone.checkpoint.respondBy)) {
+        await release(env, zone, "nobody answered the lifetime checkpoint");
+      }
+    }
+    return released;
+  }
+}
+
+function parseOr<T>(body: unknown, parse: (b: unknown) => T): T {
+  try {
+    return parse(body ?? {});
+  } catch (error) {
+    throw new HangarError("invalid_spec", `invalid request: ${(error as Error).message.split("\n")[0]}`);
+  }
+}
+
+export const approvalView = (r: ZoneRequestRow): ZoneApproval => ({
+  id: r.id,
+  zoneId: r.zoneId,
+  envId: r.envId,
+  owner: r.owner,
+  type: r.type,
+  ...(r.size ? { size: r.size } : {}),
+  ...(r.until ? { until: r.until } : {}),
+  reason: r.reason,
+  exceeds: r.exceeds,
+  rule: r.rule,
+  state: r.state,
+  createdAt: r.createdAt,
+  decideBy: r.decideBy,
+  ...(r.decidedBy ? { decidedBy: r.decidedBy } : {}),
+  ...(r.note ? { note: r.note } : {}),
+});
