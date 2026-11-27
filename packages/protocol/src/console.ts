@@ -95,3 +95,58 @@ export const ProviderTestResult = z.object({
   checks: z.array(z.object({ name: z.string(), ok: z.boolean(), message: z.string() })),
 });
 export type ProviderTestResult = z.infer<typeof ProviderTestResult>;
+
+/**
+ * Templates: devcontainer.json partials. GET /v1/templates lists shared (operator) and the user's own;
+ * POST /v1/templates, PUT|DELETE /v1/templates/{name} manage the user's own. A user template name
+ * shadows a shared one of the same name for that user only.
+ */
+export const TemplateInput = z.object({
+  name: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes").max(40),
+  description: z.string().max(200).optional(),
+  /** devcontainer.json text (JSONC allowed); stored verbatim so comments survive. */
+  source: z.string().min(2),
+});
+export type TemplateInput = z.infer<typeof TemplateInput>;
+export const TemplateView = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+  scope: z.enum(["user", "shared"]),
+  source: z.string(),
+  createdAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+});
+export type TemplateView = z.infer<typeof TemplateView>;
+
+/**
+ * Base images: a catalog the builder offers. GET /v1/images lists shared and the user's own;
+ * POST /v1/images, DELETE /v1/images/{id} manage the user's own.
+ */
+export const ImageInput = z.object({
+  /** registry/repo:tag or @sha256:… */
+  ref: z.string().min(1),
+  label: z.string().min(1).max(80),
+  description: z.string().max(200).optional(),
+  /** Hint for the builder's default remoteUser. */
+  defaultUser: z.string().optional(),
+});
+export type ImageInput = z.infer<typeof ImageInput>;
+export const ImageView = ImageInput.extend({ id: z.string(), scope: z.enum(["user", "shared"]), createdAt: z.string().optional() });
+export type ImageView = z.infer<typeof ImageView>;
+
+/**
+ * POST /v1/specs:preview — what the builder calls on every edit. Resolves `source` as the template
+ * layer over the operator defaults (plus the user's overrides), checks policy, and reports the first
+ * problem with its path instead of failing the request.
+ */
+export const SpecPreviewRequest = z.object({ source: z.string(), provider: z.string().optional() });
+export const SpecPreviewResponse = z.object({
+  ok: z.boolean(),
+  /** The resolved spec a provider would receive (present when ok). */
+  resolved: z.record(z.string(), z.unknown()).optional(),
+  specHash: z.string().optional(),
+  error: z.object({ code: z.string(), message: z.string(), path: z.string().optional() }).optional(),
+  /** Fields the chosen provider would refuse (unsupported_field), when `provider` is given. */
+  unsupported: z.array(z.string()).default([]),
+});
+export type SpecPreviewResponse = z.infer<typeof SpecPreviewResponse>;
