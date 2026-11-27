@@ -144,7 +144,7 @@ A repo opts in with a standard devcontainer file at `.hangar/devcontainer.json` 
       "agents": ["claude-code", "opencode"],
       "secrets": ["llm-key", "gitlab-token"],
       "network": "restricted",
-      "lifecycle": { "idleTimeout": "2h", "persistent": true },
+      "lifecycle": { "idleTimeout": "2h", "ttl": "14d" },
       "mcp": {
         "gitlab": {
           "type": "stdio",

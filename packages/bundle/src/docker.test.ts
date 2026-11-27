@@ -4,6 +4,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import type { BootstrapReport, MaterializedReport } from "@hangar/protocol";
+import { inProcessClient, waitForState } from "@hangar/provider-kit";
+import { dockerProvider } from "@hangar/provider-docker";
 import { buildBundle } from "./build.ts";
 
 const IMAGE = "mirror.gcr.io/library/debian:bookworm-slim";
@@ -91,6 +93,8 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
   }, 120_000);
   afterAll(() => {
     for (const name of containers) spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
+    for (const id of docker(["ps", "-aq", "--filter", `name=${prefix}-p-`]).split("\n").filter(Boolean)) spawnSync("docker", ["rm", "-f", id], { stdio: "ignore" });
+    for (const v of docker(["volume", "ls", "-q", "--filter", `name=${prefix}-p-`]).split("\n").filter(Boolean)) spawnSync("docker", ["volume", "rm", "-f", v], { stdio: "ignore" });
   });
 
   it("bootstraps, serves the echo runtime, stops fast and skips postCreate on restart", async () => {
@@ -140,4 +144,38 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(gitReport.log.at(-1)).toContain("git is not installed");
     expect(unknownReport).toMatchObject({ state: "failed", step: "inputs", message: expect.stringContaining("runtime jupyter is not in this bundle") });
   }, 60_000);
+
+  it("records a busy runtime's activity in bootstrap.json and the docker provider's lastActiveAt, and reports a crashed runtime as degraded", async () => {
+    const client = inProcessClient(dockerProvider({ bundleDir: join(packageRoot, "dist", "opt", "hangar"), namePrefix: `${prefix}-p` }, { log: () => {} }));
+    const spec = { image: IMAGE, containerEnv: { HANGAR_ACTIVITY_POLL_MS: "300" }, customizations: { hangar: {} } };
+    const { envId } = await client.call("create", { requestId: "activity", owner: "alice", spec, specHash: "h", runtimes: [{ name: "echo" }] });
+    const name = `${prefix}-p-${envId}`;
+    const ready = await waitForState(client, envId, ["ready"], { timeoutMs: 60_000 });
+    expect(ready.phase).toBeUndefined();
+    expect(docker(["exec", name, "stat", "-c", "%U", "/run/hangar/activity"])).toBe("root");
+    const endpoint = (await client.call("connect", { envId })).endpoints[0]!;
+    if (endpoint.kind !== "ws") throw new Error("expected a ws endpoint");
+
+    await sleep(1100);
+    await fetch(`${endpoint.url}/hangar-busy`);
+    const busyAt = Date.now();
+    let status = await client.call("status", { envId });
+    for (const deadline = Date.now() + 10_000; Date.parse(status.lastActiveAt) < busyAt - 1000 && Date.now() < deadline; ) {
+      await sleep(200);
+      status = await client.call("status", { envId });
+    }
+    expect(Date.parse(status.lastActiveAt)).toBeGreaterThan(Date.parse(ready.lastActiveAt));
+    const report = JSON.parse(docker(["exec", name, "cat", "/run/hangar/bootstrap.json"])) as BootstrapReport;
+    expect(report.activeAt).toBe(status.lastActiveAt);
+    expect(docker(["exec", name, "ls", "/run/hangar/activity"])).toBe("echo");
+
+    await fetch(`${endpoint.url}/hangar-crash`);
+    for (const deadline = Date.now() + 15_000; status.phase !== "degraded" && Date.now() < deadline; ) {
+      await sleep(200);
+      status = await client.call("status", { envId });
+    }
+    expect(status).toMatchObject({ state: "ready", phase: "degraded", message: "unhealthy runtime: echo (echo: crashing on request)", problem: { code: "runtime_crashed", phase: "runtime:echo" } });
+    expect(status.diagnostics?.logs[0]?.lines.length).toBeGreaterThan(0);
+    await client.call("delete", { envId });
+  }, 120_000);
 });

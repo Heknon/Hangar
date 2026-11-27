@@ -10,5 +10,10 @@ mcp:
 skills:
   allow: ["oci://**", "git+https://**"]
 limits:
-  perEnv: { cpus: 4, memory: "8gb" }
+  # Longer idleTimeout/ttl in specs are clamped to maxIdleTimeout/maxTtl, like resources.
+  perEnv: { cpus: 4, memory: "8gb", maxIdleTimeout: 8h, maxTtl: 30d }
   perUser: { running: 4, total: 20 }
+lifecycle:
+  # Used when a spec sets no duration of its own.
+  defaultIdleTimeout: 2h
+  defaultTtl: 14d

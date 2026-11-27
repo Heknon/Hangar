@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@hangar/provider-docker": "workspace:*",
+    "@hangar/provider-kit": "workspace:*",
     "@types/ws": "^8.18.1",
     "esbuild": "^0.25.12"
   }

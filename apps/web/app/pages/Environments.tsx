@@ -23,6 +23,7 @@ import {
   useConfirm,
   useToast,
 } from "../components/ui.tsx";
+import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "../components/EnvHealth.tsx";
 import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
 
 const TRANSITIONAL: ReadonlySet<State> = new Set(["pending", "provisioning", "bootstrapping", "stopping"]);
@@ -206,11 +207,18 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
                     </div>
                   </td>
                   <td>
-                    <StateBadge state={env.state} phase={env.phase} />
-                    {env.state === "failed" && env.message && (
-                      <div className="env-failure" title={env.message}>
-                        {env.message.split("\n")[0]}
+                    <StateBadge state={env.state} phase={env.phase} /> <HealthBadges env={env} />
+                    {env.recovery && !env.recovery.gaveUp ? (
+                      <div className="env-failure text-warn" title={env.recovery.lastProblem.message}>
+                        Restarting ({env.recovery.attempt} of {env.recovery.maxAttempts}): {env.recovery.lastProblem.message}
                       </div>
+                    ) : (
+                      (env.state === "failed" || env.phase === "degraded") &&
+                      (env.problem?.message ?? env.message) && (
+                        <div className="env-failure" title={env.message}>
+                          {(env.problem?.message ?? env.message ?? "").split("\n")[0]}
+                        </div>
+                      )
                     )}
                   </td>
                   <td className="hide-sm">{env.template ? <span className="mono small">{env.template}</span> : <span className="muted">—</span>}</td>
@@ -323,6 +331,7 @@ function EnvironmentDrawer({
   const spec = detail.data?.spec;
   const specText = useMemo(() => (spec ? JSON.stringify(spec, null, 2) : ""), [spec]);
   const hasRuntime = (env?.runtimes.length ?? 0) > 0;
+  const deadlines = env ? lifecycleDeadlines(env, now) : {};
 
   return (
     <Dialog open={!!envId} onClose={onClose} variant="drawer" size="lg" title={<span className="mono">{envId}</span>} description={env?.template ? `from ${env.template} on ${env.provider}` : undefined}>
@@ -334,15 +343,29 @@ function EnvironmentDrawer({
         <div className="stack">
           <div className="drawer-status" aria-live="polite">
             <StateBadge state={env.state} phase={env.phase} />
+            <HealthBadges env={env} />
             <EnvActions env={env} busy={busy} onAction={onAction} onConnect={onConnect} compact={false} />
           </div>
-          {env.state === "failed" && (
-            <Callout tone="bad" title={`Bootstrap failed${env.phase ? ` during ${env.phase}` : ""}`}>
+          <RecoveryBanner env={env} />
+          {env.state === "failed" && !env.recovery?.gaveUp && (
+            <Callout tone="bad" title={env.problem?.message ?? `Failed${env.phase ? ` during ${env.phase}` : ""}`}>
               {env.message ? <pre className="failure-log">{env.message}</pre> : <p>The provider did not report a reason.</p>}
-              <p className="muted small">Fix the template or repo config, then Retry. The disk is kept, so the clone isn't repeated.</p>
+              <p className="muted small">
+                {env.problem?.code === "bootstrap_failed"
+                  ? "Fix the template or repo config, then Retry. The disk is kept, so the clone isn't repeated."
+                  : env.problem && !env.problem.retryable
+                    ? "Retrying won't help until the cause is fixed."
+                    : "Retry starts it again; the disk is kept."}
+              </p>
             </Callout>
           )}
-          {env.state !== "failed" && env.message && <Callout tone="info">{env.message}</Callout>}
+          {env.state === "ready" && env.phase === "degraded" && !env.recovery && (
+            <Callout tone="warn" title="Degraded">
+              {env.message}
+            </Callout>
+          )}
+          {env.state !== "failed" && env.phase !== "degraded" && env.message && <Callout tone="info">{env.message}</Callout>}
+          {env.diagnostics && <Why diagnostics={env.diagnostics} now={now} />}
           {(env.state === "provisioning" || env.state === "bootstrapping" || env.state === "pending") && <Progress env={env} />}
           <dl className="facts">
             <dt>Owner</dt>
@@ -355,6 +378,12 @@ function EnvironmentDrawer({
             <dd title={absoluteTime(env.createdAt)}>{relativeTime(env.createdAt, now)}</dd>
             <dt>Last active</dt>
             <dd title={absoluteTime(env.lastActiveAt)}>{relativeTime(env.lastActiveAt, now)}</dd>
+            {(deadlines.stops || deadlines.deleted) && (
+              <>
+                <dt>Lifecycle</dt>
+                <dd>{[deadlines.stops, deadlines.deleted].filter(Boolean).join(" · ")}</dd>
+              </>
+            )}
             <dt>Runtimes</dt>
             <dd>{hasRuntime ? env.runtimes.map((r) => <Badge key={r.name}>{r.version ? `${r.name}@${r.version}` : r.name}</Badge>) : <span className="muted">none</span>}</dd>
             <dt>Labels</dt>

@@ -1153,7 +1153,9 @@ function LifetimeSection({ doc, set, errorAt }: SectionProps) {
   const lc = isObject(getIn(doc, H("lifecycle"))) ? (getIn(doc, H("lifecycle")) as JsonObject) : {};
   const network = str(getIn(doc, H("network")));
   const persistent = lc.persistent === true ? "true" : lc.persistent === false ? "false" : "";
-  const summary = [network && `network ${network}`, lc.idleTimeout && `idle ${lc.idleTimeout}`, lc.persistent === true && "persistent disk"].filter(Boolean).join(" · ");
+  const summary = [network && `network ${network}`, lc.idleTimeout && `stop after ${lc.idleTimeout} idle`, lc.ttl && `delete after ${lc.ttl} unused`, lc.persistent === false && "disk wiped on stop"]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <Section title="Network and lifetime" paths={["customizations.hangar.network", "customizations.hangar.lifecycle"]} errorAt={errorAt} summary={summary || undefined}>
       <div className="grid-2">
@@ -1164,18 +1166,29 @@ function LifetimeSection({ doc, set, errorAt }: SectionProps) {
             <option value="restricted" />
           </datalist>
         </Field>
-        <Field label="Persistent disk" htmlFor={`${id}-p`} error={errorAt("customizations.hangar.lifecycle.persistent")} hint="Keep the workspace and home directory across stop and start.">
+        <Field
+          label="Persistent disk"
+          htmlFor={`${id}-p`}
+          error={errorAt("customizations.hangar.lifecycle.persistent")}
+          hint={persistent === "false" ? "The disk is wiped on stop: the workspace, home directory and agent history are lost, including after an idle stop." : "Keep the workspace and home directory across stop and start (the default)."}
+        >
           <Select id={`${id}-p`} value={persistent} onChange={(e) => set(H("lifecycle", "persistent"), e.target.value === "" ? undefined : e.target.value === "true")}>
-            <option value="">Operator default</option>
+            <option value="">Default (keep the disk)</option>
             <option value="true">Yes, keep the disk</option>
-            <option value="false">No, start fresh each time</option>
+            <option value="false">No, disk is wiped on stop</option>
           </Select>
         </Field>
-        <Field label="Idle timeout" htmlFor={`${id}-idle`} error={errorAt("customizations.hangar.lifecycle.idleTimeout")} hint="Stop after this long without connections: 30m, 2h, 7d" optional>
+        <Field label="Stop after idle" htmlFor={`${id}-idle`} error={errorAt("customizations.hangar.lifecycle.idleTimeout")} hint="Stop after this long with no client connected and no agent working: 30m, 2h, 7d" optional>
           <TextInput id={`${id}-idle`} value={str(lc.idleTimeout)} onChange={(e) => set(H("lifecycle", "idleTimeout"), e.target.value.trim() || undefined)} placeholder="2h" spellCheck={false} />
         </Field>
-        <Field label="Max lifetime" htmlFor={`${id}-max`} error={errorAt("customizations.hangar.lifecycle.maxLifetime")} hint="Delete after this long, connected or not" optional>
-          <TextInput id={`${id}-max`} value={str(lc.maxLifetime)} onChange={(e) => set(H("lifecycle", "maxLifetime"), e.target.value.trim() || undefined)} placeholder="7d" spellCheck={false} />
+        <Field
+          label="Delete after inactive (TTL)"
+          htmlFor={`${id}-ttl`}
+          error={errorAt("customizations.hangar.lifecycle.ttl")}
+          hint="Delete this long after it was last used, stopped or not. Deleting removes the disk: push your work. Must be longer than the idle stop."
+          optional
+        >
+          <TextInput id={`${id}-ttl`} value={str(lc.ttl)} onChange={(e) => set(H("lifecycle", "ttl"), e.target.value.trim() || undefined)} placeholder="14d" spellCheck={false} />
         </Field>
       </div>
     </Section>

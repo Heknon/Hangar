@@ -2293,6 +2293,10 @@ li code,
 .check-skip p {
   color: var(--muted);
 }
+.check-warn .check-mark {
+  background: var(--surface-3);
+  color: var(--warn);
+}
 
 /* ------------------------------------------------------------------------------------------ */
 /* Account */
@@ -2535,4 +2539,44 @@ li code,
   .hide-lg {
     display: none;
   }
+}
+
+.why {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.why-pod caption {
+  text-align: left;
+  padding-bottom: 4px;
+}
+.why-events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.why-events li {
+  border-left: 3px solid var(--border);
+  padding-left: 8px;
+  overflow-wrap: anywhere;
+}
+.why-events li.why-warning {
+  border-left-color: var(--warn);
+}
+.why-reason {
+  font-weight: 600;
+}
+.why-warning .why-reason {
+  color: var(--warn);
+}
+.why-log summary {
+  cursor: pointer;
+}
+.why-log pre {
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 6px;
 }

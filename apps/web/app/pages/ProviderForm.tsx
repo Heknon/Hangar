@@ -477,10 +477,11 @@ function TestResults({ result, draft, now }: { result: ProviderTestResult; draft
       <ul className="checklist">
         {result.checks.map((c) => {
           const skipped = !c.ok && /^skipped/i.test(c.message);
+          const warning = !c.ok && !skipped && c.warning === true;
           return (
-            <li key={c.name} className={skipped ? "check-skip" : c.ok ? "check-ok" : "check-bad"}>
-              <span className="check-mark" aria-label={skipped ? "skipped" : c.ok ? "passed" : "failed"}>
-                <Icon name={skipped ? "dots" : c.ok ? "check" : "x"} size={12} />
+            <li key={c.name} className={skipped ? "check-skip" : warning ? "check-warn" : c.ok ? "check-ok" : "check-bad"}>
+              <span className="check-mark" aria-label={skipped ? "skipped" : warning ? "warning" : c.ok ? "passed" : "failed"}>
+                <Icon name={skipped ? "dots" : warning ? "alert" : c.ok ? "check" : "x"} size={12} />
               </span>
               <div>
                 <strong>{c.name}</strong>
@@ -523,6 +524,13 @@ rules:
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create"]
+  # Optional: lets Hangar explain failures with events and container logs.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

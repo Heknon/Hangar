@@ -236,6 +236,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
 function CreateProgress({ initial, onDone, onConnect, onUpdate }: { initial: Environment; onDone: () => void; onConnect: () => void; onUpdate: (env: Environment) => void }) {
   const [env, setEnv] = useState(initial);
   const [stream, setStream] = useState<string>("connecting");
+  const topWarning = env.diagnostics?.events.find((e) => e.type === "Warning");
   useEffect(() => {
     const controller = new AbortController();
     watchEnvironment(
@@ -260,9 +261,15 @@ function CreateProgress({ initial, onDone, onConnect, onUpdate }: { initial: Env
       <div aria-live="polite">
         <Progress env={env} />
       </div>
+      {env.state !== "failed" && env.message && <p className="muted small">{env.message.split("\n")[0]}</p>}
       {env.state === "failed" && (
-        <Callout tone="bad" title={`Bootstrap failed${env.phase ? ` during ${env.phase}` : ""}`}>
+        <Callout tone="bad" title={env.problem?.message ?? `Failed${env.phase ? ` during ${env.phase}` : ""}`}>
           {env.message ? <pre className="failure-log">{env.message}</pre> : "The provider did not report a reason."}
+          {topWarning && (
+            <p className="small">
+              <strong>{topWarning.reason}</strong> {topWarning.message} <span className="muted">({topWarning.object})</span>
+            </p>
+          )}
         </Callout>
       )}
       {env.state === "ready" && <Callout tone="ok" title="Ready">Your agents, MCP servers and skills are configured. Connect to start working.</Callout>}

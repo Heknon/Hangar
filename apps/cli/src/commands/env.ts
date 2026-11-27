@@ -10,7 +10,59 @@ import type { Backend } from "../backend.ts";
 import { age, fields, json, table, UsageError, type Ctx } from "../io.ts";
 
 export function describe(env: Environment): string {
-  return `${env.envId}  ${env.state}${env.phase ? ` (${env.phase})` : ""}${env.message ? `: ${env.message}` : ""}`;
+  const recovery = env.recovery && !env.recovery.gaveUp ? ` [restarting, attempt ${env.recovery.attempt} of ${env.recovery.maxAttempts}]` : "";
+  return `${env.envId}  ${env.state}${env.phase ? ` (${env.phase})` : ""}${env.message ? `: ${env.message}` : ""}${recovery}`;
+}
+
+const ACTIVE: readonly State[] = ["pending", "provisioning", "bootstrapping", "ready"];
+const UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+const durationMs = (d: string | undefined) => (d && /^\d+[smhd]$/.test(d) ? Number(d.slice(0, -1)) * UNIT_MS[d.slice(-1)]! : undefined);
+const inFuture = (ms: number) => {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  return minutes < 60 ? `${minutes}m` : minutes < 48 * 60 ? `${Math.round(minutes / 60)}h` : `${Math.round(minutes / 1440)}d`;
+};
+
+/** "stops in 1h" / "deleted in 13d if unused", from the last activity and the resolved lifecycle. */
+export function lifecycleLine(env: Environment & { spec?: { customizations?: { hangar?: { lifecycle?: { idleTimeout?: string; ttl?: string } } } } }, now = Date.now()): string | undefined {
+  const lifecycle = env.spec?.customizations?.hangar?.lifecycle;
+  const quiet = now - Date.parse(env.lastActiveAt);
+  const idle = durationMs(lifecycle?.idleTimeout);
+  const ttl = durationMs(lifecycle?.ttl);
+  const parts = [
+    idle !== undefined && ACTIVE.includes(env.state) ? `stops in ${inFuture(idle - quiet)} if idle` : undefined,
+    ttl !== undefined ? `deleted in ${inFuture(ttl - quiet)} if unused` : undefined,
+  ].filter(Boolean);
+  return parts.length ? parts.join("; ") : undefined;
+}
+
+/** Problem, recovery and diagnostics, for `hangar status`. */
+export function renderDiagnostics(env: Environment, now = Date.now()): string {
+  const out: string[] = [];
+  const { diagnostics, problem, recovery } = env;
+  if (problem) out.push(`\nproblem  ${problem.code}${problem.retryable ? " (retryable)" : ""}: ${problem.message}${problem.detail ? `\n         ${problem.detail}` : ""}`);
+  if (recovery) {
+    out.push(
+      recovery.gaveUp
+        ? `recovery gave up after ${recovery.attempt} attempt${recovery.attempt === 1 ? "" : "s"}`
+        : `recovery attempt ${recovery.attempt} of ${recovery.maxAttempts}${recovery.nextAttemptAt ? `, next ${recovery.nextAttemptAt}` : ""}`,
+    );
+  }
+  const pod = diagnostics?.pod;
+  if (pod) {
+    out.push(`\npod ${pod.name}: ${pod.phase}${pod.reason ? ` (${pod.reason})` : ""}${pod.node ? ` on ${pod.node}` : ""}${pod.qosClass ? `, ${pod.qosClass}` : ""}${pod.message ? `\n  ${pod.message}` : ""}`);
+    for (const c of pod.conditions) out.push(`  ${c.type}=${c.status}${c.reason ? ` ${c.reason}` : ""}${c.message ? `: ${c.message}` : ""}`);
+    for (const c of pod.containers) {
+      const state = [c.state, c.reason, c.exitCode === undefined ? undefined : `exit ${c.exitCode}`].filter(Boolean).join(" ");
+      const last = c.lastState ? `; last ${[c.lastState.state, c.lastState.reason, c.lastState.exitCode === undefined ? undefined : `exit ${c.lastState.exitCode}`].filter(Boolean).join(" ")}` : "";
+      out.push(`  ${c.init ? "init " : ""}${c.name}: ${state}, ${c.ready ? "ready" : "not ready"}, ${c.restartCount} restarts${last}`);
+    }
+  }
+  if (diagnostics?.events.length) {
+    out.push("\nevents:");
+    for (const e of diagnostics.events) out.push(`  ${e.lastSeen ? age(e.lastSeen, now).padStart(4) : "   -"}  ${e.type.padEnd(7)}  ${e.reason}  ${e.object}: ${e.message}${e.count && e.count > 1 ? ` (x${e.count})` : ""}`);
+  }
+  for (const log of diagnostics?.logs ?? []) out.push(`\nlogs ${log.source}:`, ...log.lines.map((line) => `  ${line}`));
+  return out.length ? `${out.join("\n")}\n` : "";
 }
 
 const runtimeRef = (r: { name: string; version?: string | undefined }) => (r.version ? `${r.name}@${r.version}` : r.name);
@@ -29,7 +81,8 @@ export function renderEnvironment(env: Environment): string {
     ["specHash", env.specHash],
     ["created", env.createdAt],
     ["lastActive", env.lastActiveAt],
-  ]);
+    ["lifecycle", lifecycleLine(env)],
+  ]) + renderDiagnostics(env);
 }
 
 /** One status line on stderr: rewritten in place on a terminal, one line per change otherwise. */

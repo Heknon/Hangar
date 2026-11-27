@@ -6,7 +6,7 @@
     "hangar": {
       "schemaVersion": 1,
       "agents": ["claude-code", "codex", "opencode"],
-      "lifecycle": { "idleTimeout": "2h", "persistent": true },
+      "lifecycle": { "idleTimeout": "2h", "ttl": "14d" },
       "locked": []
     }
   }
