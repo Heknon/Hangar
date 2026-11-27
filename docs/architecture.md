@@ -244,6 +244,41 @@ size, class and access. A volume implies persistence, so `lifecycle.persistent: 
 `invalid_spec`. Providers whose disks are per environment (docker, ssh, devpod) refuse shared scopes
 with `unsupported_field` rather than quietly giving each environment its own disk.
 
+## Snapshots and resume
+
+When policy sets `snapshots.enabled`, every environment keeps a small snapshot of what a fresh disk
+cannot rebuild, and a deleted environment can be resumed from it. Policy resolves
+`customizations.hangar.snapshots` (`interval`, `maxSize`) into the spec; no layer can set it.
+
+**What a snapshot holds** (a tar.gz, built by the bundle): the paths runtimes declare in their
+manifest's `state` (t3-server: `~/.t3`), the session directories of the spec's agent CLIs
+(`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.local/share/opencode`), any extra
+`customizations.hangar.state` paths, and the repo's uncommitted work as a git bundle: the working tree
+committed onto HEAD through a temporary index (the user's index, branches and refs are untouched), plus
+every commit not on a remote. Links and devices are skipped; an archive over `maxSize` is not taken.
+
+**When.** On every stop: init stops the runtimes first, so their state is at rest, then uploads within
+20 s (providers allow 40 s to stop when snapshots are on). And every `interval` while the environment
+saw activity since the last one, so a crash loses little and idle environments cost nothing.
+
+**Where.** The bundle uploads with the environment's own credential (`PUT /v1/environment/snapshot`),
+the same one it uses for forge tokens; with snapshots on, every environment gets one. The broker keeps
+metadata in its database and archives in `snapshots.store` in broker.yaml: a directory (default
+`<dataDir>/snapshots`) or S3 and S3-compatible stores (MinIO, Ceph RGW), signed with SigV4 and keyed
+`<prefix><owner-hash>/<envId>/<id>.tar.gz`. Each upload trims the environment to its newest `keep`.
+The reaper deletes snapshots older than `retention` of environments that no longer exist. Deleting an
+environment leaves its credential able to do one thing, upload the snapshot taken as it shuts down; it
+reads no forge tokens.
+
+**Resume.** `POST /v1/environments/{id}:resume` starts a stopped environment. For a deleted one it
+creates a new environment with the same template, repo, runtimes, labels and provider, restoring the
+newest snapshot (or `{ "snapshot": "<id>" }`); the request is idempotent. `restoreFrom` on create does
+the same for any of the user's snapshots. Bootstrap's `restore` step runs on a fresh disk only, after
+the clone and before hooks, the materializer and runtimes: state paths still declared are put back,
+then the branch is set to the snapshot's commit and the working tree restored, changes left
+uncommitted. If the snapshot's base commit is gone from the remote (a force-push), the git bundle is
+kept at `~/.local/state/hangar/unrestored-wip.bundle` instead.
+
 ## Broker state, accounts and tokens
 
 All broker state lives in Postgres. Migrations are ordered code in `apps/broker`, each applied once in

@@ -36,6 +36,8 @@ userProviders:
   enabled: true
   networkProfiles:
     open: { egress: ["0.0.0.0/0"] }
+# Where environment snapshots go (policy `snapshots`). The default is <dataDir>/snapshots; for S3 or MinIO:
+#   snapshots: { store: { kind: s3, endpoint: https://minio.internal:9000, bucket: hangar } }
 # GitLab/GitHub accounts users connect on the Account page; environments then get fresh tokens.
 # OAuth apps redirect to <publicUrl>/v1/oauth/callback. Without `oauth`, users paste a personal token.
 # forges:

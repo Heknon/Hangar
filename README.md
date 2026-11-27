@@ -173,6 +173,20 @@ storage:
 
 `exclusive` volumes (the default) take one running environment at a time; a second gets a clear `conflict` until the first stops. Deleting an environment removes its directory from a shared volume, never the volume itself. Shared scopes need the kubernetes provider; the others refuse them. See [docs/architecture.md](docs/architecture.md#storage-volumes).
 
+### Snapshots and resume
+
+With `snapshots.enabled` in policy, environments are cheap to delete. Each one snapshots what a fresh disk cannot rebuild, on every stop and periodically while active: T3 Code's thread database, the agent CLIs' sessions, extra paths the spec lists under `customizations.hangar.state`, and uncommitted work as a git bundle. `POST /v1/environments/{id}:resume` brings a deleted environment back as a new one from its newest snapshot, from any device. Snapshots go to the broker's data directory or to S3 (MinIO, Ceph RGW and AWS all work):
+
+```yaml
+# broker.yaml
+snapshots:
+  store: { kind: s3, endpoint: https://minio.internal:9000, bucket: hangar }   # keys from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+# policy.yaml
+snapshots: { enabled: true, interval: 30m, retention: 30d, keep: 3, maxSize: 256mb }
+```
+
+See [docs/architecture.md](docs/architecture.md#snapshots-and-resume).
+
 ### Forges
 
 Users connect their GitLab and GitHub accounts once, on the console's Account page (OAuth, or a personal access token). Every environment then gets fresh tokens for them: the repo clones as the user, and `git push`, `gh`, `glab` and T3 Code's pull requests, issues and CI work immediately, across several forge hosts. The operator lists the forges in `broker.yaml`:

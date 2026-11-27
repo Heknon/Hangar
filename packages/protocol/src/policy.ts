@@ -40,6 +40,20 @@ export const Policy = z.strictObject({
       }),
     )
     .default({}),
+  /**
+   * Snapshots of each environment's state (harness and agent state, uncommitted work), so a deleted
+   * environment can be resumed. Where they are stored is the broker's `snapshots.store`.
+   */
+  snapshots: z
+    .strictObject({
+      enabled: z.boolean().default(false),
+      interval: Duration.default("30m"),
+      /** Snapshots older than this are deleted, newest `keep` per environment excepted. */
+      retention: Duration.default("30d"),
+      keep: z.number().int().min(1).default(3),
+      maxSize: z.string().default("256mb"),
+    })
+    .default({ enabled: false, interval: "30m", retention: "30d", keep: 3, maxSize: "256mb" }),
   mcp: z
     .strictObject({ allowHttp: z.array(Glob).default([]), allowStdio: z.array(Glob).default([]) })
     .default({ allowHttp: [], allowStdio: [] }),

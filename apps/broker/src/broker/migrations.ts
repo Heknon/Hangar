@@ -140,6 +140,21 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table environments add column env_token_hash text`,
     `create unique index environments_env_token on environments (env_token_hash) where env_token_hash is not null`,
   ],
+  // Snapshots of environments' state, and which one a new environment restores on its fresh disk.
+  [
+    `create table snapshots (
+      id text primary key,
+      env_id text not null,
+      owner text not null,
+      key text not null,
+      size bigint not null,
+      reason text not null,
+      created_at timestamptz not null
+    )`,
+    `create index snapshots_env on snapshots (env_id, created_at desc)`,
+    `create index snapshots_created on snapshots (created_at)`,
+    `alter table environments add column restore_from text`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

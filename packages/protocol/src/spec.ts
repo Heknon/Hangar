@@ -64,6 +64,15 @@ export const ResolvedVolume = z.strictObject({
 });
 export type ResolvedVolume = z.infer<typeof ResolvedVolume>;
 
+/** Snapshot settings policy resolved for this environment: what the bundle needs to take them. */
+export const ResolvedSnapshots = z.strictObject({
+  /** Also snapshot this often while the environment is active (besides every stop). */
+  interval: Duration,
+  /** Larger snapshots are refused rather than truncated. */
+  maxSize: z.string(),
+});
+export type ResolvedSnapshots = z.infer<typeof ResolvedSnapshots>;
+
 export const HangarCustomizations = z.strictObject({
   schemaVersion: z.literal(1).optional(),
   template: z.string().optional(),
@@ -82,6 +91,13 @@ export const HangarCustomizations = z.strictObject({
   storage: z.string().min(1).optional(),
   /** Set by policy from `storage`, never by a layer: what the provider mounts. */
   volume: ResolvedVolume.optional(),
+  /**
+   * Extra paths (`~/…` or absolute) a snapshot keeps, besides what runtimes and agent CLIs declare.
+   * A snapshot also keeps uncommitted work in the repo, so a deleted environment can be resumed.
+   */
+  state: z.array(z.string().regex(/^(~\/|\/)[^\0]*$/, "state paths start with ~/ or /")).optional(),
+  /** Set by policy when snapshots are enabled, never by a layer. */
+  snapshots: ResolvedSnapshots.optional(),
   /** Per-ecosystem default Artifactory repository, within policy's `artifactory.allowRepos`. */
   packages: PackageOverrides.optional(),
   /**

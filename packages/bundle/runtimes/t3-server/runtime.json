@@ -18,5 +18,6 @@
     }
   },
   "health": { "tcp": true },
-  "requires": ["agents"]
+  "requires": ["agents"],
+  "state": ["~/.t3"]
 }

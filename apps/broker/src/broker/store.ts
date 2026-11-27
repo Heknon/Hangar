@@ -26,6 +26,18 @@ export interface EnvRow {
   /** What the user (or the reaper) last asked for; recovery only brings back environments meant to run. */
   desiredState: DesiredState;
   recovery: RecoveryRecord | undefined;
+  /** The snapshot this environment restores on its fresh disk, when it was created from one. */
+  restoreFrom?: string | undefined;
+}
+
+export interface SnapshotRow {
+  id: string;
+  envId: string;
+  owner: string;
+  key: string;
+  size: number;
+  reason: string;
+  createdAt: string;
 }
 
 export type DesiredState = "running" | "stopped" | "deleted";
@@ -166,6 +178,17 @@ const envFrom = (r: Raw): EnvRow => ({
   ttl: str(r.ttl),
   desiredState: (r.desired_state ?? "running") as DesiredState,
   recovery: (r.recovery ?? undefined) as RecoveryRecord | undefined,
+  restoreFrom: str(r.restore_from),
+});
+
+const snapshotFrom = (r: Raw): SnapshotRow => ({
+  id: String(r.id),
+  envId: String(r.env_id),
+  owner: String(r.owner),
+  key: String(r.key),
+  size: Number(r.size),
+  reason: String(r.reason),
+  createdAt: iso(r.created_at),
 });
 
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true });
@@ -669,9 +692,55 @@ export class Store {
     await this.db.query("update environments set env_token_hash = $2 where env_id = $1", [envId, tokenHash ?? null]);
   }
 
-  async envByToken(tokenHash: string): Promise<EnvRow | undefined> {
-    const raw = await this.#one("select * from environments where env_token_hash = $1 and state <> 'deleted'", [tokenHash]);
+  /** `includeDeleted`: a snapshot taken while a deleted environment shut down still arrives after the row says deleted. */
+  async envByToken(tokenHash: string, options: { includeDeleted?: boolean } = {}): Promise<EnvRow | undefined> {
+    const raw = await this.#one(`select * from environments where env_token_hash = $1${options.includeDeleted ? "" : " and state <> 'deleted'"}`, [tokenHash]);
     return raw && envFrom(raw);
+  }
+
+  async setRestoreFrom(envId: string, snapshotId: string | undefined): Promise<void> {
+    await this.db.query("update environments set restore_from = $2 where env_id = $1", [envId, snapshotId ?? null]);
+  }
+
+  async insertSnapshot(row: SnapshotRow): Promise<void> {
+    await this.db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at) values ($1, $2, $3, $4, $5, $6, $7)", [
+      row.id,
+      row.envId,
+      row.owner,
+      row.key,
+      row.size,
+      row.reason,
+      row.createdAt,
+    ]);
+  }
+
+  async getSnapshot(id: string): Promise<SnapshotRow | undefined> {
+    const raw = await this.#one("select * from snapshots where id = $1", [id]);
+    return raw && snapshotFrom(raw);
+  }
+
+  /** Newest first. */
+  async listSnapshots(envId: string): Promise<SnapshotRow[]> {
+    const { rows } = await this.db.query("select * from snapshots where env_id = $1 order by created_at desc, id desc", [envId]);
+    return rows.map(snapshotFrom);
+  }
+
+  async deleteSnapshot(id: string): Promise<void> {
+    await this.db.query("delete from snapshots where id = $1", [id]);
+  }
+
+  /**
+   * Snapshots to delete: beyond each environment's newest `keep`, and every snapshot older than `before` of
+   * an environment that no longer exists (resuming a deleted environment is possible until then).
+   */
+  async expiredSnapshots(before: string, keep: number): Promise<SnapshotRow[]> {
+    const { rows } = await this.db.query(
+      `select ranked.* from (select *, row_number() over (partition by env_id order by created_at desc, id desc) as n from snapshots) ranked
+       left join environments e on e.env_id = ranked.env_id
+       where ranked.n > $2 or (ranked.created_at < $1 and (e.env_id is null or e.state = 'deleted'))`,
+      [before, keep],
+    );
+    return rows.map(snapshotFrom);
   }
 
   // Signing key

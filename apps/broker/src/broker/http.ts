@@ -29,13 +29,28 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+/** A raw body, refused with 413 past `limit` bytes without reading the rest. */
+async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+  const declared = Number(req.headers["content-length"] ?? "NaN");
+  if (Number.isFinite(declared) && declared > limit) throw Object.assign(new HangarError("quota_exceeded", `the body is larger than ${limit} bytes`), { statusOverride: 413 });
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new HangarError("quota_exceeded", `the body is larger than ${limit} bytes`), { statusOverride: 413 });
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 function secretMatches(header: string | undefined, secret: string): boolean {
   const presented = Buffer.from(header?.replace(/^Bearer\s+/i, "") ?? "");
   const expected = Buffer.from(secret);
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect)|\/(events))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|resume)|\/(events|snapshots))?$/;
+const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 const CREDENTIAL_ROUTE = /^\/v1\/me\/credentials\/([^/]+)$/;
 const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
 const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
@@ -74,6 +89,19 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const envIds = Array.isArray(body.envIds) ? body.envIds.filter((id): id is string => typeof id === "string") : [];
       await broker.recordActivity(envIds);
       return sendJson(res, 200, { ok: true });
+    }
+    if (path === "/v1/environment/snapshot") {
+      // The environment's own credential, like forge-tokens: never a user's.
+      if (method === "PUT") {
+        const body = await readBody(req, broker.snapshots.maxBytes);
+        return sendJson(res, 201, await broker.snapshots.upload(req.headers.authorization, url.searchParams.get("reason") ?? "manual", body));
+      }
+      if (method === "GET") {
+        const archive = await broker.snapshots.restoreFor(req.headers.authorization);
+        if (!archive) return (res.writeHead(204, { "cache-control": "no-store" }), void res.end());
+        res.writeHead(200, { "content-type": "application/gzip", "content-length": String(archive.length), "cache-control": "no-store" });
+        return void res.end(archive);
+      }
     }
     if (method === "GET" && path === "/v1/environment/forge-tokens") {
       return sendJson(res, 200, { items: await broker.environmentForgeTokens(req.headers.authorization) });
@@ -179,7 +207,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const env = ENV_ROUTE.exec(path);
     if (env) {
       const envId = decodeURIComponent(env[1]!);
-      const [, , action, events] = env;
+      const [, , action, sub] = env;
+      const events = sub === "events" ? sub : undefined;
+      if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
+      if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
       if (method === "POST" && action === "start") return sendJson(res, 202, await broker.start(user, envId));
       if (method === "POST" && action === "stop") return sendJson(res, 202, await broker.stop(user, envId));
       if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId));
@@ -190,6 +221,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         return sendJson(res, 200, await broker.delete(user, envId, keepDisk));
       }
     }
+    const snapshot = SNAPSHOT_ROUTE.exec(path);
+    if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeURIComponent(snapshot[1]!)), sendJson(res, 200, {}));
     throw new HangarError("not_found", `no route ${method} ${path}`);
   };
 
@@ -216,7 +249,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const error = HangarError.wrap(cause);
       const retryAfter = (cause as { retryAfterSeconds?: unknown }).retryAfterSeconds;
       if (res.headersSent) res.end();
-      else sendJson(res, error.httpStatus, { error: error.toBody() }, typeof retryAfter === "number" ? { "retry-after": String(retryAfter) } : {});
+      else sendJson(res, (cause as { statusOverride?: number }).statusOverride ?? error.httpStatus, { error: error.toBody() }, typeof retryAfter === "number" ? { "retry-after": String(retryAfter) } : {});
     }
   };
 }

@@ -57,6 +57,8 @@ import { Providers } from "./providers.ts";
 import { gitRepoReader, repoHost, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { Store, type EnvRow, type RecoveryRecord } from "./store.ts";
+import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
+import { snapshotView, Snapshots } from "./snapshots.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
 export const SHARE_LABEL = "hangar.dev/share-with";
@@ -97,6 +99,27 @@ export interface BrokerOptions {
   kubeClient?: (auth: KubeAuth) => KubeClient;
   fetch?: typeof fetch;
   log?: (line: string) => void;
+  /** Overrides broker.yaml's `snapshots.store` (tests). */
+  snapshotStore?: SnapshotStore;
+}
+
+function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined): SnapshotStore {
+  const store = config.snapshots.store;
+  if (store.kind === "filesystem") return filesystemStore(store.dir ?? join(config.dataDir, "snapshots"));
+  const credential = (name: string) => {
+    const value = env[name];
+    if (!value) throw new HangarError("backend_unavailable", `the snapshot store needs ${name} in the broker's environment`);
+    return value;
+  };
+  return s3Store({
+    endpoint: store.endpoint,
+    region: store.region,
+    bucket: store.bucket,
+    prefix: store.prefix,
+    forcePathStyle: store.forcePathStyle,
+    credentials: () => ({ accessKeyId: credential(store.accessKeyIdEnv), secretAccessKey: credential(store.secretAccessKeyEnv), sessionToken: env[store.sessionTokenEnv] }),
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  });
 }
 
 function providerClients(config: BrokerConfig): Record<string, ProviderClient> {
@@ -139,6 +162,7 @@ export class Broker {
   readonly templates: Templates;
   readonly images: Images;
   readonly forges: Forges;
+  readonly snapshots: Snapshots;
   readonly #repoReader: RepoReader;
   readonly #envLimiter: EnvRateLimiter;
   readonly #audit: AuditLog;
@@ -171,6 +195,14 @@ export class Broker {
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, log: this.#log, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
+    this.snapshots = new Snapshots({
+      store,
+      objects: options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch),
+      policy: this.policy,
+      now: this.#now,
+      envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
+      audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
+    });
   }
 
   get issuer(): string {
@@ -247,6 +279,14 @@ export class Broker {
       if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);
       if (used.running >= limits.running) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.running} of ${limits.running} running environments`);
 
+      let restoreFrom: string | undefined;
+      if (request.restoreFrom !== undefined) {
+        if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
+        const snapshot = await this.snapshots.get(request.restoreFrom);
+        if (!snapshot || !(user.admin || snapshot.owner === user.id)) throw new HangarError("not_found", `snapshot ${request.restoreFrom} not found`, { path: "restoreFrom" });
+        restoreFrom = snapshot.id;
+      }
+
       const { secrets, git } = await this.#secrets(user.id, spec);
       const access = this.#envAccess();
       const created = await provider.client.call("create", {
@@ -283,6 +323,8 @@ export class Broker {
         ttl: lifecycle?.ttl,
       });
       if (access) await this.store.setEnvToken(created.envId, access.hash);
+      // Before the environment reaches its restore step, which asks for this.
+      if (restoreFrom) await this.store.setRestoreFrom(created.envId, restoreFrom);
       await this.templates.countUse(layers);
       const row = (await this.store.findByRequest(user.id, requestId))!;
       return { result: this.#toEnvironment(row, { state: row.state }), envId: row.envId };
@@ -353,7 +395,8 @@ export class Broker {
   async delete(user: Principal, envId: string, keepDisk = false): Promise<Environment> {
     return this.#verb(user, "delete", envId, async (row) => {
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
-      await this.store.setEnvToken(envId, undefined);
+      // With snapshots, the credential outlives the delete for one purpose: the snapshot taken as it shuts down.
+      if (!this.snapshots.enabled) await this.store.setEnvToken(envId, undefined);
       await this.store.setState(envId, "deleted");
       await this.store.setDesired(envId, "deleted");
       return this.#toEnvironment(row, { state: "deleted" });
@@ -524,10 +567,7 @@ export class Broker {
    * owner's tokens for the forges it may use.
    */
   async environmentForgeTokens(authorization: string | undefined): Promise<EnvironmentForgeToken[]> {
-    const token = /^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1];
-    if (!token?.startsWith(ENV_TOKEN_PREFIX)) throw new HangarError("unauthorized", "this endpoint takes an environment credential");
-    const row = await this.store.envByToken(sha256Hex(token));
-    if (!row) throw new HangarError("unauthorized", "invalid or revoked environment credential");
+    const row = await this.#envFromToken(authorization, {});
     const retryAfterSeconds = this.#envLimiter.take(row.envId);
     if (retryAfterSeconds > 0) {
       throw Object.assign(new HangarError("quota_exceeded", `too many token requests from ${row.envId}; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
@@ -535,6 +575,50 @@ export class Broker {
     const items = await this.forges.tokensFor(row);
     this.#debug(`forge tokens for ${row.envId}: ${items.map((item) => item.host).join(", ") || "none"}`);
     return items;
+  }
+
+  async #envFromToken(authorization: string | undefined, options: { includeDeleted?: boolean }): Promise<EnvRow> {
+    const token = /^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1];
+    if (!token?.startsWith(ENV_TOKEN_PREFIX)) throw new HangarError("unauthorized", "this endpoint takes an environment credential");
+    const row = await this.store.envByToken(sha256Hex(token), options);
+    if (!row) throw new HangarError("unauthorized", "invalid or revoked environment credential");
+    return row;
+  }
+
+  /** GET /v1/environments/{id}/snapshots: newest first. Deleted environments too: that is what resume is for. */
+  async listSnapshots(user: Principal, envId: string) {
+    const row = await this.#access(user, envId, { includeDeleted: true });
+    return (await this.snapshots.list(row.envId)).map(snapshotView);
+  }
+
+  async deleteSnapshot(user: Principal, id: string): Promise<void> {
+    const snapshot = await this.snapshots.get(id);
+    if (!snapshot || !(user.admin || snapshot.owner === user.id)) throw new HangarError("not_found", `snapshot ${id} not found`);
+    await this.#audited(user.id, `snapshots.delete:${id}`, () => this.snapshots.remove(snapshot));
+  }
+
+  /**
+   * POST /v1/environments/{id}:resume. A stopped environment is started. A deleted one comes back as a new
+   * environment with the same template, repo, runtimes, labels and provider, restoring its newest snapshot
+   * (or `snapshot`) onto the fresh disk. Returns the environment to connect to.
+   */
+  async resume(user: Principal, envId: string, body: unknown): Promise<Environment> {
+    const row = await this.#access(user, envId, { includeDeleted: true });
+    if (row.state !== "deleted") return this.start(user, envId);
+    const options = (body ?? {}) as { snapshot?: unknown };
+    const snapshots = await this.snapshots.list(row.envId);
+    const chosen = typeof options.snapshot === "string" ? snapshots.find((s) => s.id === options.snapshot) : snapshots[0];
+    if (!chosen) throw new HangarError("not_found", typeof options.snapshot === "string" ? `snapshot ${options.snapshot} is not one of ${envId}'s` : `environment ${envId} has no snapshot to resume from`);
+    const repo = row.spec.customizations.hangar.repo;
+    return this.create(user, {
+      requestId: `resume:${row.envId}:${chosen.id}`,
+      ...(row.template ? { template: row.template } : {}),
+      ...(repo ? { repo } : {}),
+      runtimes: row.runtimes,
+      labels: row.labels,
+      provider: row.provider,
+      restoreFrom: chosen.id,
+    });
   }
 
   /** From the gateway: these environments had traffic. */
@@ -577,7 +661,7 @@ export class Broker {
       if (over(lastActiveAt, ttlMs)) {
         await this.#verb("system", "reap.ttl", row.envId, async () => {
           await (await this.providers.forEnv(row)).call("delete", { envId: row.envId });
-          await this.store.setEnvToken(row.envId, undefined);
+          if (!this.snapshots.enabled) await this.store.setEnvToken(row.envId, undefined);
           await this.store.setState(row.envId, "deleted");
           await this.store.setDesired(row.envId, "deleted");
         }).then(
@@ -590,6 +674,10 @@ export class Broker {
           (error: unknown) => this.#log(`reaper: stopping ${row.envId} failed: ${HangarError.wrap(error).message}`),
         );
       }
+    }
+    if (this.snapshots.enabled) {
+      const pruned = await this.snapshots.prune().catch((error: unknown) => (this.#log(`reaper: pruning snapshots failed: ${HangarError.wrap(error).message}`), []));
+      if (pruned.length) this.#debug(`reaper: pruned snapshots ${pruned.join(", ")}`);
     }
     return acted;
   }
@@ -698,7 +786,7 @@ export class Broker {
 
   /** A fresh environment credential, when there are forges to fetch tokens for. Only its hash is stored. */
   #envAccess(): { hangar: HangarAccess; hash: string } | undefined {
-    if (!this.config.forges.length) return undefined;
+    if (!this.config.forges.length && !this.snapshots.enabled) return undefined;
     const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     return { hangar: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
   }
@@ -766,9 +854,9 @@ export class Broker {
     return { running: rows.filter((row) => ACTIVE.has(row.state)).length, total: rows.length };
   }
 
-  async #access(user: Principal, envId: string): Promise<EnvRow> {
+  async #access(user: Principal, envId: string, options: { includeDeleted?: boolean } = {}): Promise<EnvRow> {
     const row = await this.store.getEnv(envId);
-    if (!row || row.state === "deleted" || !(user.admin || row.owner === user.id || sharedWith(row, user.id))) {
+    if (!row || (row.state === "deleted" && !options.includeDeleted) || !(user.admin || row.owner === user.id || sharedWith(row, user.id))) {
       throw new HangarError("not_found", `environment ${envId} not found`);
     }
     return row;

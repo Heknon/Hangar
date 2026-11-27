@@ -145,8 +145,13 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
     if (!globAny(policy.forges.allow, host)) deny("customizations.hangar.forges", `forge ${host} is not allowed by policy`);
   }
 
-  // The volume is policy's to describe: whatever a layer wrote there is replaced.
+  // The volume and snapshot settings are policy's to describe: whatever a layer wrote there is replaced.
   delete hangar.volume;
+  delete hangar.snapshots;
+  if (policy.snapshots.enabled) {
+    parseSize(policy.snapshots.maxSize);
+    hangar.snapshots = { interval: policy.snapshots.interval, maxSize: policy.snapshots.maxSize };
+  }
   if (hangar.storage !== undefined) hangar.volume = resolveVolume(hangar.storage, hangar.template, policy, context.user);
 
   const operator = operatorEnvironment(policy, hangar.packages);

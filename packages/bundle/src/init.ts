@@ -1,8 +1,8 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HangarError } from "@hangar/protocol";
+import { durationMs, HangarError } from "@hangar/protocol";
 import { ACTIVITY_POLL_MS, pollActivity } from "./activity.ts";
-import { bootstrap, StepFailed } from "./bootstrap.ts";
+import { bootstrap, StepFailed, type Snapshotter } from "./bootstrap.ts";
 import { parseInputs, type Inputs } from "./inputs.ts";
 import { bundlePaths } from "./paths.ts";
 import { terminateAll } from "./proc.ts";
@@ -13,15 +13,35 @@ const GRACE_MS = 3000;
 const paths = bundlePaths();
 const print = (line: string) => process.stdout.write(`${line}\n`);
 let secretValues: string[] = [];
+let lastActive: string | undefined;
 const reporter = createReporter(paths.report, () => secretValues);
 const supervised: Supervised[] = [];
 let shuttingDown = false;
+let snapshotter: Snapshotter | undefined;
+let inFlight: Promise<unknown> | undefined;
+/** Enough for a snapshot within the providers' stop grace period. */
+const SNAPSHOT_ON_STOP_MS = Number(process.env.HANGAR_SNAPSHOT_TIMEOUT_MS ?? 20_000);
+
+const snapshot = (reason: "stop" | "periodic") => {
+  if (!snapshotter) return Promise.resolve();
+  const run = (inFlight ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => snapshotter!(reason))
+    .then(
+      ({ size }) => print(`hangar: ${reason} snapshot uploaded (${Math.ceil(size / 1024)} KiB)`),
+      (error: unknown) => print(`hangar: ${reason} snapshot failed: ${HangarError.wrap(error).message}`),
+    );
+  inFlight = run;
+  return run;
+};
 
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   print(`hangar: ${signal}; stopping`);
   await Promise.all(supervised.map((runtime) => runtime.stop(GRACE_MS)));
+  // Runtimes are down, so their state is at rest: the snapshot a resume restores.
+  if (snapshotter) await Promise.race([snapshot("stop"), sleep(SNAPSHOT_ON_STOP_MS).then(() => print("hangar: stop snapshot timed out"))]);
   await terminateAll(GRACE_MS);
   process.exit(0);
 }
@@ -52,7 +72,7 @@ async function waitForInputs(path: string): Promise<Inputs> {
 
 async function main(): Promise<void> {
   for (const dir of [paths.run, paths.logs, paths.activity]) mkdirSync(dir, { recursive: true });
-  pollActivity({ dir: paths.activity, onActive: (at) => reporter.activity(at), intervalMs: Number(process.env.HANGAR_ACTIVITY_POLL_MS ?? ACTIVITY_POLL_MS) });
+  pollActivity({ dir: paths.activity, onActive: (at) => ((lastActive = at), reporter.activity(at)), intervalMs: Number(process.env.HANGAR_ACTIVITY_POLL_MS ?? ACTIVITY_POLL_MS) });
   reporter.step("inputs");
   let inputs: Inputs;
   try {
@@ -74,7 +94,17 @@ async function main(): Promise<void> {
 
   const readyTimeoutMs = Number(process.env.HANGAR_READY_TIMEOUT ?? 300) * 1000;
   try {
-    await bootstrap({ inputs, paths, reporter, print, readyTimeoutMs, supervised });
+    snapshotter = await bootstrap({ inputs, paths, reporter, print, readyTimeoutMs, supervised });
+    const interval = inputs.spec.customizations?.hangar?.snapshots?.interval;
+    if (snapshotter && interval) {
+      // Periodic snapshots only while something happened since the last one, so idle environments cost nothing.
+      let snapshotAt = "";
+      setInterval(() => {
+        if (shuttingDown || lastActive === undefined || lastActive <= snapshotAt) return;
+        snapshotAt = lastActive;
+        void snapshot("periodic");
+      }, durationMs(interval)).unref();
+    }
   } catch (error) {
     if (shuttingDown) return;
     if (!(error instanceof StepFailed)) {

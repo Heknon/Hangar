@@ -195,7 +195,8 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
     automountServiceAccountToken: false,
     enableServiceLinks: false,
     restartPolicy: "Always",
-    terminationGracePeriodSeconds: 10,
+    // With snapshots, stopping runs one before the pod exits (runtimes down, then up to 20 s to upload).
+    terminationGracePeriodSeconds: spec.customizations.hangar.snapshots ? 40 : 10,
     securityContext: podSecurity,
     ...(config.imagePullSecrets.length ? { imagePullSecrets: config.imagePullSecrets.map((name) => ({ name })) } : {}),
     initContainers: [

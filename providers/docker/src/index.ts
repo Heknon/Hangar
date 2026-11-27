@@ -576,8 +576,11 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
     stop: async ({ envId }) => {
       if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
-      await get(envId);
-      await must("docker stop", ["stop", "-t", String(config.stopTimeoutSec), containerName(config.namePrefix, envId)], { timeoutMs: (config.stopTimeoutSec + 30) * 1000 });
+      const inspect = await get(envId);
+      // With snapshots, stopping runs one before init exits: give it the time.
+      const spec = (parseJson(inspect.Config.Labels?.[LABEL.spec] ?? "") ?? {}) as Spec;
+      const timeout = spec.customizations?.hangar?.snapshots ? Math.max(config.stopTimeoutSec, 40) : config.stopTimeoutSec;
+      await must("docker stop", ["stop", "-t", String(timeout), containerName(config.namePrefix, envId)], { timeoutMs: (timeout + 30) * 1000 });
       return { state: "stopped" as const };
     },
 
