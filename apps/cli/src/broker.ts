@@ -16,12 +16,27 @@ export interface RequestOptions {
 
 /** The Hangar API over fetch: bearer auth with automatic OIDC refresh, and `{error}` bodies turned into HangarErrors. */
 export class BrokerClient {
-  readonly server: SelectedServer;
-  private entry: ServerEntry;
+  private selected: SelectedServer | undefined;
+  private readonly select: () => SelectedServer;
+  private current: ServerEntry | undefined;
 
-  constructor(server: SelectedServer) {
-    this.server = server;
-    this.entry = server.entry;
+  /** `server` may be a thunk so that commands parse their arguments before the config is read. */
+  constructor(server: SelectedServer | (() => SelectedServer)) {
+    this.select = typeof server === "function" ? server : () => server;
+  }
+
+  get server(): SelectedServer {
+    this.selected ??= this.select();
+    return this.selected;
+  }
+
+  private get entry(): ServerEntry {
+    this.current ??= this.server.entry;
+    return this.current;
+  }
+
+  private set entry(next: ServerEntry) {
+    this.current = next;
   }
 
   get url(): string {

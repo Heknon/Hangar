@@ -80,7 +80,7 @@ export function brokerBackend(client: BrokerClient): Backend {
       if (check(initial)) return initial;
       for (;;) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
+        const timer = Number.isFinite(deadline) ? setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now())) : undefined;
         try {
           if ((await client.events(envId, check, controller.signal)) === "stopped") return last ?? initial;
         } catch (error) {

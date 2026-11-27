@@ -182,7 +182,7 @@ export async function events(argv: string[], ctx: Ctx, backend: Backend): Promis
       previous = key;
       return env.state === "deleted";
     },
-    Number.MAX_SAFE_INTEGER / 2,
+    Number.POSITIVE_INFINITY,
   );
   return 0;
 }
@@ -276,9 +276,9 @@ export function browserUrl(endpoint: WsEndpoint): string {
   return url.toString();
 }
 
-function run(command: string[], options: { inherit: boolean }): Promise<number> {
+function run(ctx: Ctx, command: string[], options: { inherit: boolean }): Promise<number> {
   return new Promise((resolve) => {
-    const child = spawn(command[0]!, command.slice(1), { stdio: options.inherit ? "inherit" : "ignore" });
+    const child = spawn(command[0]!, command.slice(1), { stdio: options.inherit ? "inherit" : "ignore", env: ctx.env as NodeJS.ProcessEnv });
     child.on("error", () => resolve(127));
     child.on("close", (code) => resolve(code ?? 1));
   });
@@ -286,7 +286,7 @@ function run(command: string[], options: { inherit: boolean }): Promise<number> 
 
 async function openBrowser(ctx: Ctx, url: string): Promise<void> {
   const opener = ctx.env.BROWSER ? splitCommand(ctx.env.BROWSER) : process.platform === "darwin" ? ["open"] : ["xdg-open"];
-  if ((await run([...opener, url], { inherit: false })) !== 0) ctx.err("could not open a browser; open the URL above\n");
+  if ((await run(ctx, [...opener, url], { inherit: false })) !== 0) ctx.err("could not open a browser; open the URL above\n");
 }
 
 const knownHostsName = (host: string, port: number) => (port === 22 ? host : `[${host}]:${port}`);
@@ -321,7 +321,7 @@ async function execSsh(ctx: Ctx, endpoint: SshEndpoint, extra: string[]): Promis
   const dir = writeSshFiles(endpoint);
   try {
     const ssh = ctx.env.HANGAR_SSH ? splitCommand(ctx.env.HANGAR_SSH) : ["ssh"];
-    const code = await run([...ssh, ...sshArgs(endpoint, dir, extra)], { inherit: true });
+    const code = await run(ctx, [...ssh, ...sshArgs(endpoint, dir, extra)], { inherit: true });
     if (code === 127) throw new HangarError("internal", `could not run ${ssh[0]}`);
     return code;
   } finally {

@@ -1,0 +1,12 @@
+apiVersion: hangar/1
+kind: Policy
+images:
+  allow: ["registry.internal/**"]
+networkProfiles:
+  restricted: { egress: ["*.internal"], default: true }
+secrets:
+  llm-key: { from: "env:LLM_KEY", allow: ["alice"] }
+mcp:
+  allowHttp: ["https://mcp.internal/**"]
+limits:
+  perEnv: { cpus: 8, memory: 32gb }
