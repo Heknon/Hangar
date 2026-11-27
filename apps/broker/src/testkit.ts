@@ -1,15 +1,42 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, existsSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
 import { Policy, type Environment, type ErrorBody, type Template, type Verb } from "@hangar/protocol";
 import type { ProviderClient } from "@hangar/provider-kit";
 import { BrokerConfig } from "./config.ts";
+import { adaptPglite, postgresDb, type Db } from "./broker/db.ts";
+import { migrate } from "./broker/migrations.ts";
 import type { RepoReader } from "./broker/repo.ts";
 import type { AuditEntry } from "./broker/audit.ts";
+import type { Principal } from "./broker/auth.ts";
+import { startBroker, type RunningBroker, type StartBrokerOptions } from "./server.ts";
 
 export const TOKENS = { alice: "alice-token-0123456789", bob: "bob-token-0123456789ab", root: "root-token-0123456789a" };
 export const GATEWAY_SECRET = "gateway-secret-0123456789";
+
+let seed: Promise<Blob> | undefined;
+
+/** A fresh, migrated in-process Postgres (PGlite), so tests need no database server. Cloned from one seed per worker: booting is slow. */
+export function testDb(): Db {
+  seed ??= (async () => {
+    const db = new PGlite();
+    await migrate(adaptPglite(db));
+    const dump = await db.dumpDataDir("none");
+    await db.close();
+    return dump;
+  })();
+  const db = seed.then(async (loadDataDir) => adaptPglite(await PGlite.create({ loadDataDir })));
+  return {
+    query: async (text, params) => (await db).query(text, params),
+    transaction: async (fn) => (await db).transaction(fn),
+    close: async () => (await db).close(),
+  };
+}
+
+export const principal = (id: string, extra: Partial<Principal> = {}): Principal => ({ id, admin: false, via: "static-token", ...extra });
 
 export function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "hangar-broker-test-"));
@@ -23,7 +50,6 @@ export function testConfig(dataDir: string, extra: Record<string, unknown> = {})
     listen: { host: "127.0.0.1", port: 0 },
     dataDir,
     auth: {
-      kind: "token",
       tokens: {
         [TOKENS.alice]: { user: "alice" },
         [TOKENS.bob]: { user: "bob" },
@@ -146,4 +172,42 @@ export function rawRequest(
     req.on("error", reject);
     req.end();
   });
+}
+
+/** A broker on a fresh database with the test policy and templates; `config` is merged into testConfig. Close it with `close()`. */
+export async function testBroker(options: StartBrokerOptions & { config?: Record<string, unknown> } = {}): Promise<
+  RunningBroker & { dataDir: string; as: (token: string | undefined) => ReturnType<typeof api> }
+> {
+  const { config, ...rest } = options;
+  const dataDir = tempDir();
+  const running = await startBroker(testConfig(dataDir, config), {
+    db: testDb(),
+    policy: testPolicy(),
+    templates: testTemplates(),
+    reaper: false,
+    failureFloorMs: 0,
+    ...rest,
+  });
+  return { ...running, dataDir, as: (token) => api(running.url, token) };
+}
+
+/** Starts `mirror.gcr.io/library/postgres:16` as container `name` and returns its URL once it accepts connections. Remove it with `docker rm -f name`. */
+export async function startPostgresContainer(name: string): Promise<string> {
+  const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
+  docker("rm", "-f", name);
+  const run = docker("run", "-d", "--name", name, "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=hangar", "-e", "POSTGRES_DB=hangar", "mirror.gcr.io/library/postgres:16");
+  if (run.status !== 0) throw new Error(`could not start postgres: ${run.stderr}`);
+  const url = `postgres://postgres:hangar@${docker("port", name, "5432").stdout.trim().split("\n")[0]}/hangar`;
+  for (let i = 0; i < 120; i++) {
+    // The image runs a temporary server while it initializes; wait for the real one.
+    const logs = docker("logs", name);
+    if (`${logs.stdout}${logs.stderr}`.includes("PostgreSQL init process complete")) {
+      const db = postgresDb(url, { max: 1 });
+      const ok = await db.query("select 1").then(() => true, () => false);
+      await db.close();
+      if (ok) return url;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error("postgres never became ready");
 }

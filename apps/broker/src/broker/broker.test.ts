@@ -4,7 +4,7 @@ import type { ConnectResponse, Environment, HelloResponse, Spec, Template, VerbR
 import { cliClient, inProcessClient, type ProviderClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { api, fakeRepoReader, readAudit, readEvents, spyClient, tempDir, testConfig, testPolicy, testTemplates, TOKENS, type ApiBody } from "../testkit.ts";
+import { api, fakeRepoReader, readAudit, readEvents, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody } from "../testkit.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,6 +30,7 @@ async function setup(
   const provider = spyClient(options.provider ?? inProcessClient(memoryProvider({ readyAfterMs: 30 })));
   const repoReader = fakeRepoReader(options.files ?? { [REPO]: REPO_FILE });
   const broker = await startBroker(testConfig(dataDir), {
+    db: testDb(),
     providers: { local: provider },
     repoReader,
     policy: testPolicy(options.limits),
@@ -213,6 +214,7 @@ describe("broker over HTTP", () => {
   it("returns host-routed connect URLs when gatewayHostSuffix is set", async () => {
     const dataDir = tempDir();
     const broker = await startBroker(testConfig(dataDir, { gatewayUrl: "wss://envs.test:8443", gatewayHostSuffix: "envs.test" }), {
+    db: testDb(),
       providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
       templates: testTemplates(),
       policy: testPolicy(),
@@ -240,8 +242,8 @@ describe("broker over HTTP", () => {
     clock += 20 * 60_000;
 
     expect(await t.broker.reap()).toEqual([idle.envId]);
-    expect(t.broker.store.getEnv(busy.envId)!.lastActiveAt).toBe(new Date(clock - 20 * 60_000).toISOString());
-    expect(t.broker.store.getEnv(forever.envId)!.state).not.toBe("stopping");
+    expect((await t.broker.store.getEnv(busy.envId))!.lastActiveAt).toBe(new Date(clock - 20 * 60_000).toISOString());
+    expect((await t.broker.store.getEnv(forever.envId))!.state).not.toBe("stopping");
     expect(readAudit(t.dataDir).at(-1)).toMatchObject({ user: "system", action: "stop", envId: idle.envId, result: "ok" });
     expect(await t.broker.reap()).toEqual([]);
   });

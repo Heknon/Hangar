@@ -5,17 +5,39 @@ publicUrl: http://127.0.0.1:8080
 gatewayUrl: ws://127.0.0.1:8081
 listen: { host: 127.0.0.1, port: 8080 }
 dataDir: ./.hangar-dev/data
+# Postgres holds all broker state. HANGAR_DATABASE_URL overrides this.
+database:
+  url: postgres://hangar:hangar@127.0.0.1:5432/hangar
+# Secrets at rest (credentials, cluster logins, the signing key) are encrypted with this key.
+# Generate one with `openssl rand -base64 32` and set it (or HANGAR_ENCRYPTION_KEY) for anything
+# beyond a laptop; without it a key is generated into dataDir, which only works for one replica.
+# encryptionKey: "…"
 auth:
-  kind: token
   tokens:
-    # Change this. Tokens must be at least 16 characters.
+    # A static admin token for the CLI quickstart and CI. Change it; tokens must be at least 16 characters.
     "dev-token-change-me-0123456789": { user: me, admin: true }
+  # Password sign-in for the web console and `hangar login --username`:
+  # ldap:
+  #   url: ldaps://ldap.example.com
+  #   bindDN: cn=hangar,ou=services,dc=example,dc=com
+  #   bindPasswordEnv: HANGAR_LDAP_PASSWORD
+  #   userSearchBase: ou=people,dc=example,dc=com
+  #   userFilter: "(uid={username})"
+  #   requiredGroup: cn=hangar-users,ou=groups,dc=example,dc=com
+  #   adminGroup: cn=hangar-admins,ou=groups,dc=example,dc=com
 providers:
   docker:
     cli: ["node", "providers/docker/src/bin.ts"]
     env:
       HANGAR_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/hangar
       HANGAR_DOCKER_NETWORKS: '{"open": "bridge"}'
+# Let users add their own Kubernetes/OpenShift clusters in the console.
+userProviders:
+  enabled: true
+  networkProfiles:
+    open: { egress: ["0.0.0.0/0"] }
+images:
+  - { ref: mirror.gcr.io/library/debian:bookworm-slim, label: Debian 12, defaultUser: dev }
 templates: ./templates
 policy: ./policy.yaml
 gatewaySecret: "local-gateway-secret-change-me"

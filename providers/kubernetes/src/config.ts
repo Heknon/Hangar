@@ -74,6 +74,16 @@ export const KubernetesConfig = z.strictObject({
 export type KubernetesConfig = z.output<typeof KubernetesConfig>;
 export type KubernetesConfigInput = z.input<typeof KubernetesConfig>;
 
+/** What `kind: openshift` means on top of the plain Kubernetes defaults: the restricted SCC and OpenShift's DNS. */
+export const OPENSHIFT_DEFAULTS = {
+  restricted: true,
+  dns: {
+    namespaceSelector: { "kubernetes.io/metadata.name": "openshift-dns" },
+    podSelector: { "dns.operator.openshift.io/daemonset-dns": "default" },
+    ports: [5353],
+  },
+} satisfies Partial<KubernetesConfigInput>;
+
 export function parseConfig(value: unknown, source = "kubernetes provider config"): KubernetesConfig {
   const parsed = KubernetesConfig.safeParse(value);
   if (!parsed.success) {

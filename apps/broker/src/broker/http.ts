@@ -2,13 +2,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import { HangarError } from "@hangar/protocol";
-import type { Authenticator, Principal } from "./auth.ts";
+import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
+import type { StaticHandler } from "./static.ts";
 
 export interface HttpOptions {
-  authenticate: Authenticator;
   /** How often the events stream polls the provider. */
   eventPollMs?: number;
+  /** Serves the web console for non-API paths. */
+  ui?: StaticHandler | undefined;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -34,6 +36,13 @@ function secretMatches(header: string | undefined, secret: string): boolean {
 
 const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect)|\/(events))?$/;
 const CREDENTIAL_ROUTE = /^\/v1\/me\/credentials\/([^/]+)$/;
+const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
+const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
+const CATALOG_ROUTE = /^\/v1\/catalog\/templates\/([^/]+)\/([^/:]+)(:copy)?$/;
+const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
+const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test)?$/;
+
+const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path === "/healthz";
 
 /** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
 export function createBrokerHandler(broker: Broker, options: HttpOptions) {
@@ -42,6 +51,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const path = url.pathname;
     const method = req.method ?? "GET";
 
+    if (!isApiPath(path) && options.ui) {
+      if (options.ui(req, res)) return;
+      throw new HangarError("not_found", `no file ${path}`);
+    }
     if (method === "GET" && path === "/.well-known/hangar") return sendJson(res, 200, broker.wellKnown());
     if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
@@ -49,28 +62,82 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
       const body = (await readJson(req)) as { envIds?: unknown };
       const envIds = Array.isArray(body.envIds) ? body.envIds.filter((id): id is string => typeof id === "string") : [];
-      broker.recordActivity(envIds);
+      await broker.recordActivity(envIds);
       return sendJson(res, 200, { ok: true });
     }
+    if (method === "POST" && path === "/v1/auth/login") {
+      return sendJson(res, 200, await broker.accounts.login(await readJson(req), req.socket.remoteAddress ?? ""));
+    }
 
-    const user: Principal = await options.authenticate(req.headers.authorization);
-    if (method === "POST" && path === "/v1/hello") return sendJson(res, 200, broker.hello(user, await readJson(req)));
-    if (method === "GET" && path === "/v1/templates") return sendJson(res, 200, { items: broker.listTemplates() });
+    const user: Principal = await broker.accounts.authenticate(req.headers.authorization);
+    const { accounts, providers, templates, images } = broker;
+    if (method === "POST" && path === "/v1/auth/logout") return (await accounts.logout(user, req.headers.authorization), sendJson(res, 200, {}));
+    if (method === "GET" && path === "/v1/me") return sendJson(res, 200, accounts.me(user));
+    if (path === "/v1/me/tokens") {
+      if (method === "GET") return sendJson(res, 200, { items: await accounts.listTokens(user) });
+      if (method === "POST") return sendJson(res, 201, await accounts.createToken(user, await readJson(req)));
+    }
+    const token = TOKEN_ROUTE.exec(path);
+    if (token && method === "DELETE") return (await accounts.deleteToken(user, decodeURIComponent(token[1]!)), sendJson(res, 200, {}));
+
+    if (method === "POST" && path === "/v1/hello") return sendJson(res, 200, await broker.hello(user, await readJson(req)));
+    if (method === "POST" && path === "/v1/specs:preview") return sendJson(res, 200, await broker.previewSpec(user, await readJson(req)));
+
+    if (path === "/v1/templates") {
+      if (method === "GET") return sendJson(res, 200, { items: await templates.list(user) });
+      if (method === "POST") return sendJson(res, 201, await templates.create(user, await readJson(req)));
+    }
+    const template = TEMPLATE_ROUTE.exec(path);
+    if (template) {
+      const name = decodeURIComponent(template[1]!);
+      if (method === "GET") return sendJson(res, 200, await templates.get(user, name));
+      if (method === "PUT") return sendJson(res, 200, await templates.update(user, name, await readJson(req)));
+      if (method === "DELETE") return (await templates.delete(user, name), sendJson(res, 200, {}));
+    }
+    if (method === "GET" && path === "/v1/catalog/templates") return sendJson(res, 200, await templates.catalog(user, Object.fromEntries(url.searchParams)));
+    const listed = CATALOG_ROUTE.exec(path);
+    if (listed) {
+      const [author, name] = [decodeURIComponent(listed[1]!), decodeURIComponent(listed[2]!)];
+      if (method === "GET" && !listed[3]) return sendJson(res, 200, await templates.getPublic(user, author, name));
+      if (method === "POST" && listed[3]) return sendJson(res, 201, await templates.copy(user, author, name, await readJson(req)));
+    }
+
+    if (path === "/v1/images") {
+      if (method === "GET") return sendJson(res, 200, { items: await images.list(user) });
+      if (method === "POST") return sendJson(res, 201, await images.create(user, await readJson(req)));
+    }
+    const image = IMAGE_ROUTE.exec(path);
+    if (image && method === "DELETE") return (await images.delete(user, decodeURIComponent(image[1]!)), sendJson(res, 200, {}));
+
+    if (path === "/v1/providers") {
+      if (method === "GET") return sendJson(res, 200, { items: await providers.list(user) });
+      if (method === "POST") return sendJson(res, 201, await providers.create(user, await readJson(req)));
+    }
+    if (method === "POST" && path === "/v1/providers:test") return sendJson(res, 200, await providers.testInput(user, await readJson(req)));
+    const provider = PROVIDER_ROUTE.exec(path);
+    if (provider) {
+      const name = decodeURIComponent(provider[1]!);
+      if (method === "POST" && provider[2]) return sendJson(res, 200, await providers.test(user, name));
+      if (method === "GET" && !provider[2]) return sendJson(res, 200, await providers.get(user, name));
+      if (method === "PUT" && !provider[2]) return sendJson(res, 200, await providers.update(user, name, await readJson(req)));
+      if (method === "DELETE" && !provider[2]) return (await providers.delete(user, name), sendJson(res, 200, {}));
+    }
+
     if (path === "/v1/environments") {
       if (method === "POST") return sendJson(res, 202, await broker.create(user, await readJson(req)));
       if (method === "GET") return sendJson(res, 200, { items: await broker.list(user, url.searchParams.get("all") === "1") });
     }
     if (path === "/v1/me/overrides") {
-      if (method === "GET") return sendJson(res, 200, broker.getOverrides(user));
-      if (method === "PUT") return sendJson(res, 200, broker.putOverrides(user, await readJson(req)));
-      if (method === "DELETE") return (broker.deleteOverrides(user), sendJson(res, 200, {}));
+      if (method === "GET") return sendJson(res, 200, await broker.getOverrides(user));
+      if (method === "PUT") return sendJson(res, 200, await broker.putOverrides(user, await readJson(req)));
+      if (method === "DELETE") return (await broker.deleteOverrides(user), sendJson(res, 200, {}));
     }
-    if (method === "GET" && path === "/v1/me/credentials") return sendJson(res, 200, { items: broker.credentialNames(user).map((name) => ({ name })) });
+    if (method === "GET" && path === "/v1/me/credentials") return sendJson(res, 200, { items: (await broker.credentialNames(user)).map((name) => ({ name })) });
     const credential = CREDENTIAL_ROUTE.exec(path);
     if (credential) {
       const name = decodeURIComponent(credential[1]!);
-      if (method === "PUT") return (broker.putCredential(user, name, await readJson(req)), sendJson(res, 200, { name }));
-      if (method === "DELETE") return (broker.deleteCredential(user, name), sendJson(res, 200, { name }));
+      if (method === "PUT") return (await broker.putCredential(user, name, await readJson(req)), sendJson(res, 200, { name }));
+      if (method === "DELETE") return (await broker.deleteCredential(user, name), sendJson(res, 200, { name }));
     }
 
     const env = ENV_ROUTE.exec(path);

@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { HangarError, HelloResponse, PROTOCOL, Template } from "@hangar/protocol";
+import { HangarError, HelloResponse, LoginResponse, PROTOCOL, Template } from "@hangar/protocol";
 import { parseSpecText } from "@hangar/core";
 import { parse, positionals } from "../args.ts";
 import { deviceLogin, discover } from "../auth.ts";
-import { BrokerClient } from "../broker.ts";
+import { BrokerClient, errorFrom } from "../broker.ts";
 import { configPath, loadConfig, saveConfig, type ServerEntry } from "../config.ts";
 import { fields, json, table, UsageError, type Ctx } from "../io.ts";
 
@@ -15,11 +15,28 @@ export function hello(client: BrokerClient, runtimes: string[] = []) {
   return client.json(HelloResponse, "POST", "/v1/hello", { body: { client: CLIENT, protocols: [PROTOCOL], runtimes } });
 }
 
-export const loginUsage = `usage: hangar login <url> [--token <token>] [--name <name>]
+export const loginUsage = `usage: hangar login <url> [--token <token> | --username <user> [--password-stdin]] [--name <name>]
 
 Discover the broker at <url> and sign in. Token brokers take --token (or read it from stdin or a prompt);
 OIDC brokers run the device authorization flow and print a code to enter in your browser.
+--username signs in with a password (LDAP); it is prompted for, or read from stdin with --password-stdin.
 `;
+
+async function passwordLogin(apiRoot: string, username: string, password: string): Promise<ServerEntry> {
+  let response: Response;
+  try {
+    response = await fetch(`${apiRoot}/v1/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+  } catch (error) {
+    throw new HangarError("backend_unavailable", `cannot reach ${apiRoot}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!response.ok) throw await errorFrom(response, "POST /v1/auth/login");
+  const session = LoginResponse.parse(await response.json());
+  return { url: apiRoot, token: session.token, expiresAt: session.expiresAt };
+}
 
 async function readSecret(ctx: Ctx, prompt: string): Promise<string> {
   const value = ctx.stdinIsTTY ? await ctx.promptSecret(prompt) : (await ctx.readStdin()).replace(/\r?\n$/, "");
@@ -28,14 +45,22 @@ async function readSecret(ctx: Ctx, prompt: string): Promise<string> {
 }
 
 export async function login(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { token: { type: "string" }, name: { type: "string" }, json: { type: "boolean" } }, loginUsage);
+  const { values, positionals: rest } = parse(
+    argv,
+    { token: { type: "string" }, username: { type: "string" }, "password-stdin": { type: "boolean" }, name: { type: "string" }, json: { type: "boolean" } },
+    loginUsage,
+  );
   const [url] = positionals(rest, ["url"], loginUsage);
   const { wellKnown, apiRoot } = await discover(url!);
   if (!wellKnown.protocols.includes(PROTOCOL)) {
     throw new HangarError("unsupported_protocol", `broker speaks ${wellKnown.protocols.join(", ")}; this CLI speaks ${PROTOCOL}`);
   }
   let entry: ServerEntry;
-  if (values.token !== undefined || wellKnown.auth.kind === "token") {
+  if (values.username !== undefined) {
+    const password = values["password-stdin"] ? (await ctx.readStdin()).replace(/\r?\n$/, "") : await readSecret(ctx, "password: ");
+    if (!password) throw new UsageError("no password given");
+    entry = await passwordLogin(apiRoot, values.username, password);
+  } else if (values.token !== undefined || wellKnown.auth.kind === "token") {
     entry = { url: apiRoot, token: values.token ?? (await readSecret(ctx, "token: ")) };
   } else {
     const { issuer, clientId } = wellKnown.auth;
@@ -114,7 +139,21 @@ export async function helloCommand(argv: string[], ctx: Ctx, client: BrokerClien
   return 0;
 }
 
-const Templates = z.union([z.array(Template), z.object({ items: z.array(Template) }).transform((v) => v.items)]);
+/** TemplateView items (current brokers carry `source`; older ones only `spec`). */
+const TemplateItem = z.looseObject({ name: z.string(), description: z.string().optional(), ref: z.string().optional(), source: z.string().optional(), spec: Template.shape.spec.optional() });
+const Templates = z.union([z.array(TemplateItem), z.object({ items: z.array(TemplateItem) }).transform((v) => v.items)]);
+
+function templateImage(template: z.infer<typeof TemplateItem>): string {
+  let spec = template.spec;
+  if (!spec && template.source) {
+    try {
+      spec = parseSpecText(template.source, template.name);
+    } catch {
+      return "(invalid)";
+    }
+  }
+  return spec?.image ?? (spec?.build ? "(build)" : "-");
+}
 
 export const templatesUsage = `usage: hangar templates [--json]\n`;
 
@@ -124,7 +163,7 @@ export async function templates(argv: string[], ctx: Ctx, client: BrokerClient):
   const items = await client.json(Templates, "GET", "/v1/templates");
   if (values.json) ctx.out(json(items));
   else if (!items.length) ctx.err("no templates\n");
-  else ctx.out(table(["name", "image", "description"], items.map((t) => [t.name, t.spec.image ?? (t.spec.build ? "(build)" : "-"), t.description ?? ""])));
+  else ctx.out(table(["name", "image", "description"], items.map((t) => [t.ref ?? t.name, templateImage(t), t.description ?? ""])));
   return 0;
 }
 

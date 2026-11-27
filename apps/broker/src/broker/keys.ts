@@ -1,6 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT, type CryptoKey, type JWK } from "jose";
+import type { Store } from "./store.ts";
 
 export interface ConnectClaims {
   envId: string;
@@ -14,16 +13,15 @@ export interface Signer {
   sign(claims: ConnectClaims, expiresAt: Date): Promise<string>;
 }
 
-/** The broker's ES256 key, generated on first start and kept in `dataDir/signing-key.json`. */
-export async function loadSigner(dataDir: string, issuer: string): Promise<Signer> {
-  const path = join(dataDir, "signing-key.json");
-  if (!existsSync(path)) {
+/** The broker's ES256 key, generated on first start and stored encrypted in the database so replicas share it. */
+export async function loadSigner(store: Store, issuer: string): Promise<Signer> {
+  const text = await store.signingKey(async () => {
     const { privateKey } = await generateKeyPair("ES256", { extractable: true });
     const jwk = await exportJWK(privateKey);
     jwk.kid = await calculateJwkThumbprint(jwk);
-    writeFileSync(path, JSON.stringify(jwk), { mode: 0o600, flag: "wx" });
-  }
-  const jwk = JSON.parse(readFileSync(path, "utf8")) as JWK;
+    return JSON.stringify(jwk);
+  });
+  const jwk = JSON.parse(text) as JWK;
   const kid = jwk.kid!;
   const key = (await importJWK(jwk, "ES256")) as CryptoKey;
   const { d: _d, ...publicJwk } = jwk;

@@ -52,9 +52,12 @@ export interface KubeObject {
 
 const SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount";
 
-const fileOrData = (data: unknown, file: unknown, base: string): Buffer | undefined => {
+const fileOrData = (data: unknown, file: unknown, base: string, allowFiles = true): Buffer | undefined => {
   if (typeof data === "string") return Buffer.from(data, "base64");
-  if (typeof file === "string") return readFileSync(file.startsWith("/") ? file : `${base}/${file}`);
+  if (typeof file === "string") {
+    if (!allowFiles) throw new HangarError("invalid_spec", `this kubeconfig may not reference local files (${file}); embed the *-data fields instead`);
+    return readFileSync(file.startsWith("/") ? file : `${base}/${file}`);
+  }
   return undefined;
 };
 
@@ -78,7 +81,9 @@ export function loadKubeAuth(options: { kubeconfig?: string; context?: string } 
 
 type Named<T> = { name: string } & T;
 
-export function parseKubeconfig(text: string, contextName?: string, base = "."): KubeAuth {
+/** `allowFiles: false` refuses file references (certificate paths, tokenFile), for kubeconfigs from untrusted users. */
+export function parseKubeconfig(text: string, contextName?: string, base = ".", options: { allowFiles?: boolean } = {}): KubeAuth {
+  const allowFiles = options.allowFiles ?? true;
   const config = parseYaml(text) as {
     "current-context"?: string;
     contexts?: Named<{ context: { cluster: string; user: string; namespace?: string } }>[];
@@ -94,11 +99,12 @@ export function parseKubeconfig(text: string, contextName?: string, base = "."):
   if (user.exec || user["auth-provider"]) {
     throw new HangarError("backend_unavailable", "kubeconfig exec and auth-provider plugins are not supported; use a token or client certificate");
   }
+  if (!allowFiles && typeof user.tokenFile === "string") throw new HangarError("invalid_spec", "this kubeconfig may not reference local files (tokenFile)");
   const tokenFile = typeof user.tokenFile === "string" ? readFileSync(user.tokenFile, "utf8").trim() : undefined;
   const auth: KubeAuth = { server: cluster.server.replace(/\/$/, "") };
-  const ca = fileOrData(cluster["certificate-authority-data"], cluster["certificate-authority"], base);
-  const cert = fileOrData(user["client-certificate-data"], user["client-certificate"], base);
-  const key = fileOrData(user["client-key-data"], user["client-key"], base);
+  const ca = fileOrData(cluster["certificate-authority-data"], cluster["certificate-authority"], base, allowFiles);
+  const cert = fileOrData(user["client-certificate-data"], user["client-certificate"], base, allowFiles);
+  const key = fileOrData(user["client-key-data"], user["client-key"], base, allowFiles);
   const token = typeof user.token === "string" ? user.token : tokenFile;
   if (ca) auth.ca = ca;
   if (cert) auth.cert = cert;
@@ -106,6 +112,35 @@ export function parseKubeconfig(text: string, contextName?: string, base = "."):
   if (token) auth.token = token;
   if (cluster["insecure-skip-tls-verify"] === true) auth.insecureSkipTlsVerify = true;
   if (context.namespace) auth.namespace = context.namespace;
+  return auth;
+}
+
+/** Credentials given as values (e.g. entered in a web console). Never reads local files. */
+export interface KubeAuthValues {
+  server?: string | undefined;
+  /** PEM bundle for the API server. */
+  ca?: string | undefined;
+  insecureSkipTlsVerify?: boolean | undefined;
+  token?: string | undefined;
+  /** PEM client certificate and key. */
+  certificate?: string | undefined;
+  key?: string | undefined;
+  /** Kubeconfig text; it carries its own server. */
+  kubeconfig?: string | undefined;
+  context?: string | undefined;
+}
+
+export function kubeAuthFromValues(values: KubeAuthValues): KubeAuth {
+  const base: KubeAuth = values.kubeconfig
+    ? parseKubeconfig(values.kubeconfig, values.context, ".", { allowFiles: false })
+    : { server: (values.server ?? "").replace(/\/$/, "") };
+  if (!base.server) throw new HangarError("invalid_spec", "the API server URL is required", { path: "apiServer" });
+  const auth: KubeAuth = { ...base };
+  if (values.ca) auth.ca = Buffer.from(values.ca);
+  if (values.insecureSkipTlsVerify) auth.insecureSkipTlsVerify = true;
+  if (values.token) auth.token = values.token;
+  if (values.certificate) auth.cert = Buffer.from(values.certificate);
+  if (values.key) auth.key = Buffer.from(values.key);
   return auth;
 }
 

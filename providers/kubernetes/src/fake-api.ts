@@ -12,6 +12,8 @@ export interface ExecCall {
   command: string[];
   stdin: string;
 }
+/** Answers a request before the generic CRUD does (e.g. access reviews); undefined falls through. */
+export type FakeRoute = (request: { method: string; path: string; body: KubeObject | undefined }) => { status: number; body: unknown } | undefined;
 export type ExecHandler = (call: ExecCall) => { stdout?: string; stderr?: string; exitCode?: number };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -41,6 +43,7 @@ export class FakeKubeApi {
   readonly requests: string[] = [];
   onRequest: () => void = () => {};
   exec: ExecHandler = () => ({ exitCode: 0 });
+  routes: FakeRoute[] = [];
   token = "test-token";
   private server: Server | undefined;
 
@@ -81,6 +84,10 @@ export class FakeKubeApi {
     this.onRequest();
     const raw = await text(req);
     const body = raw ? (JSON.parse(raw) as KubeObject) : undefined;
+    for (const route of this.routes) {
+      const answer = route({ method: req.method ?? "GET", path, body });
+      if (answer) return answer;
+    }
     const existing = this.objects.get(path);
     const notFound = { status: 404, body: { kind: "Status", message: `${path} not found` } };
     switch (req.method) {

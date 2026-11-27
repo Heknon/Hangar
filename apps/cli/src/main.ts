@@ -14,7 +14,7 @@ import { importBundle, importUsage, mirror, mirrorUsage } from "./supply/bundle.
 export const usage = `usage: hangar [--server <name>] [--provider "<command…>"] <command> [options]
 
 Accounts
-  login <url>          sign in to a broker (token or OIDC device flow)
+  login <url>          sign in to a broker (token, password or OIDC device flow)
   logout [<name>]      forget a server's tokens
   hello                protocol, user, quotas and runtimes
   templates            list templates

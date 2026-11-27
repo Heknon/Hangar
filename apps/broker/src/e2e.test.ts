@@ -7,7 +7,7 @@ import { defineProvider, inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { GatewayFileConfig } from "./config.ts";
 import { startBroker, startGateway } from "./server.ts";
-import { api, GATEWAY_SECRET, readEvents, tempDir, testConfig, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
+import { api, GATEWAY_SECRET, readEvents, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterAll(async () => {
@@ -32,6 +32,7 @@ it("harness flow: create → ready → connect → WebSocket through the gateway
     },
   });
   const broker = await startBroker(testConfig(tempDir()), {
+    db: testDb(),
     providers: { local: inProcessClient(provider) },
     policy: testPolicy(),
     templates: testTemplates(),
@@ -63,8 +64,8 @@ it("harness flow: create → ready → connect → WebSocket through the gateway
   expect(await reply).toBe("alice:hi");
   socket.close();
 
-  const before = broker.broker.store.getEnv(env.envId)!.lastActiveAt;
+  const before = (await broker.broker.store.getEnv(env.envId))!.lastActiveAt;
   await new Promise((resolve) => setTimeout(resolve, 5));
   await gateway.gateway.flushActivity();
-  expect(broker.broker.store.getEnv(env.envId)!.lastActiveAt > before).toBe(true);
+  expect((await broker.broker.store.getEnv(env.envId))!.lastActiveAt > before).toBe(true);
 });

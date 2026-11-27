@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
+import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 
 /**
  * The whole system as a user runs it: the `hangar` CLI talks to `hangar-broker`, which drives the
@@ -21,6 +22,7 @@ const BUNDLE = useRealBundle ? REAL_BUNDLE : FIXTURE_BUNDLE;
 const IMAGE = useRealBundle ? "mirror.gcr.io/library/debian:bookworm-slim" : "mirror.gcr.io/library/busybox:1.36";
 const PREFIX = `hangar-test-e2e-${process.pid}`;
 const TOKEN = "e2e-token-0123456789abcdef";
+const POSTGRES = `hangar-test-broker-e2e-pg-${process.pid}`;
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const processes: ChildProcess[] = [];
@@ -67,6 +69,7 @@ function hangarJson<T>(...args: string[]): T {
 describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixture bundle"})`, () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "hangar-e2e-"));
+    const databaseUrl = await startPostgresContainer(POSTGRES);
     const [brokerPort, gatewayPort] = [await freePort(), await freePort()];
     brokerUrl = `http://127.0.0.1:${brokerPort}`;
     mkdirSync(join(dir, "templates"));
@@ -79,7 +82,8 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
         gatewayUrl: `ws://127.0.0.1:${gatewayPort}`,
         listen: { host: "127.0.0.1", port: brokerPort },
         dataDir: join(dir, "data"),
-        auth: { kind: "token", tokens: { [TOKEN]: { user: "alice" } } },
+        database: { url: databaseUrl },
+        auth: { tokens: { [TOKEN]: { user: "alice" } } },
         providers: {
           docker: {
             cli: [process.execPath, join(ROOT, "providers/docker/src/bin.ts")],
@@ -95,7 +99,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     start([join(ROOT, "apps/broker/src/bin.ts"), "gateway", "--config", join(dir, "broker.yaml")]);
     await waitHealthy(`${brokerUrl}/healthz`);
     await waitHealthy(`http://127.0.0.1:${gatewayPort}/healthz`);
-  }, 30_000);
+  }, 120_000);
 
   afterAll(() => {
     for (const child of processes) child.kill("SIGTERM");
@@ -103,6 +107,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     if (leftovers) spawnSync("docker", ["rm", "-f", ...leftovers.split("\n")]);
     const volumes = spawnSync("docker", ["volume", "ls", "-q", "--filter", `name=${PREFIX}`], { encoding: "utf8" }).stdout.trim();
     if (volumes) spawnSync("docker", ["volume", "rm", "-f", ...volumes.split("\n")]);
+    spawnSync("docker", ["rm", "-f", POSTGRES]);
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 

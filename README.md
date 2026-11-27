@@ -83,12 +83,15 @@ pnpm install
 pnpm --filter @hangar/bundle build    # add: -- --agents claude-code,codex,opencode --t3 latest
 ```
 
-Start the broker and the gateway with the example config (environments become Docker containers):
+Start Postgres for the broker's state, then the broker and the gateway with the example config (environments become Docker containers):
 
 ```bash
+docker run -d --name hangar-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER=hangar -e POSTGRES_PASSWORD=hangar mirror.gcr.io/library/postgres:16
 node apps/broker/src/bin.ts serve --config examples/local/broker.yaml &
 node apps/broker/src/bin.ts gateway --config examples/local/broker.yaml &
 ```
+
+Once `apps/web` is built, the broker also serves the web console at http://127.0.0.1:8080/.
 
 Then use the CLI:
 

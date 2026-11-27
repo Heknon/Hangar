@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   CreateEnvironmentRequest,
@@ -6,6 +7,7 @@ import {
   HelloRequest,
   PROTOCOL,
   parseRuntimeRef,
+  SpecPreviewRequest,
   type ConnectResponse,
   type Endpoint,
   type Environment,
@@ -14,9 +16,9 @@ import {
   type ResolvedSpec,
   type RuntimeRequest,
   type Spec,
+  type SpecPreviewResponse,
   type State,
   type Status,
-  type Template,
   type WellKnown,
 } from "@hangar/protocol";
 import {
@@ -35,13 +37,20 @@ import {
   validateSpec,
 } from "@hangar/core";
 import { cliClient, httpClient, type ProviderClient } from "@hangar/provider-kit";
+import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
-import { fileAuditLog, type AuditLog } from "./audit.ts";
+import { Accounts } from "./accounts.ts";
+import { auditor, fileAuditLog, type Audited, type AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
+import { Images, Templates } from "./catalog.ts";
+import { postgresDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
+import { ldapBackend, type PasswordBackend } from "./ldap.ts";
+import { Providers } from "./providers.ts";
 import { gitRepoReader, repoHost, type RepoReader } from "./repo.ts";
+import { loadEncryptionKey, secretBox } from "./secretbox.ts";
 import { Store, type EnvRow } from "./store.ts";
-import { loadTemplates } from "./templates.ts";
+import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
 export const SHARE_LABEL = "hangar.dev/share-with";
 const TOKEN_TTL_MS = 15 * 60_000;
@@ -52,15 +61,23 @@ const CREDENTIAL_NAME = /^[A-Za-z0-9_.-]+$/;
 
 export interface BrokerOptions {
   config: BrokerConfig;
-  /** Provider clients by name; defaults to clients built from `config.providers`. */
+  /** Defaults to a pool on `config.database.url`. */
+  db?: Db;
+  /** Shared provider clients by name; defaults to clients built from `config.providers`. */
   providers?: Record<string, ProviderClient>;
   repoReader?: RepoReader;
   policy?: Policy;
-  templates?: Map<string, Template>;
+  templates?: Map<string, SharedTemplate>;
   audit?: AuditLog;
   now?: () => number;
-  /** For `env:` secrets. */
+  /** For `env:` secrets and the LDAP service password. */
   env?: NodeJS.ProcessEnv;
+  /** Defaults to LDAP when `auth.ldap` is configured. */
+  passwordBackend?: PasswordBackend;
+  failureFloorMs?: number;
+  /** Builds API clients for user-defined clusters. */
+  kubeClient?: (auth: KubeAuth) => KubeClient;
+  fetch?: typeof fetch;
 }
 
 function providerClients(config: BrokerConfig): Record<string, ProviderClient> {
@@ -73,39 +90,62 @@ function providerClients(config: BrokerConfig): Record<string, ProviderClient> {
 }
 
 export async function createBroker(options: BrokerOptions): Promise<Broker> {
-  const signer = await loadSigner(options.config.dataDir, options.config.publicUrl);
-  return new Broker(options, signer);
+  const { config } = options;
+  mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
+  const box = secretBox(loadEncryptionKey(config.encryptionKey, config.dataDir));
+  let db = options.db;
+  if (!db) {
+    if (!config.database.url) throw new Error("the broker needs a Postgres database: set database.url or HANGAR_DATABASE_URL");
+    db = postgresDb(config.database.url);
+  }
+  try {
+    const store = await Store.open(db, box);
+    return new Broker(options, store, await loadSigner(store, config.publicUrl));
+  } catch (error) {
+    await db.close().catch(() => undefined);
+    throw error;
+  }
 }
 
-/** The Hangar API as a service: HTTP handlers, the CLI and MCP tools all call these methods. */
 const GIT_SECRET = "hangar-git";
 
+/** The Hangar API as a service: HTTP handlers, the CLI and MCP tools all call these methods. */
 export class Broker {
   readonly config: BrokerConfig;
   readonly store: Store;
   readonly signer: Signer;
   readonly policy: Policy;
-  readonly templates: Map<string, Template>;
-  readonly #providers: Record<string, ProviderClient>;
+  readonly accounts: Accounts;
+  readonly providers: Providers;
+  readonly templates: Templates;
+  readonly images: Images;
   readonly #repoReader: RepoReader;
   readonly #audit: AuditLog;
+  readonly #audited: Audited;
   readonly #now: () => number;
   readonly #env: NodeJS.ProcessEnv;
 
-  constructor(options: BrokerOptions, signer: Signer) {
+  constructor(options: BrokerOptions, store: Store, signer: Signer) {
     const { config } = options;
     this.config = config;
+    this.store = store;
     this.signer = signer;
-    this.store = new Store(config.dataDir);
     this.policy = options.policy ?? (config.policy ? loadPolicy(config.policy) : permissivePolicy());
-    this.templates = options.templates ?? loadTemplates(config.templates);
-    this.#providers = options.providers ?? providerClients(config);
     this.#repoReader = options.repoReader ?? gitRepoReader();
     this.#audit = options.audit ?? fileAuditLog(join(config.dataDir, "audit.jsonl"));
     this.#now = options.now ?? Date.now;
     this.#env = options.env ?? process.env;
-    const defaultProvider = config.defaultProvider;
-    if (defaultProvider && !this.#providers[defaultProvider]) throw new Error(`defaultProvider ${defaultProvider} is not configured`);
+    this.#audited = auditor(this.#audit, this.#now);
+    const common = { store, config, audited: this.#audited, now: this.#now };
+    this.accounts = new Accounts({
+      ...common,
+      passwordBackend: options.passwordBackend ?? (config.auth.ldap ? ldapBackend(config.auth.ldap, this.#env) : undefined),
+      ...(options.failureFloorMs === undefined ? {} : { failureFloorMs: options.failureFloorMs }),
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+    });
+    this.providers = new Providers({ ...common, shared: options.providers ?? providerClients(config), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
+    this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
+    this.images = new Images({ store, shared: config.images, audited: this.#audited });
   }
 
   get issuer(): string {
@@ -116,22 +156,24 @@ export class Broker {
     return `${this.config.publicUrl.replace(/\/$/, "")}/.well-known/jwks.json`;
   }
 
-  close(): void {
-    this.store.close();
+  close(): Promise<void> {
+    return this.store.close();
   }
 
-  wellKnown(): WellKnown {
-    const { auth } = this.config;
+  /** `auth.password` (beyond the contract's fields) tells clients that POST /v1/auth/login works. */
+  wellKnown(): WellKnown & { auth: { password: boolean } } {
+    const { oidc } = this.config.auth;
+    const password = this.accounts.passwordLogin;
     return {
       name: "hangar",
       instanceName: this.config.instanceName,
       protocols: [PROTOCOL],
       apiBase: `${this.config.publicUrl.replace(/\/$/, "")}/v1`,
-      auth: auth.kind === "oidc" ? { kind: "oidc", issuer: auth.oidc.issuer, clientId: auth.oidc.clientId } : { kind: "token" },
+      auth: oidc ? { kind: "oidc", issuer: oidc.issuer, clientId: oidc.clientId, password } : { kind: "token", password },
     };
   }
 
-  hello(user: Principal, body: unknown): HelloResponse {
+  async hello(user: Principal, body: unknown): Promise<HelloResponse> {
     const request = parseOrThrow(HelloRequest, body, "hello");
     if (!request.protocols.includes(PROTOCOL)) {
       throw new HangarError("unsupported_protocol", `this broker speaks ${PROTOCOL}; client offered ${request.protocols.join(", ")}`);
@@ -143,29 +185,24 @@ export class Broker {
     return {
       protocol: PROTOCOL,
       user: { id: user.id, ...(user.name ? { name: user.name } : {}) },
-      quotas: { ...this.policy.limits.perUser, used: this.#usage(user.id) },
+      quotas: { ...this.policy.limits.perUser, used: await this.#usage(user.id) },
       runtimes,
     };
-  }
-
-  listTemplates(): Template[] {
-    return [...this.templates.values()];
   }
 
   async create(user: Principal, body: unknown): Promise<Environment> {
     const request = parseOrThrow(CreateEnvironmentRequest, body, "request");
     const requestId = request.requestId ?? randomUUID();
-    const existing = this.store.findByRequest(user.id, requestId);
+    const existing = await this.store.findByRequest(user.id, requestId);
     if (existing) return this.#view(existing);
 
     let specHashForAudit: string | null = null;
-    return this.#audited(user.id, "create", null, () => specHashForAudit, async () => {
-      const providerName = request.provider ?? this.config.defaultProvider ?? Object.keys(this.#providers)[0]!;
-      const provider = this.#providers[providerName];
-      if (!provider) throw new HangarError("invalid_spec", `provider ${providerName} is not configured`, { path: "provider" });
+    return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
+      const provider = await this.providers.resolve(user, request.provider);
 
       const repoSpec = request.spec ?? (request.repo && request.useRepoConfig !== false ? await this.#readRepo(user.id, request.repo) : undefined);
-      const { defaults, template } = this.#templateLayers(request.template ?? repoSpec?.customizations?.hangar?.template);
+      const layers = await this.templates.layers(user, request.template ?? repoSpec?.customizations?.hangar?.template);
+      const { defaults, template } = layers;
       const requestLayer: Spec = {
         customizations: {
           hangar: {
@@ -174,19 +211,19 @@ export class Broker {
           },
         },
       };
-      const resolved = resolveSpec({ defaults, template, repo: repoSpec, user: this.store.getOverrides(user.id), request: requestLayer });
+      const resolved = resolveSpec({ defaults, template, repo: repoSpec, user: await this.store.getOverrides(user.id), request: requestLayer });
       const runtimes = this.#runtimes(resolved.spec);
       const spec = checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes });
       const hash = specHash(spec);
       specHashForAudit = hash;
 
-      const used = this.#usage(user.id);
+      const used = await this.#usage(user.id);
       const limits = this.policy.limits.perUser;
       if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);
       if (used.running >= limits.running) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.running} of ${limits.running} running environments`);
 
       const { secrets, git } = await this.#secrets(user.id, spec);
-      const created = await provider.call("create", {
+      const created = await provider.client.call("create", {
         requestId: sha256(`${user.id}\0${requestId}`).slice(0, 32),
         owner: user.id,
         spec,
@@ -197,12 +234,14 @@ export class Broker {
         assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
         ...(git ? { git } : {}),
       });
-      if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${providerName} returned an invalid envId ${created.envId}`);
+      if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${provider.name} returned an invalid envId ${created.envId}`);
       const at = new Date(this.#now()).toISOString();
       const lifecycle = spec.customizations.hangar.lifecycle;
-      this.store.insertEnv({
+      await this.store.insertEnv({
         envId: created.envId,
-        provider: providerName,
+        providerScope: provider.scope,
+        providerOwner: provider.owner,
+        provider: provider.name,
         owner: user.id,
         template: template?.name,
         requestId,
@@ -216,67 +255,79 @@ export class Broker {
         idleTimeout: lifecycle?.idleTimeout,
         maxLifetime: lifecycle?.maxLifetime,
       });
-      const row = this.store.findByRequest(user.id, requestId)!;
+      await this.templates.countUse(layers);
+      const row = (await this.store.findByRequest(user.id, requestId))!;
       return { result: this.#toEnvironment(row, { state: row.state }), envId: row.envId };
     });
   }
 
   async list(user: Principal, all = false): Promise<Environment[]> {
-    const rows = this.store.liveEnvs().filter((row) => (all && user.admin) || row.owner === user.id || sharedWith(row, user.id));
+    const rows = (await this.store.liveEnvs()).filter((row) => (all && user.admin) || row.owner === user.id || sharedWith(row, user.id));
     const byProvider = new Map<string, EnvRow[]>();
-    for (const row of rows) byProvider.set(row.provider, [...(byProvider.get(row.provider) ?? []), row]);
-    const out: Environment[] = [];
-    for (const [name, group] of byProvider) {
-      const items = await this.#providers[name]?.call("list", {}).then((r) => r.items).catch(() => undefined);
-      const statuses = new Map(items?.map((s) => [s.envId, s]));
-      for (const row of group) {
-        const status = statuses.get(row.envId) ?? (items ? { state: "deleted" as const } : undefined);
-        if (status) this.#observe(row, status.state);
-        out.push(this.#toEnvironment(row, status ?? { state: row.state }));
-      }
+    for (const row of rows) {
+      const key = `${row.providerScope}/${row.providerOwner}/${row.provider}`;
+      byProvider.set(key, [...(byProvider.get(key) ?? []), row]);
     }
-    return out.filter((env) => env.state !== "deleted");
+    const groups = await Promise.all(
+      [...byProvider.values()].map(async (group) => {
+        const items = await this.providers
+          .forEnv(group[0]!)
+          .then((client) => client.call("list", {}))
+          .then((r) => r.items)
+          .catch(() => undefined);
+        const statuses = new Map(items?.map((s) => [s.envId, s]));
+        return Promise.all(
+          group.map(async (row) => {
+            const status = statuses.get(row.envId) ?? (items ? { state: "deleted" as const } : undefined);
+            if (status) await this.#observe(row, status.state);
+            return this.#toEnvironment(row, status ?? { state: row.state });
+          }),
+        );
+      }),
+    );
+    return groups.flat().filter((env) => env.state !== "deleted");
   }
 
   async get(user: Principal, envId: string): Promise<Environment> {
-    return this.#view(this.#access(user, envId));
+    return this.#view(await this.#access(user, envId));
   }
 
   async start(user: Principal, envId: string): Promise<Environment> {
     return this.#verb(user, "start", envId, async (row) => {
       if (!ACTIVE.has(row.state)) {
-        const used = this.#usage(row.owner);
+        const used = await this.#usage(row.owner);
         if (used.running >= this.policy.limits.perUser.running) {
           throw new HangarError("quota_exceeded", `user ${row.owner} already has ${used.running} running environments`);
         }
       }
       const { secrets, git } = await this.#secrets(row.owner, row.spec);
-      const { state } = await this.#provider(row).call("start", { envId, secrets, assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl }, ...(git ? { git } : {}) });
-      this.store.setState(envId, state);
-      this.store.touch(envId, new Date(this.#now()).toISOString());
-      return this.#toEnvironment(this.store.getEnv(envId)!, { state });
+      const provider = await this.providers.forEnv(row);
+      const { state } = await provider.call("start", { envId, secrets, assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl }, ...(git ? { git } : {}) });
+      await this.store.setState(envId, state);
+      await this.store.touch([envId], new Date(this.#now()).toISOString());
+      return this.#toEnvironment((await this.store.getEnv(envId))!, { state });
     });
   }
 
   async stop(user: Principal | "system", envId: string): Promise<Environment> {
     return this.#verb(user, "stop", envId, async (row) => {
-      const { state } = await this.#provider(row).call("stop", { envId });
-      this.store.setState(envId, state);
+      const { state } = await (await this.providers.forEnv(row)).call("stop", { envId });
+      await this.store.setState(envId, state);
       return this.#toEnvironment(row, { state });
     });
   }
 
   async delete(user: Principal, envId: string, keepDisk = false): Promise<Environment> {
     return this.#verb(user, "delete", envId, async (row) => {
-      await this.#provider(row).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
-      this.store.setState(envId, "deleted");
+      await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
+      await this.store.setState(envId, "deleted");
       return this.#toEnvironment(row, { state: "deleted" });
     });
   }
 
   async connect(user: Principal, envId: string): Promise<ConnectResponse> {
     return this.#verb(user, "connect", envId, async (row) => {
-      const { endpoints } = await this.#provider(row).call("connect", { envId });
+      const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
       for (const endpoint of endpoints) {
@@ -287,7 +338,7 @@ export class Broker {
         const token = await this.signer.sign({ envId, user: user.id, upstream: endpoint.url, runtime: endpoint.runtime }, expiresAt);
         out.push({ runtime: endpoint.runtime, kind: "ws", url: this.#gatewayUrl(envId, endpoint.runtime), token, expiresAt: expiresAt.toISOString() });
       }
-      this.store.touch(envId, new Date(this.#now()).toISOString());
+      await this.store.touch([envId], new Date(this.#now()).toISOString());
       return { endpoints: out };
     });
   }
@@ -318,51 +369,84 @@ export class Broker {
     }
   }
 
-  getOverrides(user: Principal): Spec {
-    return this.store.getOverrides(user.id) ?? {};
+  /**
+   * Resolves `source` as the template layer over the operator defaults and the user's overrides,
+   * then checks policy. Spec problems are reported in `error`, not thrown.
+   */
+  async previewSpec(user: Principal, body: unknown): Promise<SpecPreviewResponse> {
+    const request = parseOrThrow(SpecPreviewRequest, body, "preview");
+    let parsed: Spec | undefined;
+    let out: SpecPreviewResponse;
+    try {
+      parsed = parseSpecText(request.source, "source");
+      const resolved = resolveSpec({ defaults: this.templates.operatorDefaults, template: { name: "(this template)", spec: parsed }, user: await this.store.getOverrides(user.id) });
+      delete resolved.spec.customizations.hangar.template;
+      const spec = checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes: this.#runtimes(resolved.spec) });
+      out = { ok: true, resolved: spec, specHash: specHash(spec), unsupported: [] };
+    } catch (error) {
+      if (!(error instanceof HangarError) || !["invalid_spec", "locked_field", "policy_denied", "forbidden", "unsupported_field"].includes(error.code)) throw error;
+      out = { ok: false, error: { code: error.code, message: error.message, ...(error.path ? { path: error.path } : {}) }, unsupported: [] };
+    }
+    const fields = out.resolved ?? parsed;
+    if (request.provider !== undefined && fields) {
+      let provider;
+      try {
+        provider = await this.providers.resolve(user, request.provider);
+      } catch (error) {
+        if (!(error instanceof HangarError) || out.error) throw error;
+        return { ok: false, error: { code: error.code, message: error.message, path: "provider" }, unsupported: [] };
+      }
+      const supported = await this.providers.supportedFields(provider.client);
+      out.unsupported = Object.keys(fields).filter((field) => !supported.includes(field));
+    }
+    return out;
   }
 
-  putOverrides(user: Principal, body: unknown): Spec {
-    return this.#auditedSync(user.id, "overrides.put", () => {
+  async getOverrides(user: Principal): Promise<Spec> {
+    return (await this.store.getOverrides(user.id)) ?? {};
+  }
+
+  putOverrides(user: Principal, body: unknown): Promise<Spec> {
+    return this.#audited(user.id, "overrides.put", async () => {
       const spec = validateSpec(body, "overrides");
       checkUserLayer(spec);
-      this.store.setOverrides(user.id, spec);
+      await this.store.setOverrides(user.id, spec);
       return spec;
     });
   }
 
-  deleteOverrides(user: Principal): void {
-    this.#auditedSync(user.id, "overrides.delete", () => this.store.setOverrides(user.id, undefined));
+  deleteOverrides(user: Principal): Promise<void> {
+    return this.#audited(user.id, "overrides.delete", () => this.store.setOverrides(user.id, undefined));
   }
 
-  credentialNames(user: Principal): string[] {
+  credentialNames(user: Principal): Promise<string[]> {
     return this.store.credentialNames(user.id);
   }
 
-  putCredential(user: Principal, name: string, body: unknown): void {
-    this.#auditedSync(user.id, `credentials.put:${name}`, () => {
+  putCredential(user: Principal, name: string, body: unknown): Promise<void> {
+    return this.#audited(user.id, `credentials.put:${name}`, async () => {
       if (!CREDENTIAL_NAME.test(name)) throw new HangarError("invalid_spec", `invalid credential name ${name}`, { path: "name" });
       const value = (body as { value?: unknown } | null)?.value;
       if (typeof value !== "string" || !value) throw new HangarError("invalid_spec", "body must be { value: string }", { path: "value" });
-      this.store.setCredential(user.id, name, value);
+      await this.store.setCredential(user.id, name, value);
     });
   }
 
-  deleteCredential(user: Principal, name: string): void {
-    this.#auditedSync(user.id, `credentials.delete:${name}`, () => this.store.setCredential(user.id, name, undefined));
+  deleteCredential(user: Principal, name: string): Promise<void> {
+    return this.#audited(user.id, `credentials.delete:${name}`, () => this.store.setCredential(user.id, name, undefined));
   }
 
   /** From the gateway: these environments had traffic. */
-  recordActivity(envIds: readonly string[]): void {
-    const at = new Date(this.#now()).toISOString();
-    for (const envId of envIds) this.store.touch(envId, at);
+  recordActivity(envIds: readonly string[]): Promise<void> {
+    return this.store.touch(envIds, new Date(this.#now()).toISOString());
   }
 
   /** Stop environments past their idle timeout or max lifetime. Returns the envIds stopped. */
   async reap(): Promise<string[]> {
     const now = this.#now();
     const stopped: string[] = [];
-    for (const row of this.store.liveEnvs()) {
+    await this.accounts.cleanup().catch(() => undefined);
+    for (const row of await this.store.liveEnvs()) {
       if (!ACTIVE.has(row.state)) continue;
       const idle = row.idleTimeout && now - Date.parse(row.lastActiveAt) > parseDuration(row.idleTimeout);
       const expired = row.maxLifetime && now - Date.parse(row.createdAt) > parseDuration(row.maxLifetime);
@@ -382,19 +466,9 @@ export class Broker {
     return `${this.config.gatewayUrl.replace(/\/$/, "")}/e/${envId}/${runtime}/`;
   }
 
-  #templateLayers(name: string | undefined): { defaults: Spec; template: { name: string; spec: Spec } | undefined } {
-    const fallback = this.templates.get(this.config.defaultTemplate);
-    if (name === undefined || name === this.config.defaultTemplate) {
-      return { defaults: {}, template: fallback && { name: fallback.name, spec: fallback.spec } };
-    }
-    const named = this.templates.get(name);
-    if (!named) throw new HangarError("invalid_spec", `template ${name} does not exist`, { path: "template" });
-    return { defaults: fallback?.spec ?? {}, template: { name: named.name, spec: named.spec } };
-  }
-
   async #readRepo(user: string, repo: { url: string; ref?: string | undefined }): Promise<Spec | undefined> {
     const host = repoHost(repo.url);
-    const credential = host ? this.store.getCredential(user, host) : undefined;
+    const credential = host ? await this.store.getCredential(user, host) : undefined;
     const file = await this.#repoReader.read(repo, credential);
     return file && parseSpecText(file.text, `${repo.url}:${file.path}`);
   }
@@ -419,45 +493,39 @@ export class Broker {
     // The user's credential for the repo's host clones it, under a reserved name specs cannot declare.
     const repo = spec.customizations.hangar.repo;
     const host = repo ? repoHost(repo.url) : undefined;
-    const credential = host ? this.store.getCredential(user, host) : undefined;
+    const credential = host ? await this.store.getCredential(user, host) : undefined;
     if (!credential) return { secrets };
     return { secrets: { ...secrets, [GIT_SECRET]: credential }, git: { username: "oauth2", secret: GIT_SECRET } };
   }
 
-  #usage(user: string): { running: number; total: number } {
-    const rows = this.store.liveEnvs().filter((row) => row.owner === user);
+  async #usage(user: string): Promise<{ running: number; total: number }> {
+    const rows = await this.store.liveEnvsOf(user);
     return { running: rows.filter((row) => ACTIVE.has(row.state)).length, total: rows.length };
   }
 
-  #access(user: Principal, envId: string): EnvRow {
-    const row = this.store.getEnv(envId);
+  async #access(user: Principal, envId: string): Promise<EnvRow> {
+    const row = await this.store.getEnv(envId);
     if (!row || row.state === "deleted" || !(user.admin || row.owner === user.id || sharedWith(row, user.id))) {
       throw new HangarError("not_found", `environment ${envId} not found`);
     }
     return row;
   }
 
-  #provider(row: EnvRow): ProviderClient {
-    const provider = this.#providers[row.provider];
-    if (!provider) throw new HangarError("backend_unavailable", `provider ${row.provider} is no longer configured`);
-    return provider;
-  }
-
   async #view(row: EnvRow): Promise<Environment> {
     if (row.state === "deleted") return this.#toEnvironment(row, { state: "deleted" });
     let status: Pick<Status, "state" | "phase" | "message">;
     try {
-      status = await this.#provider(row).call("status", { envId: row.envId });
+      status = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
     } catch (error) {
       if (!(error instanceof HangarError && error.code === "not_found")) throw error;
       status = { state: "deleted", message: "the provider no longer has this environment" };
     }
-    this.#observe(row, status.state);
-    return this.#toEnvironment(this.store.getEnv(row.envId) ?? row, status);
+    await this.#observe(row, status.state);
+    return this.#toEnvironment((await this.store.getEnv(row.envId)) ?? row, status);
   }
 
-  #observe(row: EnvRow, state: State): void {
-    if (state !== row.state) this.store.setState(row.envId, state);
+  async #observe(row: EnvRow, state: State): Promise<void> {
+    if (state !== row.state) await this.store.setState(row.envId, state);
   }
 
   #toEnvironment(row: EnvRow, status: Pick<Status, "state" | "phase" | "message">): Environment {
@@ -479,15 +547,15 @@ export class Broker {
 
   async #verb<T>(user: Principal | "system", action: string, envId: string, fn: (row: EnvRow) => Promise<T>): Promise<T> {
     let hash: string | null = null;
-    return this.#audited(user === "system" ? "system" : user.id, action, envId, () => hash, async () => {
-      const row = user === "system" ? this.store.getEnv(envId) : this.#access(user, envId);
+    return this.#auditedEnv(user === "system" ? "system" : user.id, action, envId, () => hash, async () => {
+      const row = user === "system" ? await this.store.getEnv(envId) : await this.#access(user, envId);
       if (!row) throw new HangarError("not_found", `environment ${envId} not found`);
       hash = row.specHash;
       return { result: await fn(row), envId };
     });
   }
 
-  async #audited<T>(
+  async #auditedEnv<T>(
     user: string,
     action: string,
     envId: string | null,
@@ -502,18 +570,6 @@ export class Broker {
       return out.result;
     } catch (error) {
       entry(HangarError.wrap(error).code, envId);
-      throw error;
-    }
-  }
-
-  #auditedSync<T>(user: string, action: string, fn: () => T): T {
-    const entry = (result: string) => this.#audit({ ts: new Date(this.#now()).toISOString(), user, action, envId: null, specHash: null, result });
-    try {
-      const out = fn();
-      entry("ok");
-      return out;
-    } catch (error) {
-      entry(HangarError.wrap(error).code);
       throw error;
     }
   }

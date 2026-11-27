@@ -19,7 +19,7 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | `packages/provider-kit` | CLI and HTTP transports, provider clients, the conformance suite. |
 | `packages/bundle` | What runs inside an environment: `hangar-init`, bootstrap, the materializer, runtime manifests, and the bundle build. |
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
-| `apps/broker` | The Hangar API, template catalog, policy, audit log, idle reaper, and the gateway. |
+| `apps/broker` | The Hangar API, accounts, template catalog, user-defined providers, policy, audit log, idle reaper, the gateway, and serving the web console. |
 | `apps/cli` | The `hangar` command, including `mirror` and `import`. |
 
 ## Resolution
@@ -124,3 +124,50 @@ the assertion itself and trust the gateway's user without a shared secret. It re
 the broker so the idle reaper knows the environment is in use.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
+
+## Broker state, accounts and tokens
+
+All broker state lives in Postgres. Migrations are ordered code in `apps/broker`, each applied once in
+its own transaction under an advisory lock, so replicas can start together. Secret values at rest
+(user credentials, cluster logins, the ES256 signing key) are AES-256-GCM encrypted with one key that
+every replica must share (`encryptionKey`); a key-check row makes a wrong key fail at startup instead
+of at the first decrypt. The signing key is in the database so every replica's tokens verify against
+the same JWKS.
+
+Sign-in methods combine: static tokens (CI, a bootstrap admin), OIDC, and LDAP passwords. A user is
+their id, whichever method produced it, and owns environments, providers and templates by that id.
+Every API call takes a bearer token, never a cookie, which is why `corsOrigins: ["*"]` stays safe. The
+token's shape picks the verifier: `hgs_` sessions and `hgr_` personal API tokens (random 32 bytes,
+stored only as SHA-256), JWTs for OIDC, anything else for static tokens.
+
+LDAP sign-in binds as the service account, requires exactly one entry for the escaped username, binds
+as that entry, then checks groups. Every wrong credential returns the same error after the same
+minimum delay. Failed attempts are rate-limited per username and client address in memory, so each
+replica counts its own; behind a proxy the address is the proxy's. Sessions last a fixed 12 hours and
+are not refreshed; the admin flag is captured at sign-in.
+
+## User-defined providers
+
+Users may register their own Kubernetes or OpenShift clusters (`userProviders.enabled`). The broker
+runs the kubernetes provider in-process for each one, with the user's credentials. An environment
+records the provider's scope, owner and name, and every later verb routes by that record, so someone
+an environment is shared with reaches the owner's cluster. A provider cannot be deleted while it still
+has environments.
+
+The broker connects to URLs users type in, so: API servers must be `https://` and TLS verification
+cannot be skipped unless the operator sets `allowInsecureTls`; kubeconfigs may not reference local
+files (a `tokenFile` would send the broker's own service account token to the user's server); exec
+plugins are not supported. Users can still point the broker at internal HTTPS endpoints; filter the
+broker's egress if that matters. The connection test uses access reviews, so it needs no rights beyond
+what the provider itself uses.
+
+Endpoints on a user cluster are cluster-internal service addresses, so the gateway that proxies to
+them must be able to reach that cluster's services (typically a gateway running inside it).
+Egress for each policy network profile on user clusters comes from `userProviders.networkProfiles`.
+
+## Templates and the public catalog
+
+A bare template name means the caller's own template, then a shared one of that name; `author/name`
+means the caller's own or a public one. User templates reach the resolver as `author/name`, so they
+never collide with names the operator keys warm pools on. Environments store the resolved spec, so
+editing, unpublishing or deleting a template never changes existing environments.

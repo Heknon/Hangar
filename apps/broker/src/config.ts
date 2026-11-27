@@ -3,23 +3,84 @@ import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { parseOrThrow } from "@hangar/core";
+import { KubernetesConfig } from "@hangar/provider-kubernetes";
 
 const Listen = z.strictObject({ host: z.string().default("0.0.0.0"), port: z.number().int().min(0).default(8080) });
 
-const TokenAuth = z.strictObject({
-  kind: z.literal("token"),
-  tokens: z.record(z.string().min(16), z.strictObject({ user: z.string().min(1), name: z.string().optional(), admin: z.boolean().default(false) })),
+const StaticTokens = z.record(
+  z.string().min(16),
+  z.strictObject({ user: z.string().min(1), name: z.string().optional(), admin: z.boolean().default(false) }),
+);
+const Oidc = z.strictObject({
+  issuer: z.url(),
+  clientId: z.string(),
+  audience: z.string().optional(),
+  userClaim: z.string().default("preferred_username"),
 });
-const OidcAuth = z.strictObject({
-  kind: z.literal("oidc"),
-  oidc: z.strictObject({
-    issuer: z.url(),
-    clientId: z.string(),
-    audience: z.string().optional(),
-    userClaim: z.string().default("preferred_username"),
+export const LdapConfig = z
+  .strictObject({
+    url: z.string().regex(/^ldaps?:\/\//, "must be ldap:// or ldaps://"),
+    bindDN: z.string().min(1),
+    bindPassword: z.string().optional(),
+    /** Name of the environment variable holding the service account's password. */
+    bindPasswordEnv: z.string().optional(),
+    userSearchBase: z.string().min(1),
+    /** `{username}` is replaced with the RFC 4515-escaped username. */
+    userFilter: z.string().default("(uid={username})"),
+    /** Group DNs. Membership comes from the user's memberOf attribute, or a group search when groupSearchBase is set. */
+    requiredGroup: z.string().optional(),
+    adminGroup: z.string().optional(),
+    groupSearchBase: z.string().optional(),
+    /** `{dn}` is replaced with the escaped user DN. */
+    groupFilter: z.string().default("(|(member={dn})(uniqueMember={dn}))"),
+    attributes: z
+      .strictObject({
+        username: z.string().default("uid"),
+        name: z.string().default("cn"),
+        email: z.string().default("mail"),
+        memberOf: z.string().default("memberOf"),
+      })
+      .default({ username: "uid", name: "cn", email: "mail", memberOf: "memberOf" }),
+    tls: z
+      .strictObject({ ca: z.string().optional(), rejectUnauthorized: z.boolean().default(true) })
+      .default({ rejectUnauthorized: true }),
+    startTLS: z.boolean().default(false),
+    timeoutSeconds: z.number().positive().default(10),
+  })
+  .refine((l) => l.bindPassword !== undefined || l.bindPasswordEnv !== undefined, "ldap needs bindPassword or bindPasswordEnv");
+export type LdapConfig = z.infer<typeof LdapConfig>;
+
+/** Any combination of sign-in methods; at least one. */
+const Auth = z
+  .strictObject({
+    /** Static bearer tokens (CI, a bootstrap admin). */
+    tokens: StaticTokens.optional(),
+    oidc: Oidc.optional(),
+    ldap: LdapConfig.optional(),
+    /** User ids that are admins when they sign in with OIDC or LDAP (LDAP can also use adminGroup). */
+    admins: z.array(z.string()).default([]),
+    sessionTtlHours: z.number().positive().default(12),
+  })
+  .refine((a) => a.tokens || a.oidc || a.ldap, "auth needs at least one of tokens, oidc or ldap");
+
+const Selector = z.strictObject({ namespaceSelector: z.record(z.string(), z.string()).optional(), podSelector: z.record(z.string(), z.string()).optional() });
+
+const UserProviders = z.strictObject({
+  enabled: z.boolean().default(false),
+  /** Bundle image for user providers that do not name one. */
+  bundleImage: z.string().default("ghcr.io/heknon/hangar-bundle:0.1.0"),
+  /** Who may reach environments on user clusters (the gateway's pods there). */
+  gateway: Selector.default({
+    namespaceSelector: { "kubernetes.io/metadata.name": "hangar" },
+    podSelector: { "app.kubernetes.io/name": "hangar-gateway" },
   }),
-  admins: z.array(z.string()).default([]),
+  /** Let users skip TLS verification and use plain-http API servers. Development only. */
+  allowInsecureTls: z.boolean().default(false),
+  /** Egress per policy network profile on user clusters (the kubernetes provider's `networkProfiles`); DNS is always allowed. */
+  networkProfiles: KubernetesConfig.shape.networkProfiles,
 });
+
+const Base64Key = z.string().refine((v) => Buffer.from(v, "base64").length === 32, "must be 32 bytes, base64-encoded");
 
 const ProviderConfig = z.union([
   z.strictObject({ cli: z.array(z.string()).min(1), env: z.record(z.string(), z.string()).default({}) }),
@@ -53,8 +114,13 @@ export const BrokerConfig = z.strictObject({
   /** When set, connect returns `<scheme>://<envId>--<runtime>.<suffix>[:port]/` instead of the path form. */
   gatewayHostSuffix: z.string().optional(),
   listen: Listen.default({ host: "0.0.0.0", port: 8080 }),
+  /** Audit log and, without encryptionKey, the generated encryption key. */
   dataDir: z.string(),
-  auth: z.discriminatedUnion("kind", [TokenAuth, OidcAuth]),
+  /** Postgres. HANGAR_DATABASE_URL takes precedence. */
+  database: z.strictObject({ url: z.string().optional() }).default({}),
+  /** AES-256-GCM key for secrets at rest. HANGAR_ENCRYPTION_KEY takes precedence; without either, `dataDir/credentials.key`. */
+  encryptionKey: Base64Key.optional(),
+  auth: Auth,
   providers: z.record(z.string(), ProviderConfig).refine((p) => Object.keys(p).length > 0, "at least one provider is required"),
   defaultProvider: z.string().optional(),
   templates: z.string().optional(),
@@ -66,6 +132,17 @@ export const BrokerConfig = z.strictObject({
   reaper: z.strictObject({ intervalSeconds: z.number().positive().default(60) }).default({ intervalSeconds: 60 }),
   runtimes: z.array(RuntimeInfo).default(DEFAULT_RUNTIMES),
   gateway: GatewaySection.optional(),
+  userProviders: UserProviders.default({
+    enabled: false,
+    bundleImage: "ghcr.io/heknon/hangar-bundle:0.1.0",
+    gateway: { namespaceSelector: { "kubernetes.io/metadata.name": "hangar" }, podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+    allowInsecureTls: false,
+    networkProfiles: {},
+  }),
+  /** Base images the console's builder offers to everyone. */
+  images: z.array(z.strictObject({ ref: z.string().min(1), label: z.string().min(1), description: z.string().optional(), defaultUser: z.string().optional() })).default([]),
+  /** The web console; `dir` defaults to apps/web/dist in this repository when it exists. */
+  ui: z.strictObject({ dir: z.string().optional() }).default({}),
 });
 export type BrokerConfig = z.infer<typeof BrokerConfig>;
 export type AuthConfig = BrokerConfig["auth"];
@@ -83,12 +160,21 @@ function readYaml(path: string): unknown {
   return parseYaml(readFileSync(path, "utf8"));
 }
 
-/** Load broker.yaml; relative paths resolve against the file's directory. */
-export function loadBrokerConfig(path: string): BrokerConfig {
+/** Load broker.yaml; relative paths resolve against the file's directory, and HANGAR_DATABASE_URL / HANGAR_ENCRYPTION_KEY override the file. */
+export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.env): BrokerConfig {
   const config = parseOrThrow(BrokerConfig, readYaml(path), path);
   const base = dirname(resolve(path));
   const rel = (p: string | undefined) => (p === undefined ? undefined : resolve(base, p));
-  return { ...config, dataDir: resolve(base, config.dataDir), templates: rel(config.templates), policy: rel(config.policy) };
+  const encryptionKey = env.HANGAR_ENCRYPTION_KEY ? parseOrThrow(Base64Key, env.HANGAR_ENCRYPTION_KEY, "HANGAR_ENCRYPTION_KEY") : config.encryptionKey;
+  return {
+    ...config,
+    dataDir: resolve(base, config.dataDir),
+    templates: rel(config.templates),
+    policy: rel(config.policy),
+    database: { url: env.HANGAR_DATABASE_URL || config.database.url },
+    ...(encryptionKey ? { encryptionKey } : {}),
+    ui: { ...(config.ui.dir ? { dir: resolve(base, config.ui.dir) } : {}) },
+  };
 }
 
 export function loadGatewayConfig(path: string): GatewayFileConfig {

@@ -1,11 +1,15 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import type { ResolvedSpec, RuntimeRequest, Spec, State } from "@hangar/protocol";
+import { HangarError, type ClusterAuth, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import type { Db, Queryable } from "./db.ts";
+import { migrate } from "./migrations.ts";
+import type { SecretBox } from "./secretbox.ts";
+
+export type ProviderScope = "shared" | "user";
 
 export interface EnvRow {
   envId: string;
+  providerScope: ProviderScope;
+  /** The user-defined provider's owner; empty for shared providers. */
+  providerOwner: string;
   provider: string;
   owner: string;
   template: string | undefined;
@@ -21,165 +25,490 @@ export interface EnvRow {
   maxLifetime: string | undefined;
 }
 
-interface RawRow {
-  env_id: string;
-  provider: string;
-  owner: string;
-  template: string | null;
-  request_id: string;
-  spec_hash: string;
-  spec: string;
-  runtimes: string;
-  labels: string;
-  state: string;
-  created_at: string;
-  last_active_at: string;
-  idle_timeout: string | null;
-  max_lifetime: string | null;
+export interface UserRow {
+  id: string;
+  name: string | undefined;
+  email: string | undefined;
+  admin: boolean;
 }
 
-const SCHEMA = `
-create table if not exists envs (
-  env_id text primary key,
-  provider text not null,
-  owner text not null,
-  template text,
-  request_id text not null,
-  spec_hash text not null,
-  spec text not null,
-  runtimes text not null,
-  labels text not null,
-  state text not null,
-  created_at text not null,
-  last_active_at text not null,
-  idle_timeout text,
-  max_lifetime text,
-  unique (owner, request_id)
-);
-create table if not exists overrides (user text primary key, spec text not null);
-create table if not exists credentials (user text not null, name text not null, value text not null, primary key (user, name));
-`;
+export interface ApiTokenRow {
+  id: string;
+  userId: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string | undefined;
+  expiresAt: string | undefined;
+}
 
-const fromRaw = (r: RawRow): EnvRow => ({
-  envId: r.env_id,
-  provider: r.provider,
-  owner: r.owner,
-  template: r.template ?? undefined,
-  requestId: r.request_id,
-  specHash: r.spec_hash,
-  spec: JSON.parse(r.spec) as ResolvedSpec,
-  runtimes: JSON.parse(r.runtimes) as RuntimeRequest[],
-  labels: JSON.parse(r.labels) as Record<string, string>,
+export interface ProviderSettingsRow {
+  apiServer?: string | undefined;
+  namespace: string;
+  caCertificate?: string | undefined;
+  insecureSkipTlsVerify: boolean;
+  bundleImage?: string | undefined;
+  storageClass?: string | undefined;
+  runtimeClassName?: string | undefined;
+  imagePullSecrets: string[];
+}
+
+export interface ProviderRow {
+  owner: string;
+  name: string;
+  kind: "kubernetes" | "openshift";
+  description: string | undefined;
+  settings: ProviderSettingsRow;
+  auth: ClusterAuth;
+  createdAt: string;
+  updatedAt: string;
+  lastTest: ProviderTestResult | undefined;
+}
+
+export interface TemplateRow {
+  owner: string;
+  name: string;
+  description: string | undefined;
+  source: string;
+  visibility: "private" | "public";
+  tags: string[];
+  uses: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ImageRow {
+  id: string;
+  owner: string;
+  ref: string;
+  label: string;
+  description: string | undefined;
+  defaultUser: string | undefined;
+  createdAt: string;
+}
+
+export interface CatalogFilter {
+  q?: string | undefined;
+  tag?: string | undefined;
+  sort: "uses" | "newest";
+  limit: number;
+  offset: number;
+}
+
+type Raw = Record<string, unknown>;
+
+const iso = (value: unknown): string => (value instanceof Date ? value : new Date(String(value))).toISOString();
+const isoOpt = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : iso(value));
+const str = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : String(value));
+const jsonb = (value: unknown) => JSON.stringify(value);
+
+const envFrom = (r: Raw): EnvRow => ({
+  envId: String(r.env_id),
+  providerScope: r.provider_scope as ProviderScope,
+  providerOwner: String(r.provider_owner),
+  provider: String(r.provider),
+  owner: String(r.owner),
+  template: str(r.template),
+  requestId: String(r.request_id),
+  specHash: String(r.spec_hash),
+  spec: r.spec as ResolvedSpec,
+  runtimes: r.runtimes as RuntimeRequest[],
+  labels: r.labels as Record<string, string>,
   state: r.state as State,
-  createdAt: r.created_at,
-  lastActiveAt: r.last_active_at,
-  idleTimeout: r.idle_timeout ?? undefined,
-  maxLifetime: r.max_lifetime ?? undefined,
+  createdAt: iso(r.created_at),
+  lastActiveAt: iso(r.last_active_at),
+  idleTimeout: str(r.idle_timeout),
+  maxLifetime: str(r.max_lifetime),
 });
 
-/** Broker state in `dataDir/broker.db`; credential values are AES-256-GCM encrypted with `dataDir/credentials.key`. */
+const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true });
+
+const tokenFrom = (r: Raw): ApiTokenRow => ({
+  id: String(r.id),
+  userId: String(r.user_id),
+  name: String(r.name),
+  createdAt: iso(r.created_at),
+  lastUsedAt: isoOpt(r.last_used_at),
+  expiresAt: isoOpt(r.expires_at),
+});
+
+const templateFrom = (r: Raw): TemplateRow => ({
+  owner: String(r.owner),
+  name: String(r.name),
+  description: str(r.description),
+  source: String(r.source),
+  visibility: r.visibility as TemplateRow["visibility"],
+  tags: r.tags as string[],
+  uses: Number(r.uses),
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+});
+
+const imageFrom = (r: Raw): ImageRow => ({
+  id: String(r.id),
+  owner: String(r.owner),
+  ref: String(r.ref),
+  label: String(r.label),
+  description: str(r.description),
+  defaultUser: str(r.default_user),
+  createdAt: iso(r.created_at),
+});
+
+/** Unique-constraint violations become `conflict` with the given message. */
+async function unique<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "23505") throw new HangarError("conflict", what);
+    throw error;
+  }
+}
+
+const KEY_CHECK = "hangar key check";
+
+/** Broker state in Postgres. Credential values, cluster credentials and the signing key are encrypted with `box`. */
 export class Store {
-  readonly db: DatabaseSync;
-  readonly #key: Buffer;
+  readonly db: Db;
+  readonly #box: SecretBox;
 
-  constructor(dataDir: string) {
-    this.db = new DatabaseSync(join(dataDir, "broker.db"));
-    this.db.exec("pragma journal_mode = wal;");
-    this.db.exec(SCHEMA);
-    const keyPath = join(dataDir, "credentials.key");
-    if (!existsSync(keyPath)) writeFileSync(keyPath, randomBytes(32).toString("base64"), { mode: 0o600, flag: "wx" });
-    this.#key = Buffer.from(readFileSync(keyPath, "utf8").trim(), "base64");
+  private constructor(db: Db, box: SecretBox) {
+    this.db = db;
+    this.#box = box;
   }
 
-  close(): void {
-    this.db.close();
+  /** Migrates the schema and checks the encryption key matches the one the database was written with. */
+  static async open(db: Db, box: SecretBox): Promise<Store> {
+    await migrate(db);
+    const store = new Store(db, box);
+    await db.query("insert into meta (key, value) values ('key_check', $1) on conflict do nothing", [box.encrypt(KEY_CHECK)]);
+    const { rows } = await db.query<{ value: string }>("select value from meta where key = 'key_check'");
+    let ok = false;
+    try {
+      ok = box.decrypt(rows[0]!.value) === KEY_CHECK;
+    } catch {}
+    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / HANGAR_ENCRYPTION_KEY)");
+    return store;
   }
 
-  insertEnv(row: EnvRow): void {
-    this.db
-      .prepare(
-        `insert into envs values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict do nothing`,
-      )
-      .run(
+  close(): Promise<void> {
+    return this.db.close();
+  }
+
+  async #one(sql: string, params: unknown[], q: Queryable = this.db): Promise<Raw | undefined> {
+    return (await q.query(sql, params)).rows[0];
+  }
+
+  // Environments
+
+  async insertEnv(row: EnvRow): Promise<void> {
+    await this.db.query(
+      `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at, idle_timeout, max_lifetime)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) on conflict do nothing`,
+      [
         row.envId,
+        row.providerScope,
+        row.providerOwner,
         row.provider,
         row.owner,
         row.template ?? null,
         row.requestId,
         row.specHash,
-        JSON.stringify(row.spec),
-        JSON.stringify(row.runtimes),
-        JSON.stringify(row.labels),
+        jsonb(row.spec),
+        jsonb(row.runtimes),
+        jsonb(row.labels),
         row.state,
         row.createdAt,
         row.lastActiveAt,
         row.idleTimeout ?? null,
         row.maxLifetime ?? null,
-      );
+      ],
+    );
   }
 
-  getEnv(envId: string): EnvRow | undefined {
-    const raw = this.db.prepare("select * from envs where env_id = ?").get(envId) as RawRow | undefined;
-    return raw && fromRaw(raw);
+  async getEnv(envId: string): Promise<EnvRow | undefined> {
+    const raw = await this.#one("select * from environments where env_id = $1", [envId]);
+    return raw && envFrom(raw);
   }
 
-  findByRequest(owner: string, requestId: string): EnvRow | undefined {
-    const raw = this.db.prepare("select * from envs where owner = ? and request_id = ?").get(owner, requestId) as RawRow | undefined;
-    return raw && fromRaw(raw);
+  async findByRequest(owner: string, requestId: string): Promise<EnvRow | undefined> {
+    const raw = await this.#one("select * from environments where owner = $1 and request_id = $2", [owner, requestId]);
+    return raw && envFrom(raw);
   }
 
   /** Every environment that is not deleted. */
-  liveEnvs(): EnvRow[] {
-    return (this.db.prepare("select * from envs where state != 'deleted' order by created_at").all() as unknown as RawRow[]).map(fromRaw);
+  async liveEnvs(): Promise<EnvRow[]> {
+    return (await this.db.query("select * from environments where state <> 'deleted' order by created_at")).rows.map(envFrom);
   }
 
-  setState(envId: string, state: State): void {
-    this.db.prepare("update envs set state = ? where env_id = ?").run(state, envId);
+  async liveEnvsOf(owner: string): Promise<EnvRow[]> {
+    return (await this.db.query("select * from environments where owner = $1 and state <> 'deleted' order by created_at", [owner])).rows.map(envFrom);
   }
 
-  touch(envId: string, at: string): void {
-    this.db.prepare("update envs set last_active_at = ? where env_id = ? and last_active_at < ?").run(at, envId, at);
+  /** Live environment counts per provider for one owner, keyed `scope/providerOwner/name`. */
+  async envCountsByProvider(owner: string): Promise<Map<string, number>> {
+    const { rows } = await this.db.query<{ provider_scope: string; provider_owner: string; provider: string; n: string | number }>(
+      "select provider_scope, provider_owner, provider, count(*) as n from environments where owner = $1 and state <> 'deleted' group by 1, 2, 3",
+      [owner],
+    );
+    return new Map(rows.map((r) => [`${r.provider_scope}/${r.provider_owner}/${r.provider}`, Number(r.n)]));
   }
 
-  getOverrides(user: string): Spec | undefined {
-    const raw = this.db.prepare("select spec from overrides where user = ?").get(user) as { spec: string } | undefined;
-    return raw && (JSON.parse(raw.spec) as Spec);
+  async liveEnvsOnUserProvider(owner: string, name: string): Promise<number> {
+    const raw = await this.#one(
+      "select count(*) as n from environments where provider_scope = 'user' and provider_owner = $1 and provider = $2 and state <> 'deleted'",
+      [owner, name],
+    );
+    return Number(raw?.n ?? 0);
   }
 
-  setOverrides(user: string, spec: Spec | undefined): void {
-    if (spec === undefined) this.db.prepare("delete from overrides where user = ?").run(user);
-    else this.db.prepare("insert into overrides values (?, ?) on conflict (user) do update set spec = excluded.spec").run(user, JSON.stringify(spec));
+  async setState(envId: string, state: State): Promise<void> {
+    await this.db.query("update environments set state = $2 where env_id = $1", [envId, state]);
   }
 
-  credentialNames(user: string): string[] {
-    return (this.db.prepare("select name from credentials where user = ? order by name").all(user) as { name: string }[]).map((r) => r.name);
+  async touch(envIds: readonly string[], at: string): Promise<void> {
+    if (envIds.length === 0) return;
+    await this.db.query("update environments set last_active_at = $2 where env_id = any($1::text[]) and last_active_at < $2", [[...envIds], at]);
   }
 
-  getCredential(user: string, name: string): string | undefined {
-    const raw = this.db.prepare("select value from credentials where user = ? and name = ?").get(user, name) as { value: string } | undefined;
-    return raw && this.#decrypt(raw.value);
+  // Users, sessions and API tokens
+
+  async upsertUser(user: UserRow & { source: "ldap" | "oidc" | "static" }, login: boolean): Promise<void> {
+    await this.db.query(
+      `insert into users (id, name, email, admin, source, last_login_at) values ($1, $2, $3, $4, $5, case when $6 then now() end)
+       on conflict (id) do update set name = excluded.name, email = excluded.email, admin = excluded.admin, source = excluded.source,
+         last_login_at = case when $6 then now() else users.last_login_at end`,
+      [user.id, user.name ?? null, user.email ?? null, user.admin, user.source, login],
+    );
   }
 
-  setCredential(user: string, name: string, value: string | undefined): void {
-    if (value === undefined) this.db.prepare("delete from credentials where user = ? and name = ?").run(user, name);
+  async createSession(tokenHash: string, userId: string, expiresAt: string): Promise<void> {
+    await this.db.query("insert into sessions (token_hash, user_id, expires_at) values ($1, $2, $3)", [tokenHash, userId, expiresAt]);
+  }
+
+  async sessionUser(tokenHash: string, now: string): Promise<UserRow | undefined> {
+    const raw = await this.#one("select u.* from sessions s join users u on u.id = s.user_id where s.token_hash = $1 and s.expires_at > $2", [tokenHash, now]);
+    return raw && userFrom(raw);
+  }
+
+  async deleteSession(tokenHash: string): Promise<void> {
+    await this.db.query("delete from sessions where token_hash = $1", [tokenHash]);
+  }
+
+  async deleteExpiredSessions(now: string): Promise<void> {
+    await this.db.query("delete from sessions where expires_at <= $1", [now]);
+  }
+
+  async insertApiToken(token: Omit<ApiTokenRow, "lastUsedAt" | "createdAt">, tokenHash: string): Promise<ApiTokenRow> {
+    const raw = await unique(`you already have a token named ${token.name}`, () =>
+      this.#one("insert into api_tokens (id, user_id, name, token_hash, expires_at) values ($1, $2, $3, $4, $5) returning *", [
+        token.id,
+        token.userId,
+        token.name,
+        tokenHash,
+        token.expiresAt ?? null,
+      ]),
+    );
+    return tokenFrom(raw!);
+  }
+
+  async listApiTokens(userId: string): Promise<ApiTokenRow[]> {
+    return (await this.db.query("select * from api_tokens where user_id = $1 order by created_at, id", [userId])).rows.map(tokenFrom);
+  }
+
+  async deleteApiToken(userId: string, id: string): Promise<boolean> {
+    return (await this.db.query("delete from api_tokens where user_id = $1 and id = $2 returning id", [userId, id])).rows.length > 0;
+  }
+
+  async apiTokenUser(tokenHash: string, now: string): Promise<{ token: ApiTokenRow; user: UserRow } | undefined> {
+    const raw = await this.#one(
+      `select t.*, u.name as user_name, u.email as user_email, u.admin as user_admin from api_tokens t join users u on u.id = t.user_id
+       where t.token_hash = $1 and (t.expires_at is null or t.expires_at > $2)`,
+      [tokenHash, now],
+    );
+    if (!raw) return undefined;
+    const token = tokenFrom(raw);
+    return { token, user: userFrom({ id: token.userId, name: raw.user_name, email: raw.user_email, admin: raw.user_admin }) };
+  }
+
+  async touchApiToken(id: string, at: string): Promise<void> {
+    await this.db.query("update api_tokens set last_used_at = $2 where id = $1", [id, at]);
+  }
+
+  // Overrides and credentials
+
+  async getOverrides(user: string): Promise<Spec | undefined> {
+    return (await this.#one("select spec from overrides where user_id = $1", [user]))?.spec as Spec | undefined;
+  }
+
+  async setOverrides(user: string, spec: Spec | undefined): Promise<void> {
+    if (spec === undefined) await this.db.query("delete from overrides where user_id = $1", [user]);
     else {
-      this.db
-        .prepare("insert into credentials values (?, ?, ?) on conflict (user, name) do update set value = excluded.value")
-        .run(user, name, this.#encrypt(value));
+      await this.db.query(
+        "insert into overrides (user_id, spec) values ($1, $2) on conflict (user_id) do update set spec = excluded.spec, updated_at = now()",
+        [user, jsonb(spec)],
+      );
     }
   }
 
-  #encrypt(value: string): string {
-    const iv = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", this.#key, iv);
-    const data = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
-    return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
+  async credentialNames(user: string): Promise<string[]> {
+    return (await this.db.query<{ name: string }>("select name from credentials where user_id = $1 order by name", [user])).rows.map((r) => r.name);
   }
 
-  #decrypt(value: string): string {
-    const raw = Buffer.from(value, "base64");
-    const decipher = createDecipheriv("aes-256-gcm", this.#key, raw.subarray(0, 12));
-    decipher.setAuthTag(raw.subarray(12, 28));
-    return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
+  async getCredential(user: string, name: string): Promise<string | undefined> {
+    const raw = await this.#one("select value from credentials where user_id = $1 and name = $2", [user, name]);
+    return raw && this.#box.decrypt(String(raw.value));
+  }
+
+  async setCredential(user: string, name: string, value: string | undefined): Promise<void> {
+    if (value === undefined) await this.db.query("delete from credentials where user_id = $1 and name = $2", [user, name]);
+    else {
+      await this.db.query(
+        "insert into credentials (user_id, name, value) values ($1, $2, $3) on conflict (user_id, name) do update set value = excluded.value, updated_at = now()",
+        [user, name, this.#box.encrypt(value)],
+      );
+    }
+  }
+
+  // User-defined providers
+
+  #providerFrom = (r: Raw): ProviderRow => ({
+    owner: String(r.owner),
+    name: String(r.name),
+    kind: r.kind as ProviderRow["kind"],
+    description: str(r.description),
+    settings: r.settings as ProviderSettingsRow,
+    auth: JSON.parse(this.#box.decrypt(String(r.auth))) as ClusterAuth,
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+    lastTest: (r.last_test ?? undefined) as ProviderTestResult | undefined,
+  });
+
+  async listProviders(owner: string): Promise<ProviderRow[]> {
+    return (await this.db.query("select * from providers where owner = $1 order by name", [owner])).rows.map(this.#providerFrom);
+  }
+
+  async getProvider(owner: string, name: string): Promise<ProviderRow | undefined> {
+    const raw = await this.#one("select * from providers where owner = $1 and name = $2", [owner, name]);
+    return raw && this.#providerFrom(raw);
+  }
+
+  async insertProvider(row: Pick<ProviderRow, "owner" | "name" | "kind" | "description" | "settings" | "auth">): Promise<ProviderRow> {
+    const raw = await unique(`you already have a provider named ${row.name}`, () =>
+      this.#one(
+        "insert into providers (owner, name, kind, description, settings, auth_method, auth) values ($1, $2, $3, $4, $5, $6, $7) returning *",
+        [row.owner, row.name, row.kind, row.description ?? null, jsonb(row.settings), row.auth.method, this.#box.encrypt(JSON.stringify(row.auth))],
+      ),
+    );
+    return this.#providerFrom(raw!);
+  }
+
+  /** Clears the last test result: it described the old settings. */
+  async updateProvider(row: Pick<ProviderRow, "owner" | "name" | "kind" | "description" | "settings" | "auth">): Promise<ProviderRow | undefined> {
+    const raw = await this.#one(
+      `update providers set kind = $3, description = $4, settings = $5, auth_method = $6, auth = $7, last_test = null, updated_at = now()
+       where owner = $1 and name = $2 returning *`,
+      [row.owner, row.name, row.kind, row.description ?? null, jsonb(row.settings), row.auth.method, this.#box.encrypt(JSON.stringify(row.auth))],
+    );
+    return raw && this.#providerFrom(raw);
+  }
+
+  async deleteProvider(owner: string, name: string): Promise<boolean> {
+    return (await this.db.query("delete from providers where owner = $1 and name = $2 returning name", [owner, name])).rows.length > 0;
+  }
+
+  async setProviderTest(owner: string, name: string, result: ProviderTestResult): Promise<void> {
+    await this.db.query("update providers set last_test = $3 where owner = $1 and name = $2", [owner, name, jsonb(result)]);
+  }
+
+  // Templates
+
+  async listTemplates(owner: string): Promise<TemplateRow[]> {
+    return (await this.db.query("select * from templates where owner = $1 order by name", [owner])).rows.map(templateFrom);
+  }
+
+  async getTemplate(owner: string, name: string): Promise<TemplateRow | undefined> {
+    const raw = await this.#one("select * from templates where owner = $1 and name = $2", [owner, name]);
+    return raw && templateFrom(raw);
+  }
+
+  async insertTemplate(row: Pick<TemplateRow, "owner" | "name" | "description" | "source" | "visibility" | "tags">): Promise<TemplateRow> {
+    const raw = await unique(`you already have a template named ${row.name}`, () =>
+      this.#one("insert into templates (owner, name, description, source, visibility, tags) values ($1, $2, $3, $4, $5, $6) returning *", [
+        row.owner,
+        row.name,
+        row.description ?? null,
+        row.source,
+        row.visibility,
+        jsonb(row.tags),
+      ]),
+    );
+    return templateFrom(raw!);
+  }
+
+  async updateTemplate(row: Pick<TemplateRow, "owner" | "name" | "description" | "source" | "visibility" | "tags">): Promise<TemplateRow | undefined> {
+    const raw = await this.#one(
+      "update templates set description = $3, source = $4, visibility = $5, tags = $6, updated_at = now() where owner = $1 and name = $2 returning *",
+      [row.owner, row.name, row.description ?? null, row.source, row.visibility, jsonb(row.tags)],
+    );
+    return raw && templateFrom(raw);
+  }
+
+  async deleteTemplate(owner: string, name: string): Promise<boolean> {
+    return (await this.db.query("delete from templates where owner = $1 and name = $2 returning name", [owner, name])).rows.length > 0;
+  }
+
+  async countTemplateUse(owner: string, name: string): Promise<void> {
+    await this.db.query("update templates set uses = uses + 1 where owner = $1 and name = $2", [owner, name]);
+  }
+
+  async catalog(query: CatalogFilter): Promise<TemplateRow[]> {
+    const where = ["visibility = 'public'"];
+    const params: unknown[] = [];
+    if (query.q) {
+      params.push(`%${query.q.replace(/[\\%_]/g, "\\$&")}%`);
+      where.push(`(name ilike $${params.length} or description ilike $${params.length} or owner ilike $${params.length})`);
+    }
+    if (query.tag) {
+      params.push(jsonb([query.tag]));
+      where.push(`tags @> $${params.length}::jsonb`);
+    }
+    const order = query.sort === "newest" ? "created_at desc, owner, name" : "uses desc, updated_at desc, owner, name";
+    params.push(query.limit, query.offset);
+    const sql = `select * from templates where ${where.join(" and ")} order by ${order} limit $${params.length - 1} offset $${params.length}`;
+    return (await this.db.query(sql, params)).rows.map(templateFrom);
+  }
+
+  // Images
+
+  async listImages(owner: string): Promise<ImageRow[]> {
+    return (await this.db.query("select * from images where owner = $1 order by created_at, id", [owner])).rows.map(imageFrom);
+  }
+
+  async insertImage(row: Omit<ImageRow, "createdAt">): Promise<ImageRow> {
+    const raw = await unique(`you already have an image ${row.ref}`, () =>
+      this.#one("insert into images (id, owner, ref, label, description, default_user) values ($1, $2, $3, $4, $5, $6) returning *", [
+        row.id,
+        row.owner,
+        row.ref,
+        row.label,
+        row.description ?? null,
+        row.defaultUser ?? null,
+      ]),
+    );
+    return imageFrom(raw!);
+  }
+
+  async deleteImage(owner: string, id: string): Promise<boolean> {
+    return (await this.db.query("delete from images where owner = $1 and id = $2 returning id", [owner, id])).rows.length > 0;
+  }
+
+  // Signing key
+
+  /** The broker's signing JWK, shared by every replica; `generate` runs only when none is stored yet. */
+  async signingKey(generate: () => Promise<string>): Promise<string> {
+    const existing = await this.#one("select jwk from signing_keys order by created_at, id limit 1", []);
+    if (existing) return this.#box.decrypt(String(existing.jwk));
+    await this.db.query("insert into signing_keys (id, jwk) values ('primary', $1) on conflict do nothing", [this.#box.encrypt(await generate())]);
+    const raw = await this.#one("select jwk from signing_keys order by created_at, id limit 1", []);
+    return this.#box.decrypt(String(raw!.jwk));
   }
 }

@@ -7,7 +7,7 @@ import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
 import { GatewayFileConfig } from "../config.ts";
-import { GATEWAY_SECRET, rawRequest, tempDir, testConfig, testPolicy, testTemplates } from "../testkit.ts";
+import { GATEWAY_SECRET, rawRequest, principal, tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";
 
 interface Echo {
   method: string;
@@ -37,6 +37,7 @@ beforeAll(async () => {
   upstreamUrl = `ws://127.0.0.1:${(upstream.address() as AddressInfo).port}/base`;
 
   broker = await startBroker(testConfig(tempDir()), {
+    db: testDb(),
     providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
     policy: testPolicy(),
     templates: testTemplates(),
@@ -198,13 +199,13 @@ describe("gateway", () => {
   });
 
   it("reports activity to the broker", async () => {
-    const env = await broker.broker.create({ id: "alice", admin: false }, {});
-    const before = broker.broker.store.getEnv(env.envId)!.lastActiveAt;
+    const env = await broker.broker.create(principal("alice"), {});
+    const before = (await broker.broker.store.getEnv(env.envId))!.lastActiveAt;
     clock += 60_000;
     const token = await mint({ envId: env.envId });
     expect((await get(`/e/${env.envId}/echo/`, { authorization: `Bearer ${token}` })).status).toBe(200);
     await gateway.gateway.flushActivity();
-    const after = broker.broker.store.getEnv(env.envId)!.lastActiveAt;
+    const after = (await broker.broker.store.getEnv(env.envId))!.lastActiveAt;
     expect(Date.parse(after) - Date.parse(before)).toBe(60_000);
   });
 });

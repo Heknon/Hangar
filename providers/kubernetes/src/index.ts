@@ -29,8 +29,9 @@ import {
 } from "./manifests.ts";
 import { lastActiveAt, observe, withBootstrap, type Observed } from "./status.ts";
 
-export { parseConfig, loadConfig, type KubernetesConfig } from "./config.ts";
-export { kubeClient, loadKubeAuth, parseKubeconfig, type KubeClient } from "./kube.ts";
+export { parseConfig, loadConfig, KubernetesConfig, OPENSHIFT_DEFAULTS, type KubernetesConfigInput } from "./config.ts";
+export { kubeAuthFromValues, kubeClient, loadKubeAuth, parseKubeconfig, type KubeAuth, type KubeAuthValues, type KubeClient, type KubeObject } from "./kube.ts";
+export { SANDBOX_API } from "./manifests.ts";
 
 const VERSION = "0.1.0";
 const MERGE = { contentType: "application/merge-patch+json" };

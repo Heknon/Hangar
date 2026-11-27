@@ -58,6 +58,12 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
     if (req.path === "/.well-known/hangar") {
       return sendJson(res, 200, { name: "hangar", instanceName: "test broker", protocols: ["hangar/1"], apiBase: "/v1", auth: options.auth ?? { kind: "token" } });
     }
+    if (req.path === "/v1/auth/login" && req.method === "POST") {
+      const { username, password } = req.body as { username: string; password: string };
+      if (username !== "alice" || password !== "s3cret") return sendError(res, 401, "unauthorized", "invalid username or password");
+      tokens.add("hgs_session");
+      return sendJson(res, 200, { token: "hgs_session", expiresAt: "2099-01-01T00:00:00.000Z", user: { id: "alice", admin: false, via: "session" } });
+    }
     const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
     if (!token || !tokens.has(token)) return sendError(res, 401, "unauthorized", "invalid token");
     if (req.path === "/v1/hello" && req.method === "POST") {
@@ -68,7 +74,7 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
         runtimes: [{ name: "t3-server", version: "0.0.40", kind: "ws" }, { name: "sshd", version: "0.1.0", kind: "ssh" }],
       });
     }
-    if (req.path === "/v1/templates") return sendJson(res, 200, { items: [{ name: "default", description: "Base image", spec: { image: "alpine:3.20" } }] });
+    if (req.path === "/v1/templates") return sendJson(res, 200, { items: [{ name: "default", description: "Base image", scope: "shared", ref: "default", tags: [], uses: 0, source: '// base\n{ "image": "alpine:3.20" }' }, { name: "go", scope: "user", ref: "alice/go", tags: [], uses: 0, source: '{ "image": "golang:1.23" }' }] });
     if (req.path === "/v1/me/overrides") {
       if (req.method === "PUT") overrides = req.body;
       if (req.method === "DELETE") overrides = {};
@@ -153,7 +159,7 @@ describe("hangar against a broker", () => {
     expect(broker.requests.find((r) => r.path === "/v1/hello")?.body).toMatchObject({ protocols: ["hangar/1"], client: { name: "hangar-cli" } });
 
     const templates = await cli(["templates"], { env });
-    expect(templates.out).toMatch(/NAME\s+IMAGE\s+DESCRIPTION\ndefault\s+alpine:3\.20\s+Base image/);
+    expect(templates.out).toMatch(/NAME\s+IMAGE\s+DESCRIPTION\ndefault\s+alpine:3\.20\s+Base image\nalice\/go\s+golang:1\.23/);
   });
 
   it("reads the token from stdin and refuses a bad one without saving", async () => {
@@ -165,6 +171,19 @@ describe("hangar against a broker", () => {
     expect(existsSync(env.HANGAR_CONFIG)).toBe(false);
     expect((await cli(["login", broker.url, "--name", "dev"], { env, stdin: "good-token\n" })).out).toBe("logged in to test broker as Alice (alice) (server dev)\n");
     expect(loadConfig(env.HANGAR_CONFIG).current).toBe("dev");
+  });
+
+  it("logs in with a username and password and stores the session", async () => {
+    const broker = await fakeBroker();
+    const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
+    const bad = await cli(["login", broker.url, "--username", "alice", "--password-stdin"], { env, stdin: "nope\n" });
+    expect(bad.err).toBe("error unauthorized: invalid username or password\nhint: run hangar login <url> to sign in again\n");
+    const ok = await cli(["login", broker.url, "--username", "alice", "--password-stdin"], { env, stdin: "s3cret\n" });
+    expect(ok).toMatchObject({ code: 0, out: "logged in to test broker as Alice (alice) (server " + new URL(broker.url).host + ")\n" });
+    expect(broker.requests.filter((r) => r.path === "/v1/auth/login").at(-1)?.body).toEqual({ username: "alice", password: "s3cret" });
+    const host = new URL(broker.url).host;
+    expect(loadConfig(env.HANGAR_CONFIG).servers[host]).toEqual({ url: broker.url, token: "hgs_session", expiresAt: "2099-01-01T00:00:00.000Z" });
+    expect((await cli(["hello"], { env })).code).toBe(0);
   });
 
   it("creates with --wait, following SSE to ready with a live status line", async () => {
