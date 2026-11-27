@@ -267,13 +267,24 @@ describe("docker provider with a fake runner", () => {
     ["features", { features: { "ghcr.io/devcontainers/features/node:1": {} } }, "features"],
     ["build without a build root", { image: undefined, build: { dockerfile: "Dockerfile" } }, "build"],
     ["unknown fields", { privileged: true }, "privileged"],
-    ["unknown network profiles", { customizations: { hangar: { network: "corp" } } }, "customizations.hangar.network"],
     ["GPUs", { hostRequirements: { gpu: true } }, "hostRequirements.gpu"],
     ["named forwardPorts", { forwardPorts: ["db:5432"] }, "forwardPorts.0"],
   ])("refuses %s", async (_, patch, path) => {
     const { client, calls } = setup();
     await expect(client.call("create", { ...createRequest, spec: { ...spec, ...patch } })).rejects.toMatchObject({ code: "unsupported_field", path });
     expect(calls.some((c) => c.argv[0] === "create")).toBe(false);
+  });
+
+  it("refuses profiles missing from a configured network map, and ignores profiles when none are configured", async () => {
+    const network = { customizations: { hangar: { network: "corp" } } };
+    const configured = setup({ networks: { open: "bridge" } });
+    await expect(configured.client.call("create", { ...createRequest, spec: { ...spec, ...network } })).rejects.toMatchObject({
+      code: "unsupported_field",
+      path: "customizations.hangar.network",
+    });
+    const unconfigured = setup();
+    await unconfigured.client.call("create", { ...createRequest, spec: { ...spec, ...network } });
+    expect(unconfigured.calls.find((c) => c.argv[0] === "create")?.argv.some((a) => a.startsWith("--network"))).toBe(false);
   });
 
   it("allows runArgs only from the allowlist and only as --flag=value", async () => {

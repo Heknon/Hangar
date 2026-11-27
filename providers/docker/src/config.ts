@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { HangarError } from "@hangar/protocol";
@@ -76,7 +78,7 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
   const config = parseConfig({
     bin: pick(values.bin, "HANGAR_DOCKER_BIN"),
     namePrefix: pick(values["name-prefix"], "HANGAR_DOCKER_NAME_PREFIX"),
-    bundleDir: pick(values["bundle-dir"], "HANGAR_DOCKER_BUNDLE_DIR"),
+    bundleDir: pick(values["bundle-dir"], "HANGAR_DOCKER_BUNDLE_DIR") ?? (pick(values["bundle-image"], "HANGAR_DOCKER_BUNDLE_IMAGE") ? undefined : localBundle()),
     bundleImage: pick(values["bundle-image"], "HANGAR_DOCKER_BUNDLE_IMAGE"),
     publishHost: pick(values["publish-host"], "HANGAR_DOCKER_PUBLISH_HOST"),
     networks: json("networks", pick(values.networks, "HANGAR_DOCKER_NETWORKS")),
@@ -90,4 +92,10 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     positionals,
     serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "HANGAR_DOCKER_TOKEN") },
   };
+}
+
+/** In a source checkout, default to the bundle built by `pnpm --filter @hangar/bundle build`. */
+function localBundle(): string | undefined {
+  const dir = resolve(import.meta.dirname, "../../../packages/bundle/dist/opt/hangar");
+  return existsSync(resolve(dir, "bin/hangar-init")) ? dir : undefined;
 }

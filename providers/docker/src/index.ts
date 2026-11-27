@@ -147,7 +147,8 @@ export function checkSpec(spec: Spec, config: DockerConfig): void {
     throw new HangarError("invalid_spec", "spec needs image or build", { path: "image" });
   }
   const profile = spec.customizations?.hangar?.network;
-  if (profile !== undefined && !Object.hasOwn(config.networks, profile)) {
+  // With no profiles configured, every environment uses the default network; there is no egress control to honor.
+  if (profile !== undefined && Object.keys(config.networks).length > 0 && !Object.hasOwn(config.networks, profile)) {
     throw new HangarError("unsupported_field", `network profile ${profile} is not configured on this docker provider`, { path: "customizations.hangar.network" });
   }
   if (!config.bundleDir && !config.bundleImage) {
@@ -402,8 +403,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   };
 
   const ensureNetwork = async (profile: string | undefined): Promise<string | undefined> => {
-    if (profile === undefined) return undefined;
-    const network = config.networks[profile]!;
+    const network = profile === undefined ? undefined : config.networks[profile];
+    if (network === undefined) return undefined;
     if (["none", "bridge", "host"].includes(network)) return network;
     if ((await run(["network", "inspect", network])).code === 0) return network;
     const r = await run(["network", "create", "--label", "dev.hangar.managed=true", network]);

@@ -1,0 +1,14 @@
+apiVersion: hangar/1
+kind: Policy
+images:
+  allow: ["mirror.gcr.io/**", "docker.io/library/**"]
+networkProfiles:
+  open: { egress: ["**"], default: true }
+mcp:
+  allowHttp: ["https://**"]
+  allowStdio: ["/opt/**"]
+skills:
+  allow: ["oci://**", "git+https://**"]
+limits:
+  perEnv: { cpus: 4, memory: "8gb" }
+  perUser: { running: 4, total: 20 }

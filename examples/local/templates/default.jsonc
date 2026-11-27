@@ -1,0 +1,13 @@
+// Debian with git, as a non-root user
+{
+  "image": "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
+  "remoteUser": "dev",
+  "customizations": {
+    "hangar": {
+      "schemaVersion": 1,
+      "agents": ["claude-code", "codex", "opencode"],
+      "lifecycle": { "idleTimeout": "2h", "persistent": true },
+      "locked": []
+    }
+  }
+}

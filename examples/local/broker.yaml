@@ -1,0 +1,23 @@
+# A single-machine Hangar: broker + gateway on localhost, environments as Docker containers.
+# Run from the repository root (paths below are relative to it). See README "Quickstart".
+instanceName: local
+publicUrl: http://127.0.0.1:8080
+gatewayUrl: ws://127.0.0.1:8081
+listen: { host: 127.0.0.1, port: 8080 }
+dataDir: ./.hangar-dev/data
+auth:
+  kind: token
+  tokens:
+    # Change this. Tokens must be at least 16 characters.
+    "dev-token-change-me-0123456789": { user: me, admin: true }
+providers:
+  docker:
+    cli: ["node", "providers/docker/src/bin.ts"]
+    env:
+      HANGAR_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/hangar
+      HANGAR_DOCKER_NETWORKS: '{"open": "bridge"}'
+templates: ./templates
+policy: ./policy.yaml
+gatewaySecret: "local-gateway-secret-change-me"
+gateway:
+  listen: { host: 127.0.0.1, port: 8081 }

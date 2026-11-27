@@ -18,7 +18,7 @@ Run it on your own infrastructure, on any backend, air-gapped networks included.
 ---
 
 > [!NOTE]
-> Hangar is in the design stage. The v0.1 spec is written and Milestone 0 is next. Star or watch the repo to follow along, and open an issue if you want to shape the protocol before it freezes.
+> Hangar is early. v0.1 runs end to end on a single machine with Docker: broker, gateway, CLI, and real environments with agents, MCP and skills configured. The protocol may still change before 1.0, so open an issue if you want to shape it.
 
 ## What is Hangar?
 
@@ -36,7 +36,7 @@ Coding agents work best when they have a machine of their own: a real toolchain,
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Survives disconnects**      | The agent runs in the environment, not on your machine. Close the lid, reconnect from another device, and the thread is still going.         |
 | **Bring your own backend**    | SSH hosts, local Podman or Docker, Kubernetes and OpenShift, and every DevPod provider sit behind the same protocol.                          |
-| **Bring any image**           | The harness runtime and agent CLIs are injected at start. Your image only needs its toolchain and a POSIX shell.                             |
+| **Bring any image**           | The harness runtime and agent CLIs are injected at start. Your image only needs its toolchain, glibc and a POSIX shell.                             |
 | **Configure agents once**     | Declare MCP servers and skills once. Hangar writes the native config for Claude Code, Codex and OpenCode, so switching agents changes nothing. |
 | **Standard config**           | Environments are described by a plain `devcontainer.json`. Hangar settings live under `customizations.hangar`.                               |
 | **Works fully offline**       | No call leaves your network at runtime. One manifest pins every artifact by digest and is the unit you carry across an air gap.              |
@@ -72,6 +72,59 @@ Hangar is built from two protocols and three small pieces:
 5. **The gateway** is a stateless reverse proxy that checks a short-lived token and routes WebSocket or SSH traffic straight to the environment.
 
 Single-user setups can skip the broker and gateway and call a CLI provider directly.
+
+## Quickstart
+
+You need Node 22.18+, pnpm and Docker. Everything below runs on one machine.
+
+```bash
+git clone https://github.com/Heknon/Hangar && cd Hangar
+pnpm install
+pnpm --filter @hangar/bundle build    # add: -- --agents claude-code,codex,opencode --t3 latest
+```
+
+Start the broker and the gateway with the example config (environments become Docker containers):
+
+```bash
+node apps/broker/src/bin.ts serve --config examples/local/broker.yaml &
+node apps/broker/src/bin.ts gateway --config examples/local/broker.yaml &
+```
+
+Then use the CLI:
+
+```bash
+alias hangar="node $PWD/apps/cli/src/bin.ts"
+hangar login http://127.0.0.1:8080 --token dev-token-change-me-0123456789
+hangar create --runtime echo --wait          # or --repo https://github.com/you/app --runtime t3-server
+hangar connect <envId>                       # a gateway URL and a 15-minute token
+hangar stop <envId> && hangar start <envId> --wait
+hangar delete <envId>
+```
+
+No broker at all? Talk to a provider directly, which is handy for trying a backend:
+
+```bash
+hangar --provider "node providers/docker/src/bin.ts" create --image mirror.gcr.io/library/debian:bookworm-slim --runtime echo --wait
+```
+
+Before trusting a provider, run the conformance suite against it:
+
+```bash
+hangar provider conformance --image mirror.gcr.io/library/debian:bookworm-slim --runtime echo -- node providers/docker/src/bin.ts
+```
+
+## Repository layout
+
+| Path | What it is |
+| --- | --- |
+| [`packages/protocol`](packages/protocol) | Wire types for the Hangar and provider protocols, the spec, policy and runtime manifests |
+| [`packages/core`](packages/core) | The resolver (layers, merge, locks, `specHash`), policy checks and secret resolution |
+| [`packages/provider-kit`](packages/provider-kit) | CLI and HTTP transports for providers, clients, and the conformance suite |
+| [`packages/bundle`](packages/bundle) | What runs inside an environment: init, bootstrap, the MCP/skills materializer, runtimes |
+| [`providers/`](providers) | `docker`, `ssh`, `kubernetes`, `devpod`, and `memory` (a backend-free reference) |
+| [`apps/broker`](apps/broker) | The Hangar API server and the gateway |
+| [`apps/cli`](apps/cli) | The `hangar` command, including `mirror` and `import` for air-gapped installs |
+| [`docs/architecture.md`](docs/architecture.md) | The contracts between all of the above |
 
 ## The environment spec
 
