@@ -4,6 +4,7 @@ import { text } from "node:stream/consumers";
 import { HangarError } from "@hangar/protocol";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
+import { OAUTH_COOKIE } from "./forges.ts";
 import type { StaticHandler } from "./static.ts";
 
 export interface HttpOptions {
@@ -41,6 +42,15 @@ const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
 const CATALOG_ROUTE = /^\/v1\/catalog\/templates\/([^/]+)\/([^/:]+)(:copy)?$/;
 const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
 const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test)?$/;
+const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
+
+function cookie(req: IncomingMessage, name: string): string | undefined {
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return decodeURIComponent(value.join("="));
+  }
+  return undefined;
+}
 
 const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path === "/healthz";
 
@@ -65,6 +75,16 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       await broker.recordActivity(envIds);
       return sendJson(res, 200, { ok: true });
     }
+    if (method === "GET" && path === "/v1/environment/forge-tokens") {
+      return sendJson(res, 200, { items: await broker.environmentForgeTokens(req.headers.authorization) });
+    }
+    if (method === "GET" && path === "/v1/oauth/callback") {
+      // A top-level redirect from the forge: no bearer token, so the state and this browser's cookie identify the flow.
+      const location = await broker.forges.callback(url.searchParams, cookie(req, OAUTH_COOKIE));
+      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": `${OAUTH_COOKIE}=; Path=/v1/oauth/callback; Max-Age=0; HttpOnly; SameSite=Lax` });
+      res.end();
+      return;
+    }
     if (method === "POST" && path === "/v1/auth/login") {
       return sendJson(res, 200, await broker.accounts.login(await readJson(req), req.socket.remoteAddress ?? ""));
     }
@@ -80,6 +100,18 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const token = TOKEN_ROUTE.exec(path);
     if (token && method === "DELETE") return (await accounts.deleteToken(user, decodeURIComponent(token[1]!)), sendJson(res, 200, {}));
 
+    if (method === "GET" && path === "/v1/forges") return sendJson(res, 200, { items: await broker.forges.list(user) });
+    const forge = FORGE_ROUTE.exec(path);
+    if (forge) {
+      const host = decodeURIComponent(forge[1]!);
+      if (method === "POST" && forge[2] === "/oauth:start") {
+        const { authorizeUrl, browserNonce } = await broker.forges.startOAuth(user, host);
+        const secure = broker.config.publicUrl.startsWith("https:") ? "; Secure" : "";
+        return sendJson(res, 200, { authorizeUrl }, { "set-cookie": `${OAUTH_COOKIE}=${browserNonce}; Path=/v1/oauth/callback; Max-Age=600; HttpOnly; SameSite=Lax${secure}` });
+      }
+      if (method === "PUT" && forge[2] === "/token") return sendJson(res, 200, await broker.forges.putToken(user, host, await readJson(req)));
+      if (method === "DELETE" && !forge[2]) return (await broker.forges.disconnect(user, host), sendJson(res, 200, {}));
+    }
     if (method === "GET" && path === "/v1/secrets") return sendJson(res, 200, { items: broker.secrets(user) });
     if (method === "GET" && path === "/v1/network-profiles") return sendJson(res, 200, { items: broker.networkProfiles() });
     if (method === "GET" && path === "/v1/environments/events") return streamAll(broker, user, req, res, options.eventPollMs);

@@ -4,6 +4,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readF
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { GIT_CREDENTIAL_HELPER } from "./forge.ts";
 import { treeDigest } from "./materialize/skills.ts";
 
 export const AGENT_PACKAGES: Record<string, string> = {
@@ -11,6 +12,30 @@ export const AGENT_PACKAGES: Record<string, string> = {
   codex: "@openai/codex",
   opencode: "opencode-ai",
 };
+
+/**
+ * gh and glab for T3 Code's source-control features and agents' own use. Pinned: the archive must
+ * match both the release's checksum file and the sha256 here.
+ */
+export const FORGE_CLIS = {
+  gh: {
+    version: "2.105.0",
+    base: (v: string) => `https://github.com/cli/cli/releases/download/v${v}`,
+    sums: (v: string) => `gh_${v}_checksums.txt`,
+    archive: (v: string) => `gh_${v}_linux_amd64.tar.gz`,
+    binary: (v: string) => `gh_${v}_linux_amd64/bin/gh`,
+    sha256: "79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f",
+  },
+  glab: {
+    version: "1.133.0",
+    // glab publishes its releases on GitLab's package registry, not GitHub.
+    base: (v: string) => `https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/${v}`,
+    sums: () => "checksums.txt",
+    archive: (v: string) => `glab_${v}_linux_amd64.tar.gz`,
+    binary: () => "bin/glab",
+    sha256: "b17f858b8d700f1607f8ec02fe092a455da6a8dd18dac3eb6ccb09db1befd4bf",
+  },
+} as const;
 
 const HANGAR_INIT = `#!/bin/sh
 HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -77,9 +102,12 @@ function writeShims(agentsDir: string, packages: string[]): Record<string, strin
   return versions;
 }
 
-/** Download `base/archive`, checked against the sha256 listed for it in `base/sums`; cached in `cacheDir`. */
-async function downloadVerified(base: string, sums: string, archive: string, cacheDir: string): Promise<Buffer> {
+const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+
+/** Download `base/archive`, checked against the sha256 listed for it in `base/sums` (and `pinned`); cached in `cacheDir`. */
+async function downloadVerified(base: string, sums: string, archive: string, cacheDir: string, pinned?: string): Promise<Buffer> {
   const cached = join(cacheDir, archive);
+  if (pinned && existsSync(cached) && digest(readFileSync(cached)) === pinned) return readFileSync(cached);
   const list = await (await fetch(`${base}/${sums}`)).text();
   const expected = list
     .split(/\r?\n/)
@@ -87,7 +115,7 @@ async function downloadVerified(base: string, sums: string, archive: string, cac
     .find((match) => match?.[2] === archive)?.[1]
     ?.toLowerCase();
   if (!expected) throw new Error(`${archive} is not listed in ${base}/${sums}`);
-  const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+  if (pinned && expected !== pinned) throw new Error(`${base}/${sums} lists ${expected} for ${archive}, not the pinned ${pinned}`);
   if (existsSync(cached) && digest(readFileSync(cached)) === expected) return readFileSync(cached);
   const response = await fetch(`${base}/${archive}`);
   if (!response.ok) throw new Error(`downloading ${base}/${archive} returned ${response.status}`);
@@ -123,12 +151,29 @@ async function installT3(dir: string, range: string, cacheDir: string): Promise<
   return version;
 }
 
+/** gh and glab into `binDir`, from their pinned, verified linux-x64 release archives. */
+async function installForgeClis(binDir: string, cacheDir: string): Promise<Record<string, string>> {
+  mkdirSync(binDir, { recursive: true });
+  const versions: Record<string, string> = {};
+  for (const [name, cli] of Object.entries(FORGE_CLIS)) {
+    const { version } = cli;
+    const data = await downloadVerified(cli.base(version), cli.sums(version), cli.archive(version), cacheDir, cli.sha256);
+    const binary = cli.binary(version);
+    execFileSync("tar", ["-xzf", "-", "-C", binDir, "--no-same-owner", `--strip-components=${binary.split("/").length - 1}`, binary], { input: data });
+    chmodSync(join(binDir, name), 0o755);
+    versions[name] = version;
+  }
+  return versions;
+}
+
 export interface BuildOptions {
   /** Node binary to ship; default is the official build of the running version. */
   node?: string;
   agents?: string[];
   t3?: string;
   image?: boolean;
+  /** gh and glab in tools/bin; on by default for image builds. */
+  forgeClis?: boolean;
 }
 
 export async function buildBundle(options: BuildOptions = {}) {
@@ -140,6 +185,7 @@ export async function buildBundle(options: BuildOptions = {}) {
   copyFileSync(options.node ?? (await officialNode(join(dist, ".cache"))), join(root, "bin", "node"));
   chmodSync(join(root, "bin", "node"), 0o755);
   writeFileSync(join(root, "bin", "hangar-init"), HANGAR_INIT, { mode: 0o755 });
+  writeFileSync(join(root, "bin", "git-credential-hangar"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
 
   const { build } = await import("esbuild");
   const common: import("esbuild").BuildOptions = {
@@ -170,6 +216,8 @@ export async function buildBundle(options: BuildOptions = {}) {
     agentVersions = writeShims(join(root, "agents"), specs.map((entry) => entry.pkg));
   }
 
+  const forgeClis = (options.forgeClis ?? options.image) ? await installForgeClis(join(root, "tools", "bin"), join(dist, ".cache")) : undefined;
+
   let t3Version: string | undefined;
   if (options.t3) {
     const dir = join(root, "runtimes", "t3-server");
@@ -188,6 +236,7 @@ export async function buildBundle(options: BuildOptions = {}) {
     libc: "glibc",
     agents: agentVersions,
     ...(t3Version ? { t3: t3Version } : {}),
+    ...(forgeClis ? { tools: forgeClis } : {}),
     ...(options.image ? { image: "hangar-bundle:dev" } : {}),
   };
   if (options.image) {
@@ -201,13 +250,21 @@ export async function buildBundle(options: BuildOptions = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({
     args: process.argv.slice(2).filter((arg) => arg !== "--"),
-    options: { node: { type: "string" }, agents: { type: "string" }, t3: { type: "string" }, image: { type: "boolean", default: false } },
+    options: {
+      node: { type: "string" },
+      agents: { type: "string" },
+      t3: { type: "string" },
+      image: { type: "boolean", default: false },
+      "forge-clis": { type: "boolean" },
+      "no-forge-clis": { type: "boolean" },
+    },
   });
   const { root, manifest } = await buildBundle({
     ...(values.node ? { node: values.node } : {}),
     ...(values.agents ? { agents: values.agents.split(",").map((agent) => agent.trim()).filter(Boolean) } : {}),
     ...(values.t3 ? { t3: values.t3 } : {}),
     image: values.image,
+    ...(values["forge-clis"] || values["no-forge-clis"] ? { forgeClis: !!values["forge-clis"] && !values["no-forge-clis"] } : {}),
   });
   process.stdout.write(`built ${root}\n${JSON.stringify(manifest, null, 2)}\n`);
 }

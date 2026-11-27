@@ -379,6 +379,14 @@ const tokens: (ApiToken & { owner: string; secret: string })[] = [
   { id: "tok-2", owner: "alice", name: "T3 Code (desktop)", createdAt: ago(60 * 24 * 9), lastUsedAt: ago(60 * 3), expiresAt: new Date(Date.now() + 86400e3 * 81).toISOString(), secret: "hgr_t3" },
   { id: "tok-3", owner: "alice", name: "CI: nightly evals", createdAt: ago(60 * 24 * 70), expiresAt: new Date(Date.now() + 86400e3 * 20).toISOString(), secret: "hgr_ci" },
 ];
+const FORGES = [
+  { host: "gitlab.acme.internal", kind: "gitlab", label: "GitLab (gitlab.acme.internal)", oauth: true },
+  { host: "github.com", kind: "github", label: "GitHub", oauth: true },
+  { host: "ghe.acme.internal", kind: "github", label: "GitHub Enterprise (ghe.acme.internal)", oauth: false },
+] as const;
+const forgeAccounts = new Map<string, Map<string, Record<string, unknown>>>([
+  ["alice", new Map([["gitlab.acme.internal", { via: "oauth", account: "alice", scopes: ["api", "write_repository"], expiresAt: new Date(Date.now() + 90 * 60e3).toISOString(), lastRefreshedAt: new Date(Date.now() - 30 * 60e3).toISOString() }]])],
+]);
 const credentials = new Map<string, Map<string, string>>([["alice", new Map([["anthropic", "sk-…"], ["gitlab", "glpat-…"]])]]);
 const overrides = new Map<string, Spec>([
   ["alice", { remoteEnv: { EDITOR: "vim" }, customizations: { hangar: { skills: ["oci://registry.internal/skills/alice-style:2.0"] } } }],
@@ -570,6 +578,12 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     });
   }
 
+  if (method === "GET" && path === "/v1/oauth/callback") {
+    const [owner, host] = (url.searchParams.get("state") ?? "").split(" ");
+    forgeAccounts.get(owner!)?.set(host!, { via: "oauth", account: owner, expiresAt: new Date(Date.now() + 2 * 3600e3).toISOString(), lastRefreshedAt: new Date().toISOString() });
+    res.writeHead(302, { location: `/account?${new URLSearchParams(owner ? { forge: host!, connected: "1" } : { error: "This sign-in link expired" })}` });
+    return void res.end();
+  }
   const user = principal(req);
   const u = USERS[user]!;
 
@@ -605,6 +619,31 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     const i = tokens.findIndex((t) => t.id === decodeURIComponent(tokenMatch[1]!) && t.owner === user);
     if (i === -1) fail("not_found", "no such token");
     tokens.splice(i, 1);
+    return send(res, 200, {});
+  }
+
+  // Connected forge accounts; the mock "forge" approves at once.
+  const accounts = forgeAccounts.get(user) ?? new Map<string, Record<string, unknown>>();
+  forgeAccounts.set(user, accounts);
+  const forgeView = (forge: (typeof FORGES)[number]) => {
+    const account = accounts.get(forge.host);
+    return { ...forge, connected: !!account, ...account };
+  };
+  if (path === "/v1/forges" && method === "GET") return send(res, 200, { items: FORGES.map(forgeView) });
+  const forgeMatch = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/.exec(path);
+  const forge = forgeMatch && FORGES.find((f) => f.host === decodeURIComponent(forgeMatch[1]!));
+  if (forgeMatch && !forge) fail("not_found", "forge not configured");
+  if (forge && forgeMatch?.[2] === "/oauth:start" && method === "POST") {
+    return send(res, 200, { authorizeUrl: `/v1/oauth/callback?${new URLSearchParams({ code: "mock", state: `${user} ${forge.host}` })}` });
+  }
+  if (forge && forgeMatch?.[2] === "/token" && method === "PUT") {
+    const { token } = await body(req);
+    if (typeof token !== "string" || !token.startsWith("pat-")) fail("invalid_spec", `${forge.host} rejected the token (HTTP 401)`, "token");
+    accounts.set(forge.host, { via: "token", account: user, scopes: ["api"] });
+    return send(res, 200, forgeView(forge));
+  }
+  if (forge && !forgeMatch?.[2] && method === "DELETE") {
+    if (!accounts.delete(forge.host)) fail("not_found", `no ${forge.host} account is connected`);
     return send(res, 200, {});
   }
 

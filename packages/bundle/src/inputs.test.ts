@@ -22,8 +22,10 @@ describe("parseInputs", () => {
         secrets: { "gitlab-token": "x" },
         git: { secret: "gitlab-token" },
         assertion: { issuer: "https://hangar.internal", jwksUrl: "https://hangar.internal/.well-known/jwks.json" },
+        hangar: { url: "https://hangar.internal", token: "hgv_x" },
       }),
     );
+    expect(inputs.hangar).toEqual({ url: "https://hangar.internal", token: "hgv_x" });
     expect(inputs.git).toEqual({ username: "oauth2", secret: "gitlab-token" });
     expect(inputs.assertion?.issuer).toBe("https://hangar.internal");
   });
@@ -89,5 +91,7 @@ describe("userEnv", () => {
   it("puts agent shims first and the bundle's node last on PATH", () => {
     const env = withBundlePath({ PATH: "/usr/bin:/bin" }, { agentsBin: "/opt/hangar/agents/bin", nodeBin: "/opt/hangar/bin" }, true);
     expect(env.PATH).toBe("/opt/hangar/agents/bin:/usr/bin:/bin:/opt/hangar/bin");
+    const tools = withBundlePath({ PATH: "/usr/bin:/opt/hangar/tools/bin" }, { agentsBin: "/a", nodeBin: "/opt/hangar/bin", toolsBin: "/opt/hangar/tools/bin" }, false, true);
+    expect(tools.PATH).toBe("/usr/bin:/opt/hangar/tools/bin:/opt/hangar/bin");
   });
 });

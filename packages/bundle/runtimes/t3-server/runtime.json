@@ -5,12 +5,13 @@
   "kind": "ws",
   "port": 3773,
   "start": {
-    "command": ["${HANGAR_HOME}/runtimes/t3-server/t3/t3", "serve"],
+    "command": ["${HANGAR_HOME}/runtimes/t3-server/t3/t3"],
     "env": {
       "T3CODE_HOST": "${HOST}",
       "T3CODE_PORT": "${PORT}",
       "T3CODE_HOME": "${HOME}/.t3",
       "T3CODE_NO_BROWSER": "1",
+      "T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD": "1",
       "T3CODE_TELEMETRY_ENABLED": "false",
       "T3CODE_OTEL_SDK_DISABLED": "true",
       "T3CODE_TAILSCALE_SERVE": "false"

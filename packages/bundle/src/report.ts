@@ -19,6 +19,7 @@ export function createReporter(path: string, secrets: () => readonly string[]) {
       ...report,
       ...(report.message === undefined ? {} : { message: redact(report.message, hidden) }),
       log: report.log.map((line) => redact(line, hidden)),
+      ...(report.forge?.error === undefined ? {} : { forge: { ...report.forge, error: redact(report.forge.error, hidden) } }),
       runtimes: report.runtimes.map((runtime) => (runtime.error === undefined ? runtime : { ...runtime, error: redact(runtime.error, hidden) })),
     });
   };
@@ -31,6 +32,7 @@ export function createReporter(path: string, secrets: () => readonly string[]) {
     ready: (runtimes: RuntimeStatus[], message?: string) => write({ state: "ready", step: undefined, message, log: [], runtimes }),
     runtimes: (runtimes: RuntimeStatus[]) => write({ runtimes }),
     activity: (activeAt: string) => write({ activeAt }),
+    forge: (forge: NonNullable<BootstrapReport["forge"]>) => write({ forge }),
   };
 }
 export type Reporter = ReturnType<typeof createReporter>;

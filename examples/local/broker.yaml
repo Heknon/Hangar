@@ -36,6 +36,16 @@ userProviders:
   enabled: true
   networkProfiles:
     open: { egress: ["0.0.0.0/0"] }
+# GitLab/GitHub accounts users connect on the Account page; environments then get fresh tokens.
+# OAuth apps redirect to <publicUrl>/v1/oauth/callback. Without `oauth`, users paste a personal token.
+# forges:
+#   - host: gitlab.com
+#     kind: gitlab
+#     oauth: { clientId: "…", clientSecretEnv: HANGAR_GITLAB_OAUTH_SECRET }
+#   - { host: github.com, kind: github }
+# Where environments reach the broker for those tokens (default publicUrl). Containers can't reach the host's
+# 127.0.0.1: listen on the Docker bridge too and use its gateway address, e.g.
+# environmentBrokerUrl: http://172.17.0.1:8080
 images:
   - { ref: mirror.gcr.io/library/debian:bookworm-slim, label: Debian 12, defaultUser: dev }
 # Runtimes harnesses may request; list only what your bundle was built with

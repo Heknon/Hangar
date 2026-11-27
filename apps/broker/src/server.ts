@@ -39,6 +39,8 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
   timer?.unref();
   const recovery = reaper === false ? undefined : setInterval(() => void broker.recover().catch(() => undefined), config.reaper.recoverIntervalSeconds * 1000);
   recovery?.unref();
+  const refresh = reaper === false ? undefined : setInterval(() => void broker.forges.refreshDue().catch(() => undefined), config.reaper.forgeRefreshIntervalSeconds * 1000);
+  refresh?.unref();
   return {
     broker,
     server,
@@ -46,6 +48,7 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
     async close() {
       clearInterval(timer);
       clearInterval(recovery);
+      clearInterval(refresh);
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await broker.close();

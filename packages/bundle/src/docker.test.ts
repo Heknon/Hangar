@@ -1,4 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -15,21 +17,35 @@ if (!dockerOk) console.warn("skipping bundle Docker integration tests: `docker i
 const packageRoot = join(import.meta.dirname, "..");
 const prefix = `hangar-test-bundle-${process.pid}`;
 const containers: string[] = [];
+const networks: string[] = [];
 
 const docker = (args: string[], input?: string) =>
   execFileSync("docker", args, { input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] }).toString().trim();
 
-function runContainer(name: string): string {
+function runContainer(name: string, extra: string[] = [], image = IMAGE): string {
   containers.push(name);
   docker([
     "run", "-d", "--name", name, "-p", "127.0.0.1::8080",
     "-v", `${join(packageRoot, "dist", "opt", "hangar")}:/opt/hangar:ro`,
     "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`,
     "--tmpfs", "/run/hangar",
+    ...extra,
     "--entrypoint", "/opt/hangar/bin/hangar-init",
-    IMAGE,
+    image,
   ]);
   return name;
+}
+
+/** A CA and a server certificate for the fake forge's hosts. */
+function certificates(): string {
+  const dir = mkdtempSync(join(tmpdir(), "hangar-test-certs-"));
+  const ssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "ignore" });
+  ssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=hangar test CA", "-keyout", "ca.key", "-out", "ca.pem");
+  ssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=forge", "-keyout", "server.key", "-out", "server.csr");
+  execFileSync("sh", ["-c", "printf 'subjectAltName=DNS:github.test,DNS:gitlab.test\\nbasicConstraints=CA:FALSE\\n' > ext.cnf"], { cwd: dir });
+  ssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "ext.cnf", "-out", "server.pem");
+  execFileSync("chmod", ["-R", "a+rX", dir]);
+  return dir;
 }
 
 const writeInputs = (name: string, inputs: unknown) =>
@@ -89,10 +105,11 @@ const inputs = {
 
 describe.skipIf(!dockerOk)("bundle in Docker", () => {
   beforeAll(async () => {
-    await buildBundle();
-  }, 120_000);
+    await buildBundle({ forgeClis: true });
+  }, 300_000);
   afterAll(() => {
     for (const name of containers) spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
+    for (const name of networks) spawnSync("docker", ["network", "rm", name], { stdio: "ignore" });
     for (const id of docker(["ps", "-aq", "--filter", `name=${prefix}-p-`]).split("\n").filter(Boolean)) spawnSync("docker", ["rm", "-f", id], { stdio: "ignore" });
     for (const v of docker(["volume", "ls", "-q", "--filter", `name=${prefix}-p-`]).split("\n").filter(Boolean)) spawnSync("docker", ["volume", "rm", "-f", v], { stdio: "ignore" });
   });
@@ -133,6 +150,57 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(docker(["exec", name, "cat", "/home/dev/started.txt"])).toBe("started\nstarted");
     expect(await echo(`ws://${docker(["port", name, "8080/tcp"]).split("\n")[0]}/`, "again")).toBe("again");
   }, 90_000);
+
+  it("clones and pushes with the forge credential agent's helper, and the bundled gh and glab are signed in", async () => {
+    const SCM = "mirror.gcr.io/library/buildpack-deps:bookworm-scm";
+    const network = `${prefix}-forge`;
+    networks.push(network);
+    docker(["network", "create", network]);
+    const certs = certificates();
+    const forge = `${prefix}-forge-server`;
+    containers.push(forge);
+    docker([
+      "run", "-d", "--name", forge, "--network", network,
+      "--network-alias", "github.test", "--network-alias", "gitlab.test", "--network-alias", "hangar.test",
+      "-v", `${join(packageRoot, "dist", "opt", "hangar")}:/opt/hangar:ro`,
+      "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`,
+      "-v", `${certs}:/certs:ro`,
+      "--entrypoint", "/opt/hangar/bin/node", SCM, "/opt/hangar-fixtures/forge/fake-forge.ts",
+    ]);
+    for (let i = 0; !docker(["logs", forge]).includes("fake forge ready"); i++) {
+      if (i > 100) throw new Error(`the fake forge did not start:\n${docker(["logs", forge])}`);
+      await sleep(100);
+    }
+
+    const name = runContainer(`${prefix}-forge-env`, ["--network", network, "-v", `${certs}:/certs:ro`, "-e", "SSL_CERT_FILE=/certs/ca.pem", "-e", "GIT_SSL_CAINFO=/certs/ca.pem"], SCM);
+    writeInputs(name, {
+      envId: "env-forge",
+      owner: "alice",
+      runtimes: [{ name: "echo" }],
+      hangar: { url: "http://hangar.test", token: "hgv_forge_test" },
+      spec: { image: SCM, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { hangar: { repo: { url: "https://gitlab.test/demo.git" } } } },
+    });
+    const report = await waitForReport(name, 60_000);
+    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", forge: { hosts: ["github.test", "gitlab.test"], lastRefreshAt: expect.any(String) } });
+    expect(report.forge?.error).toBeUndefined();
+    expect(docker(["exec", name, "cat", "/run/hangar/logs/clone.log"])).toContain("cloning with the forge credential for gitlab.test");
+
+    const asDev = (script: string) => spawnSync("docker", ["exec", "-u", "dev", "-e", "HOME=/home/dev", "-w", "/workspaces/demo", name, "sh", "-lc", script], { encoding: "utf8" });
+    const push = asDev("git -c user.name=t -c user.email=t@t commit -q --allow-empty -m from-hangar && git push -q origin HEAD:main 2>&1 && git ls-remote https://github.test/demo.git HEAD");
+    expect(push.status, `${push.stdout}${push.stderr}`).toBe(0);
+    expect(docker(["exec", forge, "git", "--git-dir", "/srv/git/gitlab.test/demo.git", "log", "--format=%s", "-1"])).toBe("from-hangar");
+
+    const gh = asDev("gh auth status --hostname github.test 2>&1");
+    expect(gh.status, gh.stdout).toBe(0);
+    expect(gh.stdout).toContain("Logged in to github.test account alice-gh");
+    const glab = asDev("glab auth status --hostname gitlab.test 2>&1");
+    expect(glab.status, glab.stdout).toBe(0);
+    expect(glab.stdout).toMatch(/Logged in to gitlab\.test as alice-gl/);
+
+    expect(asDev('printf "%s %s" "$GH_CONFIG_DIR" "$GLAB_CONFIG_DIR"; env | grep -c -E "^(GH|GITHUB|GITLAB)_TOKEN=" || true').stdout).toBe("/run/hangar/forge/gh /run/hangar/forge/glab0\n");
+    expect(docker(["exec", name, "stat", "-c", "%a %U", "/run/hangar/forge", "/run/hangar/forge/git-credentials", "/run/hangar/forge/gh/hosts.yml", "/run/hangar/forge/glab/config.yml"])).toBe("700 dev\n600 dev\n600 dev\n600 dev");
+    expect(spawnSync("docker", ["exec", name, "grep", "-rlE", "gho-forge-test|glo-forge-test", "/home/dev", "/workspaces", "/etc"]).stdout.toString()).toBe("");
+  }, 180_000);
 
   it("fails clearly when the image has no git or a runtime is unknown", async () => {
     const noGit = runContainer(`${prefix}-nogit`);

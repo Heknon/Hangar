@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { HangarError } from "@hangar/protocol";
 import { parseImageRef, parseManifest } from "./manifest.ts";
@@ -19,6 +21,14 @@ describe("release manifest", () => {
     expect(parseImageRef("mirror.gcr.io/library/busybox:1.36@sha256:x")).toEqual({ repository: "mirror.gcr.io/library/busybox", tag: "1.36", digest: "sha256:x" });
     expect(parseImageRef("localhost:5000/a/b")).toEqual({ repository: "localhost:5000/a/b" });
     expect(parseImageRef("oci://reg.internal/skills/x:1.3")).toEqual({ repository: "reg.internal/skills/x", tag: "1.3" });
+  });
+
+  it("accepts the example release manifest", () => {
+    const text = readFileSync(join(import.meta.dirname, "..", "..", "..", "..", "examples", "release", "hangar-release.yaml"), "utf8");
+    expect(parseManifest(text).artifacts.map((a) => [a.name, a.kind])).toEqual([
+      ["gh_2.105.0_linux_amd64.tar.gz", "file"],
+      ["glab_1.133.0_linux_amd64.tar.gz", "file"],
+    ]);
   });
 
   it("accepts pinned artifacts of every kind", () => {

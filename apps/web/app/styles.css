@@ -2335,6 +2335,20 @@ li code,
 .cred-list .actions {
   margin-left: auto;
 }
+.forge-list .stack-xs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.forge-list .actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.forge-list .field-error {
+  margin: 0;
+}
 .profile + .card .code-editor,
 .card .code-editor {
   min-height: 180px;

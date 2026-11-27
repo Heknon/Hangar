@@ -24,16 +24,18 @@ export function userEnv(
   return env;
 }
 
-/** Agent shims first, the image's PATH next, the bundle's node last so the image's own node wins. */
+/** Agent shims first, the image's PATH next, then the bundled tools (gh, glab) and node, so the image's own win. */
 export function withBundlePath(
   env: Record<string, string>,
-  paths: { agentsBin: string; nodeBin: string },
+  paths: { agentsBin: string; nodeBin: string; toolsBin?: string },
   agents: boolean,
+  tools = false,
 ): Record<string, string> {
   const parts = (env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin").split(":").filter(Boolean);
   const head = agents ? [paths.agentsBin] : [];
-  const rest = parts.filter((part) => part !== paths.agentsBin && part !== paths.nodeBin);
-  return { ...env, PATH: [...head, ...rest, paths.nodeBin].join(":") };
+  const tail = [...(tools && paths.toolsBin ? [paths.toolsBin] : []), paths.nodeBin];
+  const rest = parts.filter((part) => part !== paths.agentsBin && !tail.includes(part));
+  return { ...env, PATH: [...head, ...rest, ...tail].join(":") };
 }
 
 /** `${NAME}` from `vars`; unknown names expand to "". */

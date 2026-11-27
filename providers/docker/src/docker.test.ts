@@ -296,6 +296,17 @@ describe("docker provider with a fake runner", () => {
     expect(inputs().assertion).toEqual(assertion);
   });
 
+  it("copies the environment's broker credential into inputs.json, never into labels", async () => {
+    const { client, calls, containers } = setup();
+    const { envId } = await client.call("create", { ...createRequest, hangar: { url: "https://hangar.internal", token: "hgv_one" } });
+    const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
+    expect(inputs().hangar).toEqual({ url: "https://hangar.internal", token: "hgv_one" });
+    expect(JSON.stringify(containers.get(`hangar-${envId}`)!.labels)).not.toContain("hgv_");
+    await client.call("stop", { envId });
+    await client.call("start", { envId, hangar: { url: "https://hangar.internal", token: "hgv_two" } });
+    expect(inputs().hangar.token).toBe("hgv_two");
+  });
+
   it("start without secrets works when none are declared", async () => {
     const { client } = setup();
     const { envId } = await client.call("create", createRequest);

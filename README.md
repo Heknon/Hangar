@@ -160,6 +160,20 @@ A repo opts in with a standard devcontainer file at `.hangar/devcontainer.json` 
 
 `{ "image": "…" }` on its own is a valid spec; everything else comes from the operator's default template. Unknown keys under `customizations.hangar` fail loudly instead of being ignored.
 
+### Forges
+
+Users connect their GitLab and GitHub accounts once, on the console's Account page (OAuth, or a personal access token). Every environment then gets fresh tokens for them: the repo clones as the user, and `git push`, `gh`, `glab` and T3 Code's pull requests, issues and CI work immediately, across several forge hosts. The operator lists the forges in `broker.yaml`:
+
+```yaml
+forges:
+  - host: gitlab.internal
+    kind: gitlab
+    oauth: { clientId: "…", clientSecretEnv: GITLAB_OAUTH_SECRET }   # redirect URI: <publicUrl>/v1/oauth/callback
+  - { host: github.com, kind: github }                              # tokens only
+```
+
+Environments must be able to reach the broker at `environmentBrokerUrl` (default `publicUrl`). Policy's `forges.allow` and a spec's `customizations.hangar.forges` narrow which hosts an environment gets. See [docs/architecture.md](docs/architecture.md#forge-credentials).
+
 ## Providers
 
 | Provider | Backend | Good for | Verified |

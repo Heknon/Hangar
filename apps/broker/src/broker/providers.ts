@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { HangarError, ProviderInput, ProviderUpdate, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
@@ -247,6 +248,7 @@ export class Providers {
         imagePullSecrets: settings.imagePullSecrets,
         gateway: up.gateway,
         networkProfiles: up.networkProfiles,
+        brokerEgress: [...up.brokerEgress, ...ipEgress(this.#config.environmentBrokerUrl ?? this.#config.publicUrl)],
         ...(settings.storageClass ? { storageClass: settings.storageClass } : {}),
         ...(settings.runtimeClassName ? { isolation: "sandboxed", runtimeClassName: settings.runtimeClassName } : {}),
         ...(row.kind === "openshift" ? OPENSHIFT_DEFAULTS : {}),
@@ -276,4 +278,13 @@ export class Providers {
   #sharedView(name: string, environments: number): ProviderListItem {
     return { name, kind: "operator", scope: "shared", insecureSkipTlsVerify: false, imagePullSecrets: [], environments };
   }
+}
+
+/** An IP-literal broker URL needs no operator CIDR: environments may always reach it. */
+export function ipEgress(url: string): { cidr: string; ports: number[] }[] {
+  const { hostname, port, protocol } = new URL(url);
+  const host = hostname.replace(/^\[|\]$/g, "");
+  const version = isIP(host);
+  if (!version) return [];
+  return [{ cidr: `${host}/${version === 4 ? 32 : 128}`, ports: [Number(port || (protocol === "https:" ? 443 : 80))] }];
 }

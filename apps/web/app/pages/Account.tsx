@@ -6,6 +6,7 @@ import { absoluteTime, relativeTime } from "../lib/format.ts";
 import { lineOfPath, parseSource, pathFromDotted } from "../lib/devcontainer.ts";
 import { loadSession } from "../lib/session.ts";
 import { JsonEditor } from "../components/JsonEditor.tsx";
+import { ConnectedAccounts } from "./ConnectedAccounts.tsx";
 import { Badge, Button, Callout, CodeBlock, Dialog, Empty, ErrorState, Field, Loading, PageHeader, Select, SecretValue, TextInput, useConfirm, useToast } from "../components/ui.tsx";
 
 export function AccountPage() {
@@ -13,7 +14,7 @@ export function AccountPage() {
   const user = me.data ?? loadSession()?.user;
   return (
     <div className="page">
-      <PageHeader title="Account" description="Your profile, API tokens for the CLI and harnesses, credentials and personal overrides." />
+      <PageHeader title="Account" description="Your profile, connected GitLab and GitHub accounts, API tokens for the CLI and harnesses, credentials and personal overrides." />
       {user && (
         <section className="card profile">
           <span className="avatar avatar-lg" aria-hidden="true">
@@ -32,6 +33,7 @@ export function AccountPage() {
           </div>
         </section>
       )}
+      <ConnectedAccounts />
       <Tokens />
       <Credentials />
       <Overrides />
@@ -232,7 +234,7 @@ function Credentials() {
             Credentials
           </h2>
           <p className="muted small">
-            Your own values for secrets your operator backs with <code>user:&lt;name&gt;</code>, e.g. a GitLab token so environments act as you. Write-only: values are never shown again.
+            Your own values for secrets your operator backs with <code>user:&lt;name&gt;</code>. A credential named after a repo&apos;s host still clones it when no account above is connected there. Write-only: values are never shown again.
           </p>
         </div>
         <Button icon="plus" onClick={() => setEditing("")}>

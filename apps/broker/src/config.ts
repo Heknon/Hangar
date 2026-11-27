@@ -78,6 +78,8 @@ const UserProviders = z.strictObject({
   allowInsecureTls: z.boolean().default(false),
   /** Egress per policy network profile on user clusters (the kubernetes provider's `networkProfiles`); DNS is always allowed. */
   networkProfiles: KubernetesConfig.shape.networkProfiles,
+  /** Egress to the broker (forge tokens) on user clusters; an IP-literal environmentBrokerUrl is added automatically. */
+  brokerEgress: KubernetesConfig.shape.brokerEgress,
 });
 
 const ForgeOAuth = z
@@ -156,8 +158,13 @@ export const BrokerConfig = z.strictObject({
   /** Browser origins allowed to call the API (harnesses like T3 Code's web app). Bearer auth only, so "*" is safe. */
   corsOrigins: z.array(z.string()).default(["*"]),
   reaper: z
-    .strictObject({ intervalSeconds: z.number().positive().default(60), recoverIntervalSeconds: z.number().positive().default(15) })
-    .default({ intervalSeconds: 60, recoverIntervalSeconds: 15 }),
+    .strictObject({
+      intervalSeconds: z.number().positive().default(60),
+      recoverIntervalSeconds: z.number().positive().default(15),
+      /** How often OAuth forge tokens near expiry are refreshed. */
+      forgeRefreshIntervalSeconds: z.number().positive().default(60),
+    })
+    .default({ intervalSeconds: 60, recoverIntervalSeconds: 15, forgeRefreshIntervalSeconds: 60 }),
   runtimes: z.array(RuntimeInfo).default(DEFAULT_RUNTIMES),
   gateway: GatewaySection.optional(),
   userProviders: UserProviders.default({
@@ -166,6 +173,7 @@ export const BrokerConfig = z.strictObject({
     gateway: { namespaceSelector: { "kubernetes.io/metadata.name": "hangar" }, podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
     allowInsecureTls: false,
     networkProfiles: {},
+    brokerEgress: [],
   }),
   /** Forges users connect accounts to; environments then get fresh tokens for them. */
   forges: z.array(ForgeConfig).default([]).refine((f) => new Set(f.map((x) => x.host)).size === f.length, "forge hosts must be unique"),

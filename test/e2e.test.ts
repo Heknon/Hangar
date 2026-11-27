@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -28,6 +29,9 @@ const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0
 const processes: ChildProcess[] = [];
 let dir = "";
 let brokerUrl = "";
+let forgeApi: Server | undefined;
+/** Environments reach the broker on Docker's bridge gateway, for their forge tokens. */
+const bridgeGateway = dockerOk ? spawnSync("docker", ["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], { encoding: "utf8" }).stdout.trim() : "";
 
 const freePort = () =>
   new Promise<number>((done) => {
@@ -72,6 +76,13 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     const databaseUrl = await startPostgresContainer(POSTGRES);
     const [brokerPort, gatewayPort] = [await freePort(), await freePort()];
     brokerUrl = `http://127.0.0.1:${brokerPort}`;
+    // GitHub's user API, so the broker can check a personal access token.
+    forgeApi = createHttpServer((req, res) => {
+      const ok = req.url === "/api/user" && req.headers.authorization === "Bearer pat-e2e";
+      res.writeHead(ok ? 200 : 401, { "content-type": "application/json", "x-oauth-scopes": "repo" });
+      res.end(JSON.stringify(ok ? { login: "alice-gh" } : { message: "Bad credentials" }));
+    });
+    await new Promise<void>((done) => forgeApi!.listen(0, "127.0.0.1", done));
     mkdirSync(join(dir, "templates"));
     writeFileSync(join(dir, "templates/default.jsonc"), `// Plain image for end-to-end tests\n${JSON.stringify({ image: IMAGE, remoteUser: "dev" })}\n`);
     writeFileSync(
@@ -80,7 +91,9 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
         instanceName: "e2e",
         publicUrl: brokerUrl,
         gatewayUrl: `ws://127.0.0.1:${gatewayPort}`,
-        listen: { host: "127.0.0.1", port: brokerPort },
+        listen: { host: bridgeGateway ? "0.0.0.0" : "127.0.0.1", port: brokerPort },
+        ...(bridgeGateway ? { environmentBrokerUrl: `http://${bridgeGateway}:${brokerPort}` } : {}),
+        forges: [{ host: "github.test", kind: "github", apiUrl: `http://127.0.0.1:${(forgeApi.address() as AddressInfo).port}/api` }],
         dataDir: join(dir, "data"),
         database: { url: databaseUrl },
         auth: { tokens: { [TOKEN]: { user: "alice" } } },
@@ -103,6 +116,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
 
   afterAll(() => {
     for (const child of processes) child.kill("SIGTERM");
+    forgeApi?.close();
     const leftovers = spawnSync("docker", ["ps", "-aq", "--filter", `name=${PREFIX}`], { encoding: "utf8" }).stdout.trim();
     if (leftovers) spawnSync("docker", ["rm", "-f", ...leftovers.split("\n")]);
     const volumes = spawnSync("docker", ["volume", "ls", "-q", "--filter", `name=${PREFIX}`], { encoding: "utf8" }).stdout.trim();
@@ -115,8 +129,17 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     expect(hangar("login", brokerUrl, "--token", TOKEN).code).toBe(0);
     expect(hangarJson<{ user: { id: string } }>("hello").user.id).toBe("alice");
 
+    const connected = await fetch(`${brokerUrl}/v1/forges/github.test/token`, { method: "PUT", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ token: "pat-e2e" }) });
+    expect(await connected.json()).toMatchObject({ connected: true, account: "alice-gh", via: "token" });
+
     const env = hangarJson<{ envId: string; state: string }>("create", "--runtime", "echo", "--wait");
     expect(env.state).toBe("ready");
+    if (useRealBundle && bridgeGateway) {
+      const container = `${PREFIX}-${env.envId}`;
+      const read = (path: string) => spawnSync("docker", ["exec", container, "cat", path], { encoding: "utf8" }).stdout;
+      expect(JSON.parse(read("/run/hangar/bootstrap.json")).forge).toMatchObject({ hosts: ["github.test"], lastRefreshAt: expect.any(String) });
+      expect(read("/run/hangar/forge/gh/hosts.yml")).toContain('oauth_token: "pat-e2e"');
+    }
 
     const connect = async () => {
       const { endpoints } = hangarJson<{ endpoints: { runtime: string; kind: string; url: string; token: string }[] }>("connect", env.envId);
@@ -144,6 +167,11 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
 
     expect(hangarJson<{ state: string }>("stop", env.envId, "--wait").state).toBe("stopped");
     expect(hangarJson<{ state: string }>("start", env.envId, "--wait").state).toBe("ready");
+    if (useRealBundle && bridgeGateway) {
+      // The restart rotated the environment's credential; the new one works.
+      const report = JSON.parse(spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "cat", "/run/hangar/bootstrap.json"], { encoding: "utf8" }).stdout);
+      expect(report.forge).toEqual({ hosts: ["github.test"], lastRefreshAt: expect.any(String) });
+    }
     echo = await connect();
     expect((await fetch(echo.url.replace(/^ws/, "http"), { headers: { "x-hangar-token": echo.token } })).status).toBeLessThan(500);
 

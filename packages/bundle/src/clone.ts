@@ -13,6 +13,8 @@ export interface CloneOptions extends Identity {
   /** Where the askpass helper goes; must be on tmpfs. */
   runDir: string;
   credential?: { username: string; secretFile: string };
+  /** A git credential helper to clone with instead (the forge agent's); askpass is the fallback. */
+  helper?: string;
 }
 
 export const ASKPASS = `#!/bin/sh
@@ -22,9 +24,9 @@ case "$1" in
 esac
 `;
 
-/** argv lists for cloning `url` at `ref`; commit SHAs are checked out after a full clone. */
-export function cloneCommands(url: string, ref: string | undefined, dir: string): string[][] {
-  const base = ["git", "-c", "credential.helper=", "clone"];
+/** argv lists for cloning `url` at `ref`; commit SHAs are checked out after a full clone. The image's own helpers are never asked. */
+export function cloneCommands(url: string, ref: string | undefined, dir: string, helper?: string): string[][] {
+  const base = ["git", "-c", "credential.helper=", ...(helper ? ["-c", `credential.helper=${helper}`] : []), "clone"];
   if (ref && /^[0-9a-f]{7,40}$/.test(ref)) {
     return [
       [...base, "--", url, dir],
@@ -49,7 +51,7 @@ export async function cloneRepo(options: CloneOptions): Promise<"cloned" | "pres
   }
   const env = { ...options.env, GIT_TERMINAL_PROMPT: "0" };
   const askpass = join(options.runDir, "git-askpass");
-  if (options.credential) {
+  if (options.credential && !options.helper) {
     writeFileSync(askpass, ASKPASS, { mode: 0o500 });
     if (options.uid !== undefined) chownSync(askpass, options.uid, options.gid ?? options.uid);
     Object.assign(env, {
@@ -59,7 +61,7 @@ export async function cloneRepo(options: CloneOptions): Promise<"cloned" | "pres
     });
   }
   try {
-    for (const argv of cloneCommands(options.url, options.ref, options.dir)) {
+    for (const argv of cloneCommands(options.url, options.ref, options.dir, options.helper)) {
       appendLog(options.logPath, `$ ${argv.join(" ")}`);
       const code = await run({ ...common, env, argv });
       if (code !== 0) throw new HangarError("internal", `${argv.includes("clone") ? `git clone ${options.url}` : `git checkout ${options.ref}`} exited with ${code}`);

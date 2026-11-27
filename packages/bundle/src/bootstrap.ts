@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { HangarError, MaterializedReport } from "@hangar/protocol";
 import { cloneRepo } from "./clone.ts";
 import { userEnv, withBundlePath } from "./env.ts";
+import { credentialAgent, forgeEnv, forgePaths, includeInSystemGitconfig, writeForgeFiles } from "./forge.ts";
 import { hookCommands } from "./hooks.ts";
 import type { Inputs } from "./inputs.ts";
 import { appendLog, tailLines } from "./log.ts";
@@ -53,15 +54,21 @@ function currentUser(): UserInfo {
   return { name: info.username, uid: info.uid, gid: info.gid, home: process.env.HOME ?? info.homedir, shell: info.shell ?? "/bin/sh" };
 }
 
-function profileScript(paths: BundlePaths): string {
-  return `# Written by hangar-init: agent CLIs bundled with Hangar.
+/** Login shells get what runtimes get: the bundled CLIs and the forge config directories. */
+export function profileScript(paths: BundlePaths, options: { agents: boolean; tools: boolean; forge: boolean }): string {
+  const tail = [...(options.tools ? [paths.toolsBin] : []), paths.nodeBin].join(":");
+  const marker = options.agents ? paths.agentsBin : options.tools ? paths.toolsBin : paths.nodeBin;
+  const forge = forgePaths(paths.forge);
+  return `# Written by hangar-init: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}.
 export HANGAR_HOME=${JSON.stringify(paths.home)}
 case ":$PATH:" in
-  *":${paths.agentsBin}:"*) ;;
-  *) PATH="${paths.agentsBin}:$PATH:${paths.nodeBin}" ;;
+  *":${marker}:"*) ;;
+  *) PATH="${options.agents ? `${paths.agentsBin}:` : ""}$PATH:${tail}" ;;
 esac
 export PATH
-`;
+${options.forge ? `export GH_CONFIG_DIR=${JSON.stringify(forge.gh)}
+export GLAB_CONFIG_DIR=${JSON.stringify(forge.glab)}
+` : ""}`;
 }
 
 export async function bootstrap(options: BootstrapOptions): Promise<void> {
@@ -92,6 +99,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
     return resolved;
   });
   const withAgents = runtimes.some((entry) => entry.manifest.name === AGENTS_RUNTIME);
+  const tools = existsSync(paths.toolsBin);
 
   await step("secrets", (log) => {
     mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
@@ -126,21 +134,47 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
       chownSync(paths.activity, user.uid, user.gid);
       chownSync(paths.secrets, user.uid, user.gid);
       for (const name of Object.keys(inputs.secrets)) chownSync(join(paths.secrets, name), user.uid, user.gid);
-      if (withAgents && existsSync("/etc")) {
+      if ((withAgents || tools || inputs.hangar) && existsSync("/etc")) {
         mkdirSync("/etc/profile.d", { recursive: true });
-        writeFileSync("/etc/profile.d/hangar.sh", profileScript(paths), { mode: 0o644 });
+        writeFileSync("/etc/profile.d/hangar.sh", profileScript(paths, { agents: withAgents, tools, forge: !!inputs.hangar }), { mode: 0o644 });
       }
     }
     log(`workspace ${workspace}`);
     return { user, identity };
   });
 
-  const env = withBundlePath(userEnv(process.env, spec, inputs.secrets, user), paths, withAgents);
+  let env = withBundlePath(userEnv(process.env, spec, inputs.secrets, user), paths, withAgents, tools);
   env.HANGAR_HOME = paths.home;
   const cwd = workspace;
 
+  const forge = forgePaths(paths.forge);
+  const forgeHosts = await step("forge", async (log) => {
+    const access = inputs.hangar;
+    if (!access) {
+      log("no broker credential: forge tokens are not configured");
+      return [];
+    }
+    const owner = isRoot ? user : undefined;
+    try {
+      writeForgeFiles(forge, [], paths.gitHelper, owner);
+      if (isRoot) includeInSystemGitconfig("/etc/gitconfig", forge.gitconfig);
+    } catch (error) {
+      log(`forge files: ${HangarError.wrap(error).message}`);
+    }
+    const agent = credentialAgent({ access, paths: forge, helper: paths.gitHelper, owner, onReport: reporter.forge, log });
+    const items = await agent.start();
+    log(items.length ? `forge tokens for ${items.map((item) => item.host).join(", ")}` : "no forge tokens yet; the credential agent keeps trying");
+    return items.map((item) => item.host);
+  });
+  if (inputs.hangar) env = { ...env, ...forgeEnv(env, forge, paths.gitHelper, forgeHosts) };
+
   await step("clone", async (log, logPath) => {
     if (!hangar.repo) return log("no repo to clone");
+    const repoHost = URL.canParse(hangar.repo.url) ? new URL(hangar.repo.url).host : undefined;
+    if (repoHost && forgeHosts.includes(repoHost) && existsSync(paths.gitHelper)) {
+      log(`cloning with the forge credential for ${repoHost}`);
+      return void (await cloneRepo({ url: hangar.repo.url, ...(hangar.repo.ref ? { ref: hangar.repo.ref } : {}), dir: workspace, env, logPath, runDir: paths.run, ...identity, helper: paths.gitHelper }));
+    }
     const credential = inputs.git ? { username: inputs.git.username, secretFile: join(paths.secrets, inputs.git.secret) } : undefined;
     await cloneRepo({
       url: hangar.repo.url,

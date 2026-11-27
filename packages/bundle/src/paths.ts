@@ -13,9 +13,13 @@ export function bundlePaths(env: NodeJS.ProcessEnv = process.env) {
     report: join(run, "bootstrap.json"),
     materialized: join(run, "materialized.json"),
     tmp: join(run, "tmp"),
+    /** The forge credential agent's tmpfs files: gh and glab config, git's token file. */
+    forge: join(run, "forge"),
     runtimes: join(home, "runtimes"),
     agentsBin: join(home, "agents", "bin"),
     nodeBin: join(home, "bin"),
+    toolsBin: join(home, "tools", "bin"),
+    gitHelper: join(home, "bin", "git-credential-hangar"),
   };
 }
 export type BundlePaths = ReturnType<typeof bundlePaths>;

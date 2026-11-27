@@ -5,10 +5,12 @@ import {
   CreateApiTokenResponse,
   Environment,
   ErrorResponse,
+  ForgeView,
   HelloResponse,
   ImageView,
   LoginResponse,
   Me,
+  OAuthStartResponse,
   ProviderTestResult,
   ProviderView,
   SpecPreviewResponse,
@@ -191,6 +193,13 @@ export function createClient(options: ClientOptions = {}) {
       list: () => call("GET", "/v1/me/credentials", { schema: list(z.object({ name: z.string() })) }).then((r) => r.items.map((c) => c.name)),
       put: (name: string, value: string) => call("PUT", `/v1/me/credentials/${seg(name)}`, { body: { value } }),
       remove: (name: string) => call("DELETE", `/v1/me/credentials/${seg(name)}`),
+    },
+    forges: {
+      list: () => call("GET", "/v1/forges", { schema: list(ForgeView) }).then((r) => r.items),
+      /** The broker also sets a cookie that ties the flow to this browser, so the page then navigates to `authorizeUrl`. */
+      startOAuth: (host: string) => call("POST", `/v1/forges/${seg(host)}/oauth:start`, { schema: OAuthStartResponse }),
+      putToken: (host: string, token: string) => call("PUT", `/v1/forges/${seg(host)}/token`, { body: { token }, schema: ForgeView }),
+      disconnect: (host: string) => call("DELETE", `/v1/forges/${seg(host)}`),
     },
     overrides: {
       get: () => call("GET", "/v1/me/overrides", { schema: z.record(z.string(), z.unknown()) }),

@@ -58,7 +58,8 @@ entrypoint, as root when the backend allows it.
   "runtimes": [{ "name": "t3-server", "version": ">=0.0.40" }],
   "secrets": { "llm-key": "…" },           // values; written to /run/hangar/secrets/<name> mode 0400
   "git": { "username": "oauth2", "secret": "gitlab-token" },  // optional: which secret clones the repo
-  "assertion": { "issuer": "https://hangar.internal", "jwksUrl": "https://hangar.internal/.well-known/jwks.json" }  // optional
+  "assertion": { "issuer": "https://hangar.internal", "jwksUrl": "https://hangar.internal/.well-known/jwks.json" },  // optional
+  "hangar": { "url": "https://hangar.internal", "token": "hgv_…" }  // optional: the environment's credential for its forge tokens
 }
 ```
 
@@ -72,12 +73,13 @@ etcd) remains the platform's copy; protect it with RBAC and etcd encryption like
 
 1. Write secrets to `/run/hangar/secrets/<name>` and export env vars that reference them.
 2. Ensure `remoteUser` exists (append to `/etc/passwd` if needed) and owns the persistent paths.
-3. Clone `repo` at `ref` into `workspaceFolder` unless the disk already has it.
-4. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/hangar/created`).
-5. Run the materializer (agent configs, MCP, skills); write `/run/hangar/materialized.json`.
-6. `postStartCommand` (every start).
-7. Start each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
-8. Report `ready` once every runtime's health check passes; keep supervising them.
+3. Start the forge credential agent when inputs carry `hangar` (see [Forge credentials](#forge-credentials)); it never fails bootstrap.
+4. Clone `repo` at `ref` into `workspaceFolder` unless the disk already has it: with the agent's git helper when it has a token for the repo's host, otherwise with `git` (askpass).
+5. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/hangar/created`).
+6. Run the materializer (agent configs, MCP, skills); write `/run/hangar/materialized.json`.
+7. `postStartCommand` (every start).
+8. Start each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
+9. Report `ready` once every runtime's health check passes; keep supervising them.
 
 User steps run as `remoteUser`. When init is not root (restricted platforms), everything runs as the
 current user and root-only runtimes such as `sshd` are skipped with a message.
@@ -189,7 +191,10 @@ none: the next attempt would fail the same way. Fifteen minutes of healthy `read
 after the last attempt the environment shows `failed` with "gave up". `recovery` on the environment
 shows the attempt, and `problem` the cause, while it comes back. Restarts are not user activity, the
 reaper leaves an environment alone mid-recovery, and an environment the user stopped is never
-recovered. Recovery lives in the broker rather than in providers because only the broker knows intent.
+recovered. Recovery lives in the broker rather than in providers because only the broker knows intent. A restart
+is a provider `stop` then `start`; the kubernetes provider's `start` waits for a suspending Sandbox's pod
+to be gone before setting it Running again, since flipping the mode back first would leave the old pod
+(and its old inputs) running.
 
 ## Broker state, accounts and tokens
 
@@ -211,6 +216,45 @@ as that entry, then checks groups. Every wrong credential returns the same error
 minimum delay. Failed attempts are rate-limited per username and client address in memory, so each
 replica counts its own; behind a proxy the address is the proxy's. Sessions last a fixed 12 hours and
 are not refreshed; the admin flag is captured at sign-in.
+
+## Forge credentials
+
+Users connect forge accounts (the operator's `forges`) in the console, and environments get fresh
+tokens for them without anyone signing in inside the environment.
+
+**Connecting.** `POST /v1/forges/{host}/oauth:start` stores a random state and PKCE verifier (hashed
+and encrypted, ten minutes, single use) with the user, and sets an HttpOnly cookie on the callback path
+that binds the flow to this browser; the forge redirects to `GET /v1/oauth/callback`, which needs both,
+exchanges the code, asks the forge who the token belongs to, and redirects to the console. The cookie
+stops an attacker from completing their own authorize link in a victim's browser. A personal access
+token (`PUT /v1/forges/{host}/token`) is checked against the forge's user API first. Disconnect revokes
+an OAuth grant at the forge; a personal token is the user's to revoke.
+
+**Freshness.** A broker loop refreshes OAuth tokens within ten minutes of expiry, single-flight per
+account in each replica and under a one-minute lease in the database across replicas (GitLab rotates
+refresh tokens, so two concurrent refreshes would revoke each other). A failed refresh is shown as
+`error` and audited once; the account stays connected until its token expires.
+
+**Delivery.** At create the broker mints `hgv_…` for the environment, stores only its hash, rotates it
+at every start (recovery restarts included) and clears it on delete. It reads one thing:
+`GET /v1/environment/forge-tokens`, the owner's unexpired tokens for configured hosts that policy's
+`forges.allow` and the spec's `customizations.hangar.forges` (when set) both allow, rate-limited per
+environment. Inside, the credential agent fetches at start, every five minutes and two minutes before
+the earliest expiry, and atomically rewrites, on tmpfs and private to `remoteUser`: gh's
+`/run/hangar/forge/gh/hosts.yml`, glab's `/run/hangar/forge/glab/config.yml`, and the token file
+`/opt/hangar/bin/git-credential-hangar` answers `get` from (https only). Runtimes and hooks get
+`GH_CONFIG_DIR`, `GLAB_CONFIG_DIR` and git config through `GIT_CONFIG_COUNT` (a helper per host, plus an
+include the agent rewrites for hosts connected later); as root, `/etc/gitconfig` includes the same file
+and `/etc/profile.d/hangar.sh` exports the directories. `GH_TOKEN` and `GITLAB_TOKEN` are deliberately
+not set: they would override a harness's own per-host settings and cover a single host. Nothing goes to
+the persistent disk. When the broker is unreachable the agent keeps the last good files, retries with
+backoff and notes it in bootstrap.json's `forge`. Cloning (the bootstrap clone and the broker's read of
+a repo's devcontainer file) uses the owner's forge account for the repo's host first, then a per-user
+credential named by the hostname.
+
+**Network.** Environments must reach `environmentBrokerUrl` (default `publicUrl`). The kubernetes
+provider adds `brokerEgress` CIDRs to every environment's NetworkPolicy; for user clusters the broker
+adds an IP-literal `environmentBrokerUrl` itself.
 
 ## User-defined providers
 

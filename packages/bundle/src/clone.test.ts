@@ -17,6 +17,9 @@ describe("clone", () => {
       ["git", "-c", "credential.helper=", "clone", "--", "https://x/y.git", "/w"],
       ["git", "-C", "/w", "checkout", "--detach", sha],
     ]);
+    expect(cloneCommands("https://x/y.git", undefined, "/w", "/opt/hangar/bin/git-credential-hangar")).toEqual([
+      ["git", "-c", "credential.helper=", "-c", "credential.helper=/opt/hangar/bin/git-credential-hangar", "clone", "--", "https://x/y.git", "/w"],
+    ]);
   });
 
   it("askpass answers the username prompt and reads the token from the secret file", () => {

@@ -134,6 +134,13 @@ describe("manifests", () => {
     expect((sandbox(id, spec({ customizations: { hangar: { secrets: ["llm-key"], lifecycle: { persistent: false } } } }), config).spec as { volumeClaimTemplates?: unknown[] }).volumeClaimTemplates).toBeUndefined();
   });
 
+  it("always lets environments reach the broker's egress CIDRs, whatever the profile", () => {
+    const withBroker = parseConfig({ ...baseConfig, brokerEgress: [{ cidr: "10.96.0.10/32", ports: [8080] }] });
+    const egress = (networkPolicy("env-abc", spec({ customizations: { hangar: { network: undefined, secrets: ["llm-key"] } } }), withBroker, { labels: {} }).spec as { egress: unknown[] }).egress;
+    expect(egress).toHaveLength(2);
+    expect(egress[1]).toEqual({ to: [{ ipBlock: { cidr: "10.96.0.10/32" } }], ports: [{ protocol: "TCP", port: 8080 }] });
+  });
+
   it("builds a default-deny NetworkPolicy with DNS, the profile and gateway ingress", () => {
     expect(networkPolicy("env-abc", spec(), config, { labels: {} }).spec).toEqual({
       podSelector: { matchLabels: { "hangar.dev/env-id": "env-abc" } },
@@ -279,8 +286,10 @@ users:
 });
 
 /** Just enough of the agent-sandbox controllers, kubelet and hangar-init to drive the provider. */
-function simulateCluster(fake: FakeKubeApi) {
-  const pods = new Map<string, { ticks: number; delivered: string | undefined; cold: boolean }>();
+function simulateCluster(fake: FakeKubeApi, options: { suspendLagMs?: number } = {}) {
+  const pods = new Map<string, { ticks: number; delivered: string | undefined; cold: boolean; generation: number }>();
+  const suspending = new Map<string, number>();
+  let generations = 0;
   const podPath = (name: string) => `${paths.pods(NS)}/${name}`;
   const hasInputs = (name: string) => {
     const sim = pods.get(name);
@@ -310,12 +319,20 @@ function simulateCluster(fake: FakeKubeApi) {
         continue;
       }
       if (spec.operatingMode === "Suspended") {
+        // A controller that has not caught up yet: the pod is still there and not yet suspended.
+        const since = suspending.get(name) ?? Date.now();
+        suspending.set(name, since);
+        if (Date.now() - since < (options.suspendLagMs ?? 0) && pods.has(name)) {
+          sb.status = { conditions: [cond("Suspended", "False"), cond("Ready", "True")] };
+          continue;
+        }
         fake.objects.delete(podPath(name));
         pods.delete(name);
         sb.status = { conditions: [cond("Suspended", "True"), cond("Ready", "False")] };
         continue;
       }
-      const sim = pods.get(name) ?? { ticks: 0, delivered: undefined, cold: spec.podTemplate.spec.volumes.some((v) => v.name === "hangar-inputs") };
+      suspending.delete(name);
+      const sim = pods.get(name) ?? { ticks: 0, delivered: undefined, cold: spec.podTemplate.spec.volumes.some((v) => v.name === "hangar-inputs"), generation: ++generations };
       pods.set(name, sim);
       sim.ticks++;
       const bootstrapped = hasInputs(name) && sim.ticks >= 3;
@@ -410,5 +427,48 @@ describe("provider against a fake API server", () => {
     await expect(inProcessClient(bad).call("status", { envId: "env-x" })).rejects.toMatchObject({ code: "unauthorized" });
     const down = kubernetesProvider({ config: baseConfig, client: kubeClient({ server: "http://127.0.0.1:1", token: "t" }) });
     await expect(inProcessClient(down).call("status", { envId: "env-x" })).rejects.toMatchObject({ code: "backend_unavailable" });
+  });
+});
+
+describe("restart against a controller that lags", () => {
+  const fake = new FakeKubeApi();
+  let url = "";
+  const controller = { suspendLagMs: 150 };
+  const pods = simulateCluster(fake, controller);
+  beforeAll(async () => {
+    url = await fake.listen();
+  });
+  afterAll(() => fake.close());
+  const provider = (extra: Record<string, unknown> = {}) =>
+    inProcessClient(kubernetesProvider({ config: { ...baseConfig, suspendPollMs: 1, ...extra }, client: kubeClient({ server: url, token: fake.token }) }));
+  const inputsOf = (envId: string) => JSON.parse(Buffer.from(fake.objects.get(`${paths.secrets(NS)}/${inputsSecretName(envId)}`)!.data!["inputs.json"]!, "base64").toString());
+
+  it("waits for the old pod to go before setting Running, so stop then start is a real restart with fresh inputs", async () => {
+    const client = provider();
+    const hangar = { url: "http://hangar.test", token: "hgv_one" };
+    const assertion = { issuer: "https://hangar.test", jwksUrl: "https://hangar.test/.well-known/jwks.json" };
+    const { envId } = await client.call("create", { requestId: "lag", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, hangar, assertion });
+    expect(inputsOf(envId)).toMatchObject({ hangar, assertion, secrets: { "llm-key": "one" } });
+    while ((await client.call("status", { envId })).state !== "ready");
+    const name = `hangar-${envId}`;
+    const before = pods.get(name)!.generation;
+
+    await client.call("stop", { envId });
+    expect(fake.objects.has(`${paths.pods(NS)}/${name}`)).toBe(true);
+    await client.call("start", { envId, secrets: { "llm-key": "two" }, hangar: { ...hangar, token: "hgv_two" } });
+    expect(inputsOf(envId)).toMatchObject({ hangar: { token: "hgv_two" }, secrets: { "llm-key": "two" } });
+    while ((await client.call("status", { envId })).state !== "ready");
+    expect(pods.get(name)!.generation).toBeGreaterThan(before);
+    await client.call("delete", { envId });
+  });
+
+  it("gives up with a retryable error when the pod never goes", async () => {
+    controller.suspendLagMs = 60_000;
+    const client = provider({ suspendTimeoutSeconds: 0.05 });
+    const { envId } = await client.call("create", { requestId: "stuck", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" } });
+    while ((await client.call("status", { envId })).state !== "ready");
+    await client.call("stop", { envId });
+    await expect(client.call("start", { envId })).rejects.toMatchObject({ code: "backend_unavailable", retryable: true });
+    await client.call("delete", { envId });
   });
 });

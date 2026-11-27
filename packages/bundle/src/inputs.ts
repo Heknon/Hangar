@@ -17,6 +17,8 @@ export const Inputs = z
     git: z.object({ username: z.string().min(1).default("oauth2"), secret: SecretName }).optional(),
     /** How runtimes verify the gateway's X-Hangar-Assertion JWT. */
     assertion: z.object({ issuer: z.string().min(1), jwksUrl: z.url() }).optional(),
+    /** Where the credential agent fetches the owner's forge tokens, with this environment's own credential. */
+    hangar: z.object({ url: z.url(), token: z.string().min(1) }).optional(),
   })
   .superRefine((inputs, ctx) => {
     if (inputs.git && !(inputs.git.secret in inputs.secrets)) {

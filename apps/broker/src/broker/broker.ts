@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -10,6 +10,8 @@ import {
   SpecPreviewRequest,
   type ConnectResponse,
   type Endpoint,
+  type EnvironmentForgeToken,
+  type HangarAccess,
   type Environment,
   type HelloResponse,
   type Policy,
@@ -47,12 +49,13 @@ import { Accounts } from "./accounts.ts";
 import { auditor, fileAuditLog, type Audited, type AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { Images, Templates } from "./catalog.ts";
+import { EnvRateLimiter, Forges } from "./forges.ts";
 import { postgresDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
 import { ldapBackend, type PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
 import { gitRepoReader, repoHost, type RepoReader } from "./repo.ts";
-import { loadEncryptionKey, secretBox } from "./secretbox.ts";
+import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { Store, type EnvRow, type RecoveryRecord } from "./store.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
@@ -70,6 +73,9 @@ const ACTIVE: ReadonlySet<State> = new Set(["pending", "provisioning", "bootstra
 /** Lowercase DNS-label-safe, and no `--` so `<envId>--<runtime>` host routing splits unambiguously. */
 export const ENV_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const CREDENTIAL_NAME = /^[A-Za-z0-9_.-]+$/;
+export const ENV_TOKEN_PREFIX = "hgv_";
+/** Environments fetch tokens every few minutes; this leaves room for retries and restarts. */
+const ENV_TOKEN_FETCHES_PER_MINUTE = 30;
 
 export interface BrokerOptions {
   config: BrokerConfig;
@@ -132,7 +138,9 @@ export class Broker {
   readonly providers: Providers;
   readonly templates: Templates;
   readonly images: Images;
+  readonly forges: Forges;
   readonly #repoReader: RepoReader;
+  readonly #envLimiter: EnvRateLimiter;
   readonly #audit: AuditLog;
   readonly #audited: Audited;
   readonly #now: () => number;
@@ -161,6 +169,8 @@ export class Broker {
     this.providers = new Providers({ ...common, shared: options.providers ?? providerClients(config), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
+    this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, log: this.#log, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
   }
 
   get issuer(): string {
@@ -238,6 +248,7 @@ export class Broker {
       if (used.running >= limits.running) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.running} of ${limits.running} running environments`);
 
       const { secrets, git } = await this.#secrets(user.id, spec);
+      const access = this.#envAccess();
       const created = await provider.client.call("create", {
         requestId: sha256(`${user.id}\0${requestId}`).slice(0, 32),
         owner: user.id,
@@ -248,6 +259,7 @@ export class Broker {
         secrets,
         assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
         ...(git ? { git } : {}),
+        ...(access ? { hangar: access.hangar } : {}),
       });
       if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${provider.name} returned an invalid envId ${created.envId}`);
       const at = new Date(this.#now()).toISOString();
@@ -270,6 +282,7 @@ export class Broker {
         idleTimeout: lifecycle?.idleTimeout,
         ttl: lifecycle?.ttl,
       });
+      if (access) await this.store.setEnvToken(created.envId, access.hash);
       await this.templates.countUse(layers);
       const row = (await this.store.findByRequest(user.id, requestId))!;
       return { result: this.#toEnvironment(row, { state: row.state }), envId: row.envId };
@@ -315,9 +328,10 @@ export class Broker {
           throw new HangarError("quota_exceeded", `user ${row.owner} already has ${used.running} running environments`);
         }
       }
-      const { secrets, git } = await this.#secrets(row.owner, row.spec);
       const provider = await this.providers.forEnv(row);
-      const { state } = await provider.call("start", { envId, secrets, assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl }, ...(git ? { git } : {}) });
+      // A running environment keeps its inputs (start is a no-op there), so its credential must keep working.
+      const live = await provider.call("status", { envId }).then((s) => s.state, () => row.state);
+      const { state } = await provider.call("start", await this.#startRequest(row, !ACTIVE.has(live)));
       await this.store.setState(envId, state);
       await this.store.setDesired(envId, "running");
       await this.store.setRecovery(envId, undefined);
@@ -339,6 +353,7 @@ export class Broker {
   async delete(user: Principal, envId: string, keepDisk = false): Promise<Environment> {
     return this.#verb(user, "delete", envId, async (row) => {
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
+      await this.store.setEnvToken(envId, undefined);
       await this.store.setState(envId, "deleted");
       await this.store.setDesired(envId, "deleted");
       return this.#toEnvironment(row, { state: "deleted" });
@@ -497,6 +512,24 @@ export class Broker {
     return this.#audited(user.id, `credentials.delete:${name}`, () => this.store.setCredential(user.id, name, undefined));
   }
 
+  /**
+   * GET /v1/environment/forge-tokens: an environment's own credential (never a user's) reads its
+   * owner's tokens for the forges it may use.
+   */
+  async environmentForgeTokens(authorization: string | undefined): Promise<EnvironmentForgeToken[]> {
+    const token = /^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1];
+    if (!token?.startsWith(ENV_TOKEN_PREFIX)) throw new HangarError("unauthorized", "this endpoint takes an environment credential");
+    const row = await this.store.envByToken(sha256Hex(token));
+    if (!row) throw new HangarError("unauthorized", "invalid or revoked environment credential");
+    const retryAfterSeconds = this.#envLimiter.take(row.envId);
+    if (retryAfterSeconds > 0) {
+      throw Object.assign(new HangarError("quota_exceeded", `too many token requests from ${row.envId}; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
+    }
+    const items = await this.forges.tokensFor(row);
+    this.#debug(`forge tokens for ${row.envId}: ${items.map((item) => item.host).join(", ") || "none"}`);
+    return items;
+  }
+
   /** From the gateway: these environments had traffic. */
   recordActivity(envIds: readonly string[]): Promise<void> {
     return this.store.touch(envIds, new Date(this.#now()).toISOString());
@@ -537,6 +570,7 @@ export class Broker {
       if (over(lastActiveAt, ttlMs)) {
         await this.#verb("system", "reap.ttl", row.envId, async () => {
           await (await this.providers.forEnv(row)).call("delete", { envId: row.envId });
+          await this.store.setEnvToken(row.envId, undefined);
           await this.store.setState(row.envId, "deleted");
           await this.store.setDesired(row.envId, "deleted");
         }).then(
@@ -616,8 +650,7 @@ export class Broker {
         const provider = await this.providers.forEnv(row);
         // A running container or pod that is degraded or failed in place needs a real restart.
         if (reported.state !== "stopped") await provider.call("stop", { envId: row.envId });
-        const { secrets, git } = await this.#secrets(row.owner, row.spec);
-        const { state } = await provider.call("start", { envId: row.envId, secrets, assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl }, ...(git ? { git } : {}) });
+        const { state } = await provider.call("start", await this.#startRequest(row));
         await this.store.setState(row.envId, state);
         restarted.push(row.envId);
         this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: "ok", problem: problem.code });
@@ -656,9 +689,43 @@ export class Broker {
     return `${this.config.gatewayUrl.replace(/\/$/, "")}/e/${envId}/${runtime}/`;
   }
 
+  /** A fresh environment credential, when there are forges to fetch tokens for. Only its hash is stored. */
+  #envAccess(): { hangar: HangarAccess; hash: string } | undefined {
+    if (!this.config.forges.length) return undefined;
+    const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
+    return { hangar: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
+  }
+
+  /** Secrets re-resolved and, unless it is still running, the environment credential rotated: the previous one stops working. */
+  async #startRequest(row: EnvRow, rotate = true) {
+    const { secrets, git } = await this.#secrets(row.owner, row.spec);
+    const access = rotate ? this.#envAccess() : undefined;
+    if (access) await this.store.setEnvToken(row.envId, access.hash);
+    return {
+      envId: row.envId,
+      secrets,
+      assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
+      ...(git ? { git } : {}),
+      ...(access ? { hangar: access.hangar } : {}),
+    };
+  }
+
+  #debug(line: string): void {
+    if (this.#env.HANGAR_DEBUG) this.#log(line);
+  }
+
+  /** The owner's connected forge account for `host` first, then a per-user credential named by the hostname. */
+  async #repoCredential(user: string, url: string): Promise<{ token: string; username: string } | undefined> {
+    const host = repoHost(url);
+    if (!host) return undefined;
+    const forge = (await this.forges.cloneToken(user, URL.canParse(url) ? new URL(url).host : host)) ?? (await this.forges.cloneToken(user, host));
+    if (forge) return forge;
+    const credential = await this.store.getCredential(user, host);
+    return credential ? { token: credential, username: "oauth2" } : undefined;
+  }
+
   async #readRepo(user: string, repo: { url: string; ref?: string | undefined }): Promise<Spec | undefined> {
-    const host = repoHost(repo.url);
-    const credential = host ? await this.store.getCredential(user, host) : undefined;
+    const credential = (await this.#repoCredential(user, repo.url))?.token;
     const file = await this.#repoReader.read(repo, credential);
     return file && parseSpecText(file.text, `${repo.url}:${file.path}`);
   }
@@ -682,10 +749,9 @@ export class Broker {
     });
     // The user's credential for the repo's host clones it, under a reserved name specs cannot declare.
     const repo = spec.customizations.hangar.repo;
-    const host = repo ? repoHost(repo.url) : undefined;
-    const credential = host ? await this.store.getCredential(user, host) : undefined;
+    const credential = repo ? await this.#repoCredential(user, repo.url) : undefined;
     if (!credential) return { secrets };
-    return { secrets: { ...secrets, [GIT_SECRET]: credential }, git: { username: "oauth2", secret: GIT_SECRET } };
+    return { secrets: { ...secrets, [GIT_SECRET]: credential.token }, git: { username: credential.username, secret: GIT_SECRET } };
   }
 
   async #usage(user: string): Promise<{ running: number; total: number }> {
