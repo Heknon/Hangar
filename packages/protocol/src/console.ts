@@ -97,22 +97,39 @@ export const ProviderTestResult = z.object({
 export type ProviderTestResult = z.infer<typeof ProviderTestResult>;
 
 /**
- * Templates: devcontainer.json partials. GET /v1/templates lists shared (operator) and the user's own;
- * POST /v1/templates, PUT|DELETE /v1/templates/{name} manage the user's own. A user template name
- * shadows a shared one of the same name for that user only.
+ * Templates: devcontainer.json partials.
+ * - GET /v1/templates lists what this user can create from: shared (operator) templates and their own.
+ *   A user template shadows a shared one of the same name for that user only.
+ * - POST /v1/templates, PUT|DELETE /v1/templates/{name} manage the user's own.
+ * - Public catalog: an owner sets `visibility: "public"` to publish. GET /v1/catalog/templates?q= lists
+ *   every public template (with its author). Anyone can create an environment from one by its catalog
+ *   ref `<author>/<name>` (CreateEnvironmentRequest.template), or copy it into their own templates with
+ *   POST /v1/catalog/templates/{author}/{name}:copy { name? }. Copies are independent of the original.
  */
+export const TemplateVisibility = z.enum(["private", "public"]);
 export const TemplateInput = z.object({
   name: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes").max(40),
   description: z.string().max(200).optional(),
   /** devcontainer.json text (JSONC allowed); stored verbatim so comments survive. */
   source: z.string().min(2),
+  visibility: TemplateVisibility.default("private"),
+  tags: z.array(z.string().max(30)).max(10).default([]),
 });
-export type TemplateInput = z.infer<typeof TemplateInput>;
+export type TemplateInput = z.input<typeof TemplateInput>;
 export const TemplateView = z.object({
   name: z.string(),
   description: z.string().optional(),
-  scope: z.enum(["user", "shared"]),
+  /** `user`: the caller's own. `shared`: operator-defined. `public`: another user's published template. */
+  scope: z.enum(["user", "shared", "public"]),
+  /** Owner's user id for user/public templates. */
+  author: z.string().optional(),
+  /** `<author>/<name>` for user and public templates; the bare name for shared ones. */
+  ref: z.string(),
+  visibility: TemplateVisibility.optional(),
+  tags: z.array(z.string()).default([]),
   source: z.string(),
+  /** How many environments were created from it (catalog popularity). */
+  uses: z.number().int().default(0),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
 });
