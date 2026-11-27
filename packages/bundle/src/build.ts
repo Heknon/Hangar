@@ -77,27 +77,50 @@ function writeShims(agentsDir: string, packages: string[]): Record<string, strin
   return versions;
 }
 
-/**
- * The official linux-x64 build of this Node version (glibc 2.28 baseline), verified against
- * SHASUMS256 and cached. The running node may be built against a newer glibc than images have.
- */
+/** Download `base/archive`, checked against the sha256 listed for it in `base/sums`; cached in `cacheDir`. */
+async function downloadVerified(base: string, sums: string, archive: string, cacheDir: string): Promise<Buffer> {
+  const cached = join(cacheDir, archive);
+  const list = await (await fetch(`${base}/${sums}`)).text();
+  const expected = list
+    .split(/\r?\n/)
+    .map((line) => /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line.trim()))
+    .find((match) => match?.[2] === archive)?.[1]
+    ?.toLowerCase();
+  if (!expected) throw new Error(`${archive} is not listed in ${base}/${sums}`);
+  const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+  if (existsSync(cached) && digest(readFileSync(cached)) === expected) return readFileSync(cached);
+  const response = await fetch(`${base}/${archive}`);
+  if (!response.ok) throw new Error(`downloading ${base}/${archive} returned ${response.status}`);
+  const data = Buffer.from(await response.arrayBuffer());
+  if (digest(data) !== expected) throw new Error(`${archive} checksum mismatch`);
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(cached, data);
+  return data;
+}
+
+/** The official linux-x64 Node of the running version: it needs only glibc 2.28, unlike many distro builds. */
 async function officialNode(cacheDir: string): Promise<string> {
-  const version = process.version;
-  const name = `node-${version}-linux-x64`;
+  const name = `node-${process.version}-linux-x64`;
   const binary = join(cacheDir, name, "bin", "node");
   if (existsSync(binary)) return binary;
-  const base = `https://nodejs.org/dist/${version}`;
-  const sums = await (await fetch(`${base}/SHASUMS256.txt`)).text();
-  const expected = sums.split("\n").find((line) => line.endsWith(`  ${name}.tar.gz`))?.split(" ")[0];
-  if (!expected) throw new Error(`no checksum for ${name}.tar.gz in ${base}/SHASUMS256.txt`);
-  const response = await fetch(`${base}/${name}.tar.gz`);
-  if (!response.ok) throw new Error(`downloading ${name}.tar.gz returned ${response.status}`);
-  const archive = Buffer.from(await response.arrayBuffer());
-  const actual = createHash("sha256").update(archive).digest("hex");
-  if (actual !== expected) throw new Error(`${name}.tar.gz checksum mismatch: ${actual} != ${expected}`);
-  mkdirSync(cacheDir, { recursive: true });
+  const archive = await downloadVerified(`https://nodejs.org/dist/${process.version}`, "SHASUMS256.txt", `${name}.tar.gz`, cacheDir);
   execFileSync("tar", ["-xzf", "-", "-C", cacheDir, `${name}/bin/node`], { input: archive });
   return binary;
+}
+
+/**
+ * The `t3` npm package is a launcher that downloads T3 Code's self-contained executable from the
+ * GitHub release on first run. Fetch that executable now so the environment never downloads at runtime.
+ */
+async function installT3(dir: string, range: string, cacheDir: string): Promise<string> {
+  npmInstall(dir, [`t3@${range}`]);
+  const { version } = readPackage(join(dir, "node_modules", "t3"));
+  const archive = `t3-${version}-linux-x64.tar.gz`;
+  const data = await downloadVerified(`https://github.com/pingdotgg/t3code/releases/download/v${version}`, "SHA256SUMS", archive, cacheDir);
+  const target = join(dir, "t3");
+  mkdirSync(target, { recursive: true });
+  execFileSync("tar", ["-xzf", "-", "-C", target, "--strip-components=1", "--no-same-owner"], { input: data });
+  return version;
 }
 
 export interface BuildOptions {
@@ -119,7 +142,15 @@ export async function buildBundle(options: BuildOptions = {}) {
   writeFileSync(join(root, "bin", "hangar-init"), HANGAR_INIT, { mode: 0o755 });
 
   const { build } = await import("esbuild");
-  const common = { bundle: true, format: "esm", platform: "node", target: "node22", mainFields: ["module", "main"], banner: { js: REQUIRE_BANNER }, logLevel: "warning" } as const;
+  const common: import("esbuild").BuildOptions = {
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    target: "node22",
+    mainFields: ["module", "main"],
+    banner: { js: REQUIRE_BANNER },
+    logLevel: "warning",
+  };
   await build({ ...common, entryPoints: [join(packageRoot, "src", "init.ts")], outfile: join(root, "lib", "init.mjs") });
 
   for (const name of ["agents", "echo", "sshd", ...(options.t3 ? ["t3-server"] : [])]) {
@@ -142,16 +173,10 @@ export async function buildBundle(options: BuildOptions = {}) {
   let t3Version: string | undefined;
   if (options.t3) {
     const dir = join(root, "runtimes", "t3-server");
-    npmInstall(dir, [`t3@${options.t3}`]);
-    const pkgDir = join(dir, "node_modules", "t3");
-    const pkg = readPackage(pkgDir);
-    t3Version = pkg.version;
-    const bin = binEntries(pkg).find(([name]) => name === "t3")?.[1];
-    if (!bin) throw new Error("the t3 package has no t3 bin");
+    t3Version = await installT3(dir, options.t3, join(dist, ".cache"));
     const manifestPath = join(dir, "runtime.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    manifest.version = pkg.version;
-    manifest.start.command[1] = `\${HANGAR_HOME}/runtimes/t3-server/${relative(dir, join(pkgDir, bin))}`;
+    manifest.version = t3Version;
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   }
 
@@ -175,6 +200,7 @@ export async function buildBundle(options: BuildOptions = {}) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({
+    args: process.argv.slice(2).filter((arg) => arg !== "--"),
     options: { node: { type: "string" }, agents: { type: "string" }, t3: { type: "string" }, image: { type: "boolean", default: false } },
   });
   const { root, manifest } = await buildBundle({

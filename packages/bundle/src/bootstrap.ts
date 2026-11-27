@@ -222,8 +222,10 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
       try {
         await runtime.waitReady(options.readyTimeoutMs);
       } catch (error) {
-        for (const line of tailLines(runtime.logPath, 200)) log(line);
-        throw error;
+        const lines = tailLines(runtime.logPath, 200);
+        for (const line of lines) log(line);
+        const cause = lines.filter((line) => !/^hangar: (starting|.* exited with)/.test(line)).at(-1);
+        throw new HangarError("internal", `${HangarError.wrap(error).message}${cause ? `: ${cause}` : ""}`);
       }
       log(`${entry.manifest.name} is healthy`);
     }

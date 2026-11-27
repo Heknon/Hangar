@@ -5,7 +5,7 @@
   "kind": "ws",
   "port": 3773,
   "start": {
-    "command": ["${HANGAR_HOME}/bin/node", "${HANGAR_HOME}/runtimes/t3-server/node_modules/t3/dist/bin.mjs", "serve"],
+    "command": ["${HANGAR_HOME}/runtimes/t3-server/t3/t3", "serve"],
     "env": {
       "T3CODE_HOST": "${HOST}",
       "T3CODE_PORT": "${PORT}",

@@ -15,7 +15,7 @@ export interface CloneOptions extends Identity {
   credential?: { username: string; secretFile: string };
 }
 
-const ASKPASS = `#!/bin/sh
+export const ASKPASS = `#!/bin/sh
 case "$1" in
   Username*) printf '%s\\n' "$HANGAR_GIT_USERNAME" ;;
   *) cat "$HANGAR_GIT_SECRET_FILE" ;;
