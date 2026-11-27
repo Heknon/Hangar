@@ -59,7 +59,7 @@ function fromView(p: ProviderView): Form {
     description: p.description ?? "",
     kind: p.kind === "openshift" ? "openshift" : "kubernetes",
     apiServer: p.apiServer ?? "",
-    namespace: p.namespace,
+    namespace: p.namespace ?? "",
     method: p.authMethod ?? "token",
     caCertificate: p.caCertificate ?? "",
     insecureSkipTlsVerify: p.insecureSkipTlsVerify,

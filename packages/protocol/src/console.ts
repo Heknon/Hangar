@@ -75,6 +75,8 @@ export type ProviderUpdate = z.input<typeof ProviderUpdate>;
 
 /** GET /v1/providers → { items: ProviderView[] } (the user's own plus shared operator providers). */
 export const ProviderView = ProviderSettings.extend({
+  /** Shared operator providers have no namespace to show. */
+  namespace: z.string().optional(),
   name: z.string(),
   kind: z.union([ProviderKind, z.literal("operator")]),
   description: z.string().optional(),
