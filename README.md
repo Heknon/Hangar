@@ -159,12 +159,13 @@ A repo opts in with a standard devcontainer file at `.hangar/devcontainer.json` 
 
 ## Providers
 
-| Provider     | Backend                                                             | Good for                           |
-| ------------ | ------------------------------------------------------------------- | ---------------------------------- |
-| `ssh`        | A pool of hosts, one rootless Podman container per environment      | The smallest useful setup          |
-| `podman`     | Local rootless Podman or Docker                                     | Laptops and CI                     |
-| `kubernetes` | [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) CRDs on Kubernetes or OpenShift, with warm pools | Teams in production |
-| `devpod`     | `devpod up --ide none` with a generated devcontainer                | Reusing any existing DevPod provider |
+| Provider | Backend | Good for | Verified |
+| --- | --- | --- | --- |
+| [`docker`](providers/docker) | Local Docker or rootless Podman | Laptops, CI, single servers | Conformance against real Docker |
+| [`ssh`](providers/ssh) | A pool of hosts, one container per environment, short-lived SSH certificates | The smallest multi-machine setup | Conformance and certificate login against real `sshd` hosts |
+| [`kubernetes`](providers/kubernetes) | [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) v1beta1 CRDs, warm pools, per-env NetworkPolicy | Teams in production | Conformance against a fake API server; lifecycle against real CRDs on k3s (pods not yet run on a real cluster) |
+| [`devpod`](providers/devpod) | `devpod up --ide none` with a generated devcontainer | Reusing any existing DevPod provider | Conformance against the real `devpod` CLI |
+| [`memory`](providers/memory) | Nothing: environments are records | Testing harnesses and the broker | Conformance over all three transports |
 
 Every provider must pass the same conformance suite: create → ready → connect → stop → start → delete, plus the error cases.
 
