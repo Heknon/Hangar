@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HangarError } from "@hangar/protocol";
 import { substitute } from "../env.ts";
-import { appendLog } from "../log.ts";
+import { appendLog, tailLines } from "../log.ts";
 import { exitCode, run, spawnLogged, stopChild, type Identity } from "../proc.ts";
 import { checkHealth } from "./health.ts";
 import type { RuntimeEntry } from "./manifest.ts";
@@ -15,6 +15,8 @@ export interface RuntimeContext {
   user: Identity;
   bundleHome: string;
   logDir: string;
+  /** Busy runtimes touch `<activityDir>/<name>` (HANGAR_ACTIVITY_FILE) so the idle reaper keeps the environment. */
+  activityDir: string;
   onChange: () => void;
 }
 
@@ -22,9 +24,15 @@ const MAX_EARLY_EXITS = 3;
 const MAX_BACKOFF_MS = 30_000;
 const STABLE_MS = 60_000;
 
-export function runtimeEnv(entry: RuntimeEntry, context: Pick<RuntimeContext, "env" | "bundleHome">): Record<string, string> {
+export function runtimeEnv(entry: RuntimeEntry, context: Pick<RuntimeContext, "env" | "bundleHome" | "activityDir">): Record<string, string> {
   const { manifest } = entry;
-  const env: Record<string, string> = { ...context.env, HOST: "0.0.0.0", HANGAR_HOME: context.bundleHome, HANGAR_RUNTIME: manifest.name };
+  const env: Record<string, string> = {
+    ...context.env,
+    HOST: "0.0.0.0",
+    HANGAR_HOME: context.bundleHome,
+    HANGAR_RUNTIME: manifest.name,
+    HANGAR_ACTIVITY_FILE: join(context.activityDir, manifest.name),
+  };
   if (manifest.port !== undefined) env.PORT = String(manifest.port);
   for (const [key, value] of Object.entries(manifest.start?.env ?? {})) env[key] = substitute(value, env);
   return env;
@@ -92,6 +100,10 @@ export function supervise(entry: RuntimeEntry, context: RuntimeContext) {
     logPath,
     get healthy() {
       return healthy;
+    },
+    /** The last line the runtime itself logged, skipping the supervisor's own. */
+    get lastError(): string | undefined {
+      return tailLines(logPath, 50).filter((line) => line.trim() && !line.startsWith("hangar: ")).at(-1);
     },
     start() {
       if (manifest.start) void launch();

@@ -19,6 +19,7 @@ export function createReporter(path: string, secrets: () => readonly string[]) {
       ...report,
       ...(report.message === undefined ? {} : { message: redact(report.message, hidden) }),
       log: report.log.map((line) => redact(line, hidden)),
+      runtimes: report.runtimes.map((runtime) => (runtime.error === undefined ? runtime : { ...runtime, error: redact(runtime.error, hidden) })),
     });
   };
   return {
@@ -29,6 +30,7 @@ export function createReporter(path: string, secrets: () => readonly string[]) {
     fail: (step: string, message: string, log: string[]) => write({ state: "failed", step, message, log }),
     ready: (runtimes: RuntimeStatus[], message?: string) => write({ state: "ready", step: undefined, message, log: [], runtimes }),
     runtimes: (runtimes: RuntimeStatus[]) => write({ runtimes }),
+    activity: (activeAt: string) => write({ activeAt }),
   };
 }
 export type Reporter = ReturnType<typeof createReporter>;

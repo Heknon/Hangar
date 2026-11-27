@@ -27,13 +27,22 @@ export const McpServer = z.discriminatedUnion("type", [
 ]);
 export type McpServer = z.infer<typeof McpServer>;
 
-const Duration = z.string().regex(/^\d+(s|m|h|d)$/, "expected a duration like 30m, 2h or 7d");
+export const Duration = z.string().regex(/^\d+(s|m|h|d)$/, "expected a duration like 30m, 2h or 7d");
+const UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+export const durationMs = (duration: string) => Number(duration.slice(0, -1)) * UNIT_MS[duration.slice(-1)]!;
 
-export const Lifecycle = z.strictObject({
-  idleTimeout: Duration.optional(),
-  maxLifetime: Duration.optional(),
-  persistent: z.boolean().optional(),
-});
+/** Both clocks run from the last activity: `idleTimeout` stops the environment, `ttl` deletes it and its disk. */
+export const Lifecycle = z
+  .strictObject({
+    idleTimeout: Duration.optional(),
+    ttl: Duration.optional(),
+    /** Defaults to true: the workspace and home directory survive a stop. `false` wipes them on stop. */
+    persistent: z.boolean().optional(),
+  })
+  .refine((l) => !l.idleTimeout || !l.ttl || durationMs(l.ttl) > durationMs(l.idleTimeout), {
+    message: "ttl must be longer than idleTimeout",
+    path: ["ttl"],
+  });
 
 export const HangarCustomizations = z.strictObject({
   schemaVersion: z.literal(1).optional(),

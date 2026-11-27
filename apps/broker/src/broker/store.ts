@@ -22,7 +22,7 @@ export interface EnvRow {
   createdAt: string;
   lastActiveAt: string;
   idleTimeout: string | undefined;
-  maxLifetime: string | undefined;
+  ttl: string | undefined;
 }
 
 export interface UserRow {
@@ -117,7 +117,7 @@ const envFrom = (r: Raw): EnvRow => ({
   createdAt: iso(r.created_at),
   lastActiveAt: iso(r.last_active_at),
   idleTimeout: str(r.idle_timeout),
-  maxLifetime: str(r.max_lifetime),
+  ttl: str(r.ttl),
 });
 
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true });
@@ -201,7 +201,7 @@ export class Store {
 
   async insertEnv(row: EnvRow): Promise<void> {
     await this.db.query(
-      `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at, idle_timeout, max_lifetime)
+      `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at, idle_timeout, ttl)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) on conflict do nothing`,
       [
         row.envId,
@@ -219,7 +219,7 @@ export class Store {
         row.createdAt,
         row.lastActiveAt,
         row.idleTimeout ?? null,
-        row.maxLifetime ?? null,
+        row.ttl ?? null,
       ],
     );
   }

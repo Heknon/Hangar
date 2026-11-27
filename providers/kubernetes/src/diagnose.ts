@@ -1,0 +1,223 @@
+import type { DiagnosticEvent, Diagnostics, PodSummary } from "@hangar/protocol";
+import type { KubeObject } from "./kube.ts";
+import { MAIN } from "./manifests.ts";
+import type { Observed } from "./status.ts";
+
+interface ContainerStateObject {
+  waiting?: { reason?: string; message?: string };
+  running?: { startedAt?: string };
+  terminated?: { exitCode?: number; signal?: number; reason?: string; message?: string };
+}
+interface ContainerStatus {
+  name: string;
+  ready?: boolean;
+  started?: boolean;
+  restartCount?: number;
+  image?: string;
+  state?: ContainerStateObject;
+  lastState?: ContainerStateObject;
+}
+interface PodStatus {
+  phase?: string;
+  reason?: string;
+  message?: string;
+  qosClass?: string;
+  startTime?: string;
+  conditions?: { type: string; status: string; reason?: string; message?: string }[];
+  initContainerStatuses?: ContainerStatus[];
+  containerStatuses?: ContainerStatus[];
+}
+interface PodSpec {
+  nodeName?: string;
+  containers?: { name: string; image?: string; resources?: { limits?: Record<string, string>; requests?: Record<string, string> } }[];
+  initContainers?: { name: string; image?: string }[];
+}
+
+/** A core/v1 Event, as the API returns it. */
+export interface KubeEvent {
+  type?: string;
+  reason?: string;
+  message?: string;
+  involvedObject?: { kind?: string; name?: string };
+  count?: number;
+  lastTimestamp?: string;
+  eventTime?: string;
+  firstTimestamp?: string;
+  series?: { count?: number; lastObservedTime?: string };
+}
+
+/** What the provider gathered about an unhealthy environment. */
+export interface Gathered {
+  pod?: KubeObject | undefined;
+  pvc?: KubeObject | undefined;
+  events: DiagnosticEvent[];
+  logs: Diagnostics["logs"];
+  /** The Sandbox finished: agent-sandbox will not recreate the pod. */
+  final: boolean;
+}
+
+const podStatus = (pod: KubeObject | undefined) => (pod?.status ?? {}) as PodStatus;
+const podSpec = (pod: KubeObject | undefined) => (pod?.spec ?? {}) as PodSpec;
+
+export function toEvent(event: KubeEvent): DiagnosticEvent {
+  const lastSeen = event.series?.lastObservedTime ?? event.lastTimestamp ?? event.eventTime ?? event.firstTimestamp;
+  const count = event.series?.count ?? event.count;
+  return {
+    type: event.type === "Warning" ? "Warning" : "Normal",
+    reason: event.reason ?? "",
+    message: (event.message ?? "").trim(),
+    object: `${event.involvedObject?.kind ?? "Object"}/${event.involvedObject?.name ?? "?"}`,
+    ...(count === undefined ? {} : { count }),
+    ...(lastSeen ? { lastSeen } : {}),
+  };
+}
+
+export const newestFirst = (events: DiagnosticEvent[]) => [...events].sort((a, b) => (b.lastSeen ?? "").localeCompare(a.lastSeen ?? ""));
+
+const stateOf = (state: ContainerStateObject | undefined) => {
+  if (state?.terminated) {
+    const t = state.terminated;
+    return {
+      state: "terminated" as const,
+      ...(t.reason ? { reason: t.reason } : {}),
+      ...(t.exitCode === undefined ? {} : { exitCode: t.exitCode }),
+      ...(t.signal === undefined ? {} : { signal: t.signal }),
+      ...(t.message ? { message: t.message.trim() } : {}),
+    };
+  }
+  if (state?.waiting) return { state: "waiting" as const, ...(state.waiting.reason ? { reason: state.waiting.reason } : {}), ...(state.waiting.message ? { message: state.waiting.message } : {}) };
+  if (state?.running) return { state: "running" as const };
+  return undefined;
+};
+
+/** A compact summary of the pod's status: no env, volumes or secret references. */
+export function podSummary(pod: KubeObject): PodSummary {
+  const status = podStatus(pod);
+  const container = (init: boolean) => (c: ContainerStatus): PodSummary["containers"][number] => {
+    const last = stateOf(c.lastState);
+    return {
+      name: c.name,
+      init,
+      ready: c.ready === true,
+      ...(c.started === undefined ? {} : { started: c.started }),
+      restartCount: c.restartCount ?? 0,
+      ...(stateOf(c.state) ?? { state: "waiting" as const }),
+      ...(last ? { lastState: last } : {}),
+    };
+  };
+  const node = podSpec(pod).nodeName;
+  return {
+    name: pod.metadata.name,
+    phase: status.phase ?? "Unknown",
+    ...(status.reason ? { reason: status.reason } : {}),
+    ...(status.message ? { message: status.message } : {}),
+    ...(node ? { node } : {}),
+    ...(status.qosClass ? { qosClass: status.qosClass } : {}),
+    conditions: (status.conditions ?? []).map((c) => ({ type: c.type, status: c.status, ...(c.reason ? { reason: c.reason } : {}), ...(c.message ? { message: c.message } : {}) })),
+    containers: [...(status.initContainerStatuses ?? []).map(container(true)), ...(status.containerStatuses ?? []).map(container(false))],
+  };
+}
+
+/** Containers whose logs are worth reading, and whether a previous instance exists. */
+export function logTargets(pod: KubeObject): { container: string; previous: boolean }[] {
+  const status = podStatus(pod);
+  return [...(status.initContainerStatuses ?? []), ...(status.containerStatuses ?? [])].flatMap((c) => {
+    const restarts = c.restartCount ?? 0;
+    const started = !!(c.state?.running || c.state?.terminated);
+    return [...(started ? [{ container: c.name, previous: false }] : []), ...(restarts > 0 ? [{ container: c.name, previous: true }] : [])];
+  });
+}
+
+const ADMISSION = /is forbidden|exceeded quota|violates PodSecurity|security context constraint|admission webhook .* denied|LimitRange|must be less than or equal to/i;
+const HARD_PULL = /not found|manifest unknown|repository does not exist|name unknown|no such host|invalid reference/i;
+const EVICTION_HINT: Record<string, string> = {
+  "ephemeral-storage": "set hostRequirements.storage (an ephemeral-storage request), or use a persistent disk",
+  memory: "raise hostRequirements.memory",
+  pid: "reduce the number of processes, or ask the operator for a higher pid limit",
+};
+
+const withState = (observed: Observed, gathered: Gathered, hard: boolean) => (hard || gathered.final ? "failed" : observed.state === "failed" ? "provisioning" : observed.state);
+
+function evictionMessage(message: string): string {
+  const resource = /low on resource: ([a-z-]+)/i.exec(message)?.[1];
+  const hint = resource ? EVICTION_HINT[resource] : undefined;
+  return `${message.trim()}${hint ? ` — ${hint}` : ""}`;
+}
+
+/** Pick the most specific cause from the pod, PVC and events, and say it in one line. */
+export function explain(observed: Observed, gathered: Gathered): Observed {
+  const { pod, pvc, events } = gathered;
+  const status = podStatus(pod);
+  const spec = podSpec(pod);
+  const warnings = events.filter((e) => e.type === "Warning");
+  const keep = (phase: string, message: string, hard = false): Observed => ({ state: withState(observed, gathered, hard), phase, message });
+
+  if (pod && status.phase === "Failed") {
+    const reason = status.reason ?? "";
+    const message = status.message ?? `pod failed (${reason || "no reason given"})`;
+    if (reason === "Evicted") return keep("evicted", evictionMessage(message));
+    if (/^Out(of|Of)(memory|cpu)/i.test(reason)) return keep("node-resources", `${reason}: ${message}`);
+    if (reason === "UnexpectedAdmissionError") return keep("admission", `${reason}: ${message}`);
+    if (/NodeLost|Shutdown|Terminated/i.test(reason)) return keep("node-lost", `${reason}: ${message}`);
+  }
+  const disruption = status.conditions?.find((c) => c.type === "DisruptionTarget" && c.status === "True");
+  if (disruption) {
+    const phase = disruption.reason === "PreemptionByScheduler" ? "preempted" : disruption.reason === "DeletionByTaintManager" ? "node-lost" : "evicted";
+    return keep(phase, `${disruption.reason ?? "Disrupted"}: ${disruption.message ?? "the pod is being terminated"}`);
+  }
+
+  if (!pod) {
+    const denied = warnings.find((e) => ADMISSION.test(e.message));
+    if (denied) return { state: "failed", phase: "admission", message: denied.message };
+  }
+
+  const scheduled = status.conditions?.find((c) => c.type === "PodScheduled");
+  if (pvc && (pvc.status as { phase?: string } | undefined)?.phase === "Pending" && !(status.phase === "Running")) {
+    const why = warnings.find((e) => e.object === `PersistentVolumeClaim/${pvc.metadata.name}`)?.message;
+    return keep("disk", `PVC ${pvc.metadata.name} is Pending${why ? `: ${why}` : ": waiting for a volume"}`);
+  }
+  if (pod && !spec.nodeName && scheduled?.status === "False") {
+    const why = scheduled.message ?? warnings.find((e) => e.reason === "FailedScheduling")?.message ?? "no node can run the pod";
+    return keep("unschedulable", why);
+  }
+
+  const containers = [...(status.initContainerStatuses ?? []).map((c) => ({ c, init: true })), ...(status.containerStatuses ?? []).map((c) => ({ c, init: false }))];
+  for (const { c, init } of containers) {
+    const waiting = c.state?.waiting;
+    const image = c.image ?? [...(spec.initContainers ?? []), ...(spec.containers ?? [])].find((s) => s.name === c.name)?.image ?? "the image";
+    if (waiting?.reason === "ImagePullBackOff" || waiting?.reason === "ErrImagePull") {
+      const failure = warnings.find((e) => e.reason === "Failed" && /pull/i.test(e.message))?.message ?? waiting.message ?? "";
+      const detail = failure.split(": ").at(-1)?.trim();
+      const message = `Back-off pulling image ${image}${detail && !/^Back-off pulling/.test(failure) ? `: ${detail}` : ""}`;
+      return keep("image-pull", message, waiting.reason === "ImagePullBackOff" && HARD_PULL.test(failure));
+    }
+    if (waiting?.reason === "InvalidImageName" || waiting?.reason === "ErrImageNeverPull") {
+      return keep("image", `${waiting.reason}: ${waiting.message ?? image}`, true);
+    }
+    if (waiting?.reason && /^(CreateContainerConfigError|CreateContainerError|RunContainerError)$/.test(waiting.reason)) {
+      return keep("config", `${waiting.reason}: ${waiting.message ?? ""}`.trim(), true);
+    }
+    const oom = [c.state?.terminated, c.lastState?.terminated].find((t) => t?.reason === "OOMKilled");
+    if (oom) {
+      const looping = waiting?.reason === "CrashLoopBackOff";
+      const limit = spec.containers?.find((s) => s.name === c.name)?.resources?.limits?.memory;
+      const restarts = c.restartCount ? ` (${c.restartCount} restart${c.restartCount === 1 ? "" : "s"})` : "";
+      return keep(
+        "out-of-memory",
+        `${c.name} was OOMKilled (exit ${oom.exitCode ?? 137})${restarts} ${limit ? `at its ${limit} memory limit` : "with no memory limit; the node ran out"} — raise hostRequirements.memory`,
+        looping,
+      );
+    }
+    if (waiting?.reason === "CrashLoopBackOff") {
+      const lastLine = gathered.logs.find((l) => l.source === `${pod!.metadata.name}/${c.name} (previous)`)?.lines.filter((l) => l.trim()).at(-1);
+      const code = c.lastState?.terminated?.exitCode ?? "?";
+      const who = c.name === MAIN ? "hangar-init" : c.name;
+      return keep(init ? "bundle" : "crash-loop", `${who} exited ${code} (restarting)${lastLine ? `: ${lastLine}` : ""}`, true);
+    }
+    if (waiting?.reason === "ContainerCreating" || waiting?.reason === "PodInitializing") {
+      const mount = warnings.find((e) => e.reason === "FailedMount" || e.reason === "FailedAttachVolume");
+      if (mount) return keep("volume", mount.message);
+    }
+  }
+  return observed;
+}

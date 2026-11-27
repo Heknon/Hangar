@@ -1,4 +1,5 @@
 import type { BootstrapReport, State } from "@hangar/protocol";
+import { readyStatus } from "@hangar/provider-kit";
 import type { KubeObject } from "./kube.ts";
 import { MAIN } from "./manifests.ts";
 
@@ -45,7 +46,8 @@ export function observe(anchor: KubeObject, sandbox: KubeObject | undefined, pod
   const finished = condition(sandbox, "Finished");
   if (finished?.status === "True") return { state: "failed", message: finished.message ?? finished.reason ?? "the sandbox pod finished" };
   // A cold pod is Ready only when bootstrap reports ready (readiness probe). Warm pods are also Ready while idle.
-  if (condition(sandbox, "Ready")?.status === "True" && !warm) return { state: "ready" };
+  // bootstrap.json is still read when ready: it says whether every runtime stayed healthy, and when one was last busy.
+  if (condition(sandbox, "Ready")?.status === "True" && !warm) return { state: "ready", ...(pod && !pod.metadata.deletionTimestamp ? { readBootstrap: true } : {}) };
   if (!pod || pod.metadata.deletionTimestamp) return { state: "pending" };
 
   const status = (pod.status ?? {}) as { phase?: string; conditions?: Condition[]; initContainerStatuses?: ContainerStatus[]; containerStatuses?: ContainerStatus[] };
@@ -75,17 +77,20 @@ export function observe(anchor: KubeObject, sandbox: KubeObject | undefined, pod
 
 /** Refine a running container's state with /run/hangar/bootstrap.json (undefined: not written yet). */
 export function withBootstrap(observed: Observed, report: BootstrapReport | undefined, warm: boolean): Observed {
-  if (!report) return { state: "bootstrapping", phase: "inputs" };
+  const probedReady = observed.state === "ready";
+  if (!report) return probedReady ? { state: "ready" } : { state: "bootstrapping", phase: "inputs" };
   if (report.state === "failed") {
     const tail = report.log.slice(-5).join("\n");
     return { state: "failed", ...(report.step ? { phase: report.step } : {}), message: [report.message ?? "bootstrap failed", tail].filter(Boolean).join("\n") };
   }
   // A warm pod is ready once bootstrap says so; a cold one waits for the readiness probe to catch up.
-  if (report.state === "ready") return warm ? { state: "ready" } : { state: "bootstrapping", phase: "runtimes" };
+  if (report.state === "ready") return warm || probedReady ? readyStatus(report) : { state: "bootstrapping", phase: "runtimes" };
   return { state: "bootstrapping", phase: report.step ?? observed.phase ?? "init", ...(report.message ? { message: report.message } : {}) };
 }
 
 export function lastActiveAt(...objects: (KubeObject | undefined)[]): string | undefined {
-  const times = objects.flatMap((o) => [o?.metadata.creationTimestamp, ...conditions(o).map((c) => c.lastTransitionTime)]).filter((t): t is string => !!t);
+  const times = objects
+    .flatMap((o) => [o?.metadata.creationTimestamp, (o?.status as { startTime?: string } | undefined)?.startTime, ...conditions(o).map((c) => c.lastTransitionTime)])
+    .filter((t): t is string => !!t);
   return times.sort().at(-1);
 }

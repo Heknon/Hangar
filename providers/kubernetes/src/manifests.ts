@@ -87,7 +87,8 @@ function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
     hostRequirements: spec.hostRequirements ?? {},
     workspaceFolder: spec.workspaceFolder ?? "/workspace",
     remoteUser: spec.remoteUser,
-    persistent: hangar.lifecycle?.persistent === true,
+    // Persistent unless the spec opts out: an idle stop must not wipe the workspace and the harness's state.
+    persistent: hangar.lifecycle?.persistent !== false,
     network: profileName,
   };
 }

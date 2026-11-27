@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { HangarError, Policy, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
 import { parseOrThrow } from "./parse.ts";
-import { globAny, parseSize } from "./util.ts";
+import { globAny, parseDuration, parseSize } from "./util.ts";
 
 export function loadPolicy(path: string): Policy {
   return parsePolicyText(readFileSync(path, "utf8"), path);
@@ -118,12 +118,34 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
     if (!globAny(policy.runtimes.allow, runtime.name)) deny("runtimes", `runtime ${runtime.name} is not allowed by policy`);
   }
 
+  const lifecycle = lifecycleWithin(hangar.lifecycle ?? {}, policy);
+  if (Object.keys(lifecycle).length) hangar.lifecycle = lifecycle;
+
   const hostRequirements = clampResources(spec.hostRequirements ?? {}, policy.limits.perEnv);
   return {
     ...spec,
     ...(Object.keys(hostRequirements).length ? { hostRequirements } : {}),
     customizations: { ...spec.customizations, hangar },
   };
+}
+
+type Lifecycle = NonNullable<ResolvedSpec["customizations"]["hangar"]["lifecycle"]>;
+
+/** Fill the operator's default durations, clamp to the caps, then re-check ttl > idleTimeout across layers. */
+function lifecycleWithin(requested: Lifecycle, policy: Policy): Lifecycle {
+  const out = { ...requested };
+  const { defaultIdleTimeout, defaultTtl } = policy.lifecycle;
+  const { maxIdleTimeout, maxTtl } = policy.limits.perEnv;
+  if (defaultIdleTimeout && out.idleTimeout === undefined) out.idleTimeout = defaultIdleTimeout;
+  if (defaultTtl && out.ttl === undefined) out.ttl = defaultTtl;
+  if (maxIdleTimeout && (!out.idleTimeout || parseDuration(out.idleTimeout) > parseDuration(maxIdleTimeout))) out.idleTimeout = maxIdleTimeout;
+  if (maxTtl && (!out.ttl || parseDuration(out.ttl) > parseDuration(maxTtl))) out.ttl = maxTtl;
+  if (out.idleTimeout && out.ttl && parseDuration(out.ttl) <= parseDuration(out.idleTimeout)) {
+    throw new HangarError("invalid_spec", `lifecycle.ttl (${out.ttl}) must be longer than lifecycle.idleTimeout (${out.idleTimeout})`, {
+      path: "customizations.hangar.lifecycle.ttl",
+    });
+  }
+  return out;
 }
 
 function clampResources(

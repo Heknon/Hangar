@@ -1,8 +1,15 @@
+import { existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
+
+const CRASH_MARKER = "/tmp/hangar-echo-crash";
+if (existsSync(CRASH_MARKER)) {
+  process.stderr.write("echo: crashing on request\n");
+  process.exit(7);
+}
 
 const IDENTITY = ["HANGAR_ENV_ID", "HANGAR_OWNER", "HANGAR_ASSERTION_ISSUER", "HANGAR_ASSERTION_JWKS_URL"];
 
@@ -11,6 +18,17 @@ const server = createServer((request, response) => {
     const env = Object.fromEntries(IDENTITY.filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ env, headers: { user: request.headers["x-hangar-user"] ?? null } }));
+    return;
+  }
+  // Test hooks: act busy (the harness side of the activity contract), or crash to exercise degraded runtimes.
+  if (request.url === "/hangar-busy" && process.env.HANGAR_ACTIVITY_FILE) {
+    writeFileSync(process.env.HANGAR_ACTIVITY_FILE, `${new Date().toISOString()}\n`);
+  }
+  if (request.url === "/hangar-crash") {
+    writeFileSync(CRASH_MARKER, "");
+    response.end("bye\n");
+    process.stderr.write("echo: crashing on request\n");
+    setTimeout(() => process.exit(7), 50);
     return;
   }
   response.writeHead(200, { "content-type": "text/plain" });

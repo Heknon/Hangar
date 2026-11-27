@@ -24,8 +24,8 @@ export interface ExecResult {
 }
 
 export interface KubeClient {
-  /** JSON request against the API. Resolves to `undefined` on 404 when `allow404` is set. */
-  request<T = KubeObject>(method: string, path: string, body?: unknown, options?: { allow404?: boolean; contentType?: string }): Promise<T>;
+  /** JSON request against the API (`raw`: the body as text, e.g. pod logs). Resolves to `undefined` on 404 when `allow404` is set. */
+  request<T = KubeObject>(method: string, path: string, body?: unknown, options?: { allow404?: boolean; contentType?: string; raw?: boolean }): Promise<T>;
   exec(namespace: string, pod: string, container: string, command: string[], stdin?: string): Promise<ExecResult>;
 }
 
@@ -195,6 +195,7 @@ export function kubeClient(auth: KubeAuth | (() => KubeAuth)): KubeClient {
             const status = res.statusCode ?? 0;
             if (status === 404 && options.allow404) return resolve(undefined as never);
             if (status >= 300) return reject(apiError(status, text, method, path));
+            if (options.raw) return resolve(text as never);
             try {
               resolve((text ? JSON.parse(text) : {}) as never);
             } catch {

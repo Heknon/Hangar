@@ -135,20 +135,47 @@ function targetUrl(upstream: URL, rest: string): URL {
 
 const send = (url: URL) => (url.protocol === "https:" ? httpsRequest : httpRequest);
 
-function errorResponse(res: ServerResponse, error: HangarError): void {
+/**
+ * Marks responses the gateway wrote itself, so clients can tell "renew the Hangar token" (401
+ * `token-rejected`) and "wake the environment" (502 `upstream-unavailable`) from the app's own errors.
+ */
+export const GATEWAY_HEADER = "x-hangar-gateway";
+export type GatewayVerdict = "token-rejected" | "upstream-unavailable";
+
+const verdictOf = (error: HangarError): GatewayVerdict | undefined =>
+  error.code === "unauthorized" ? "token-rejected" : error.code === "backend_unavailable" ? "upstream-unavailable" : undefined;
+
+function gatewayHeaders(req: IncomingMessage, error: HangarError): { status: number; headers: Record<string, string> } {
+  const verdict = verdictOf(error);
+  const origin = req.headers.origin;
+  return {
+    status: verdict === "upstream-unavailable" ? 502 : error.httpStatus,
+    headers: {
+      "content-type": "application/json",
+      ...(verdict ? { [GATEWAY_HEADER]: verdict } : {}),
+      // Readable from browser apps on other origins; the body is only the gateway's own error.
+      "access-control-allow-origin": origin ?? "*",
+      ...(origin ? { "access-control-allow-credentials": "true", vary: "Origin" } : {}),
+      "access-control-expose-headers": "X-Hangar-Gateway",
+    },
+  };
+}
+
+function errorResponse(req: IncomingMessage, res: ServerResponse, error: HangarError): void {
   if (res.headersSent) {
     res.destroy();
     return;
   }
-  res.writeHead(error.httpStatus, { "content-type": "application/json" });
+  const { status, headers } = gatewayHeaders(req, error);
+  res.writeHead(status, headers);
   res.end(JSON.stringify({ error: error.toBody() }));
 }
 
-function socketError(socket: Duplex, error: HangarError): void {
+function socketError(req: IncomingMessage, socket: Duplex, error: HangarError): void {
   const body = JSON.stringify({ error: error.toBody() });
-  socket.end(
-    `HTTP/1.1 ${error.httpStatus} ${error.code}\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`,
-  );
+  const { status, headers } = gatewayHeaders(req, error);
+  const lines = Object.entries({ ...headers, "content-length": String(Buffer.byteLength(body)), connection: "close" }).map(([k, v]) => `${k}: ${v}`);
+  socket.end(`HTTP/1.1 ${status} ${error.code}\r\n${lines.join("\r\n")}\r\n\r\n${body}`);
 }
 
 /** A stateless reverse proxy for environment runtimes, authorized by the broker's short-lived JWTs. */
@@ -193,14 +220,14 @@ export function createGateway(options: GatewayOptions): Gateway {
       if (req.url === "/healthz") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end('{"ok":true}');
-      } else errorResponse(res, new HangarError("not_found", "no such route"));
+      } else errorResponse(req, res, new HangarError("not_found", "no such route"));
       return;
     }
     let verified: Verified;
     try {
       verified = await verify(req, route);
     } catch (error) {
-      errorResponse(res, HangarError.wrap(error));
+      errorResponse(req, res, HangarError.wrap(error));
       return;
     }
     active.add(route.envId);
@@ -216,19 +243,19 @@ export function createGateway(options: GatewayOptions): Gateway {
       res.writeHead(upstreamRes.statusCode ?? 502, headers);
       upstreamRes.pipe(res);
     });
-    upstreamReq.on("error", (error) => errorResponse(res, new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`)));
+    upstreamReq.on("error", (error) => errorResponse(req, res, new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`)));
     req.pipe(upstreamReq);
   };
 
   const onUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on("error", () => socket.destroy());
     const route = routeOf(req, options.hostSuffix);
-    if (!route) return socketError(socket, new HangarError("not_found", "no such route"));
+    if (!route) return socketError(req, socket, new HangarError("not_found", "no such route"));
     let verified: Verified;
     try {
       verified = await verify(req, route);
     } catch (error) {
-      return socketError(socket, HangarError.wrap(error));
+      return socketError(req, socket, HangarError.wrap(error));
     }
     active.add(route.envId);
     const target = targetUrl(verified.upstream, verified.rest);
@@ -258,7 +285,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       socket.write(`${lines.join("\r\n")}\r\n\r\n`);
       upstreamRes.pipe(socket);
     });
-    upstreamReq.on("error", (error) => socketError(socket, new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`)));
+    upstreamReq.on("error", (error) => socketError(req, socket, new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`)));
     upstreamReq.end();
   };
 

@@ -39,8 +39,8 @@ describe("runtime manifests", () => {
 
   it("substitutes ${VAR} in start.env from the runtime env", () => {
     const entry = loadRuntimes(shipped).get("t3-server")!;
-    const env = runtimeEnv(entry, { env: { HOME: "/home/dev", PATH: "/bin" }, bundleHome: "/opt/hangar" });
-    expect(env).toMatchObject({ PORT: "3773", HOST: "0.0.0.0", HANGAR_HOME: "/opt/hangar", T3CODE_HOME: "/home/dev/.t3", T3CODE_PORT: "3773", T3CODE_HOST: "0.0.0.0" });
+    const env = runtimeEnv(entry, { env: { HOME: "/home/dev", PATH: "/bin" }, bundleHome: "/opt/hangar", activityDir: "/run/hangar/activity" });
+    expect(env).toMatchObject({ HANGAR_ACTIVITY_FILE: "/run/hangar/activity/t3-server", PORT: "3773", HOST: "0.0.0.0", HANGAR_HOME: "/opt/hangar", T3CODE_HOME: "/home/dev/.t3", T3CODE_PORT: "3773", T3CODE_HOST: "0.0.0.0" });
   });
 });
 

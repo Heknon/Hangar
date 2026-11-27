@@ -123,6 +123,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
       }
       ensureOwnedDir(user.home, user);
       ensureOwnedDir(workspace, user);
+      chownSync(paths.activity, user.uid, user.gid);
       chownSync(paths.secrets, user.uid, user.gid);
       for (const name of Object.keys(inputs.secrets)) chownSync(join(paths.secrets, name), user.uid, user.gid);
       if (withAgents && existsSync("/etc")) {
@@ -197,6 +198,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
       kind: runtime.manifest.kind,
       ...(runtime.manifest.port === undefined ? {} : { port: runtime.manifest.port }),
       healthy: runtime.healthy,
+      ...(runtime.healthy || runtime.lastError === undefined ? {} : { error: runtime.lastError }),
     }));
   let ready = false;
   await step("runtimes", async (log) => {
@@ -213,6 +215,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
         user: identity,
         bundleHome: paths.home,
         logDir: paths.logs,
+        activityDir: paths.activity,
         onChange: () => ready && reporter.runtimes(statuses()),
       });
       runtime.start();

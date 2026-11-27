@@ -37,7 +37,7 @@ import {
   specHash,
   validateSpec,
 } from "@hangar/core";
-import { cliClient, httpClient, type ProviderClient } from "@hangar/provider-kit";
+import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
@@ -79,6 +79,7 @@ export interface BrokerOptions {
   /** Builds API clients for user-defined clusters. */
   kubeClient?: (auth: KubeAuth) => KubeClient;
   fetch?: typeof fetch;
+  log?: (line: string) => void;
 }
 
 function providerClients(config: BrokerConfig): Record<string, ProviderClient> {
@@ -125,6 +126,7 @@ export class Broker {
   readonly #audited: Audited;
   readonly #now: () => number;
   readonly #env: NodeJS.ProcessEnv;
+  readonly #log: (line: string) => void;
 
   constructor(options: BrokerOptions, store: Store, signer: Signer) {
     const { config } = options;
@@ -136,6 +138,7 @@ export class Broker {
     this.#audit = options.audit ?? fileAuditLog(join(config.dataDir, "audit.jsonl"));
     this.#now = options.now ?? Date.now;
     this.#env = options.env ?? process.env;
+    this.#log = options.log ?? ((line) => process.stderr.write(`[hangar-broker] ${line}\n`));
     this.#audited = auditor(this.#audit, this.#now);
     const common = { store, config, audited: this.#audited, now: this.#now };
     this.accounts = new Accounts({
@@ -254,7 +257,7 @@ export class Broker {
         createdAt: at,
         lastActiveAt: at,
         idleTimeout: lifecycle?.idleTimeout,
-        maxLifetime: lifecycle?.maxLifetime,
+        ttl: lifecycle?.ttl,
       });
       await this.templates.countUse(layers);
       const row = (await this.store.findByRequest(user.id, requestId))!;
@@ -483,22 +486,50 @@ export class Broker {
     return this.store.touch(envIds, new Date(this.#now()).toISOString());
   }
 
-  /** Stop environments past their idle timeout or max lifetime. Returns the envIds stopped. */
+  /**
+   * Stop environments idle past `idleTimeout` and delete those inactive past `ttl`. Activity is the later
+   * of the stored `lastActiveAt` (gateway, connect, start) and the provider's (a runtime busy with an
+   * agent turn), so each candidate's provider is asked first; unreachable means skip, never act on a guess.
+   * Returns the envIds stopped or deleted.
+   */
   async reap(): Promise<string[]> {
     const now = this.#now();
-    const stopped: string[] = [];
+    const acted: string[] = [];
     await this.accounts.cleanup().catch(() => undefined);
     for (const row of await this.store.liveEnvs()) {
-      if (!ACTIVE.has(row.state)) continue;
-      const idle = row.idleTimeout && now - Date.parse(row.lastActiveAt) > parseDuration(row.idleTimeout);
-      const expired = row.maxLifetime && now - Date.parse(row.createdAt) > parseDuration(row.maxLifetime);
-      if (!idle && !expired) continue;
-      await this.stop("system", row.envId).then(
-        () => stopped.push(row.envId),
-        () => undefined,
-      );
+      const idleMs = row.idleTimeout && ACTIVE.has(row.state) ? parseDuration(row.idleTimeout) : undefined;
+      const ttlMs = row.ttl ? parseDuration(row.ttl) : undefined;
+      const quietFor = (at: string) => now - Date.parse(at);
+      const over = (at: string, limit: number | undefined) => limit !== undefined && quietFor(at) > limit;
+      if (!over(row.lastActiveAt, idleMs) && !over(row.lastActiveAt, ttlMs)) continue;
+
+      let reported: Status;
+      try {
+        reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
+      } catch (error) {
+        this.#log(`reaper: skipping ${row.envId}: its provider did not answer status: ${HangarError.wrap(error).message}`);
+        continue;
+      }
+      // A stopped environment's provider only knows when it stopped; its clock runs from the last activity.
+      const lastActiveAt = ACTIVE.has(reported.state) ? (latest(row.lastActiveAt, reported.lastActiveAt) ?? row.lastActiveAt) : row.lastActiveAt;
+      if (lastActiveAt !== row.lastActiveAt) await this.store.touch([row.envId], lastActiveAt);
+
+      if (over(lastActiveAt, ttlMs)) {
+        await this.#verb("system", "reap.ttl", row.envId, async () => {
+          await (await this.providers.forEnv(row)).call("delete", { envId: row.envId });
+          await this.store.setState(row.envId, "deleted");
+        }).then(
+          () => acted.push(row.envId),
+          (error: unknown) => this.#log(`reaper: deleting ${row.envId} failed: ${HangarError.wrap(error).message}`),
+        );
+      } else if (over(lastActiveAt, idleMs) && ACTIVE.has(reported.state)) {
+        await this.stop("system", row.envId).then(
+          () => acted.push(row.envId),
+          (error: unknown) => this.#log(`reaper: stopping ${row.envId} failed: ${HangarError.wrap(error).message}`),
+        );
+      }
     }
-    return stopped;
+    return acted;
   }
 
   #gatewayUrl(envId: string, runtime: string): string {
@@ -555,7 +586,7 @@ export class Broker {
 
   async #view(row: EnvRow): Promise<Environment> {
     if (row.state === "deleted") return this.#toEnvironment(row, { state: "deleted" });
-    let status: Pick<Status, "state" | "phase" | "message">;
+    let status: Pick<Status, "state" | "phase" | "message" | "diagnostics"> & { lastActiveAt?: string };
     try {
       status = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
     } catch (error) {
@@ -570,15 +601,18 @@ export class Broker {
     if (state !== row.state) await this.store.setState(row.envId, state);
   }
 
-  #toEnvironment(row: EnvRow, status: Pick<Status, "state" | "phase" | "message">): Environment & { spec: ResolvedSpec } {
+  #toEnvironment(row: EnvRow, status: Pick<Status, "state" | "phase" | "message" | "diagnostics"> & { lastActiveAt?: string }): Environment & { spec: ResolvedSpec } {
+    // A busy runtime counts as activity: show the later of the broker's and the provider's clocks while it runs.
+    const lastActiveAt = (ACTIVE.has(status.state) ? latest(row.lastActiveAt, status.lastActiveAt) : undefined) ?? row.lastActiveAt;
     return {
       envId: row.envId,
       owner: row.owner,
       state: status.state,
       ...(status.phase ? { phase: status.phase } : {}),
       ...(status.message ? { message: status.message } : {}),
+      ...(status.diagnostics ? { diagnostics: status.diagnostics } : {}),
       createdAt: row.createdAt,
-      lastActiveAt: row.lastActiveAt,
+      lastActiveAt,
       specHash: row.specHash,
       labels: row.labels,
       runtimes: row.runtimes,

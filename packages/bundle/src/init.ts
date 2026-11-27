@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HangarError } from "@hangar/protocol";
+import { ACTIVITY_POLL_MS, pollActivity } from "./activity.ts";
 import { bootstrap, StepFailed } from "./bootstrap.ts";
 import { parseInputs, type Inputs } from "./inputs.ts";
 import { bundlePaths } from "./paths.ts";
@@ -50,7 +51,8 @@ async function waitForInputs(path: string): Promise<Inputs> {
 }
 
 async function main(): Promise<void> {
-  for (const dir of [paths.run, paths.logs]) mkdirSync(dir, { recursive: true });
+  for (const dir of [paths.run, paths.logs, paths.activity]) mkdirSync(dir, { recursive: true });
+  pollActivity({ dir: paths.activity, onActive: (at) => reporter.activity(at), intervalMs: Number(process.env.HANGAR_ACTIVITY_POLL_MS ?? ACTIVITY_POLL_MS) });
   reporter.step("inputs");
   let inputs: Inputs;
   try {

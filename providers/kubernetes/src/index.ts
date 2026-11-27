@@ -1,6 +1,17 @@
-import { BootstrapReport, HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type ResolvedSpec, type RuntimeRequest, type Status } from "@hangar/protocol";
+import {
+  BootstrapReport,
+  HangarError,
+  OPTIONAL_FIELDS,
+  REQUIRED_FIELDS,
+  type DiagnosticEvent,
+  type Diagnostics,
+  type ResolvedSpec,
+  type RuntimeRequest,
+  type Status,
+} from "@hangar/protocol";
 import { sha256 } from "@hangar/core";
-import { defineProvider, type Provider } from "@hangar/provider-kit";
+import { boundDiagnostics, defineProvider, latest, MAX_LOG_LINES, type Provider } from "@hangar/provider-kit";
+import { explain, logTargets, newestFirst, podSummary, toEvent, type KubeEvent } from "./diagnose.ts";
 import { parseConfig, type KubernetesConfig, type KubernetesConfigInput } from "./config.ts";
 import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";
 import {
@@ -27,7 +38,7 @@ import {
   type EnvIdentity,
   type InputsFile,
 } from "./manifests.ts";
-import { lastActiveAt, observe, withBootstrap, type Observed } from "./status.ts";
+import { conditions, lastActiveAt, observe, withBootstrap, type Observed } from "./status.ts";
 
 export { parseConfig, loadConfig, KubernetesConfig, OPENSHIFT_DEFAULTS, type KubernetesConfigInput } from "./config.ts";
 export { kubeAuthFromValues, kubeClient, loadKubeAuth, parseKubeconfig, type KubeAuth, type KubeAuthValues, type KubeClient, type KubeObject } from "./kube.ts";
@@ -36,6 +47,10 @@ export { SANDBOX_API } from "./manifests.ts";
 const VERSION = "0.1.0";
 const MERGE = { contentType: "application/merge-patch+json" };
 const SUPPORTED: string[] = [...REQUIRED_FIELDS];
+/** Pending or provisioning longer than this is worth explaining. */
+const SLOW_MS = 20_000;
+/** Diagnostics are a handful of API calls; reuse them across the console's once-a-second polls. */
+const DIAGNOSTICS_TTL_MS = 5_000;
 
 interface Env {
   envId: string;
@@ -49,12 +64,15 @@ export interface KubernetesProviderOptions {
   config: KubernetesConfigInput | KubernetesConfig;
   /** Defaults to credentials from the config's kubeconfig or the in-cluster service account. */
   client?: KubeClient;
+  now?: () => number;
 }
 
 export function kubernetesProvider(options: KubernetesProviderOptions): Provider {
   const config = parseConfig(options.config);
   const kube = options.client ?? kubeClient(() => loadKubeAuth({ ...(config.kubeconfig ? { kubeconfig: config.kubeconfig } : {}), ...(config.context ? { context: config.context } : {}) }));
   const ns = config.namespace;
+  const now = options.now ?? Date.now;
+  const diagnosticsCache = new Map<string, { at: number; key: string; value: { observed: Observed; diagnostics: Diagnostics } }>();
 
   const get = (path: string) => kube.request(`GET`, path, undefined, { allow404: true }) as Promise<KubeObject | undefined>;
   const remove = (path: string) => kube.request("DELETE", path, { propagationPolicy: "Background" }, { allow404: true });
@@ -128,13 +146,83 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { observed: withBootstrap(observed, report, env.warm), pod, ...(report ? { report } : {}) };
     } catch (error) {
       if (error instanceof HangarError && (error.code === "forbidden" || error.code === "backend_unavailable")) {
+        if (observed.state === "ready") return { observed: { state: "ready" }, pod };
         return { observed: { state: "bootstrapping", phase: "init", message: `cannot read bootstrap state: ${error.message}` }, pod };
       }
       throw error;
     }
   };
 
-  const toStatus = (env: Env, observed: Observed): Status => {
+  const listEvents = async (name: string): Promise<DiagnosticEvent[]> => {
+    const selector = encodeURIComponent(`involvedObject.name=${name}`);
+    const list = await kube.request<{ items?: KubeEvent[] } | undefined>("GET", `/api/v1/namespaces/${ns}/events?fieldSelector=${selector}`, undefined, { allow404: true });
+    return (list?.items ?? []).map(toEvent);
+  };
+  const note = (what: string, error: unknown): DiagnosticEvent => ({
+    type: "Warning",
+    reason: "DiagnosticsUnavailable",
+    message: `cannot read ${what}: ${error instanceof HangarError && error.code === "forbidden" ? "forbidden" : error instanceof Error ? error.message : String(error)}`,
+    object: `Namespace/${ns}`,
+  });
+  const secretValues = async (envId: string): Promise<string[]> => {
+    const secret = await get(`${paths.secrets(ns)}/${inputsSecretName(envId)}`).catch(() => undefined);
+    const data = secret?.data?.["inputs.json"];
+    if (!data) return [];
+    try {
+      return Object.values((JSON.parse(Buffer.from(data, "base64").toString("utf8")) as InputsFile).secrets ?? {});
+    } catch {
+      return [];
+    }
+  };
+
+  /** Events, logs and the pod and PVC status, gathered only for environments that are not healthy. Missing RBAC leaves a note, not an error. */
+  const diagnose = async (env: Env, observed: Observed, pod: KubeObject | undefined): Promise<{ observed: Observed; diagnostics: Diagnostics }> => {
+    const key = JSON.stringify([observed, pod?.status ?? null, env.sandbox?.status ?? null]);
+    const cached = diagnosticsCache.get(env.envId);
+    if (cached && cached.key === key && now() - cached.at < DIAGNOSTICS_TTL_MS) return cached.value;
+
+    const sandboxName = env.sandbox?.metadata.name;
+    const pvcName = sandboxName ? `${DISK}-${sandboxName}` : undefined;
+    const names = [...new Set([env.anchor.metadata.name, sandboxName, pod?.metadata.name, pvcName, inputsSecretName(env.envId)].filter((n): n is string => !!n))];
+    const notes: DiagnosticEvent[] = [];
+    const [eventLists, pvc, secrets] = await Promise.all([
+      Promise.all(names.map(listEvents)).catch((error: unknown) => (notes.push(note("events", error)), [] as DiagnosticEvent[][])),
+      pvcName ? get(`${paths.pvcs(ns)}/${pvcName}`).catch(() => undefined) : undefined,
+      secretValues(env.envId),
+    ]);
+    let logsDenied: unknown;
+    const logs = pod
+      ? await Promise.all(
+          logTargets(pod).map(async ({ container, previous }) => {
+            const query = new URLSearchParams({ container, tailLines: String(MAX_LOG_LINES), ...(previous ? { previous: "true" } : {}) });
+            try {
+              const text = await kube.request<string>("GET", `${paths.pods(ns)}/${pod.metadata.name}/log?${query}`, undefined, { raw: true });
+              return [{ source: `${pod.metadata.name}/${container}${previous ? " (previous)" : ""}`, lines: text.split("\n").filter((line) => line !== "") }];
+            } catch (error) {
+              if (error instanceof HangarError && (error.code === "forbidden" || error.code === "unauthorized")) logsDenied ??= error;
+              return [];
+            }
+          }),
+        ).then((sources) => sources.flat())
+      : [];
+    if (logsDenied) notes.push(note("logs", logsDenied));
+    const events = [...notes, ...newestFirst(eventLists.flat())];
+    const final = conditions(env.sandbox).some((c) => c.type === "Finished" && c.status === "True");
+    const explained = explain(observed, { pod, pvc, events, logs, final });
+    const diagnostics = boundDiagnostics({ ...(pod ? { pod: podSummary(pod) } : {}), events, logs }, secrets);
+    const value = { observed: explained, diagnostics };
+    diagnosticsCache.set(env.envId, { at: now(), key, value });
+    return value;
+  };
+
+  const unhealthy = (env: Env, observed: Observed, pod: KubeObject | undefined) => {
+    if (observed.state === "failed" || observed.phase === "degraded") return true;
+    if (!["pending", "provisioning", "bootstrapping"].includes(observed.state)) return false;
+    const since = Date.parse(lastActiveAt(env.anchor, env.sandbox, pod) ?? "");
+    return Number.isFinite(since) && now() - since > SLOW_MS;
+  };
+
+  const toStatus = (env: Env, observed: Observed, extra: { pod?: KubeObject; report?: BootstrapReport; diagnostics?: Diagnostics } = {}): Status => {
     const created = env.anchor.metadata.creationTimestamp ?? new Date(0).toISOString();
     return {
       envId: env.envId,
@@ -142,14 +230,21 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       state: observed.state,
       ...(observed.phase ? { phase: observed.phase } : {}),
       ...(observed.message ? { message: observed.message } : {}),
+      ...(extra.diagnostics ? { diagnostics: extra.diagnostics } : {}),
       createdAt: created,
-      lastActiveAt: lastActiveAt(env.anchor, env.sandbox) ?? created,
+      lastActiveAt: latest(lastActiveAt(env.anchor, env.sandbox, extra.pod), extra.report?.activeAt) ?? created,
     };
   };
 
   const status = async (envId: string) => {
     const env = await mustFind(envId);
-    return toStatus(env, (await observeEnv(env)).observed);
+    const { observed, pod, report } = await observeEnv(env);
+    if (!unhealthy(env, observed, pod)) {
+      diagnosticsCache.delete(envId);
+      return toStatus(env, observed, { ...(pod ? { pod } : {}), ...(report ? { report } : {}) });
+    }
+    const { observed: explained, diagnostics } = await diagnose(env, observed, pod);
+    return toStatus(env, explained, { ...(pod ? { pod } : {}), ...(report ? { report } : {}), diagnostics });
   };
 
   const setMode = async (env: Env, operatingMode: "Running" | "Suspended") => {

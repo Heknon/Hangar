@@ -48,6 +48,59 @@ export const Labels = z.record(z.string(), z.string());
 export const RuntimeRequest = z.object({ name: z.string().min(1), version: z.string().optional() });
 export type RuntimeRequest = z.infer<typeof RuntimeRequest>;
 
+export const DiagnosticEvent = z.object({
+  type: z.enum(["Normal", "Warning"]),
+  reason: z.string(),
+  message: z.string(),
+  /** `<Kind>/<name>` */
+  object: z.string(),
+  count: z.number().int().optional(),
+  lastSeen: z.string().optional(),
+});
+export type DiagnosticEvent = z.infer<typeof DiagnosticEvent>;
+
+const PodContainerState = z.object({
+  state: z.enum(["running", "waiting", "terminated"]),
+  reason: z.string().optional(),
+  exitCode: z.number().int().optional(),
+  signal: z.number().int().optional(),
+  message: z.string().optional(),
+});
+
+/** A summary of the environment's pod (Kubernetes): derived from its status, never the raw object. */
+export const PodSummary = z.object({
+  name: z.string(),
+  phase: z.string(),
+  reason: z.string().optional(),
+  message: z.string().optional(),
+  node: z.string().optional(),
+  qosClass: z.string().optional(),
+  conditions: z.array(z.object({ type: z.string(), status: z.string(), reason: z.string().optional(), message: z.string().optional() })).default([]),
+  containers: z
+    .array(
+      PodContainerState.extend({
+        name: z.string(),
+        init: z.boolean(),
+        ready: z.boolean(),
+        started: z.boolean().optional(),
+        restartCount: z.number().int(),
+        lastState: PodContainerState.optional(),
+      }),
+    )
+    .default([]),
+});
+export type PodSummary = z.infer<typeof PodSummary>;
+
+/** Why an environment is not healthy. Providers fill it only then, so healthy status stays small. */
+export const Diagnostics = z.object({
+  pod: PodSummary.optional(),
+  /** Newest first, at most 20. */
+  events: z.array(DiagnosticEvent).default([]),
+  /** At most 100 lines per source; `source` is `<pod>/<container>`, with ` (previous)` for the prior instance. */
+  logs: z.array(z.object({ source: z.string(), lines: z.array(z.string()) })).default([]),
+});
+export type Diagnostics = z.infer<typeof Diagnostics>;
+
 export const Status = z.object({
   envId: z.string(),
   owner: z.string(),
@@ -59,6 +112,7 @@ export const Status = z.object({
   specHash: z.string(),
   labels: Labels.default({}),
   runtimes: z.array(RuntimeRequest).default([]),
+  diagnostics: Diagnostics.optional(),
 });
 export type Status = z.infer<typeof Status>;
 

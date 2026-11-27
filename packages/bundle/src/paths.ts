@@ -9,6 +9,7 @@ export function bundlePaths(env: NodeJS.ProcessEnv = process.env) {
     inputs: env.HANGAR_INPUTS ?? join(run, "inputs.json"),
     secrets: join(run, "secrets"),
     logs: join(run, "logs"),
+    activity: join(run, "activity"),
     report: join(run, "bootstrap.json"),
     materialized: join(run, "materialized.json"),
     tmp: join(run, "tmp"),

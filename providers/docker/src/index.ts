@@ -7,6 +7,7 @@ import {
   REQUIRED_FIELDS,
   RuntimeManifest,
   SECRET_REF,
+  type Diagnostics,
   type ParsedRequest,
   type RuntimeRequest,
   type Spec,
@@ -14,7 +15,7 @@ import {
   type Status,
 } from "@hangar/protocol";
 import { parseSize } from "@hangar/core";
-import { defineProvider, type Provider } from "@hangar/provider-kit";
+import { boundDiagnostics, defineProvider, latest, readyStatus, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
 
@@ -227,6 +228,17 @@ export function createArgs(input: {
   ];
 }
 
+/** Docker's own account of a failure, from `docker inspect`, as diagnostic events. */
+export function inspectEvents(info: Inspect): Diagnostics["events"] {
+  const object = `Container/${info.Name.replace(/^\//, "")}`;
+  const at = time(info.State.FinishedAt);
+  const seen = at ? { lastSeen: at } : {};
+  return [
+    ...(info.State.OOMKilled ? [{ type: "Warning" as const, reason: "OOMKilled", message: "the container ran out of memory (raise hostRequirements.memory)", object, ...seen }] : []),
+    ...(info.State.Error ? [{ type: "Warning" as const, reason: "Error", message: info.State.Error, object, ...seen }] : []),
+  ];
+}
+
 /** Map an inspected container (plus bootstrap.json when running) to a protocol state. */
 export function mapState(info: Inspect, report: unknown, logTail: string | undefined): { state: State; phase?: string; message?: string } {
   const s = info.State;
@@ -235,7 +247,7 @@ export function mapState(info: Inspect, report: unknown, logTail: string | undef
       const parsed = BootstrapReport.safeParse(report);
       if (!parsed.success) return { state: "bootstrapping", phase: "init" };
       const r = parsed.data;
-      if (r.state === "ready") return { state: "ready" };
+      if (r.state === "ready") return readyStatus(r);
       if (r.state === "failed") {
         const message = [`${r.step ?? "bootstrap"}: ${r.message ?? "failed"}`, ...r.log.slice(-10)].join("\n");
         return { state: "failed", ...(r.step ? { phase: r.step } : {}), message };
@@ -311,20 +323,29 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const labels = info.Config.Labels ?? {};
     const name = info.Name.replace(/^\//, "");
     let report: unknown;
-    let logTail: string | undefined;
+    let logs: string[] | undefined;
+    const containerLogs = async () => {
+      const r = await run(["logs", "--tail", "100", name]);
+      return `${r.stdout}${r.stderr}`.trimEnd().split("\n").filter(Boolean);
+    };
     if (info.State.Status === "running") {
       const r = await run(["exec", name, "cat", "/run/hangar/bootstrap.json"], { timeoutMs: 15_000 });
       if (r.code === 0) report = parseJson(r.stdout);
     } else if (info.State.Status === "exited") {
-      const r = await run(["logs", "--tail", "20", name]);
-      logTail = `${r.stdout}${r.stderr}`.trim().split("\n").slice(-20).join("\n") || undefined;
+      logs = await containerLogs();
     }
+    const mapped = mapState(info, report, logs?.slice(-20).join("\n") || undefined);
+    const unhealthy = mapped.state === "failed" || mapped.phase === "degraded";
+    if (unhealthy && logs === undefined) logs = await containerLogs();
+    const diagnostics = unhealthy ? boundDiagnostics({ events: inspectEvents(info), logs: logs?.length ? [{ source: `${name}/hangar-init`, lines: logs }] : [] }) : undefined;
     const createdAt = time(labels[LABEL.createdAt]) ?? time(info.Created) ?? new Date(0).toISOString();
-    const active = info.State.Status === "running" ? info.State.StartedAt : info.State.FinishedAt;
+    const activeAt = BootstrapReport.safeParse(report).data?.activeAt;
+    const active = info.State.Status === "running" ? latest(info.State.StartedAt, activeAt) : info.State.FinishedAt;
     return {
       envId: labels[LABEL.envId] ?? "",
       owner: labels[LABEL.owner] ?? "",
-      ...mapState(info, report, logTail),
+      ...mapped,
+      ...(diagnostics && (diagnostics.events.length || diagnostics.logs.length) ? { diagnostics } : {}),
       createdAt,
       lastActiveAt: time(active) ?? time(info.State.StartedAt) ?? createdAt,
       specHash: labels[LABEL.specHash] ?? "",

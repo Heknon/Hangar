@@ -37,8 +37,20 @@ export const BootstrapReport = z.object({
   message: z.string().optional(),
   log: z.array(z.string()).default([]),
   runtimes: z
-    .array(z.object({ name: z.string(), version: z.string(), kind: z.enum(["ws", "ssh", "none"]), port: z.number().optional(), healthy: z.boolean() }))
+    .array(
+      z.object({
+        name: z.string(),
+        version: z.string(),
+        kind: z.enum(["ws", "ssh", "none"]),
+        port: z.number().optional(),
+        healthy: z.boolean(),
+        /** The runtime's last log line while it is unhealthy. */
+        error: z.string().optional(),
+      }),
+    )
     .default([]),
+  /** Newest mtime under /run/hangar/activity: a runtime was busy on a user's behalf (e.g. an agent turn). */
+  activeAt: z.string().optional(),
   updatedAt: z.string(),
 });
 export type BootstrapReport = z.infer<typeof BootstrapReport>;

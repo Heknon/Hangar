@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Duration } from "./spec.ts";
 
 const Glob = z.string();
 
@@ -30,11 +31,20 @@ export const Policy = z.strictObject({
   limits: z
     .strictObject({
       perEnv: z
-        .strictObject({ cpus: z.number().optional(), memory: z.string().optional(), storage: z.string().optional() })
+        .strictObject({
+          cpus: z.number().optional(),
+          memory: z.string().optional(),
+          storage: z.string().optional(),
+          /** Longer lifecycle durations in specs are clamped to these. */
+          maxIdleTimeout: Duration.optional(),
+          maxTtl: Duration.optional(),
+        })
         .default({}),
       perUser: z.strictObject({ running: z.number().default(4), total: z.number().default(20) }).default({ running: 4, total: 20 }),
     })
     .default({ perEnv: {}, perUser: { running: 4, total: 20 } }),
+  /** Applied when the resolved spec sets no lifecycle duration of its own. */
+  lifecycle: z.strictObject({ defaultIdleTimeout: Duration.optional(), defaultTtl: Duration.optional() }).default({}),
   runtime: z
     .strictObject({ isolation: z.enum(["standard", "sandboxed"]).default("standard") })
     .default({ isolation: "standard" }),

@@ -27,7 +27,7 @@ export interface MemoryProviderOptions {
  * A provider with no backend: environments are records whose state advances with time.
  * Used to test the kit, the broker and harnesses, and as the smallest example of a provider.
  */
-export function memoryProvider(options: MemoryProviderOptions = {}): Provider {
+export function memoryProvider(options: MemoryProviderOptions = {}): Provider & { setLastActiveAt(envId: string, at: string): void } {
   const now = options.now ?? Date.now;
   const readyAfter = options.readyAfterMs ?? 300;
   let memory: Store = { envs: {} };
@@ -68,7 +68,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider {
 
   const supported = [...REQUIRED_FIELDS, "forwardPorts"];
 
-  return defineProvider("memory", {
+  const provider = defineProvider("memory", {
     capabilities: () => ({
       provider: { name: "memory", version: "0.1.0" },
       protocols: ["hangar/1"],
@@ -147,4 +147,11 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider {
         .map(view),
     }),
   });
+  /** For tests: what a busy runtime inside the environment would report. */
+  const setLastActiveAt = (envId: string, at: string) => {
+    const store = load();
+    get(store, envId).status.lastActiveAt = at;
+    save(store);
+  };
+  return Object.assign(provider, { setLastActiveAt });
 }

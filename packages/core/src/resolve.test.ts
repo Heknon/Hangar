@@ -151,6 +151,29 @@ limits:
     );
   });
 
+  it("applies lifecycle defaults, clamps to the caps and rejects ttl <= idleTimeout", () => {
+    const capped = parsePolicyText(`apiVersion: hangar/1
+kind: Policy
+images: { allow: ["**"] }
+networkProfiles: { open: { egress: [], default: true } }
+limits: { perEnv: { maxIdleTimeout: 8h, maxTtl: 30d } }
+lifecycle: { defaultIdleTimeout: 2h, defaultTtl: 14d }
+`);
+    const lifecycle = (repo: string) => checkPolicy(resolveSpec({ defaults, repo: parseSpecText(repo) }).spec, capped, ctx).customizations.hangar.lifecycle;
+    expect(lifecycle("{}")).toEqual({ idleTimeout: "2h", ttl: "14d" });
+    expect(lifecycle(`{ "customizations": { "hangar": { "lifecycle": { "idleTimeout": "2d", "ttl": "90d" } } } }`)).toEqual({ idleTimeout: "8h", ttl: "30d" });
+    expect(lifecycle(`{ "customizations": { "hangar": { "lifecycle": { "idleTimeout": "30m", "persistent": false } } } }`)).toEqual({ idleTimeout: "30m", ttl: "14d", persistent: false });
+    expect(() => parseSpecText(`{ "customizations": { "hangar": { "lifecycle": { "idleTimeout": "2h", "ttl": "1h" } } } }`)).toThrow(
+      expect.objectContaining({ code: "invalid_spec", path: "customizations.hangar.lifecycle.ttl" }),
+    );
+    const crossLayer = resolveSpec({
+      defaults,
+      template: { name: "t", spec: parseSpecText(`{ "customizations": { "hangar": { "lifecycle": { "ttl": "1h" } } } }`) },
+      repo: parseSpecText(`{ "customizations": { "hangar": { "lifecycle": { "idleTimeout": "2h" } } } }`),
+    }).spec;
+    expect(code(() => checkPolicy(crossLayer, policy, ctx))).toBe("invalid_spec:customizations.hangar.lifecycle.ttl");
+  });
+
   it("requires stdio commands to be absolute or pinned", () => {
     expect(stdioIdentity("/opt/mcp/gitlab")).toBe("/opt/mcp/gitlab");
     expect(stdioIdentity("npx", ["-y", "@scope/server@1.2.3"])).toBe("npx:@scope/server");

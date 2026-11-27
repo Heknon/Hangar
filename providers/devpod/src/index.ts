@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { join, resolve } from "node:path";
 import { BootstrapReport, HangarError, REQUIRED_FIELDS, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
 import { sha256 } from "@hangar/core";
-import { defineProvider, type Provider } from "@hangar/provider-kit";
+import { defineProvider, latest, readyStatus, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DevpodConfig, type DevpodConfigInput } from "./config.ts";
 import { devcontainerFor, FEATURE_DIR, isLocalFeature } from "./devcontainer.ts";
 import { invocation, lastLines, READ_BOOTSTRAP, runDevpod, sshArgs } from "./devpod.ts";
@@ -34,6 +34,8 @@ interface Observed {
   state: State;
   phase?: string;
   message?: string;
+  /** From bootstrap.json: when a runtime was last busy. */
+  activeAt?: string;
 }
 
 export function devpodProvider(options: { config: DevpodConfigInput | DevpodConfig }): Provider {
@@ -108,7 +110,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
     if (state !== "Running") return { state: "failed", message: `DevPod reports the workspace as ${state ?? "unknown"}` };
     const report = await readBootstrap(envId);
     if (!report) return { state: "bootstrapping", phase: "inputs" };
-    if (report.state === "ready") return { state: "ready" };
+    if (report.state === "ready") return { ...readyStatus(report), ...(report.activeAt ? { activeAt: report.activeAt } : {}) };
     if (report.state === "failed") {
       return { state: "failed", ...(report.step ? { phase: report.step } : {}), message: [report.message ?? "bootstrap failed", ...report.log.slice(-5)].join("\n") };
     }
@@ -117,7 +119,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
 
   const status = async (envId: string): Promise<Status> => {
     const sidecar = mustSidecar(envId);
-    const observed = await observe(envId);
+    const { activeAt, ...observed } = await observe(envId);
     return {
       envId,
       owner: sidecar.owner,
@@ -125,7 +127,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       labels: sidecar.labels,
       runtimes: sidecar.runtimes,
       createdAt: sidecar.createdAt,
-      lastActiveAt: opOf(envId)?.finishedAt ?? sidecar.createdAt,
+      lastActiveAt: latest(opOf(envId)?.finishedAt, activeAt) ?? sidecar.createdAt,
       ...observed,
     };
   };
