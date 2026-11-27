@@ -90,7 +90,23 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     throw new HangarError("not_found", `no route ${method} ${path}`);
   };
 
+  const origins = broker.config.corsOrigins;
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // Harnesses running in a browser call the broker cross-origin. Auth is a bearer token, never a cookie.
+    const origin = req.headers.origin;
+    if (origin && (origins.includes("*") || origins.includes(origin))) {
+      res.setHeader("access-control-allow-origin", origins.includes("*") ? "*" : origin);
+      res.setHeader("vary", "origin");
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+          "access-control-allow-headers": "authorization, content-type",
+          "access-control-max-age": "600",
+        });
+        res.end();
+        return;
+      }
+    }
     try {
       await route(req, res);
     } catch (cause) {

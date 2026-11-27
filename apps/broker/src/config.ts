@@ -61,6 +61,8 @@ export const BrokerConfig = z.strictObject({
   defaultTemplate: z.string().default("default"),
   policy: z.string().optional(),
   gatewaySecret: z.string().min(16),
+  /** Browser origins allowed to call the API (harnesses like T3 Code's web app). Bearer auth only, so "*" is safe. */
+  corsOrigins: z.array(z.string()).default(["*"]),
   reaper: z.strictObject({ intervalSeconds: z.number().positive().default(60) }).default({ intervalSeconds: 60 }),
   runtimes: z.array(RuntimeInfo).default(DEFAULT_RUNTIMES),
   gateway: GatewaySection.optional(),

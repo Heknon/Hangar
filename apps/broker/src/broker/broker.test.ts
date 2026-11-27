@@ -109,6 +109,20 @@ describe("broker over HTTP", () => {
       }),
     ));
 
+  it("answers CORS preflights so browser harnesses can call the API", async () => {
+    const t = await setup();
+    const preflight = await fetch(`${t.url}/v1/environments`, {
+      method: "OPTIONS",
+      headers: { origin: "https://app.example", "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type" },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+    expect(preflight.headers.get("access-control-allow-headers")).toContain("authorization");
+    const list = await fetch(`${t.url}/v1/environments`, { headers: { origin: "https://app.example", authorization: "Bearer nope-nope-nope-nope" } });
+    expect(list.status).toBe(401);
+    expect(list.headers.get("access-control-allow-origin")).toBe("*");
+  });
+
   it("serves discovery, JWKS, hello and templates", async () => {
     const t = await setup();
     const wellKnown = await api(t.url, undefined)("GET", "/.well-known/hangar");
