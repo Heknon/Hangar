@@ -6,7 +6,7 @@ import { parseConfig } from "./config.ts";
 import { FakeKubeApi } from "./fake-api.ts";
 import { kubernetesProvider } from "./index.ts";
 import { kubeClient, parseKubeconfig, type KubeObject } from "./kube.ts";
-import { CLAIM_UID_LABEL, DISK, MAIN, inputsSecretName, networkPolicy, paths, sandbox, sandboxTemplate, service } from "./manifests.ts";
+import { DISK, MAIN, diskClaim, diskName, inputsSecretName, networkPolicy, paths, pod, podSpec, poolName, service, warmPod } from "./manifests.ts";
 import { observe, withBootstrap } from "./status.ts";
 
 const NS = "hangar-envs";
@@ -32,106 +32,92 @@ const spec = (extra: Record<string, unknown> = {}): ResolvedSpec =>
     },
   }).spec;
 
-const id = { envId: "env-abc", owner: "alice", requestId: "req-1", specHash: "sha256:x", labels: { team: "a" }, runtimes: [{ name: "t3-server" }] };
+type PodSpec = Record<string, unknown> & { containers: (Record<string, unknown> & { env: { name: string }[]; readinessProbe: { exec: { command: string[] } } })[]; volumes: Record<string, unknown>[] };
 
 describe("manifests", () => {
-  it("builds the cold-path Sandbox per the bundle contract (persistent by default)", () => {
-    const object = sandbox(id, spec(), config);
-    expect(object.apiVersion).toBe("agents.x-k8s.io/v1beta1");
-    expect(object.metadata).toEqual({
-      name: "hangar-env-abc",
-      namespace: NS,
-      labels: { "hangar.dev/managed": "true", "hangar.dev/env-id": "env-abc", "hangar.dev/owner-hash": expect.stringMatching(/^[0-9a-f]{16}$/) },
-      annotations: {
-        "hangar.dev/owner": "alice",
-        "hangar.dev/request-id": "req-1",
-        "hangar.dev/spec-hash": "sha256:x",
-        "hangar.dev/labels": '{"team":"a"}',
-        "hangar.dev/runtimes": '[{"name":"t3-server"}]',
-      },
-    });
+  it("builds an environment's pod per the bundle contract, its disk a PersistentVolumeClaim", () => {
+    const object = pod("hangar-env-abc", { "hangar.dev/env-id": "env-abc" }, spec(), config, { inputsSecret: "hangar-env-abc-inputs", disk: { claimName: "hangar-env-abc-disk" } });
+    expect(object).toMatchObject({ apiVersion: "v1", kind: "Pod", metadata: { name: "hangar-env-abc", namespace: NS, labels: { "hangar.dev/env-id": "env-abc" } } });
     expect(object.spec).toEqual({
-      operatingMode: "Running",
-      service: false,
-      volumeClaimTemplates: [
-        { metadata: { name: DISK }, spec: { accessModes: ["ReadWriteOnce"], storageClassName: "fast", resources: { requests: { storage: "20000M" } } } },
+      automountServiceAccountToken: false,
+      enableServiceLinks: false,
+      restartPolicy: "Always",
+      terminationGracePeriodSeconds: 10,
+      securityContext: { seccompProfile: { type: "RuntimeDefault" } },
+      initContainers: [
+        {
+          name: "hangar-bundle",
+          image: "registry.internal/hangar-bundle:0.1.0",
+          imagePullPolicy: "IfNotPresent",
+          command: ["/bin/sh", "-c", "cp -R /opt/hangar/. /mnt/hangar/"],
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
+          volumeMounts: [{ name: "hangar-bundle", mountPath: "/mnt/hangar" }],
+        },
       ],
-      podTemplate: {
-        metadata: { labels: { "hangar.dev/managed": "true", "hangar.dev/env-id": "env-abc" } },
-        spec: {
-          automountServiceAccountToken: false,
-          enableServiceLinks: false,
-          terminationGracePeriodSeconds: 10,
-          securityContext: { seccompProfile: { type: "RuntimeDefault" } },
-          initContainers: [
-            {
-              name: "hangar-bundle",
-              image: "registry.internal/hangar-bundle:0.1.0",
-              imagePullPolicy: "IfNotPresent",
-              command: ["/bin/sh", "-c", "cp -R /opt/hangar/. /mnt/hangar/"],
-              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
-              volumeMounts: [{ name: "hangar-bundle", mountPath: "/mnt/hangar" }],
-            },
+      containers: [
+        {
+          name: MAIN,
+          image: "registry.internal/python:3.12",
+          imagePullPolicy: "IfNotPresent",
+          command: ["/opt/hangar/bin/hangar-init"],
+          env: [
+            { name: "LANG", value: "C.UTF-8" },
+            { name: "HANGAR_HOME", value: "/opt/hangar" },
+            { name: "HANGAR_INPUTS", value: "/run/hangar/inputs/inputs.json" },
           ],
-          containers: [
-            {
-              name: MAIN,
-              image: "registry.internal/python:3.12",
-              imagePullPolicy: "IfNotPresent",
-              command: ["/opt/hangar/bin/hangar-init"],
-              env: [
-                { name: "LANG", value: "C.UTF-8" },
-                { name: "HANGAR_HOME", value: "/opt/hangar" },
-                { name: "HANGAR_INPUTS", value: "/run/hangar/inputs/inputs.json" },
-              ],
-              resources: { requests: { cpu: "2", memory: "4000M" }, limits: { cpu: "2", memory: "4000M" } },
-              securityContext: {
-                runAsUser: 0,
-                allowPrivilegeEscalation: false,
-                capabilities: { drop: ["ALL"], add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"] },
-              },
-              readinessProbe: {
-                exec: { command: ["/bin/sh", "-c", `grep -q '"state": *"ready"' /run/hangar/bootstrap.json`] },
-                periodSeconds: 2,
-                failureThreshold: 1,
-              },
-              volumeMounts: [
-                { name: "hangar-bundle", mountPath: "/opt/hangar", readOnly: true },
-                { name: "hangar-run", mountPath: "/run/hangar" },
-                { name: "hangar-inputs", mountPath: "/run/hangar/inputs", readOnly: true },
-                { name: DISK, mountPath: "/workspace", subPath: "workspace" },
-                { name: DISK, mountPath: "/home/dev", subPath: "home" },
-              ],
-            },
-          ],
-          volumes: [
-            { name: "hangar-bundle", emptyDir: {} },
-            { name: "hangar-run", emptyDir: { medium: "Memory" } },
-            { name: "hangar-inputs", secret: { secretName: "hangar-env-abc-inputs", defaultMode: 0o400 } },
+          resources: { requests: { cpu: "2", memory: "4000M" }, limits: { cpu: "2", memory: "4000M" } },
+          securityContext: {
+            runAsUser: 0,
+            allowPrivilegeEscalation: false,
+            capabilities: { drop: ["ALL"], add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"] },
+          },
+          readinessProbe: {
+            exec: { command: ["/bin/sh", "-c", `grep -q '"state": *"ready"' /run/hangar/bootstrap.json`] },
+            periodSeconds: 2,
+            failureThreshold: 1,
+          },
+          volumeMounts: [
+            { name: "hangar-bundle", mountPath: "/opt/hangar", readOnly: true },
+            { name: "hangar-run", mountPath: "/run/hangar" },
+            { name: "hangar-inputs", mountPath: "/run/hangar/inputs", readOnly: true },
+            { name: DISK, mountPath: "/workspace", subPath: "workspace" },
+            { name: DISK, mountPath: "/home/dev", subPath: "home" },
           ],
         },
-      },
+      ],
+      volumes: [
+        { name: "hangar-bundle", emptyDir: {} },
+        { name: "hangar-run", emptyDir: { medium: "Memory" } },
+        { name: "hangar-inputs", secret: { secretName: "hangar-env-abc-inputs", defaultMode: 0o400 } },
+        { name: DISK, persistentVolumeClaim: { claimName: "hangar-env-abc-disk" } },
+      ],
+    });
+    expect(diskClaim("hangar-env-abc-disk", spec(), config, { "hangar.dev/env-id": "env-abc" })).toEqual({
+      apiVersion: "v1",
+      kind: "PersistentVolumeClaim",
+      metadata: { name: "hangar-env-abc-disk", namespace: NS, labels: { "hangar.dev/env-id": "env-abc", "hangar.dev/role": "disk" } },
+      spec: { accessModes: ["ReadWriteOnce"], storageClassName: "fast", resources: { requests: { storage: "20000M" } } },
     });
   });
 
-  it("runs restricted and sandboxed when configured", () => {
+  it("runs restricted and sandboxed when configured, on an emptyDir without a disk", () => {
     const restricted = parseConfig({ ...baseConfig, restricted: true, isolation: "sandboxed", runtimeClassName: "kata" });
-    const pod = (sandbox(id, spec({ remoteUser: undefined, customizations: { hangar: { secrets: ["llm-key"], lifecycle: { persistent: false } } } }), restricted).spec as {
-      podTemplate: { spec: Record<string, unknown> & { containers: Record<string, unknown>[]; volumes: unknown[] } };
-    }).podTemplate.spec;
-    expect(pod.runtimeClassName).toBe("kata");
-    expect(pod.securityContext).toEqual({ runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } });
-    expect(pod.containers[0]!.securityContext).toEqual({
+    const p = podSpec(spec({ remoteUser: undefined }), restricted, { inputsSecret: "s" }) as unknown as PodSpec;
+    expect(p.runtimeClassName).toBe("kata");
+    expect(p.securityContext).toEqual({ runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } });
+    expect(p.containers[0]!.securityContext).toEqual({
       runAsNonRoot: true,
       allowPrivilegeEscalation: false,
       capabilities: { drop: ["ALL"] },
       seccompProfile: { type: "RuntimeDefault" },
     });
-    expect(pod.containers[0]!.env).toContainEqual({ name: "HOME", value: "/home/hangar" });
-    expect(pod.volumes).toContainEqual({ name: DISK, emptyDir: {} });
-    const explicit = sandbox(id, spec({ customizations: { hangar: { secrets: ["llm-key"], lifecycle: { persistent: true } } } }), config).spec as { volumeClaimTemplates?: unknown[] };
-    expect(explicit.volumeClaimTemplates).toHaveLength(1);
-    expect((sandbox(id, spec({ customizations: { hangar: { secrets: ["llm-key"], lifecycle: { persistent: false } } } }), config).spec as { volumeClaimTemplates?: unknown[] }).volumeClaimTemplates).toBeUndefined();
+    expect(p.containers[0]!.env).toContainEqual({ name: "HOME", value: "/home/hangar" });
+    expect(p.volumes).toContainEqual({ name: DISK, emptyDir: {} });
+  });
+
+  it("mounts a sub-directory of a shared disk", () => {
+    const p = podSpec(spec(), config, { disk: { claimName: "shared", subPathPrefix: "envs/env-abc/" } }) as unknown as PodSpec & { containers: { volumeMounts: { subPath?: string }[] }[] };
+    expect(p.containers[0]!.volumeMounts.map((m) => m.subPath).filter(Boolean)).toEqual(["envs/env-abc/workspace", "envs/env-abc/home"]);
   });
 
   it("always lets environments reach the broker's egress CIDRs, whatever the profile", () => {
@@ -172,14 +158,16 @@ describe("manifests", () => {
     });
   });
 
-  it("builds the warm-path SandboxTemplate without per-env inputs", () => {
-    const template = sandboxTemplate("hangar-python-123", "123", spec(), config);
-    const blueprint = template.spec as { networkPolicyManagement: string; podTemplate: { spec: { volumes: { name: string }[]; containers: { env: { name: string }[]; readinessProbe: { exec: { command: string[] } } }[] } } };
-    expect(template.kind).toBe("SandboxTemplate");
-    expect(blueprint.networkPolicyManagement).toBe("Managed");
-    expect(blueprint.podTemplate.spec.volumes.map((v) => v.name)).toEqual(["hangar-bundle", "hangar-run"]);
-    expect(blueprint.podTemplate.spec.containers[0]!.env.map((e) => e.name)).not.toContain("HANGAR_INPUTS");
-    expect(blueprint.podTemplate.spec.containers[0]!.readinessProbe.exec.command[2]).toMatch(/^test ! -e \/run\/hangar\/\.inputs-delivered \|\| grep/);
+  it("builds warm pods without per-env inputs, labelled with their pool, each with its own disk", () => {
+    const name = `${poolName("python", "123")}-a1b2c3`;
+    const warm = warmPod(name, poolName("python", "123"), "123", "python", spec(), config, true);
+    const p = warm.spec as unknown as PodSpec;
+    expect(warm.metadata.labels).toEqual({ "hangar.dev/managed": "true", "hangar.dev/pool": "hangar-pool-python-123", "hangar.dev/shape": "123", "hangar.dev/role": "pool" });
+    expect(p.volumes).toContainEqual({ name: DISK, persistentVolumeClaim: { claimName: diskName(name) } });
+    expect(p.volumes.map((v) => v.name)).not.toContain("hangar-inputs");
+    expect(p.containers[0]!.env.map((e) => e.name)).not.toContain("HANGAR_INPUTS");
+    expect(p.containers[0]!.readinessProbe.exec.command[2]).toMatch(/^test ! -e \/run\/hangar\/\.inputs-delivered \|\| grep/);
+    expect((warmPod(name, "p", "123", "python", spec(), config, false).spec as unknown as PodSpec).volumes).toContainEqual({ name: DISK, emptyDir: {} });
   });
 
   it("builds a ClusterIP Service", () => {
@@ -194,9 +182,9 @@ describe("manifests", () => {
   });
 
   it("refuses what it cannot run", () => {
-    expect(() => sandbox(id, spec({ image: undefined, build: { dockerfile: "Dockerfile" } }), config)).toThrow(/prebuilt images/);
-    expect(() => sandbox(id, spec({ features: { "ghcr.io/x/y:1": {} } }), config)).toThrow(/features/);
-    expect(() => sandbox(id, spec({ customizations: { hangar: { secrets: ["llm-key"], network: "nope" } } }), config)).toThrow(/network profile nope/);
+    expect(() => podSpec(spec({ image: undefined, build: { dockerfile: "Dockerfile" } }), config, {})).toThrow(/prebuilt images/);
+    expect(() => podSpec(spec({ features: { "ghcr.io/x/y:1": {} } }), config, {})).toThrow(/features/);
+    expect(() => podSpec(spec({ customizations: { hangar: { secrets: ["llm-key"], network: "nope" } } }), config, {})).toThrow(/network profile nope/);
     expect(() => parseConfig({ ...baseConfig, networkProfiles: { x: { egress: ["github.com:443"] } } })).toThrow(/NetworkPolicy matches IPs only/);
   });
 });
@@ -215,31 +203,35 @@ const runningPod = (extra: object = {}) =>
   });
 
 describe("status mapping", () => {
-  const sb = (conditions: object[], mode = "Running") => obj("s", { spec: { operatingMode: mode }, status: { conditions } });
-  it("maps agent-sandbox conditions and pod state", () => {
-    expect(observe(sb([cond("Ready", "True")]), sb([cond("Ready", "True")]), undefined, false)).toEqual({ state: "ready" });
-    expect(observe(sb([]), sb([cond("Suspended", "True")], "Suspended"), undefined, false)).toEqual({ state: "stopped" });
-    expect(observe(sb([]), sb([cond("Suspended", "False")], "Suspended"), undefined, false)).toEqual({ state: "stopping" });
-    expect(observe(sb([]), sb([cond("Finished", "True", { message: "Pod failed" })]), undefined, false)).toEqual({ state: "failed", message: "Pod failed" });
-    expect(observe(sb([]), sb([]), undefined, false)).toEqual({ state: "pending" });
-    expect(observe(sb([]), sb([]), obj("p", { status: { phase: "Pending", conditions: [cond("PodScheduled", "False", { message: "0/3 nodes have enough cpu" })] } }), false)).toEqual({
+  const anchor = (desired = "running", extra: Partial<KubeObject["metadata"]> = {}) => obj("a", { metadata: { name: "a", annotations: { "hangar.dev/desired": desired }, ...extra } });
+  it("maps the desired state and the pod's status", () => {
+    expect(observe(anchor(), runningPod({ conditions: [cond("PodScheduled", "True"), cond("Ready", "True")] }), false)).toEqual({ state: "ready", readBootstrap: true });
+    expect(observe(anchor("stopped"), undefined, false)).toEqual({ state: "stopped" });
+    expect(observe(anchor("stopped"), runningPod(), false)).toEqual({ state: "stopping" });
+    expect(observe(anchor(), undefined, false)).toMatchObject({ state: "failed", problem: { code: "environment_crashed", retryable: true } });
+    expect(observe(anchor(), obj("p", { status: { phase: "Failed" } }), false)).toEqual({ state: "failed", message: "pod failed" });
+    expect(observe(anchor(), obj("p", { metadata: { name: "p", deletionTimestamp: "2026-01-01T00:00:00Z" } }), false)).toMatchObject({ state: "pending" });
+    expect(observe(anchor(), obj("p", { status: { phase: "Pending", conditions: [cond("PodScheduled", "False", { message: "0/3 nodes have enough cpu" })] } }), false)).toEqual({
       state: "pending",
       message: "0/3 nodes have enough cpu",
     });
     expect(
-      observe(sb([]), sb([]), obj("p", { status: { phase: "Pending", conditions: [cond("PodScheduled", "True")], initContainerStatuses: [{ name: "hangar-bundle", state: { waiting: { reason: "ImagePullBackOff" } } }] } }), false),
+      observe(anchor(), obj("p", { status: { phase: "Pending", conditions: [cond("PodScheduled", "True")], initContainerStatuses: [{ name: "hangar-bundle", state: { waiting: { reason: "ImagePullBackOff" } } }] } }), false),
     ).toEqual({ state: "provisioning", phase: "bundle", message: "ImagePullBackOff" });
-    expect(
-      observe(sb([]), sb([]), runningPod({ containerStatuses: [{ name: MAIN, state: { waiting: { reason: "InvalidImageName", message: "bad ref" } } }] }), false),
-    ).toEqual({ state: "failed", phase: "image", message: "InvalidImageName: bad ref" });
-    expect(
-      observe(sb([]), sb([]), runningPod({ containerStatuses: [{ name: MAIN, state: { waiting: { reason: "CrashLoopBackOff" } }, lastState: { terminated: { exitCode: 3 } } }] }), false),
-    ).toEqual({ state: "failed", phase: "init", message: "hangar-init exited 3 (restarting)" });
-    expect(observe(sb([]), sb([]), runningPod(), false)).toEqual({ state: "bootstrapping", phase: "init", readBootstrap: true });
-    expect(observe(obj("c", { metadata: { name: "c", deletionTimestamp: "2026-01-01T00:00:00Z" } }), undefined, undefined, true)).toEqual({ state: "deleted" });
-    expect(observe(obj("c"), undefined, undefined, true)).toEqual({ state: "pending", phase: "claim" });
+    expect(observe(anchor(), runningPod({ containerStatuses: [{ name: MAIN, state: { waiting: { reason: "InvalidImageName", message: "bad ref" } } }] }), false)).toEqual({
+      state: "failed",
+      phase: "image",
+      message: "InvalidImageName: bad ref",
+    });
+    expect(observe(anchor(), runningPod({ containerStatuses: [{ name: MAIN, state: { waiting: { reason: "CrashLoopBackOff" } }, lastState: { terminated: { exitCode: 3 } } }] }), false)).toEqual({
+      state: "failed",
+      phase: "init",
+      message: "hangar-init exited 3 (restarting)",
+    });
+    expect(observe(anchor(), runningPod(), false)).toEqual({ state: "bootstrapping", phase: "init", readBootstrap: true });
+    expect(observe(anchor("running", { deletionTimestamp: "2026-01-01T00:00:00Z" }), undefined, true)).toEqual({ state: "deleted" });
     // A warm pod is Ready while idle, so readiness alone is not enough.
-    expect(observe(obj("c"), sb([cond("Ready", "True")]), runningPod(), true).readBootstrap).toBe(true);
+    expect(observe(anchor(), runningPod({ conditions: [cond("PodScheduled", "True"), cond("Ready", "True")] }), true)).toEqual({ state: "bootstrapping", phase: "init", readBootstrap: true });
   });
 
   it("refines with bootstrap.json", () => {
@@ -285,78 +277,60 @@ users:
   });
 });
 
-/** Just enough of the agent-sandbox controllers, kubelet and hangar-init to drive the provider. */
-function simulateCluster(fake: FakeKubeApi, options: { suspendLagMs?: number } = {}) {
-  const pods = new Map<string, { ticks: number; delivered: string | undefined; cold: boolean; generation: number }>();
-  const suspending = new Map<string, number>();
+/** Just enough of the kubelet, graceful pod deletion and hangar-init to drive the provider. */
+function simulateCluster(fake: FakeKubeApi, options: { deleteLagMs?: number } = {}) {
+  const pods = new Map<string, { uid: string; ticks: number; delivered: string | undefined; cold: boolean; generation: number }>();
+  const terminating = new Map<string, number>();
   let generations = 0;
-  const podPath = (name: string) => `${paths.pods(NS)}/${name}`;
   const hasInputs = (name: string) => {
     const sim = pods.get(name);
     return sim ? sim.cold || sim.delivered !== undefined : false;
   };
+  // Pods shut down gracefully: a DELETE marks them, and they go once the lag has passed.
+  fake.routes.push(({ method, path }) => {
+    if (method !== "DELETE" || !path.startsWith(`${paths.pods(NS)}/`) || !(options.deleteLagMs ?? 0)) return undefined;
+    const existing = fake.objects.get(path);
+    if (!existing) return undefined;
+    if (!terminating.has(path)) terminating.set(path, Date.now());
+    fake.put(path, { ...existing, metadata: { ...existing.metadata, deletionTimestamp: new Date().toISOString() } });
+    return { status: 200, body: existing };
+  });
   fake.onRequest = () => {
-    for (const claim of fake.list(paths.claims(NS))) {
-      const status = (claim.status ?? {}) as { sandbox?: { name: string } };
-      if (status.sandbox) continue;
-      const pool = (claim.spec as { warmPoolRef: { name: string } }).warmPoolRef.name;
-      const template = fake.objects.get(`${paths.templates(NS)}/${pool}`)!;
-      const blueprint = structuredClone(template.spec) as { podTemplate: { metadata: { labels: Record<string, string> } } };
-      blueprint.podTemplate.metadata.labels[CLAIM_UID_LABEL] = claim.metadata.uid!;
-      const name = `${pool}-${pods.size}`;
-      fake.put(`${paths.sandboxes(NS)}/${name}`, { metadata: { name, uid: name, creationTimestamp: new Date().toISOString() }, spec: { ...blueprint, operatingMode: "Running" } });
-      claim.status = { sandbox: { name } };
+    for (const [path, since] of terminating) {
+      if (Date.now() - since < (options.deleteLagMs ?? 0)) continue;
+      fake.objects.delete(path);
+      terminating.delete(path);
     }
-    const claimed = new Set(fake.list(paths.claims(NS)).map((c) => (c.status as { sandbox: { name: string } }).sandbox.name));
-    for (const pod of fake.list(paths.pods(NS))) {
-      if (!fake.objects.has(`${paths.sandboxes(NS)}/${pod.metadata.name}`)) fake.objects.delete(podPath(pod.metadata.name));
-    }
-    for (const sb of fake.list(paths.sandboxes(NS))) {
-      const name = sb.metadata.name;
-      const spec = sb.spec as { operatingMode: string; podTemplate: { metadata: { labels: Record<string, string> }; spec: { volumes: { name: string }[] } } };
-      if (!sb.metadata.labels?.["hangar.dev/env-id"] && !claimed.has(name)) {
-        fake.objects.delete(`${paths.sandboxes(NS)}/${name}`);
-        continue;
+    for (const p of fake.list(paths.pods(NS))) {
+      const name = p.metadata.name;
+      if (p.metadata.deletionTimestamp) continue;
+      let sim = pods.get(name);
+      if (!sim || sim.uid !== p.metadata.uid) {
+        const volumes = (p.spec as { volumes: { name: string }[] }).volumes;
+        sim = { uid: p.metadata.uid!, ticks: 0, delivered: undefined, cold: volumes.some((v) => v.name === "hangar-inputs"), generation: ++generations };
+        pods.set(name, sim);
       }
-      if (spec.operatingMode === "Suspended") {
-        // A controller that has not caught up yet: the pod is still there and not yet suspended.
-        const since = suspending.get(name) ?? Date.now();
-        suspending.set(name, since);
-        if (Date.now() - since < (options.suspendLagMs ?? 0) && pods.has(name)) {
-          sb.status = { conditions: [cond("Suspended", "False"), cond("Ready", "True")] };
-          continue;
-        }
-        fake.objects.delete(podPath(name));
-        pods.delete(name);
-        sb.status = { conditions: [cond("Suspended", "True"), cond("Ready", "False")] };
-        continue;
-      }
-      suspending.delete(name);
-      const sim = pods.get(name) ?? { ticks: 0, delivered: undefined, cold: spec.podTemplate.spec.volumes.some((v) => v.name === "hangar-inputs"), generation: ++generations };
-      pods.set(name, sim);
       sim.ticks++;
       const bootstrapped = hasInputs(name) && sim.ticks >= 3;
       const ready = bootstrapped || (!sim.cold && !sim.delivered);
-      fake.put(podPath(name), {
-        metadata: { name, labels: spec.podTemplate.metadata.labels },
-        status: {
-          phase: "Running",
-          conditions: [cond("PodScheduled", "True"), cond("Ready", String(ready === true ? "True" : "False"))],
-          initContainerStatuses: [{ name: "hangar-bundle", state: { terminated: { exitCode: 0 } } }],
-          containerStatuses: [{ name: MAIN, state: { running: {} }, ready }],
-        },
-      });
-      sb.status = { conditions: [cond("Ready", ready ? "True" : "False", { lastTransitionTime: new Date().toISOString() })] };
+      const status = {
+        phase: "Running",
+        conditions: [cond("PodScheduled", "True"), cond("Ready", ready ? "True" : "False")],
+        initContainerStatuses: [{ name: "hangar-bundle", state: { terminated: { exitCode: 0 } } }],
+        containerStatuses: [{ name: MAIN, state: { running: {} }, ready }],
+      };
+      // Like the kubelet: write status (and bump resourceVersion) only when it changed.
+      if (JSON.stringify(p.status) !== JSON.stringify(status)) fake.put(`${paths.pods(NS)}/${name}`, { ...p, status });
     }
   };
-  fake.exec = ({ pod, command, stdin }) => {
+  fake.exec = ({ pod: name, command, stdin }) => {
     const script = command.at(-1)!;
-    const sim = pods.get(pod)!;
+    const sim = pods.get(name)!;
     if (script.includes("head -c")) {
       sim.delivered = stdin;
       return { exitCode: 0 };
     }
-    if (!hasInputs(pod)) return { stdout: "" };
+    if (!hasInputs(name)) return { stdout: "" };
     const ready = sim.ticks >= 3;
     return {
       stdout: JSON.stringify({ state: ready ? "ready" : "running", step: ready ? undefined : "clone", runtimes: [{ name: "t3-server", version: "0.0.40", kind: "ws", port: 8080, healthy: ready }], updatedAt: "now" }),
@@ -364,6 +338,10 @@ function simulateCluster(fake: FakeKubeApi, options: { suspendLagMs?: number } =
   };
   return pods;
 }
+
+const untilReady = async (client: ReturnType<typeof inProcessClient>, envId: string) => {
+  while ((await client.call("status", { envId })).state !== "ready");
+};
 
 describe("provider against a fake API server", () => {
   const fake = new FakeKubeApi();
@@ -373,40 +351,80 @@ describe("provider against a fake API server", () => {
     url = await fake.listen();
   });
   afterAll(() => fake.close());
-  const provider = () => kubernetesProvider({ config: baseConfig, client: kubeClient({ server: url, token: fake.token }) });
+  const provider = (extra: Record<string, unknown> = {}) => kubernetesProvider({ config: { ...baseConfig, ...extra }, client: kubeClient({ server: url, token: fake.token }) });
+  const warmSpec = resolveSpec({ defaults: spec(), template: { name: "python", spec: {} } }).spec;
+  const poolPods = () => fake.list(paths.pods(NS)).filter((p) => p.metadata.labels?.["hangar.dev/pool"]);
 
-  it("passes conformance on the cold path (one Sandbox per env)", async () => {
+  it("passes conformance on the cold path (a pod and a disk per env), and deleting removes the disk", async () => {
     const results = await runConformance(inProcessClient(provider()), { spec: spec(), runtimes: [{ name: "t3-server" }], timeoutMs: 10_000 });
     expect(results.filter((r) => !r.ok)).toEqual([]);
-    expect(fake.requests).toContain(`POST ${paths.sandboxes(NS)}`);
+    expect(fake.requests).toContain(`POST ${paths.pods(NS)}`);
+    expect(fake.requests).toContain(`POST ${paths.pvcs(NS)}`);
     expect(fake.requests).toContain(`POST ${paths.networkPolicies(NS)}`);
     expect(fake.requests.some((r) => r.startsWith("EXEC") && r.includes("bootstrap.json"))).toBe(true);
     expect([...fake.objects.keys()].filter((k) => k.includes("hangar-env-"))).toEqual([]);
   });
 
-  it("passes conformance on the warm path (SandboxClaim from a warm pool) and delivers inputs through exec", async () => {
-    fake.requests.length = 0;
-    const warmSpec = resolveSpec({ defaults: spec(), template: { name: "python", spec: {} } }).spec;
+  it("passes conformance on the warm path: claims a ready warm pod and its disk, delivers inputs through exec, tops the pool up", async () => {
     const client = inProcessClient(provider());
+    // The first create of a template misses (the pool is empty) and warms the pool for the next.
+    const first = await client.call("create", { requestId: "warm-up", owner: "alice", spec: warmSpec, specHash: "h", runtimes: [{ name: "t3-server" }] });
+    expect(poolPods()).toHaveLength(2);
+    await client.call("list", {});
+    fake.requests.length = 0;
+
     const results = await runConformance(client, { spec: warmSpec, runtimes: [{ name: "t3-server" }], timeoutMs: 10_000 });
     expect(results.filter((r) => !r.ok)).toEqual([]);
-    const templates = fake.list(paths.templates(NS));
-    expect(templates).toHaveLength(1);
-    expect(fake.list(paths.warmPools(NS))[0]!.spec).toEqual({ replicas: 2, sandboxTemplateRef: { name: templates[0]!.metadata.name } });
-    expect(fake.requests).toContain(`POST ${paths.claims(NS)}`);
-    expect(fake.requests).not.toContain(`POST ${paths.sandboxes(NS)}`);
+    expect(fake.requests.some((r) => r.startsWith(`PATCH ${paths.pods(NS)}/hangar-pool-python-`))).toBe(true);
+    expect(fake.requests.some((r) => r.startsWith(`PATCH ${paths.pvcs(NS)}/hangar-pool-python-`))).toBe(true);
     const delivered = [...pods.values()].map((p) => p.delivered).filter(Boolean);
     expect(delivered.length).toBeGreaterThan(0);
     expect(JSON.parse(delivered[0]!)).toMatchObject({ owner: "conformance", spec: { image: "registry.internal/python:3.12" } });
+    // Claimed pods left the pool; the pool was topped back up.
+    expect(poolPods()).toHaveLength(2);
+    await client.call("delete", { envId: first.envId });
   });
 
-  it("start refreshes secrets, connect exposes ws ports through a Service, keepDisk orphans the PVC", async () => {
+  it("a claimed warm environment keeps its disk across stop and start", async () => {
+    const client = inProcessClient(provider());
+    await client.call("list", {});
+    const { envId } = await client.call("create", { requestId: "warm-keep", owner: "bob", spec: warmSpec, specHash: "h", runtimes: [{ name: "t3-server" }] });
+    const anchor = () => fake.objects.get(`${paths.secrets(NS)}/${inputsSecretName(envId)}`)!.metadata.annotations!;
+    const claimed = anchor()["hangar.dev/pod"]!;
+    expect(claimed).toMatch(/^hangar-pool-python-/);
+    expect(anchor()["hangar.dev/disk"]).toBe(diskName(claimed));
+    await untilReady(client, envId);
+    await client.call("stop", { envId });
+    expect((await client.call("status", { envId })).state).toBe("stopped");
+    await client.call("start", { envId });
+    expect(anchor()["hangar.dev/pod"]).toBe(`hangar-${envId}`);
+    const restarted = fake.objects.get(`${paths.pods(NS)}/hangar-${envId}`)!;
+    expect((restarted.spec as { volumes: Record<string, unknown>[] }).volumes).toContainEqual({ name: DISK, persistentVolumeClaim: { claimName: diskName(claimed) } });
+    await untilReady(client, envId);
+    await client.call("delete", { envId });
+    expect(fake.objects.has(`${paths.pvcs(NS)}/${diskName(claimed)}`)).toBe(false);
+  });
+
+  it("two creates racing for one warm pod do not both get it", async () => {
+    for (const p of poolPods()) fake.objects.delete(`${paths.pods(NS)}/${p.metadata.name}`);
+    const client = inProcessClient(provider({ warmPools: { python: { replicas: 1 } } }));
+    const seed = await client.call("create", { requestId: "race-seed", owner: "carol", spec: warmSpec, specHash: "h" });
+    await client.call("list", {});
+    expect(poolPods()).toHaveLength(1);
+    const [a, b] = await Promise.all(["race-a", "race-b"].map((requestId) => client.call("create", { requestId, owner: "carol", spec: warmSpec, specHash: "h" })));
+    const podOf = (envId: string) => fake.objects.get(`${paths.secrets(NS)}/${inputsSecretName(envId)}`)!.metadata.annotations!["hangar.dev/pod"];
+    expect(podOf(a!.envId)).not.toBe(podOf(b!.envId));
+    expect([podOf(a!.envId), podOf(b!.envId)].filter((name) => name?.startsWith("hangar-pool-"))).toHaveLength(1);
+    for (const { envId } of [seed, a!, b!]) await client.call("delete", { envId });
+  });
+
+  it("start refreshes secrets, connect exposes ws ports through a Service, keepDisk keeps the PVC out of the environment", async () => {
     const client = inProcessClient(provider());
     const { envId } = await client.call("create", { requestId: "r-keep", owner: "bob", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" } });
     const secretPath = `${paths.secrets(NS)}/${inputsSecretName(envId)}`;
     const secrets = () => JSON.parse(Buffer.from(fake.objects.get(secretPath)!.data!["inputs.json"]!, "base64").toString()).secrets;
     expect(secrets()).toEqual({ "llm-key": "one" });
-    while ((await client.call("status", { envId })).state !== "ready");
+    await untilReady(client, envId);
     const { endpoints } = await client.call("connect", { envId });
     expect(endpoints).toEqual([{ runtime: "t3-server", kind: "ws", url: `http://hangar-${envId}.${NS}.svc.cluster.local:8080` }]);
     expect((fake.objects.get(`${paths.services(NS)}/hangar-${envId}`)!.spec as { selector: object }).selector).toEqual({ "hangar.dev/env-id": envId });
@@ -415,11 +433,23 @@ describe("provider against a fake API server", () => {
     await client.call("start", { envId, secrets: { "llm-key": "two" } });
     expect(secrets()).toEqual({ "llm-key": "two" });
 
-    const pvc = `${paths.pvcs(NS)}/${DISK}-hangar-${envId}`;
-    fake.put(pvc, { metadata: { name: `${DISK}-hangar-${envId}`, ownerReferences: [{ kind: "Sandbox" }] } });
+    const pvc = `${paths.pvcs(NS)}/${diskName(`hangar-${envId}`)}`;
     await client.call("delete", { envId, keepDisk: true });
-    expect(fake.objects.get(pvc)?.metadata.ownerReferences).toBeUndefined();
+    expect(fake.objects.get(pvc)?.metadata.labels).toMatchObject({ "hangar.dev/kept-from": envId });
+    expect(fake.objects.get(pvc)?.metadata.labels?.["hangar.dev/env-id"]).toBeUndefined();
     await expect(client.call("status", { envId })).rejects.toMatchObject({ code: "not_found" });
+    fake.objects.delete(pvc);
+  });
+
+  it("a pod that is gone fails with a retryable problem, and start brings it back", async () => {
+    const client = inProcessClient(provider());
+    const { envId } = await client.call("create", { requestId: "r-gone", owner: "bob", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }] });
+    await untilReady(client, envId);
+    fake.objects.delete(`${paths.pods(NS)}/hangar-${envId}`);
+    expect(await client.call("status", { envId })).toMatchObject({ state: "failed", problem: { code: "environment_crashed", retryable: true } });
+    await client.call("start", { envId });
+    await untilReady(client, envId);
+    await client.call("delete", { envId });
   });
 
   it("maps API errors", async () => {
@@ -430,11 +460,11 @@ describe("provider against a fake API server", () => {
   });
 });
 
-describe("restart against a controller that lags", () => {
+describe("restart with graceful pod shutdown", () => {
   const fake = new FakeKubeApi();
   let url = "";
-  const controller = { suspendLagMs: 150 };
-  const pods = simulateCluster(fake, controller);
+  const lag = { deleteLagMs: 150 };
+  const pods = simulateCluster(fake, lag);
   beforeAll(async () => {
     url = await fake.listen();
   });
@@ -443,32 +473,32 @@ describe("restart against a controller that lags", () => {
     inProcessClient(kubernetesProvider({ config: { ...baseConfig, suspendPollMs: 1, ...extra }, client: kubeClient({ server: url, token: fake.token }) }));
   const inputsOf = (envId: string) => JSON.parse(Buffer.from(fake.objects.get(`${paths.secrets(NS)}/${inputsSecretName(envId)}`)!.data!["inputs.json"]!, "base64").toString());
 
-  it("waits for the old pod to go before setting Running, so stop then start is a real restart with fresh inputs", async () => {
+  it("waits for the old pod to go before creating the new one, so stop then start is a real restart with fresh inputs", async () => {
     const client = provider();
     const hangar = { url: "http://hangar.test", token: "hgv_one" };
     const assertion = { issuer: "https://hangar.test", jwksUrl: "https://hangar.test/.well-known/jwks.json" };
     const { envId } = await client.call("create", { requestId: "lag", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, hangar, assertion });
     expect(inputsOf(envId)).toMatchObject({ hangar, assertion, secrets: { "llm-key": "one" } });
-    while ((await client.call("status", { envId })).state !== "ready");
+    await untilReady(client, envId);
     const name = `hangar-${envId}`;
     const before = pods.get(name)!.generation;
 
     await client.call("stop", { envId });
-    expect(fake.objects.has(`${paths.pods(NS)}/${name}`)).toBe(true);
+    expect(fake.objects.get(`${paths.pods(NS)}/${name}`)?.metadata.deletionTimestamp).toBeDefined();
+    expect((await client.call("status", { envId })).state).toBe("stopping");
     await client.call("start", { envId, secrets: { "llm-key": "two" }, hangar: { ...hangar, token: "hgv_two" } });
     expect(inputsOf(envId)).toMatchObject({ hangar: { token: "hgv_two" }, secrets: { "llm-key": "two" } });
-    while ((await client.call("status", { envId })).state !== "ready");
+    await untilReady(client, envId);
     expect(pods.get(name)!.generation).toBeGreaterThan(before);
     await client.call("delete", { envId });
   });
 
-  it("gives up with a retryable error when the pod never goes", async () => {
-    controller.suspendLagMs = 60_000;
+  it("gives up with a retryable error when the old pod never goes", async () => {
+    lag.deleteLagMs = 60_000;
     const client = provider({ suspendTimeoutSeconds: 0.05 });
     const { envId } = await client.call("create", { requestId: "stuck", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" } });
-    while ((await client.call("status", { envId })).state !== "ready");
+    await untilReady(client, envId);
     await client.call("stop", { envId });
     await expect(client.call("start", { envId })).rejects.toMatchObject({ code: "backend_unavailable", retryable: true });
-    await client.call("delete", { envId });
   });
 });

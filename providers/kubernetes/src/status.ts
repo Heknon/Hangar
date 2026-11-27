@@ -1,7 +1,7 @@
 import type { BootstrapReport, Problem, State } from "@hangar/protocol";
 import { bootstrapProblem, problem, readyStatus } from "@hangar/provider-kit";
 import type { KubeObject } from "./kube.ts";
-import { MAIN } from "./manifests.ts";
+import { ANNOTATION, MAIN } from "./manifests.ts";
 
 interface Condition {
   type: string;
@@ -32,27 +32,23 @@ const condition = (object: KubeObject | undefined, type: string) => conditions(o
 /** Pull problems that need an operator rather than more time. */
 const FATAL_WAITING = new Set(["InvalidImageName", "ErrImageNeverPull", "CreateContainerConfigError", "CreateContainerError", "RunContainerError"]);
 
-/** Map agent-sandbox and pod state to a Hangar state, before looking inside the container. */
-export function observe(anchor: KubeObject, sandbox: KubeObject | undefined, pod: KubeObject | undefined, warm: boolean): Observed {
+/** Map the anchor's desired state and the pod's status to a Hangar state, before looking inside the container. */
+export function observe(anchor: KubeObject, pod: KubeObject | undefined, warm: boolean): Observed {
   if (anchor.metadata.deletionTimestamp) return { state: "deleted" };
-  if (warm) {
-    const ready = condition(anchor, "Ready");
-    if (ready?.status === "False" && ready.reason === "ClaimExpired") return { state: "failed", message: "the sandbox claim expired" };
-    if (!sandbox) return { state: "pending", phase: "claim", ...(ready?.message ? { message: ready.message } : {}) };
+  if (anchor.metadata.annotations?.[ANNOTATION.desired] === "stopped") return pod ? { state: "stopping" } : { state: "stopped" };
+  // Bare pods are not recreated by a controller: a pod that is gone or finished stays that way until the next start.
+  if (!pod) {
+    const refused = anchor.metadata.annotations?.[ANNOTATION.podError];
+    if (refused) return { state: "failed", phase: "admission", message: refused };
+    return { state: "failed", message: "the environment's pod is gone; start it again", problem: problem("environment_crashed", "The environment's pod is gone", { phase: "running" }) };
   }
-  if (!sandbox) return { state: "pending" };
-  if ((sandbox.spec as { operatingMode?: string } | undefined)?.operatingMode === "Suspended") {
-    return condition(sandbox, "Suspended")?.status === "True" ? { state: "stopped" } : { state: "stopping" };
-  }
-  const finished = condition(sandbox, "Finished");
-  if (finished?.status === "True") return { state: "failed", message: finished.message ?? finished.reason ?? "the sandbox pod finished" };
-  // A cold pod is Ready only when bootstrap reports ready (readiness probe). Warm pods are also Ready while idle.
-  // bootstrap.json is still read when ready: it says whether every runtime stayed healthy, and when one was last busy.
-  if (condition(sandbox, "Ready")?.status === "True" && !warm) return { state: "ready", ...(pod && !pod.metadata.deletionTimestamp ? { readBootstrap: true } : {}) };
-  if (!pod || pod.metadata.deletionTimestamp) return { state: "pending" };
+  if (pod.metadata.deletionTimestamp) return { state: "pending", message: "the previous pod is still shutting down" };
 
   const status = (pod.status ?? {}) as { phase?: string; conditions?: Condition[]; initContainerStatuses?: ContainerStatus[]; containerStatuses?: ContainerStatus[] };
   if (status.phase === "Failed" || status.phase === "Succeeded") return { state: "failed", message: `pod ${status.phase.toLowerCase()}` };
+  // A cold pod is Ready only when bootstrap reports ready (readiness probe). Warm pods are also Ready while idle.
+  // bootstrap.json is still read when ready: it says whether every runtime stayed healthy, and when one was last busy.
+  if (!warm && condition(pod, "Ready")?.status === "True") return { state: "ready", readBootstrap: true };
   const scheduled = status.conditions?.find((c) => c.type === "PodScheduled");
   if (scheduled?.status !== "True") return { state: "pending", ...(scheduled?.message ? { message: scheduled.message } : {}) };
 

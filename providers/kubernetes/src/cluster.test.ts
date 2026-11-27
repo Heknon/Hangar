@@ -6,9 +6,9 @@ import { kubeClient, loadKubeAuth } from "./kube.ts";
 import { paths } from "./manifests.ts";
 
 /**
- * Against a real cluster with agent-sandbox v1.0.12 installed:
+ * Against a real cluster, with credentials that are admin of one namespace and nothing more:
  *   HANGAR_K8S_E2E_KUBECONFIG=… vitest run providers/kubernetes/src/cluster.test.ts
- * By default this checks that the API server (CRD schemas, admission) accepts every object the
+ * By default this checks that the API server (schemas, admission) accepts every object the
  * provider writes. HANGAR_K8S_E2E=full also runs conformance; build test/fake-bundle first and load
  * it into the cluster as hangar-test-k8s-bundle:dev.
  */
@@ -44,16 +44,19 @@ describe.skipIf(!kubeconfig)("real cluster", () => {
       expect(status.owner).toBe("e2e");
       expect((await client.call("list", { owner: "e2e" })).items.map((i) => i.envId)).toContain(envId);
       if (template) {
-        expect((await kube.request("GET", `${paths.warmPools(namespace)}?labelSelector=hangar.dev%2Fmanaged%3Dtrue`)).items?.length).toBeGreaterThan(0);
+        const pool = await kube.request("GET", `${paths.pods(namespace)}?labelSelector=hangar.dev%2Frole%3Dpool`);
+        expect(pool.items?.length).toBeGreaterThan(0);
       } else {
         await client.call("stop", { envId });
         await client.call("start", { envId, secrets: { s: "w" } });
       }
       await client.call("delete", { envId });
     }
-    for (const kind of [paths.warmPools(namespace), paths.templates(namespace)]) {
-      for (const item of (await kube.request("GET", `${kind}?labelSelector=hangar.dev%2Fmanaged%3Dtrue`)).items ?? []) await kube.request("DELETE", `${kind}/${item.metadata.name}`);
+    // Warm pods, their disks and the pool's policy are the provider's to keep; tests clean them up.
+    for (const kind of [paths.pods(namespace), paths.pvcs(namespace), paths.networkPolicies(namespace)]) {
+      for (const item of (await kube.request("GET", `${kind}?labelSelector=hangar.dev%2Frole%3Dpool`)).items ?? []) await kube.request("DELETE", `${kind}/${item.metadata.name}`);
     }
+    for (const item of (await kube.request("GET", `${paths.pvcs(namespace)}?labelSelector=hangar.dev%2Fpool`)).items ?? []) await kube.request("DELETE", `${paths.pvcs(namespace)}/${item.metadata.name}`);
   });
 
   it.runIf(full)("passes conformance", { timeout: 600_000 }, async () => {

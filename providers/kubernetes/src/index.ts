@@ -9,6 +9,7 @@ import {
   type RuntimeRequest,
   type Status,
 } from "@hangar/protocol";
+import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { sha256 } from "@hangar/core";
 import { boundDiagnostics, defineProvider, latest, MAX_LOG_LINES, type Provider } from "@hangar/provider-kit";
@@ -17,35 +18,37 @@ import { parseConfig, type KubernetesConfig, type KubernetesConfigInput } from "
 import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";
 import {
   ANNOTATION,
-  CLAIM_UID_LABEL,
   DELIVERED,
-  DISK,
   LABEL,
   MAIN,
   RUN_DIR,
+  diskClaim,
+  diskName,
+  envLabels,
   inputsSecret,
   inputsSecretName,
   networkPolicy,
   objectName,
   ownerHash,
   paths,
-  sandbox as sandboxManifest,
-  sandboxClaim,
-  sandboxTemplate,
+  pod as podManifest,
+  podInputs,
+  poolName,
+  poolNetworkPolicy,
   service as serviceManifest,
   shapeHash,
-  templateObjectName,
-  warmPool,
+  warmPod,
   type EnvIdentity,
   type InputsFile,
 } from "./manifests.ts";
-import { conditions, lastActiveAt, observe, withBootstrap, withFallbackProblem, type Observed } from "./status.ts";
+import { lastActiveAt, observe, withBootstrap, withFallbackProblem, type Observed } from "./status.ts";
 
 export { parseConfig, loadConfig, KubernetesConfig, OPENSHIFT_DEFAULTS, type KubernetesConfigInput } from "./config.ts";
 export { kubeAuthFromValues, kubeClient, loadKubeAuth, parseKubeconfig, type KubeAuth, type KubeAuthValues, type KubeClient, type KubeObject } from "./kube.ts";
-export { SANDBOX_API } from "./manifests.ts";
+/** What the provider needs in its namespace, for preflight checks (access reviews). */
+export { ACCESS, roleYaml, type Access } from "./access.ts";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const MERGE = { contentType: "application/merge-patch+json" };
 const SUPPORTED: string[] = [...REQUIRED_FIELDS];
 /** Pending or provisioning longer than this is worth explaining. */
@@ -55,10 +58,13 @@ const DIAGNOSTICS_TTL_MS = 5_000;
 
 interface Env {
   envId: string;
-  warm: boolean;
-  /** The Sandbox (cold) or SandboxClaim (warm) carrying the environment's identity. */
+  /** The inputs Secret: identity, desired state, and which pod and disk are the environment's. */
   anchor: KubeObject;
-  sandbox: KubeObject | undefined;
+  podName: string;
+  disk: string | undefined;
+  /** The current pod receives inputs through exec (a claimed warm pod). */
+  warm: boolean;
+  pod: KubeObject | undefined;
 }
 
 export interface KubernetesProviderOptions {
@@ -67,6 +73,12 @@ export interface KubernetesProviderOptions {
   client?: KubeClient;
   now?: () => number;
 }
+
+const isPodDone = (pod: KubeObject | undefined) => {
+  const phase = (pod?.status as { phase?: string } | undefined)?.phase;
+  return phase === "Failed" || phase === "Succeeded";
+};
+const isReady = (pod: KubeObject) => ((pod.status?.conditions as { type: string; status: string }[] | undefined) ?? []).some((c) => c.type === "Ready" && c.status === "True");
 
 export function kubernetesProvider(options: KubernetesProviderOptions): Provider {
   const config = parseConfig(options.config);
@@ -77,35 +89,33 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
   const get = (path: string) => kube.request(`GET`, path, undefined, { allow404: true }) as Promise<KubeObject | undefined>;
   const remove = (path: string) => kube.request("DELETE", path, { propagationPolicy: "Background" }, { allow404: true });
+  const listBy = async (collection: string, selector: string) =>
+    ((await kube.request<{ items?: KubeObject[] }>("GET", `${collection}?labelSelector=${encodeURIComponent(selector)}`)).items ?? []);
   const createOrKeep = async (path: string, object: KubeObject) => {
     try {
-      // Strict: a field the CRD does not know fails loudly instead of being pruned.
       return await kube.request("POST", `${path}?fieldValidation=Strict`, object);
     } catch (error) {
       if (error instanceof HangarError && error.code === "conflict") return undefined;
       throw error;
     }
   };
+  const annotate = (envId: string, annotations: Record<string, string | null>) =>
+    kube.request("PATCH", `${paths.secrets(ns)}/${inputsSecretName(envId)}`, { metadata: { annotations } }, MERGE);
 
   const findEnv = async (envId: string): Promise<Env | undefined> => {
-    const name = objectName(envId);
-    const sandbox = await get(`${paths.sandboxes(ns)}/${name}`);
-    if (sandbox?.metadata.labels?.[LABEL.envId] === envId) return { envId, warm: false, anchor: sandbox, sandbox };
-    const claim = await get(`${paths.claims(ns)}/${name}`);
-    if (claim?.metadata.labels?.[LABEL.envId] !== envId) return undefined;
-    const bound = (claim.status?.sandbox as { name?: string } | undefined)?.name;
-    return { envId, warm: true, anchor: claim, sandbox: bound ? await get(`${paths.sandboxes(ns)}/${bound}`) : undefined };
+    const anchor = await get(`${paths.secrets(ns)}/${inputsSecretName(envId)}`);
+    if (anchor?.metadata.labels?.[LABEL.envId] !== envId) return undefined;
+    const a = anchor.metadata.annotations ?? {};
+    const podName = a[ANNOTATION.pod] ?? objectName(envId);
+    const pod = await get(`${paths.pods(ns)}/${podName}`);
+    // A pod by that name that is not this environment's (a reused name) does not count.
+    const own = pod?.metadata.labels?.[LABEL.envId] === envId ? pod : undefined;
+    return { envId, anchor, podName, disk: a[ANNOTATION.disk], warm: a[ANNOTATION.delivery] === "exec", pod: own };
   };
   const mustFind = async (envId: string) => {
     const env = await findEnv(envId);
     if (!env || env.anchor.metadata.deletionTimestamp) throw new HangarError("not_found", `environment ${envId} not found`);
     return env;
-  };
-
-  const podOf = async (env: Env) => {
-    if (!env.sandbox) return undefined;
-    const name = env.sandbox.metadata.annotations?.["agents.x-k8s.io/pod-name"] ?? env.sandbox.metadata.name;
-    return get(`${paths.pods(ns)}/${name}`);
   };
 
   const readBootstrap = async (pod: KubeObject): Promise<BootstrapReport | undefined> => {
@@ -137,18 +147,17 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     };
   };
 
-  const observeEnv = async (env: Env): Promise<{ observed: Observed; pod?: KubeObject; report?: BootstrapReport }> => {
-    const pod = await podOf(env);
-    const observed = observe(env.anchor, env.sandbox, pod, env.warm);
-    if (!observed.readBootstrap || !pod) return { observed, ...(pod ? { pod } : {}) };
+  const observeEnv = async (env: Env): Promise<{ observed: Observed; report?: BootstrapReport }> => {
+    const observed = observe(env.anchor, env.pod, env.warm);
+    if (!observed.readBootstrap || !env.pod) return { observed };
     try {
-      const report = await readBootstrap(pod);
-      if (!report && env.warm) await deliverInputs(env.envId, pod);
-      return { observed: withBootstrap(observed, report, env.warm), pod, ...(report ? { report } : {}) };
+      const report = await readBootstrap(env.pod);
+      if (!report && env.warm) await deliverInputs(env.envId, env.pod);
+      return { observed: withBootstrap(observed, report, env.warm), ...(report ? { report } : {}) };
     } catch (error) {
       if (error instanceof HangarError && (error.code === "forbidden" || error.code === "backend_unavailable")) {
-        if (observed.state === "ready") return { observed: { state: "ready" }, pod };
-        return { observed: { state: "bootstrapping", phase: "init", message: `cannot read bootstrap state: ${error.message}` }, pod };
+        if (observed.state === "ready") return { observed: { state: "ready" } };
+        return { observed: { state: "bootstrapping", phase: "init", message: `cannot read bootstrap state: ${error.message}` } };
       }
       throw error;
     }
@@ -165,9 +174,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     message: `cannot read ${what}: ${error instanceof HangarError && error.code === "forbidden" ? "forbidden" : error instanceof Error ? error.message : String(error)}`,
     object: `Namespace/${ns}`,
   });
-  const secretValues = async (envId: string): Promise<string[]> => {
-    const secret = await get(`${paths.secrets(ns)}/${inputsSecretName(envId)}`).catch(() => undefined);
-    const data = secret?.data?.["inputs.json"];
+  const secretValues = (env: Env): string[] => {
+    const data = env.anchor.data?.["inputs.json"];
     if (!data) return [];
     try {
       return Object.values((JSON.parse(Buffer.from(data, "base64").toString("utf8")) as InputsFile).secrets ?? {});
@@ -177,19 +185,17 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
   };
 
   /** Events, logs and the pod and PVC status, gathered only for environments that are not healthy. Missing RBAC leaves a note, not an error. */
-  const diagnose = async (env: Env, observed: Observed, pod: KubeObject | undefined): Promise<{ observed: Observed; diagnostics: Diagnostics }> => {
-    const key = JSON.stringify([observed, pod?.status ?? null, env.sandbox?.status ?? null]);
+  const diagnose = async (env: Env, observed: Observed): Promise<{ observed: Observed; diagnostics: Diagnostics }> => {
+    const pod = env.pod;
+    const key = JSON.stringify([observed, pod?.status ?? null]);
     const cached = diagnosticsCache.get(env.envId);
     if (cached && cached.key === key && now() - cached.at < DIAGNOSTICS_TTL_MS) return cached.value;
 
-    const sandboxName = env.sandbox?.metadata.name;
-    const pvcName = sandboxName ? `${DISK}-${sandboxName}` : undefined;
-    const names = [...new Set([env.anchor.metadata.name, sandboxName, pod?.metadata.name, pvcName, inputsSecretName(env.envId)].filter((n): n is string => !!n))];
+    const names = [...new Set([env.anchor.metadata.name, env.podName, env.disk].filter((n): n is string => !!n))];
     const notes: DiagnosticEvent[] = [];
-    const [eventLists, pvc, secrets] = await Promise.all([
+    const [eventLists, pvc] = await Promise.all([
       Promise.all(names.map(listEvents)).catch((error: unknown) => (notes.push(note("events", error)), [] as DiagnosticEvent[][])),
-      pvcName ? get(`${paths.pvcs(ns)}/${pvcName}`).catch(() => undefined) : undefined,
-      secretValues(env.envId),
+      env.disk ? get(`${paths.pvcs(ns)}/${env.disk}`).catch(() => undefined) : undefined,
     ]);
     let logsDenied: unknown;
     const logs = pod
@@ -207,23 +213,24 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         ).then((sources) => sources.flat())
       : [];
     if (logsDenied) notes.push(note("logs", logsDenied));
-    const events = [...notes, ...newestFirst(eventLists.flat())];
-    const final = conditions(env.sandbox).some((c) => c.type === "Finished" && c.status === "True");
-    const explained = explain(observed, { pod, pvc, events, logs, final });
-    const diagnostics = boundDiagnostics({ ...(pod ? { pod: podSummary(pod) } : {}), events, logs }, secrets);
+    const refused = env.anchor.metadata.annotations?.[ANNOTATION.podError];
+    const created: DiagnosticEvent[] = refused && !pod ? [{ type: "Warning", reason: "FailedCreate", message: refused, object: `Pod/${env.podName}` }] : [];
+    const events = [...notes, ...created, ...newestFirst(eventLists.flat())];
+    const explained = explain(observed, { pod, pvc, events, logs, final: !pod || isPodDone(pod) });
+    const diagnostics = boundDiagnostics({ ...(pod ? { pod: podSummary(pod) } : {}), events, logs }, secretValues(env));
     const value = { observed: explained, diagnostics };
     diagnosticsCache.set(env.envId, { at: now(), key, value });
     return value;
   };
 
-  const unhealthy = (env: Env, observed: Observed, pod: KubeObject | undefined) => {
+  const unhealthy = (env: Env, observed: Observed) => {
     if (observed.state === "failed" || observed.phase === "degraded") return true;
     if (!["pending", "provisioning", "bootstrapping"].includes(observed.state)) return false;
-    const since = Date.parse(lastActiveAt(env.anchor, env.sandbox, pod) ?? "");
+    const since = Date.parse(lastActiveAt(env.anchor, env.pod) ?? "");
     return Number.isFinite(since) && now() - since > SLOW_MS;
   };
 
-  const toStatus = (env: Env, observed: Observed, extra: { pod?: KubeObject; report?: BootstrapReport; diagnostics?: Diagnostics } = {}): Status => {
+  const toStatus = (env: Env, observed: Observed, extra: { report?: BootstrapReport; diagnostics?: Diagnostics } = {}): Status => {
     const created = env.anchor.metadata.creationTimestamp ?? new Date(0).toISOString();
     return {
       envId: env.envId,
@@ -234,41 +241,96 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       ...(observed.problem ? { problem: observed.problem } : {}),
       ...(extra.diagnostics ? { diagnostics: extra.diagnostics } : {}),
       createdAt: created,
-      lastActiveAt: latest(lastActiveAt(env.anchor, env.sandbox, extra.pod), extra.report?.activeAt) ?? created,
+      lastActiveAt: latest(lastActiveAt(env.anchor, env.pod), extra.report?.activeAt) ?? created,
     };
   };
 
-  const status = async (envId: string) => {
-    const env = await mustFind(envId);
-    const { observed, pod, report } = await observeEnv(env);
-    if (!unhealthy(env, observed, pod)) {
-      diagnosticsCache.delete(envId);
-      return toStatus(env, observed, { ...(pod ? { pod } : {}), ...(report ? { report } : {}) });
+  const statusOf = async (env: Env) => {
+    const { observed, report } = await observeEnv(env);
+    if (!unhealthy(env, observed)) {
+      diagnosticsCache.delete(env.envId);
+      return toStatus(env, observed, report ? { report } : {});
     }
-    const { observed: explained, diagnostics } = await diagnose(env, observed, pod);
-    return toStatus(env, withFallbackProblem(explained), { ...(pod ? { pod } : {}), ...(report ? { report } : {}), diagnostics });
+    const { observed: explained, diagnostics } = await diagnose(env, observed);
+    return toStatus(env, withFallbackProblem(explained), { ...(report ? { report } : {}), diagnostics });
+  };
+  const status = async (envId: string) => statusOf(await mustFind(envId));
+
+  /** Wait for the environment's pod to be gone, so the next pod mounts the disk alone and reads fresh inputs. */
+  const untilPodGone = async (env: Env): Promise<void> => {
+    const deadline = now() + config.suspendTimeoutSeconds * 1000;
+    const path = `${paths.pods(ns)}/${env.podName}`;
+    for (;;) {
+      const pod = await get(path);
+      if (!pod || pod.metadata.labels?.[LABEL.envId] !== env.envId) return;
+      if (now() > deadline) throw new HangarError("backend_unavailable", `environment ${env.envId} did not finish stopping within ${config.suspendTimeoutSeconds}s; try again`);
+      await sleep(config.suspendPollMs);
+    }
   };
 
-  const setMode = async (env: Env, operatingMode: "Running" | "Suspended") => {
-    if (!env.sandbox) throw new HangarError("conflict", `environment ${env.envId} has no sandbox bound yet`);
-    await kube.request("PATCH", `${paths.sandboxes(ns)}/${env.sandbox.metadata.name}`, { spec: { operatingMode } }, MERGE);
+  /** The spec the environment was created with, from its inputs. */
+  const specOf = (env: Env): ResolvedSpec => (JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8")) as InputsFile).spec;
+
+  /** A pod of the environment's own (every start after a stop, and the cold path), mounting its inputs Secret and disk. */
+  const createEnvPod = async (envId: string, owner: string, spec: ResolvedSpec, disk: string | undefined) => {
+    const labels = { ...envLabels(envId, owner), [LABEL.role]: "environment" };
+    try {
+      await createOrKeep(paths.pods(ns), podManifest(objectName(envId), labels, spec, config, { inputsSecret: inputsSecretName(envId), ...(disk ? { disk: { claimName: disk } } : {}) }));
+    } catch (error) {
+      // Admission (quota, SCC, PodSecurity) refused the pod: keep the reason on the anchor for status to explain.
+      // An RBAC denial is the operator's to fix and fails the call.
+      if (!(error instanceof HangarError && error.code === "forbidden" && !/cannot create resource/.test(error.message))) throw error;
+      const reason = error.message.replace(/^kubernetes RBAC denied POST [^:]+: /, "");
+      await annotate(envId, { [ANNOTATION.podError]: reason });
+    }
+  };
+
+  /** Keep `replicas` warm pods of this template and shape; drop those of an older shape and any that finished. */
+  const fillPool = async (template: string, shape: string, spec: ResolvedSpec, replicas: number, persistent: boolean) => {
+    const pool = poolName(template, shape);
+    await createOrKeep(paths.networkPolicies(ns), poolNetworkPolicy(pool, spec, config));
+    const members = (await listBy(paths.pods(ns), `${LABEL.managed}=true,${LABEL.role}=pool`)).filter((p) => p.metadata.annotations?.["hangar.dev/template"] === template);
+    const drop = members.filter((p) => p.metadata.labels?.[LABEL.shape] !== shape || isPodDone(p));
+    await Promise.all(drop.flatMap((p) => [remove(`${paths.pods(ns)}/${p.metadata.name}`), remove(`${paths.pvcs(ns)}/${diskName(p.metadata.name)}`)]));
+    const live = members.filter((p) => !drop.includes(p) && !p.metadata.deletionTimestamp).length;
+    for (let i = live; i < replicas; i++) {
+      const name = `${pool}-${randomBytes(3).toString("hex")}`;
+      if (persistent) await createOrKeep(paths.pvcs(ns), { ...diskClaim(diskName(name), spec, config, { [LABEL.managed]: "true", [LABEL.pool]: pool }) });
+      await createOrKeep(paths.pods(ns), warmPod(name, pool, shape, template, spec, config, persistent));
+    }
   };
 
   /**
-   * A restart is Suspended then Running. If agent-sandbox has not deleted the pod in between, flipping
-   * back to Running is a no-op and the old pod (with its old inputs) keeps running, so wait for it to go.
+   * Take a ready warm pod for this environment by relabelling it (and its disk). The patch carries the
+   * pod's resourceVersion, so two creates racing for one pod cannot both win.
    */
-  const untilSuspended = async (env: Env): Promise<Env> => {
-    if ((env.sandbox?.spec as { operatingMode?: string } | undefined)?.operatingMode !== "Suspended") return env;
-    const deadline = now() + config.suspendTimeoutSeconds * 1000;
-    let current = env;
-    for (;;) {
-      const suspended = conditions(current.sandbox).some((c) => c.type === "Suspended" && c.status === "True");
-      if (suspended || !(await podOf(current))) return current;
-      if (now() > deadline) throw new HangarError("backend_unavailable", `environment ${env.envId} did not finish stopping within ${config.suspendTimeoutSeconds}s; try again`);
-      await sleep(config.suspendPollMs);
-      current = await mustFind(env.envId);
+  const claimWarm = async (pool: string, envId: string, owner: string, persistent: boolean): Promise<string | undefined> => {
+    const candidates = (await listBy(paths.pods(ns), `${LABEL.pool}=${pool}`))
+      .filter((p) => !p.metadata.deletionTimestamp && isReady(p) && !isPodDone(p))
+      .sort((a, b) => (a.metadata.creationTimestamp ?? "").localeCompare(b.metadata.creationTimestamp ?? ""));
+    const labels = { ...envLabels(envId, owner), [LABEL.pool]: null, [LABEL.role]: "environment" };
+    const claimable = (p: KubeObject | undefined): p is KubeObject => !!p && p.metadata.labels?.[LABEL.pool] === pool && !p.metadata.deletionTimestamp && isReady(p) && !isPodDone(p);
+    for (const first of candidates) {
+      // Status writes bump resourceVersion too: on a conflict, re-read and try again while the pod is still unclaimed.
+      let candidate: KubeObject | undefined = first;
+      let won = false;
+      for (let attempt = 0; attempt < 3 && claimable(candidate); attempt++) {
+        try {
+          await kube.request("PATCH", `${paths.pods(ns)}/${candidate.metadata.name}`, { metadata: { resourceVersion: candidate.metadata.resourceVersion, labels } }, MERGE);
+          won = true;
+          break;
+        } catch (error) {
+          if (!(error instanceof HangarError && (error.code === "conflict" || error.code === "not_found"))) throw error;
+          candidate = await get(`${paths.pods(ns)}/${candidate.metadata.name}`);
+        }
+      }
+      if (!won || !candidate) continue;
+      if (persistent) {
+        await kube.request("PATCH", `${paths.pvcs(ns)}/${diskName(candidate.metadata.name)}`, { metadata: { labels: { ...labels, [LABEL.role]: "disk" } } }, MERGE);
+      }
+      return candidate.metadata.name;
     }
+    return undefined;
   };
 
   return defineProvider("kubernetes", {
@@ -293,58 +355,77 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         if (existing.anchor.metadata.annotations?.[ANNOTATION.requestId] !== requestId) throw new HangarError("conflict", `${envId} belongs to another request`);
         return { envId, state: (await observeEnv(existing)).observed.state };
       }
+      const { persistent } = podInputs(resolved, config);
       const id: EnvIdentity = { envId, owner, requestId, specHash, labels, runtimes };
+      const childLabels = envLabels(envId, owner);
+      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
+
+      // The policy comes first: a claimed warm pod leaves its pool's policy the moment it is relabelled.
+      await createOrKeep(paths.networkPolicies(ns), networkPolicy(envId, resolved, config, { labels: childLabels }));
+
       const template = resolved.customizations.hangar.template;
       const pool = template === undefined ? undefined : config.warmPools[template];
       const shape = shapeHash(resolved, config);
-      const childLabels = { [LABEL.managed]: "true", [LABEL.envId]: envId, [LABEL.ownerHash]: ownerHash(owner) };
-      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
+      const claimed = template !== undefined && pool ? await claimWarm(poolName(template, shape), envId, owner, persistent) : undefined;
+      const podName = claimed ?? objectName(envId);
+      const disk = persistent ? diskName(podName) : undefined;
+      const annotations: Record<string, string> = { [ANNOTATION.pod]: podName, [ANNOTATION.desired]: "running", ...(disk ? { [ANNOTATION.disk]: disk } : {}), ...(claimed ? { [ANNOTATION.delivery]: "exec" } : {}) };
 
       const secretPath = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
-      const secret = inputsSecret(envId, inputs, config, childLabels);
+      const secret = inputsSecret(id, inputs, config, annotations);
       if (!(await createOrKeep(paths.secrets(ns), secret))) await kube.request("PUT", `${secretPath}?fieldValidation=Strict`, secret);
 
-      if (template !== undefined && pool) {
-        const name = templateObjectName(template, shape);
-        await createOrKeep(paths.templates(ns), sandboxTemplate(name, shape, resolved, config));
-        await createOrKeep(paths.warmPools(ns), warmPool(name, pool.replicas, config));
-        await createOrKeep(paths.claims(ns), sandboxClaim(id, name, config));
-      } else {
-        await createOrKeep(paths.networkPolicies(ns), networkPolicy(envId, resolved, config, { labels: childLabels }));
-        await createOrKeep(paths.sandboxes(ns), sandboxManifest(id, resolved, config));
+      if (!claimed) {
+        if (disk) await createOrKeep(paths.pvcs(ns), diskClaim(disk, resolved, config, childLabels));
+        await createEnvPod(envId, owner, resolved, disk);
       }
+      // Top the pool up, replacing the pod just claimed (or warming it for the next create after a miss).
+      // Best effort: a full quota or a slow API must not fail the create the pool exists to speed up.
+      if (template !== undefined && pool) await fillPool(template, shape, resolved, pool.replicas, persistent).catch(() => undefined);
       return { envId, state: "pending" };
     },
 
     async start({ envId, secrets, assertion, git, hangar }) {
-      let env = await mustFind(envId);
+      const env = await mustFind(envId);
       const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
+      const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
       if (Object.keys(fresh).length) {
-        const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
-        const current = await get(path);
-        const inputs = JSON.parse(Buffer.from(current?.data?.["inputs.json"] ?? "", "base64").toString("utf8") || "{}") as InputsFile;
+        const inputs = JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8") || "{}") as InputsFile;
         await kube.request("PATCH", path, { data: { "inputs.json": Buffer.from(JSON.stringify({ ...inputs, ...fresh })).toString("base64") } }, MERGE);
       }
-      env = await untilSuspended(env);
-      await setMode(env, "Running");
+      const running = env.pod && !env.pod.metadata.deletionTimestamp && !isPodDone(env.pod) && env.anchor.metadata.annotations?.[ANNOTATION.desired] !== "stopped";
+      if (!running) {
+        // A finished pod, or one still shutting down after a stop: it goes first, so the new pod reads fresh inputs.
+        if (env.pod && !env.pod.metadata.deletionTimestamp) await remove(`${paths.pods(ns)}/${env.podName}`);
+        await untilPodGone(env);
+        const owner = identity(env).owner;
+        await annotate(envId, { [ANNOTATION.pod]: objectName(envId), [ANNOTATION.desired]: "running", [ANNOTATION.delivery]: null, [ANNOTATION.podError]: null });
+        await createEnvPod(envId, owner, specOf(env), env.disk);
+      }
       return { state: (await status(envId)).state };
     },
 
     async stop({ envId }) {
       const env = await mustFind(envId);
-      await setMode(env, "Suspended");
+      await annotate(envId, { [ANNOTATION.desired]: "stopped" });
+      if (env.pod) await remove(`${paths.pods(ns)}/${env.podName}`);
       return { state: (await status(envId)).state };
     },
 
     async delete({ envId, keepDisk }) {
       const env = await findEnv(envId);
-      if (env?.sandbox && keepDisk) {
-        // agent-sandbox owns the PVC; dropping the owner reference keeps it past the Sandbox.
-        const pvc = `${paths.pvcs(ns)}/${DISK}-${env.sandbox.metadata.name}`;
-        if (await get(pvc)) await kube.request("PATCH", pvc, { metadata: { ownerReferences: null } }, MERGE);
+      const selector = `${LABEL.envId}=${envId}`;
+      const [pods, disks] = await Promise.all([listBy(paths.pods(ns), selector), listBy(paths.pvcs(ns), selector)]);
+      const kept = keepDisk ? env?.disk : undefined;
+      if (kept) {
+        // Kept disks leave the environment: no env-id label, so nothing sweeps them, but still marked as Hangar's.
+        await kube.request("PATCH", `${paths.pvcs(ns)}/${kept}`, { metadata: { labels: { [LABEL.envId]: null, "hangar.dev/kept-from": envId } } }, MERGE).catch((error: unknown) => {
+          if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+        });
       }
-      if (env) await remove(`${env.warm ? paths.claims(ns) : paths.sandboxes(ns)}/${objectName(envId)}`);
       await Promise.all([
+        ...pods.map((p) => remove(`${paths.pods(ns)}/${p.metadata.name}`)),
+        ...disks.filter((d) => d.metadata.name !== kept).map((d) => remove(`${paths.pvcs(ns)}/${d.metadata.name}`)),
         remove(`${paths.secrets(ns)}/${inputsSecretName(envId)}`),
         remove(`${paths.services(ns)}/${objectName(envId)}`),
         remove(`${paths.networkPolicies(ns)}/${objectName(envId)}`),
@@ -356,9 +437,9 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
     async connect({ envId }) {
       const env = await mustFind(envId);
-      const { observed, pod, report: seen } = await observeEnv(env);
+      const { observed, report: seen } = await observeEnv(env);
       if (observed.state !== "ready") throw new HangarError("conflict", `environment ${envId} is ${observed.state}, not ready`);
-      const report = seen ?? (pod ? await readBootstrap(pod).catch(() => undefined) : undefined);
+      const report = seen ?? (env.pod ? await readBootstrap(env.pod).catch(() => undefined) : undefined);
       const { runtimes } = identity(env);
       const ports = new Map<string, number>();
       for (const runtime of report?.runtimes ?? []) if (runtime.kind === "ws" && runtime.port) ports.set(runtime.name, runtime.port);
@@ -368,7 +449,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       }
       if (ports.size === 0) return { endpoints: [] };
 
-      const selector: Record<string, string> = env.warm ? { [CLAIM_UID_LABEL]: env.anchor.metadata.uid ?? "" } : { [LABEL.envId]: envId };
+      const selector: Record<string, string> = { [LABEL.envId]: envId };
       const labels = { [LABEL.managed]: "true", [LABEL.envId]: envId };
       const desired = serviceManifest(envId, selector, [...ports.values()], config, labels);
       const path = `${paths.services(ns)}/${objectName(envId)}`;
@@ -382,13 +463,9 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     },
 
     async list({ owner, labels }) {
-      const selector = [`${LABEL.managed}=true`, `${LABEL.envId}`, ...(owner ? [`${LABEL.ownerHash}=${ownerHash(owner)}`] : [])].join(",");
-      const query = `?labelSelector=${encodeURIComponent(selector)}`;
-      const [sandboxes, claims] = await Promise.all([
-        kube.request("GET", `${paths.sandboxes(ns)}${query}`),
-        kube.request("GET", `${paths.claims(ns)}${query}`),
-      ]);
-      const envIds = [...(sandboxes.items ?? []), ...(claims.items ?? [])].map((o) => o.metadata.labels?.[LABEL.envId]!).filter(Boolean);
+      const selector = [`${LABEL.managed}=true`, `${LABEL.role}=environment`, `${LABEL.envId}`, ...(owner ? [`${LABEL.ownerHash}=${ownerHash(owner)}`] : [])].join(",");
+      const anchors = await listBy(paths.secrets(ns), selector);
+      const envIds = anchors.map((o) => o.metadata.labels?.[LABEL.envId]!).filter(Boolean);
       const items = await Promise.all(
         [...new Set(envIds)].map((envId) =>
           status(envId).catch((error: unknown) => {

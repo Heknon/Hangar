@@ -51,7 +51,7 @@ export const KubernetesConfig = z.strictObject({
   isolation: z.enum(["standard", "sandboxed"]).default("standard"),
   runtimeClassName: z.string().default("gvisor"),
   gpuResource: z.string().default("nvidia.com/gpu"),
-  /** Hangar template name → warm pool size. Environments of those templates are SandboxClaims. */
+  /** Hangar template name → warm pool size. Environments of those templates claim an idle pod (and its disk) when one is ready. */
   warmPools: z.record(z.string(), z.strictObject({ replicas: z.number().int().min(0) })).default({}),
   /** Network profile name → egress allowlist. DNS is always allowed. */
   networkProfiles: z.record(z.string(), z.strictObject({ egress: z.array(EgressRule).default([]) })).default({}),
@@ -68,7 +68,7 @@ export const KubernetesConfig = z.strictObject({
     podSelector: { "k8s-app": "kube-dns" },
     ports: [53],
   }),
-  /** How long start waits for a suspending Sandbox's pod to go before setting it Running again. */
+  /** How long start waits for a stopped environment's old pod to go before creating the new one. */
   suspendTimeoutSeconds: z.number().positive().default(120),
   suspendPollMs: z.number().int().positive().default(1000),
   /** Egress every environment gets regardless of network profile, e.g. the broker for forge tokens. */

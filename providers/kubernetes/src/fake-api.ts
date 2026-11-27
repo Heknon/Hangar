@@ -48,6 +48,7 @@ export class FakeKubeApi {
   /** Pod logs by `<pod>/<container>`, with ` (previous)` for the prior instance. */
   logs = new Map<string, string>();
   private server: Server | undefined;
+  private version = 0;
 
   async listen(): Promise<string> {
     this.server = createServer((req, res) => {
@@ -74,9 +75,11 @@ export class FakeKubeApi {
     return [...this.objects].filter(([path]) => this.collectionOf(path) === collection).map(([, o]) => o);
   }
 
+  /** Stores the object with a fresh resourceVersion, as the API server does on every write. */
   put(path: string, object: KubeObject): KubeObject {
-    this.objects.set(path, object);
-    return object;
+    const stored = { ...object, metadata: { ...object.metadata, resourceVersion: String(++this.version) } };
+    this.objects.set(path, stored);
+    return stored;
   }
 
   private async handle(req: IncomingMessage): Promise<{ status: number; body: unknown }> {
@@ -108,7 +111,7 @@ export class FakeKubeApi {
         const items = this.list(path)
           .filter((o) => matches(o.metadata.labels, url.searchParams.get("labelSelector")))
           .filter((o) => !field || (o.involvedObject as { name?: string } | undefined)?.name === field);
-        if (items.length || /\/(sandboxes|sandboxclaims|secrets|pods|services|events)$/.test(path)) return { status: 200, body: { items } };
+        if (items.length || /\/(secrets|pods|services|events|persistentvolumeclaims|networkpolicies)$/.test(path)) return { status: 200, body: { items } };
         return notFound;
       }
       case "POST": {
@@ -120,9 +123,14 @@ export class FakeKubeApi {
       case "PUT":
         if (!existing) return notFound;
         return { status: 200, body: this.put(path, { ...body!, metadata: { ...body!.metadata, uid: existing.metadata.uid!, creationTimestamp: existing.metadata.creationTimestamp! } }) };
-      case "PATCH":
+      case "PATCH": {
         if (!existing) return notFound;
+        // A resourceVersion in the patch is a precondition: someone else wrote first.
+        const expected = body?.metadata?.resourceVersion;
+        if (expected !== undefined && expected !== existing.metadata.resourceVersion) return { status: 409, body: { message: `${path}: the object has been modified` } };
+        if (body?.metadata) delete body.metadata.resourceVersion;
         return { status: 200, body: this.put(path, mergePatch(existing, body) as KubeObject) };
+      }
       case "DELETE":
         if (!existing) return notFound;
         this.objects.delete(path);

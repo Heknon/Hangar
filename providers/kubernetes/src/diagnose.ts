@@ -53,7 +53,7 @@ export interface Gathered {
   pvc?: KubeObject | undefined;
   events: DiagnosticEvent[];
   logs: Diagnostics["logs"];
-  /** The Sandbox finished: agent-sandbox will not recreate the pod. */
+  /** The pod finished (failed or evicted): nothing recreates a bare pod until the next start. */
   final: boolean;
 }
 

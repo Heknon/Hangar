@@ -192,9 +192,37 @@ after the last attempt the environment shows `failed` with "gave up". `recovery`
 shows the attempt, and `problem` the cause, while it comes back. Restarts are not user activity, the
 reaper leaves an environment alone mid-recovery, and an environment the user stopped is never
 recovered. Recovery lives in the broker rather than in providers because only the broker knows intent. A restart
-is a provider `stop` then `start`; the kubernetes provider's `start` waits for a suspending Sandbox's pod
-to be gone before setting it Running again, since flipping the mode back first would leave the old pod
-(and its old inputs) running.
+is a provider `stop` then `start`; the kubernetes provider's `start` waits for the old pod to be gone
+before creating the new one, so the new pod mounts the disk alone and reads fresh inputs.
+
+## The kubernetes provider
+
+The provider uses plain, namespaced objects only, so anyone who is admin of one namespace (on
+OpenShift, anyone who created the project) can run it. There are no CRDs, no controller to install
+and no cluster-scoped rights; [`access.ts`](../providers/kubernetes/src/access.ts) lists every verb
+it needs, and the broker's provider test checks each one with an access review.
+
+| Object | Name | Lives |
+| --- | --- | --- |
+| Secret (the **anchor**) | `hangar-<envId>-inputs` | create → delete. Holds inputs.json, the identity, and annotations naming the environment's pod and disk and its desired state (`running`/`stopped`). |
+| Pod | `hangar-<envId>`, or a claimed warm pod's own name | start → stop. A bare pod: stop deletes it, start creates a new one. |
+| PersistentVolumeClaim | `<pod>-disk` | create → delete, unless `persistent: false` (then an emptyDir). `keepDisk` detaches it instead of deleting it. |
+| NetworkPolicy | `hangar-<envId>` | create → delete. Default deny: DNS, the broker, the network profile, and the gateway in. |
+| Service | `hangar-<envId>` | first connect → delete. |
+
+**Bare pods, not a controller.** Nothing in the cluster recreates an environment's pod: a pod that is
+evicted, finishes or disappears reports `failed` with a retryable problem, and the broker's recovery
+(above) starts it again. That is the same path every provider uses, so Kubernetes needs no operator
+of its own. Admission rejections (quota, SCC, PodSecurity) are kept on the anchor and explained by
+status; an RBAC denial fails the call, since it is the operator's to fix.
+
+**Warm pools.** `warmPools` names templates and a pool size. The provider keeps that many idle pods
+per template and pod shape, each with its own disk when the template is persistent, under a pool
+NetworkPolicy. A create claims the oldest ready one by relabelling the pod and its disk, a patch that
+carries the pod's `resourceVersion` so two creates cannot win the same pod; the environment's own
+NetworkPolicy is written first, so the pod is never unselected. Inputs reach a claimed pod through
+`exec`. A miss (no ready pod) falls back to a cold pod, and every create tops the pool up. A stopped
+warm environment restarts as an ordinary pod on the same disk.
 
 ## Broker state, accounts and tokens
 

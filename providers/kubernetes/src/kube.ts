@@ -39,6 +39,7 @@ export interface KubeObject {
     labels?: Record<string, string>;
     annotations?: Record<string, string>;
     creationTimestamp?: string;
+    resourceVersion?: string;
     deletionTimestamp?: string;
     ownerReferences?: unknown[];
   };

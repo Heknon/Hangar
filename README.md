@@ -180,7 +180,7 @@ Environments must be able to reach the broker at `environmentBrokerUrl` (default
 | --- | --- | --- | --- |
 | [`docker`](providers/docker) | Local Docker or rootless Podman | Laptops, CI, single servers | Conformance against real Docker |
 | [`ssh`](providers/ssh) | A pool of hosts, one container per environment, short-lived SSH certificates | The smallest multi-machine setup | Conformance and certificate login against real `sshd` hosts |
-| [`kubernetes`](providers/kubernetes) | [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) v1beta1 CRDs, warm pools, per-env NetworkPolicy | Teams in production | Conformance against a fake API server; lifecycle against real CRDs on k3s (pods not yet run on a real cluster) |
+| [`kubernetes`](providers/kubernetes) | Plain namespaced pods, disks and NetworkPolicies (no CRDs, no cluster admin), warm pools | Teams in production | Conformance against a fake API server; not yet run on a real cluster |
 | [`devpod`](providers/devpod) | `devpod up --ide none` with a generated devcontainer | Reusing any existing DevPod provider | Conformance against the real `devpod` CLI |
 | [`memory`](providers/memory) | Nothing: environments are records | Testing harnesses and the broker | Conformance over all three transports |
 
