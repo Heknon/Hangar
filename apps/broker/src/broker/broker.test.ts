@@ -4,7 +4,7 @@ import type { ConnectResponse, Environment, HelloResponse, Spec, Template, VerbR
 import { cliClient, inProcessClient, type ProviderClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { api, fakeRepoReader, readAudit, readEvents, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody } from "../testkit.ts";
+import { api, fakeRepoReader, principal, readAudit, readEvents, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody } from "../testkit.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -268,5 +268,77 @@ describe("broker over HTTP", () => {
     expect((await t.broker.store.getEnv(forever.envId))!.state).not.toBe("stopping");
     expect(readAudit(t.dataDir).at(-1)).toMatchObject({ user: "system", action: "stop", envId: idle.envId, result: "ok" });
     expect(await t.broker.reap()).toEqual([]);
+  });
+
+  /** A memory provider whose status can report a busy runtime, or fail as an unreachable backend would. */
+  function reaperProvider() {
+    const memory = memoryProvider({ readyAfterMs: 0 });
+    const inner = inProcessClient(memory);
+    const control = { down: false };
+    const client: ProviderClient = {
+      description: inner.description,
+      call: (verb, request) => (control.down && verb === "status" ? Promise.reject(new Error("connect ECONNREFUSED")) : inner.call(verb, request)),
+    };
+    return { memory, client, control };
+  }
+
+  it("asks the provider before an idle stop: recent busy activity keeps the environment, old activity does not, no answer skips", async () => {
+    let clock = Date.now();
+    const { memory, client, control } = reaperProvider();
+    const t = await setup({ provider: client, now: () => clock, limits: { running: 5, total: 5 } });
+    const { body: busy } = await t.alice<Environment>("POST", "/v1/environments", {});
+    const { body: quiet } = await t.alice<Environment>("POST", "/v1/environments", {});
+
+    clock += 50 * 60_000;
+    memory.setLastActiveAt(busy.envId, new Date(clock).toISOString());
+    memory.setLastActiveAt(quiet.envId, new Date(clock - 55 * 60_000).toISOString());
+    clock += 20 * 60_000;
+    const statusCalls = () => t.provider.calls.filter((c) => c.verb === "status").length;
+    const before = statusCalls();
+    expect(await t.broker.reap()).toEqual([quiet.envId]);
+    expect(statusCalls() - before).toBe(2);
+    expect((await t.broker.store.getEnv(busy.envId))!.lastActiveAt).toBe(new Date(clock - 20 * 60_000).toISOString());
+
+    clock += 60 * 60_000;
+    control.down = true;
+    expect(await t.broker.reap()).toEqual([]);
+    expect((await t.broker.store.getEnv(busy.envId))!.state).not.toMatch(/^stop/);
+    control.down = false;
+    expect(await t.broker.reap()).toEqual([busy.envId]);
+  });
+
+  it("deletes environments inactive past their ttl, counting busy activity, and never when the provider is unreachable", async () => {
+    let clock = Date.now();
+    const { memory, client } = reaperProvider();
+    const t = await setup({ provider: client, now: () => clock, limits: { running: 5, total: 5 } });
+    const lifecycle = { idleTimeout: "2h", ttl: "14d" };
+    const create = async () => (await t.alice<Environment>("POST", "/v1/environments", { spec: { customizations: { hangar: { lifecycle } } } })).body;
+    const [gone, used, unreachable] = [await create(), await create(), await create()];
+    expect((await t.broker.store.getEnv(gone.envId))!.ttl).toBe("14d");
+
+    clock += 3 * 60 * 60_000;
+    expect((await t.broker.reap()).sort()).toEqual([gone.envId, used.envId, unreachable.envId].sort());
+    expect((await t.broker.store.getEnv(gone.envId))!.state).toMatch(/^stop/);
+
+    clock += 14 * 24 * 60 * 60_000 - 3 * 60 * 60_000 + 60_000;
+    // `used` restarted a day ago and ran an agent turn: the start is its last activity.
+    await t.broker.start(principal("alice"), used.envId);
+    memory.setLastActiveAt(used.envId, new Date(clock).toISOString());
+    const reaped = await (async () => {
+      const inner = client.call;
+      client.call = (verb, request) =>
+        verb === "status" && (request as { envId: string }).envId === unreachable.envId ? Promise.reject(new Error("timeout")) : inner(verb, request);
+      try {
+        return await t.broker.reap();
+      } finally {
+        client.call = inner;
+      }
+    })();
+    expect(reaped).toEqual([gone.envId]);
+    expect((await t.broker.store.getEnv(gone.envId))!.state).toBe("deleted");
+    expect(t.provider.calls.filter((c) => c.verb === "delete").map((c) => c.request)).toEqual([{ envId: gone.envId }]);
+    expect(readAudit(t.dataDir).find((e) => e.action === "reap.ttl")).toMatchObject({ user: "system", envId: gone.envId, result: "ok" });
+    expect((await t.broker.store.getEnv(unreachable.envId))!.state).not.toBe("deleted");
+    expect((await t.broker.store.getEnv(used.envId))!.state).not.toBe("deleted");
   });
 });

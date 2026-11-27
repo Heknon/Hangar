@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { generateKeyPair, SignJWT } from "jose";
+import { decodeJwt, generateKeyPair, SignJWT } from "jose";
 import { WebSocket, WebSocketServer } from "ws";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
@@ -22,6 +22,32 @@ let broker: RunningBroker;
 let gateway: RunningGateway;
 let clock = Date.now();
 
+/** The memory provider, plus a real HTTP server per running environment that gets a new port on every start (as Docker does). */
+const runtimeServers = new Map<string, Server>();
+const memory = memoryProvider({ readyAfterMs: 0 });
+const restartable = {
+  ...memory,
+  async stop(request: Parameters<typeof memory.stop>[0]) {
+    const server = runtimeServers.get(request.envId);
+    runtimeServers.delete(request.envId);
+    if (server) {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+    return memory.stop(request);
+  },
+  async connect(request: Parameters<typeof memory.connect>[0]) {
+    let server = runtimeServers.get(request.envId);
+    if (!server) {
+      server = createServer((_req, res) => res.end(JSON.stringify({ runtime: request.envId })));
+      await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+      runtimeServers.set(request.envId, server);
+    }
+    await memory.connect(request);
+    return { endpoints: [{ runtime: "echo", kind: "ws" as const, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }] };
+  },
+};
+
 beforeAll(async () => {
   upstream = createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/json", "set-cookie": "app=1; Path=/" });
@@ -38,7 +64,7 @@ beforeAll(async () => {
 
   broker = await startBroker(testConfig(tempDir()), {
     db: testDb(),
-    providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+    providers: { local: inProcessClient(restartable) },
     policy: testPolicy(),
     templates: testTemplates(),
     reaper: false,
@@ -54,6 +80,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  for (const server of runtimeServers.values()) server.close();
   await gateway.close();
   await broker.close();
   upstream.closeAllConnections();
@@ -150,10 +177,33 @@ describe("gateway", () => {
     for (const token of cases) {
       const response = await get("/e/env-abc/echo/", token ? { authorization: `Bearer ${token}` } : {});
       expect(response.status).toBe(401);
+      expect(response.headers["x-hangar-gateway"]).toBe("token-rejected");
       expect(JSON.parse(response.body).error.code).toBe("unauthorized");
     }
+    const cors = await get("/e/env-abc/echo/", { origin: "https://app.example" });
+    expect(cors.headers["access-control-allow-origin"]).toBe("https://app.example");
+    expect(cors.headers["access-control-expose-headers"]).toMatch(/X-Hangar-Gateway/i);
     await expect(wsOpen(`${gateway.url.replace("http", "ws")}/e/env-abc/echo/?hangar_token=${await mint({ envId: "env-other" })}`)).rejects.toThrow("HTTP 401");
     expect((await get("/elsewhere")).status).toBe(404);
+    expect((await get("/elsewhere")).headers["x-hangar-gateway"]).toBeUndefined();
+  });
+
+  it("marks upstream failures 502 upstream-unavailable, and leaves the app's own 401s unmarked", async () => {
+    const dead = createServer();
+    await new Promise<void>((resolve) => dead.listen(0, "127.0.0.1", resolve));
+    const port = (dead.address() as AddressInfo).port;
+    await new Promise((resolve) => dead.close(resolve));
+    const token = await broker.broker.signer.sign({ envId: "env-abc", user: "alice", upstream: `http://127.0.0.1:${port}`, runtime: "echo" }, new Date(Date.now() + 60_000));
+    const response = await get("/e/env-abc/echo/", { authorization: `Bearer ${token}`, origin: "https://app.example" });
+    expect(response.status).toBe(502);
+    expect(response.headers["x-hangar-gateway"]).toBe("upstream-unavailable");
+    expect(response.headers["access-control-expose-headers"]).toMatch(/X-Hangar-Gateway/i);
+    expect(JSON.parse(response.body).error.code).toBe("backend_unavailable");
+    await expect(wsOpen(`${gateway.url.replace("http", "ws")}/e/env-abc/echo/?hangar_token=${token}`)).rejects.toThrow("HTTP 502");
+
+    const ok = await get("/e/env-abc/echo/", { authorization: `Bearer ${await mint()}` });
+    expect(ok.status).toBe(200);
+    expect(ok.headers["x-hangar-gateway"]).toBeUndefined();
   });
 
   it("proxies WebSocket frames both ways by path", async () => {
@@ -196,6 +246,26 @@ describe("gateway", () => {
     expect((await get("/ws", { host: "env--abc--echo.envs.test", authorization: `Bearer ${token}` })).status).toBe(404);
     const wrongEnv = await get("/ws", { host: "env-other--echo.envs.test", authorization: `Bearer ${token}` });
     expect(wrongEnv.status).toBe(401);
+  });
+
+  it("connect after a restart returns the new upstream; the old token's upstream answers 502 upstream-unavailable", async () => {
+    const alice = principal("alice");
+    const env = await broker.broker.create(alice, { runtimes: ["echo"] });
+    const first = (await broker.broker.connect(alice, env.envId)).endpoints[0]!;
+    const path = `/e/${env.envId}/echo/`;
+    const asToken = (endpoint: typeof first) => ({ authorization: `Bearer ${endpoint.kind === "ws" ? endpoint.token : ""}` });
+    expect((await get(path, asToken(first))).body).toBe(JSON.stringify({ runtime: env.envId }));
+
+    await broker.broker.stop(alice, env.envId);
+    await broker.broker.start(alice, env.envId);
+    const second = (await broker.broker.connect(alice, env.envId)).endpoints[0]!;
+    const upstreamOf = (endpoint: typeof first) => (decodeJwt(endpoint.kind === "ws" ? endpoint.token! : "").upstream as string);
+    expect(upstreamOf(second)).not.toBe(upstreamOf(first));
+    expect((await get(path, asToken(second))).body).toBe(JSON.stringify({ runtime: env.envId }));
+
+    const stale = await get(path, asToken(first));
+    expect(stale.status).toBe(502);
+    expect(stale.headers["x-hangar-gateway"]).toBe("upstream-unavailable");
   });
 
   it("reports activity to the broker", async () => {

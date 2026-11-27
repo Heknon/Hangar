@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { inProcessClient } from "@hangar/provider-kit";
-import { configFromArgs, createArgs, dockerProvider, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
+import { configFromArgs, createArgs, dockerProvider, inspectEvents, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
 
 interface FakeContainer {
   name: string;
@@ -178,6 +178,22 @@ describe("mapState", () => {
     expect(failed).toEqual({ state: "failed", phase: "clone", message: "clone: auth\na\nb" });
     expect(mapState(info("exited", 1), undefined, "boom")).toEqual({ state: "failed", message: "container exited with code 1\nboom" });
     expect(mapState(info("exited", 137, { OOMKilled: true }), undefined, undefined).state).toBe("failed");
+    expect(inspectEvents(info("exited", 137, { OOMKilled: true, Error: "x" })).map((e) => [e.reason, e.object])).toEqual([
+      ["OOMKilled", "Container/hangar-env-x"],
+      ["Error", "Container/hangar-env-x"],
+    ]);
+  });
+
+  it("reports ready with an unhealthy runtime as degraded, naming it and its last error", () => {
+    const runtimes = [
+      { name: "t3-server", version: "1", kind: "ws", port: 3773, healthy: false, error: "Error: EADDRINUSE" },
+      { name: "sshd", version: "1", kind: "ssh", port: 2222, healthy: true },
+    ];
+    expect(mapState(info("running"), report("ready", { runtimes }), undefined)).toEqual({
+      state: "ready",
+      phase: "degraded",
+      message: "unhealthy runtime: t3-server (Error: EADDRINUSE)",
+    });
   });
 });
 
@@ -204,6 +220,27 @@ describe("docker provider with a fake runner", () => {
     expect((await client.call("connect", { envId })).endpoints).toEqual([{ runtime: "echo", kind: "ws", url: "http://127.0.0.1:48080" }]);
     expect((await client.call("list", { owner: "alice", labels: { team: "a" } })).items.map((i) => i.envId)).toEqual([envId]);
     expect((await client.call("list", { labels: { team: "b" } })).items).toEqual([]);
+  });
+
+  it("reports a busy runtime's activeAt as lastActiveAt, and diagnostics only when unhealthy", async () => {
+    const { client, containers } = setup();
+    const { envId } = await client.call("create", createRequest);
+    const container = containers.get(`hangar-${envId}`)!;
+    container.bootstrap = JSON.stringify({ state: "ready", activeAt: "2026-01-05T00:00:00.000Z", runtimes: [{ name: "echo", version: "1", kind: "ws", healthy: true }], updatedAt: "x" });
+    const healthy = await client.call("status", { envId });
+    expect(healthy.lastActiveAt).toBe("2026-01-05T00:00:00.000Z");
+    expect(healthy.diagnostics).toBeUndefined();
+
+    container.bootstrap = JSON.stringify({ state: "ready", activeAt: "2026-01-01T00:00:00.000Z", runtimes: [{ name: "echo", version: "1", kind: "ws", healthy: false, error: "boom" }], updatedAt: "x" });
+    const degraded = await client.call("status", { envId });
+    expect(degraded).toMatchObject({ state: "ready", phase: "degraded", message: "unhealthy runtime: echo (boom)" });
+    expect(degraded.lastActiveAt).toBe("2026-01-02T00:00:00.123Z");
+    expect(degraded.diagnostics).toEqual({ events: [], logs: [{ source: `hangar-${envId}/hangar-init`, lines: ["last line"] }] });
+
+    Object.assign(container, { status: "exited", exitCode: 1 });
+    const failed = await client.call("status", { envId });
+    expect(failed).toMatchObject({ state: "failed", message: "container exited with code 1\nlast line" });
+    expect(failed.diagnostics?.logs[0]!.lines).toEqual(["last line"]);
   });
 
   it("is idempotent by requestId and does not create twice", async () => {
