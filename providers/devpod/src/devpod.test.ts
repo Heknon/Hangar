@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { resolveSpec } from "@hangar/core";
 import { cliClient, inProcessClient, runConformance, waitForState } from "@hangar/provider-kit";
 import { devcontainerFor, devpodProvider, parseConfig } from "./index.ts";
@@ -20,8 +20,12 @@ const spec = resolveSpec({
   },
 }).spec;
 
+const dirs: string[] = [];
+afterAll(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
 function fakeEnv() {
   const dir = mkdtempSync(join(tmpdir(), "hangar-test-devpod-"));
+  dirs.push(dir);
   const env = { FAKE_DEVPOD_STATE: join(dir, "devpod.json"), FAKE_DEVPOD_LOG: join(dir, "argv.jsonl") };
   Object.assign(process.env, env);
   const config = { binary: [process.execPath, FAKE], provider: "docker", providerOptions: { DOCKER_PATH: "docker" }, bundleFeature: "registry.internal/hangar/features/hangar-agents:0.1", stateDir: join(dir, "state") };
@@ -129,6 +133,7 @@ const realBinary = process.env.HANGAR_DEVPOD_E2E_BINARY;
 describe.skipIf(!realBinary || !existsSync(realBinary))("devpod provider with the real devpod CLI", () => {
   it("passes conformance on the docker provider", { timeout: 600_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "hangar-test-devpod-e2e-"));
+    dirs.push(dir);
     const config = {
       binary: realBinary!,
       ...(process.env.HANGAR_DEVPOD_E2E_HOME ? { devpodHome: process.env.HANGAR_DEVPOD_E2E_HOME } : {}),
