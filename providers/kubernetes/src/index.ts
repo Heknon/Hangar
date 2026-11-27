@@ -59,7 +59,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
   const remove = (path: string) => kube.request("DELETE", path, { propagationPolicy: "Background" }, { allow404: true });
   const createOrKeep = async (path: string, object: KubeObject) => {
     try {
-      return await kube.request("POST", path, object);
+      // Strict: a field the CRD does not know fails loudly instead of being pruned.
+      return await kube.request("POST", `${path}?fieldValidation=Strict`, object);
     } catch (error) {
       if (error instanceof HangarError && error.code === "conflict") return undefined;
       throw error;
@@ -186,7 +187,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
       const secretPath = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
       const secret = inputsSecret(envId, inputs, config, childLabels);
-      if (!(await createOrKeep(paths.secrets(ns), secret))) await kube.request("PUT", secretPath, secret);
+      if (!(await createOrKeep(paths.secrets(ns), secret))) await kube.request("PUT", `${secretPath}?fieldValidation=Strict`, secret);
 
       if (template !== undefined && pool) {
         const name = templateObjectName(template, shape);

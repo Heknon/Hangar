@@ -1,0 +1,6 @@
+{
+  "id": "hangar-agents",
+  "version": "0.0.0",
+  "name": "Hangar bundle (test stand-in)",
+  "entrypoint": "/opt/hangar/bin/hangar-entrypoint"
+}

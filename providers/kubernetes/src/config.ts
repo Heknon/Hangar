@@ -13,21 +13,18 @@ const CIDR = /^[0-9a-fA-F:.]+\/\d{1,3}$/;
  * supply the CIDRs it resolves to: `{ host: "github.com", cidrs: ["140.82.112.0/20"], ports: [443] }`.
  * The string form is `CIDR` or `CIDR:port[,port]`.
  */
-const EgressRule = z.union([
-  z.string().transform((value, ctx) => {
+const EgressRule = z.preprocess(
+  (value) => {
+    if (typeof value !== "string") return value;
     const match = /^([0-9a-fA-F:.]+\/\d{1,3})(?::(\d+(?:,\d+)*))?$/.exec(value);
-    if (!match) {
-      ctx.addIssue({ code: "custom", message: `${value} is not a CIDR; for a hostname write { host, cidrs, ports }` });
-      return z.NEVER;
-    }
-    return { cidrs: [match[1]!], ports: match[2] ? match[2].split(",").map(Number) : [] };
-  }),
+    return match ? { cidrs: [match[1]], ports: match[2] ? match[2].split(",").map(Number) : [] } : { host: value, cidrs: [] };
+  },
   z.strictObject({
     host: z.string().optional(),
-    cidrs: z.array(z.string().regex(CIDR, "expected a CIDR like 10.0.0.0/8")).min(1),
+    cidrs: z.array(z.string().regex(CIDR, "expected a CIDR like 10.0.0.0/8")).min(1, "NetworkPolicy matches IPs only: give a CIDR, or { host, cidrs, ports } for a hostname"),
     ports: z.array(z.number().int().min(1).max(65535)).default([]),
   }),
-]);
+);
 export type EgressRule = z.output<typeof EgressRule>;
 
 export const KubernetesConfig = z.strictObject({

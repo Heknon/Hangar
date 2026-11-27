@@ -144,7 +144,9 @@ export function kubeClient(auth: KubeAuth | (() => KubeAuth)): KubeClient {
     request(method, path, body, options = {}) {
       const a = current();
       const payload = body === undefined ? undefined : JSON.stringify(body);
-      const headers: Record<string, string> = payload ? { "content-type": options.contentType ?? "application/json" } : {};
+      const headers: Record<string, string> = payload
+        ? { "content-type": options.contentType ?? "application/json", "content-length": String(Buffer.byteLength(payload)) }
+        : {};
       const { url, options: reqOptions } = requestOptions(a, method, path, headers);
       return new Promise((resolve, reject) => {
         const req = send(url, reqOptions);
@@ -255,7 +257,7 @@ function execOverWebSocket(auth: KubeAuth, path: string, stdin: string | undefin
         socket.destroy();
         return fail("bad Sec-WebSocket-Accept");
       }
-      let buffer: Buffer = Buffer.from(head);
+      let buffer: Buffer = Buffer.alloc(0);
       const out = { stdout: "", stderr: "", status: "" };
       let done = false;
       const finish = () => {
@@ -273,7 +275,7 @@ function execOverWebSocket(auth: KubeAuth, path: string, stdin: string | undefin
         }
         resolve({ stdout: out.stdout, stderr: out.stderr, exitCode });
       };
-      socket.on("data", (chunk: Buffer) => {
+      const consume = (chunk: Buffer) => {
         const { frames, rest } = decodeFrames(Buffer.concat([buffer, chunk]));
         buffer = rest;
         for (const frame of frames) {
@@ -285,10 +287,12 @@ function execOverWebSocket(auth: KubeAuth, path: string, stdin: string | undefin
           else if (channel === 2) out.stderr += data;
           else if (channel === 3) out.status += data;
         }
-      });
+      };
+      socket.on("data", consume);
       socket.on("end", finish);
       socket.on("close", finish);
       socket.on("error", (error) => !done && fail(error.message));
+      if (head.length) consume(head);
       if (stdin !== undefined) socket.write(encodeFrame(Buffer.concat([Buffer.from([0]), Buffer.from(stdin)])));
     });
     req.end();

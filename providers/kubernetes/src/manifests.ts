@@ -68,7 +68,7 @@ export function identityMetadata(id: EnvIdentity) {
   };
 }
 
-const quantity = (size: string) => `${Math.ceil(parseSize(size) / 2 ** 20)}Mi`;
+const quantity = (size: string) => `${Math.ceil(parseSize(size) / 1e6)}M`;
 
 /** Fields the pod is built from; anything else in the spec is handled by bootstrap. */
 function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
