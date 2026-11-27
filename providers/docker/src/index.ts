@@ -464,7 +464,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   };
 
   const supportedFields = [
-    ...REQUIRED_FIELDS.filter((f) => (f === "build" ? Boolean(config.buildRoot) : f !== "features")),
+    ...REQUIRED_FIELDS,
+    ...(config.buildRoot ? ["build"] : []),
     "forwardPorts",
     ...(config.allowRunArgs.length ? ["runArgs"] : []),
   ];

@@ -98,8 +98,8 @@ describe("devpod provider with a fake devpod CLI", () => {
         host: `hangar-${envId}.devpod`,
         port: 22,
         user: "root",
-        hostKey: "",
-        credential: { type: "key", value: `proxy-command:devpod ssh --stdio --user root hangar-${envId}` },
+        proxyCommand: `devpod ssh --stdio --user root hangar-${envId}`,
+        credential: { type: "none" },
       },
     ]);
 

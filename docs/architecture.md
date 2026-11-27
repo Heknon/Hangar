@@ -64,7 +64,9 @@ entrypoint, as root when the backend allows it.
 
 On Docker the provider writes it with `docker exec -i <c> sh -c 'umask 077; cat > /run/hangar/inputs.json'`
 after the container starts; on Kubernetes it is a mounted Secret. Init deletes `secrets` from the file
-after writing them out, so the only copies are the per-secret files on tmpfs.
+after writing them out, so on Docker the only copies are the per-secret files on tmpfs. On Kubernetes
+the inputs file is a read-only Secret mount, so init leaves it in place and the Secret object (in
+etcd) remains the platform's copy; protect it with RBAC and etcd encryption like any other Secret.
 
 **Steps**, each recorded in `/run/hangar/bootstrap.json` (`BootstrapReport`) with logs under `/run/hangar/logs/`:
 

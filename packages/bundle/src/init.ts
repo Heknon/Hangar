@@ -63,7 +63,12 @@ async function main(): Promise<void> {
   }
   secretValues = Object.values(inputs.secrets);
   const { secrets: _, ...withoutSecrets } = JSON.parse(readFileSync(paths.inputs, "utf8")) as Record<string, unknown>;
-  writeJsonAtomic(paths.inputs, withoutSecrets, 0o600);
+  try {
+    writeJsonAtomic(paths.inputs, withoutSecrets, 0o600);
+  } catch {
+    // Kubernetes mounts inputs from a read-only Secret; the platform owns that copy.
+    print("hangar: inputs file is read-only; leaving it in place");
+  }
 
   const readyTimeoutMs = Number(process.env.HANGAR_READY_TIMEOUT ?? 300) * 1000;
   try {

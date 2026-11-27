@@ -76,10 +76,15 @@ const SshEndpoint = z.object({
   port: z.number().int(),
   user: z.string(),
   jump: z.string().optional(),
-  hostKey: z.string(),
+  /** Reach the host through this command (`ssh -o ProxyCommand=…`), e.g. `devpod ssh --stdio …`. */
+  proxyCommand: z.string().optional(),
+  /** Absent only when `proxyCommand` authenticates the host itself. */
+  hostKey: z.string().optional(),
   credential: z.object({
-    type: z.enum(["cert", "key"]),
-    value: z.string(),
+    /** `none`: `proxyCommand` authenticates, e.g. DevPod's tunnel. */
+    type: z.enum(["cert", "key", "none"]),
+    /** The certificate (`cert`) or private key (`key`). */
+    value: z.string().optional(),
     privateKey: z.string().optional(),
     expiresAt: z.string().optional(),
   }),

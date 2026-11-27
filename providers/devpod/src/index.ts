@@ -14,7 +14,7 @@ export { devcontainerFor } from "./devcontainer.ts";
 
 const VERSION = "0.1.0";
 const PREFIX = "hangar-";
-const SUPPORTED = [...REQUIRED_FIELDS.filter((f) => f !== "build"), "mounts", "runArgs", "forwardPorts"];
+const SUPPORTED = [...REQUIRED_FIELDS, "features", "mounts", "runArgs", "forwardPorts"];
 const OP_SCRIPT = join(import.meta.dirname, "op.ts");
 
 /** What DevPod cannot hold for us; the sidecar never contains secrets. */
@@ -216,7 +216,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       return {
         endpoints: sidecar.runtimes
           .filter((runtime) => runtime.name !== "agents")
-          .map((runtime) => ({ runtime: runtime.name, kind: "ssh" as const, host: `${workspace}.devpod`, port: 22, user, hostKey: "", credential: { type: "key" as const, value: `proxy-command:${proxy}` } })),
+          .map((runtime) => ({ runtime: runtime.name, kind: "ssh" as const, host: `${workspace}.devpod`, port: 22, user, proxyCommand: proxy, credential: { type: "none" as const } })),
       };
     },
 

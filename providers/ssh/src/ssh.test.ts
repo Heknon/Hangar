@@ -258,7 +258,7 @@ describe("ssh provider over fake hosts", () => {
       expect(ssh.credential.privateKey).toContain("OPENSSH PRIVATE KEY");
       expect(Date.parse(ssh.credential.expiresAt!) - Date.now()).toBeGreaterThan(14 * 60_000);
       const certFile = join(dir, "cert.pub");
-      writeFileSync(certFile, ssh.credential.value);
+      writeFileSync(certFile, ssh.credential.value ?? "");
       const info = execFileSync("ssh-keygen", ["-L", "-f", certFile], { encoding: "utf8" });
       expect(info).toContain(`Key ID: "${envId}:alice"`);
       expect(info).toMatch(/Principals:\s+dev/);

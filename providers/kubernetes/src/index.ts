@@ -34,7 +34,7 @@ export { kubeClient, loadKubeAuth, parseKubeconfig, type KubeClient } from "./ku
 
 const VERSION = "0.1.0";
 const MERGE = { contentType: "application/merge-patch+json" };
-const SUPPORTED = REQUIRED_FIELDS.filter((f) => f !== "build" && f !== "features");
+const SUPPORTED: string[] = [...REQUIRED_FIELDS];
 
 interface Env {
   envId: string;

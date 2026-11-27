@@ -65,8 +65,6 @@ export type HostRequirements = z.infer<typeof HostRequirements>;
 export const REQUIRED_FIELDS = [
   "name",
   "image",
-  "build",
-  "features",
   "containerEnv",
   "remoteEnv",
   "onCreateCommand",
@@ -78,8 +76,8 @@ export const REQUIRED_FIELDS = [
   "customizations",
 ] as const;
 
-/** Fields a provider may support or refuse with `unsupported_field`. */
-export const OPTIONAL_FIELDS = ["mounts", "runArgs", "forwardPorts", "dockerComposeFile"] as const;
+/** Fields a provider may support or refuse with `unsupported_field`. `build` and `features` need an image builder. */
+export const OPTIONAL_FIELDS = ["build", "features", "mounts", "runArgs", "forwardPorts", "dockerComposeFile"] as const;
 
 /**
  * A devcontainer.json (after JSONC parsing). Unknown top-level fields are kept so that
