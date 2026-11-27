@@ -1,0 +1,52 @@
+import { z } from "zod";
+
+/**
+ * A runtime bundle's manifest, at `/opt/hangar/runtimes/<name>/runtime.json` inside an environment.
+ * Paths in `start.command` may use `${HANGAR_HOME}` (the bundle root) and `${PORT}`.
+ */
+export const RuntimeManifest = z.object({
+  name: z.string(),
+  version: z.string(),
+  description: z.string().optional(),
+  /** What `connect` returns for it: a WebSocket server, an SSH server, or nothing (supporting runtime). */
+  kind: z.enum(["ws", "ssh", "none"]),
+  /** Port inside the environment; for `ws` runtimes the gateway routes to it. */
+  port: z.number().int().optional(),
+  start: z
+    .object({
+      command: z.array(z.string()).min(1),
+      env: z.record(z.string(), z.string()).default({}),
+      /** Run as root instead of remoteUser (only sshd needs this). */
+      root: z.boolean().default(false),
+    })
+    .optional(),
+  /** Runs once per start, before `start`, e.g. to write config. */
+  setup: z.array(z.string()).optional(),
+  health: z
+    .union([z.object({ http: z.string() }), z.object({ tcp: z.literal(true) })])
+    .optional(),
+  /** Other runtimes this one needs, e.g. t3-server needs agents. */
+  requires: z.array(z.string()).default([]),
+});
+export type RuntimeManifest = z.infer<typeof RuntimeManifest>;
+
+/** Written by bootstrap to /run/hangar/bootstrap.json. */
+export const BootstrapReport = z.object({
+  state: z.enum(["running", "ready", "failed"]),
+  step: z.string().optional(),
+  message: z.string().optional(),
+  log: z.array(z.string()).default([]),
+  runtimes: z
+    .array(z.object({ name: z.string(), version: z.string(), kind: z.enum(["ws", "ssh", "none"]), port: z.number().optional(), healthy: z.boolean() }))
+    .default([]),
+  updatedAt: z.string(),
+});
+export type BootstrapReport = z.infer<typeof BootstrapReport>;
+
+/** Written by the materializer to /run/hangar/materialized.json. */
+export const MaterializedReport = z.object({
+  agents: z.array(z.string()),
+  mcp: z.array(z.object({ name: z.string(), type: z.enum(["stdio", "http"]), writtenTo: z.array(z.string()) })),
+  skills: z.array(z.object({ name: z.string(), source: z.string(), digest: z.string(), writtenTo: z.array(z.string()) })),
+});
+export type MaterializedReport = z.infer<typeof MaterializedReport>;

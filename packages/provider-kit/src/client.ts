@@ -1,0 +1,109 @@
+import { spawn } from "node:child_process";
+import { HangarError, PROTOCOL, Verbs, type Verb, type VerbRequest, type VerbResponse } from "@hangar/protocol";
+import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
+
+/** How the broker (or the CLI) talks to a provider, whatever its transport. */
+export interface ProviderClient {
+  readonly description: string;
+  call<V extends Verb>(verb: V, request: VerbRequest<V>): Promise<VerbResponse<V>>;
+}
+
+function unwrap<V extends Verb>(verb: V, response: unknown): VerbResponse<V> {
+  if (isErrorResponse(response)) throw HangarError.from(response.error);
+  const parsed = Verbs[verb].response.safeParse(response);
+  if (!parsed.success) throw new HangarError("internal", `provider returned an invalid ${verb} response: ${parsed.error.message}`);
+  return parsed.data as VerbResponse<V>;
+}
+
+const withProtocol = (request: object) => ({ protocol: PROTOCOL, ...request });
+
+/** Calls a provider object directly, through the same validation as the other transports. */
+export function inProcessClient(provider: Provider): ProviderClient {
+  return {
+    description: `in-process:${provider.name}`,
+    async call(verb, request) {
+      return unwrap(verb, await dispatch(provider, verb, withProtocol(request)));
+    },
+  };
+}
+
+/** Runs `command... <verb>` with the request on stdin, the DevPod-style contract. */
+export function cliClient(command: readonly string[], options: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): ProviderClient {
+  const [bin, ...args] = command;
+  if (!bin) throw new Error("cliClient needs a command");
+  return {
+    description: `cli:${command.join(" ")}`,
+    call(verb, request) {
+      return new Promise((resolve, reject) => {
+        const child = spawn(bin, [...args, verb], { env: options.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
+        let stdout = "";
+        let stderr = "";
+        const timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs ?? 10 * 60_000);
+        child.stdout.on("data", (chunk) => (stdout += chunk));
+        child.stderr.on("data", (chunk) => (stderr += chunk));
+        child.on("error", (error) => {
+          clearTimeout(timer);
+          reject(new HangarError("backend_unavailable", `could not run provider ${bin}: ${error.message}`));
+        });
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          const line = stdout.trim().split("\n").at(-1);
+          if (code !== 0 || !line) {
+            reject(new HangarError("backend_unavailable", `provider ${bin} ${verb} exited ${code}: ${stderr.trim().split("\n").slice(-5).join(" | ")}`));
+            return;
+          }
+          try {
+            resolve(unwrap(verb, JSON.parse(line)));
+          } catch (error) {
+            reject(error instanceof HangarError ? error : new HangarError("internal", `provider ${bin} wrote invalid JSON: ${line.slice(0, 200)}`));
+          }
+        });
+        child.stdin.end(JSON.stringify(withProtocol(request)));
+      });
+    },
+  };
+}
+
+export function httpClient(baseUrl: string, token?: string, fetchImpl: typeof fetch = fetch): ProviderClient {
+  const base = baseUrl.replace(/\/$/, "");
+  return {
+    description: `http:${base}`,
+    async call(verb, request) {
+      let response: Response;
+      try {
+        response = await fetchImpl(`${base}/v1/${verb}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify(withProtocol(request)),
+        });
+      } catch (error) {
+        throw new HangarError("backend_unavailable", `provider ${base} is unreachable: ${String(error)}`);
+      }
+      const body: unknown = await response.json().catch(() => ({}));
+      if (!response.ok && !isErrorResponse(body)) {
+        throw new HangarError("backend_unavailable", `provider ${base} returned HTTP ${response.status}`);
+      }
+      return unwrap(verb, body);
+    },
+  };
+}
+
+/** Poll status until the environment reaches one of `states`, or fail on `failed`. */
+export async function waitForState(
+  client: ProviderClient,
+  envId: string,
+  states: readonly string[],
+  options: { timeoutMs?: number; intervalMs?: number; onStatus?: (status: VerbResponse<"status">) => void } = {},
+): Promise<VerbResponse<"status">> {
+  const deadline = Date.now() + (options.timeoutMs ?? 5 * 60_000);
+  for (;;) {
+    const status = await client.call("status", { envId });
+    options.onStatus?.(status);
+    if (states.includes(status.state)) return status;
+    if (status.state === "failed" && !states.includes("failed")) {
+      throw new HangarError("internal", `environment ${envId} failed: ${status.message ?? "no message"}`);
+    }
+    if (Date.now() > deadline) throw new HangarError("internal", `timed out waiting for ${envId} to be ${states.join("/")}; last state ${status.state}`);
+    await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? 500));
+  }
+}

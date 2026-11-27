@@ -1,0 +1,155 @@
+import { z } from "zod";
+import { Spec } from "./spec.ts";
+
+export const PROTOCOL = "hangar/1";
+export const PROTOCOL_MAJOR = 1;
+
+export const ErrorCode = z.enum([
+  "not_found",
+  "invalid_spec",
+  "unsupported_field",
+  "unsupported_protocol",
+  "locked_field",
+  "policy_denied",
+  "quota_exceeded",
+  "backend_unavailable",
+  "conflict",
+  "unauthorized",
+  "forbidden",
+  "internal",
+]);
+export type ErrorCode = z.infer<typeof ErrorCode>;
+
+export const ErrorBody = z.object({
+  code: ErrorCode,
+  message: z.string(),
+  path: z.string().optional(),
+  retryable: z.boolean(),
+});
+export type ErrorBody = z.infer<typeof ErrorBody>;
+export const ErrorResponse = z.object({ error: ErrorBody });
+export type ErrorResponse = z.infer<typeof ErrorResponse>;
+
+export const State = z.enum([
+  "pending",
+  "provisioning",
+  "bootstrapping",
+  "ready",
+  "stopping",
+  "stopped",
+  "failed",
+  "deleted",
+]);
+export type State = z.infer<typeof State>;
+
+export const Labels = z.record(z.string(), z.string());
+
+/** A runtime the harness wants running inside the environment, e.g. `t3-server@>=0.0.40`. */
+export const RuntimeRequest = z.object({ name: z.string().min(1), version: z.string().optional() });
+export type RuntimeRequest = z.infer<typeof RuntimeRequest>;
+
+export const Status = z.object({
+  envId: z.string(),
+  owner: z.string(),
+  state: State,
+  phase: z.string().optional(),
+  message: z.string().optional(),
+  createdAt: z.string(),
+  lastActiveAt: z.string(),
+  specHash: z.string(),
+  labels: Labels.default({}),
+  runtimes: z.array(RuntimeRequest).default([]),
+});
+export type Status = z.infer<typeof Status>;
+
+const WsEndpoint = z.object({
+  runtime: z.string(),
+  kind: z.literal("ws"),
+  url: z.string(),
+  token: z.string().optional(),
+  expiresAt: z.string().optional(),
+});
+const SshEndpoint = z.object({
+  runtime: z.string(),
+  kind: z.literal("ssh"),
+  host: z.string(),
+  port: z.number().int(),
+  user: z.string(),
+  jump: z.string().optional(),
+  hostKey: z.string(),
+  credential: z.object({
+    type: z.enum(["cert", "key"]),
+    value: z.string(),
+    privateKey: z.string().optional(),
+    expiresAt: z.string().optional(),
+  }),
+});
+export const Endpoint = z.discriminatedUnion("kind", [WsEndpoint, SshEndpoint]);
+export type Endpoint = z.infer<typeof Endpoint>;
+export type WsEndpoint = z.infer<typeof WsEndpoint>;
+export type SshEndpoint = z.infer<typeof SshEndpoint>;
+
+/** Every provider request carries the protocol version. */
+const Req = <T extends z.ZodRawShape>(shape: T) =>
+  z.object({ protocol: z.string().default(PROTOCOL), ...shape });
+
+export const Verbs = {
+  capabilities: {
+    request: Req({}),
+    response: z.object({
+      provider: z.object({ name: z.string(), version: z.string() }),
+      protocols: z.array(z.string()),
+      supportedFields: z.array(z.string()),
+      connectKinds: z.array(z.enum(["ws", "ssh"])),
+      maxResources: z
+        .object({ cpus: z.number().optional(), memory: z.string().optional(), storage: z.string().optional(), gpu: z.boolean().optional() })
+        .default({}),
+      persistentDisk: z.boolean().default(false),
+    }),
+  },
+  create: {
+    request: Req({
+      requestId: z.string().min(1),
+      owner: z.string().min(1),
+      spec: Spec,
+      specHash: z.string(),
+      labels: Labels.default({}),
+      runtimes: z.array(RuntimeRequest).default([]),
+      /** Resolved secret values, by name. Sent only on create and start; never stored in status. */
+      secrets: z.record(z.string(), z.string()).default({}),
+    }),
+    response: z.object({ envId: z.string(), state: State }),
+  },
+  start: {
+    request: Req({ envId: z.string(), secrets: z.record(z.string(), z.string()).optional() }),
+    response: z.object({ state: State }),
+  },
+  stop: {
+    request: Req({ envId: z.string() }),
+    response: z.object({ state: State }),
+  },
+  delete: {
+    request: Req({ envId: z.string(), keepDisk: z.boolean().optional() }),
+    response: z.object({ state: z.literal("deleted") }),
+  },
+  status: {
+    request: Req({ envId: z.string() }),
+    response: Status,
+  },
+  connect: {
+    request: Req({ envId: z.string() }),
+    response: z.object({ endpoints: z.array(Endpoint) }),
+  },
+  list: {
+    request: Req({ owner: z.string().optional(), labels: Labels.optional() }),
+    response: z.object({ items: z.array(Status) }),
+  },
+} as const;
+
+export type Verb = keyof typeof Verbs;
+export const VERBS = Object.keys(Verbs) as Verb[];
+export type VerbRequest<V extends Verb> = z.input<(typeof Verbs)[V]["request"]>;
+export type ParsedRequest<V extends Verb> = z.output<(typeof Verbs)[V]["request"]>;
+export type VerbResponse<V extends Verb> = z.output<(typeof Verbs)[V]["response"]>;
+
+export type Capabilities = VerbResponse<"capabilities">;
