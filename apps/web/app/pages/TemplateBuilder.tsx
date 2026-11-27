@@ -237,6 +237,8 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
             <RuntimeSection {...sectionProps} runtimes={hello.data?.runtimes ?? []} />
             <LifetimeSection {...sectionProps} />
             <RepoSection {...sectionProps} />
+            <InstructionsSection {...sectionProps} preview={preview.data} />
+            <PackagesSection {...sectionProps} preview={preview.data} />
           </fieldset>
         </div>
 
@@ -376,6 +378,17 @@ function ResolvedPane({
         <Loading label="Resolving" />
       ) : null}
       <p className="muted small">The template merged over your operator's defaults and your personal overrides, after policy. This is what a provider receives.</p>
+      {preview.data?.instructions && (
+        <div className="stack-xs">
+          <span className="field-label">What agents read</span>
+          <div className="codeblock">
+            <pre className="wrap" aria-label="Resolved instructions">
+              {preview.data.instructions.text}
+            </pre>
+          </div>
+          <p className="muted small">Written to each agent&apos;s user-scope CLAUDE.md or AGENTS.md at every start, with placeholders filled from the environment (the apt repository is the one for the image&apos;s release).</p>
+        </div>
+      )}
     </div>
   );
 }
@@ -459,7 +472,7 @@ function MetaCard({ meta, setMeta, existing, nameError }: { meta: Meta; setMeta:
 // ---------------------------------------------------------------------------------------------
 // Form sections
 
-interface SectionProps {
+export interface SectionProps {
   doc: JsonObject;
   set: (path: JSONPath, value: unknown) => void;
   edit: (fn: (text: string) => string) => void;
@@ -489,9 +502,11 @@ const FORM_PATHS = [
   "customizations.hangar.lifecycle",
   "customizations.hangar.runtimes",
   "customizations.hangar.repo",
+  "customizations.hangar.instructions",
+  "customizations.hangar.packages",
 ];
 
-function Section({ title, description, children, paths, errorAt, summary, defaultOpen = true }: { title: string; description?: ReactNode; children: ReactNode; paths: string[]; errorAt: SectionProps["errorAt"]; summary?: ReactNode; defaultOpen?: boolean }) {
+export function Section({ title, description, children, paths, errorAt, summary, defaultOpen = true }: { title: string; description?: ReactNode; children: ReactNode; paths: string[]; errorAt: SectionProps["errorAt"]; summary?: ReactNode; defaultOpen?: boolean }) {
   const hasError = paths.some((p) => errorAt(p));
   const [open, setOpen] = useState(defaultOpen);
   const id = useId();
@@ -1208,6 +1223,134 @@ function RepoSection({ doc, set, errorAt }: SectionProps) {
           <TextInput id={`${id}-ref`} className="mono" value={str(repo.ref)} onChange={(e) => set(H("repo", "ref"), e.target.value.trim() || undefined)} placeholder="main" disabled={!repo.url} spellCheck={false} />
         </Field>
       </div>
+    </Section>
+  );
+}
+
+/** Environment instructions: the operator's block (always first, read-only) and this template's markdown. */
+export function InstructionsSection({ doc, set, errorAt, preview }: SectionProps & { preview: SpecPreviewResponse | undefined }) {
+  const id = useId();
+  const value = getIn(doc, H("instructions"));
+  const layered = isObject(value);
+  const text = typeof value === "string" ? value : "";
+  const operator = preview?.instructions?.operator;
+  const placeholders = Object.entries(preview?.instructions?.placeholders ?? {});
+  return (
+    <Section
+      title="Instructions"
+      paths={["customizations.hangar.instructions"]}
+      errorAt={errorAt}
+      summary={text ? `${text.split("\n")[0]!.slice(0, 60)}` : operator ? "operator's only" : undefined}
+      defaultOpen={!!text}
+      description="What every agent in the environment reads first, in its own user-scope instructions file (CLAUDE.md, AGENTS.md). Never written to the repository."
+    >
+      {operator && (
+        <div className="stack-xs">
+          <div className="small">
+            <strong>From your operator</strong> <Badge tone="muted">always included</Badge>
+          </div>
+          <div className="codeblock">
+            <pre className="wrap" aria-label="Operator instructions">
+              {operator}
+            </pre>
+          </div>
+        </div>
+      )}
+      {layered ? (
+        <Callout tone="warn">This template keys instructions by layer; edit them in the JSON.</Callout>
+      ) : (
+        <Field label="This template's instructions" htmlFor={`${id}-text`} error={errorAt("customizations.hangar.instructions")} optional hint="Markdown, added after the operator's. Users can add their own after this in their overrides.">
+          <TextArea id={`${id}-text`} rows={8} value={text} onChange={(e) => set(H("instructions"), e.target.value === "" ? undefined : e.target.value)} placeholder={"Run the test suite with `make test` before committing."} />
+        </Field>
+      )}
+      {placeholders.length > 0 && (
+        <details className="small">
+          <summary>Placeholders</summary>
+          <table className="placeholder-table">
+            <tbody>
+              {placeholders.map(([name, resolved]) => (
+                <tr key={name}>
+                  <td>
+                    <code>{`{{${name}}}`}</code>
+                  </td>
+                  <td className="muted">{resolved}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+    </Section>
+  );
+}
+
+const SINGLE = ["pypi", "npm", "docker", "maven", "go"] as const;
+const BY_RELEASE = ["apt", "rpm"] as const;
+const LABELS: Record<string, string> = { pypi: "Python (pip, uv)", npm: "npm", docker: "Container images", maven: "Maven", go: "Go modules", apt: "Debian / Ubuntu (apt)", rpm: "RHEL / Rocky / Fedora (dnf, yum)" };
+
+function RepoPicker({ ecosystem, value, placeholder, onChange, id }: { ecosystem: string; value: string; placeholder: string; onChange: (next: string) => void; id: string }) {
+  const repos = useResource(() => api.artifactory.repositories(ecosystem), [ecosystem]);
+  return (
+    <>
+      <TextInput id={id} className="mono" list={`${id}-repos`} value={value} onChange={(e) => onChange(e.target.value.trim())} placeholder={placeholder} spellCheck={false} />
+      <datalist id={`${id}-repos`}>
+        {(repos.data ?? []).map((repo) => (
+          <option key={repo.key} value={repo.key}>
+            {repo.type.toLowerCase()}
+          </option>
+        ))}
+      </datalist>
+      {repos.error !== undefined && <p className="field-hint">{isApiError(repos.error) ? repos.error.message : "Can't list repositories"}</p>}
+    </>
+  );
+}
+
+/** Package sources: one default Artifactory repository per ecosystem; empty keeps the operator's. */
+export function PackagesSection({ doc, set, errorAt, preview }: SectionProps & { preview: SpecPreviewResponse | undefined }) {
+  const id = useId();
+  const artifactory = preview?.artifactory;
+  const packages = isObject(getIn(doc, H("packages"))) ? (getIn(doc, H("packages")) as JsonObject) : {};
+  const overridden = Object.keys(packages);
+  if (!artifactory && !overridden.length) return null;
+  const operatorDefault = (eco: string) => artifactory?.defaults[eco];
+  const ecosystems = [...SINGLE, ...BY_RELEASE].filter((eco) => operatorDefault(eco) !== undefined || eco in packages);
+  return (
+    <Section
+      title="Package sources"
+      paths={["customizations.hangar.packages"]}
+      errorAt={errorAt}
+      summary={overridden.length ? overridden.join(", ") : undefined}
+      defaultOpen={overridden.length > 0}
+      description={
+        <>
+          Where pip, uv, npm, docker, apt and dnf get packages{artifactory ? <> in <span className="mono">{artifactory.url}</span></> : null}. Tools point only at the default repository; agents search the others with <code>find_package</code>.
+          {artifactory && artifactory.allowRepos.join() !== "**" && <> Your operator allows <code>{artifactory.allowRepos.join(", ")}</code>.</>}
+        </>
+      }
+    >
+      {ecosystems.length === 0 && <p className="muted small">Your operator hasn't set up any ecosystems in Artifactory.</p>}
+      {ecosystems.map((eco) => {
+        const path = `customizations.hangar.packages.${eco}`;
+        const current = isObject(packages[eco]) ? (packages[eco] as JsonObject).default : undefined;
+        const base = operatorDefault(eco);
+        if ((BY_RELEASE as readonly string[]).includes(eco)) {
+          const map = isObject(current) ? (Object.fromEntries(Object.entries(current).map(([k, v]) => [k, str(v)])) as Pairs) : {};
+          const inherited = typeof base === "object" ? Object.entries(base).map(([release, repo]) => `${release}: ${repo}`).join(", ") : "";
+          return (
+            <div key={eco} className="stack-xs">
+              <span className="field-label">{LABELS[eco]}</span>
+              <p className="field-hint">{inherited ? `Operator defaults: ${inherited}.` : "The operator maps no releases; the environment picks a repository named after its release."} Add a release (e.g. debian-12) to override.</p>
+              <KeyValueRows value={map} keyLabel="Release" valueLabel="Repository" keyPlaceholder="debian-12" valuePlaceholder="debian-bookworm" addLabel="Add release" onChange={(next) => set(H("packages", eco), Object.keys(next).length ? { default: next } : undefined)} />
+              {errorAt(path) && <p className="field-error">{errorAt(path)}</p>}
+            </div>
+          );
+        }
+        return (
+          <Field key={eco} label={LABELS[eco] ?? eco} htmlFor={`${id}-${eco}`} error={errorAt(path)} optional hint={typeof base === "string" ? `Empty uses the operator's ${base}.` : "Not configured by your operator."}>
+            <RepoPicker id={`${id}-${eco}`} ecosystem={eco} value={str(current)} placeholder={typeof base === "string" ? base : ""} onChange={(next) => set(H("packages", eco), next ? { default: next } : undefined)} />
+          </Field>
+        );
+      })}
     </Section>
   );
 }

@@ -12,7 +12,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { text } from "node:stream/consumers";
-import { checkPolicy, parseSpecText, resolveSpec, specHash } from "@hangar/core";
+import { checkPolicy, fillPlaceholders, INSTRUCTIONS_TITLE, operatorInstructions, parseSpecText, resolveSpec, specHash } from "@hangar/core";
 import {
   HangarError,
   Policy,
@@ -58,7 +58,29 @@ const POLICY = Policy.parse({
   mcp: { allowHttp: ["https://**"], allowStdio: ["/opt/**", "npx:@modelcontextprotocol/*", "uvx:*"] },
   skills: { allow: ["oci://registry.internal/**", "git+https://git.acme.dev/**", "file:///opt/**"] },
   limits: { perEnv: { cpus: 8, memory: "32gb", storage: "200gb" }, perUser: { running: 4, total: 20 } },
+  osPackages: "allow",
+  artifactory: {
+    url: "https://artifactory.acme.dev/artifactory",
+    allowRepos: ["pypi-*", "npm-*", "docker-*", "debian-*"],
+    ecosystems: {
+      pypi: { default: "pypi-official" },
+      npm: { default: "npm-official" },
+      docker: { default: "docker-official" },
+      apt: { default: { "debian-12": "debian-bookworm", "ubuntu-24.04": "ubuntu-noble" } },
+    },
+  },
 });
+
+const ARTIFACTORY_REPOS = [
+  { key: "pypi-official", type: "VIRTUAL", packageType: "pypi" },
+  { key: "pypi-ml", type: "LOCAL", packageType: "pypi" },
+  { key: "pypi-remote", type: "REMOTE", packageType: "pypi" },
+  { key: "npm-official", type: "VIRTUAL", packageType: "npm" },
+  { key: "npm-internal", type: "LOCAL", packageType: "npm" },
+  { key: "docker-official", type: "VIRTUAL", packageType: "docker" },
+  { key: "debian-bookworm", type: "REMOTE", packageType: "debian" },
+];
+const artifactoryAccounts = new Map<string, { username: string; connectedAt: string }>();
 
 const DEFAULTS: Spec = {
   image: "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
@@ -535,7 +557,20 @@ function preview(source: string, providerName: string | undefined, user: string)
     }
     const { spec } = resolveSpec({ defaults: DEFAULTS, template: { name: "this-template", spec: template }, user: overrides.get(user) });
     const resolved = checkPolicy(spec, POLICY, { user, runtimes: [] });
-    return { ok: true, resolved, specHash: specHash(resolved), unsupported };
+    const hangar = resolved.customizations.hangar;
+    const placeholders: Record<string, string> = {
+      "artifactory.url": POLICY.artifactory!.url,
+      "artifactory.pypi.default": hangar.operator?.artifactory?.ecosystems.pypi?.default ?? "not configured",
+      "artifactory.npm.default": hangar.operator?.artifactory?.ecosystems.npm?.default ?? "not configured",
+      "artifactory.docker.default": hangar.operator?.artifactory?.ecosystems.docker?.default ?? "not configured",
+      "network.profile": hangar.network ?? "the default",
+      forges: FORGES.map((f) => f.host).join(", "),
+      osPackages: "allowed with `sudo apt-get install` / `sudo dnf install` when the environment starts as root and the image has sudo",
+      workspace: resolved.workspaceFolder ?? "/workspace",
+    };
+    const instructions = typeof hangar.instructions === "string" ? { text: `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(hangar.instructions, placeholders)}`, operator: operatorInstructions(POLICY), placeholders } : undefined;
+    const artifactory = { url: POLICY.artifactory!.url, defaults: Object.fromEntries(Object.entries(POLICY.artifactory!.ecosystems).map(([k, v]) => [k, (v as { default: unknown }).default])), allowRepos: POLICY.artifactory!.allowRepos, osPackages: POLICY.osPackages };
+    return { ok: true, resolved, specHash: specHash(resolved), unsupported, ...(instructions ? { instructions } : {}), artifactory };
   } catch (cause) {
     const error = HangarError.wrap(cause);
     return { ok: false, error: { code: error.code, message: error.message, ...(error.path ? { path: error.path } : {}) }, unsupported };
@@ -645,6 +680,26 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   if (forge && !forgeMatch?.[2] && method === "DELETE") {
     if (!accounts.delete(forge.host)) fail("not_found", `no ${forge.host} account is connected`);
     return send(res, 200, {});
+  }
+
+  // Artifactory: any token that starts with "art-" is accepted
+  if (path === "/v1/artifactory" && method === "GET") {
+    const account = artifactoryAccounts.get(user);
+    return send(res, 200, { configured: true, url: POLICY.artifactory!.url, connected: !!account, ...account });
+  }
+  if (path === "/v1/artifactory/token" && method === "PUT") {
+    const { token, username } = await body(req);
+    if (typeof token !== "string" || !token.startsWith("art-")) fail("invalid_spec", "Artifactory rejected the token (HTTP 401)", "token");
+    artifactoryAccounts.set(user, { username: typeof username === "string" && username ? username : user, connectedAt: now() });
+    return send(res, 200, { configured: true, url: POLICY.artifactory!.url, connected: true, ...artifactoryAccounts.get(user) });
+  }
+  if (path === "/v1/artifactory" && method === "DELETE") {
+    if (!artifactoryAccounts.delete(user)) fail("not_found", "no Artifactory account is connected");
+    return send(res, 200, {});
+  }
+  if (path === "/v1/artifactory/repositories" && method === "GET") {
+    const type = { apt: "debian" }[url.searchParams.get("type") ?? ""] ?? url.searchParams.get("type");
+    return send(res, 200, { items: ARTIFACTORY_REPOS.filter((r) => !type || r.packageType === type) });
   }
 
   // Credentials and overrides

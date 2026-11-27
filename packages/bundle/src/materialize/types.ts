@@ -11,6 +11,8 @@ export interface AgentAdapter {
   /** New config file text: `servers` written, every name in `remove` (and in `servers`) replaced. */
   render(existing: string | undefined, servers: Record<string, ResolvedMcp>, remove: readonly string[]): string;
   skillsDir(home: string): string;
+  /** The agent's user-scope instructions file (memory), where the environment's instructions go. */
+  instructionsPath(home: string): string;
 }
 
 function expandMap(map: Record<string, string | null> | undefined, secrets: Record<string, string>): Record<string, string> {

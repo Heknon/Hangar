@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { ForgeView } from "@hangar/protocol";
 import { createClient } from "../lib/api.ts";
-import { ForgeList, oauthOutcome } from "./ConnectedAccounts.tsx";
+import { ArtifactoryRow, ForgeList, oauthOutcome } from "./ConnectedAccounts.tsx";
 
 const NOW = Date.parse("2026-11-01T10:00:00Z");
 const forges: ForgeView[] = [
@@ -39,6 +39,30 @@ describe("connected accounts", () => {
     const old = row(html, "old.internal");
     expect(old).toContain("Expired");
     expect(old).toContain("personal access token");
+  });
+
+  it("shows the Artifactory account: who it is, its expiry, and anonymous reads when not connected", () => {
+    const connected = renderToStaticMarkup(
+      <ArtifactoryRow view={{ configured: true, url: "https://artifactory.corp/artifactory", connected: true, username: "alice", expiresAt: "2026-11-03T10:00:00Z", connectedAt: "2026-11-01T09:00:00Z" }} now={NOW} onToken={() => {}} onDisconnect={() => {}} />,
+    );
+    expect(connected).toContain("Artifactory");
+    expect(connected).toContain("https://artifactory.corp/artifactory");
+    expect(connected).toContain("Expires soon");
+    expect(connected).toContain('<span class="mono">alice</span>');
+    expect(connected).toContain("Replace token");
+    expect(connected).toContain("Disconnect");
+    const none = renderToStaticMarkup(<ArtifactoryRow view={{ configured: true, url: "https://artifactory.corp/artifactory", connected: false }} now={NOW} onToken={() => {}} onDisconnect={() => {}} />);
+    expect(none).toContain("Not connected");
+    expect(none).toContain("read packages anonymously");
+    expect(none).toContain("Add a token");
+    expect(none).not.toContain("Disconnect");
+  });
+
+  it("puts the Artifactory token with its optional username", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ configured: true, connected: true, username: "svc" }), { status: 200 }));
+    const client = createClient({ fetch, token: () => "hgs_x" });
+    expect(await client.artifactory.putToken("art-1", "svc")).toMatchObject({ username: "svc" });
+    expect(fetch).toHaveBeenCalledWith("/v1/artifactory/token", expect.objectContaining({ method: "PUT", body: JSON.stringify({ token: "art-1", username: "svc" }) }));
   });
 
   it("reads the OAuth callback's outcome from the query", () => {

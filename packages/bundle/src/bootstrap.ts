@@ -1,14 +1,17 @@
 import { chownSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, join } from "node:path";
-import { HangarError, MaterializedReport } from "@hangar/protocol";
+import { HangarError, MaterializedReport, type EnvironmentArtifactory } from "@hangar/protocol";
 import { cloneRepo } from "./clone.ts";
 import { userEnv, withBundlePath } from "./env.ts";
 import { credentialAgent, forgeEnv, forgePaths, includeInSystemGitconfig, writeForgeFiles } from "./forge.ts";
 import { hookCommands } from "./hooks.ts";
 import type { Inputs } from "./inputs.ts";
 import { appendLog, tailLines } from "./log.ts";
+import { fillPlaceholders, INSTRUCTIONS_TITLE, joinInstructions } from "@hangar/core";
 import { materialize } from "./materialize/index.ts";
+import { pkgPaths } from "./pkg/config.ts";
+import { configure, placeholderValues, preparePackages } from "./pkg/environment.ts";
 import { writeOwned } from "./materialize/fsutil.ts";
 import type { BundlePaths } from "./paths.ts";
 import { run, type Identity } from "./proc.ts";
@@ -55,11 +58,11 @@ function currentUser(): UserInfo {
 }
 
 /** Login shells get what runtimes get: the bundled CLIs and the forge config directories. */
-export function profileScript(paths: BundlePaths, options: { agents: boolean; tools: boolean; forge: boolean }): string {
+export function profileScript(paths: BundlePaths, options: { agents: boolean; tools: boolean; forge: boolean; env?: Record<string, string> }): string {
   const tail = [...(options.tools ? [paths.toolsBin] : []), paths.nodeBin].join(":");
   const marker = options.agents ? paths.agentsBin : options.tools ? paths.toolsBin : paths.nodeBin;
   const forge = forgePaths(paths.forge);
-  return `# Written by hangar-init: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}.
+  return `# Written by hangar-init: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
 export HANGAR_HOME=${JSON.stringify(paths.home)}
 case ":$PATH:" in
   *":${marker}:"*) ;;
@@ -68,7 +71,7 @@ esac
 export PATH
 ${options.forge ? `export GH_CONFIG_DIR=${JSON.stringify(forge.gh)}
 export GLAB_CONFIG_DIR=${JSON.stringify(forge.glab)}
-` : ""}`;
+` : ""}${Object.entries(options.env ?? {}).map(([key, value]) => `export ${key}=${JSON.stringify(value)}\n`).join("")}`;
 }
 
 export async function bootstrap(options: BootstrapOptions): Promise<void> {
@@ -134,10 +137,6 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
       chownSync(paths.activity, user.uid, user.gid);
       chownSync(paths.secrets, user.uid, user.gid);
       for (const name of Object.keys(inputs.secrets)) chownSync(join(paths.secrets, name), user.uid, user.gid);
-      if ((withAgents || tools || inputs.hangar) && existsSync("/etc")) {
-        mkdirSync("/etc/profile.d", { recursive: true });
-        writeFileSync("/etc/profile.d/hangar.sh", profileScript(paths, { agents: withAgents, tools, forge: !!inputs.hangar }), { mode: 0o644 });
-      }
     }
     log(`workspace ${workspace}`);
     return { user, identity };
@@ -147,12 +146,24 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
   env.HANGAR_HOME = paths.home;
   const cwd = workspace;
 
+  const pkg = pkgPaths(join(paths.run, "pkg"));
+  const packages = await step("packages", (log) => {
+    const prepared = preparePackages({ operator: hangar.operator, user, isRoot, bundleHome: paths.home, paths: pkg, log });
+    if (isRoot && (withAgents || tools || inputs.hangar || Object.keys(prepared.env).length) && existsSync("/etc")) {
+      mkdirSync("/etc/profile.d", { recursive: true });
+      writeFileSync("/etc/profile.d/hangar.sh", profileScript(paths, { agents: withAgents, tools, forge: !!inputs.hangar, env: prepared.env }), { mode: 0o644 });
+    }
+    return prepared;
+  });
+  env = { ...env, ...packages.env };
+  let reconfigure = false;
+
   const forge = forgePaths(paths.forge);
-  const forgeHosts = await step("forge", async (log) => {
+  const forgeState = await step("forge", async (log) => {
     const access = inputs.hangar;
     if (!access) {
       log("no broker credential: forge tokens are not configured");
-      return [];
+      return { hosts: [], artifactory: undefined };
     }
     const owner = isRoot ? user : undefined;
     try {
@@ -161,10 +172,26 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
     } catch (error) {
       log(`forge files: ${HangarError.wrap(error).message}`);
     }
-    const agent = credentialAgent({ access, paths: forge, helper: paths.gitHelper, owner, onReport: reporter.forge, log });
+    const config = packages.config;
+    // Refreshes rewrite every tool config with the new token, once the first full setup below has run.
+    const onArtifactory = config
+      ? async (credential: EnvironmentArtifactory | undefined) => {
+          if (reconfigure) await configure(config, pkg, credential, { isRoot });
+        }
+      : undefined;
+    const agent = credentialAgent({ access, paths: forge, helper: paths.gitHelper, owner, onReport: reporter.forge, log, ...(onArtifactory ? { onArtifactory } : {}) });
     const items = await agent.start();
     log(items.length ? `forge tokens for ${items.map((item) => item.host).join(", ")}` : "no forge tokens yet; the credential agent keeps trying");
-    return items.map((item) => item.host);
+    if (config) log(agent.artifactory ? `Artifactory credential for ${agent.artifactory.username ?? "the owner"}` : "no Artifactory credential: tools read anonymously");
+    return { hosts: items.map((item) => item.host), artifactory: agent.artifactory };
+  });
+  const forgeHosts = forgeState.hosts;
+
+  await step("tool-configs", async (log) => {
+    const config = packages.config;
+    if (!config) return log("no Artifactory in policy: package managers keep the image's configuration");
+    for (const result of await configure(config, pkg, forgeState.artifactory, { isRoot, log })) log(`${result.ecosystem}: ${result.ok ? "" : "not set up: "}${result.message}`);
+    reconfigure = true;
   });
   if (inputs.hangar) env = { ...env, ...forgeEnv(env, forge, paths.gitHelper, forgeHosts) };
 
@@ -208,9 +235,13 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
 
   await step("materialize", async (log, logPath) => {
     mkdirSync(paths.tmp, { recursive: true, mode: 0o700 });
+    const values = await placeholderValues({ config: packages.config, osPackages: packages.osPackages, paths: pkg, network: hangar.network, forges: forgeHosts, workspace, ca: hangar.operator?.ca });
+    const text = typeof hangar.instructions === "string" ? hangar.instructions : joinInstructions(undefined, hangar.instructions);
     const report = await materialize({
       spec,
       secrets: inputs.secrets,
+      instructions: text ? `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(text, values)}` : undefined,
+      ...(packages.config ? { extraMcp: { artifactory: { type: "stdio" as const, command: join(paths.home, "bin", "hangar-pkg"), args: ["mcp"], env: { HANGAR_PKG_DIR: pkg.dir } } } } : {}),
       home: user.home,
       owner: user,
       bundleHome: paths.home,

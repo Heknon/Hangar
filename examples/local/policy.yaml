@@ -17,3 +17,18 @@ lifecycle:
   # Used when a spec sets no duration of its own.
   defaultIdleTimeout: 2h
   defaultTtl: 14d
+# Air-gapped package sources: every environment's pip, uv, npm, docker, apt and dnf use Artifactory's
+# default repositories; users connect a token under Connected accounts. See README "Artifactory".
+# artifactory:
+#   url: https://artifactory.corp/artifactory
+#   ca: ./corp-ca.pem
+#   allowRepos: ["pypi-*", "npm-*", "docker-*"]
+#   ecosystems:
+#     pypi: { default: pypi-official }
+#     npm: { default: npm-official }
+#     docker: { default: docker-official }
+#     apt: { default: { debian-12: debian-bookworm, ubuntu-24.04: ubuntu-noble } }
+#     rpm: { default: { rhel-9: rhel9-baseos, rocky-9: rocky9-baseos } }
+# osPackages: allow     # remoteUser may `sudo apt-get install` / `sudo dnf install`, nothing else
+# instructions: |       # what every agent reads first (replaces Hangar's built-in block)
+#   Packages come only from {{artifactory.url}}; use `hangar-pkg find` before giving up on one.

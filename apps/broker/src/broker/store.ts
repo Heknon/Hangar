@@ -124,6 +124,15 @@ export interface ForgeAccountRow {
   lastError: string | undefined;
 }
 
+export interface ArtifactoryAccountRow {
+  owner: string;
+  token: string;
+  username: string | undefined;
+  expiresAt: string | undefined;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface OAuthStateRow {
   owner: string;
   host: string;
@@ -661,6 +670,26 @@ export class Store {
 
   async deleteExpiredOAuthStates(now: string): Promise<void> {
     await this.db.query("delete from oauth_states where expires_at <= $1", [now]);
+  }
+
+  // Artifactory accounts
+
+  async getArtifactoryAccount(owner: string): Promise<ArtifactoryAccountRow | undefined> {
+    const raw = await this.#one("select * from artifactory_accounts where owner = $1", [owner]);
+    if (!raw) return undefined;
+    return { owner: String(raw.owner), token: this.#box.decrypt(String(raw.token)), username: str(raw.username), expiresAt: isoOpt(raw.expires_at), createdAt: iso(raw.created_at), updatedAt: iso(raw.updated_at) };
+  }
+
+  async putArtifactoryAccount(row: Pick<ArtifactoryAccountRow, "owner" | "token" | "username" | "expiresAt">, at: string): Promise<void> {
+    await this.db.query(
+      `insert into artifactory_accounts (owner, token, username, expires_at, created_at, updated_at) values ($1, $2, $3, $4, $5, $5)
+       on conflict (owner) do update set token = excluded.token, username = excluded.username, expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
+      [row.owner, this.#box.encrypt(row.token), row.username ?? null, row.expiresAt ?? null, at],
+    );
+  }
+
+  async deleteArtifactoryAccount(owner: string): Promise<boolean> {
+    return (await this.db.query("delete from artifactory_accounts where owner = $1 returning owner", [owner])).rows.length > 0;
   }
 
   // Environment credentials

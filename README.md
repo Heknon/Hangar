@@ -123,7 +123,7 @@ hangar provider conformance --image mirror.gcr.io/library/debian:bookworm-slim -
 | [`packages/protocol`](packages/protocol) | Wire types for the Hangar and provider protocols, the spec, policy and runtime manifests |
 | [`packages/core`](packages/core) | The resolver (layers, merge, locks, `specHash`), policy checks and secret resolution |
 | [`packages/provider-kit`](packages/provider-kit) | CLI and HTTP transports for providers, clients, and the conformance suite |
-| [`packages/bundle`](packages/bundle) | What runs inside an environment: init, bootstrap, the MCP/skills materializer, runtimes |
+| [`packages/bundle`](packages/bundle) | What runs inside an environment: init, bootstrap, the MCP/skills materializer, `hangar-pkg`, runtimes |
 | [`providers/`](providers) | `docker`, `ssh`, `kubernetes`, `devpod`, and `memory` (a backend-free reference) |
 | [`apps/broker`](apps/broker) | The Hangar API server and the gateway |
 | [`apps/cli`](apps/cli) | The `hangar` command, including `mirror` and `import` for air-gapped installs |
@@ -173,6 +173,38 @@ forges:
 ```
 
 Environments must be able to reach the broker at `environmentBrokerUrl` (default `publicUrl`). Policy's `forges.allow` and a spec's `customizations.hangar.forges` narrow which hosts an environment gets. See [docs/architecture.md](docs/architecture.md#forge-credentials).
+
+### Artifactory
+
+On an air-gapped network, point every environment's package managers at JFrog Artifactory in `policy.yaml`:
+
+```yaml
+artifactory:
+  url: https://artifactory.corp/artifactory
+  ca: ./corp-ca.pem                       # optional; also fixes TLS-intercepting proxies (policy `ca` too)
+  allowRepos: ["pypi-*", "npm-*"]         # what templates may pick as a default (default: all)
+  ecosystems:
+    pypi:   { default: pypi-official }
+    npm:    { default: npm-official }
+    docker: { default: docker-official }  # pulled as artifactory.corp/docker-official/<image>
+    apt:    { default: { debian-12: debian-bookworm, ubuntu-24.04: ubuntu-noble } }
+    rpm:    { default: { rhel-9: rhel9-baseos } }
+osPackages: allow                         # sudo for apt-get/dnf install only; default deny
+# instructions: |                         # replaces Hangar's built-in block for agents
+#   Packages come only from {{artifactory.url}}. …
+```
+
+pip, uv, npm, docker/podman, apt and dnf (and Maven and Go when configured) point only at each default
+repository. Users connect Artifactory once under **Connected accounts** (an access or identity token);
+environments get it with their forge tokens, or read anonymously without one. Inside, `hangar-pkg setup
+<ecosystem|all>` repairs configs at any time, `hangar-pkg doctor` shows what is set up, and `hangar-pkg
+find <ecosystem> <name> [version]` (also the `artifactory.find_package` MCP tool every agent gets)
+searches every repository of that type when a package isn't in the default. Every agent's user-scope
+`CLAUDE.md`/`AGENTS.md` gets the operator's instructions, then the template's
+(`customizations.hangar.instructions`) and the user's own. Templates may pick another default within
+`allowRepos` (`customizations.hangar.packages: { pypi: { default: pypi-team } }`). Environment and bundle
+images can come from Artifactory's registry too: on Kubernetes, list its pull secret in the provider's
+`imagePullSecrets`. See [docs/architecture.md](docs/architecture.md#artifactory-and-package-sources).
 
 ## Providers
 

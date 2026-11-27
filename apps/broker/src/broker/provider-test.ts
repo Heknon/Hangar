@@ -24,7 +24,7 @@ const is = (error: unknown, ...codes: string[]) => error instanceof HangarError 
  * Checks a cluster connection the way the provider will use it: reachable over TLS, credentials
  * accepted, namespace present, the needed RBAC granted, and the agent-sandbox CRDs served.
  */
-export async function testCluster(kube: KubeClient, namespace: string, now: () => number = Date.now): Promise<ProviderTestResult> {
+export async function testCluster(kube: KubeClient, namespace: string, now: () => number = Date.now, imagePullSecrets: readonly string[] = []): Promise<ProviderTestResult> {
   const checks: Check[] = [];
   const skip = (names: string[], why: string) => names.forEach((name) => checks.push({ name, ok: false, message: `skipped: ${why}` }));
   const later = ["credentials", "namespace", "crds", ...ACCESS.map((a) => `rbac:${a.name}`)];
@@ -108,5 +108,17 @@ export async function testCluster(kube: KubeClient, namespace: string, now: () =
     }),
   ]);
   checks.push(namespaceCheck!, crdCheck!, ...accessChecks);
+  // Images from a private registry (Artifactory) need these; a missing one fails every pull, but only then.
+  for (const name of imagePullSecrets) {
+    checks.push(
+      await kube.request("GET", `/api/v1/namespaces/${namespace}/secrets/${encodeURIComponent(name)}`).then(
+        (): Check => ({ name: `imagePullSecret:${name}`, ok: true, message: `image pull secret ${name} exists` }),
+        (error): Check =>
+          is(error, "not_found")
+            ? { name: `imagePullSecret:${name}`, ok: false, warning: true, message: `image pull secret ${name} does not exist in ${namespace}: pulls from a registry that needs it (Artifactory) will fail` }
+            : { name: `imagePullSecret:${name}`, ok: false, warning: true, message: `cannot check image pull secret ${name}: ${message(error)}` },
+      ),
+    );
+  }
   return { ok: checks.every((c) => c.ok || c.warning), testedAt: new Date(now()).toISOString(), checks };
 }

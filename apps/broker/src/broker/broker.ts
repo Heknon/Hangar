@@ -10,6 +10,7 @@ import {
   SpecPreviewRequest,
   type ConnectResponse,
   type Endpoint,
+  type EnvironmentCredentials,
   type EnvironmentForgeToken,
   type HangarAccess,
   type Environment,
@@ -30,6 +31,9 @@ import {
   checkPolicy,
   checkUserLayer,
   defaultNetworkProfile,
+  fillPlaceholders,
+  INSTRUCTIONS_TITLE,
+  operatorInstructions,
   loadPolicy,
   parseDuration,
   parseOrThrow,
@@ -46,6 +50,7 @@ import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/prov
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
+import { Artifactory } from "./artifactory.ts";
 import { auditor, fileAuditLog, type Audited, type AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { Images, Templates } from "./catalog.ts";
@@ -139,6 +144,7 @@ export class Broker {
   readonly templates: Templates;
   readonly images: Images;
   readonly forges: Forges;
+  readonly artifactory: Artifactory;
   readonly #repoReader: RepoReader;
   readonly #envLimiter: EnvRateLimiter;
   readonly #audit: AuditLog;
@@ -170,6 +176,7 @@ export class Broker {
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, log: this.#log, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
   }
 
@@ -458,7 +465,7 @@ export class Broker {
       const resolved = resolveSpec({ defaults: this.templates.operatorDefaults, template: { name: "(this template)", spec: parsed }, user: await this.store.getOverrides(user.id) });
       delete resolved.spec.customizations.hangar.template;
       const spec = checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes: this.#runtimes(resolved.spec) });
-      out = { ok: true, resolved: spec, specHash: specHash(spec), unsupported: [] };
+      out = { ok: true, resolved: spec, specHash: specHash(spec), unsupported: [], ...this.#previewExtras(spec) };
     } catch (error) {
       if (!(error instanceof HangarError) || !["invalid_spec", "locked_field", "policy_denied", "forbidden", "unsupported_field"].includes(error.code)) throw error;
       out = { ok: false, error: { code: error.code, message: error.message, ...(error.path ? { path: error.path } : {}) }, unsupported: [] };
@@ -476,6 +483,40 @@ export class Broker {
       out.unsupported = Object.keys(fields).filter((field) => !supported.includes(field));
     }
     return out;
+  }
+
+  /** What the builder shows next to the spec: the instructions as agents will read them, and the operator's package defaults. */
+  #previewExtras(spec: ResolvedSpec): Pick<SpecPreviewResponse, "instructions" | "artifactory"> {
+    const hangar = spec.customizations.hangar;
+    const artifactory = hangar.operator?.artifactory;
+    const describe = (value: { default: string | Record<string, string> } | undefined) =>
+      !value ? "not configured" : typeof value.default === "string" ? value.default : Object.entries(value.default).map(([release, repo]) => `${repo} (${release})`).join(", ") || "chosen by the image's release";
+    const placeholders: Record<string, string> = {
+      "artifactory.url": artifactory?.url ?? "not configured",
+      "network.profile": hangar.network ?? "the default",
+      forges: this.forges.allowedHosts({ spec }).join(", ") || "none connected",
+      osPackages:
+        hangar.operator?.osPackages === "allow"
+          ? "allowed with `sudo apt-get install` / `sudo dnf install` when the environment starts as root and the image has sudo; otherwise not available here, so OS packages must come with the image or the template"
+          : "not allowed by policy here, so OS packages must come with the image or the template (ask your operator)",
+      workspace: spec.workspaceFolder ?? "/workspace",
+    };
+    for (const ecosystem of ["pypi", "npm", "docker", "apt", "rpm", "maven", "go"] as const) placeholders[`artifactory.${ecosystem}.default`] = describe(artifactory?.ecosystems[ecosystem]);
+    const text = typeof hangar.instructions === "string" ? hangar.instructions : undefined;
+    const policyArtifactory = this.policy.artifactory;
+    return {
+      ...(text ? { instructions: { text: `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(text, placeholders)}`, ...(operatorInstructions(this.policy) ? { operator: operatorInstructions(this.policy)! } : {}), placeholders } } : {}),
+      ...(policyArtifactory
+        ? {
+            artifactory: {
+              url: policyArtifactory.url.replace(/\/+$/, ""),
+              defaults: Object.fromEntries(Object.entries(policyArtifactory.ecosystems).filter(([, value]) => value).map(([eco, value]) => [eco, (value as { default: string | Record<string, string> }).default])),
+              allowRepos: policyArtifactory.allowRepos,
+              osPackages: this.policy.osPackages,
+            },
+          }
+        : {}),
+    };
   }
 
   async getOverrides(user: Principal): Promise<Spec> {
@@ -517,6 +558,21 @@ export class Broker {
    * owner's tokens for the forges it may use.
    */
   async environmentForgeTokens(authorization: string | undefined): Promise<EnvironmentForgeToken[]> {
+    const row = await this.#environmentRow(authorization);
+    const items = await this.forges.tokensFor(row);
+    this.#debug(`forge tokens for ${row.envId}: ${items.map((item) => item.host).join(", ") || "none"}`);
+    return items;
+  }
+
+  /** GET /v1/environment/credentials: the forge tokens and the owner's Artifactory token, for the credential agent's one fetch. */
+  async environmentCredentials(authorization: string | undefined): Promise<EnvironmentCredentials> {
+    const row = await this.#environmentRow(authorization);
+    const [forges, artifactory] = await Promise.all([this.forges.tokensFor(row), this.artifactory.forEnvironment(row)]);
+    this.#debug(`credentials for ${row.envId}: ${forges.map((item) => item.host).join(", ") || "no forges"}${artifactory ? ", artifactory" : ""}`);
+    return { forges, ...(artifactory ? { artifactory } : {}) };
+  }
+
+  async #environmentRow(authorization: string | undefined): Promise<EnvRow> {
     const token = /^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1];
     if (!token?.startsWith(ENV_TOKEN_PREFIX)) throw new HangarError("unauthorized", "this endpoint takes an environment credential");
     const row = await this.store.envByToken(sha256Hex(token));
@@ -525,9 +581,7 @@ export class Broker {
     if (retryAfterSeconds > 0) {
       throw Object.assign(new HangarError("quota_exceeded", `too many token requests from ${row.envId}; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
     }
-    const items = await this.forges.tokensFor(row);
-    this.#debug(`forge tokens for ${row.envId}: ${items.map((item) => item.host).join(", ") || "none"}`);
-    return items;
+    return row;
   }
 
   /** From the gateway: these environments had traffic. */
@@ -689,9 +743,9 @@ export class Broker {
     return `${this.config.gatewayUrl.replace(/\/$/, "")}/e/${envId}/${runtime}/`;
   }
 
-  /** A fresh environment credential, when there are forges to fetch tokens for. Only its hash is stored. */
+  /** A fresh environment credential, when there are forge or Artifactory tokens to fetch. Only its hash is stored. */
   #envAccess(): { hangar: HangarAccess; hash: string } | undefined {
-    if (!this.config.forges.length) return undefined;
+    if (!this.config.forges.length && !this.policy.artifactory) return undefined;
     const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     return { hangar: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
   }

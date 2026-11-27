@@ -89,6 +89,17 @@ describe("user-defined providers", () => {
     ]);
   });
 
+  it("warns when an image pull secret (for Artifactory's registry) is missing from the namespace", async () => {
+    const t = await setup();
+    fake.put("/api/v1/namespaces/team-a/secrets/artifactory-pull", { metadata: { name: "artifactory-pull" } } as KubeObject);
+    const result = (await t.alice<ProviderTestResult>("POST", "/v1/providers:test", input({ imagePullSecrets: ["artifactory-pull", "missing-pull"] }))).body;
+    expect(result.ok).toBe(true);
+    expect(result.checks.filter((c) => c.name.startsWith("imagePullSecret:"))).toEqual([
+      { name: "imagePullSecret:artifactory-pull", ok: true, message: "image pull secret artifactory-pull exists" },
+      { name: "imagePullSecret:missing-pull", ok: false, warning: true, message: "image pull secret missing-pull does not exist in team-a: pulls from a registry that needs it (Artifactory) will fail" },
+    ]);
+  });
+
   it("tests reachability, credentials, namespace, RBAC and CRDs, and keeps the last result", async () => {
     const t = await setup();
     await t.alice("POST", "/v1/providers", input());

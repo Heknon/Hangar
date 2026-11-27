@@ -67,6 +67,7 @@ function table(name: string, server: ResolvedMcp): string {
 export const codex: AgentAdapter = {
   agent: "codex",
   configPath: (home) => join(home, ".codex", "config.toml"),
+  instructionsPath: (home) => join(home, ".codex", "AGENTS.md"),
   skillsDir: (home) => join(home, ".codex", "skills"),
   render(existing, servers, remove) {
     const kept = removeMcpTables(existing ?? "", new Set([...remove, ...Object.keys(servers)])).replace(/\s+$/, "");

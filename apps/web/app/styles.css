@@ -2594,3 +2594,12 @@ li code,
   overflow: auto;
   margin-top: 6px;
 }
+
+.placeholder-table {
+  margin-top: 6px;
+  border-collapse: collapse;
+}
+.placeholder-table td {
+  padding: 2px 12px 2px 0;
+  vertical-align: top;
+}

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   ApiToken,
+  ArtifactoryRepository,
+  ArtifactoryView,
   ConnectResponse,
   CreateApiTokenResponse,
   Environment,
@@ -200,6 +202,13 @@ export function createClient(options: ClientOptions = {}) {
       startOAuth: (host: string) => call("POST", `/v1/forges/${seg(host)}/oauth:start`, { schema: OAuthStartResponse }),
       putToken: (host: string, token: string) => call("PUT", `/v1/forges/${seg(host)}/token`, { body: { token }, schema: ForgeView }),
       disconnect: (host: string) => call("DELETE", `/v1/forges/${seg(host)}`),
+    },
+    artifactory: {
+      get: () => call("GET", "/v1/artifactory", { schema: ArtifactoryView }),
+      putToken: (token: string, username?: string) => call("PUT", "/v1/artifactory/token", { body: { token, ...(username ? { username } : {}) }, schema: ArtifactoryView }),
+      disconnect: () => call("DELETE", "/v1/artifactory"),
+      repositories: (ecosystem: string, signal?: AbortSignal) =>
+        call("GET", `/v1/artifactory/repositories?type=${seg(ecosystem)}`, { schema: list(ArtifactoryRepository), ...(signal ? { signal } : {}) }).then((r) => r.items),
     },
     overrides: {
       get: () => call("GET", "/v1/me/overrides", { schema: z.record(z.string(), z.unknown()) }),

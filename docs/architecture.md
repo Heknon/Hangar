@@ -59,7 +59,7 @@ entrypoint, as root when the backend allows it.
   "secrets": { "llm-key": "…" },           // values; written to /run/hangar/secrets/<name> mode 0400
   "git": { "username": "oauth2", "secret": "gitlab-token" },  // optional: which secret clones the repo
   "assertion": { "issuer": "https://hangar.internal", "jwksUrl": "https://hangar.internal/.well-known/jwks.json" },  // optional
-  "hangar": { "url": "https://hangar.internal", "token": "hgv_…" }  // optional: the environment's credential for its forge tokens
+  "hangar": { "url": "https://hangar.internal", "token": "hgv_…" }  // optional: the environment's credential for its forge and Artifactory tokens
 }
 ```
 
@@ -73,13 +73,14 @@ etcd) remains the platform's copy; protect it with RBAC and etcd encryption like
 
 1. Write secrets to `/run/hangar/secrets/<name>` and export env vars that reference them.
 2. Ensure `remoteUser` exists (append to `/etc/passwd` if needed) and owns the persistent paths.
-3. Start the forge credential agent when inputs carry `hangar` (see [Forge credentials](#forge-credentials)); it never fails bootstrap.
-4. Clone `repo` at `ref` into `workspaceFolder` unless the disk already has it: with the agent's git helper when it has a token for the repo's host, otherwise with `git` (askpass).
-5. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/hangar/created`).
-6. Run the materializer (agent configs, MCP, skills); write `/run/hangar/materialized.json`.
-7. `postStartCommand` (every start).
-8. Start each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
-9. Report `ready` once every runtime's health check passes; keep supervising them.
+3. Packages: trust the operator's CA, write the OS-package sudo rule when policy allows it, and hangar-pkg's config (see [Artifactory](#artifactory-and-package-sources)).
+4. Start the credential agent when inputs carry `hangar` (see [Forge credentials](#forge-credentials)); it never fails bootstrap. Then write every package manager's config.
+5. Clone `repo` at `ref` into `workspaceFolder` unless the disk already has it: with the agent's git helper when it has a token for the repo's host, otherwise with `git` (askpass).
+6. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/hangar/created`).
+7. Run the materializer (agent configs, MCP, skills, instructions); write `/run/hangar/materialized.json`.
+8. `postStartCommand` (every start).
+9. Start each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
+10. Report `ready` once every runtime's health check passes; keep supervising them.
 
 User steps run as `remoteUser`. When init is not root (restricted platforms), everything runs as the
 current user and root-only runtimes such as `sshd` are skipped with a message.
@@ -235,11 +236,12 @@ account in each replica and under a one-minute lease in the database across repl
 refresh tokens, so two concurrent refreshes would revoke each other). A failed refresh is shown as
 `error` and audited once; the account stays connected until its token expires.
 
-**Delivery.** At create the broker mints `hgv_…` for the environment, stores only its hash, rotates it
-at every start (recovery restarts included) and clears it on delete. It reads one thing:
-`GET /v1/environment/forge-tokens`, the owner's unexpired tokens for configured hosts that policy's
-`forges.allow` and the spec's `customizations.hangar.forges` (when set) both allow, rate-limited per
-environment. Inside, the credential agent fetches at start, every five minutes and two minutes before
+**Delivery.** At create the broker mints `hgv_…` for the environment (when it has forges or policy has
+Artifactory), stores only its hash, rotates it at every start (recovery restarts included) and clears it
+on delete. It reads one thing: `GET /v1/environment/credentials`, the owner's unexpired tokens for
+configured hosts that policy's `forges.allow` and the spec's `customizations.hangar.forges` (when set)
+both allow, plus the owner's Artifactory token, rate-limited per environment (`/v1/environment/forge-tokens`
+stays for older bundles). Inside, the credential agent fetches at start, every five minutes and two minutes before
 the earliest expiry, and atomically rewrites, on tmpfs and private to `remoteUser`: gh's
 `/run/hangar/forge/gh/hosts.yml`, glab's `/run/hangar/forge/glab/config.yml`, and the token file
 `/opt/hangar/bin/git-credential-hangar` answers `get` from (https only). Runtimes and hooks get
@@ -255,6 +257,68 @@ credential named by the hostname.
 **Network.** Environments must reach `environmentBrokerUrl` (default `publicUrl`). The kubernetes
 provider adds `brokerEgress` CIDRs to every environment's NetworkPolicy; for user clusters the broker
 adds an IP-literal `environmentBrokerUrl` itself.
+
+## Artifactory and package sources
+
+On an air-gapped network Artifactory holds everything there is. policy.yaml's `artifactory` names it, one
+**default** repository per ecosystem (pypi, npm, docker, apt and rpm per distribution release, maven, go),
+the repositories templates may pick instead (`allowRepos`), and `osPackages`. Policy rather than broker
+config, because the resolver stamps it into the spec (`customizations.hangar.operator`, replacing whatever
+a layer wrote there): providers pass it through unchanged, bootstrap reads it, and the builder's preview
+shows exactly what an environment gets. A template's `customizations.hangar.packages` can only move an
+ecosystem's default within `allowRepos`.
+
+**Defaults only.** Tool configs name the default repository and nothing else, never extra indexes:
+pip and uv would otherwise take the highest version from any index, which is dependency confusion. When a
+package is not in the default, the agent asks `find_package` (the `artifactory` MCP server, or
+`hangar-pkg find`), which tries the default and then **every** repository of that package type from
+Artifactory's list, local, remote and virtual alike, through each ecosystem's native index (PyPI simple,
+npm metadata, docker tags, AQL on `deb.name` / `rpm.metadata.name`), and returns where it is with the
+install command for that repository. Repositories the token cannot read are reported as skipped. Only
+"found nowhere" means unavailable, and then close names come back.
+
+**Self-service.** `hangar-pkg setup <ecosystem|all>` writes or repairs tool configs at any time (a tool
+installed mid-task), idempotently and merged with what is there: our own file on tmpfs if a tool or the
+user changed it, else the user's `~/.npmrc`, `~/.config/uv/uv.toml`, `~/.docker/config.json`,
+`~/.netrc`. Everything sits under `/run/hangar/pkg`, and tools find it through env vars set for runtimes,
+hooks and login shells (`NPM_CONFIG_USERCONFIG`, `PIP_CONFIG_FILE`, `UV_CONFIG_FILE`, `NETRC`,
+`DOCKER_CONFIG`, `REGISTRY_AUTH_FILE`, `GOENV`, `MAVEN_ARGS=--global-settings …`). The directory and what
+root reads (config, CA, root's copy of the token) belong to root, the tool configs in `user/` to
+remoteUser, so remoteUser cannot steer what `sudo hangar-pkg setup apt` writes. The credential agent
+rewrites them all at every token refresh. apt and dnf need fixed paths on the root filesystem
+(`/etc/apt/sources.list.d/hangar.sources` with `Signed-By`, `/etc/apt/auth.conf.d/hangar.conf`,
+`/etc/yum.repos.d/hangar.repo`): those files hold the token too, mode 0600, but never on the persistent
+disk. The image's own sources are moved aside as `*.hangar-disabled`.
+
+**Limited sudo.** OS packages need root. With `osPackages: allow` and init running as root, bootstrap
+writes `/etc/sudoers.d/hangar` for remoteUser, NOPASSWD, naming only wrappers in `/usr/local/sbin`
+(`apt-get`, `dnf`/`yum`) and `hangar-pkg setup apt|rpm`. sudo's `secure_path` finds the wrappers first,
+so `sudo apt-get install jq` works as typed; under sudo they let through only install and
+update/makecache of plain package names and run the real package manager. A rule for
+`/usr/bin/apt-get install *` itself would be root for anyone (`-o Dpkg::Pre-Invoke=…`, local `.deb`
+files). Where init is not root (OpenShift's restricted SCC) or the image has no sudo, nothing is written
+and every command, and the agent's instructions, say OS packages must come with the image or template.
+
+**Instructions.** Every installed agent reads the environment's instructions from its user-scope file:
+`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, never the repository. Layers
+add rather than replace: resolution keys each layer's `customizations.hangar.instructions` by layer (like
+hooks), and policy joins them under headings with the operator's `instructions` always first (Hangar's
+built-in block when policy configures Artifactory and sets none), so no later layer can drop it. Users
+add theirs in their overrides. Bootstrap fills `{{…}}` placeholders from the real configuration
+(`{{artifactory.pypi.default}}`, the apt repository chosen for this release, `{{osPackages}}`,
+`{{forges}}`, `{{workspace}}`) and writes the text between `<!-- hangar:begin -->` and
+`<!-- hangar:end -->`, replacing only that region at every start, because the home directory persists and
+the rest of the file is the user's.
+
+**Trust.** `ca` (policy) and `artifactory.ca` are installed into the system store as root
+(`update-ca-certificates`, `update-ca-trust`) and always exported as a combined bundle on tmpfs
+(`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PIP_CERT`, with
+`NODE_EXTRA_CA_CERTS` and `UV_NATIVE_TLS=1`), plus `certs.d/<registry>/ca.crt` for docker and podman. The
+same mechanism makes a TLS-intercepting proxy work.
+
+**Images.** Environment and bundle images can come from Artifactory's docker registry like any private
+registry: Docker hosts log in themselves; Kubernetes providers list `imagePullSecrets`, and the console's
+connection test warns when one is missing from the namespace.
 
 ## User-defined providers
 

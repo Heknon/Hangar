@@ -55,6 +55,12 @@ done
 exit "$status"
 `;
 
+/** Resolves its bundle from its own location, so it works on PATH, under sudo and from the /usr/local/sbin wrappers. */
+const HANGAR_PKG = `#!/bin/sh
+HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
+exec "$HANGAR_HOME/bin/node" "$HANGAR_HOME/lib/pkg.mjs" "$@"
+`;
+
 // ESM bundles of CommonJS deps (ws) need a real `require` for node builtins.
 const REQUIRE_BANNER = `import { createRequire as __hangarCreateRequire } from "node:module"; const require = __hangarCreateRequire(import.meta.url);`;
 
@@ -186,6 +192,7 @@ export async function buildBundle(options: BuildOptions = {}) {
   chmodSync(join(root, "bin", "node"), 0o755);
   writeFileSync(join(root, "bin", "hangar-init"), HANGAR_INIT, { mode: 0o755 });
   writeFileSync(join(root, "bin", "git-credential-hangar"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
+  writeFileSync(join(root, "bin", "hangar-pkg"), HANGAR_PKG, { mode: 0o755 });
 
   const { build } = await import("esbuild");
   const common: import("esbuild").BuildOptions = {
@@ -198,6 +205,7 @@ export async function buildBundle(options: BuildOptions = {}) {
     logLevel: "warning",
   };
   await build({ ...common, entryPoints: [join(packageRoot, "src", "init.ts")], outfile: join(root, "lib", "init.mjs") });
+  await build({ ...common, entryPoints: [join(packageRoot, "src", "pkg", "bin.ts")], outfile: join(root, "lib", "pkg.mjs") });
 
   for (const name of ["agents", "echo", "sshd", ...(options.t3 ? ["t3-server"] : [])]) {
     cpSync(join(packageRoot, "runtimes", name), join(root, "runtimes", name), { recursive: true });

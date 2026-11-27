@@ -1,7 +1,7 @@
 import { chownSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { EnvironmentForgeTokens, type EnvironmentForgeToken, type HangarAccess } from "@hangar/protocol";
+import { EnvironmentCredentials, EnvironmentForgeTokens, type EnvironmentArtifactory, type EnvironmentForgeToken, type HangarAccess } from "@hangar/protocol";
 import type { Owner } from "./materialize/fsutil.ts";
 
 /** Refetch this often, and this long before the earliest token expires. */
@@ -131,27 +131,40 @@ export function includeInSystemGitconfig(path: string, include: string): void {
   writeFileSync(path, `${current}${current && !current.endsWith("\n") ? "\n" : ""}# Added by hangar-init: forge credentials from the credential agent.\n[include]\n\tpath = ${include}\n`, { mode: 0o644 });
 }
 
-export async function fetchForgeTokens(access: HangarAccess, fetchImpl: typeof fetch = fetch): Promise<EnvironmentForgeToken[]> {
+async function getJson(access: HangarAccess, path: string, fetchImpl: typeof fetch): Promise<{ status: number; body: unknown }> {
   let response: Response;
   try {
-    response = await fetchImpl(`${access.url.replace(/\/$/, "")}/v1/environment/forge-tokens`, {
+    response = await fetchImpl(`${access.url.replace(/\/$/, "")}${path}`, {
       headers: { authorization: `Bearer ${access.token}`, accept: "application/json" },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
   } catch (error) {
     throw new Error(`cannot reach the broker at ${access.url}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (!response.ok) {
-    const body = (await response.json().catch(() => undefined)) as { error?: { message?: string } } | undefined;
-    throw new Error(`the broker answered ${response.status}${body?.error?.message ? `: ${body.error.message}` : ""}`);
+  const body: unknown = await response.json().catch(() => undefined);
+  if (!response.ok && response.status !== 404) {
+    const message = (body as { error?: { message?: string } } | undefined)?.error?.message;
+    throw new Error(`the broker answered ${response.status}${message ? `: ${message}` : ""}`);
   }
-  const parsed = EnvironmentForgeTokens.safeParse(await response.json().catch(() => undefined));
-  if (!parsed.success) throw new Error("the broker sent forge tokens in an unexpected shape");
-  return parsed.data.items;
+  return { status: response.status, body };
+}
+
+/** Everything the agent writes, in one fetch; a broker without /v1/environment/credentials still serves forge tokens. */
+export async function fetchCredentials(access: HangarAccess, fetchImpl: typeof fetch = fetch): Promise<EnvironmentCredentials> {
+  const current = await getJson(access, "/v1/environment/credentials", fetchImpl);
+  if (current.status !== 404) {
+    const parsed = EnvironmentCredentials.safeParse(current.body);
+    if (!parsed.success) throw new Error("the broker sent credentials in an unexpected shape");
+    return parsed.data;
+  }
+  const legacy = await getJson(access, "/v1/environment/forge-tokens", fetchImpl);
+  const parsed = EnvironmentForgeTokens.safeParse(legacy.body);
+  if (legacy.status === 404 || !parsed.success) throw new Error("the broker sent forge tokens in an unexpected shape");
+  return { forges: parsed.data.items };
 }
 
 /** When to fetch next after a success: every REFRESH_MS, sooner when a token expires before that. */
-export function nextDelay(items: readonly EnvironmentForgeToken[], now: number): number {
+export function nextDelay(items: readonly { expiresAt?: string | undefined }[], now: number): number {
   const expiries = items.map((item) => Date.parse(item.expiresAt ?? "")).filter((at) => Number.isFinite(at));
   const soonest = expiries.length ? Math.min(...expiries) - EXPIRY_LEAD_MS - now : REFRESH_MS;
   return Math.max(MIN_DELAY_MS, Math.min(REFRESH_MS, soonest));
@@ -164,6 +177,8 @@ export interface CredentialAgentOptions {
   owner: Owner | undefined;
   onReport: (forge: { lastRefreshAt?: string; hosts: string[]; error?: string }) => void;
   log: (line: string) => void;
+  /** After each successful fetch: the owner's Artifactory credential, or undefined when there is none. */
+  onArtifactory?: (artifactory: EnvironmentArtifactory | undefined) => void | Promise<void>;
   fetch?: typeof fetch;
   now?: () => number;
   /** Retries before `start` resolves without tokens (the bootstrap clone falls back to askpass). */
@@ -178,6 +193,7 @@ export interface CredentialAgentOptions {
 export function credentialAgent(options: CredentialAgentOptions) {
   const now = options.now ?? Date.now;
   let items: EnvironmentForgeToken[] = [];
+  let artifactory: EnvironmentArtifactory | undefined;
   let lastRefreshAt: string | undefined;
   let failures = 0;
   let timer: NodeJS.Timeout | undefined;
@@ -185,8 +201,11 @@ export function credentialAgent(options: CredentialAgentOptions) {
 
   const attempt = async (): Promise<boolean> => {
     try {
-      items = await fetchForgeTokens(options.access, options.fetch);
+      const credentials = await fetchCredentials(options.access, options.fetch);
+      items = credentials.forges;
+      artifactory = credentials.artifactory;
       writeForgeFiles(options.paths, items, options.helper, options.owner);
+      await options.onArtifactory?.(artifactory);
       lastRefreshAt = new Date(now()).toISOString();
       failures = 0;
       options.onReport({ lastRefreshAt, hosts: items.map((item) => item.host) });
@@ -202,7 +221,7 @@ export function credentialAgent(options: CredentialAgentOptions) {
 
   const schedule = (ok: boolean) => {
     if (stopped) return;
-    const delay = ok ? nextDelay(items, now()) : Math.min(MAX_BACKOFF_MS, 5_000 * 2 ** Math.min(failures - 1, 6));
+    const delay = ok ? nextDelay([...items, ...(artifactory ? [artifactory] : [])], now()) : Math.min(MAX_BACKOFF_MS, 5_000 * 2 ** Math.min(failures - 1, 6));
     timer = setTimeout(() => void attempt().then(schedule), delay);
     timer.unref?.();
   };
@@ -210,6 +229,9 @@ export function credentialAgent(options: CredentialAgentOptions) {
   return {
     get items(): readonly EnvironmentForgeToken[] {
       return items;
+    },
+    get artifactory(): EnvironmentArtifactory | undefined {
+      return artifactory;
     },
     /** Resolves once tokens are written, or after a few quick retries without them. */
     async start(): Promise<readonly EnvironmentForgeToken[]> {

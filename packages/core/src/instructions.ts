@@ -1,5 +1,8 @@
 import type { Policy } from "@hangar/protocol";
 
+/** The heading of Hangar's region in every agent's instructions file. */
+export const INSTRUCTIONS_TITLE = "# Environment instructions (from Hangar)";
+
 /** The operator block Hangar ships when policy configures Artifactory and sets no `instructions` of its own. */
 export const DEFAULT_OPERATOR_INSTRUCTIONS = `This environment has no internet access. Packages come only from Artifactory ({{artifactory.url}}).
 

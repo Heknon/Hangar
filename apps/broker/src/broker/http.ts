@@ -75,6 +75,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       await broker.recordActivity(envIds);
       return sendJson(res, 200, { ok: true });
     }
+    if (method === "GET" && path === "/v1/environment/credentials") return sendJson(res, 200, await broker.environmentCredentials(req.headers.authorization));
     if (method === "GET" && path === "/v1/environment/forge-tokens") {
       return sendJson(res, 200, { items: await broker.environmentForgeTokens(req.headers.authorization) });
     }
@@ -112,6 +113,12 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "PUT" && forge[2] === "/token") return sendJson(res, 200, await broker.forges.putToken(user, host, await readJson(req)));
       if (method === "DELETE" && !forge[2]) return (await broker.forges.disconnect(user, host), sendJson(res, 200, {}));
     }
+    if (path === "/v1/artifactory") {
+      if (method === "GET") return sendJson(res, 200, await broker.artifactory.view(user));
+      if (method === "DELETE") return (await broker.artifactory.disconnect(user), sendJson(res, 200, {}));
+    }
+    if (method === "PUT" && path === "/v1/artifactory/token") return sendJson(res, 200, await broker.artifactory.putToken(user, await readJson(req)));
+    if (method === "GET" && path === "/v1/artifactory/repositories") return sendJson(res, 200, { items: await broker.artifactory.repositories(user, url.searchParams.get("type") ?? undefined) });
     if (method === "GET" && path === "/v1/secrets") return sendJson(res, 200, { items: broker.secrets(user) });
     if (method === "GET" && path === "/v1/network-profiles") return sendJson(res, 200, { items: broker.networkProfiles() });
     if (method === "GET" && path === "/v1/environments/events") return streamAll(broker, user, req, res, options.eventPollMs);

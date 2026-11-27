@@ -62,5 +62,7 @@ export const MaterializedReport = z.object({
   agents: z.array(z.string()),
   mcp: z.array(z.object({ name: z.string(), type: z.enum(["stdio", "http"]), writtenTo: z.array(z.string()) })),
   skills: z.array(z.object({ name: z.string(), source: z.string(), digest: z.string(), writtenTo: z.array(z.string()) })),
+  /** User-scope instruction files holding the environment's instructions (between hangar markers). */
+  instructions: z.array(z.string()).optional(),
 });
 export type MaterializedReport = z.infer<typeof MaterializedReport>;

@@ -140,6 +140,17 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table environments add column env_token_hash text`,
     `create unique index environments_env_token on environments (env_token_hash) where env_token_hash is not null`,
   ],
+  // Each user's Artifactory token (policy's one Artifactory), delivered to environments with the forge tokens.
+  [
+    `create table artifactory_accounts (
+      owner text primary key,
+      token text not null,
+      username text,
+      expires_at timestamptz,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    )`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

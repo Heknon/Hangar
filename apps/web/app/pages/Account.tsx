@@ -332,7 +332,7 @@ function CredentialDialog({ name, onClose, onSaved }: { name: string | null; onC
 
 const OVERRIDES_HINT = `{
   // Personal layer, applied over every template you use.
-  // Allowed: remoteEnv, customizations.hangar.mcp and customizations.hangar.skills.
+  // Allowed: remoteEnv, customizations.hangar.mcp, .skills and .instructions (markdown every agent reads, after the template's).
 }
 `;
 
@@ -372,7 +372,7 @@ function Overrides() {
           <h2 id="overrides-title" className="section-title">
             Personal overrides
           </h2>
-          <p className="muted small">A devcontainer.json layer merged over every template you use: extra MCP servers, skills and remote env vars. Saved as JSON; comments aren't kept.</p>
+          <p className="muted small">A devcontainer.json layer merged over every template you use: extra MCP servers, skills, remote env vars and your own agent instructions (<code>customizations.hangar.instructions</code>). Saved as JSON; comments aren't kept.</p>
         </div>
       </header>
       {remote.error !== undefined && !remote.data ? (
