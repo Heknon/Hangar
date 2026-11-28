@@ -109,6 +109,10 @@ function call(name: string, method: string, path: string, body?: unknown, header
 const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { hangar: { secrets: ["motd"] } } } }]]);
 const policy = testPolicy({ running: 10, total: 10 });
 policy.secrets.motd = { from: "user:motd", allow: ["*"] };
+// Snapshots on, so environments can be archived (the store itself is unreachable).
+policy.snapshots.enabled = true;
+/** The broker's clock runs ahead by this much: an archive's wait for its snapshot can run out. */
+let skew = 0;
 
 /** A database whose error for one credential repeats the row's values, as Postgres's details do. */
 function leakyDb(db: Db): Db {
@@ -147,6 +151,7 @@ function start(db: Db) {
       } as never,
       reaper: false,
       failureFloorMs: 0,
+      now: () => Date.now() + skew,
       logger: brokerLogger,
       env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey },
       repoReader: {
@@ -187,6 +192,37 @@ beforeAll(async () => {
   await call("environment-credential", "GET", "/v1/environment/credentials", undefined, { authorization: `Bearer ${LEAK_SECRETS.environmentToken}` });
   await call("readyz", "GET", "/readyz");
   await call("not-found-by-name", "GET", `/v1/catalog/templates/${username}/${environmentName}`);
+
+  // Names: chosen in a body, then in paths as a name and as owner/name, renamed, refused when taken.
+  const named = `/v1/environments/${environmentName}`;
+  const renamed = `${environmentName}-renamed`;
+  await call("create-named", "POST", "/v1/environments", { template: "default", name: environmentName });
+  await call("create-named-taken", "POST", "/v1/environments", { template: "default", name: environmentName });
+  await call("get-by-name", "GET", named);
+  await call("get-by-owner-name", "GET", `/v1/environments/${encodeURIComponent(`${username}/${environmentName}`)}`);
+  await call("events-by-name-missing", "GET", `/v1/environments/${renamed}/events`);
+  await call("rename", "PATCH", named, { name: renamed });
+  await call("create-named-again", "POST", "/v1/environments", { template: "default", name: environmentName });
+  await call("rename-taken", "PATCH", named, { name: renamed });
+  await call("pause-by-name", "POST", `/v1/environments/${renamed}:pause`, { level: "stop" });
+  await call("pause-level-missing", "POST", `/v1/environments/${renamed}:pause`, { level: "suspend" });
+  await call("resume-by-name", "POST", `/v1/environments/${renamed}:resume`, {});
+  await call("pause-not-found", "POST", `/v1/environments/${username}-${environmentName}:pause`, {});
+  // Archive: it pauses and waits for a snapshot that never comes, with the provider failing every status,
+  // so its wait logs the provider's error; then the wait runs out and it keeps the disk.
+  writeFileSync(failStatus, "");
+  await call("archive-by-name", "POST", `/v1/environments/${encodeURIComponent(`${username}/${renamed}`)}:pause`, { level: "archive" });
+  await broker.broker.reap();
+  rmSync(failStatus);
+  skew = 10 * 60_000;
+  await broker.broker.reap();
+  skew = 0;
+  await call("archived-view", "GET", `/v1/environments/${renamed}`);
+  await call("delete-by-name", "DELETE", named);
+  await call("resume-deleted-by-name", "POST", `/v1/environments/${environmentName}:resume`, {});
+  // A named environment left running: recovery's failing restart below repeats its name, with no request in flight.
+  await call("create-named-live", "POST", "/v1/environments", { template: "default", name: `${environmentName}-live` });
+  await call("spec-check", "POST", "/v1/specs:check", { template: "default", spec: { customizations: { hangar: { region: environmentName } } } });
 
   // Background passes, with the provider failing every status with all the fixtures in its error.
   writeFileSync(failStatus, "");
@@ -265,6 +301,19 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["credential-db-error"]).toMatch(/^500/);
     expect(responses["login"]).toMatch(/^500/);
     expect(responses["not-found-by-name"]).toMatch(/^404/);
+    expect(responses["create-named"]).toMatch(/^202/);
+    expect(responses["create-named-taken"]).toMatch(/^409/);
+    expect(responses["get-by-owner-name"]).toMatch(/^200/);
+    expect(responses["rename"]).toMatch(/^200/);
+    expect(responses["rename-taken"]).toMatch(/^409/);
+    expect(responses["pause-by-name"]).toMatch(/^202/);
+    expect(responses["pause-level-missing"]).toMatch(/^400/);
+    expect(responses["resume-by-name"]).toMatch(/^202/);
+    expect(responses["archive-by-name"]).toMatch(/^202/);
+    expect(responses["archived-view"]).toMatch(/no snapshot arrived/);
+    expect(responses["resume-deleted-by-name"]).toMatch(/^404/);
+    expect(responses["spec-check"]).toMatch(/^200/);
+    expect(brokerLogger.text()).toContain("Archiving an environment is waiting");
     expect(brokerLogger.text()).toContain("Recovery could not restart an environment");
     expect(readFileSync(providerLog, "utf8")).toContain("Start failed");
     expect(responses["after-restart-provider-error"]).toMatch(/^503/);
@@ -295,6 +344,7 @@ describe("leak test: secrets and personal data", () => {
 
   it("still tells the caller what failed, with the names they chose", () => {
     expect(responses["template-by-name"]).toContain(environmentName);
+    expect(responses["create-named-taken"]).toContain(environmentName);
     expect(responses["provider-error"]).toContain("provider failed");
   });
 
