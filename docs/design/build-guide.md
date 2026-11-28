@@ -146,7 +146,11 @@ phase did and why, one change at a time.
   stop. The body says why, and anything a reviewer would otherwise ask.
 - One logical change per commit. A rename, a refactor and a behaviour change are three commits. A
   generated file (the OpenAPI spec, a Terraform module) is in the commit that changes its source.
-- Every commit builds and passes `pnpm check`, so `git bisect` works on the whole history.
+- Every commit passes `pnpm typecheck` and the unit tests of the packages it touches, so `git bisect`
+  and reverting one commit work on the whole history. The full `pnpm check` (with Docker, and the
+  k3s tests when the branch touches Kubernetes) runs on the branch's final commit, and again on
+  `master` after the merge. Running the slow suites on every commit costs close to an hour per
+  branch and rarely finds anything the final run misses.
 - No "wip", "fix typo" or "address review" commits in what merges. Fold them in with
   `git commit --fixup` and `git rebase --autosquash` before asking for review, and again before
   merging.
