@@ -24,13 +24,14 @@ export function CatalogPage({ selected }: { selected?: string }) {
 
   return (
     <div className="page">
-      <PageHeader title="Catalog" description="Templates people on this Hangar have published. Start an environment from one, or copy it into your own templates." />
+      <PageHeader title="Catalog" description="Templates people on this Hangar made public. Start an environment from one as is, or copy it to your templates and change it." />
       <div className="catalog-bar">
         <div className="search">
           <Icon name="search" size={16} />
           <input className="input" type="search" placeholder="Search by name, author or tag" aria-label="Search the catalog" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         <div className="tag-filter" role="group" aria-label="Filter by tag">
+          {tags.length > 0 && <span className="tag-filter-label">Tags</span>}
           {tags.map((t) => (
             <button key={t} type="button" className={`chip-button${tag === t ? " on" : ""}`} aria-pressed={tag === t} onClick={() => setTag(tag === t ? "" : t)}>
               {t}
@@ -43,9 +44,18 @@ export function CatalogPage({ selected }: { selected?: string }) {
       ) : !list.data ? (
         <Loading />
       ) : list.data.length === 0 ? (
-        <Empty icon="catalog" title={q || tag ? "Nothing matches" : "The catalog is empty"}>
+        <Empty
+          title={q || tag ? `Nothing matches ${[q && `"${q}"`, tag && `tag ${tag}`].filter(Boolean).join(" and ")}` : "Nobody has published a template yet"}
+          action={
+            tag ? (
+              <Button size="sm" onClick={() => setTag("")}>
+                Clear the tag filter
+              </Button>
+            ) : undefined
+          }
+        >
           {q || tag ? (
-            <p>Try another search{tag ? ", or clear the tag filter" : ""}.</p>
+            <p>Search matches names, authors and tags.</p>
           ) : (
             <p>
               Publish one of your <Link href="/templates">templates</Link> by setting its visibility to public, and it shows up here for everyone.
@@ -53,62 +63,74 @@ export function CatalogPage({ selected }: { selected?: string }) {
           )}
         </Empty>
       ) : (
-        <div className="card-grid" aria-live="polite">
-          {list.data.map((t) => (
-            <article key={t.ref} className="card tcard">
-              <header className="tcard-head">
-                <h3>
-                  <Link href={`/catalog/${t.ref.split("/").map(encodeURIComponent).join("/")}`}>{t.name}</Link>
-                </h3>
-                <span className="uses" title="Environments created from it">
-                  {t.uses.toLocaleString()} uses
-                </span>
-              </header>
-              <p className="author">
-                <span className="avatar avatar-sm" aria-hidden="true">
-                  {(t.author ?? "?").slice(0, 1).toUpperCase()}
-                </span>
-                {t.author}
-              </p>
-              <p className="tcard-desc">{t.description ?? <span className="muted">No description</span>}</p>
-              <div className="tags">
-                {t.tags.map((tg) => (
-                  <button key={tg} type="button" className="tag tag-button" onClick={() => setTag(tg)}>
-                    {tg}
-                  </button>
-                ))}
-              </div>
-              <footer className="tcard-foot">
-                <Link className="btn btn-sm btn-ghost" href={`/catalog/${t.ref.split("/").map(encodeURIComponent).join("/")}`}>
-                  Preview
-                </Link>
-                <div className="actions">
-                  <Button size="sm" variant="ghost" icon="copy" onClick={() => setCopying(t)}>
-                    Copy
-                  </Button>
-                  <Button size="sm" variant="primary" icon="play" onClick={() => navigate(`/environments?new=1&template=${encodeURIComponent(t.ref)}`)}>
-                    Use
-                  </Button>
-                </div>
-              </footer>
-            </article>
-          ))}
+        <div className="table-wrap" aria-live="polite">
+          <table className="table">
+            <thead>
+              <tr>
+                <th scope="col">Template</th>
+                <th scope="col" className="hide-md">
+                  Tags
+                </th>
+                <th scope="col" className="hide-sm num">
+                  Uses
+                </th>
+                <th scope="col">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.data.map((t) => {
+                const href = `/catalog/${t.ref.split("/").map(encodeURIComponent).join("/")}`;
+                return (
+                  <tr key={t.ref}>
+                    <td>
+                      <Link href={href} className="cell-main mono">
+                        {t.ref}
+                      </Link>
+                      <div className="cell-sub">{t.description ?? "No description"}</div>
+                    </td>
+                    <td className="hide-md">
+                      <div className="tags">
+                        {t.tags.map((tg) => (
+                          <button key={tg} type="button" className="tag tag-button" onClick={() => setTag(tg)} aria-label={`Filter by tag ${tg}`}>
+                            {tg}
+                          </button>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="hide-sm num" title="Environments created from it">
+                      {t.uses.toLocaleString()}
+                    </td>
+                    <td className="row-actions">
+                      <div className="actions">
+                        <Button size="sm" variant="ghost" className="hide-sm" onClick={() => setCopying(t)}>
+                          Copy
+                        </Button>
+                        <Button size="sm" onClick={() => navigate(`/environments?new=1&template=${encodeURIComponent(t.ref)}`)}>
+                          Use
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
       <Dialog
         open={!!selected}
         onClose={() => navigate("/catalog")}
-        title={preview ? preview.ref : selected}
+        title={<span className="mono">{preview ? preview.ref : selected}</span>}
         description={preview?.description}
         size="lg"
         footer={
           preview && (
             <>
-              <Button icon="copy" onClick={() => setCopying(preview)}>
-                Copy to my templates
-              </Button>
-              <Button variant="primary" icon="play" onClick={() => navigate(`/environments?new=1&template=${encodeURIComponent(preview.ref)}`)}>
-                Use
+              <Button onClick={() => setCopying(preview)}>Copy to my templates</Button>
+              <Button variant="primary" onClick={() => navigate(`/environments?new=1&template=${encodeURIComponent(preview.ref)}`)}>
+                Use this template
               </Button>
             </>
           )
@@ -117,7 +139,7 @@ export function CatalogPage({ selected }: { selected?: string }) {
         {preview ? (
           <div className="stack-sm">
             <p className="muted small">
-              By <strong>{preview.author}</strong> · {preview.uses} uses · ref <code>{preview.ref}</code>
+              By <span className="mono">{preview.author}</span> · used by {preview.uses.toLocaleString()} environments · {preview.tags.join(", ")}
             </p>
             <JsonEditor value={preview.source} readOnly label={`${preview.ref} source`} minLines={12} />
           </div>

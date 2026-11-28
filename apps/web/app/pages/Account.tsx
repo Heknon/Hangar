@@ -7,31 +7,32 @@ import { lineOfPath, parseSource, pathFromDotted } from "../lib/devcontainer.ts"
 import { loadSession } from "../lib/session.ts";
 import { JsonEditor } from "../components/JsonEditor.tsx";
 import { ConnectedAccounts } from "./ConnectedAccounts.tsx";
-import { Badge, Button, Callout, CodeBlock, Dialog, Empty, ErrorState, Field, Loading, PageHeader, Select, SecretValue, TextInput, useConfirm, useToast } from "../components/ui.tsx";
+import { Button, Callout, CodeBlock, Dialog, Empty, ErrorState, Field, Loading, PageHeader, Select, SecretValue, TextInput, useConfirm, useToast } from "../components/ui.tsx";
 
 export function AccountPage() {
   const me = useResource(() => api.me(), []);
   const user = me.data ?? loadSession()?.user;
   return (
     <div className="page">
-      <PageHeader title="Account" description="Your profile, connected GitLab and GitHub accounts, API tokens for the CLI and harnesses, credentials and personal overrides." />
+      <PageHeader title="Account" description="Who you are on this Hangar, the forge accounts environments act as, API tokens for the CLI and harnesses, your credentials and personal overrides." />
       {user && (
-        <section className="card profile">
-          <span className="avatar avatar-lg" aria-hidden="true">
-            {(user.name ?? user.id).split(/\s+/).map((p) => p[0]).join("").slice(0, 2).toUpperCase()}
-          </span>
-          <div>
-            <h2>{user.name ?? user.id}</h2>
-            <p className="muted">
-              <span className="mono">{user.id}</span>
-              {user.email && <> · {user.email}</>}
-            </p>
-          </div>
-          <div className="profile-badges">
-            {user.admin && <Badge tone="accent">operator admin</Badge>}
-            <Badge tone="muted">signed in via {user.via}</Badge>
-          </div>
-        </section>
+        <dl className="profile" aria-label="Profile">
+          <dt>Name</dt>
+          <dd>{user.name ?? user.id}</dd>
+          <dt>Username</dt>
+          <dd className="mono">{user.id}</dd>
+          {user.email && (
+            <>
+              <dt>Email</dt>
+              <dd>{user.email}</dd>
+            </>
+          )}
+          <dt>Signed in</dt>
+          <dd>
+            via {user.via}
+            {user.admin && <span className="muted"> · operator admin</span>}
+          </dd>
+        </dl>
       )}
       <ConnectedAccounts />
       <Tokens />
@@ -64,7 +65,9 @@ function Tokens() {
           <h2 id="tokens-title" className="section-title">
             API tokens
           </h2>
-          <p className="muted small">For the hangar CLI, T3 Code and CI. A token acts as you; revoke it when a device is lost.</p>
+          <p className="muted small">
+            For the <code>hangar</code> CLI, T3 Code and CI. A token acts as you; revoke it when a device is lost.
+          </p>
         </div>
         <Button icon="plus" onClick={() => setCreating(true)}>
           New token
@@ -75,8 +78,10 @@ function Tokens() {
       ) : !list.data ? (
         <Loading />
       ) : list.data.length === 0 ? (
-        <Empty icon="key" title="No API tokens">
-          <p>Create one to sign in from the terminal with <code>hangar login</code>.</p>
+        <Empty title="No API tokens">
+          <p>
+            Create one, then sign in from a terminal with <code>hangar login {location.origin} --token …</code>
+          </p>
         </Empty>
       ) : (
         <div className="table-wrap flush">
@@ -102,7 +107,7 @@ function Tokens() {
                 return (
                   <tr key={t.id}>
                     <td>
-                      <strong>{t.name}</strong>
+                      <span className="cell-main">{t.name}</span>
                     </td>
                     <td className="hide-sm" title={absoluteTime(t.createdAt)}>
                       {relativeTime(t.createdAt, now)}
@@ -246,13 +251,13 @@ function Credentials() {
       ) : !list.data ? (
         <Loading />
       ) : list.data.length === 0 ? (
-        <p className="muted small">No credentials yet.</p>
+        <p className="muted small">None stored. Add one when a template declares a secret your operator backs with <code>user:&lt;name&gt;</code>.</p>
       ) : (
         <ul className="cred-list">
           {list.data.map((name) => (
             <li key={name}>
               <span className="mono">{name}</span>
-              <span className="muted small">value stored</span>
+              <span className="muted small">set, write-only</span>
               <div className="actions">
                 <Button size="sm" variant="ghost" onClick={() => setEditing(name)}>
                   Replace

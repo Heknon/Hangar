@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Endpoint, Environment, State } from "@hangar/protocol";
 import { api, type EnvironmentDetail } from "../lib/api.ts";
 import { watchEnvironment } from "../lib/sse.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
-import { absoluteTime, relativeTime, shortHash } from "../lib/format.ts";
+import { absoluteTime, failureSummary, relativeTime, shortHash } from "../lib/format.ts";
 import { Link, navigate, setQuery, useLocation } from "../lib/router.tsx";
 import { Icon } from "../components/icons.tsx";
 import { JsonEditor } from "../components/JsonEditor.tsx";
 import {
-  Badge,
   Button,
   Callout,
   CodeBlock,
@@ -138,7 +137,7 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
     <div className="page">
       <PageHeader
         title="Environments"
-        description="Workspaces your agents run in. They keep running when you disconnect."
+        description="Each one is a container on a provider's cluster with your agents, MCP servers and repo set up. It keeps running after you disconnect and stops on its own when idle."
         actions={
           <Button variant="primary" icon="plus" onClick={() => setQuery({ new: "1" }, { replace: false })}>
             New environment
@@ -151,17 +150,18 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
         <Loading label="Loading environments" />
       ) : items.length === 0 ? (
         <Empty
-          icon="environments"
-          title="No environments yet"
+          title="No environments"
           action={
             <Button variant="primary" icon="plus" onClick={() => setQuery({ new: "1" }, { replace: false })}>
-              Create your first environment
+              New environment
             </Button>
           }
         >
-          <p>Pick a template and a provider, and Hangar brings up a workspace with your agents, MCP servers and skills configured.</p>
+          <p>
+            Create one here, or from a terminal with <code>hangar create --template default --wait</code>.
+          </p>
           <p className="muted">
-            No provider yet? <Link href="/providers/new">Add your Kubernetes or OpenShift cluster</Link>.
+            Nowhere to run it? <Link href="/providers/new">Add a Kubernetes or OpenShift namespace</Link> as a provider.
           </p>
         </Empty>
       ) : (
@@ -170,7 +170,9 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
             <thead>
               <tr>
                 <th scope="col">Environment</th>
-                <th scope="col">State</th>
+                <th scope="col" className="hide-sm">
+                  State
+                </th>
                 <th scope="col" className="hide-sm">
                   Template
                 </th>
@@ -193,40 +195,36 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
                 <tr key={env.envId} className={env.envId === envId ? "selected" : undefined}>
                   <td>
                     <Link href={`/environments/${encodeURIComponent(env.envId)}`} className="env-name">
-                      <span className="mono">{env.envId}</span>
+                      {env.envId}
                     </Link>
-                    <div className="env-sub">
-                      {Object.entries(env.labels)
-                        .slice(0, 2)
-                        .map(([k, v]) => (
-                          <span key={k} className="label-chip">
-                            {k}={v}
-                          </span>
-                        ))}
-                      <span className="show-sm muted">{env.template}</span>
+                    {Object.keys(env.labels).length > 0 && (
+                      <div className="env-sub">
+                        {Object.entries(env.labels)
+                          .slice(0, 2)
+                          .map(([k, v]) => (
+                            <span key={k} className="label-chip" title={`${k}=${v}`}>
+                              {k}={v}
+                            </span>
+                          ))}
+                      </div>
+                    )}
+                    <div className="env-meta">
+                      <StateBadge state={env.state} phase={env.phase} /> · <span className="mono">{env.template ?? "no template"}</span> · {env.provider} · <span className="nowrap">{relativeTime(env.lastActiveAt, now)}</span>
+                    </div>
+                    <div className="show-sm">
+                      <EnvProblem env={env} />
                     </div>
                   </td>
-                  <td>
-                    <StateBadge state={env.state} phase={env.phase} /> <HealthBadges env={env} />
-                    {env.recovery && !env.recovery.gaveUp ? (
-                      <div className="env-failure text-warn" title={env.recovery.lastProblem.message}>
-                        Restarting ({env.recovery.attempt} of {env.recovery.maxAttempts}): {env.recovery.lastProblem.message}
-                      </div>
-                    ) : (
-                      (env.state === "failed" || env.phase === "degraded") &&
-                      (env.problem?.message ?? env.message) && (
-                        <div className="env-failure" title={env.message}>
-                          {(env.problem?.message ?? env.message ?? "").split("\n")[0]}
-                        </div>
-                      )
-                    )}
+                  <td className="hide-sm state-cell">
+                    <StateBadge state={env.state} phase={env.phase} /> <HealthBadges env={env} code={false} />
+                    <EnvProblem env={env} />
                   </td>
-                  <td className="hide-sm">{env.template ? <span className="mono small">{env.template}</span> : <span className="muted">—</span>}</td>
-                  <td className="hide-md">{env.provider}</td>
-                  <td className="hide-lg" title={absoluteTime(env.createdAt)}>
+                  <td className="hide-sm nowrap">{env.template ? <span className="mono small">{env.template}</span> : <span className="muted">—</span>}</td>
+                  <td className="hide-md nowrap">{env.provider}</td>
+                  <td className="hide-lg nowrap" title={absoluteTime(env.createdAt)}>
                     {relativeTime(env.createdAt, now)}
                   </td>
-                  <td className="hide-sm" title={`Last active ${absoluteTime(env.lastActiveAt)}; created ${absoluteTime(env.createdAt)}`}>
+                  <td className="hide-sm nowrap" title={`Last active ${absoluteTime(env.lastActiveAt)}; created ${absoluteTime(env.createdAt)}`}>
                     {relativeTime(env.lastActiveAt, now)}
                   </td>
                   <td className="row-actions">
@@ -262,6 +260,26 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
   );
 }
 
+/** One line under the state: what is failing, said once. */
+function EnvProblem({ env }: { env: Environment }) {
+  if (env.recovery && !env.recovery.gaveUp) {
+    return (
+      <div className="env-failure text-warn" title={env.recovery.lastProblem.message}>
+        Restarting ({env.recovery.attempt} of {env.recovery.maxAttempts}): {env.recovery.lastProblem.message}
+      </div>
+    );
+  }
+  if (env.state !== "failed" && env.phase !== "degraded") return null;
+  const failure = failureSummary(env);
+  if (!failure.text) return null;
+  return (
+    <div className="env-failure" title={[env.problem?.message, env.message].filter(Boolean).join("\n")}>
+      {failure.step && <span className="mono">{failure.step}</span>}
+      {failure.text}
+    </div>
+  );
+}
+
 function EnvActions({
   env,
   busy,
@@ -280,12 +298,12 @@ function EnvActions({
   return (
     <div className="actions">
       {env.state === "ready" && (
-        <Button size="sm" variant={compact ? "secondary" : "primary"} icon="link" onClick={onConnect}>
+        <Button size="sm" variant={compact ? "secondary" : "primary"} onClick={onConnect}>
           Connect
         </Button>
       )}
       {canStart && (
-        <Button size="sm" icon="play" busy={busy === "start"} onClick={() => onAction("start")}>
+        <Button size="sm" busy={busy === "start"} onClick={() => onAction("start")}>
           {env.state === "failed" ? "Retry" : "Start"}
         </Button>
       )}
@@ -347,20 +365,9 @@ function EnvironmentDrawer({
             <EnvActions env={env} busy={busy} onAction={onAction} onConnect={onConnect} compact={false} />
           </div>
           <RecoveryBanner env={env} />
-          {env.state === "failed" && !env.recovery?.gaveUp && (
-            <Callout tone="bad" title={env.problem?.message ?? `Failed${env.phase ? ` during ${env.phase}` : ""}`}>
-              {env.message ? <pre className="failure-log">{env.message}</pre> : <p>The provider did not report a reason.</p>}
-              <p className="muted small">
-                {env.problem?.code === "bootstrap_failed"
-                  ? "Fix the template or repo config, then Retry. The disk is kept, so the clone isn't repeated."
-                  : env.problem && !env.problem.retryable
-                    ? "Retrying won't help until the cause is fixed."
-                    : "Retry starts it again; the disk is kept."}
-              </p>
-            </Callout>
-          )}
+          {env.state === "failed" && !env.recovery?.gaveUp && <FailureCallout env={env} />}
           {env.state === "ready" && env.phase === "degraded" && !env.recovery && (
-            <Callout tone="warn" title="Degraded">
+            <Callout tone="warn" title="Degraded: some runtimes are down">
               {env.message}
             </Callout>
           )}
@@ -385,7 +392,7 @@ function EnvironmentDrawer({
               </>
             )}
             <dt>Runtimes</dt>
-            <dd>{hasRuntime ? env.runtimes.map((r) => <Badge key={r.name}>{r.version ? `${r.name}@${r.version}` : r.name}</Badge>) : <span className="muted">none</span>}</dd>
+            <dd className="mono small">{hasRuntime ? env.runtimes.map((r) => (r.version ? `${r.name}@${r.version}` : r.name)).join(", ") : <span className="muted">none</span>}</dd>
             <dt>Labels</dt>
             <dd>
               {Object.keys(env.labels).length ? (
@@ -399,8 +406,11 @@ function EnvironmentDrawer({
               )}
             </dd>
             <dt>Spec hash</dt>
-            <dd className="mono small">
-              <span title={env.specHash}>{shortHash(env.specHash)}</span> <CopyButton value={env.specHash} label="Copy hash" />
+            <dd>
+              <span className="mono small" title={env.specHash}>
+                {shortHash(env.specHash)}
+              </span>
+              <CopyButton value={env.specHash} label="Copy" />
             </dd>
           </dl>
           <section>
@@ -414,6 +424,35 @@ function EnvironmentDrawer({
         </div>
       )}
     </Dialog>
+  );
+}
+
+/** The failure, said once: the step and message as the title, then only the log lines that add something. */
+export function FailureCallout({ env, children }: { env: Environment; children?: ReactNode }) {
+  const failure = failureSummary(env);
+  return (
+    <Callout
+      tone="bad"
+      title={
+        failure.text ? (
+          <>
+            {failure.step && <span className="mono">{failure.step}</span>} {failure.text}
+          </>
+        ) : (
+          `Failed${env.phase ? ` during ${env.phase}` : ""}`
+        )
+      }
+    >
+      {failure.log ? <pre className="failure-log">{failure.log}</pre> : !failure.text && <p>The provider did not report a reason.</p>}
+      {children}
+      <p className="muted small">
+        {env.problem?.code === "bootstrap_failed"
+          ? "Fix the template or the repo's config, then Retry. The disk is kept, so the clone isn't repeated."
+          : env.problem && !env.problem.retryable
+            ? "Retrying won't help until the cause is fixed."
+            : "Retry starts it again; the disk is kept."}
+      </p>
+    </Callout>
   );
 }
 
@@ -477,10 +516,11 @@ function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
       <section className="endpoint card-inset">
         <header className="endpoint-head">
           <div>
-            <strong>{endpoint.runtime}</strong> <Badge tone="accent">WebSocket</Badge>
+            <strong>{endpoint.runtime}</strong>
+            <span className="endpoint-kind">WebSocket</span>
           </div>
           <a className="btn btn-primary btn-sm" href={openUrl} target="_blank" rel="noreferrer noopener">
-            <Icon name="external" size={14} /> Open
+            Open <Icon name="external" size={14} />
           </a>
         </header>
         <div className="endpoint-row">
@@ -512,7 +552,8 @@ function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
     <section className="endpoint card-inset">
       <header className="endpoint-head">
         <div>
-          <strong>{endpoint.runtime}</strong> <Badge>SSH</Badge>
+          <strong>{endpoint.runtime}</strong>
+          <span className="endpoint-kind">SSH</span>
         </div>
       </header>
       <CodeBlock code={command} label="Copy command" />

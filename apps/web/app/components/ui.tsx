@@ -139,7 +139,7 @@ const STATE_TONE: Record<State, string> = {
 
 export function StateBadge({ state, phase }: { state: State; phase?: string | undefined }) {
   return (
-    <span className={cx("badge", "state", `tone-${STATE_TONE[state]}`)}>
+    <span className={cx("state", `tone-${STATE_TONE[state]}`)}>
       <span className="dot" aria-hidden="true" />
       <span className="state-name">{state}</span>
       {phase && (state === "bootstrapping" || state === "provisioning") && <span className="badge-phase">· {phase}</span>}
@@ -155,12 +155,10 @@ export function Badge({ children, tone = "neutral", title }: { children: ReactNo
   );
 }
 
-export function Empty({ icon, title, children, action }: { icon: IconName; title: string; children?: ReactNode; action?: ReactNode }) {
+/** An empty list: what's missing and the next step, in words. */
+export function Empty({ title, children, action }: { icon?: IconName; title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="empty">
-      <div className="empty-icon">
-        <Icon name={icon} size={22} />
-      </div>
       <h3>{title}</h3>
       {children && <div className="empty-body">{children}</div>}
       {action && <div className="empty-action">{action}</div>}
@@ -296,7 +294,11 @@ export function Dialog({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      dialog.showModal();
+      // Start on the content rather than ringing the close button; Tab still reaches it first.
+      if (!dialog.querySelector("[autofocus]")) dialog.querySelector<HTMLElement>(".dialog-inner")?.focus();
+    }
     if (!open && dialog.open) dialog.close();
   }, [open]);
   return (
@@ -313,7 +315,7 @@ export function Dialog({
       }}
     >
       {open && (
-        <div className="dialog-inner">
+        <div className="dialog-inner" tabIndex={-1}>
           <header className="dialog-header">
             <div>
               <h2 id={titleId}>{title}</h2>

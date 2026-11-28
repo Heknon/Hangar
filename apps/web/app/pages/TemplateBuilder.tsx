@@ -179,6 +179,7 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
   const saveFieldError = (path: string) => (saveError && (saveError as { path?: string }).path === path ? saveError.message : undefined);
 
   const sectionProps = { doc, set, edit, errorAt, disabled: !!parsed.syntaxError };
+  const [view, setView] = useState<"form" | "json">("form");
 
   return (
     <div className="page page-wide builder">
@@ -187,16 +188,16 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
           <p className="crumbs">
             <Link href="/templates">Templates</Link> <Icon name="chevronRight" size={12} /> {existing ? existing.name : "New"}
           </p>
-          <h1>{existing ? existing.name : base ? `New template from ${base.ref}` : "New template"}</h1>
+          <h1>{existing ? <span className="mono">{existing.ref}</span> : base ? <>New template from <span className="mono">{base.ref}</span></> : "New template"}</h1>
         </div>
         <div className="page-actions">
           {dirty && <span className="muted small" aria-live="polite">Unsaved changes</span>}
           {existing && (
             <Link className="btn btn-secondary" href={`/environments?new=1&template=${encodeURIComponent(existing.ref)}`}>
-              <Icon name="play" /> Use
+              New environment from it
             </Link>
           )}
-          <Button variant="primary" icon="check" onClick={save} busy={saving} disabled={!dirty && !!existing}>
+          <Button variant="primary" onClick={save} busy={saving} disabled={!dirty && !!existing}>
             {existing ? "Save" : "Create template"}
           </Button>
         </div>
@@ -211,7 +212,25 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
 
       <MetaCard meta={meta} setMeta={setMeta} existing={!!existing} nameError={saveFieldError("name")} />
 
-      <div className="builder-panes">
+      <div className="builder-viewswitch">
+        <Segmented
+        label="Edit with"
+        value={view}
+        onChange={setView}
+        options={[
+          { value: "form", label: "Form" },
+          {
+            value: "json",
+            label: (
+              <>
+                devcontainer.json {problem && <span className="dot tone-bad" aria-label="has a problem" />}
+              </>
+            ),
+          },
+        ]}
+        />
+      </div>
+      <div className="builder-panes" data-view={view}>
         <div className="builder-form" aria-label="Template form">
           {parsed.syntaxError && (
             <Callout tone="warn" title="The JSON has a syntax error">
@@ -977,7 +996,7 @@ function McpSection({ doc, set, edit, errorAt, secrets }: SectionProps & { secre
             ) : (
               <>
                 <Field label="URL" htmlFor={`${id}-${name}-url`} error={errorAt(`${dotted}.url`)}>
-                  <TextInput id={`${id}-${name}-url`} className="mono" value={str(server.url)} onChange={(e) => set(P("url"), e.target.value)} placeholder="https://mcp.acme.dev/sse" spellCheck={false} />
+                  <TextInput id={`${id}-${name}-url`} className="mono" value={str(server.url)} onChange={(e) => set(P("url"), e.target.value)} placeholder="https://mcp.example.internal/sse" spellCheck={false} />
                 </Field>
                 <Field label="Headers" optional>
                   <KeyValueRows value={readEnvMap(server.headers)} onChange={(next) => edit((t) => setMap(t, P("headers"), next))} keyLabel="Header" keyPlaceholder="Authorization" valuePlaceholder="Bearer ${secret:…}" addLabel="Add header" errorFor={(k) => errorAt(`${dotted}.headers.${k}`)} valueSlot={(slot) => <SecretPicker slot={slot} choices={secrets} onDeclare={declare} />} />
@@ -1217,7 +1236,7 @@ function RepoSection({ doc, set, errorAt }: SectionProps) {
     <Section title="Repository" paths={["customizations.hangar.repo"]} errorAt={errorAt} summary={str(repo.url) || undefined} defaultOpen={!!repo.url} description="A default repo to clone. People creating an environment can still pick another.">
       <div className="grid-2">
         <Field label="Git URL" htmlFor={`${id}-url`} error={errorAt("customizations.hangar.repo.url") ?? errorAt("customizations.hangar.repo")} optional>
-          <TextInput id={`${id}-url`} className="mono" value={str(repo.url)} onChange={(e) => set(H("repo", "url"), e.target.value.trim() || undefined)} placeholder="https://git.acme.dev/team/app.git" spellCheck={false} />
+          <TextInput id={`${id}-url`} className="mono" value={str(repo.url)} onChange={(e) => set(H("repo", "url"), e.target.value.trim() || undefined)} placeholder="https://git.example.internal/team/app.git" spellCheck={false} />
         </Field>
         <Field label="Ref" htmlFor={`${id}-ref`} optional>
           <TextInput id={`${id}-ref`} className="mono" value={str(repo.ref)} onChange={(e) => set(H("repo", "ref"), e.target.value.trim() || undefined)} placeholder="main" disabled={!repo.url} spellCheck={false} />

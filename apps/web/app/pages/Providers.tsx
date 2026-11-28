@@ -5,12 +5,12 @@ import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
 import { Link, navigate } from "../lib/router.tsx";
 import { Icon } from "../components/icons.tsx";
-import { Badge, Button, Empty, ErrorState, Loading, PageHeader, useConfirm, useToast } from "../components/ui.tsx";
+import { Button, Empty, ErrorState, Loading, PageHeader, useConfirm, useToast } from "../components/ui.tsx";
 
 export const KIND_LABEL: Record<ProviderView["kind"], string> = { kubernetes: "Kubernetes", openshift: "OpenShift", operator: "Operator" };
 
 export function KindBadge({ kind }: { kind: ProviderView["kind"] }) {
-  return <Badge tone={kind === "openshift" ? "warn" : kind === "kubernetes" ? "accent" : "muted"}>{KIND_LABEL[kind]}</Badge>;
+  return <span className={kind === "operator" ? "muted" : undefined}>{KIND_LABEL[kind]}</span>;
 }
 
 export function TestSummary({ test, now }: { test: ProviderTestResult | undefined; now: number }) {
@@ -61,7 +61,7 @@ export function ProvidersPage() {
     <div className="page">
       <PageHeader
         title="Providers"
-        description="Clusters your environments run on. Add your own Kubernetes or OpenShift namespace, or use the ones your operator shares."
+        description="Where environments run: a Kubernetes or OpenShift namespace you add with your own credentials, or one your operator shares."
         actions={
           <Button variant="primary" icon="plus" onClick={() => navigate("/providers/new")}>
             Add provider
@@ -73,8 +73,8 @@ export function ProvidersPage() {
       ) : !list.data ? (
         <Loading />
       ) : list.data.length === 0 ? (
-        <Empty icon="providers" title="No providers yet" action={<Button variant="primary" icon="plus" onClick={() => navigate("/providers/new")}>Add your cluster</Button>}>
-          <p>Add your Kubernetes or OpenShift cluster: an API server URL, a namespace, and a service account token with access to it. Hangar tests the connection before you save.</p>
+        <Empty title="No providers" action={<Button variant="primary" icon="plus" onClick={() => navigate("/providers/new")}>Add provider</Button>}>
+          <p>You need an API server URL, a namespace, and a service account token (or kubeconfig) with access to it. Hangar tests the connection before saving.</p>
         </Empty>
       ) : (
         <div className="table-wrap">
@@ -82,11 +82,13 @@ export function ProvidersPage() {
             <thead>
               <tr>
                 <th scope="col">Provider</th>
-                <th scope="col">Kind</th>
+                <th scope="col" className="hide-sm">
+                  Kind
+                </th>
                 <th scope="col" className="hide-md">
                   Namespace
                 </th>
-                <th scope="col" className="hide-sm">
+                <th scope="col" className="hide-sm num">
                   Environments
                 </th>
                 <th scope="col">Last test</th>
@@ -100,36 +102,33 @@ export function ProvidersPage() {
                 <tr key={p.name}>
                   <td>
                     {p.scope === "user" ? (
-                      <Link href={`/providers/${encodeURIComponent(p.name)}`} className="strong">
+                      <Link href={`/providers/${encodeURIComponent(p.name)}`} className="cell-main mono">
                         {p.name}
                       </Link>
                     ) : (
-                      <strong>{p.name}</strong>
+                      <span className="cell-main mono">{p.name}</span>
                     )}
-                    {p.scope === "shared" && (
-                      <>
-                        {" "}
-                        <Badge tone="muted">shared</Badge>
-                      </>
-                    )}
-                    <div className="small muted ellipsis">{p.description ?? p.apiServer ?? ""}</div>
+                    <div className="cell-sub">
+                      {p.scope === "shared" ? "Shared by your operator" : p.description ?? p.apiServer ?? ""}
+                      {p.scope === "shared" && p.description ? ` · ${p.description}` : ""}
+                    </div>
                   </td>
-                  <td>
+                  <td className="hide-sm nowrap">
                     <KindBadge kind={p.kind} />
                   </td>
                   <td className="hide-md mono small nowrap">{p.kind === "operator" ? <span className="muted">—</span> : p.namespace}</td>
-                  <td className="hide-sm">{p.environments}</td>
+                  <td className="hide-sm num">{p.environments}</td>
                   <td>
                     <TestSummary test={p.lastTest} now={now} />
                   </td>
                   <td className="row-actions">
                     <div className="actions">
-                      <Button size="sm" icon="refresh" busy={testing === p.name} onClick={() => test(p)}>
+                      <Button size="sm" busy={testing === p.name} onClick={() => test(p)} aria-label={`Test ${p.name}`}>
                         Test
                       </Button>
                       {p.scope === "user" && (
                         <>
-                          <Link className="btn btn-sm btn-ghost btn-icon" href={`/providers/${encodeURIComponent(p.name)}`} aria-label={`Edit ${p.name}`} title="Edit">
+                          <Link className="btn btn-sm btn-ghost btn-icon hide-sm" href={`/providers/${encodeURIComponent(p.name)}`} aria-label={`Edit ${p.name}`} title="Edit">
                             <Icon name="edit" size={14} />
                           </Link>
                           <Button size="sm" variant="ghost" icon="trash" aria-label={`Remove ${p.name}`} title="Remove" onClick={() => remove(p)} />

@@ -33,3 +33,35 @@ export function slugify(value: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
 }
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * What failed, said once: the step (`postCreateCommand`, `t3-server`) and the useful part of the
+ * message, plus any further log lines that don't just repeat it. Problem messages are often
+ * "<step> failed: <step> exited …", and the status message starts with the same line again.
+ */
+export function failureSummary(env: { phase?: string | undefined; message?: string | undefined; problem?: { message: string; phase?: string | undefined } | undefined }): {
+  step?: string;
+  text: string;
+  log?: string;
+} {
+  const fromProblem = env.problem?.phase?.replace(/^(bootstrap|runtime):/, "");
+  const step = fromProblem && fromProblem !== "running" ? fromProblem : env.phase && env.phase !== "degraded" ? env.phase : undefined;
+  const strip = (line: string) => {
+    let out = line.trim();
+    if (!step) return out;
+    const lead = new RegExp(`^${escapeRe(step)}(\\s+failed)?\\s*:?\\s+`, "i");
+    for (let i = 0; i < 2 && lead.test(out); i++) out = out.replace(lead, "");
+    return out;
+  };
+  const lines = (env.message ?? "").split("\n");
+  const text = strip(env.problem?.message ?? lines[0] ?? "");
+  const rest = lines.slice(strip(lines[0] ?? "") === text || !env.problem ? 1 : 0);
+  const indent = Math.min(...rest.filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length));
+  const log = rest
+    .map((l) => l.slice(Number.isFinite(indent) ? indent : 0))
+    .join("\n")
+    .trim();
+  return { ...(step ? { step } : {}), text, ...(log ? { log } : {}) };
+}

@@ -27,7 +27,7 @@ export function ImagesPage() {
     <div className="page">
       <PageHeader
         title="Images"
-        description="Base images the template builder offers. Any image with glibc and a POSIX shell works; Hangar injects the rest."
+        description="The base images the template builder offers. Any image with glibc and a POSIX shell works; Hangar adds the agent runtime when the environment starts."
         actions={
           <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
             Add image
@@ -41,10 +41,10 @@ export function ImagesPage() {
       ) : (
         <>
           <section className="stack-sm">
-            <h2 className="section-title">Your images</h2>
+            <h2 className="section-title">Yours</h2>
             {own.length === 0 ? (
-              <Empty icon="images" title="No images of your own" action={<Button icon="plus" onClick={() => setAdding(true)}>Add an image</Button>}>
-                <p>Add the images you build yourself so they're one click away in the builder. Your operator's policy still decides which registries are allowed.</p>
+              <Empty title="You haven't added any images" action={<Button onClick={() => setAdding(true)}>Add image</Button>}>
+                <p>Add images you build yourself so they show up in the builder&apos;s picker. Your operator&apos;s policy still decides which registries are allowed.</p>
               </Empty>
             ) : (
               <ImageTable images={own} onRemove={remove} />
@@ -52,7 +52,7 @@ export function ImagesPage() {
           </section>
           {shared.length > 0 && (
             <section className="stack-sm">
-              <h2 className="section-title">Shared catalog</h2>
+              <h2 className="section-title">Shared by your operator</h2>
               <ImageTable images={shared} />
             </section>
           )}
@@ -75,7 +75,7 @@ export function ImagesPage() {
 function ImageTable({ images, onRemove }: { images: ImageView[]; onRemove?: (image: ImageView) => void }) {
   return (
     <div className="table-wrap">
-      <table className="table">
+      <table className="table images-table">
         <thead>
           <tr>
             <th scope="col">Image</th>
@@ -92,15 +92,19 @@ function ImageTable({ images, onRemove }: { images: ImageView[]; onRemove?: (ima
             <tr key={image.id}>
               <td>
                 <div className="image-label">
-                  <strong>{image.label}</strong>
-                  {image.ref.includes("@sha256:") && <Badge tone="ok">pinned</Badge>}
+                  <span className="cell-main">{image.label}</span>
+                  {image.ref.includes("@sha256:") && (
+                    <Badge tone="muted" title="Pinned to a digest: it can't change under you">
+                      digest
+                    </Badge>
+                  )}
                 </div>
-                <div className="mono small muted ellipsis" title={image.ref}>
+                <div className="mono small image-ref" title={image.ref}>
                   {image.ref}
                 </div>
-                {image.description && <div className="small">{image.description}</div>}
+                {image.description && <div className="cell-sub">{image.description}</div>}
               </td>
-              <td className="hide-sm mono small">{image.defaultUser ?? <span className="muted">—</span>}</td>
+              <td className="hide-sm mono small nowrap">{image.defaultUser ?? <span className="muted">—</span>}</td>
               <td className="row-actions">
                 <div className="actions">
                   <CopyButton value={image.ref} label="Copy ref" />

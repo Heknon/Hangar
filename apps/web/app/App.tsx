@@ -86,6 +86,10 @@ function routeFor(path: string): ReactNode {
 function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
   const { path } = useLocation();
   const [navOpen, setNavOpen] = useState(false);
+  const [instance, setInstance] = useState<string>();
+  useEffect(() => {
+    api.wellKnown().then((w) => setInstance(w.instanceName), () => {});
+  }, []);
   const section = NAV.find((n) => path === n.href || path.startsWith(`${n.href}/`))?.href ?? (path === "/" ? "/environments" : undefined);
 
   // Close the mobile nav on navigation.
@@ -110,21 +114,27 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
           <Icon name={navOpen ? "x" : "menu"} size={18} />
         </button>
         <Link href="/environments" className="brand">
-          <Logo size={22} />
+          <Logo size={20} />
           <span className="brand-name">Hangar</span>
+          {instance && <span className="brand-instance">{instance}</span>}
         </Link>
       </header>
       <aside className="sidebar" id="sidebar">
         <Link href="/environments" className="brand sidebar-brand">
-          <Logo size={24} />
+          <Logo size={20} />
           <span className="brand-name">Hangar</span>
+          {instance && (
+            <span className="brand-instance" title={`Instance ${instance}`}>
+              {instance}
+            </span>
+          )}
         </Link>
         <nav aria-label="Console">
           <ul>
             {NAV.map((item) => (
               <li key={item.href}>
                 <Link href={item.href} className={cx("nav-item", section === item.href && "on")} aria-current={section === item.href ? "page" : undefined}>
-                  <Icon name={item.icon} size={17} />
+                  <Icon name={item.icon} size={16} />
                   {item.label}
                 </Link>
               </li>
@@ -146,12 +156,6 @@ function UserMenu({ session, onSignOut }: { session: Session; onSignOut: () => v
   const ref = useRef<HTMLDivElement>(null);
   const user = session.user;
   const display = user.name ?? user.id;
-  const initials = display
-    .split(/\s+/)
-    .map((p) => p[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
 
   useEffect(() => {
     if (!open) return;
@@ -174,20 +178,17 @@ function UserMenu({ session, onSignOut }: { session: Session; onSignOut: () => v
           <div className="menu-head">
             <strong>{display}</strong>
             <span className="muted">{user.email ?? user.id}</span>
-            {user.admin && <span className="badge tone-accent">operator admin</span>}
+            {user.admin && <span className="muted">Operator admin</span>}
           </div>
           <Link href="/account" role="menuitem" className="menu-item" onClick={() => setOpen(false)}>
-            <Icon name="account" /> Account and tokens
+            <Icon name="account" /> Account and API tokens
           </Link>
           <button role="menuitem" className="menu-item" onClick={onSignOut}>
             <Icon name="logout" /> Sign out
           </button>
         </div>
       )}
-      <button className="usermenu-button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="avatar" aria-hidden="true">
-          {initials}
-        </span>
+      <button className="usermenu-button" aria-label={`Account menu for ${display}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="usermenu-text">
           <span className="usermenu-name">{display}</span>
           <span className="usermenu-id">{user.id}</span>

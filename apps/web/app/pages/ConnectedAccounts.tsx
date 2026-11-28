@@ -76,7 +76,7 @@ export function ForgeList({
             </div>
             <div className="actions">
               {forge.oauth && (
-                <Button size="sm" variant={forge.via ? "ghost" : "primary"} busy={busy === forge.host} onClick={() => onConnect(forge)}>
+                <Button size="sm" variant={forge.via ? "ghost" : "secondary"} busy={busy === forge.host} onClick={() => onConnect(forge)}>
                   {forge.via ? "Reconnect" : "Connect"}
                 </Button>
               )}
@@ -125,7 +125,7 @@ export function ArtifactoryRow({ view, now, onToken, onDisconnect }: { view: Art
           </div>
         </div>
         <div className="actions">
-          <Button size="sm" variant={view.connectedAt ? "ghost" : "primary"} onClick={onToken}>
+          <Button size="sm" variant={view.connectedAt ? "ghost" : "secondary"} onClick={onToken}>
             {view.connectedAt ? "Replace token" : "Add a token"}
           </Button>
           {view.connectedAt && (

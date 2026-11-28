@@ -39,16 +39,16 @@ const id = (prefix: string) => `${prefix}-${randomBytes(3).toString("hex")}`;
 // Data
 
 const USERS: Record<string, { password: string; name: string; email: string; admin: boolean }> = {
-  alice: { password: "hangar", name: "Alice Chen", email: "alice@acme.dev", admin: false },
-  admin: { password: "hangar", name: "Platform Admin", email: "platform@acme.dev", admin: true },
+  alice: { password: "hangar", name: "Alice Varga", email: "alice@corp.example", admin: false },
+  admin: { password: "hangar", name: "Hangar operator", email: "platform@corp.example", admin: true },
 };
 
 const POLICY = Policy.parse({
   apiVersion: "hangar/1",
   kind: "Policy",
-  images: { allow: ["mirror.gcr.io/**", "docker.io/library/**", "registry.internal/**", "ghcr.io/acme/**", "nvcr.io/nvidia/**"] },
+  images: { allow: ["mirror.gcr.io/**", "docker.io/library/**", "registry.internal/**", "ghcr.io/corp/**", "nvcr.io/nvidia/**"] },
   features: { allow: ["ghcr.io/devcontainers/features/**"] },
-  networkProfiles: { open: { egress: ["**"], default: true }, restricted: { egress: ["*.acme.dev", "registry.internal"] } },
+  networkProfiles: { open: { egress: ["**"], default: true }, restricted: { egress: ["*.corp.example", "registry.internal"] } },
   secrets: {
     "llm-key": { from: "user:anthropic" },
     "openai-key": { from: "user:openai" },
@@ -56,11 +56,11 @@ const POLICY = Policy.parse({
     "github-token": { from: "user:github" },
   },
   mcp: { allowHttp: ["https://**"], allowStdio: ["/opt/**", "npx:@modelcontextprotocol/*", "uvx:*"] },
-  skills: { allow: ["oci://registry.internal/**", "git+https://git.acme.dev/**", "file:///opt/**"] },
+  skills: { allow: ["oci://registry.internal/**", "git+https://git.corp.example/**", "file:///opt/**"] },
   limits: { perEnv: { cpus: 8, memory: "32gb", storage: "200gb" }, perUser: { running: 4, total: 20 } },
   osPackages: "allow",
   artifactory: {
-    url: "https://artifactory.acme.dev/artifactory",
+    url: "https://artifactory.corp.example/artifactory",
     allowRepos: ["pypi-*", "npm-*", "docker-*", "debian-*"],
     ecosystems: {
       pypi: { default: "pypi-official" },
@@ -210,7 +210,7 @@ const templates: (TemplateView & { owner?: string })[] = [
       ["carol", "go-microservices", "Go 1.23 with buf, golangci-lint and a Postgres sidecar-free test setup", ["go", "grpc"], 96, `{
   "image": "mirror.gcr.io/library/golang:1.23-bookworm",
   "postCreateCommand": "go mod download",
-  "customizations": { "hangar": { "schemaVersion": 1, "agents": ["opencode", "codex"], "skills": ["git+https://git.acme.dev/skills.git#v2.1/go-review"] } }
+  "customizations": { "hangar": { "schemaVersion": 1, "agents": ["opencode", "codex"], "skills": ["git+https://git.corp.example/skills.git#v2.1/go-review"] } }
 }`],
       ["dana", "data-science", "Jupyter-free data science: pandas, polars, duckdb; GPU optional", ["python", "data", "gpu"], 143, `{
   "image": "registry.internal/datasci:2026.11",
@@ -292,7 +292,7 @@ const providers: StoredProvider[] = [
     scope: "user",
     owner: "alice",
     description: "On-prem OpenShift 4.16 lab cluster",
-    apiServer: "https://api.ocp-lab.acme.internal:6443",
+    apiServer: "https://api.ocp-lab.corp.internal:6443",
     namespace: "alice-sandboxes",
     authMethod: "kubeconfig",
     insecureSkipTlsVerify: false,
@@ -360,13 +360,13 @@ function env(partial: Partial<StoredEnv> & Pick<StoredEnv, "envId" | "state">): 
 }
 
 const environments: StoredEnv[] = [
-  env({ envId: "env-7f3a2c", state: "ready", template: "alice/python-uv", labels: { repo: "acme/billing-api", thread: "refactor-invoices" }, createdAt: ago(60 * 26), lastActiveAt: ago(2), runtimes: [{ name: "t3-server" }, { name: "sshd" }] }),
+  env({ envId: "env-7f3a2c", state: "ready", template: "alice/python-uv", labels: { repo: "payments/billing-api", thread: "refactor-invoices" }, createdAt: ago(60 * 26), lastActiveAt: ago(2), runtimes: [{ name: "t3-server" }, { name: "sshd" }] }),
   env({
     envId: "env-91bd04",
     state: "bootstrapping",
     phase: "postCreateCommand",
     template: "alice/node-web",
-    labels: { repo: "acme/storefront" },
+    labels: { repo: "web/storefront" },
     createdAt: ago(3),
     lastActiveAt: ago(1),
     plan: [
@@ -382,9 +382,17 @@ const environments: StoredEnv[] = [
     phase: "postCreateCommand",
     template: "bob/rust-dev",
     provider: "ocp-lab",
-    labels: { repo: "acme/edge-proxy" },
+    labels: { repo: "net/edge-proxy" },
     createdAt: ago(48),
     lastActiveAt: ago(44),
+    problem: {
+      code: "bootstrap_failed",
+      message: "postCreateCommand failed: postCreateCommand exited with status 1 after 38s",
+      retryable: false,
+      phase: "bootstrap:postCreateCommand",
+      since: ago(44),
+      detail: "log: /run/hangar/logs/postCreateCommand.log",
+    },
     message:
       "postCreateCommand exited with status 1 after 38s\n" +
       "  info: downloading component 'clippy'\n" +
@@ -402,12 +410,12 @@ const tokens: (ApiToken & { owner: string; secret: string })[] = [
   { id: "tok-3", owner: "alice", name: "CI: nightly evals", createdAt: ago(60 * 24 * 70), expiresAt: new Date(Date.now() + 86400e3 * 20).toISOString(), secret: "hgr_ci" },
 ];
 const FORGES = [
-  { host: "gitlab.acme.internal", kind: "gitlab", label: "GitLab (gitlab.acme.internal)", oauth: true },
+  { host: "gitlab.corp.internal", kind: "gitlab", label: "GitLab (gitlab.corp.internal)", oauth: true },
   { host: "github.com", kind: "github", label: "GitHub", oauth: true },
-  { host: "ghe.acme.internal", kind: "github", label: "GitHub Enterprise (ghe.acme.internal)", oauth: false },
+  { host: "ghe.corp.internal", kind: "github", label: "GitHub Enterprise (ghe.corp.internal)", oauth: false },
 ] as const;
 const forgeAccounts = new Map<string, Map<string, Record<string, unknown>>>([
-  ["alice", new Map([["gitlab.acme.internal", { via: "oauth", account: "alice", scopes: ["api", "write_repository"], expiresAt: new Date(Date.now() + 90 * 60e3).toISOString(), lastRefreshedAt: new Date(Date.now() - 30 * 60e3).toISOString() }]])],
+  ["alice", new Map([["gitlab.corp.internal", { via: "oauth", account: "alice", scopes: ["api", "write_repository"], expiresAt: new Date(Date.now() + 90 * 60e3).toISOString(), lastRefreshedAt: new Date(Date.now() - 30 * 60e3).toISOString() }]])],
 ]);
 const credentials = new Map<string, Map<string, string>>([["alice", new Map([["anthropic", "sk-…"], ["gitlab", "glpat-…"]])]]);
 const overrides = new Map<string, Spec>([
@@ -587,7 +595,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
 
   if (method === "GET" && path === "/healthz") return send(res, 200, { ok: true });
   if (method === "GET" && path === "/.well-known/hangar") {
-    return send(res, 200, { name: "hangar", instanceName: "acme-dev", protocols: ["hangar/1"], apiBase: "/v1", auth: { kind: "token" } });
+    return send(res, 200, { name: "hangar", instanceName: "dev-eu1", protocols: ["hangar/1"], apiBase: "/v1", auth: { kind: "token" } });
   }
   if (method === "POST" && path === "/v1/auth/login") {
     const { username, password } = (await body(req)) as { username?: string; password?: string };
@@ -597,7 +605,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       const retry = Math.ceil((failedLogins[0]! + 60_000 - t) / 1000);
       return send(res, 429, { error: { code: "quota_exceeded", message: "too many sign-in attempts", retryable: true } }, { "retry-after": String(retry) });
     }
-    if (username === "ldap-down") return fail("backend_unavailable", "LDAP server ldaps://ldap.acme.internal:636 is unreachable");
+    if (username === "ldap-down") return fail("backend_unavailable", "LDAP server ldaps://ldap.corp.internal:636 is unreachable");
     const user = username ? USERS[username] : undefined;
     if (!user || user.password !== password) {
       failedLogins.push(t);
@@ -905,14 +913,14 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       if (e.state !== "ready") fail("conflict", `environment is ${e.state}; connect needs ready`);
       const expiresAt = new Date(Date.now() + 15 * 60e3).toISOString();
       const jwt = (runtime: string) =>
-        [{ alg: "ES256", typ: "JWT" }, { iss: "https://hangar.acme.dev", aud: e.envId, sub: user, runtime, exp: Math.floor(Date.now() / 1000) + 900 }]
+        [{ alg: "ES256", typ: "JWT" }, { iss: "https://hangar.corp.example", aud: e.envId, sub: user, runtime, exp: Math.floor(Date.now() / 1000) + 900 }]
           .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
           .join(".") + "." + randomBytes(32).toString("base64url");
       const endpoints = e.runtimes.flatMap((r): object[] => {
         const rt = RUNTIMES.find((x) => x.name === r.name);
-        if (rt?.kind === "ws") return [{ runtime: r.name, kind: "ws", url: `wss://${e.envId}--${r.name}.gw.acme.dev/`, token: jwt(r.name), expiresAt }];
+        if (rt?.kind === "ws") return [{ runtime: r.name, kind: "ws", url: `wss://${e.envId}--${r.name}.gw.corp.example/`, token: jwt(r.name), expiresAt }];
         if (rt?.kind === "ssh")
-          return [{ runtime: r.name, kind: "ssh", host: `${e.envId}.ssh.acme.dev`, port: 2222, user: "dev", hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0ck+mock+host+key", credential: { type: "cert", value: "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ… alice", expiresAt } }];
+          return [{ runtime: r.name, kind: "ssh", host: `${e.envId}.ssh.corp.example`, port: 2222, user: "dev", hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0ck+mock+host+key", credential: { type: "cert", value: "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ… alice", expiresAt } }];
         return [];
       });
       return send(res, 200, { endpoints });

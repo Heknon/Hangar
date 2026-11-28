@@ -20,7 +20,7 @@ export function lifecycleDeadlines(env: WithLifecycle, now: number): { stops?: s
 }
 
 /** A warning badge for degraded runtimes and the provider-neutral problem code. */
-export function HealthBadges({ env }: { env: Environment }) {
+export function HealthBadges({ env, code = true }: { env: Environment; code?: boolean }) {
   const degraded = env.state === "ready" && env.phase === "degraded";
   return (
     <>
@@ -29,7 +29,7 @@ export function HealthBadges({ env }: { env: Environment }) {
           Degraded
         </Badge>
       )}
-      {env.problem && (
+      {code && env.problem && (
         <Badge tone={env.problem.retryable ? "warn" : "bad"} title={env.problem.detail ?? env.problem.message}>
           <span className="mono">{env.problem.code}</span>
         </Badge>
