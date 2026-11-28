@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
 import { EnvironmentName, type Endpoint, type Environment, type PauseDescriptor, type Resumable, type State, type ZoneCeiling } from "@hangar/protocol";
-import { api, describeError, type EnvironmentDetail } from "../lib/api.ts";
+import { api, describeError, isApiError, type EnvironmentDetail } from "../lib/api.ts";
 import { applyEvent, filtersFrom, hasFilters, listQuery, STATE_FILTERS, type EnvFilters, type EnvPage, type StateFilter } from "../lib/envlist.ts";
 import { watchEnvironment, watchEnvironments } from "../lib/sse.ts";
 import { useNow, useResource, type Resource } from "../lib/hooks.ts";
@@ -814,26 +814,46 @@ function EnvironmentDrawer({
   );
 }
 
+/** What the broker said, as a sentence, with the next step when the name is taken. */
+export function renameError(cause: unknown): string {
+  const text = sentence(describeError(cause).replace(/\.$/, "")) ?? "The rename failed.";
+  return isApiError(cause) && cause.code === "conflict" ? `${text} Pick another name, or rename that environment first.` : text;
+}
+
 /** The drawer's title: the name, its envId, and Rename in place (no dialog over the drawer). */
-function EnvTitle({ env, onRenamed }: { env: Environment; onRenamed: () => void }) {
+export function EnvTitle({ env, onRenamed }: { env: Environment; onRenamed: () => void }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(env.name);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string>();
+  // The broker's answer to the last save; any edit clears it.
+  const [serverError, setServerError] = useState<string>();
   const toast = useToast();
   const me = loadSession()?.user.id;
+  const renameButton = useRef<HTMLButtonElement>(null);
+  // Back on Rename when the form goes, by Cancel, Escape or a save, so the keyboard is where it was.
+  const [refocus, setRefocus] = useState(false);
+  useEffect(() => {
+    if (!editing && refocus) {
+      renameButton.current?.focus();
+      setRefocus(false);
+    }
+  }, [editing, refocus]);
+  const stop = () => (setEditing(false), setRefocus(true));
   const check = EnvironmentName.safeParse(draft);
+  // Checked as it is typed: the rule it breaks, said as a sentence.
+  const live = draft !== env.name && !check.success ? sentence(check.error.issues[0]?.message) : undefined;
+  const error = serverError ?? live;
   const save = async () => {
-    if (!check.success) return setError(sentence(check.error.issues[0]?.message));
+    if (!check.success) return;
     setSaving(true);
-    setError(undefined);
+    setServerError(undefined);
     try {
       await api.environments.rename(env.envId, draft);
       toast.ok(`Renamed to ${draft}. Its ID and links stay the same.`);
-      setEditing(false);
+      stop();
       onRenamed();
     } catch (cause) {
-      setError(describeError(cause));
+      setServerError(renameError(cause));
     } finally {
       setSaving(false);
     }
@@ -843,7 +863,7 @@ function EnvTitle({ env, onRenamed }: { env: Environment; onRenamed: () => void 
       <span className="drawer-title">
         <span className="drawer-title-name">{env.name}</span>
         {env.owner === me && (
-          <Button size="sm" variant="ghost" onClick={() => (setDraft(env.name), setError(undefined), setEditing(true))}>
+          <Button ref={renameButton} size="sm" variant="ghost" onClick={() => (setDraft(env.name), setServerError(undefined), setEditing(true))}>
             Rename
           </Button>
         )}
@@ -870,17 +890,17 @@ function EnvTitle({ env, onRenamed }: { env: Environment; onRenamed: () => void 
         maxLength={39}
         aria-invalid={!!error}
         aria-describedby={error ? `rename-${env.envId}-error` : undefined}
-        onChange={(event) => setDraft(event.target.value.toLowerCase())}
-        onKeyDown={(event) => event.key === "Escape" && (event.preventDefault(), event.stopPropagation(), setEditing(false))}
+        onChange={(event) => (setDraft(event.target.value.toLowerCase()), setServerError(undefined))}
+        onKeyDown={(event) => event.key === "Escape" && (event.preventDefault(), event.stopPropagation(), stop())}
       />
-      <Button size="sm" type="submit" variant="primary" busy={saving} disabled={draft === env.name}>
+      <Button size="sm" type="submit" variant="primary" busy={saving} disabled={draft === env.name || !check.success}>
         Save
       </Button>
-      <Button size="sm" onClick={() => setEditing(false)}>
+      <Button size="sm" onClick={stop}>
         Cancel
       </Button>
       {error && (
-        <span id={`rename-${env.envId}-error`} className="field-error small">
+        <span id={`rename-${env.envId}-error`} className="field-error small" role="alert">
           {error}
         </span>
       )}
@@ -889,7 +909,7 @@ function EnvTitle({ env, onRenamed }: { env: Environment; onRenamed: () => void 
 }
 
 /** "a name cannot contain --" as a sentence. */
-const sentence = (text: string | undefined) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}.` : undefined);
+export const sentence = (text: string | undefined) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}.` : undefined);
 
 /**
  * What a paused environment kept, what it costs, and the provider's own notes, all from its pause level,
