@@ -472,9 +472,10 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     async resume({ envId, secrets, assertion, git, hangar, telemetry, context }) {
       const env = await mustFind(envId);
       const about = context ? inputsContext(context, placementOf(env).placement) : undefined;
-      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(about ? { context: about } : {}) };
-      const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
       const inputs = JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8") || "{}") as InputsFile;
+      // A context keeps each field this resume does not give (a rename changes only the name).
+      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(about ? { context: { ...inputs.context, ...about } } : {}) };
+      const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
       // This start's trace replaces the create's; none at all when this call has none.
       const trace = inputsTelemetry(telemetry);
       if (Object.keys(fresh).length || trace || inputs.telemetry) {

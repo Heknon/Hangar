@@ -73,7 +73,8 @@ export function contractEnv(inputs: Inputs, imageEnv: Record<string, string | un
   const setsTz = imageEnv.TZ !== undefined || [spec.containerEnv, spec.remoteEnv, spec.customizations?.hangar?.env].some((layer) => layer && Object.hasOwn(layer, "TZ"));
   return {
     HANGAR_ENV_ID: inputs.envId,
-    HANGAR_ENV_NAME: inputs.context?.name ?? "",
+    // A provider driven directly (no broker, no name) is told no name: the envId is the name then.
+    HANGAR_ENV_NAME: inputs.context?.name || inputs.envId,
     HANGAR_OWNER: inputs.owner,
     HANGAR_URL: inputs.context?.url ?? inputs.hangar?.url ?? "",
     HANGAR_REGION: inputs.context?.region ?? "",

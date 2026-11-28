@@ -130,11 +130,13 @@ export interface DirectOptions {
   command: string[];
   env: Record<string, string | undefined>;
   pollMs?: number;
+  /** In place of the command (tests). */
+  client?: ProviderClient;
 }
 
 /** Talk to a CLI provider with no broker: resolve locally with a permissive policy; owner is the local user. */
 export function directBackend(options: DirectOptions): Backend {
-  const client: ProviderClient = cliClient(options.command, { env: options.env as NodeJS.ProcessEnv });
+  const client: ProviderClient = options.client ?? cliClient(options.command, { env: options.env as NodeJS.ProcessEnv });
   const owner = localOwner(options.env);
   // A provider on its own has no names: the envId stands in for one.
   const toEnv = (status: Status): Environment => ({ ...status, name: status.envId, provider: "direct", pauseLevels: [] });
@@ -174,7 +176,8 @@ export function directBackend(options: DirectOptions): Backend {
       throw new UsageError("recreate needs a broker: direct mode keeps no record of deleted environments");
     },
     status,
-    start: async (envId) => void (await client.call("resume", { envId })),
+    // Without a broker an environment's name is its envId, and the environment is told so.
+    start: async (envId) => void (await client.call("resume", { envId, context: { name: envId } })),
     stop: async (envId) => void (await client.call("pause", { envId })),
     delete: async (envId, keepDisk) => void (await client.call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) })),
     connect: (envId) => client.call("connect", { envId }),

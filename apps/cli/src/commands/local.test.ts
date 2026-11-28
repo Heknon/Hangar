@@ -1,7 +1,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { localOwner } from "../backend.ts";
+import type { ProviderClient } from "@hangar/provider-kit";
+import { directBackend, localOwner } from "../backend.ts";
 import { cli, tempDir } from "../test-helpers.ts";
 
 const fixtures = join(import.meta.dirname, "..", "fixtures");
@@ -91,6 +92,13 @@ describe("direct mode against the memory provider", () => {
     expect((await cli(["delete", env1.envId], { env })).out).toBe(`${env1.envId}  deleted\n`);
     expect((await cli(["status", env1.envId], { env })).err).toBe(`error not_found: environment ${env1.envId} not found\n`);
     expect(JSON.parse((await cli(["list", "--all", "--json"], { env })).out)).toEqual([]);
+  });
+
+  it("tells the environment its envId is its name when it starts", async () => {
+    const calls: { verb: string; request: unknown }[] = [];
+    const client = { description: "fake", call: async (verb: string, request: unknown) => (calls.push({ verb, request }), { state: "bootstrapping" }) } as unknown as ProviderClient;
+    await directBackend({ command: [], env: {}, client }).start("env-abc");
+    expect(calls).toEqual([{ verb: "resume", request: { envId: "env-abc", context: { name: "env-abc" } } }]);
   });
 
   it("accepts --provider as a global option and refuses broker-only commands", async () => {

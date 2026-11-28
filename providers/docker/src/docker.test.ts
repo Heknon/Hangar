@@ -351,6 +351,19 @@ describe("docker provider with a fake runner", () => {
     expect(inputs().hangar.token).toBe("hgv_two");
   });
 
+  it("keeps the create's context on a start that gives none, and each field a start does not give", async () => {
+    const { client, calls } = setup();
+    const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
+    const { envId } = await client.call("create", { ...createRequest, context: { name: "my-app", url: "https://hangar.internal" } });
+    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://hangar.internal" });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId });
+    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://hangar.internal" });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId, context: { name: "renamed" } });
+    expect(inputs().context).toMatchObject({ name: "renamed", url: "https://hangar.internal" });
+  });
+
   it("start without secrets works when none are declared", async () => {
     const { client } = setup();
     const { envId } = await client.call("create", createRequest);

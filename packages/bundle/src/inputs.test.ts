@@ -115,7 +115,7 @@ describe("the environment contract's variables", () => {
     const inputs = parseInputs(JSON.stringify({ ...base, context: { name: "my-app", url: "https://hangar.test", region: "eu-de" } }));
     expect(contractEnv(inputs)).toEqual({ HANGAR_ENV_ID: "env-1", HANGAR_ENV_NAME: "my-app", HANGAR_OWNER: "alice", HANGAR_URL: "https://hangar.test", HANGAR_REGION: "eu-de", TZ: "UTC" });
     const ownTz = parseInputs(JSON.stringify({ ...base, spec: { image: "debian", containerEnv: { TZ: "Europe/Berlin" } } }));
-    expect(contractEnv(ownTz)).toEqual({ HANGAR_ENV_ID: "env-1", HANGAR_ENV_NAME: "", HANGAR_OWNER: "alice", HANGAR_URL: "", HANGAR_REGION: "" });
+    expect(contractEnv(ownTz)).toEqual({ HANGAR_ENV_ID: "env-1", HANGAR_ENV_NAME: "env-1", HANGAR_OWNER: "alice", HANGAR_URL: "", HANGAR_REGION: "" });
     expect(personalNames(parseInputs(JSON.stringify({ ...base, context: { name: "secret-project" } })))).toContain("secret-project");
   });
 

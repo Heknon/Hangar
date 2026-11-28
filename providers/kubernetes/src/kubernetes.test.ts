@@ -527,6 +527,16 @@ describe("restart with graceful pod shutdown", () => {
     await client.call("delete", { envId });
   });
 
+  it("keeps each context field a start does not give", async () => {
+    const client = provider();
+    const { envId } = await client.call("create", { requestId: "context", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, context: { name: "my-app", url: "https://hangar.internal" } });
+    await untilReady(client, envId);
+    await client.call("pause", { envId });
+    await client.call("resume", { envId, secrets: { "llm-key": "one" }, context: { name: "renamed" } });
+    expect(inputsOf(envId).context).toMatchObject({ name: "renamed", url: "https://hangar.internal" });
+    await client.call("delete", { envId });
+  });
+
   it("gives up with a retryable error when the old pod never goes", async () => {
     lag.deleteLagMs = 60_000;
     const client = provider({ suspendTimeoutSeconds: 0.05 });

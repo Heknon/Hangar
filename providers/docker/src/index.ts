@@ -41,6 +41,8 @@ export const LABEL = {
   spec: "dev.hangar.spec",
   endpoints: "dev.hangar.endpoints",
   placement: "dev.hangar.placement",
+  /** The create's context (name, URL): a resume that is not given one keeps it, since /run/hangar is a tmpfs. */
+  context: "dev.hangar.context",
 } as const;
 
 const DEFAULT_MANIFESTS: Record<string, { kind: "ws" | "ssh"; port: number }> = {
@@ -242,6 +244,8 @@ export function createArgs(input: {
   runtimes: RuntimeRequest[];
   createdAt: string;
   placement?: Placement | undefined;
+  /** The create's context, kept for resumes that are not given one. */
+  context?: { name?: string | undefined; url?: string | undefined } | undefined;
   image: string;
   bundle: string[];
   /** Component directories the bundle has, from `ensureBundle`. */
@@ -265,6 +269,7 @@ export function createArgs(input: {
     [LABEL.spec]: JSON.stringify(spec),
     [LABEL.endpoints]: JSON.stringify(input.published.filter((p) => p.kind === "ws").map(({ runtime, port }) => ({ runtime, port }))),
     [LABEL.placement]: JSON.stringify(input.placement ?? {}),
+    ...(input.context ? { [LABEL.context]: JSON.stringify(input.context) } : {}),
   };
   const caps = [...BASE_CAPS, ...(input.runtimes.some((r) => r.name === "sshd") ? SSHD_CAPS : [])];
   const env = Object.entries(spec.containerEnv ?? {}).filter(
@@ -691,7 +696,10 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       checkSecrets(spec, secrets ?? {});
       await must("docker start", ["start", containerName(config.namePrefix, envId)]);
       const placement = (parseJson(labels[LABEL.placement] ?? "{}") ?? {}) as Placement;
-      await writeInputs(envId, { owner: labels[LABEL.owner] ?? "", spec, runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[], placement }, secrets ?? {}, assertion, git, hangar, telemetry, context);
+      // Each field the resume does not give keeps the create's (a rename changes the name; a CLI may send none).
+      const previous = (parseJson(labels[LABEL.context] ?? "{}") ?? {}) as NonNullable<typeof context>;
+      const merged = { ...previous, ...Object.fromEntries(Object.entries(context ?? {}).filter(([, value]) => value !== undefined)) };
+      await writeInputs(envId, { owner: labels[LABEL.owner] ?? "", spec, runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[], placement }, secrets ?? {}, assertion, git, hangar, telemetry, Object.keys(merged).length ? merged : undefined);
       return { state: "bootstrapping" as const };
     },
 
