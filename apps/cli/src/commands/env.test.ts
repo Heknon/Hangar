@@ -23,7 +23,7 @@ group("status output", () => {
     const recovering = { ...base, state: "bootstrapping" as const, recovery: { attempt: 2, maxAttempts: 4, startedAt: base.createdAt, lastProblem: { code: "evicted" as const, message: "Evicted", retryable: true, since: base.createdAt } } };
     expect(describe(recovering)).toBe("my-app  bootstrapping [restarting, attempt 2 of 4]");
     const spec = { customizations: { hangar: { lifecycle: { idleTimeout: "2h", ttl: "14d" } } } };
-    expect(lifecycleLine({ ...base, spec }, NOW)).toBe("stops in 1h if idle; deleted in 14d if unused");
+    expect(lifecycleLine({ ...base, spec }, NOW)).toBe("pauses in 1h if idle; deleted in 14d if unused");
     expect(lifecycleLine({ ...base, state: "paused", spec }, NOW)).toBe("deleted in 14d if unused");
   });
 

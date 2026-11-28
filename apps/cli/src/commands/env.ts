@@ -22,14 +22,14 @@ const inFuture = (ms: number) => {
   return minutes < 60 ? `${minutes}m` : minutes < 48 * 60 ? `${Math.round(minutes / 60)}h` : `${Math.round(minutes / 1440)}d`;
 };
 
-/** "stops in 1h" / "deleted in 13d if unused", from the last activity and the resolved lifecycle. */
+/** "pauses in 1h" / "deleted in 13d if unused", from the last activity and the resolved lifecycle. */
 export function lifecycleLine(env: Environment & { spec?: { customizations?: { hangar?: { lifecycle?: { idleTimeout?: string; ttl?: string } } } } }, now = Date.now()): string | undefined {
   const lifecycle = env.spec?.customizations?.hangar?.lifecycle;
   const quiet = now - Date.parse(env.lastActiveAt);
   const idle = durationMs(lifecycle?.idleTimeout);
   const ttl = durationMs(lifecycle?.ttl);
   const parts = [
-    idle !== undefined && ACTIVE.includes(env.state) ? `stops in ${inFuture(idle - quiet)} if idle` : undefined,
+    idle !== undefined && ACTIVE.includes(env.state) ? `pauses in ${inFuture(idle - quiet)} if idle` : undefined,
     ttl !== undefined ? `deleted in ${inFuture(ttl - quiet)} if unused` : undefined,
   ].filter(Boolean);
   return parts.length ? parts.join("; ") : undefined;
@@ -74,8 +74,10 @@ export function renderEnvironment(env: Environment): string {
     ["state", env.state],
     ["phase", env.phase],
     ["message", env.message],
+    ["paused", env.pause ? `${env.pause.label} since ${env.pause.since} (keeps ${env.pause.survives}, bills ${env.pause.billing})` : undefined],
     ["owner", env.owner],
     ["provider", env.provider],
+    ["placement", env.placement ? [env.placement.region, env.placement.arch, env.placement.capacity].filter(Boolean).join(", ") || undefined : undefined],
     ["template", env.template],
     ["runtimes", env.runtimes.map(runtimeRef).join(", ")],
     ["labels", Object.entries(env.labels).map(([k, v]) => `${k}=${v}`).join(", ")],
