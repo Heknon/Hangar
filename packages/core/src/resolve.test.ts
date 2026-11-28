@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { HangarError } from "@hangar/protocol";
 import { parseSpecText } from "./parse.ts";
 import { checkPolicy, parsePolicyText, stdioIdentity } from "./policy.ts";
-import { resolveSpec } from "./resolve.ts";
+import { defaultWorkspaceFolder, resolveSpec } from "./resolve.ts";
 import { globMatch, specHash } from "./util.ts";
 
 const defaults = parseSpecText(`{
@@ -54,6 +54,15 @@ describe("resolveSpec", () => {
     expect(spec.customizations.hangar.locked).toBeUndefined();
     expect(spec.workspaceFolder).toBe("/workspace");
     expect(hash).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+
+  it("puts a repository's checkout at /workspaces/<repo>, like dev containers", () => {
+    expect(defaultWorkspaceFolder({ url: "https://github.com/acme/billing-api.git" })).toBe("/workspaces/billing-api");
+    expect(defaultWorkspaceFolder({ url: "git@gitlab.corp:group/app" })).toBe("/workspaces/app");
+    expect(defaultWorkspaceFolder({ url: "https://github.com/acme/.." })).toBe("/workspace");
+    expect(defaultWorkspaceFolder(undefined)).toBe("/workspace");
+    const { spec } = resolveSpec({ defaults, request: { customizations: { hangar: { repo: { url: "git://h/acme-app.git" } } } } });
+    expect(spec.workspaceFolder).toBe("/workspaces/acme-app");
   });
 
   it("gives the same hash for the same spec regardless of key order", () => {
