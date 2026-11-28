@@ -10,25 +10,26 @@ import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 
 /**
  * One trace from a broker API request through to the environment's bootstrap steps, with the real
- * processes: `hangar-broker serve` and the docker provider's CLI export to a fake OTLP collector through
- * OTEL_EXPORTER_OTLP_ENDPOINT, and the environment's bootstrap through `telemetry.environmentEndpoint`,
- * which it reaches on Docker's bridge.
+ * processes: `hangar-broker serve` and the docker provider (its CLI, and `--serve` over HTTP) export to a
+ * fake OTLP collector through OTEL_EXPORTER_OTLP_ENDPOINT, and the environment's bootstrap through
+ * `telemetry.environmentEndpoint`, which it reaches on Docker's bridge.
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PREFIX = `hangar-test-trace-${process.pid}`;
 const POSTGRES = `hangar-test-trace-pg-${process.pid}`;
 const TOKEN = "trace-token-0123456789abcdef";
-const TRACE = "5bf92f3577b34da6a3ce929d0e0e4736";
-const CALLER = "10f067aa0ba902b7";
+const PROVIDER_TOKEN = "trace-provider-token-0123456789";
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const bridge = dockerOk ? spawnSync("docker", ["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], { encoding: "utf8" }).stdout.trim() : "";
 
 let dir = "";
 let brokerUrl = "";
-let broker: ChildProcess | undefined;
+const processes: ChildProcess[] = [];
 let collector: Awaited<ReturnType<typeof otlpCollector>>;
+/** Whether a container can reach the collector on the host; without that there is no bootstrap trace to follow. */
+let reachable = false;
 
 const freePort = () =>
   new Promise<number>((done) => {
@@ -48,13 +49,26 @@ async function until<T>(what: string, fn: () => Promise<T | undefined> | T | und
   }
 }
 
+const start = (args: string[], env: NodeJS.ProcessEnv) => {
+  const child = spawn(process.execPath, args, { cwd: ROOT, env, stdio: ["ignore", "ignore", "inherit"] });
+  processes.push(child);
+};
+
 describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap step", () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "hangar-trace-"));
     collector = await otlpCollector("0.0.0.0");
+    // Asynchronously: the collector answering the probe runs in this process.
+    reachable = await new Promise<boolean>((done) => {
+      const probe = spawn("docker", ["run", "--rm", "mirror.gcr.io/library/busybox:1.36", "wget", "-q", "-Y", "off", "-T", "5", "-O", "/dev/null", `http://${bridge}:${collector.port}/healthz`], { stdio: "ignore" });
+      probe.on("error", () => done(false));
+      probe.on("close", (code) => done(code === 0));
+    });
+    if (!reachable) return;
     const [databaseUrl] = await Promise.all([startPostgresContainer(POSTGRES), buildBundle({ agents: [], t3: false, python: false, forgeClis: false, outDir: join(dir, "bundle") })]);
-    const port = await freePort();
+    const [port, providerPort] = [await freePort(), await freePort()];
     brokerUrl = `http://127.0.0.1:${port}`;
+    const dockerEnv = { HANGAR_DOCKER_BUNDLE_DIR: join(dir, "bundle", "opt", "hangar"), HANGAR_DOCKER_NAME_PREFIX: PREFIX, HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" };
     writeFileSync(
       join(dir, "broker.yaml"),
       JSON.stringify({
@@ -67,11 +81,10 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
         auth: { tokens: { [TOKEN]: { user: "alice" } } },
         defaultTemplate: "plain",
         providers: {
-          docker: {
-            cli: [process.execPath, join(ROOT, "providers/docker/src/bin.ts")],
-            env: { HANGAR_DOCKER_BUNDLE_DIR: join(dir, "bundle", "opt", "hangar"), HANGAR_DOCKER_NAME_PREFIX: PREFIX, HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" },
-          },
+          docker: { cli: [process.execPath, join(ROOT, "providers/docker/src/bin.ts")], env: dockerEnv },
+          "docker-http": { http: `http://127.0.0.1:${providerPort}`, token: PROVIDER_TOKEN },
         },
+        defaultProvider: "docker",
         templates: join(dir, "templates"),
         gatewaySecret: "trace-gateway-secret-0123456789",
         telemetry: { environmentEndpoint: `http://${bridge}:${collector.port}` },
@@ -79,17 +92,15 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     );
     mkdirSync(join(dir, "templates"));
     writeFileSync(join(dir, "templates/plain.jsonc"), JSON.stringify({ image: "mirror.gcr.io/library/debian:bookworm-slim" }));
-    // The provider's CLI inherits the broker's environment, endpoint included.
-    broker = spawn(process.execPath, [join(ROOT, "apps/broker/src/bin.ts"), "serve", "--config", join(dir, "broker.yaml")], {
-      cwd: ROOT,
-      env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
-      stdio: ["ignore", "ignore", "inherit"],
-    });
+    const otel = { OTEL_EXPORTER_OTLP_ENDPOINT: collector.url };
+    // The CLI provider inherits the broker's environment, endpoint included; the HTTP provider is a server of its own.
+    start([join(ROOT, "apps/broker/src/bin.ts"), "serve", "--config", join(dir, "broker.yaml")], { ...process.env, ...otel });
+    start([join(ROOT, "providers/docker/src/bin.ts"), "--serve", String(providerPort), "--token", PROVIDER_TOKEN], { ...process.env, ...dockerEnv, HANGAR_DOCKER_NAME_PREFIX: `${PREFIX}-http`, ...otel });
     await until("the broker", async () => ((await fetch(`${brokerUrl}/readyz`).then((r) => r.ok, () => false)) ? true : undefined), 60_000);
   }, 300_000);
 
   afterAll(async () => {
-    broker?.kill("SIGTERM");
+    for (const child of processes) child.kill("SIGTERM");
     const list = (...args: string[]) => spawnSync("docker", [...args, "--filter", `name=${PREFIX}`], { encoding: "utf8" }).stdout.trim().split("\n").filter(Boolean);
     const containers = list("ps", "-aq");
     if (containers.length) spawnSync("docker", ["rm", "-f", ...containers]);
@@ -100,24 +111,24 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("links the API request, the provider process and every bootstrap step in the caller's trace", { timeout: 300_000 }, async () => {
+  /** Creates an environment on `provider` with a caller's traceparent and returns that trace's spans once the bootstrap's are in. */
+  async function traced(provider: string, trace: string, caller: string) {
     const created = await fetch(`${brokerUrl}/v1/environments`, {
       method: "POST",
-      headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json", traceparent: `00-${TRACE}-${CALLER}-01` },
-      body: JSON.stringify({ runtimes: ["echo"] }),
+      headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json", traceparent: `00-${trace}-${caller}-01` },
+      body: JSON.stringify({ runtimes: ["echo"], provider }),
     });
-    expect(created.status).toBe(202);
+    expect(created.status, await created.clone().text()).toBe(202);
     const { envId } = (await created.json()) as { envId: string };
     await until("the environment to be ready", async () => {
       const env = (await (await fetch(`${brokerUrl}/v1/environments/${envId}`, { headers: { authorization: `Bearer ${TOKEN}` } })).json()) as { state: string; message?: string };
       if (env.state === "failed") throw new Error(`environment failed: ${env.message}`);
       return env.state === "ready" ? env : undefined;
     }, 180_000);
-
     const spans = await until(
       "the bootstrap's spans",
       () => {
-        const inTrace = collector.spans.filter((span) => span.traceId === TRACE);
+        const inTrace = collector.spans.filter((span) => span.traceId === trace);
         return inTrace.some((span) => span.name === "bootstrap") && inTrace.some((span) => span.name === "POST /v1/environments") ? inTrace : undefined;
       },
       60_000,
@@ -127,16 +138,42 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
       expect(found, `${service} ${name} in ${JSON.stringify(spans.map((s) => `${s.service}:${s.name}`))}`).toBeDefined();
       return found!;
     };
+    /** Whether `span` descends from `ancestor` through its parents. */
+    const descends = (span: CollectedSpan, ancestor: CollectedSpan): boolean => {
+      for (let current: CollectedSpan | undefined = span; current; current = spans.find((each) => each.spanId === current!.parentSpanId)) if (current.parentSpanId === ancestor.spanId) return true;
+      return false;
+    };
+    return { envId, spans, one, descends };
+  }
+
+  it("links the API request, the CLI provider process and every bootstrap step in the caller's trace", { timeout: 300_000 }, async (ctx) => {
+    if (!reachable) return ctx.skip("a container cannot reach the collector on Docker's bridge, so there is no bootstrap trace to follow");
+    const { envId, spans, one, descends } = await traced("docker", "5bf92f3577b34da6a3ce929d0e0e4736", "10f067aa0ba902b7");
     const api = one("hangar-broker", "POST /v1/environments");
     const call = one("hangar-broker", "provider create");
     const provider = one("hangar-provider-docker", "docker create");
     const bootstrap = one("hangar-bundle", "bootstrap");
-    expect(api.parentSpanId).toBe(CALLER);
+    expect(api.parentSpanId).toBe("10f067aa0ba902b7");
+    expect(descends(call, api)).toBe(true);
+    expect(call.attributes["hangar.provider.transport"]).toBe("cli");
     expect(provider.parentSpanId).toBe(call.spanId);
     expect(bootstrap.parentSpanId).toBe(provider.spanId);
     expect(bootstrap.attributes["hangar.env_id"]).toBe(envId);
     const steps = spans.filter((span) => span.parentSpanId === bootstrap.spanId).map((span) => span.name);
     expect(steps).toEqual(expect.arrayContaining(["bootstrap inputs", "bootstrap secrets", "bootstrap user", "bootstrap components", "bootstrap clone", "bootstrap runtimes"]));
-    expect(spans.some((span) => span.service === "hangar-broker" && span.name.startsWith("db "))).toBe(true);
+    expect(spans.some((span) => span.service === "hangar-broker" && span.name.startsWith("db ") && descends(span, api))).toBe(true);
+  });
+
+  it("does the same through an HTTP provider", { timeout: 300_000 }, async (ctx) => {
+    if (!reachable) return ctx.skip("a container cannot reach the collector on Docker's bridge, so there is no bootstrap trace to follow");
+    const { one, descends } = await traced("docker-http", "6cf92f3577b34da6a3ce929d0e0e4736", "20f067aa0ba902b7");
+    const api = one("hangar-broker", "POST /v1/environments");
+    const call = one("hangar-broker", "provider create");
+    const provider = one("hangar-provider-docker", "docker create");
+    const bootstrap = one("hangar-bundle", "bootstrap");
+    expect(descends(call, api)).toBe(true);
+    expect(call.attributes["hangar.provider.transport"]).toBe("http");
+    expect(provider.parentSpanId).toBe(call.spanId);
+    expect(bootstrap.parentSpanId).toBe(provider.spanId);
   });
 });
