@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
+import { memoryTracing } from "@hangar/telemetry/testing";
 import { rawRequest, testBroker, TOKENS } from "../testkit.ts";
 
 describe("broker HTTP robustness", () => {
@@ -23,6 +24,32 @@ describe("broker HTTP robustness", () => {
       expect(response.body).toContain("malformed percent-escape");
     } finally {
       await t.close();
+    }
+  });
+
+  it("refuses a malformed escape in the OAuth cookie with 400, before sign-in", async () => {
+    const t = await testBroker();
+    try {
+      const response = await rawRequest(`${t.url}/v1/oauth/callback?code=x&state=y`, { headers: { cookie: "hangar_oauth=%E0" } });
+      expect(response.status).toBe(400);
+      expect(response.body).toContain("malformed percent-escape");
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("names a method the API does not use OTHER in its span", async () => {
+    const tracing = memoryTracing("hangar-broker");
+    const t = await testBroker();
+    try {
+      // Node parses any registered method (PROPFIND, MKCOL, …): those are not the API's, so spans say OTHER.
+      await rawRequest(`${t.url}/v1/me`, { method: "PROPFIND" });
+      const names = (await tracing.spans()).map((span) => span.name);
+      expect(names.some((name) => name.startsWith("OTHER "))).toBe(true);
+      expect(names.join(" ")).not.toContain("PROPFIND");
+    } finally {
+      await t.close();
+      await tracing.shutdown();
     }
   });
 

@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
-import { testBroker, TOKENS } from "../testkit.ts";
+import { tempDir, testBroker, testConfig, testDb, TOKENS } from "../testkit.ts";
+import { startBroker } from "../server.ts";
 
 describe("deploy/observability", () => {
   it("only uses metrics Hangar declares", () => {
@@ -46,6 +48,16 @@ describe("GET /metrics", () => {
     }
   });
 
+  it("matches /metrics on the path, whatever the query", async () => {
+    const t = await testBroker({ config: LISTEN });
+    try {
+      expect((await fetch(`${t.metricsUrl}/metrics?x=1`)).status).toBe(200);
+      expect((await fetch(`${t.metricsUrl}/other`)).status).toBe(404);
+    } finally {
+      await t.close();
+    }
+  });
+
   it("counts create-to-ready from before the provider's create, and not at all for a wait older than an hour", async () => {
     let now = Date.parse("2026-11-28T10:00:00Z");
     const slow = memoryProvider({ readyAfterMs: 0 });
@@ -67,6 +79,27 @@ describe("GET /metrics", () => {
       expect(text).toMatch(/hangar_environment_ready_seconds_sum\{start="create",provider="local"\} 40/);
     } finally {
       await t.close();
+    }
+  });
+
+  it("fails to start, closing what it opened, when the metrics port is taken", async () => {
+    const taken = createServer();
+    await new Promise<void>((resolve) => taken.listen(0, "127.0.0.1", resolve));
+    const port = (taken.address() as { port: number }).port;
+    const apiPort = await new Promise<number>((resolve) => {
+      const probe = createServer().listen(0, "127.0.0.1", () => {
+        const { port: free } = probe.address() as { port: number };
+        probe.close(() => resolve(free));
+      });
+    });
+    try {
+      const config = testConfig(tempDir(), { listen: { host: "127.0.0.1", port: apiPort }, telemetry: { metrics: { listen: { host: "127.0.0.1", port } } } });
+      await expect(startBroker(config, { db: testDb(), reaper: false })).rejects.toThrow(/EADDRINUSE/);
+      // The API port was released: a broker can listen there now.
+      const again = await startBroker({ ...config, telemetry: { ...config.telemetry, metrics: {} } }, { db: testDb(), reaper: false });
+      await again.close();
+    } finally {
+      taken.close();
     }
   });
 

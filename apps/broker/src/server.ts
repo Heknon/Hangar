@@ -31,7 +31,7 @@ async function startMetricsListener(metrics: Metrics, listenAt: { host: string; 
       res.writeHead(401, { "content-type": "text/plain" }).end("GET /metrics needs the bearer token named by telemetry.metrics.tokenEnv\n");
       return;
     }
-    if (req.url !== "/metrics" || req.method !== "GET") {
+    if ((req.url ?? "").split("?")[0] !== "/metrics" || req.method !== "GET") {
       res.writeHead(404, { "content-type": "text/plain" }).end("only GET /metrics is served here\n");
       return;
     }
@@ -65,37 +65,45 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
     throw error;
   }
   const extra: Server[] = [];
-  for (const address of config.alsoListen) {
-    const port = address.port ?? (server.address() as AddressInfo).port;
-    try {
-      extra.push(await listen(createBrokerServer(broker, httpOptions), port, address.host));
-    } catch (error) {
-      logger.warn("Not listening on an extra address (alsoListen) because it is not available here", { address: `${address.host}:${port}`, error });
+  const timers: NodeJS.Timeout[] = [];
+  let metricsServer: Server | undefined;
+  const close = async () => {
+    for (const timer of timers) clearInterval(timer);
+    for (const each of [server, ...extra, ...(metricsServer ? [metricsServer] : [])]) {
+      if (!each.listening) continue;
+      each.closeAllConnections();
+      await new Promise<void>((resolve) => each.close(() => resolve()));
     }
-  }
-  const timer = reaper === false ? undefined : setInterval(() => void broker.reap().catch(() => undefined), config.reaper.intervalSeconds * 1000);
-  timer?.unref();
-  const recovery = reaper === false ? undefined : setInterval(() => void broker.recover().catch(() => undefined), config.reaper.recoverIntervalSeconds * 1000);
-  recovery?.unref();
-  const refresh = reaper === false ? undefined : setInterval(() => void broker.forges.refreshDue().catch(() => undefined), config.reaper.forgeRefreshIntervalSeconds * 1000);
-  refresh?.unref();
+    await broker.close();
+  };
   const metricsAt = config.telemetry.metrics.listen;
-  const metricsServer = metricsAt ? await startMetricsListener(broker.metrics.metrics, metricsAt, broker.metricsToken) : undefined;
+  try {
+    for (const address of config.alsoListen) {
+      const port = address.port ?? (server.address() as AddressInfo).port;
+      try {
+        extra.push(await listen(createBrokerServer(broker, httpOptions), port, address.host));
+      } catch (error) {
+        logger.warn("Not listening on an extra address (alsoListen) because it is not available here", { address: `${address.host}:${port}`, error });
+      }
+    }
+    // A metrics port that is taken fails the start, and closes everything already open.
+    metricsServer = metricsAt ? await startMetricsListener(broker.metrics.metrics, metricsAt, broker.metricsToken) : undefined;
+  } catch (error) {
+    await close().catch(() => undefined);
+    throw error;
+  }
+  if (reaper !== false) {
+    timers.push(setInterval(() => void broker.reap().catch(() => undefined), config.reaper.intervalSeconds * 1000));
+    timers.push(setInterval(() => void broker.recover().catch(() => undefined), config.reaper.recoverIntervalSeconds * 1000));
+    timers.push(setInterval(() => void broker.forges.refreshDue().catch(() => undefined), config.reaper.forgeRefreshIntervalSeconds * 1000));
+    for (const timer of timers) timer.unref();
+  }
   return {
     broker,
     server,
     url: urlOf(server, config.listen.host),
     ...(metricsServer && metricsAt ? { metricsUrl: urlOf(metricsServer, metricsAt.host) } : {}),
-    async close() {
-      clearInterval(timer);
-      clearInterval(recovery);
-      clearInterval(refresh);
-      for (const each of [server, ...extra, ...(metricsServer ? [metricsServer] : [])]) {
-        each.closeAllConnections();
-        await new Promise<void>((resolve) => each.close(() => resolve()));
-      }
-      await broker.close();
-    },
+    close,
   };
 }
 
@@ -126,15 +134,27 @@ export async function startGateway(config: GatewayFileConfig, overrides: { fetch
     ...overrides,
     logger,
   });
-  await listen(gateway.server, section.listen.port, section.listen.host);
+  try {
+    await listen(gateway.server, section.listen.port, section.listen.host);
+  } catch (error) {
+    await gateway.close().catch(() => undefined);
+    throw error;
+  }
   const metricsAt = config.telemetry.metrics.listen;
-  const metricsServer = metricsAt ? await startMetricsListener(gateway.metrics.metrics, metricsAt, token) : undefined;
+  let metricsServer: Server | undefined;
+  try {
+    metricsServer = metricsAt ? await startMetricsListener(gateway.metrics.metrics, metricsAt, token) : undefined;
+  } catch (error) {
+    // A metrics port that is taken fails the start, and closes the gateway already listening.
+    await gateway.close().catch(() => undefined);
+    throw error;
+  }
   return {
     gateway,
     url: urlOf(gateway.server, section.listen.host),
     ...(metricsServer && metricsAt ? { metricsUrl: urlOf(metricsServer, metricsAt.host) } : {}),
     async close() {
-      if (metricsServer) await new Promise<void>((resolve) => metricsServer.close(() => resolve()));
+      if (metricsServer) await new Promise<void>((resolve) => metricsServer!.close(() => resolve()));
       await gateway.close();
     },
   };

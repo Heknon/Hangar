@@ -56,11 +56,11 @@ function requestUrl(req: IncomingMessage): URL {
 }
 
 /** A path segment decoded; a malformed escape is the caller's mistake, not a server error. */
-function decodeSegment(segment: string): string {
+function decodeSegment(segment: string, what = "the path"): string {
   try {
     return decodeURIComponent(segment);
   } catch {
-    throw new HangarError("invalid_spec", "the path has a malformed percent-escape");
+    throw new HangarError("invalid_spec", `${what} has a malformed percent-escape`);
   }
 }
 
@@ -103,7 +103,7 @@ const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 function cookie(req: IncomingMessage, name: string): string | undefined {
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const [key, ...value] = part.trim().split("=");
-    if (key === name) return decodeURIComponent(value.join("="));
+    if (key === name) return decodeSegment(value.join("="), `the ${name} cookie`);
   }
   return undefined;
 }
