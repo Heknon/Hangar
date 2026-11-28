@@ -27,11 +27,11 @@ without a release.
 | Environments, sessions, compute hours | unlimited | unlimited | unlimited |
 | BYOC providers (AWS, Hetzner, Boat, Kubernetes, Docker, SSH) | yes | yes | yes |
 | CLI, API, TS and Python SDKs | yes | yes | yes |
-| exec, sh, ssh-proxy, ports and previews | yes | yes | yes |
+| `shell`, `run`, `ssh`, port previews and forwarding | yes | yes | yes |
 | Named snapshots and fork | yes | yes | yes |
 | BYO snapshot bucket, 1-click AWS bucket | yes | yes | yes |
 | Cost estimates and accrued cost per environment | yes | yes | yes |
-| Shared environments (`owner/name`) and shared templates | no | yes | yes |
+| Sharing environments with other users (viewer, user, admin) and shared templates | no | yes | yes |
 | Zones and approvals | no | yes | yes |
 | Team cost dashboards, forecasts, budgets and caps | no | yes | yes |
 | Webhooks | no (open question) | yes | yes |

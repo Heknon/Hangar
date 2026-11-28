@@ -94,6 +94,9 @@ UI work is not done until it has been looked at.
 - Run the section 3 checklist against the screenshots and the copy. Record the result in the commit
   message, as the existing slop-pass commits do.
 - Check keyboard navigation and focus order. Check contrast (WCAG AA) on every text and state colour.
+- Review every new command and flag against next.md section 2: whole words, a noun group plus a
+  verb, one obvious command per intent, a next step in every result. Read `hangar help` and the
+  command's own help as a first-time user would, and fix anything that needs the docs to understand.
 - Do the same for the CLI. Record real terminal output at 80 columns, with and without colour, for
   the success, slow and failure paths. Check that `--json` output parses.
 - Keep the final screenshots in the pull request, not in the repo.

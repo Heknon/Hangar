@@ -6,7 +6,7 @@ merged. Billing and plans are in [billing.md](billing.md).
 ## Goal
 
 Hangar should be as easy to use as a hosted sandbox product and useful without any particular
-harness. T3 Code is one runtime among several: a plain shell, headless `exec`, SSH (VS Code and
+harness. T3 Code is one runtime among several: a plain shell, headless commands, SSH (VS Code and
 Cursor Remote-SSH), `code-server`, agent CLIs (Claude Code, Codex, OpenCode), or a custom app.
 
 Nothing has shipped and there are no customers, so this design changes the protocol and CLI freely:
@@ -24,7 +24,7 @@ The rules that already hold stay:
   arrives as data from the provider through the broker, and clients render it as-is. Adding a
   provider never needs a UI change.
 - **One CLI.** Everything a person or script runs is a `hangar` subcommand (section 16). No more
-  `hangar-*` binaries.
+  `hangar-*` binaries, and every command uses whole words.
 - Every feature works in both connected and air-gapped deployments. A feature that needs the internet
   (live pricing, Stripe, Google sign-in) turns off cleanly when the network is not there.
 
@@ -64,56 +64,156 @@ provider calls. It can also have a **name**.
 
 ## 2. CLI
 
-This replaces the current command set. `create` becomes `new`, `delete` becomes `rm`, `start`
-becomes `resume`; `list`, `status`, `events` and `connect` stay.
+One `hangar` binary (section 16). The command set is designed like a UI: whole words, one obvious
+command per intent, the same shape everywhere.
+
+### Shape
+
+- **The environment is the main object,** so its verbs are top level: `hangar new my-app`,
+  `hangar pause my-app`. Everything else is a group: a noun followed by a verb
+  (`hangar snapshot save`, `hangar share add`). A group never acts without its verb, so environment
+  names can never collide with group verbs.
+- **Whole words.** `shell`, not `sh`; `delete`, not `rm`; `package`, not `pkg`; `--memory`, not `-m`.
+  The only short flags are the universal ones: `-h`, `-f` (follow) and `-y` (yes).
+- **`<env>` is a name, `owner/name`, or an envId.** Inside an environment it defaults to that
+  environment, so `hangar zone list` needs no argument there.
+- **Missing arguments are asked for, not errors.** In a terminal, `hangar shell` with no name offers a
+  pick list of your environments. With no terminal (CI, `--json`), it fails with the usage line.
+- **Every command takes `--json`.** Its output is the same object the API returns, and it is stable.
+- **Destructive commands confirm** by showing what goes (environment, disk, snapshots kept or not) and
+  asking for the name. `--yes` skips the prompt.
+- **Every result names the next step.** After `new`: how to open a shell, and the preview URL if a
+  port is forwarded. After an error: the command that fixes it.
+- **Typos get a suggestion:** `hangar snapshto` prints `Did you mean "hangar snapshot"?`.
+- **Exit codes:** 0 success; 1 failure; 2 usage; 3 not found; 4 permission or plan; 5 provider
+  unavailable. `hangar run` exits with the command's own code.
+
+### Commands
+
+`hangar help` lists the commands in these groups, in this order. Commands that only work inside an
+environment are listed only there.
+
+**Environments**
 
 | Command | Does |
 | --- | --- |
-| `hangar new <name> [--cpus 4 --memory 8gb --disk 20gb --provider aws:spot --repo URL --template T]` | create, wait for `ready`, print the spec, provider and rate |
-| `hangar sh <name>` | interactive shell (section 3) |
-| `hangar exec <name> -- <cmd…>` | run one command, stream stdout and stderr, exit with its code |
-| `hangar run [--ephemeral] [--repo URL] -- <cmd…>` | create, exec, then delete (and release zones) whatever happens, including on Ctrl-C |
-| `hangar pause <name> [--mode suspend\|stop\|park\|archive]` | pause at the provider's cheapest resumable level (section 5); print `paused · disk kept · $0.0011/hr · so far $0.0014` |
-| `hangar resume <name>` | resume from any pause level, or restore if deleted; print `my-app is running again, same files · so far $0.0014` |
-| `hangar fork <name> <new-name> [--from <snapshot>]` | section 6 |
-| `hangar snap save\|list\|restore\|rm <name> [label]` | named snapshots, section 6 |
-| `hangar port <name> <port> [--local 15432] [--public-link 1h]` | section 4 |
-| `hangar logs <name> [-f]` | bootstrap and runtime logs |
-| `hangar ssh <name>` / `hangar ssh-proxy <name>` | SSH over the gateway WebSocket (section 3) |
-| `hangar rm <name>` | delete |
-| `hangar share <name> <user> --as viewer\|user\|admin` / `hangar unshare <name> <user>` | section 17 |
-| `hangar token new --scope envs:exec --template ci --expires 7d` | scoped API token, section 17 |
+| `hangar new <name> [--cpus 4] [--memory 8gb] [--disk 20gb] [--provider aws] [--capacity spot] [--repo URL] [--template T]` | create and wait until ready; print the spec, the provider and the hourly rate |
+| `hangar list [--all]` | your environments (`--all`: shared with you and deleted ones that can be resumed) |
+| `hangar status <env> [--watch]` | state, pause level, cost so far, problem and recent events |
+| `hangar logs <env> [-f] [--runtime NAME]` | bootstrap and runtime logs |
+| `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `paused (Park) · disk kept · $0.0011/hr · so far $0.0014` |
+| `hangar resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files · so far $0.0014` |
+| `hangar fork <env> <new-name> [--from SNAPSHOT]` | section 6 |
+| `hangar rename <env> <new-name>` | rename |
+| `hangar delete <env> [--keep-snapshots]` | delete |
 
-Output is short by default (one progress line that updates in place, then one summary line), with
-`--json` on every command. Cost appears only when the provider reports an estimate (section 10).
+**Work inside**
 
-## 3. Shell, exec and SSH without sshd
+| Command | Does |
+| --- | --- |
+| `hangar shell <env>` | interactive shell (section 3); reconnects on its own |
+| `hangar run <env> -- <command…>` | run one command, stream its output, exit with its code |
+| `hangar run --temporary [--repo URL] [--template T] -- <command…>` | create an environment, run, delete it afterwards whatever happens (Ctrl-C included); for CI and agent pipelines |
+| `hangar open <env> [runtime]` | open T3 Code, code-server or another runtime in the browser |
+| `hangar ssh <env>` | SSH through the gateway |
+| `hangar ssh setup <env>` | add a `Host` entry to `~/.ssh/config` for VS Code and Cursor Remote-SSH |
 
-`hangar init` (the environment's entrypoint, section 16) gets a built-in **control runtime** (`control`). It is always present, needs no root,
+`hangar ssh <env> --stdio` is the `ProxyCommand` that `ssh setup` writes. It is hidden from help.
+
+**Ports**
+
+| Command | Does |
+| --- | --- |
+| `hangar port preview <env> <port> [--link 1h]` | a preview URL; `--link` makes a share link that expires |
+| `hangar port forward <env> <port> [--local-port N]` | tunnel to `localhost`, nothing public |
+| `hangar port list <env>` / `hangar port close <env> <port>` | |
+
+**Snapshots**
+
+| Command | Does |
+| --- | --- |
+| `hangar snapshot save <env> <label> [--disk]` | named snapshot (section 6) |
+| `hangar snapshot list <env>` / `restore <env> <label>` / `delete <env> <label>` | |
+
+**Sharing** (Team in cloud mode, see billing.md)
+
+| Command | Does |
+| --- | --- |
+| `hangar share add <env> <user> --role viewer\|user\|admin` | section 17 |
+| `hangar share list <env>` / `hangar share remove <env> <user>` | |
+
+**Cost**
+
+| Command | Does |
+| --- | --- |
+| `hangar cost [<env>] [--month 2026-11]` | accrued and forecast, by environment and provider |
+| `hangar budget list` / `hangar budget set <scope> <amount>` | section 10 |
+
+**Account**
+
+| Command | Does |
+| --- | --- |
+| `hangar login [<url>]` | sign in; with a URL, also adds that Hangar instance and switches to it |
+| `hangar logout` / `hangar whoami` | |
+| `hangar instance list` / `use <name>` / `remove <name>` | the Hangar instances this CLI knows |
+| `hangar token create --scope envs:run --template ci --expires 7d` / `list` / `revoke <id>` | scoped tokens (section 17) |
+
+**Project**
+
+| Command | Does |
+| --- | --- |
+| `hangar init` | write `.hangar/devcontainer.json` for the current repository, asking a few questions |
+| `hangar spec [--repo URL] [--template T]` | show the resolved spec for this repository, and whether policy allows it |
+| `hangar template list` / `show <name>` / `publish <file>` | templates |
+
+**Administration**
+
+| Command | Does |
+| --- | --- |
+| `hangar provider add <kind>` / `list` / `check <name>` / `remove <name>` | user and operator providers; `check` re-runs the probe (section 6) |
+| `hangar provider test <command…>` | run the conformance suite against any provider |
+| `hangar webhook add <url> --events env.ready,env.failed` / `list` / `test <id>` / `remove <id>` | section 12 |
+| `hangar airgap mirror <manifest>` / `hangar airgap import <archive>` | carry a release across an air gap |
+| `hangar server start [--local]` | run the broker and gateway (`--local`: on this machine with Docker, the quickstart) |
+| `hangar gateway start --broker <url>` | run a gateway on its own (section 11) |
+
+**Inside an environment**
+
+| Command | Does |
+| --- | --- |
+| `hangar zone request <kind>` / `list` / `deploy <zone> <file>` / `logs <zone>` / `release <zone>` | zones |
+| `hangar package find <name>` / `setup` / `doctor` / `mcp` | Artifactory package sources |
+
+Output is short by default: one progress line that updates in place, then one summary line. Cost
+appears only when the provider gives an estimate (section 10).
+
+## 3. Shell, run and SSH without sshd
+
+`hangar environment boot` (the environment's entrypoint, section 16) gets a built-in **control runtime** (`control`). It is always present, needs no root,
 and works under OpenShift's restricted SCC. It listens on one port inside the environment and the
 gateway proxies it like any other runtime, so it works on every provider with no provider changes.
 
 It serves one WebSocket protocol with binary frames tagged by channel: `stdin`, `stdout`, `stderr`,
 `resize`, `signal`, `exit`.
 
-- **exec**: `{ argv, cwd?, env?, tty: false, timeout? }` runs as `remoteUser` and streams output.
-  The final `exit` frame carries the code. The broker exposes it as `POST /v1/environments/{id}:exec`.
+- **run**: `{ argv, cwd?, env?, tty: false, timeout? }` runs as `remoteUser` and streams output.
+  The final `exit` frame carries the code. The broker exposes it as `POST /v1/environments/{id}:run`.
   That route returns a streaming response, or a WebSocket on upgrade.
-- **pty**: `{ tty: true, cols, rows }` opens a login shell. Each PTY gets a session id and a ring
+- **shell**: `{ tty: true, cols, rows }` opens a login shell on a PTY. Each shell gets a session id and a ring
   buffer (default 256 KiB). A client that reconnects with the session id within 10 minutes gets the
   output it missed and keeps the same shell. This is required: on Vercel every WebSocket ends at the
   function's max duration, and laptops sleep.
 - **tcp**: `{ port }` opens a raw byte stream to `127.0.0.1:<port>` inside the environment. This is
-  what `hangar port --local` and `hangar ssh-proxy` use.
+  what `hangar port forward` and `hangar ssh` use.
 
-**SSH without exposing SSH.** `hangar ssh-proxy <name>` is an OpenSSH `ProxyCommand` that tunnels
+**SSH without exposing SSH.** `hangar ssh <env> --stdio` is an OpenSSH `ProxyCommand` that tunnels
 over the control runtime's `tcp` channel to the environment's `sshd`. VS Code and Cursor Remote-SSH
 then work through the gateway on any deployment, including Vercel, where raw TCP is impossible.
-`hangar ssh --config` prints the `Host` block to add. Providers that return a direct `ssh` endpoint
+`hangar ssh setup <env>` writes the `Host` block for it. Providers that return a direct `ssh` endpoint
 (the `ssh` provider, in-VPC AWS) keep doing so, and the CLI prefers that path when it can reach it.
 
-Activity: an open PTY, a running exec, and bytes moving on a tcp channel all count as client traffic
-for the idle reaper. A long `exec` also touches the busy-signal file.
+Activity: an open shell, a running command, and bytes moving on a tcp channel all count as client traffic
+for the idle reaper. A long `run` also touches the busy-signal file.
 
 ## 4. Ports and previews
 
@@ -129,7 +229,7 @@ for the idle reaper. A long `exec` also touches the busy-signal file.
 - `link`: a signed share link with an expiry (default 1 h, policy caps it). It lets anyone with the
   URL in until the link expires or is revoked (`DELETE /v1/environments/{id}/ports/{port}/links`).
   Policy can turn `link` off entirely.
-- `hangar port <name> 5432 --local 15432` opens a local listener and tunnels each connection over the
+- `hangar port forward <env> 5432 --local-port 15432` opens a local listener and tunnels each connection over the
   control runtime's `tcp` channel. Nothing is exposed publicly.
 
 ## 5. Pause and resume
@@ -299,7 +399,7 @@ built-in manifests are:
 | --- | --- | --- |
 | `control` | no | always on, section 3; never listed in `connect` |
 | `agents` | no | Claude Code, Codex and OpenCode CLIs, with config materialized as today |
-| `sshd` | yes | skipped with a message when init is not root; `ssh-proxy` reaches it |
+| `sshd` | yes | skipped with a message when the entrypoint is not root; `hangar ssh` reaches it |
 | `code-server` | no | browser VS Code at `<envId>--code.<suffix>` |
 | `t3-server` | no | T3 Code; opt-in, no longer a default |
 
@@ -440,21 +540,21 @@ come from the provider's assumed role, never from the broker's own keys.
 - **Gateway on Vercel:** WebSockets are supported on Vercel Functions, with each connection ending at
   the function's max duration. That is acceptable because:
   - the gateway already gives clean reconnect signals (`X-Hangar-Gateway`);
-  - the control runtime's PTY sessions resume with replay (section 3);
+  - the control runtime's shell sessions resume with replay (section 3);
   - gateway JWTs (15 min) are refreshed on reconnect.
 
-  Raw SSH is never needed thanks to `ssh-proxy`. Proxy bandwidth is metered per owner for guardrails,
+  Raw SSH is never needed, because `hangar ssh` tunnels over the WebSocket. Proxy bandwidth is metered per owner for guardrails,
   because on the hosted service it is the main cost.
 - **What the gateway carries.** The broker API (create, list, pause) never goes through it. The
   gateway carries every connection between a client and the inside of an environment:
   - T3 Code's WebSocket, which carries chat, diffs, the files you attach, and its terminal;
   - `code-server`;
-  - `hangar sh`, `exec`, `ssh-proxy` and `port --local`;
+  - `hangar shell`, `run`, `ssh` and `port forward`;
   - preview URLs.
 
   So whoever runs the gateway sees that traffic (inside TLS) and pays for the bandwidth.
 - **Bring your own gateway.** The gateway is stateless: it only verifies the broker's JWTs against its
-  JWKS and proxies. So a user or org can run their own: `hangar gateway --broker
+  JWKS and proxies. So a user or org can run their own: `hangar gateway start --broker
   https://hangar.example`, one container, anywhere that can reach their environments. Register it with
   `POST /v1/gateways` (`{ url, hostSuffix }`) and attach it to providers. `connect` then returns URLs
   on that gateway.
@@ -477,6 +577,15 @@ come from the provider's assumed role, never from the broker's own keys.
 
   The hosted broker on Vercel cannot join a tailnet itself. Those customers either expose the
   cluster API with authentication, or run their own broker.
+- **Secrets at rest (cloud mode).** Each owner (user or org) gets its own data key, and every data
+  key is wrapped by a key that never leaves a cloud KMS. So:
+  - a stolen database dump plus the app's config decrypts nothing without live, logged and
+    revocable KMS access;
+  - deleting an owner's data key makes their secrets unrecoverable, even in backups;
+  - keys rotate per owner.
+
+  Unwrapped data keys are cached in memory for at most 5 minutes. Self-hosted keeps the single file
+  key, which can optionally be backed by Vault or a KMS.
 - Any broker state kept in process memory (login rate limits, caches that must agree across
   instances) moves to Postgres.
 
@@ -485,7 +594,7 @@ come from the provider's assumed role, never from the broker's own keys.
 - **OpenAPI 3.1** is generated from the `@hangar/protocol` Zod schemas, and CI fails when the
   committed spec drifts.
 - **`@hangar/sdk` (TypeScript):** a hand-written ergonomic layer over the protocol types:
-  `hangar.create(name, opts)`, `env.exec()`, `env.shell()`, `env.fork()`, `env.exposePort()`,
+  `hangar.create(name, opts)`, `env.run()`, `env.shell()`, `env.fork()`, `env.preview(port)`, `env.forward(port)`,
   `env.snapshot()`, `env.stop()`, `env.resume()`, `env.delete()`, `env.zones`.
 - **`hangar-sdk` (Python):** sync and async clients (`httpx`), with `pydantic` models generated from
   the OpenAPI spec and the same ergonomic layer on top.
@@ -503,13 +612,13 @@ come from the provider's assumed role, never from the broker's own keys.
   `hgv_`, `hgs_` and `hgr_` tokens, cloud, Stripe and OAuth keys, and any `secrets` map. Tests feed
   known secrets through every log, trace and error path and assert that none come out.
 - **Traces:** OpenTelemetry spans from HTTP through the resolver, policy, Postgres, provider calls,
-  bootstrap steps, gateway upgrades, exec, snapshots, zones, webhooks and billing. W3C `traceparent`
-  is passed to CLI providers through an env var and to `hangar init` through inputs. Tracing does
+  bootstrap steps, gateway upgrades, runs, snapshots, zones, webhooks and billing. W3C `traceparent`
+  is passed to CLI providers through an env var and to `hangar environment boot` through inputs. Tracing does
   nothing when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset.
 - **Metrics:** Prometheus `GET /metrics` and an optional OTLP push. Request and gateway latency by
   route and error code, active WebSockets, bytes proxied, environments by state and provider,
   create-to-ready time (warm or cold), bootstrap step time, recovery attempts by `problem.code`,
-  reaper actions, Spot interruptions, exec duration and exit codes, snapshot bytes and time, active
+  reaper actions, Spot interruptions, run duration and exit codes, snapshot bytes and time, active
   zones, approval wait, estimated burn, budget use, webhook and Stripe delivery results.
 - **Health:** `/healthz`, plus `/readyz` checking Postgres, the encryption key and the snapshot store.
 - **Audit:** an optional sink (JSONL file, HTTP, OTLP logs).
@@ -531,7 +640,7 @@ that no request leaves the host, every entitlement check allows, and `/docs` ser
 ## 15. Public site and docs
 
 - `/` in `cloud` mode: the landing page. It has a three-step terminal demo (`new`, then
-  `exec`/`port`/`fork`, then `resume` with the accrued-cost line) and a cost calculator using
+  `run`/`port preview`/`fork`, then `resume` with the accrued-cost line) and a cost calculator using
   `bundled` prices. Pricing follows billing.md, including the note that self-hosting unlocks
   everything. The design is Hangar's own, matching the console. No external CDNs.
 - `/docs` in both modes: a static build shipped with the broker. It covers getting started, the CLI
@@ -540,29 +649,29 @@ that no request leaves the host, every entitlement check allows, and `/docs` ser
   (Cmd/Ctrl-K), a table of contents, and copy buttons. CI checks links and OpenAPI drift.
 - In `self-hosted` mode, `/` stays the sign-in page.
 
-## 16. One CLI
+## 16. One binary
 
-Every command a person or script runs is a subcommand of one `hangar` binary. It behaves the same on
-a laptop, in CI and inside an environment; inside, it picks up the environment's own credential
-automatically.
+Everything a person, script or container runs is the one `hangar` binary. The command tree is in
+section 2.
 
 | Today | Becomes |
 | --- | --- |
-| `hangar-broker` | `hangar server` |
-| (gateway inside the broker) | `hangar gateway` (section 11), or `hangar server` running both, as today |
-| `hangar-provider-docker`, `-kubernetes`, `-ssh`, `-devpod` | `hangar provider run <kind>`, the CLI transport for built-in providers |
-| `hangar-zone` (inside an environment) | `hangar zone` |
-| `hangar-pkg` (inside an environment) | `hangar pkg` (its MCP server becomes `hangar pkg mcp`) |
-| `hangar-init` (container entrypoint) | `hangar init`; hidden from help, never run by people |
+| `hangar-broker` | `hangar server start` |
+| (the gateway inside the broker) | `hangar gateway start`, or inside `hangar server start` as today |
+| `hangar-provider-docker`, `-kubernetes`, `-ssh`, `-devpod` | built into `hangar server`; `hangar provider serve <kind>` runs one as a standalone CLI or HTTP provider |
+| `hangar-zone` | `hangar zone` |
+| `hangar-pkg` | `hangar package` (its MCP server: `hangar package mcp`) |
+| `hangar-init` (the container entrypoint) | `hangar environment boot`, hidden from help. `hangar init` is the project setup command people expect |
+| `hangar mirror`, `hangar import` | `hangar airgap mirror`, `hangar airgap import` |
+| `hangar create`, `delete`, `start`, `connect`, `events` | `new`, `delete`, `resume`, `open`, and `status` (which now shows events) |
+| `--provider` direct mode | removed; `hangar server start --local` replaces it |
 
-- The environment bundle ships a slim build of the same binary: the same command tree, without
-  `server` and `gateway`, to keep the bundle small.
-- Third-party providers are still whatever executable speaks the provider protocol. That is the
-  protocol's point, and it is not a Hangar CLI.
-- The single-machine path is `hangar server --local`: a broker and gateway on localhost with the
-  Docker provider. That is the 2-minute quickstart, with every feature present. This replaces the
-  CLI's old direct mode (`--provider`), which called a provider without a broker and supported only a
-  few commands.
+- The environment bundle ships a slim build of the same binary: the same tree without `server`,
+  `gateway`, `provider` and `airgap`.
+- Third-party providers stay whatever executable speaks the provider protocol; that is the point of
+  the protocol.
+- `hangar server start --local` runs a broker and gateway on localhost with the Docker provider and
+  an embedded Postgres. That is the 2-minute quickstart, and every feature is present.
 
 ## 17. Sharing, orgs, tokens and retention
 
@@ -571,7 +680,7 @@ automatically.
 | Role | Can |
 | --- | --- |
 | `viewer` | open its previews and see status, logs and cost |
-| `user` | everything a viewer can, plus `sh`, `exec`, `ssh-proxy`, `port`, and connect to its runtimes (T3 Code, code-server) |
+| `user` | everything a viewer can, plus `shell`, `run`, `ssh`, `port`, and connect to its runtimes (T3 Code, code-server) |
 | `admin` | everything a user can, plus pause, resume, fork, snapshots, port links, re-sharing (up to `user`), delete |
 
 - Shared environments are addressed as `owner/name` (section 1).
@@ -579,9 +688,11 @@ automatically.
   they can read the owner's secrets on its disk. The share API returns that as a warning note, and
   clients show it verbatim when sharing.
 - Inside the environment, the forge credential agent serves each person's *own* forge token to the
-  shells they open. The control runtime tags each PTY and exec with the gateway's verified user. So
+  shells they open. The control runtime tags each shell and command with the gateway's verified user. So
   bob's `git push` is bob's, even in alice's environment.
 - Policy can forbid sharing, cap the role, or limit it to members of the same org.
+- In cloud mode, sharing is a Team feature: both people must be members of the same paying org.
+  Personal accounts cannot share. Self-hosted has no such limit.
 
 **Orgs are optional.** A person never needs one: they own environments, templates and providers
 themselves, and share with other users directly. An org is a group of users that adds:
@@ -601,13 +712,13 @@ stay theirs.
 
 **Scoped tokens.** API tokens carry:
 
-- scopes (`envs:read`, `envs:create`, `envs:exec`, `envs:pause`, `envs:delete`, `snapshots:write`,
+- scopes (`envs:read`, `envs:create`, `envs:run`, `envs:pause`, `envs:delete`, `snapshots:write`,
   `zones:request`, `webhooks:manage`, `admin`);
 - optional limits: a template, a provider, or a name prefix such as `ci-*`;
 - a required expiry (maximum set by policy).
 
 The token shows its scopes when listed, and every audit entry records which token acted. A CI token
-for `hangar run` is `envs:create,envs:exec,envs:delete` limited to one template.
+for `hangar run --temporary` is `envs:create,envs:run,envs:delete` limited to one template.
 
 **Retention is the user's choice.** Users, and orgs for what they own, choose how long deleted
 environments' snapshots, the cost ledger and the audit log are kept. Self-hosted operators can set a
@@ -632,7 +743,7 @@ protections against AI slop, verification).
 | --- | --- | --- |
 | 0 | Merge both branches into `master` | one history, all tests green |
 | 1 | Telemetry: logs, redaction, traces, metrics, `/readyz` | a secret-leak test covers every path; a trace runs from the API through to a bootstrap step |
-| 2 | Names, pause levels (`stop` and `archive` on existing providers, `lifecycle.pause`), the control runtime (exec, pty, tcp), the single `hangar` CLI with the new command set, `ssh-proxy`, ports and previews, runtimes made opt-in | `hangar new && hangar exec && hangar sh && hangar port` work on docker, ssh and kubernetes restricted, as non-root |
+| 2 | Names, pause levels (`stop` and `archive` on existing providers, `lifecycle.pause`), the control runtime (run, shell and tcp channels), the single `hangar` binary and the section 2 command set, `hangar ssh`, ports and previews, runtimes made opt-in | `hangar new`, `run`, `shell`, `ssh` and `port` work on docker, ssh and kubernetes restricted, as non-root |
 | 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities; the `probe` verb and stored results per scope; the `unsupported` safety net; Kubernetes VolumeSnapshot and PVC clone | probe on a cluster without VolumeSnapshot reports it unavailable with a reason, and fork picks light without a failed attempt; revoking RBAC after a probe still forks via fallback and triggers a re-probe |
 | 4 | Auth providers (OIDC, password, LDAP), sharing roles, scoped tokens, optional orgs, retention settings, state moved from memory to Postgres, deployment modes, external ticks, bring-your-own gateway | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
 | 5 | OpenAPI generation, TS and Python SDKs, webhooks | SDK e2e tests against the docker provider; signature verification examples tested |
@@ -642,19 +753,6 @@ protections against AI slop, verification).
 | 9 | Landing page and `/docs` | `/docs` serves with network blocked; link and drift checks run in CI |
 
 ## Open questions
-
-- Per-owner encryption keys in cloud mode. Today one broker key encrypts every stored credential, so
-  a leaked database plus that key exposes everyone. The proposal: each owner gets a data key, and
-  every data key is wrapped by a key that never leaves a cloud KMS. This does not help if an attacker
-  gains live use of the KMS key; then they can unwrap everything, as you'd expect. It does help in
-  three ways:
-  - a stolen database dump plus the app's config and env vars decrypts nothing, because using the KMS
-    key needs live credentials, and that use is logged and can be revoked;
-  - deleting one owner's data key makes their secrets unrecoverable, even in old backups;
-  - keys can be rotated per owner.
-
-  It costs a KMS call per decrypt (cached briefly). Self-hosted keeps the single file key, optionally
-  backed by Vault or a KMS.
 
 - Webhooks for personal users: agent builders often need them. Either free, or Team only (billing.md
   lists them as Team for now).
