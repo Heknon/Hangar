@@ -8,6 +8,7 @@ import {
   ListEnvironmentsQuery,
   PauseRequest,
   PROTOCOL,
+  RenameEnvironmentRequest,
   parseRuntimeRef,
   SpecPreviewRequest,
   type ConnectResponse,
@@ -76,6 +77,7 @@ import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRe
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
+import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
@@ -498,6 +500,8 @@ export class Broker {
 
     let specHashForAudit: string | null = null;
     return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
+      if (request.name !== undefined && (await this.store.nameTaken(user.id, request.name))) throw new HangarError("conflict", `you already have an environment named ${request.name}`, { path: "name" });
+      const name = request.name ?? (await this.#freeName(user.id));
       const provider = await this.providers.resolve(user, request.provider);
 
       const repoSpec = request.spec ?? (request.repo && request.useRepoConfig !== false ? await this.#readRepo(user.id, request.repo) : undefined);
@@ -525,7 +529,7 @@ export class Broker {
         restoreFrom = snapshot.id;
       }
 
-      const row = await this.#provision(user, { provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
+      const row = await this.#provision(user, { name, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
       // Before the environment reaches its restore step, which asks for this.
       if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
       await this.templates.countUse(layers);
@@ -551,7 +555,9 @@ export class Broker {
       const runtimes = this.#runtimes(resolved);
       const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
       specHashForAudit = specHash(spec);
-      const created = await this.#provision(user, { provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
+      // The old name if nobody took it since.
+      const name = (await this.store.nameTaken(user.id, row.name)) ? await this.#freeName(user.id) : row.name;
+      const created = await this.#provision(user, { name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
       return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
     }, { from: envId });
   }
@@ -559,7 +565,7 @@ export class Broker {
   /** Quotas, secrets, the provider's create and the row: what creating and recreating share once policy has passed. */
   async #provision(
     user: Principal,
-    input: { provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string },
+    input: { name: string; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string },
   ): Promise<EnvRow> {
     const { provider, spec, runtimes, labels, requestId } = input;
     const used = await this.store.usage(user.id);
@@ -590,6 +596,7 @@ export class Broker {
     const lifecycle = spec.customizations.hangar.lifecycle;
     await this.store.insertEnv({
       envId: created.envId,
+      name: input.name,
       providerScope: provider.scope,
       providerOwner: provider.owner,
       provider: provider.name,
@@ -606,9 +613,31 @@ export class Broker {
       idleTimeout: lifecycle?.idleTimeout,
       ttl: lifecycle?.ttl,
     });
+    const row = await this.store.findByRequest(user.id, requestId);
+    if (!row) {
+      // Someone took the name while the provider created this: it goes again rather than linger unrecorded.
+      await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
+      throw new HangarError("conflict", `you already have an environment named ${input.name}`, { path: "name" });
+    }
     if (access) await this.store.setEnvToken(created.envId, access.hash);
     await this.store.awaitReady(created.envId, "create", since);
     return (await this.store.findByRequest(user.id, requestId))!;
+  }
+
+  /** A generated name (`brisk-otter`) the owner has no live environment by. */
+  #freeName(owner: string): Promise<string> {
+    return freeName((name) => this.store.nameTaken(owner, name));
+  }
+
+  /** PATCH /v1/environments/{id}: a new name, unique among the owner's environments. The envId, and share links, stay. */
+  async rename(user: Principal, ref: string, body: unknown): Promise<Environment> {
+    const { name } = parseOrThrow(RenameEnvironmentRequest, body, "rename");
+    return this.#verb(user, "rename", ref, async (row) => {
+      // The name is the owner's to choose: someone it is shared with addresses it as owner/name.
+      if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can rename ${ref}`);
+      if (name !== row.name) await this.store.rename(row.envId, name);
+      return this.#view((await this.store.getEnv(row.envId))!);
+    });
   }
 
   /** GET /v1/environments: a page of what the caller may see, live from the providers (or recently deleted ones). */
@@ -700,8 +729,9 @@ export class Broker {
   }
 
   /** Brings a paused (or failed) environment back on its provider; an archived one, from its snapshot. */
-  async #resumePaused(user: Principal, envId: string): Promise<Environment> {
-    return this.#verb(user, "resume", envId, async (row) => {
+  async #resumePaused(user: Principal, ref: string): Promise<Environment> {
+    return this.#verb(user, "resume", ref, async (row) => {
+      const envId = row.envId;
       if (row.pause?.archived) return this.#resumeArchived(row);
       if (!ACTIVE.has(row.state)) {
         const used = await this.store.usage(row.owner);
@@ -901,8 +931,9 @@ export class Broker {
     return acted;
   }
 
-  async delete(user: Principal, envId: string, keepDisk = false): Promise<Environment> {
-    return this.#verb(user, "delete", envId, async (row) => {
+  async delete(user: Principal, ref: string, keepDisk = false): Promise<Environment> {
+    return this.#verb(user, "delete", ref, async (row) => {
+      const envId = row.envId;
       // Zones go with their environment, before it: nothing of theirs outlives it.
       await this.zones.releaseAll(row, user.id, "its environment was deleted");
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
@@ -911,8 +942,9 @@ export class Broker {
     });
   }
 
-  async connect(user: Principal, envId: string): Promise<ConnectResponse> {
-    return this.#verb(user, "connect", envId, async (row) => {
+  async connect(user: Principal, ref: string): Promise<ConnectResponse> {
+    return this.#verb(user, "connect", ref, async (row) => {
+      const envId = row.envId;
       if (row.pause?.archived) throw new HangarError("conflict", `environment ${envId} is archived; resume it first`);
       const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
@@ -1176,16 +1208,20 @@ export class Broker {
    * environment with the same template, repo, runtimes, labels and provider, restoring its newest snapshot
    * (or `snapshot`) onto the fresh disk. Returns the environment to connect to.
    */
-  async resume(user: Principal, envId: string, body: unknown): Promise<Environment> {
-    const row = await this.#access(user, envId, { includeDeleted: true });
-    if (row.state !== "deleted") return this.#resumePaused(user, envId);
+  async resume(user: Principal, ref: string, body: unknown): Promise<Environment> {
+    const row = await this.#access(user, ref, { includeDeleted: true, resume: true });
+    if (row.state !== "deleted") return this.#resumePaused(user, row.envId);
+    const envId = row.envId;
     const options = (body ?? {}) as { snapshot?: unknown };
     const snapshots = await this.snapshots.list(row.envId);
     const chosen = typeof options.snapshot === "string" ? snapshots.find((s) => s.id === options.snapshot) : snapshots[0];
     if (!chosen) throw new HangarError("not_found", typeof options.snapshot === "string" ? `snapshot ${options.snapshot} is not one of ${envId}'s` : `environment ${envId} has no snapshot to resume from`);
     const repo = row.spec.customizations.hangar.repo;
+    // Its old name, unless a live environment has it now (then resume by name found that one instead).
+    const name = row.owner === user.id && !(await this.store.nameTaken(user.id, row.name)) ? row.name : undefined;
     return this.create(user, {
       requestId: `resume:${row.envId}:${chosen.id}`,
+      ...(name ? { name } : {}),
       ...(row.template ? { template: row.template } : {}),
       ...(repo ? { repo } : {}),
       runtimes: row.runtimes,
@@ -1515,12 +1551,24 @@ export class Broker {
     return { secrets: { ...secrets, [GIT_SECRET]: credential.token }, git: { username: credential.username, secret: GIT_SECRET } };
   }
 
-  async #access(user: Principal, envId: string, options: { includeDeleted?: boolean } = {}): Promise<EnvRow> {
-    const row = await this.store.getEnv(envId);
-    if (!row || (row.state === "deleted" && !options.includeDeleted) || !(user.admin || row.owner === user.id || sharedWith(row, user.id))) {
-      throw new HangarError("not_found", `environment ${envId} not found`);
+  /**
+   * The environment `ref` names, if the caller may see it: an envId, then the caller's live environment of that
+   * name, then `owner/name` (an owner's live environment, shared with the caller), then for `resume` only the
+   * caller's newest deleted environment of that name that has a snapshot.
+   */
+  async #access(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean } = {}): Promise<EnvRow> {
+    const visible = (row: EnvRow | undefined) => !!row && (user.admin || row.owner === user.id || sharedWith(row, user.id));
+    const byId = await this.store.getEnv(ref);
+    if (visible(byId) && (byId!.state !== "deleted" || options.includeDeleted)) return byId!;
+    const slash = ref.indexOf("/");
+    const [owner, name] = slash === -1 ? [user.id, ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
+    const byName = await this.store.liveEnvByName(owner, name);
+    if (visible(byName)) return byName!;
+    if (options.resume && owner === user.id) {
+      const deleted = await this.store.resumableEnvByName(owner, name);
+      if (deleted) return deleted;
     }
-    return row;
+    throw new HangarError("not_found", `environment ${ref} not found`);
   }
 
   async #view(row: EnvRow): Promise<Environment> {
@@ -1570,6 +1618,7 @@ export class Broker {
     const { step: _, archive: __, archived: ___, ...pause } = row.pause ?? ({} as PauseRecord);
     return {
       envId: row.envId,
+      name: row.name,
       owner: row.owner,
       state,
       ...(archiving ? { phase: "archiving" } : status.phase ? { phase: status.phase } : {}),
@@ -1595,14 +1644,18 @@ export class Broker {
     };
   }
 
-  async #verb<T>(user: Principal | "system", action: string, envId: string, fn: (row: EnvRow) => Promise<T>): Promise<T> {
+  /** A verb on the environment `ref` names (system callers give envIds), audited under its envId. */
+  async #verb<T>(user: Principal | "system", action: string, ref: string, fn: (row: EnvRow) => Promise<T>): Promise<T> {
     let hash: string | null = null;
+    // Until it resolves, the audit names only what is shaped like an envId; a name is the caller's word.
+    let envId: string | null = ref.startsWith("env-") ? ref : null;
     return this.#auditedEnv(user === "system" ? "system" : user.id, action, envId, () => hash, async () => {
-      const row = user === "system" ? await this.store.getEnv(envId) : await this.#access(user, envId);
-      if (!row) throw new HangarError("not_found", `environment ${envId} not found`);
+      const row = user === "system" ? await this.store.getEnv(ref) : await this.#access(user, ref);
+      if (!row) throw new HangarError("not_found", `environment ${ref} not found`);
       hash = row.specHash;
-      return { result: await fn(row), envId };
-    });
+      envId = row.envId;
+      return { result: await fn(row), envId: row.envId };
+    }, {}, () => envId);
   }
 
   async #auditedEnv<T>(
@@ -1612,6 +1665,7 @@ export class Broker {
     hash: () => string | null,
     fn: () => Promise<{ result: T; envId: string }>,
     extra: Partial<AuditEntry> = {},
+    resolved: () => string | null = () => envId,
   ): Promise<T> {
     const entry = (result: string, id: string | null) =>
       this.#audit({ ts: new Date(this.#now()).toISOString(), user, action, envId: id, specHash: hash(), result, ...extra });
@@ -1620,7 +1674,7 @@ export class Broker {
       entry("ok", out.envId);
       return out.result;
     } catch (error) {
-      entry(HangarError.wrap(error).code, envId);
+      entry(HangarError.wrap(error).code, resolved());
       throw error;
     }
   }

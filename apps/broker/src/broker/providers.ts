@@ -165,7 +165,7 @@ export class Providers {
   /** The provider an environment was created on, whoever is asking. */
   async forEnv(row: EnvRow): Promise<ProviderClient> {
     // Whatever the provider says about this environment stays clear of its owner's names in telemetry.
-    addPersonal([row.owner, row.providerOwner, ...Object.values(row.labels)]);
+    addPersonal([row.owner, row.name, row.providerOwner, ...Object.values(row.labels)]);
     if (row.providerScope === "shared") {
       const client = this.shared[row.provider];
       if (!client) throw new HangarError("backend_unavailable", `provider ${row.provider} is no longer configured`);

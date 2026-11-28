@@ -24,13 +24,15 @@ Accounts
 Environments
   create               create an environment (--wait to follow it to ready)
   list                 list environments (--state, --label, --search, --deleted, …)
-  status <id>          show one environment
-  events <id>          stream status changes
-  start <id>           resume a paused environment
-  stop <id>            pause an environment (keeps its disk)
-  delete <id>          delete an environment
-  recreate <id>        a new environment from a recently deleted one
-  connect <id>         print endpoints; --ssh to open a shell, --open for a browser
+  status <env>         show one environment
+  events <env>         stream status changes
+  start <env>          resume a paused environment
+  stop <env>           pause an environment (keeps its disk)
+  delete <env>         delete an environment
+  recreate <envId>     a new environment from a recently deleted one
+  connect <env>        print endpoints; --ssh to open a shell, --open for a browser
+
+  <env> is a name, owner/name for someone else's, or an envId.
 
 Offline tools
   resolve              run the resolver and policy check locally

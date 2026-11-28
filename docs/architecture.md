@@ -606,6 +606,25 @@ Endpoints on a user cluster are cluster-internal service addresses, so the gatew
 them must be able to reach that cluster's services (typically a gateway running inside it).
 Egress for each policy network profile on user clusters comes from `userProviders.networkProfiles`.
 
+## Environment names
+
+The envId stays the canonical key: provider calls, the gateway's hosts and tokens, share links and the
+audit trail all use it. A name is how people address an environment. It is unique per owner among
+environments that are not deleted (a partial unique index on `(owner, name)`), 1 to 39 lowercase letters,
+digits and single hyphens, and never starts with `env-`, so it cannot be taken for an envId. A create
+without one gets a generated name (`brisk-otter`, then with a short suffix once several are taken), so
+every client shows one; the migration gave existing environments `environment-<hash>`.
+
+Every route that takes `{id}` resolves it in this order: an envId the caller may see; the caller's live
+environment of that name; `owner/name` (its slash percent-encoded), the owner's live environment, if it
+is shared with the caller or the caller is an admin; and for `resume` only, the caller's newest deleted
+environment of that name that has a snapshot. Deleting an environment frees its name; resuming a deleted
+one gives the new environment the old name when no live one has it. `PATCH /v1/environments/{id}` with
+`{ name }` renames (the owner or an admin only); an event stream resolves the name once, so it follows its
+environment through a rename. Names are personal data in telemetry: they arrive in request bodies and
+paths, both scoped by the request (each part of `owner/name` too), and a provider call carries its row's
+name in the call's scope; logs and spans name environments by `env_id` only.
+
 ## Templates and the public catalog
 
 A bare template name means the caller's own template, then a shared one of that name; `author/name`

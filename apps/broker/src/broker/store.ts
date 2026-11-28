@@ -18,6 +18,8 @@ export type DeletedReason = "user" | "ttl" | "gone";
 
 export interface EnvRow {
   envId: string;
+  /** Unique per owner among live environments; a deleted one keeps its name. */
+  name: string;
   providerScope: ProviderScope;
   /** The user-defined provider's owner; empty for shared providers. */
   providerOwner: string;
@@ -257,6 +259,7 @@ const jsonb = (value: unknown) => JSON.stringify(value);
 
 const envFrom = (r: Raw): EnvRow => ({
   envId: String(r.env_id),
+  name: String(r.name),
   providerScope: r.provider_scope as ProviderScope,
   providerOwner: String(r.provider_owner),
   provider: String(r.provider),
@@ -434,9 +437,9 @@ export class Store {
   async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery">): Promise<void> {
     await this.db.query(
       `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at,
-         idle_timeout, ttl, share_with, idle_seconds, ttl_seconds, idle_at, ttl_at)
+         idle_timeout, ttl, share_with, idle_seconds, ttl_seconds, idle_at, ttl_at, name)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::integer, $19::integer,
-         $14::timestamptz + make_interval(secs => $18::integer), $14::timestamptz + make_interval(secs => $19::integer)) on conflict do nothing`,
+         $14::timestamptz + make_interval(secs => $18::integer), $14::timestamptz + make_interval(secs => $19::integer), $20) on conflict do nothing`,
       [
         row.envId,
         row.providerScope,
@@ -457,8 +460,34 @@ export class Store {
         shareWith(row.labels),
         seconds(row.idleTimeout),
         seconds(row.ttl),
+        row.name,
       ],
     );
+  }
+
+  /** The owner's environment with this name that is not deleted. */
+  async liveEnvByName(owner: string, name: string): Promise<EnvRow | undefined> {
+    const raw = await this.#one("select * from environments where owner = $1 and name = $2 and state <> 'deleted'", [owner, name]);
+    return raw && envFrom(raw);
+  }
+
+  /** The owner's most recently deleted environment with this name that has a snapshot to resume from. */
+  async resumableEnvByName(owner: string, name: string): Promise<EnvRow | undefined> {
+    const raw = await this.#one(
+      "select * from environments e where owner = $1 and name = $2 and state = 'deleted' and exists (select 1 from snapshots s where s.env_id = e.env_id) order by deleted_at desc nulls last, env_id desc limit 1",
+      [owner, name],
+    );
+    return raw && envFrom(raw);
+  }
+
+  /** Whether the owner has a live environment with this name. */
+  async nameTaken(owner: string, name: string): Promise<boolean> {
+    return !!(await this.#one("select 1 from environments where owner = $1 and name = $2 and state <> 'deleted'", [owner, name]));
+  }
+
+  /** Renames a live environment; `conflict` when the owner already has one by that name. */
+  async rename(envId: string, name: string): Promise<void> {
+    await unique(`you already have an environment named ${name}`, () => this.db.query("update environments set name = $2 where env_id = $1 and state <> 'deleted'", [envId, name]));
   }
 
   async getEnv(envId: string): Promise<EnvRow | undefined> {
@@ -493,7 +522,7 @@ export class Store {
     if (Object.keys(filter.labels).length) where.push(`labels @> ${p(jsonb(filter.labels))}::jsonb`);
     if (filter.q) {
       const q = p(likePattern(filter.q));
-      where.push(`(env_id ilike ${q} or template ilike ${q} or labels::text ilike ${q})`);
+      where.push(`(name ilike ${q} or env_id ilike ${q} or template ilike ${q} or labels::text ilike ${q})`);
     }
     if (filter.cursor) {
       const [cursorAt, cursorId] = decodeCursor(filter.cursor);

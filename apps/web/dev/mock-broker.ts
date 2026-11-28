@@ -353,6 +353,7 @@ function env(partial: Partial<StoredEnv> & Pick<StoredEnv, "envId" | "state">): 
     owner: "alice",
     provider: "prod-k8s",
     pauseLevels: PAUSE_LEVELS,
+    name: `app-${partial.envId.slice(-4)}`,
     createdAt: ago(60),
     lastActiveAt: ago(5),
     specHash: specHash(spec),

@@ -162,7 +162,9 @@ function pathNames(path: string): string[] {
     .map((segment) => (segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment))
     .flatMap((segment) => {
       try {
-        return [segment, decodeURIComponent(segment)];
+        const decoded = decodeURIComponent(segment);
+        // `owner/name` arrives as one segment: each part is a name too.
+        return [segment, decoded, ...(decoded.includes("/") ? decoded.split("/") : [])];
       } catch {
         return [segment];
       }
@@ -378,6 +380,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
 
     const env = ENV_ROUTE.exec(path);
     if (env) {
+      // An envId, a name, or owner/name (its slash percent-encoded): the broker resolves it.
       const envId = decodeSegment(env[1]!);
       const [, , action, sub] = env;
       const events = sub === "events" ? sub : undefined;
@@ -388,6 +391,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
       if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
       if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
+      if (method === "PATCH" && !action && !sub) return sendJson(res, 200, await broker.rename(user, envId, await readJson(req)));
       if (method === "DELETE" && !action) {
         const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
         return sendJson(res, 200, await broker.delete(user, envId, keepDisk));
@@ -425,7 +429,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       res.setHeader("vary", "origin");
       if (req.method === "OPTIONS") {
         res.writeHead(204, {
-          "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+          "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
           // Clients add tracing headers (traceparent, b3, …); with bearer auth and no cookies, allowing what is asked is safe.
           "access-control-allow-headers": req.headers["access-control-request-headers"] ?? "authorization, content-type",
           "access-control-max-age": "600",
@@ -507,8 +511,9 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
   };
 }
 
-async function streamEvents(broker: Broker, user: Principal, envId: string, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
-  await broker.get(user, envId);
+async function streamEvents(broker: Broker, user: Principal, ref: string, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
+  // A name resolves once: the stream follows that environment through a rename.
+  const { envId } = await broker.get(user, ref);
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const abort = new AbortController();
   req.on("close", () => abort.abort());

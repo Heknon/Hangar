@@ -259,6 +259,14 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table environments add column pause jsonb, add column escalate_at timestamptz`,
     `create index environments_escalate_at on environments (escalate_at) where state <> 'deleted' and escalate_at is not null`,
   ],
+  // Names: unique per owner among environments that are not deleted; deleted ones keep theirs, for resume by name.
+  [
+    `alter table environments add column name text`,
+    `update environments set name = 'environment-' || left(md5(env_id), 8)`,
+    `alter table environments alter column name set not null`,
+    `create unique index environments_owner_name on environments (owner, name) where state <> 'deleted'`,
+    `create index environments_owner_name_deleted on environments (owner, name, deleted_at desc) where state = 'deleted'`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

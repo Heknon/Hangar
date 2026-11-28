@@ -229,7 +229,7 @@ describe("hangar against a broker", () => {
 
     const tty = await cli(["create", "--wait"], { env, tty: true });
     expect(tty.err).toContain("\r\x1b[2Kenv-2  ready\n");
-    expect(tty.out).toMatch(/^envId\s+env-2\nstate\s+ready\n/);
+    expect(tty.out).toMatch(/^name\s+env-2\nenvId\s+env-2\nstate\s+ready\n/);
   });
 
   it("polls and reconnects when the event stream drops", async () => {
@@ -260,7 +260,7 @@ describe("hangar against a broker", () => {
     const { broker, env } = await loggedIn();
     await cli(["create", "--runtime", "t3-server"], { env });
     const list = await cli(["list", "--all"], { env });
-    expect(list.out).toMatch(/^ENV\s+STATE\s+OWNER\s+PROVIDER\s+TEMPLATE\s+AGE\nenv-1\s+pending\s+alice\s+docker\s+default\s+\d+s\n$/);
+    expect(list.out).toMatch(/^NAME\s+ENV\s+STATE\s+OWNER\s+PROVIDER\s+TEMPLATE\s+AGE\nenv-1\s+env-1\s+pending\s+alice\s+docker\s+default\s+\d+s\n$/);
     expect(broker.requests.find((r) => r.path === "/v1/environments" && r.method === "GET")?.query.get("all")).toBe("1");
     expect(JSON.parse((await cli(["list", "--json"], { env })).out)).toHaveLength(1);
 
@@ -302,7 +302,7 @@ describe("hangar against a broker", () => {
 
     await cli(["delete", "env-2"], { env });
     const gone = await cli(["list", "--deleted"], { env });
-    expect(gone.out).toMatch(/^ENV\s+OWNER\s+TEMPLATE\s+DELETED\s+BY\nenv-2\s+alice\s+default\s+\d+s\s+alice\n$/);
+    expect(gone.out).toMatch(/^NAME\s+ENV\s+OWNER\s+TEMPLATE\s+DELETED\s+BY\nenv-2\s+env-2\s+alice\s+default\s+\d+s\s+alice\n$/);
     const recreated = await cli(["recreate", "env-2", "--json"], { env });
     expect(JSON.parse(recreated.out)).toMatchObject({ envId: "env-4", template: "default" });
     expect((await cli(["recreate", "env-9"], { env })).err).toBe("error not_found: no recently deleted environment env-9\n");

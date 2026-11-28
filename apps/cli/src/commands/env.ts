@@ -11,7 +11,7 @@ import { age, fields, json, table, UsageError, type Ctx } from "../io.ts";
 
 export function describe(env: Environment): string {
   const recovery = env.recovery && !env.recovery.gaveUp ? ` [restarting, attempt ${env.recovery.attempt} of ${env.recovery.maxAttempts}]` : "";
-  return `${env.envId}  ${env.state}${env.phase ? ` (${env.phase})` : ""}${env.message ? `: ${env.message}` : ""}${recovery}`;
+  return `${env.name}  ${env.state}${env.phase ? ` (${env.phase})` : ""}${env.message ? `: ${env.message}` : ""}${recovery}`;
 }
 
 const ACTIVE: readonly State[] = ["pending", "provisioning", "bootstrapping", "ready"];
@@ -69,6 +69,7 @@ const runtimeRef = (r: { name: string; version?: string | undefined }) => (r.ver
 
 export function renderEnvironment(env: Environment): string {
   return fields([
+    ["name", env.name],
     ["envId", env.envId],
     ["state", env.state],
     ["phase", env.phase],
@@ -127,6 +128,7 @@ export const createUsage = `usage: hangar create [options]
 
 Create an environment.
 
+  --name <name>           its name (broker only; without one the broker picks one)
   --template <name>       template to start from (broker only)
   --repo <url>            repository to clone
   --ref <ref>             branch, tag or commit of --repo
@@ -145,6 +147,7 @@ export async function create(argv: string[], ctx: Ctx, backend: Backend): Promis
   const { values, positionals: rest } = parse(
     argv,
     {
+      name: { type: "string" },
       template: { type: "string" },
       repo: { type: "string" },
       ref: { type: "string" },
@@ -168,6 +171,7 @@ export async function create(argv: string[], ctx: Ctx, backend: Backend): Promis
   if (backend.mode === "direct" && !spec?.image && !spec?.build) throw new UsageError("direct mode needs -f devcontainer.json or --image", createUsage);
 
   let env = await backend.create({
+    name: values.name,
     template: values.template,
     spec,
     repo: values.repo ? { url: values.repo, ...(values.ref ? { ref: values.ref } : {}) } : undefined,
@@ -189,7 +193,7 @@ List your environments and those shared with you, newest first.
   --template <name>   only environments from this template
   --provider <name>   only environments on this provider
   --label <k=v>       only environments with this label (repeatable)
-  --search <text>     a substring of the envId, a label or the template
+  --search <text>     a substring of the name, the envId, a label or the template
   --limit <n>         page size (default 50, max 200)
   --page-all          fetch every page (--json always does)
   --deleted           recently deleted environments instead (hangar recreate brings one back)
@@ -246,12 +250,12 @@ export async function list(argv: string[], ctx: Ctx, backend: Backend): Promise<
   ctx.out(
     values.deleted
       ? table(
-          ["env", "owner", "template", "deleted", "by"],
-          items.map((e) => [e.envId, e.owner, e.template ?? "-", e.deletedAt ? age(e.deletedAt) : "-", e.deletedReason === "ttl" ? "system (ttl)" : e.deletedReason === "gone" ? "system (provider)" : (e.deletedBy ?? "-")]),
+          ["name", "env", "owner", "template", "deleted", "by"],
+          items.map((e) => [e.name, e.envId, e.owner, e.template ?? "-", e.deletedAt ? age(e.deletedAt) : "-", e.deletedReason === "ttl" ? "system (ttl)" : e.deletedReason === "gone" ? "system (provider)" : (e.deletedBy ?? "-")]),
         )
       : table(
-          ["env", "state", "owner", "provider", "template", "age"],
-          items.map((e) => [e.envId, e.phase ? `${e.state} (${e.phase})` : e.state, e.owner, e.provider, e.template ?? "-", age(e.createdAt)]),
+          ["name", "env", "state", "owner", "provider", "template", "age"],
+          items.map((e) => [e.name, e.envId, e.phase ? `${e.state} (${e.phase})` : e.state, e.owner, e.provider, e.template ?? "-", age(e.createdAt)]),
         ),
   );
   if (cursor) ctx.err(`showing the first ${items.length}; --page-all lists every page\n`);
@@ -274,7 +278,7 @@ export async function recreate(argv: string[], ctx: Ctx, backend: Backend): Prom
   return 0;
 }
 
-export const statusUsage = `usage: hangar status <envId> [--json]\n`;
+export const statusUsage = `usage: hangar status <env> [--json]\n`;
 
 export async function status(argv: string[], ctx: Ctx, backend: Backend): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, statusUsage);
@@ -284,7 +288,7 @@ export async function status(argv: string[], ctx: Ctx, backend: Backend): Promis
   return 0;
 }
 
-export const eventsUsage = `usage: hangar events <envId> [--json]
+export const eventsUsage = `usage: hangar events <env> [--json]
 
 Stream status changes until the environment is deleted (Ctrl-C to stop). --json prints one JSON object per line.
 `;
@@ -307,7 +311,7 @@ export async function events(argv: string[], ctx: Ctx, backend: Backend): Promis
   return 0;
 }
 
-const lifecycleUsage = (verb: string) => `usage: hangar ${verb} <envId> [--wait] [--timeout <seconds>] [--json]\n`;
+const lifecycleUsage = (verb: string) => `usage: hangar ${verb} <env> [--wait] [--timeout <seconds>] [--json]\n`;
 export const startUsage = lifecycleUsage("start");
 export const stopUsage = lifecycleUsage("stop");
 
@@ -322,7 +326,7 @@ export async function lifecycle(verb: "start" | "stop", argv: string[], ctx: Ctx
   return 0;
 }
 
-export const deleteUsage = `usage: hangar delete <envId> [--keep-disk] [--json]\n`;
+export const deleteUsage = `usage: hangar delete <env> [--keep-disk] [--json]\n`;
 
 export async function remove(argv: string[], ctx: Ctx, backend: Backend): Promise<number> {
   const { values, positionals: rest } = parse(argv, { "keep-disk": { type: "boolean" }, json: { type: "boolean" } }, deleteUsage);
@@ -332,7 +336,7 @@ export async function remove(argv: string[], ctx: Ctx, backend: Backend): Promis
   return 0;
 }
 
-export const connectUsage = `usage: hangar connect <envId> [--json] [--runtime <name>] [--ssh [-- <ssh args…>]] [--open]
+export const connectUsage = `usage: hangar connect <env> [--json] [--runtime <name>] [--ssh [-- <ssh args…>]] [--open]
 
 Print the environment's endpoints.
 

@@ -4,6 +4,7 @@ import { applyEvent, filtersFrom, hasFilters, listQuery, matchesFilters } from "
 
 const env = (envId: string, extra: Partial<Environment> = {}): Environment => ({
   envId,
+  name: envId,
   owner: "alice",
   state: "ready",
   createdAt: "2026-05-01T09:00:00.000Z",

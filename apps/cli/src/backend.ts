@@ -17,6 +17,7 @@ import type { BrokerClient } from "./broker.ts";
 import { UsageError } from "./io.ts";
 
 export interface CreateInput {
+  name?: string | undefined;
   template?: string | undefined;
   spec?: Spec | undefined;
   repo?: { url: string; ref?: string } | undefined;
@@ -70,6 +71,7 @@ export function brokerBackend(client: BrokerClient): Backend {
     create: (input) =>
       client.json(OneEnvironment, "POST", "/v1/environments", {
         body: {
+          ...(input.name ? { name: input.name } : {}),
           requestId: randomUUID(),
           ...(input.template ? { template: input.template } : {}),
           ...(input.spec ? { spec: input.spec } : {}),
@@ -134,13 +136,15 @@ export interface DirectOptions {
 export function directBackend(options: DirectOptions): Backend {
   const client: ProviderClient = cliClient(options.command, { env: options.env as NodeJS.ProcessEnv });
   const owner = localOwner(options.env);
-  const toEnv = (status: Status): Environment => ({ ...status, provider: "direct", pauseLevels: [] });
+  // A provider on its own has no names: the envId stands in for one.
+  const toEnv = (status: Status): Environment => ({ ...status, name: status.envId, provider: "direct", pauseLevels: [] });
   const status = async (envId: string) => toEnv(await client.call("status", { envId }));
   return {
     mode: "direct",
     async create(input) {
       if (input.template) throw new UsageError("--template needs a broker; in direct mode pass -f devcontainer.json or --image");
       if (input.provider) throw new UsageError("--provider <name> selects a broker provider; in direct mode the provider is the command itself");
+      if (input.name) throw new UsageError("--name needs a broker: a provider on its own knows environments only by their envId");
       const hangar = {
         ...(input.repo ? { repo: input.repo } : {}),
         ...(input.runtimes.length ? { runtimes: input.runtimes.map((r) => (r.version ? `${r.name}@${r.version}` : r.name)) } : {}),

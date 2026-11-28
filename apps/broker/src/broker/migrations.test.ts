@@ -77,6 +77,10 @@ describe("migrations", () => {
     ]);
     expect((await db.query<{ reason: string }>("select reason from snapshots")).rows).toEqual([{ reason: "pause" }]);
     await expect(db.query("update environments set desired_state = 'stopped'")).rejects.toThrow();
+    // Environments from before names get one each, so the name is never empty.
+    const names = (await db.query<{ name: string }>("select name from environments order by env_id")).rows.map((r) => r.name);
+    expect(names).toEqual([expect.stringMatching(/^environment-[0-9a-f]{8}$/), expect.stringMatching(/^environment-[0-9a-f]{8}$/)]);
+    expect(new Set(names).size).toBe(2);
     await pg.close();
   });
 });

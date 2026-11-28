@@ -6,6 +6,7 @@ import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "./EnvHeal
 const NOW = Date.parse("2026-06-01T12:00:00Z");
 const env: Environment = {
   envId: "env-1",
+  name: "my-app",
   owner: "alice",
   state: "ready",
   createdAt: "2026-06-01T10:00:00Z",

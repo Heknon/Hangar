@@ -80,7 +80,7 @@ describe("direct mode against the memory provider", () => {
     expect(env1).toMatchObject({ state: "ready", owner: localOwner({}), labels: { team: "core" }, runtimes: [{ name: "t3-server" }], provider: "direct" });
 
     const list = await cli(["list"], { env });
-    expect(list.out).toMatch(new RegExp(`^ENV\\s+STATE\\s+OWNER\\s+PROVIDER\\s+TEMPLATE\\s+AGE\\n${env1.envId}\\s+ready\\s+${localOwner({})}\\s+direct\\s+-`));
+    expect(list.out).toMatch(new RegExp(`^NAME\\s+ENV\\s+STATE\\s+OWNER\\s+PROVIDER\\s+TEMPLATE\\s+AGE\\n${env1.envId}\\s+${env1.envId}\\s+ready\\s+${localOwner({})}\\s+direct\\s+-`));
     expect((await cli(["status", env1.envId], { env })).out).toMatch(/state\s+ready/);
 
     const connect = await cli(["connect", env1.envId, "--json"], { env });
@@ -97,7 +97,7 @@ describe("direct mode against the memory provider", () => {
     const env = { HANGAR_MEMORY_STATE: join(tempDir(), "state.json") };
     const created = await cli(["--provider", `${process.execPath} ${memoryBin}`, "create", "--image", "alpine:3.20"], { env });
     expect(created.code).toBe(0);
-    expect(created.out).toMatch(/^envId\s+env-\w+\nstate\s+\w+/);
+    expect(created.out).toMatch(/^name\s+env-\w+\nenvId\s+env-\w+\nstate\s+\w+/);
     expect(readFileSync(env.HANGAR_MEMORY_STATE, "utf8")).toContain(`"owner":"${localOwner({})}"`);
     const hello = await cli(["--provider", "x", "hello"], { env });
     expect(hello.err).toMatch(/^error usage: hello needs a broker/);

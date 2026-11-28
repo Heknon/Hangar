@@ -52,6 +52,7 @@ describe("SSE parser", () => {
 
 const env = (state: string) => ({
   envId: "env-1",
+  name: "my-app",
   owner: "alice",
   state,
   createdAt: "2026-11-27T10:00:00Z",

@@ -41,9 +41,28 @@ export const Template = z.object({
 });
 export type Template = z.infer<typeof Template>;
 
+/**
+ * An environment's name: unique per owner among environments that are not deleted, addressed by others as
+ * `owner/name`. Lowercase letters, digits and single hyphens, at most 39 characters, and never shaped like an
+ * envId (`env-…`), so a name and an id cannot be confused.
+ */
+export const EnvironmentName = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,38}$/, "a name is 1 to 39 lowercase letters, digits and hyphens, starting with a letter or digit")
+  .refine((name) => !name.includes("--"), "a name cannot contain --")
+  .refine((name) => !name.endsWith("-"), "a name cannot end with -")
+  .refine((name) => !name.startsWith("env-"), "a name cannot start with env-, which is how envIds start");
+export type EnvironmentName = z.infer<typeof EnvironmentName>;
+
+/** PATCH /v1/environments/{id}: rename. Share links use the envId, so they keep working. */
+export const RenameEnvironmentRequest = z.object({ name: EnvironmentName });
+export type RenameEnvironmentRequest = z.infer<typeof RenameEnvironmentRequest>;
+
 /** POST /v1/environments */
 export const CreateEnvironmentRequest = z.object({
   requestId: z.string().min(1).optional(),
+  /** Unique among the caller's environments; without one the broker picks one like `brisk-otter`. */
+  name: EnvironmentName.optional(),
   template: z.string().optional(),
   /** A spec supplied directly (e.g. a repo's devcontainer.json read by the harness). */
   spec: Spec.optional(),
@@ -59,6 +78,8 @@ export const CreateEnvironmentRequest = z.object({
 export type CreateEnvironmentRequest = z.input<typeof CreateEnvironmentRequest>;
 
 export const Environment = Status.extend({
+  /** Always set: given at create, or picked by the broker. Others address it as `owner/name`. */
+  name: z.string(),
   provider: z.string(),
   template: z.string().optional(),
   /** The repo it works on, when it has one: what people recognize it by. */
@@ -116,7 +137,7 @@ export const ListEnvironmentsQuery = z.object({
   template: z.string().min(1).optional(),
   provider: z.string().min(1).optional(),
   label: z.preprocess((v) => (typeof v === "string" ? [v] : v), z.array(z.string().regex(/^[^=]+=/, "label filters are key=value"))).default([]),
-  /** Substring of the envId, a label key or value, or the template. */
+  /** Substring of the name, the envId, a label key or value, or the template. */
   q: z.string().min(1).optional(),
   /** Everyone's environments (admins). */
   all: flag.default(false),

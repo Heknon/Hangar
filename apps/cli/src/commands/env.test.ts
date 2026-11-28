@@ -5,6 +5,7 @@ import { describe, lifecycleLine, renderEnvironment } from "./env.ts";
 const NOW = Date.parse("2026-06-01T12:00:00Z");
 const base: Environment = {
   envId: "env-1",
+  name: "my-app",
   owner: "alice",
   state: "ready",
   createdAt: "2026-06-01T10:00:00Z",
@@ -18,9 +19,9 @@ const base: Environment = {
 
 group("status output", () => {
   it("shows degraded, recovery and when the environment stops or is deleted", () => {
-    expect(describe({ ...base, phase: "degraded", message: "unhealthy runtime: t3-server" })).toBe("env-1  ready (degraded): unhealthy runtime: t3-server");
+    expect(describe({ ...base, phase: "degraded", message: "unhealthy runtime: t3-server" })).toBe("my-app  ready (degraded): unhealthy runtime: t3-server");
     const recovering = { ...base, state: "bootstrapping" as const, recovery: { attempt: 2, maxAttempts: 4, startedAt: base.createdAt, lastProblem: { code: "evicted" as const, message: "Evicted", retryable: true, since: base.createdAt } } };
-    expect(describe(recovering)).toBe("env-1  bootstrapping [restarting, attempt 2 of 4]");
+    expect(describe(recovering)).toBe("my-app  bootstrapping [restarting, attempt 2 of 4]");
     const spec = { customizations: { hangar: { lifecycle: { idleTimeout: "2h", ttl: "14d" } } } };
     expect(lifecycleLine({ ...base, spec }, NOW)).toBe("stops in 1h if idle; deleted in 14d if unused");
     expect(lifecycleLine({ ...base, state: "paused", spec }, NOW)).toBe("deleted in 14d if unused");
