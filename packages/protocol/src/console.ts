@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { UnmetField } from "./placement.ts";
+import { PlacementCapabilities, UnmetField } from "./placement.ts";
 
 /**
  * The broker's account and provider-management API, used by the web console (and the CLI).
@@ -88,6 +88,8 @@ export const ProviderView = ProviderSettings.extend({
   updatedAt: z.string().optional(),
   environments: z.number().int().default(0),
   lastTest: z.lazy(() => ProviderTestResult).optional(),
+  /** Where it can run environments (regions, architectures), when it answered quickly enough to say. */
+  placement: PlacementCapabilities.optional(),
 });
 export type ProviderView = z.infer<typeof ProviderView>;
 

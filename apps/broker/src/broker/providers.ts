@@ -23,6 +23,9 @@ export interface ResolvedProvider {
 /** A shared provider's view: the operator's config is not the console's business, so cluster settings are absent. */
 export type ProviderListItem = Omit<ProviderView, "namespace"> & { namespace?: string };
 
+/** How long the provider list waits for a provider's placement before listing it without. */
+const PLACEMENT_WAIT_MS = 1500;
+
 type Definition = Pick<ProviderRow, "kind" | "settings" | "auth">;
 
 export interface ProvidersOptions {
@@ -203,10 +206,22 @@ export class Providers {
   async list(user: Principal): Promise<ProviderListItem[]> {
     const counts = await this.#store.envCountsByProvider(user.id);
     const own = this.#enabled ? await this.#store.listProviders(user.id) : [];
-    return [
-      ...own.map((row) => this.#view(row, counts.get(`user/${row.owner}/${row.name}`) ?? 0)),
-      ...Object.keys(this.shared).map((name) => this.#sharedView(name, counts.get(`shared//${name}`) ?? 0)),
-    ];
+    return Promise.all([
+      ...own.map((row) => this.#placed(this.#view(row, counts.get(`user/${row.owner}/${row.name}`) ?? 0), () => this.#instance(row))),
+      ...Object.keys(this.shared).map((name) => this.#placed(this.#sharedView(name, counts.get(`shared//${name}`) ?? 0), () => this.shared[name]!)),
+    ]);
+  }
+
+  /**
+   * A provider's view with where it can run environments, from its (cached) capabilities, so a form can say
+   * so without waiting for a spec check. A provider slow or failing to answer is listed without it.
+   */
+  async #placed(view: ProviderListItem, client: () => ProviderClient): Promise<ProviderListItem> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), PLACEMENT_WAIT_MS)));
+    const capabilities = await Promise.race([Promise.resolve().then(() => this.capabilities(client())), late]).catch(() => undefined);
+    clearTimeout(timer);
+    return capabilities?.placement ? { ...view, placement: capabilities.placement } : view;
   }
 
   async get(user: Principal, name: string): Promise<ProviderListItem> {

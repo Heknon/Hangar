@@ -79,4 +79,12 @@ describe("checking a spec against the environment contract", () => {
     expect(us).toMatchObject({ ok: false, error: expect.stringContaining("could not reach this provider") });
     expect(JSON.stringify(body)).not.toContain("secret-host");
   });
+
+  it("lists each provider with where it can run, for a form to say before any check", async () => {
+    const t = await setup();
+    const { body } = await t.alice<{ items: { name: string; placement?: { regions: string[]; arch: string[] } }[] }>("GET", "/v1/providers");
+    expect(body.items.find((p) => p.name === "us")?.placement).toMatchObject({ regions: ["us-east", "use1"], arch: ["arm64"] });
+    expect(body.items.find((p) => p.name === "eu")?.placement).toMatchObject({ regions: ["eu-de"], arch: ["amd64"] });
+  });
 });
+
