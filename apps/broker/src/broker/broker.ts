@@ -53,7 +53,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
-import { createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, type Attributes, type Logger } from "@hangar/telemetry";
+import { createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -405,9 +405,10 @@ export class Broker {
           },
         },
       };
-      const resolved = resolveSpec({ defaults, template, repo: repoSpec, user: await this.store.getOverrides(user.id), request: requestLayer });
+      const overrides = await this.store.getOverrides(user.id);
+      const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults, template, repo: repoSpec, user: overrides, request: requestLayer }));
       const runtimes = this.#runtimes(resolved.spec);
-      const spec = checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes });
+      const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes }));
       specHashForAudit = specHash(spec);
 
       let restoreFrom: string | undefined;
@@ -443,7 +444,7 @@ export class Broker {
       if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
       const resolved = unstamp(row.spec, this.policy);
       const runtimes = this.#runtimes(resolved);
-      const spec = checkPolicy(resolved, this.policy, { user: user.id, runtimes });
+      const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
       specHashForAudit = specHash(spec);
       const created = await this.#provision(user, { provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
       return { result: this.#toEnvironment(created, { state: created.state }), envId: created.envId };
@@ -743,9 +744,11 @@ export class Broker {
     let out: SpecPreviewResponse;
     try {
       parsed = parseSpecText(request.source, "source");
-      const resolved = resolveSpec({ defaults: this.templates.operatorDefaults, template: { name: "(this template)", spec: parsed }, user: await this.store.getOverrides(user.id) });
+      const overrides = await this.store.getOverrides(user.id);
+      const source = parsed;
+      const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults: this.templates.operatorDefaults, template: { name: "(this template)", spec: source }, user: overrides }));
       delete resolved.spec.customizations.hangar.template;
-      const spec = checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes: this.#runtimes(resolved.spec) });
+      const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes: this.#runtimes(resolved.spec) }));
       out = { ok: true, resolved: spec, specHash: specHash(spec), unsupported: [], ...this.#previewExtras(spec) };
     } catch (error) {
       if (!(error instanceof HangarError) || !["invalid_spec", "locked_field", "policy_denied", "forbidden", "unsupported_field"].includes(error.code)) throw error;

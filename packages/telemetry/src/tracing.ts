@@ -132,6 +132,21 @@ export function withSpan<T>(name: string, options: SpanOptions, fn: (span: Span)
   });
 }
 
+/** `withSpan` for synchronous work (resolving a spec, checking policy): the span ends when `fn` returns or throws. */
+export function withSpanSync<T>(name: string, options: SpanOptions, fn: (span: Span) => T): T {
+  const parent = options.parent ?? context.active();
+  return tracer().startActiveSpan(name, { kind: options.kind ?? SpanKind.INTERNAL, ...(options.attributes ? { attributes: options.attributes } : {}) }, parent, (span) => {
+    try {
+      return fn(span);
+    } catch (error) {
+      failSpan(span, error);
+      throw error;
+    } finally {
+      span.end();
+    }
+  });
+}
+
 /**
  * Replaces each named async method of `target` with one that runs in a `<prefix> <method>` span,
  * attributes from `attributes(method, args)`. For services whose every entry point should be a span

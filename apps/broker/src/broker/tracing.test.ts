@@ -35,7 +35,7 @@ describe("broker tracing", () => {
     expect(server.parentSpanContext?.spanId).toBe(CALLER_SPAN);
     expect(server.attributes).toMatchObject({ "http.route": "/v1/environments", "http.response.status_code": 202, "hangar.user_id": pseudonym("alice") });
     const inTrace = spans.filter((span) => span.spanContext().traceId === CALLER_TRACE).map((span) => span.name);
-    expect(inTrace).toEqual(expect.arrayContaining(["POST /v1/environments", "db SELECT", "db INSERT", "provider create", "memory create"]));
+    expect(inTrace).toEqual(expect.arrayContaining(["POST /v1/environments", "resolve spec", "check policy", "db SELECT", "db INSERT", "provider create", "memory create"]));
     const call = spans.find((span) => span.name === "provider create")!;
     expect(call.attributes["hangar.provider"]).toBe("local");
     // The provider is told which trace the environment's bootstrap continues (providers put their own span in between), and where to send it.
