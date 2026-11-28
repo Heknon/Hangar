@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { inProcessClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { rawRequest, testBroker, TOKENS } from "../testkit.ts";
+
+describe("broker HTTP robustness", () => {
+  it("answers a request line that is not a path instead of crashing", async () => {
+    const t = await testBroker();
+    try {
+      for (const path of ["//", "//x", "/v1//environments"]) expect((await rawRequest(`${t.url}${path}`)).status, path).toBe(401);
+      expect((await rawRequest(`${t.url}//`, { headers: { authorization: `Bearer ${TOKENS.alice}` } })).status).toBe(404);
+      expect((await fetch(`${t.url}/healthz`)).status).toBe(200);
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("refuses a malformed percent-escape in the path with 400, not 500", async () => {
+    const t = await testBroker();
+    try {
+      const response = await rawRequest(`${t.url}/v1/templates/%E0%A4%A`, { headers: { authorization: `Bearer ${TOKENS.alice}` } });
+      expect(response.status).toBe(400);
+      expect(response.body).toContain("malformed percent-escape");
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("ends an event stream that fails after its headers went, and keeps serving", async () => {
+    const t = await testBroker({ providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) } });
+    try {
+      const alice = t.as(TOKENS.alice);
+      const { envId } = (await alice<{ envId: string }>("POST", "/v1/environments", { template: "default" })).body;
+      t.broker.watch = async () => {
+        throw new Error("the stream broke");
+      };
+      const response = await fetch(`${t.url}/v1/environments/${envId}/events`, { headers: { authorization: `Bearer ${TOKENS.alice}` } });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("");
+      expect((await alice("GET", `/v1/environments/${envId}`)).status).toBe(200);
+    } finally {
+      await t.close();
+    }
+  });
+});

@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
-import { addContext, addPersonal, addSecrets, context, contextFromCarrier, redactSecrets, SpanKind, withContext, withSpan, type Logger } from "@hangar/telemetry";
+import { addContext, addPersonal, addSecrets, context, contextFromCarrier, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
@@ -42,47 +42,27 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   return body;
 }
 
-/** Path segments that are part of a route, not something a user named. */
-const STATIC_SEGMENTS = new Set([
-  "v1", ".well-known", "hangar", "jwks.json", "healthz", "readyz", "metrics", "environment", "environments", "environments:resumable", "events",
-  "snapshots", "snapshot", "zones", "zones:kinds", "apps", "logs", "credentials", "forge-tokens", "me", "tokens", "overrides", "templates",
-  "catalog", "images", "providers", "providers:test", "forges", "oauth:start", "token", "oauth", "callback", "artifactory", "repositories",
-  "secrets", "network-profiles", "storage-volumes", "zone-requests", "hello", "specs:preview", "auth", "login", "logout", "internal", "activity",
-]);
-const ROUTE_VERBS = new Set(["start", "stop", "connect", "resume", "recreate", "resize", "extend", "touch", "approve", "deny", "copy", "test"]);
-
-/**
- * The route a path matched, with every segment a user or the system chose replaced by `{id}`: what
- * spans, logs and metrics carry instead of the raw path (`/v1/catalog/templates/{id}/{id}:copy`).
- */
-export function routeTemplate(path: string): string {
-  if (!isApiPath(path)) return "ui";
-  const segments = path.split("/").slice(1, 9);
-  return `/${segments
-    .map((segment) => {
-      if (STATIC_SEGMENTS.has(segment)) return segment;
-      const verb = segment.slice(segment.lastIndexOf(":") + 1);
-      return segment.includes(":") && ROUTE_VERBS.has(verb) ? `{id}:${verb}` : "{id}";
-    })
-    .join("/")}`;
-}
-
-/** The names a user chose in a path (a template, a provider, a credential), decoded; they stay out of this request's telemetry. */
-function pathNames(path: string): string[] {
-  return path
-    .split("/")
-    .filter((segment) => segment && !STATIC_SEGMENTS.has(segment))
-    .map((segment) => (segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment))
-    .flatMap((segment) => {
-      try {
-        return [segment, decodeURIComponent(segment)];
-      } catch {
-        return [segment];
-      }
-    });
-}
-
+/** Routes that are not worth a log line per request. */
 const QUIET_ROUTES = new Set(["/healthz", "/readyz", "/metrics", "ui"]);
+
+/** The request's URL; a request line that is not a path (`//`, `*`) still parses, as a path that matches no route. */
+function requestUrl(req: IncomingMessage): URL {
+  const raw = req.url ?? "/";
+  try {
+    return new URL(`http://broker${raw.startsWith("/") ? raw : `/${raw}`}`);
+  } catch {
+    return new URL("http://broker/");
+  }
+}
+
+/** A path segment decoded; a malformed escape is the caller's mistake, not a server error. */
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw new HangarError("invalid_spec", "the path has a malformed percent-escape");
+  }
+}
 
 /** A raw body, refused with 413 past `limit` bytes without reading the rest. */
 async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
@@ -130,6 +110,69 @@ function cookie(req: IncomingMessage, name: string): string | undefined {
 
 const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path === "/healthz" || path === "/readyz" || path === "/metrics";
 
+/** Every path the API answers that has no variable part. */
+const STATIC_PATHS = new Set([
+  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/metrics", "/v1/internal/activity", "/v1/environment/credentials",
+  "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
+  "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
+  "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
+  "/v1/specs:preview", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
+  "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials",
+]);
+/** Every route with variable parts, and its template. */
+const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
+  [ENV_ROUTE, (m) => `/v1/environments/{id}${m[2] ? `:${m[2]}` : m[3] ? `/${m[3]}` : ""}`],
+  [SNAPSHOT_ROUTE, () => "/v1/snapshots/{id}"],
+  [ENV_ZONE_ROUTE, (m) => `/v1/environment/zones${m[1] ? "/{id}" : ""}${m[2] ? `:${m[2]}` : m[3] ? `/${m[3]}` : ""}`],
+  [APP_ROUTE, (m) => `/v1/${m[1] ? "environments/{id}" : "environment"}/zones/{id}/apps${m[3] ? "/{id}" : ""}${m[4] ? "/logs" : ""}`],
+  [USER_ZONE_ROUTE, (m) => `/v1/environments/{id}/zones${m[2] ? "/{id}" : ""}${m[3] ? `:${m[3]}` : ""}`],
+  [ZONE_REQUEST_ROUTE, (m) => `/v1/zone-requests${m[1] ? `/{id}:${m[2]}` : ""}`],
+  [CREDENTIAL_ROUTE, () => "/v1/me/credentials/{id}"],
+  [TOKEN_ROUTE, () => "/v1/me/tokens/{id}"],
+  [TEMPLATE_ROUTE, () => "/v1/templates/{id}"],
+  [CATALOG_ROUTE, (m) => `/v1/catalog/templates/{id}/{id}${m[3] ?? ""}`],
+  [IMAGE_ROUTE, () => "/v1/images/{id}"],
+  [PROVIDER_ROUTE, (m) => `/v1/providers/{id}${m[2] ?? ""}`],
+  [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
+];
+
+/**
+ * The template of the route a path matches (`/v1/templates/{id}`): what spans, logs and metrics carry
+ * instead of the raw path, which holds names users chose. A path no route matches is `unmatched`, so
+ * junk requests cannot create new metric series; the console's files are `ui`.
+ */
+export function routeTemplate(path: string): string {
+  if (!isApiPath(path)) return "ui";
+  if (STATIC_PATHS.has(path)) return path;
+  for (const [pattern, template] of ROUTE_TEMPLATES) {
+    const match = pattern.exec(path);
+    if (match) return template(match);
+  }
+  return "unmatched";
+}
+
+/** Words that are part of routes, never something a user named. */
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
+
+/** The names a user chose in a path (a template, a provider, a credential), decoded; they stay out of this request's telemetry. */
+function pathNames(path: string): string[] {
+  return path
+    .split("/")
+    .filter((segment) => segment && !ROUTE_WORDS.has(segment))
+    .map((segment) => (segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment))
+    .flatMap((segment) => {
+      try {
+        return [segment, decodeURIComponent(segment)];
+      } catch {
+        return [segment];
+      }
+    });
+}
+
+/** Where a failed request's error code is kept for its log line, span and metric. */
+const ERROR_CODE = Symbol("hangar error code");
+type WithCode = ServerResponse & { [ERROR_CODE]?: string };
+
 /** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
 export function createBrokerHandler(broker: Broker, options: HttpOptions) {
   const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -137,11 +180,11 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const method = req.method ?? "GET";
       if (!app && method === "GET") return sendJson(res, 200, { items: await zones.apps(env, zoneId) });
       if (!app && method === "POST") return sendJson(res, 200, await zones.deploy(env, zoneId, await readJson(req), actor));
-      if (app && logs && method === "GET") return sendJson(res, 200, await zones.logs(env, zoneId, app, Number(new URL(req.url ?? "/", "http://x").searchParams.get("tail") ?? 200)));
+      if (app && logs && method === "GET") return sendJson(res, 200, await zones.logs(env, zoneId, app, Number(requestUrl(req).searchParams.get("tail") ?? 200)));
       if (app && !logs && method === "DELETE") return sendJson(res, 200, await zones.removeApp(env, zoneId, app, actor));
       throw new HangarError("not_found", `no route ${method} ${req.url}`);
     };
-    const url = new URL(req.url ?? "/", "http://broker");
+    const url = requestUrl(req);
     const path = url.pathname;
     const method = req.method ?? "GET";
 
@@ -203,7 +246,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (zoneId && verb === "touch" && method === "POST") return sendJson(res, 200, await zones.touch(env, zoneId, await readJson(req)));
       if (zoneId && !verb && !credentials && method === "GET") {
         // `?wait=25&state=pending`: answer once the zone is no longer in that state, or after `wait` seconds.
-        const query = new URL(req.url ?? "/", "http://x").searchParams;
+        const query = requestUrl(req).searchParams;
         const wait = Math.min(Number(query.get("wait") ?? 0) || 0, 30) * 1000;
         const from = query.get("state");
         let zone = await zones.get(env, zoneId);
@@ -246,12 +289,12 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "POST") return sendJson(res, 201, await accounts.createToken(user, await readJson(req)));
     }
     const token = TOKEN_ROUTE.exec(path);
-    if (token && method === "DELETE") return (await accounts.deleteToken(user, decodeURIComponent(token[1]!)), sendJson(res, 200, {}));
+    if (token && method === "DELETE") return (await accounts.deleteToken(user, decodeSegment(token[1]!)), sendJson(res, 200, {}));
 
     if (method === "GET" && path === "/v1/forges") return sendJson(res, 200, { items: await broker.forges.list(user) });
     const forge = FORGE_ROUTE.exec(path);
     if (forge) {
-      const host = decodeURIComponent(forge[1]!);
+      const host = decodeSegment(forge[1]!);
       if (method === "POST" && forge[2] === "/oauth:start") {
         const { authorizeUrl, browserNonce } = await broker.forges.startOAuth(user, host);
         const secure = broker.config.publicUrl.startsWith("https:") ? "; Secure" : "";
@@ -280,7 +323,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
     const template = TEMPLATE_ROUTE.exec(path);
     if (template) {
-      const name = decodeURIComponent(template[1]!);
+      const name = decodeSegment(template[1]!);
       if (method === "GET") return sendJson(res, 200, await templates.get(user, name));
       if (method === "PUT") return sendJson(res, 200, await templates.update(user, name, await readJson(req)));
       if (method === "DELETE") return (await templates.delete(user, name), sendJson(res, 200, {}));
@@ -288,7 +331,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/v1/catalog/templates") return sendJson(res, 200, await templates.catalog(user, Object.fromEntries(url.searchParams)));
     const listed = CATALOG_ROUTE.exec(path);
     if (listed) {
-      const [author, name] = [decodeURIComponent(listed[1]!), decodeURIComponent(listed[2]!)];
+      const [author, name] = [decodeSegment(listed[1]!), decodeSegment(listed[2]!)];
       if (method === "GET" && !listed[3]) return sendJson(res, 200, await templates.getPublic(user, author, name));
       if (method === "POST" && listed[3]) return sendJson(res, 201, await templates.copy(user, author, name, await readJson(req)));
     }
@@ -298,7 +341,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "POST") return sendJson(res, 201, await images.create(user, await readJson(req)));
     }
     const image = IMAGE_ROUTE.exec(path);
-    if (image && method === "DELETE") return (await images.delete(user, decodeURIComponent(image[1]!)), sendJson(res, 200, {}));
+    if (image && method === "DELETE") return (await images.delete(user, decodeSegment(image[1]!)), sendJson(res, 200, {}));
 
     if (path === "/v1/providers") {
       if (method === "GET") return sendJson(res, 200, { items: await providers.list(user) });
@@ -307,7 +350,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "POST" && path === "/v1/providers:test") return sendJson(res, 200, await providers.testInput(user, await readJson(req)));
     const provider = PROVIDER_ROUTE.exec(path);
     if (provider) {
-      const name = decodeURIComponent(provider[1]!);
+      const name = decodeSegment(provider[1]!);
       if (method === "POST" && provider[2]) return sendJson(res, 200, await providers.test(user, name, await readJson(req)));
       if (method === "GET" && !provider[2]) return sendJson(res, 200, await providers.get(user, name));
       if (method === "PUT" && !provider[2]) return sendJson(res, 200, await providers.update(user, name, await readJson(req)));
@@ -330,14 +373,14 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/v1/me/credentials") return sendJson(res, 200, { items: (await broker.credentialNames(user)).map((name) => ({ name })) });
     const credential = CREDENTIAL_ROUTE.exec(path);
     if (credential) {
-      const name = decodeURIComponent(credential[1]!);
+      const name = decodeSegment(credential[1]!);
       if (method === "PUT") return (await broker.putCredential(user, name, await readJson(req)), sendJson(res, 200, { name }));
       if (method === "DELETE") return (await broker.deleteCredential(user, name), sendJson(res, 200, { name }));
     }
 
     const env = ENV_ROUTE.exec(path);
     if (env) {
-      const envId = decodeURIComponent(env[1]!);
+      const envId = decodeSegment(env[1]!);
       const [, , action, sub] = env;
       const events = sub === "events" ? sub : undefined;
       if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
@@ -354,24 +397,24 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       }
     }
     if (appRoute && appRoute[1]) {
-      const env = await broker.zoneEnvForUser(user, decodeURIComponent(appRoute[1]));
+      const env = await broker.zoneEnvForUser(user, decodeSegment(appRoute[1]));
       return appRoutes(broker.zones, env, appRoute[2]!, appRoute[3], appRoute[4], user.id);
     }
     const userZone = USER_ZONE_ROUTE.exec(path);
     if (userZone) {
       const [, envId, zoneId, zoneAction] = userZone;
-      if (!zoneId && method === "GET") return sendJson(res, 200, { items: await broker.listZones(user, decodeURIComponent(envId!)) });
-      if (zoneId && !zoneAction && method === "DELETE") return sendJson(res, 200, await broker.releaseZone(user, decodeURIComponent(envId!), zoneId));
-      if (zoneId && zoneAction && method === "POST") return sendJson(res, 200, await broker.zoneAction(user, decodeURIComponent(envId!), zoneId, zoneAction as "extend" | "touch", await readJson(req)));
+      if (!zoneId && method === "GET") return sendJson(res, 200, { items: await broker.listZones(user, decodeSegment(envId!)) });
+      if (zoneId && !zoneAction && method === "DELETE") return sendJson(res, 200, await broker.releaseZone(user, decodeSegment(envId!), zoneId));
+      if (zoneId && zoneAction && method === "POST") return sendJson(res, 200, await broker.zoneAction(user, decodeSegment(envId!), zoneId, zoneAction as "extend" | "touch", await readJson(req)));
     }
     const zoneRequest = ZONE_REQUEST_ROUTE.exec(path);
     if (zoneRequest) {
       const [, requestId, decision] = zoneRequest;
       if (!requestId && method === "GET") return sendJson(res, 200, await broker.zoneApprovals(user));
-      if (requestId && method === "POST") return sendJson(res, 200, await broker.decideZoneRequest(user, decodeURIComponent(requestId), decision === "approve", await readJson(req)));
+      if (requestId && method === "POST") return sendJson(res, 200, await broker.decideZoneRequest(user, decodeSegment(requestId), decision === "approve", await readJson(req)));
     }
     const snapshot = SNAPSHOT_ROUTE.exec(path);
-    if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeURIComponent(snapshot[1]!)), sendJson(res, 200, {}));
+    if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!)), sendJson(res, 200, {}));
     throw new HangarError("not_found", `no route ${method} ${path}`);
   };
 
@@ -397,57 +440,72 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     try {
       await route(req, res);
     } catch (cause) {
-      const error = HangarError.wrap(cause);
-      const retryAfter = (cause as { retryAfterSeconds?: unknown }).retryAfterSeconds;
-      const status = (cause as { statusOverride?: number }).statusOverride ?? error.httpStatus;
-      if (status >= 500) logger.error("Request failed", { code: error.code, error });
-      res.setHeader("x-hangar-error-code", error.code);
-      // The caller sees its own names in the message, but never a secret.
-      const body = { ...error.toBody(), message: redactSecrets(error.message) };
-      if (res.headersSent) res.end();
-      else sendJson(res, status, { error: body }, typeof retryAfter === "number" ? { "retry-after": String(retryAfter) } : {});
+      fail(res, cause);
     }
+  };
+
+  /** The error response; after the headers have gone (an event stream), only the end of the response. */
+  const fail = (res: ServerResponse, cause: unknown) => {
+    const error = HangarError.wrap(cause);
+    const retryAfter = (cause as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+    const status = (cause as { statusOverride?: number }).statusOverride ?? error.httpStatus;
+    (res as WithCode)[ERROR_CODE] = error.code;
+    if (status >= 500) logger.error("Request failed", { code: error.code, error });
+    if (res.headersSent) {
+      res.end();
+      return;
+    }
+    // The caller sees the names it chose in the message, but never a secret: the deployment's, or its own.
+    const body = { ...error.toBody(), message: redactSecrets(error.message) };
+    res.setHeader("x-hangar-error-code", error.code);
+    sendJson(res, status, { error: body }, typeof retryAfter === "number" ? { "retry-after": String(retryAfter) } : {});
   };
 
   /**
    * Every request is a server span (continuing the caller's traceparent) with a request id, logged on
    * completion by route template, never by raw path: names users chose appear in paths.
    */
-  return (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const path = new URL(req.url ?? "/", "http://broker").pathname;
-    const method = req.method ?? "GET";
-    const route = routeTemplate(path);
-    const requestId = randomUUID();
-    res.setHeader("x-request-id", requestId);
-    const chosen = [...pathNames(path), typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined];
-    const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
-    const traceparent = header("traceparent");
-    const tracestate = header("tracestate");
-    const caller = contextFromCarrier({ ...(traceparent ? { traceparent } : {}), ...(tracestate ? { tracestate } : {}) });
-    const started = performance.now();
-    return context.with(caller, () =>
-      withContext({ request_id: requestId }, () => {
-        addPersonal(chosen);
-        return withSpan(`${method} ${route}`, { kind: SpanKind.SERVER, attributes: { "http.request.method": method, "http.route": route, "hangar.request_id": requestId } }, async (span) => {
-          const errorCode = () => {
-            const code = res.getHeader("x-hangar-error-code");
-            return typeof code === "string" ? code : undefined;
-          };
-          // "close" fires for every response, including event streams the client hangs up on.
-          res.once("close", () => {
-            const seconds = (performance.now() - started) / 1000;
-            if (route !== "ui") broker.metrics.httpDuration.record(seconds, { route, method, status_class: statusClass(res.statusCode), code: errorCode() ?? "ok" });
-            if (QUIET_ROUTES.has(route)) return;
-            const code = errorCode();
-            logger.info("Request", { method, route, status: res.statusCode, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: req.socket.remoteAddress });
-          });
-          await handle(req, res);
-          span.setAttribute("http.response.status_code", res.statusCode);
-          const code = errorCode();
-          if (code) span.setAttribute("error.type", code);
-        });
-      }),
-    );
+  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    try {
+      const method = (req.method ?? "GET").slice(0, 16);
+      const route = routeTemplate(requestUrl(req).pathname);
+      const requestId = randomUUID();
+      res.setHeader("x-request-id", requestId);
+      const chosen = [...pathNames(requestUrl(req).pathname), typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined];
+      const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
+      const traceparent = header("traceparent");
+      const tracestate = header("tracestate");
+      const caller = contextFromCarrier({ ...(traceparent ? { traceparent } : {}), ...(tracestate ? { tracestate } : {}) });
+      const started = performance.now();
+      // "close" fires for every response, including event streams the client hangs up on.
+      res.once("close", () => {
+        const code = (res as WithCode)[ERROR_CODE];
+        if (route !== "ui") broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method, status_class: statusClass(res.statusCode), code: code ?? "ok" });
+        if (QUIET_ROUTES.has(route)) return;
+        context.with(caller, () => withContext({ request_id: requestId }, () => logger.info("Request", { method, route, status: res.statusCode, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: req.socket.remoteAddress })));
+      });
+      await context.with(caller, () =>
+        withContext({ request_id: requestId }, () => {
+          addPersonal(chosen);
+          // An event stream lives as long as the client watches: it gets no span, and its polls none either.
+          return route.endsWith("/events")
+            ? withoutTracing(() => handle(req, res))
+            : withSpan(`${method} ${route}`, { kind: SpanKind.SERVER, attributes: { "http.request.method": method, "http.route": route, "hangar.request_id": requestId } }, async (span) => {
+                await handle(req, res);
+                span.setAttribute("http.response.status_code", res.statusCode);
+                const code = (res as WithCode)[ERROR_CODE];
+                if (code) span.setAttribute("error.type", code);
+              });
+        }),
+      );
+    } catch (cause) {
+      // Nothing a request does may take the process down.
+      try {
+        fail(res, cause);
+      } catch {
+        res.destroy();
+      }
+    }
   };
 }
 
@@ -496,5 +554,10 @@ export function listen(server: Server, port: number, host: string): Promise<Serv
 
 export function createBrokerServer(broker: Broker, options: HttpOptions): Server {
   const handler = createBrokerHandler(broker, options);
-  return createServer((req, res) => void handler(req, res));
+  return createServer((req, res) =>
+    handler(req, res).catch(() => {
+      if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" }).end('{"error":{"code":"internal","message":"the request failed","retryable":true}}');
+      else res.end();
+    }),
+  );
 }
