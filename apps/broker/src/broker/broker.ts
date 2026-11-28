@@ -246,7 +246,7 @@ export class Broker {
     this.logger = options.logger ?? createLogger({ service: "hangar-broker" });
     this.#now = options.now ?? Date.now;
     this.#env = options.env ?? process.env;
-    const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, onDrop: () => this.metrics.auditDropped.add(1), ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#audit = sinks.log;
     this.#closeAudit = sinks.close;
     this.metrics = brokerMetrics({ env: this.#env, db: store.db });

@@ -260,8 +260,8 @@ export const BrokerConfig = z.strictObject({
             z.strictObject({ kind: z.literal("file"), path: z.string().optional() }),
             /** Each entry POSTed as JSON, with a bearer token from `tokenEnv` when set. */
             z.strictObject({ kind: z.literal("http"), url: z.url(), tokenEnv: z.string().optional() }),
-            /** OTLP log records; `endpoint` defaults to OTEL_EXPORTER_OTLP_ENDPOINT. */
-            z.strictObject({ kind: z.literal("otlp"), endpoint: z.url().optional() }),
+            /** OTLP log records, to this endpoint only: never the telemetry collector by default. */
+            z.strictObject({ kind: z.literal("otlp"), endpoint: z.url({ protocol: /^https?$/ }) }),
           ]),
         )
         .default([]),

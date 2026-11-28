@@ -34,6 +34,61 @@ export function fileAuditLog(path: string): AuditLog {
  */
 const withoutSecrets = (entry: AuditEntry): AuditEntry => ({ ...entry, action: redactSecrets(entry.action), result: redactSecrets(entry.result) });
 
+/** Entries the HTTP sink holds while its receiver is slow or down; past this the oldest go first. */
+const HTTP_QUEUE_LIMIT = 1000;
+const HTTP_RETRY_DELAYS_MS = [1000, 5000, 30_000];
+
+/**
+ * POSTs entries one by one, in order, retrying each with backoff. The queue is bounded: when it is
+ * full the oldest entry is dropped and counted (`onDrop`), so a dead receiver cannot grow the broker.
+ */
+function httpAuditSink(url: string, token: string | undefined, options: { logger: Logger; fetch: typeof fetch; onDrop: () => void; retryDelaysMs?: number[] }) {
+  const queue: AuditEntry[] = [];
+  let draining: Promise<void> | undefined;
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms).unref());
+  const send = async (entry: AuditEntry) => {
+    const delays = options.retryDelaysMs ?? HTTP_RETRY_DELAYS_MS;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await options.fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify(entry),
+          signal: AbortSignal.timeout(10_000),
+        });
+        await response.arrayBuffer().catch(() => undefined);
+        if (response.ok) return;
+        if (response.status < 500 && response.status !== 429) {
+          options.logger.warn("The audit HTTP sink refused an entry, so it is not sent again; check the receiver", { status: response.status });
+          return;
+        }
+      } catch (error) {
+        if (attempt >= delays.length) options.logger.warn("The audit HTTP sink is unreachable; the entry is only in the other sinks", { error });
+      }
+      if (attempt >= delays.length) return;
+      await sleep(delays[attempt]!);
+    }
+  };
+  const drain = async () => {
+    while (queue.length) await send(queue.shift()!);
+    draining = undefined;
+  };
+  return {
+    write(entry: AuditEntry) {
+      if (queue.length >= HTTP_QUEUE_LIMIT) {
+        queue.shift();
+        options.onDrop();
+      }
+      queue.push(entry);
+      draining ??= drain();
+    },
+    /** Sends what is queued, for at most five seconds. */
+    async close() {
+      await Promise.race([draining, sleep(5000)]);
+    },
+  };
+}
+
 export interface AuditSinks {
   log: AuditLog;
   /** Sends what is still queued (HTTP, OTLP). */
@@ -45,7 +100,7 @@ export interface AuditSinks {
  * `audit.sinks` names (none by default). It is not telemetry: entries carry real user ids, so they never
  * go through the log or trace pipelines, and telemetry never carries them. Secrets are removed either way.
  */
-export function auditSinks(config: BrokerConfig, options: { env?: NodeJS.ProcessEnv; logger: Logger; fetch?: typeof fetch }): AuditSinks {
+export function auditSinks(config: BrokerConfig, options: { env?: NodeJS.ProcessEnv; logger: Logger; fetch?: typeof fetch; onDrop?: () => void; retryDelaysMs?: number[] }): AuditSinks {
   const env = options.env ?? process.env;
   const fetchImpl = options.fetch ?? fetch;
   const writers: AuditLog[] = [];
@@ -55,27 +110,12 @@ export function auditSinks(config: BrokerConfig, options: { env?: NodeJS.Process
       writers.push(fileAuditLog(sink.path ?? join(config.dataDir, "audit.jsonl")));
     } else if (sink.kind === "http") {
       const token = sink.tokenEnv ? env[sink.tokenEnv] : undefined;
-      const inFlight = new Set<Promise<void>>();
-      writers.push((entry) => {
-        const sent = fetchImpl(sink.url, {
-          method: "POST",
-          headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify(entry),
-          signal: AbortSignal.timeout(10_000),
-        }).then(
-          (response) => {
-            if (!response.ok) options.logger.warn("The audit HTTP sink refused an entry; check audit.sinks and the receiver", { status: response.status });
-          },
-          (error: unknown) => options.logger.warn("The audit HTTP sink is unreachable; the entry is in the other sinks only", { error }),
-        );
-        const tracked = sent.finally(() => inFlight.delete(tracked));
-        inFlight.add(tracked);
-      });
-      closers.push(async () => void (await Promise.all(inFlight)));
+      const http = httpAuditSink(sink.url, token, { logger: options.logger, fetch: fetchImpl, onDrop: options.onDrop ?? (() => {}), ...(options.retryDelaysMs ? { retryDelaysMs: options.retryDelaysMs } : {}) });
+      writers.push((entry) => http.write(entry));
+      closers.push(() => http.close());
     } else {
-      const endpoint = sink.endpoint ?? env.OTEL_EXPORTER_OTLP_ENDPOINT;
-      if (!endpoint) throw new HangarError("invalid_spec", "audit.sinks has an otlp sink without an endpoint: set its endpoint or OTEL_EXPORTER_OTLP_ENDPOINT", { path: "audit.sinks" });
-      const records = otlpRecordSink({ service: "hangar-broker", endpoint });
+      // Its own endpoint only: the audit trail never goes to the telemetry collector by default.
+      const records = otlpRecordSink({ service: "hangar-broker", endpoint: sink.endpoint });
       writers.push((entry) => records.emit("hangar.audit", Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== null && value !== undefined)) as Record<string, string | number>));
       closers.push(() => records.shutdown());
     }
