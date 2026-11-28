@@ -81,6 +81,18 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
     expect(results.filter((r) => !r.ok)).toEqual([]);
   });
 
+  it("meets the environment contract restricted, as an assigned uid with no passwd entry", { timeout: 600_000 }, async () => {
+    // As OpenShift's restricted SCC or PSA restricted run it: no root anywhere, uid 1000 unknown to the image.
+    const placed = inProcessClient(kubernetesProvider({ config: { ...config, region: "eu-de", architectures: ["amd64"], restricted: true, runAsUser: 1000 }, client: kube }));
+    const contractSpec = resolveSpec({ defaults: { image, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } } }).spec;
+    const exec = async (envId: string, argv: string[]) => {
+      const result = await kube.exec(namespace, `hangar-${envId}`, "workspace", argv);
+      return { code: result.exitCode, stdout: result.stdout };
+    };
+    const results = await runContractConformance(placed, { spec: contractSpec, exec, user: { uid: 1000 }, timeoutMs: 300_000, log });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+  });
+
   /** A namespace the provider is admin of (and nothing else), shared with a team's own objects. */
   const fixed = process.env.HANGAR_K8S_REAL_FIXED_NAMESPACE;
   it.runIf(!!fixed)("zones: apps deployed through Hangar, read-and-debug credentials, and release removes exactly the apps", { timeout: 300_000 }, async () => {

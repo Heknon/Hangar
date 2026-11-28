@@ -346,9 +346,13 @@ reasons.
 
 **Inside.** create and resume carry `context` (the environment's name and the Hangar URL it can reach);
 providers add the region they picked and write it to inputs.json. Bootstrap gives hooks, runtimes and login
-shells (`/etc/profile.d/hangar.sh` when root) `HANGAR_ENV_ID`, `HANGAR_ENV_NAME`, `HANGAR_OWNER`,
-`HANGAR_URL`, `HANGAR_REGION` (empty when the provider names none) and `TZ=UTC` unless the spec sets `TZ`;
-nothing names the provider. `HANGAR_NETWORKS` comes with environment networks (phase 4b). A rename reaches
+shells `HANGAR_ENV_ID`, `HANGAR_ENV_NAME`, `HANGAR_OWNER`, `HANGAR_URL`, `HANGAR_REGION` (empty when the
+provider names none) and `TZ=UTC` unless the spec or the image's own `ENV TZ` sets `TZ`; nothing names the
+provider. They go over the spec's env layers: `TZ` is the only one a template may choose. Login shells read
+them from `/etc/profile.d/hangar.sh` when init is root, else from `/run/hangar/profile.sh`, which the user's
+`~/.profile` (and bash's `~/.bash_profile` or `~/.bash_login` when there) includes; every value is
+single-quoted and a key sh cannot export is left out. Without root and without a passwd entry for its uid
+(a platform-assigned uid), init takes the uid, `$HOME` (or `/tmp`) and the spec's `remoteUser` as the name. `HANGAR_NETWORKS` comes with environment networks (phase 4b). A rename reaches
 `HANGAR_ENV_NAME` at the next resume. A provider that wraps another (ssh over docker) tells the environment its
 own envId, the one gateway tokens name. User and paths: `remoteUser` (uid 1000 when bootstrap creates it),
 home `/home/<user>`, the workspace at `workspaceFolder`, all writable and the same after a pause.
@@ -356,9 +360,12 @@ home `/home/<user>`, the workspace at `workspaceFolder`, all writable and the sa
 **Conformance.** `runContractConformance` checks it on one provider: it refuses an architecture, capacity and
 region it cannot meet, before create and leaving nothing behind; it reports where it placed what it can; and
 where the test can run a command inside, a `postStartCommand` records what user code sees (user, uid, home,
-working directory, writability, the variables) and every item is compared, after create and again after a
-pause and resume, with `uname -m` against the reported architecture. `pnpm check` runs it on memory (from
-outside), docker and ssh with the real bundle; the k3s real-cluster test runs it on kubernetes.
+working directory, writability, the variables) and every item is compared, the variables also against a
+login shell started as the user from an empty environment and against the echo runtime's
+`/proc/<pid>/environ`, after create and again after a pause and resume, with `uname -m` against the
+reported architecture. `pnpm check` runs it on memory (from
+outside), docker and ssh with the real bundle; the k3s real-cluster test runs it on kubernetes, as root and
+restricted (uid 1000 with no passwd entry).
 
 ## Storage volumes
 

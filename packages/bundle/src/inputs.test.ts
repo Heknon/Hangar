@@ -118,4 +118,27 @@ describe("the environment contract's variables", () => {
     expect(contractEnv(ownTz)).toEqual({ HANGAR_ENV_ID: "env-1", HANGAR_ENV_NAME: "", HANGAR_OWNER: "alice", HANGAR_URL: "", HANGAR_REGION: "" });
     expect(personalNames(parseInputs(JSON.stringify({ ...base, context: { name: "secret-project" } })))).toContain("secret-project");
   });
+
+  it("go over the spec's layers; only TZ is the template's to choose, and an image's own TZ is kept", async () => {
+    const { baseEnv } = await import("./bootstrap.ts");
+    const user = { name: "dev", uid: 1000, gid: 1000, home: "/home/dev", shell: "/bin/sh" };
+    const inputs = parseInputs(
+      JSON.stringify({
+        ...base,
+        context: { name: "my-app", url: "https://hangar.test", region: "eu-de" },
+        spec: { image: "debian", containerEnv: { HANGAR_ENV_ID: "spoofed", TZ: "Europe/Berlin" }, remoteEnv: { HANGAR_REGION: null, HANGAR_URL: "http://elsewhere" } },
+      }),
+    );
+    expect(baseEnv(inputs, { HANGAR_OWNER: "image", PATH: "/usr/bin" }, user)).toMatchObject({
+      HANGAR_ENV_ID: "env-1",
+      HANGAR_ENV_NAME: "my-app",
+      HANGAR_OWNER: "alice",
+      HANGAR_URL: "https://hangar.test",
+      HANGAR_REGION: "eu-de",
+      TZ: "Europe/Berlin",
+    });
+    const plain = parseInputs(JSON.stringify(base));
+    expect(baseEnv(plain, { TZ: "Asia/Tokyo" }, user).TZ).toBe("Asia/Tokyo");
+    expect(baseEnv(plain, {}, user).TZ).toBe("UTC");
+  });
 });

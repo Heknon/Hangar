@@ -10,11 +10,15 @@ export type ContractExec = (envId: string, argv: string[]) => Promise<{ code: nu
 export interface ContractOptions {
   /** A resolved spec whose image has /bin/sh; its remoteUser should not be root. */
   spec: ResolvedSpec;
+  /** Default the bundle's echo runtime, whose process environment is checked against the hook's. */
   runtimes?: RuntimeRequest[];
   /** How to run a command in the environment; without it only the checks from outside run (memory). */
   exec?: ContractExec;
-  /** The user the environment runs as, when the platform assigns one (OpenShift restricted); default the spec's remoteUser with uid 1000. */
-  user?: { name: string; uid?: number };
+  /**
+   * The user the environment runs as, when the platform assigns one (OpenShift restricted, a pod's
+   * runAsUser; no name when the uid has no passwd entry); default the spec's remoteUser with uid 1000.
+   */
+  user?: { name?: string; uid?: number };
   timeoutMs?: number;
   log?: (line: string) => void;
 }
@@ -31,6 +35,33 @@ const HOOK = [
   `touch "$HOME/.hangar-contract-w" && touch ./.hangar-contract-w && echo "writable=yes"`,
   `env | grep -E '^(HANGAR_[A-Z_]+|TZ)=' | grep -vE '^HANGAR_(ASSERTION|ACTIVITY|ACCESS|HOME|NODE|T3|INPUTS|PKG)' | sort; } > "$f.tmp" && mv "$f.tmp" "$f"`,
 ].join("; ");
+
+/** The contract's own variables: what a login shell and a runtime must see exactly as a hook does. */
+const CONTRACT_VARS = ["HANGAR_ENV_ID", "HANGAR_ENV_NAME", "HANGAR_OWNER", "HANGAR_URL", "HANGAR_REGION", "TZ"];
+
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/**
+ * Run `command` as the environment's user: directly when the exec already runs as them (a platform's
+ * assigned uid), else through su from root. `login` starts from an empty environment, as sshd does.
+ */
+const asUser = (user: { name?: string; uid?: number } | undefined, command: string, login: boolean) => {
+  const self = user?.uid !== undefined ? `[ "$(id -u)" = "${user.uid}" ]` : `[ "$(id -un)" = ${quote(user?.name ?? "root")} ]`;
+  const direct = login ? `exec env -i HOME="$HOME" PATH=/usr/bin:/bin sh -lc ${quote(command)}` : command;
+  const su = login
+    ? `exec env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin su - ${quote(user?.name ?? "root")} -s /bin/sh -c ${quote(command)}`
+    : `exec su ${quote(user?.name ?? "root")} -s /bin/sh -c ${quote(command)}`;
+  return `if ${self}; then ${direct}; else ${su}; fi`;
+};
+
+/**
+ * The environment of the first process a runtime started (HANGAR_RUNTIME is set for runtimes only), read
+ * as its user: root without CAP_SYS_PTRACE cannot read another uid's.
+ */
+const RUNTIME_ENV = `for f in /proc/[0-9]*/environ; do if tr '\\0' '\\n' < "$f" 2>/dev/null | grep -qx 'HANGAR_RUNTIME=echo'; then tr '\\0' '\\n' < "$f"; exit 0; fi; done; exit 3`;
+
+const parseEnv = (text: string) =>
+  Object.fromEntries(text.split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
 
 const ARCH: Record<string, Arch> = { x86_64: "amd64", amd64: "amd64", aarch64: "arm64", arm64: "arm64" };
 
@@ -72,7 +103,7 @@ export async function runContractConformance(client: ProviderClient, options: Co
     spec,
     specHash: specHash(spec),
     labels: { "hangar.dev/conformance": "contract" },
-    runtimes: options.runtimes ?? [],
+    runtimes: options.runtimes ?? [{ name: "echo" }],
     context: { name: "contract-check", url: "https://hangar.conformance.invalid" },
   });
   const refused = async (what: string, spec: ResolvedSpec, path: string) => {
@@ -102,7 +133,8 @@ export async function runContractConformance(client: ProviderClient, options: Co
     capacity: "spot-with-fallback" as const,
   };
   const user = options.user ?? (options.spec.remoteUser ? { name: options.spec.remoteUser, uid: 1000 } : undefined);
-  const home = user && user.name !== "root" ? `/home/${user.name}` : "/root";
+  const userName = user?.name ?? options.spec.remoteUser;
+  const home = userName && userName !== "root" ? `/home/${userName}` : "/root";
   const spec = withHangar(wanted, { postStartCommand: HOOK });
 
   await step("creates with what it can meet, and reports where it placed it", async () => {
@@ -119,7 +151,25 @@ export async function runContractConformance(client: ProviderClient, options: Co
   const report = async () => {
     const { code, stdout } = await exec!(envId, ["/bin/sh", "-c", `cat ${home}/${REPORT}`]);
     if (code !== 0) throw new Error(`no contract report at ${home}/${REPORT} (exit ${code})`);
-    return Object.fromEntries(stdout.split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+    return parseEnv(stdout);
+  };
+  /** A login shell and a runtime see the contract's variables exactly as the hook did. */
+  const sameEverywhere = async (when: string, seen: Record<string, string>) => {
+    const views: [string, string[]][] = [
+      ["a login shell", ["/bin/sh", "-c", asUser(user, "env", true)]],
+      ...((options.runtimes ?? [{ name: "echo" }]).some((runtime) => runtime.name === "echo") ? [["the echo runtime", ["/bin/sh", "-c", asUser(user, RUNTIME_ENV, false)]] as [string, string[]]] : []),
+    ];
+    const wrong: string[] = [];
+    for (const [who, argv] of views) {
+      const { code, stdout } = await exec!(envId, argv);
+      if (code !== 0) {
+        wrong.push(`${who}: could not read its environment (exit ${code})`);
+        continue;
+      }
+      const env = parseEnv(stdout);
+      for (const key of CONTRACT_VARS) if (env[key] !== seen[key]) wrong.push(`${who} has ${key} ${env[key] === undefined ? "unset" : JSON.stringify(env[key])}, a hook ${JSON.stringify(seen[key] ?? "")}`);
+    }
+    if (wrong.length) throw new Error(`${when}: ${wrong.join("; ")}`);
   };
   const checkInside = async (when: string) => {
     const seen = await report();
@@ -134,16 +184,18 @@ export async function runContractConformance(client: ProviderClient, options: Co
       home,
       pwd: options.spec.workspaceFolder ?? "/workspace",
       writable: "yes",
-      ...(user ? { user: user.name, ...(user.uid === undefined ? {} : { uid: String(user.uid) }) } : {}),
+      ...(user?.name ? { user: user.name } : {}),
+      ...(user?.uid === undefined ? {} : { uid: String(user.uid) }),
     };
     const wrong = Object.entries(expected).filter(([key, value]) => seen[key] !== value).map(([key, value]) => `${key} is ${seen[key] === undefined ? "unset" : JSON.stringify(seen[key])}, not ${JSON.stringify(value)}`);
     const naming = Object.keys(seen).filter((key) => key.startsWith("HANGAR_") && !(key in expected) && /PROVIDER|DOCKER|KUBERNETES|SSH|DEVPOD|MEMORY/.test(key));
     if (naming.length) wrong.push(`variables name the provider: ${naming.join(", ")}`);
     if (wrong.length) throw new Error(`${when}: ${wrong.join("; ")}`);
+    await sameEverywhere(when, seen);
   };
 
   if (exec) {
-    await step("inside, the user, paths and variables are the contract's", () => checkInside("after create"));
+    await step("inside, the user, paths and variables are the contract's, in hooks, login shells and runtimes", () => checkInside("after create"));
     await step("inside, the architecture is the one it reports", async () => {
       const { stdout } = await exec(envId, ["uname", "-m"]);
       const arch = ARCH[stdout.trim()];

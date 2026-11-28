@@ -40,6 +40,6 @@ describe.skipIf(!dockerOk)("docker provider and the environment contract, from i
     };
     const results = await runContractConformance(inProcessClient(provider), { spec, exec, timeoutMs: 120_000, log: (line) => process.stdout.write(`  ${line}\n`) });
     expect(results.filter((r) => !r.ok)).toEqual([]);
-    expect(results.map((r) => r.name)).toContain("inside, the user, paths and variables are the contract's");
+    expect(results.map((r) => r.name)).toContain("inside, the user, paths and variables are the contract's, in hooks, login shells and runtimes");
   });
 });
