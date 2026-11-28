@@ -143,6 +143,11 @@ export class FakeKubeApi {
   private upgrade(req: IncomingMessage, socket: Duplex): void {
     const url = new URL(req.url ?? "/", "http://fake");
     const match = /^\/api\/v1\/namespaces\/([^/]+)\/pods\/([^/]+)\/exec$/.exec(url.pathname);
+    // Like a real API server: an upgrade that only accepts JSON is not acceptable.
+    if (req.headers.accept === "application/json") {
+      socket.end("HTTP/1.1 406 Not Acceptable\r\ncontent-type: text/plain\r\n\r\n406: Not Acceptable");
+      return;
+    }
     if (req.headers.authorization !== `Bearer ${this.token}` || !match || !this.objects.has(`/api/v1/namespaces/${match[1]}/pods/${match[2]}`)) {
       socket.end("HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\n\r\n{\"message\":\"pod not found\"}");
       return;

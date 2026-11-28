@@ -157,7 +157,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     if (!observed.readBootstrap || !env.pod) return { observed };
     try {
       const report = await readBootstrap(env.pod);
-      if (!report && env.warm) await deliverInputs(env.envId, env.pod);
+      // The real bundle reports `step: inputs` while it waits; delivery is idempotent (a marker file).
+      if (env.warm && (!report || (report.state === "running" && report.step === "inputs"))) await deliverInputs(env.envId, env.pod);
       return { observed: withBootstrap(observed, report, env.warm), ...(report ? { report } : {}) };
     } catch (error) {
       if (error instanceof HangarError && (error.code === "forbidden" || error.code === "backend_unavailable")) {

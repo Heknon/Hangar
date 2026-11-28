@@ -330,7 +330,8 @@ function simulateCluster(fake: FakeKubeApi, options: { deleteLagMs?: number } = 
       sim.delivered = stdin;
       return { exitCode: 0 };
     }
-    if (!hasInputs(name)) return { stdout: "" };
+    // Like the real bundle: waiting for inputs is itself reported.
+    if (!hasInputs(name)) return { stdout: JSON.stringify({ state: "running", step: "inputs", log: [], runtimes: [], updatedAt: "now" }) };
     const ready = sim.ticks >= 3;
     return {
       stdout: JSON.stringify({ state: ready ? "ready" : "running", step: ready ? undefined : "clone", runtimes: [{ name: "t3-server", version: "0.0.40", kind: "ws", port: 8080, healthy: ready }], updatedAt: "now" }),
