@@ -122,12 +122,14 @@ phase did and why, one change at a time.
 
 **One branch and one pull request per phase**
 
-- Each phase, or sub-phase when a phase is split (`2a`, `2b`), gets its own branch:
-  `phase/<id>-<short-name>`, for example `phase/1-telemetry` or `phase/2b-control-runtime`.
+- Each phase, or sub-phase when a phase is split (`2a`, `2b`), gets its own branch, named by what it
+  does with the usual prefixes: `feature/telemetry`, `feature/control-runtime`, `refactor/names`.
+  Work outside a phase uses the same prefixes: `fix/<what>`, `docs/<what>`, `chore/<what>`. Names are
+  lower case words joined by hyphens. The pull request title names the phase.
 - Branch from `master`. Tracks in the same wave branch from the same commit, after the previous
   wave has merged.
 - Wire-type changes that several tracks in a wave need go first, in their own small branch
-  (`phase/<wave>-protocol`), merged before the tracks that use them.
+  (`feature/protocol-<topic>`), merged before the tracks that use them.
 - Keep the branch current by rebasing onto `master`, never by merging `master` into it. Once review
   has started, rebase only to pick up `master`, and say so in the pull request.
 - Never commit to `master` directly, and never rewrite its history.
