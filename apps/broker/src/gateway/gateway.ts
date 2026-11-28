@@ -277,9 +277,14 @@ export function createGateway(options: GatewayOptions): Gateway {
     return traced(req, "http", (call) => proxyRequest(req, res, call));
   };
 
+  // The span and the latency end when the upstream answers (or fails), not when a long response body ends.
   const proxyRequest = async (req: IncomingMessage, res: ServerResponse, call: Call) => {
     const span = call.span;
-    const closed = new Promise<void>((resolve) => res.once("close", resolve));
+    let answered: () => void = () => {};
+    const done = new Promise<void>((resolve) => {
+      answered = resolve;
+      res.once("close", resolve);
+    });
     const route = routeOf(req, options.hostSuffix);
     if (!route) {
       call.outcome = "not_found";
@@ -313,6 +318,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     const target = targetUrl(verified.upstream, verified.rest);
     const upstreamReq = send(target)(target, { method: req.method, headers: upstreamHeaders(req, verified, target, false) }, (upstreamRes) => {
       span.setAttribute("http.response.status_code", upstreamRes.statusCode ?? 502);
+      answered();
       const headers = { ...upstreamRes.headers };
       if (verified.source === "query") {
         const maxAge = Math.max(0, Math.floor((verified.expiresAt - Date.now()) / 1000));
@@ -328,15 +334,38 @@ export function createGateway(options: GatewayOptions): Gateway {
       const failure = new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
       refused(call, route, failure);
       errorResponse(req, res, failure);
+      answered();
     });
     req.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_environment" }));
     req.pipe(upstreamReq);
-    await closed;
+    await done;
   };
 
+  /** How long an upgrade may take to reach the runtime before its span gives up (the tunnel itself is not cut). */
+  const UPGRADE_SPAN_MS = 30_000;
+
   // The upgrade's span covers verifying the token and reaching the runtime: it ends once the tunnel is up or refused.
+  // It also settles when the client goes away or after a timeout, so no span or closure outlives the attempt.
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) =>
-    traced(req, "websocket", (call) => new Promise<void>((resolve) => void upgrade(req, socket, head, call, resolve)));
+    traced(
+      req,
+      "websocket",
+      (call) =>
+        new Promise<void>((resolve) => {
+          let settled = false;
+          const settle = (outcome?: string) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (outcome) call.outcome = outcome;
+            resolve();
+          };
+          const timer = setTimeout(() => settle("timeout"), UPGRADE_SPAN_MS);
+          timer.unref();
+          socket.once("close", () => settle(call.outcome === "ok" ? "client-closed" : undefined));
+          void upgrade(req, socket, head, call, () => settle());
+        }),
+    );
 
   const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer, call: Call, settled: () => void) => {
     const span = call.span;
