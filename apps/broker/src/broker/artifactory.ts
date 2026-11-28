@@ -78,9 +78,9 @@ export class Artifactory {
     };
   }
 
-  async #get(url: string, token: string | undefined): Promise<Response> {
+  async #get(url: string, token: string | undefined, accept = "application/json"): Promise<Response> {
     try {
-      return await this.#fetch(url, { headers: { accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      return await this.#fetch(url, { headers: { accept, ...(token ? { authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(TIMEOUT_MS) });
     } catch (error) {
       throw new HangarError("backend_unavailable", `cannot reach Artifactory: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -89,7 +89,8 @@ export class Artifactory {
   /** Ping, then who the token belongs to: Access's tokens/me, else the JWT's claims plus a call that needs the token to be valid. */
   async #check(token: string): Promise<{ username: string | undefined; expiresAt: string | undefined }> {
     const url = this.#configured();
-    const ping = await this.#get(`${url}/api/system/ping`, token);
+    // Real Artifactory answers 406 to a ping that only accepts JSON: it returns text/plain "OK".
+    const ping = await this.#get(`${url}/api/system/ping`, token, "text/plain");
     const rejected = (status: number) => new HangarError("invalid_spec", `Artifactory rejected the token (HTTP ${status})`, { path: "token" });
     if (ping.status === 401 || ping.status === 403) throw rejected(ping.status);
     if (!ping.ok) throw new HangarError("backend_unavailable", `Artifactory answered HTTP ${ping.status} to a ping`);

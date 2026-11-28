@@ -1316,7 +1316,7 @@ li code,
 }
 .codeblock pre.wrap {
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 .codeblock-copy {
   display: flex;

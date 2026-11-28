@@ -206,7 +206,11 @@ export function handler(options: { publicUrl: () => string; record: (entry: Fake
       return status === 200 ? false : (send(status, { errors: [{ status, message: status === 404 ? "repository not found" : "forbidden" }] }), true);
     };
 
-    if (path === "/api/system/ping") return send(200, "OK", "text/plain");
+    if (path === "/api/system/ping") {
+      // Like real Artifactory: the ping only produces text/plain.
+      const accept = req.headers.accept ?? "*/*";
+      return /text\/plain|text\/\*|\*\/\*/.test(accept) ? send(200, "OK", "text/plain") : send(406, { errors: [{ status: 406, message: "Not Acceptable" }] });
+    }
     if (path === "/api/repositories") {
       const type = url.searchParams.get("packageType");
       return send(200, REPOS.filter((repo) => !type || repo.packageType === type).map(({ key, type: kind, packageType }) => ({ key, type: kind, packageType: packageType.charAt(0).toUpperCase() + packageType.slice(1), url: `${options.publicUrl()}/${key}` })));
