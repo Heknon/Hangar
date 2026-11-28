@@ -1,0 +1,15 @@
+// Can request zones (namespaces or compose networks) to deploy into and load-test against
+{
+  "image": "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
+  "remoteUser": "dev",
+  "customizations": {
+    "hangar": {
+      "schemaVersion": 1,
+      "agents": ["claude-code", "codex", "opencode"],
+      "lifecycle": { "idleTimeout": "2h", "ttl": "14d" },
+      // The most an environment of this template may hold; policy decides what is granted without asking.
+      "zones": { "kinds": ["namespace", "compose"], "max": { "cpus": 16, "memory": "32gb", "count": 2 } },
+      "locked": []
+    }
+  }
+}

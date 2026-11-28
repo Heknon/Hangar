@@ -1,0 +1,6 @@
+// Python 3.12 with uv
+{
+  "image": "registry.internal/python:3.12",
+  "postCreateCommand": "pip install uv",
+  "customizations": { "hangar": { "network": "restricted", "secrets": ["llm-key"], "agents": ["opencode"] } },
+}

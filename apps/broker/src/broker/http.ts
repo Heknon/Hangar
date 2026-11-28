@@ -1,0 +1,383 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
+import { text } from "node:stream/consumers";
+import type { EnvRow } from "./store.ts";
+import { HangarError } from "@hangar/protocol";
+import type { Principal } from "./auth.ts";
+import type { Broker } from "./broker.ts";
+import { OAUTH_COOKIE } from "./forges.ts";
+import type { StaticHandler } from "./static.ts";
+
+export interface HttpOptions {
+  /** How often the events stream polls the provider. */
+  eventPollMs?: number;
+  /** Serves the web console for non-API paths. */
+  ui?: StaticHandler | undefined;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const raw = await text(req);
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HangarError("invalid_spec", "request body is not JSON");
+  }
+}
+
+/** A raw body, refused with 413 past `limit` bytes without reading the rest. */
+async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+  const declared = Number(req.headers["content-length"] ?? "NaN");
+  if (Number.isFinite(declared) && declared > limit) throw Object.assign(new HangarError("quota_exceeded", `the body is larger than ${limit} bytes`), { statusOverride: 413 });
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new HangarError("quota_exceeded", `the body is larger than ${limit} bytes`), { statusOverride: 413 });
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function secretMatches(header: string | undefined, secret: string): boolean {
+  const presented = Buffer.from(header?.replace(/^Bearer\s+/i, "") ?? "");
+  const expected = Buffer.from(secret);
+  return presented.length === expected.length && timingSafeEqual(presented, expected);
+}
+
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|resume|recreate)|\/(events|snapshots))?$/;
+const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
+/** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
+const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
+/** A zone's apps, the same for an environment's credential and for its owner. */
+const APP_ROUTE = /^\/v1\/(?:environment|environments\/([^/:]+))\/zones\/(z-[a-z0-9]+)\/apps(?:\/([a-z0-9-]+)(\/logs)?)?$/;
+const USER_ZONE_ROUTE = /^\/v1\/environments\/([^/:]+)\/zones(?:\/(z-[a-z0-9]+)(?::(extend|touch))?)?$/;
+const ZONE_REQUEST_ROUTE = /^\/v1\/zone-requests(?:\/([^/:]+):(approve|deny))?$/;
+const CREDENTIAL_ROUTE = /^\/v1\/me\/credentials\/([^/]+)$/;
+const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
+const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
+const CATALOG_ROUTE = /^\/v1\/catalog\/templates\/([^/]+)\/([^/:]+)(:copy)?$/;
+const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
+const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test)?$/;
+const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
+
+function cookie(req: IncomingMessage, name: string): string | undefined {
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return decodeURIComponent(value.join("="));
+  }
+  return undefined;
+}
+
+const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path === "/healthz";
+
+/** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
+export function createBrokerHandler(broker: Broker, options: HttpOptions) {
+  const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const appRoutes = async (zones: Broker["zones"], env: EnvRow, zoneId: string, app: string | undefined, logs: string | undefined, actor: string) => {
+      const method = req.method ?? "GET";
+      if (!app && method === "GET") return sendJson(res, 200, { items: await zones.apps(env, zoneId) });
+      if (!app && method === "POST") return sendJson(res, 200, await zones.deploy(env, zoneId, await readJson(req), actor));
+      if (app && logs && method === "GET") return sendJson(res, 200, await zones.logs(env, zoneId, app, Number(new URL(req.url ?? "/", "http://x").searchParams.get("tail") ?? 200)));
+      if (app && !logs && method === "DELETE") return sendJson(res, 200, await zones.removeApp(env, zoneId, app, actor));
+      throw new HangarError("not_found", `no route ${method} ${req.url}`);
+    };
+    const url = new URL(req.url ?? "/", "http://broker");
+    const path = url.pathname;
+    const method = req.method ?? "GET";
+
+    if (!isApiPath(path) && options.ui) {
+      if (options.ui(req, res)) return;
+      throw new HangarError("not_found", `no file ${path}`);
+    }
+    if (method === "GET" && path === "/.well-known/hangar") return sendJson(res, 200, broker.wellKnown());
+    if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
+    if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
+    if (method === "POST" && path === "/v1/internal/activity") {
+      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      const body = (await readJson(req)) as { envIds?: unknown };
+      const envIds = Array.isArray(body.envIds) ? body.envIds.filter((id): id is string => typeof id === "string") : [];
+      await broker.recordActivity(envIds);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (method === "GET" && path === "/v1/environment/credentials") return sendJson(res, 200, await broker.environmentCredentials(req.headers.authorization));
+    if (path === "/v1/environment/snapshot") {
+      // The environment's own credential, like forge-tokens: never a user's.
+      if (method === "PUT") {
+        const body = await readBody(req, broker.snapshots.maxBytes);
+        return sendJson(res, 201, await broker.snapshots.upload(req.headers.authorization, url.searchParams.get("reason") ?? "manual", body));
+      }
+      if (method === "GET") {
+        const archive = await broker.snapshots.restoreFor(req.headers.authorization);
+        if (!archive) return (res.writeHead(204, { "cache-control": "no-store" }), void res.end());
+        res.writeHead(200, { "content-type": "application/gzip", "content-length": String(archive.length), "cache-control": "no-store" });
+        return void res.end(archive);
+      }
+    }
+    const appRoute = APP_ROUTE.exec(path);
+    if (appRoute && !appRoute[1]) {
+      const { env, zones } = await broker.environmentZones(req.headers.authorization);
+      return appRoutes(zones, env, appRoute[2]!, appRoute[3], appRoute[4], `env:${env.envId}`);
+    }
+    if (path === "/v1/environment/zones:kinds" && method === "GET") {
+      const { env, zones } = await broker.environmentZones(req.headers.authorization);
+      return sendJson(res, 200, { items: await zones.kinds(env) });
+    }
+    const envZone = ENV_ZONE_ROUTE.exec(path);
+    if (envZone) {
+      const { env, zones } = await broker.environmentZones(req.headers.authorization);
+      const [, zoneId, verb, credentials] = envZone;
+      if (!zoneId && method === "GET") return sendJson(res, 200, { items: await zones.list(env) });
+      if (!zoneId && method === "POST") return sendJson(res, 201, await zones.request(env, await readJson(req)));
+      if (zoneId && credentials && method === "GET") return sendJson(res, 200, await zones.credentials(env, zoneId));
+      if (zoneId && verb === "resize" && method === "POST") return sendJson(res, 200, await zones.resize(env, zoneId, await readJson(req)));
+      if (zoneId && verb === "extend" && method === "POST") return sendJson(res, 200, await zones.extend(env, zoneId, await readJson(req)));
+      if (zoneId && verb === "touch" && method === "POST") return sendJson(res, 200, await zones.touch(env, zoneId, await readJson(req)));
+      if (zoneId && !verb && !credentials && method === "GET") {
+        // `?wait=25&state=pending`: answer once the zone is no longer in that state, or after `wait` seconds.
+        const query = new URL(req.url ?? "/", "http://x").searchParams;
+        const wait = Math.min(Number(query.get("wait") ?? 0) || 0, 30) * 1000;
+        const from = query.get("state");
+        let zone = await zones.get(env, zoneId);
+        const deadline = Date.now() + wait;
+        while (from && zone.state === from && Date.now() < deadline && !req.destroyed) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(options.eventPollMs ?? 1000, 1000)));
+          zone = await zones.get(env, zoneId);
+        }
+        return sendJson(res, 200, zone);
+      }
+      if (zoneId && !verb && !credentials && method === "DELETE") return sendJson(res, 200, await zones.release(env, zoneId, `env:${env.envId}`, "released by its environment"));
+    }
+    if (method === "GET" && path === "/v1/environment/forge-tokens") {
+      return sendJson(res, 200, { items: await broker.environmentForgeTokens(req.headers.authorization) });
+    }
+    if (method === "GET" && path === "/v1/oauth/callback") {
+      // A top-level redirect from the forge: no bearer token, so the state and this browser's cookie identify the flow.
+      const location = await broker.forges.callback(url.searchParams, cookie(req, OAUTH_COOKIE));
+      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": `${OAUTH_COOKIE}=; Path=/v1/oauth/callback; Max-Age=0; HttpOnly; SameSite=Lax` });
+      res.end();
+      return;
+    }
+    if (method === "POST" && path === "/v1/auth/login") {
+      return sendJson(res, 200, await broker.accounts.login(await readJson(req), req.socket.remoteAddress ?? ""));
+    }
+
+    const user: Principal = await broker.accounts.authenticate(req.headers.authorization);
+    const { accounts, providers, templates, images } = broker;
+    if (method === "POST" && path === "/v1/auth/logout") return (await accounts.logout(user, req.headers.authorization), sendJson(res, 200, {}));
+    if (method === "GET" && path === "/v1/me") return sendJson(res, 200, accounts.me(user));
+    if (path === "/v1/me/tokens") {
+      if (method === "GET") return sendJson(res, 200, { items: await accounts.listTokens(user) });
+      if (method === "POST") return sendJson(res, 201, await accounts.createToken(user, await readJson(req)));
+    }
+    const token = TOKEN_ROUTE.exec(path);
+    if (token && method === "DELETE") return (await accounts.deleteToken(user, decodeURIComponent(token[1]!)), sendJson(res, 200, {}));
+
+    if (method === "GET" && path === "/v1/forges") return sendJson(res, 200, { items: await broker.forges.list(user) });
+    const forge = FORGE_ROUTE.exec(path);
+    if (forge) {
+      const host = decodeURIComponent(forge[1]!);
+      if (method === "POST" && forge[2] === "/oauth:start") {
+        const { authorizeUrl, browserNonce } = await broker.forges.startOAuth(user, host);
+        const secure = broker.config.publicUrl.startsWith("https:") ? "; Secure" : "";
+        return sendJson(res, 200, { authorizeUrl }, { "set-cookie": `${OAUTH_COOKIE}=${browserNonce}; Path=/v1/oauth/callback; Max-Age=600; HttpOnly; SameSite=Lax${secure}` });
+      }
+      if (method === "PUT" && forge[2] === "/token") return sendJson(res, 200, await broker.forges.putToken(user, host, await readJson(req)));
+      if (method === "DELETE" && !forge[2]) return (await broker.forges.disconnect(user, host), sendJson(res, 200, {}));
+    }
+    if (path === "/v1/artifactory") {
+      if (method === "GET") return sendJson(res, 200, await broker.artifactory.view(user));
+      if (method === "DELETE") return (await broker.artifactory.disconnect(user), sendJson(res, 200, {}));
+    }
+    if (method === "PUT" && path === "/v1/artifactory/token") return sendJson(res, 200, await broker.artifactory.putToken(user, await readJson(req)));
+    if (method === "GET" && path === "/v1/artifactory/repositories") return sendJson(res, 200, { items: await broker.artifactory.repositories(user, url.searchParams.get("type") ?? undefined) });
+    if (method === "GET" && path === "/v1/secrets") return sendJson(res, 200, { items: broker.secrets(user) });
+    if (method === "GET" && path === "/v1/network-profiles") return sendJson(res, 200, { items: broker.networkProfiles() });
+    if (method === "GET" && path === "/v1/storage-volumes") return sendJson(res, 200, { items: broker.storageVolumes(user) });
+    if (method === "GET" && path === "/v1/environments/events") return streamAll(broker, user, req, res, options.eventPollMs);
+    if (method === "GET" && path === "/v1/zone-requests/events") return streamApprovals(broker, user, req, res, options.eventPollMs);
+    if (method === "POST" && path === "/v1/hello") return sendJson(res, 200, await broker.hello(user, await readJson(req)));
+    if (method === "POST" && path === "/v1/specs:preview") return sendJson(res, 200, await broker.previewSpec(user, await readJson(req)));
+
+    if (path === "/v1/templates") {
+      if (method === "GET") return sendJson(res, 200, { items: await templates.list(user) });
+      if (method === "POST") return sendJson(res, 201, await templates.create(user, await readJson(req)));
+    }
+    const template = TEMPLATE_ROUTE.exec(path);
+    if (template) {
+      const name = decodeURIComponent(template[1]!);
+      if (method === "GET") return sendJson(res, 200, await templates.get(user, name));
+      if (method === "PUT") return sendJson(res, 200, await templates.update(user, name, await readJson(req)));
+      if (method === "DELETE") return (await templates.delete(user, name), sendJson(res, 200, {}));
+    }
+    if (method === "GET" && path === "/v1/catalog/templates") return sendJson(res, 200, await templates.catalog(user, Object.fromEntries(url.searchParams)));
+    const listed = CATALOG_ROUTE.exec(path);
+    if (listed) {
+      const [author, name] = [decodeURIComponent(listed[1]!), decodeURIComponent(listed[2]!)];
+      if (method === "GET" && !listed[3]) return sendJson(res, 200, await templates.getPublic(user, author, name));
+      if (method === "POST" && listed[3]) return sendJson(res, 201, await templates.copy(user, author, name, await readJson(req)));
+    }
+
+    if (path === "/v1/images") {
+      if (method === "GET") return sendJson(res, 200, { items: await images.list(user) });
+      if (method === "POST") return sendJson(res, 201, await images.create(user, await readJson(req)));
+    }
+    const image = IMAGE_ROUTE.exec(path);
+    if (image && method === "DELETE") return (await images.delete(user, decodeURIComponent(image[1]!)), sendJson(res, 200, {}));
+
+    if (path === "/v1/providers") {
+      if (method === "GET") return sendJson(res, 200, { items: await providers.list(user) });
+      if (method === "POST") return sendJson(res, 201, await providers.create(user, await readJson(req)));
+    }
+    if (method === "POST" && path === "/v1/providers:test") return sendJson(res, 200, await providers.testInput(user, await readJson(req)));
+    const provider = PROVIDER_ROUTE.exec(path);
+    if (provider) {
+      const name = decodeURIComponent(provider[1]!);
+      if (method === "POST" && provider[2]) return sendJson(res, 200, await providers.test(user, name, await readJson(req)));
+      if (method === "GET" && !provider[2]) return sendJson(res, 200, await providers.get(user, name));
+      if (method === "PUT" && !provider[2]) return sendJson(res, 200, await providers.update(user, name, await readJson(req)));
+      if (method === "DELETE" && !provider[2]) return (await providers.delete(user, name), sendJson(res, 200, {}));
+    }
+
+    if (method === "GET" && path === "/v1/environments:resumable") return sendJson(res, 200, { items: await broker.resumable(user) });
+    if (path === "/v1/environments") {
+      if (method === "POST") return sendJson(res, 202, await broker.create(user, await readJson(req)));
+      if (method === "GET") {
+        const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label") };
+        return sendJson(res, 200, await broker.list(user, query));
+      }
+    }
+    if (path === "/v1/me/overrides") {
+      if (method === "GET") return sendJson(res, 200, await broker.getOverrides(user));
+      if (method === "PUT") return sendJson(res, 200, await broker.putOverrides(user, await readJson(req)));
+      if (method === "DELETE") return (await broker.deleteOverrides(user), sendJson(res, 200, {}));
+    }
+    if (method === "GET" && path === "/v1/me/credentials") return sendJson(res, 200, { items: (await broker.credentialNames(user)).map((name) => ({ name })) });
+    const credential = CREDENTIAL_ROUTE.exec(path);
+    if (credential) {
+      const name = decodeURIComponent(credential[1]!);
+      if (method === "PUT") return (await broker.putCredential(user, name, await readJson(req)), sendJson(res, 200, { name }));
+      if (method === "DELETE") return (await broker.deleteCredential(user, name), sendJson(res, 200, { name }));
+    }
+
+    const env = ENV_ROUTE.exec(path);
+    if (env) {
+      const envId = decodeURIComponent(env[1]!);
+      const [, , action, sub] = env;
+      const events = sub === "events" ? sub : undefined;
+      if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
+      if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
+      if (method === "POST" && action === "start") return sendJson(res, 202, await broker.start(user, envId));
+      if (method === "POST" && action === "stop") return sendJson(res, 202, await broker.stop(user, envId));
+      if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId));
+      if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
+      if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
+      if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
+      if (method === "DELETE" && !action) {
+        const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
+        return sendJson(res, 200, await broker.delete(user, envId, keepDisk));
+      }
+    }
+    if (appRoute && appRoute[1]) {
+      const env = await broker.zoneEnvForUser(user, decodeURIComponent(appRoute[1]));
+      return appRoutes(broker.zones, env, appRoute[2]!, appRoute[3], appRoute[4], user.id);
+    }
+    const userZone = USER_ZONE_ROUTE.exec(path);
+    if (userZone) {
+      const [, envId, zoneId, zoneAction] = userZone;
+      if (!zoneId && method === "GET") return sendJson(res, 200, { items: await broker.listZones(user, decodeURIComponent(envId!)) });
+      if (zoneId && !zoneAction && method === "DELETE") return sendJson(res, 200, await broker.releaseZone(user, decodeURIComponent(envId!), zoneId));
+      if (zoneId && zoneAction && method === "POST") return sendJson(res, 200, await broker.zoneAction(user, decodeURIComponent(envId!), zoneId, zoneAction as "extend" | "touch", await readJson(req)));
+    }
+    const zoneRequest = ZONE_REQUEST_ROUTE.exec(path);
+    if (zoneRequest) {
+      const [, requestId, decision] = zoneRequest;
+      if (!requestId && method === "GET") return sendJson(res, 200, await broker.zoneApprovals(user));
+      if (requestId && method === "POST") return sendJson(res, 200, await broker.decideZoneRequest(user, decodeURIComponent(requestId), decision === "approve", await readJson(req)));
+    }
+    const snapshot = SNAPSHOT_ROUTE.exec(path);
+    if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeURIComponent(snapshot[1]!)), sendJson(res, 200, {}));
+    throw new HangarError("not_found", `no route ${method} ${path}`);
+  };
+
+  const origins = broker.config.corsOrigins;
+  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // Harnesses running in a browser call the broker cross-origin. Auth is a bearer token, never a cookie.
+    const origin = req.headers.origin;
+    if (origin && (origins.includes("*") || origins.includes(origin))) {
+      res.setHeader("access-control-allow-origin", origins.includes("*") ? "*" : origin);
+      res.setHeader("vary", "origin");
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+          // Clients add tracing headers (traceparent, b3, …); with bearer auth and no cookies, allowing what is asked is safe.
+          "access-control-allow-headers": req.headers["access-control-request-headers"] ?? "authorization, content-type",
+          "access-control-max-age": "600",
+        });
+        res.end();
+        return;
+      }
+    }
+    try {
+      await route(req, res);
+    } catch (cause) {
+      const error = HangarError.wrap(cause);
+      const retryAfter = (cause as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+      if (res.headersSent) res.end();
+      else sendJson(res, (cause as { statusOverride?: number }).statusOverride ?? error.httpStatus, { error: error.toBody() }, typeof retryAfter === "number" ? { "retry-after": String(retryAfter) } : {});
+    }
+  };
+}
+
+async function streamEvents(broker: Broker, user: Principal, envId: string, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
+  await broker.get(user, envId);
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+  const abort = new AbortController();
+  req.on("close", () => abort.abort());
+  res.on("close", () => abort.abort());
+  // Clients that do not know `zones` events skip them: SSE consumers read only the events they name.
+  await broker.watch(
+    user,
+    envId,
+    (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`),
+    abort.signal,
+    pollMs,
+    (zones) => res.write(`event: zones\ndata: ${JSON.stringify({ items: zones })}\n\n`),
+  );
+  res.end();
+}
+
+async function streamApprovals(broker: Broker, user: Principal, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+  const abort = new AbortController();
+  req.on("close", () => abort.abort());
+  res.on("close", () => abort.abort());
+  await broker.watchApprovals(user, (approvals) => res.write(`event: approvals\ndata: ${JSON.stringify(approvals)}\n\n`), abort.signal, pollMs);
+  res.end();
+}
+
+async function streamAll(broker: Broker, user: Principal, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+  const abort = new AbortController();
+  req.on("close", () => abort.abort());
+  res.on("close", () => abort.abort());
+  await broker.watchAll(user, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`), abort.signal, pollMs);
+  res.end();
+}
+
+export function listen(server: Server, port: number, host: string): Promise<Server> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => resolve(server));
+  });
+}
+
+export function createBrokerServer(broker: Broker, options: HttpOptions): Server {
+  const handler = createBrokerHandler(broker, options);
+  return createServer((req, res) => void handler(req, res));
+}

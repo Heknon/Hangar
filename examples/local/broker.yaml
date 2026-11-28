@@ -1,0 +1,74 @@
+# A single-machine Hangar: broker + gateway on localhost, environments as Docker containers.
+# Run from the repository root (paths below are relative to it). See README "Quickstart".
+instanceName: local
+publicUrl: http://127.0.0.1:8080
+gatewayUrl: ws://127.0.0.1:8081
+# Route <envId>--<runtime>.localhost to environments (browsers resolve *.localhost to loopback). T3 Code needs host
+# routing: it serves from the root of its origin, so the /e/<envId>/<runtime>/ path form does not work for it.
+gatewayHostSuffix: localhost
+listen: { host: 127.0.0.1, port: 8080 }
+alsoListen: [{ host: 172.17.0.1 }]
+dataDir: ./.hangar-dev/data
+# Postgres holds all broker state. HANGAR_DATABASE_URL overrides this.
+database:
+  url: postgres://hangar:hangar@127.0.0.1:5432/hangar
+# Secrets at rest (credentials, cluster logins, the signing key) are encrypted with this key.
+# Generate one with `openssl rand -base64 32` and set it (or HANGAR_ENCRYPTION_KEY) for anything
+# beyond a laptop; without it a key is generated into dataDir, which only works for one replica.
+# encryptionKey: "…"
+auth:
+  tokens:
+    # A static admin token for the CLI quickstart and CI. Change it; tokens must be at least 16 characters.
+    "dev-token-change-me-0123456789": { user: me, admin: true }
+  # Password sign-in for the web console and `hangar login --username`:
+  # ldap:
+  #   url: ldaps://ldap.example.com
+  #   bindDN: cn=hangar,ou=services,dc=example,dc=com
+  #   bindPasswordEnv: HANGAR_LDAP_PASSWORD
+  #   userSearchBase: ou=people,dc=example,dc=com
+  #   userFilter: "(uid={username})"
+  #   requiredGroup: cn=hangar-users,ou=groups,dc=example,dc=com
+  #   adminGroup: cn=hangar-admins,ou=groups,dc=example,dc=com
+providers:
+  docker:
+    cli: ["node", "providers/docker/src/bin.ts"]
+    env:
+      HANGAR_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/hangar
+      HANGAR_DOCKER_NETWORKS: '{"open": "bridge"}'
+# Zone plugins build zones (VMs, devices, clusters) for any environment; see docs/zone-plugins.md.
+# zoneProviders:
+#   sahara:
+#     cli: ["node", "/opt/hangar-zone-sahara/bin.js"]
+# Let users add their own Kubernetes/OpenShift clusters in the console.
+userProviders:
+  enabled: true
+  networkProfiles:
+    open: { egress: ["0.0.0.0/0"] }
+# Where environment snapshots go (policy `snapshots`). The default is <dataDir>/snapshots; for S3 or MinIO:
+#   snapshots: { store: { kind: s3, endpoint: https://minio.internal:9000, bucket: hangar } }
+# GitLab/GitHub accounts users connect on the Account page; environments then get fresh tokens.
+# OAuth apps redirect to <publicUrl>/v1/oauth/callback. Without `oauth`, users paste a personal token.
+# forges:
+#   - host: gitlab.com
+#     kind: gitlab
+#     oauth: { clientId: "…", clientSecretEnv: HANGAR_GITLAB_OAUTH_SECRET }
+#   - { host: github.com, kind: github }
+# Where environments reach the broker (default publicUrl): for those tokens, and for the keys T3 Code checks
+# its Hangar sign-in against. Containers can't reach the host's 127.0.0.1, so the broker also listens on
+# Docker's default bridge (Linux), never on every interface. On Docker Desktop use
+# http://host.docker.internal:8080 instead; the bridge address is then skipped with a warning.
+environmentBrokerUrl: http://172.17.0.1:8080
+images:
+  - { ref: mirror.gcr.io/library/debian:bookworm-slim, label: Debian 12, defaultUser: dev }
+# Runtimes harnesses may request; list only what your bundle was built with
+# (drop t3-server for a bundle built with --no-t3).
+runtimes:
+  - { name: echo, version: 0.1.0, kind: ws, hidden: true } # a test runtime: requestable, not offered in the console
+  - { name: agents, version: 0.1.0, kind: none }
+  - { name: t3-server, version: 0.1.13, kind: ws }
+  - { name: sshd, version: 0.1.0, kind: ssh }
+templates: ./templates
+policy: ./policy.yaml
+gatewaySecret: "local-gateway-secret-change-me"
+gateway:
+  listen: { host: 127.0.0.1, port: 8081 }

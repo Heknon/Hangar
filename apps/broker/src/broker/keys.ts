@@ -1,0 +1,40 @@
+import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT, type CryptoKey, type JWK } from "jose";
+import type { Store } from "./store.ts";
+
+export interface ConnectClaims {
+  envId: string;
+  user: string;
+  upstream: string;
+  runtime: string;
+}
+
+export interface Signer {
+  readonly jwks: { keys: JWK[] };
+  sign(claims: ConnectClaims, expiresAt: Date): Promise<string>;
+}
+
+/** The broker's ES256 key, generated on first start and stored encrypted in the database so replicas share it. */
+export async function loadSigner(store: Store, issuer: string): Promise<Signer> {
+  const text = await store.signingKey(async () => {
+    const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+    const jwk = await exportJWK(privateKey);
+    jwk.kid = await calculateJwkThumbprint(jwk);
+    return JSON.stringify(jwk);
+  });
+  const jwk = JSON.parse(text) as JWK;
+  const kid = jwk.kid!;
+  const key = (await importJWK(jwk, "ES256")) as CryptoKey;
+  const { d: _d, ...publicJwk } = jwk;
+  return {
+    jwks: { keys: [{ ...publicJwk, alg: "ES256", use: "sig", kid }] },
+    sign: ({ envId, user, upstream, runtime }, expiresAt) =>
+      new SignJWT({ upstream, runtime })
+        .setProtectedHeader({ alg: "ES256", kid, typ: "JWT" })
+        .setIssuer(issuer)
+        .setAudience(envId)
+        .setSubject(user)
+        .setIssuedAt()
+        .setExpirationTime(Math.floor(expiresAt.getTime() / 1000))
+        .sign(key),
+  };
+}

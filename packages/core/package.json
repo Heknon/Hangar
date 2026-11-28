@@ -1,0 +1,15 @@
+{
+  "name": "@hangar/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@hangar/protocol": "workspace:*",
+    "jsonc-parser": "^3.3.1",
+    "yaml": "^2.8.1",
+    "zod": "^4.1.12"
+  }
+}

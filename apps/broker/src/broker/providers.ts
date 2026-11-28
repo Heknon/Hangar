@@ -1,0 +1,290 @@
+import { isIP } from "node:net";
+import { HangarError, ProviderInput, ProviderUpdate, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
+import { parseOrThrow } from "@hangar/core";
+import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
+import { kubeAuthFromValues, kubeClient, kubernetesProvider, OPENSHIFT_DEFAULTS, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
+import type { BrokerConfig } from "../config.ts";
+import type { Audited } from "./audit.ts";
+import type { Principal } from "./auth.ts";
+import { testCluster } from "./provider-test.ts";
+import type { EnvRow, ProviderRow, ProviderScope, ProviderSettingsRow, Store } from "./store.ts";
+
+export interface ResolvedProvider {
+  scope: ProviderScope;
+  /** Owner of a user-defined provider; empty for shared ones. */
+  owner: string;
+  name: string;
+  client: ProviderClient;
+}
+
+/** A shared provider's view: the operator's config is not the console's business, so cluster settings are absent. */
+export type ProviderListItem = Omit<ProviderView, "namespace"> & { namespace?: string };
+
+type Definition = Pick<ProviderRow, "kind" | "settings" | "auth">;
+
+export interface ProvidersOptions {
+  store: Store;
+  config: BrokerConfig;
+  shared: Record<string, ProviderClient>;
+  audited: Audited;
+  now: () => number;
+  /** Builds the API client for a cluster; tests substitute one. */
+  kubeClient?: (auth: KubeAuth) => KubeClient;
+}
+
+const CAPABILITIES_TTL_MS = 60_000;
+
+/** Shared (operator) providers from broker config, plus the Kubernetes and OpenShift clusters users add themselves. */
+export class Providers {
+  readonly shared: Record<string, ProviderClient>;
+  readonly #store: Store;
+  readonly #config: BrokerConfig;
+  readonly #audited: Audited;
+  readonly #now: () => number;
+  readonly #kubeClient: (auth: KubeAuth) => KubeClient;
+  readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
+  readonly #capabilities = new WeakMap<ProviderClient, { at: number; fields: Promise<string[]> }>();
+
+  constructor(options: ProvidersOptions) {
+    this.shared = options.shared;
+    this.#store = options.store;
+    this.#config = options.config;
+    this.#audited = options.audited;
+    this.#now = options.now;
+    this.#kubeClient = options.kubeClient ?? ((auth) => kubeClient(auth));
+    const fallback = options.config.defaultProvider;
+    if (fallback && !this.shared[fallback]) throw new Error(`defaultProvider ${fallback} is not configured`);
+  }
+
+  get #enabled(): boolean {
+    return this.#config.userProviders.enabled;
+  }
+
+  /** The user's own provider of that name first, then a shared one; no name means the default shared provider. */
+  async resolve(user: Principal, name: string | undefined): Promise<ResolvedProvider> {
+    if (name === undefined) {
+      const fallback = this.#config.defaultProvider ?? Object.keys(this.shared)[0];
+      if (!fallback) throw new HangarError("invalid_spec", "no provider given and this broker has no shared provider", { path: "provider" });
+      return { scope: "shared", owner: "", name: fallback, client: this.shared[fallback]! };
+    }
+    const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
+    if (own) return { scope: "user", owner: own.owner, name, client: this.#instance(own) };
+    const shared = this.shared[name];
+    if (shared) return { scope: "shared", owner: "", name, client: shared };
+    throw new HangarError("invalid_spec", `provider ${name} is not configured`, { path: "provider" });
+  }
+
+  /** The provider an environment was created on, whoever is asking. */
+  async forEnv(row: EnvRow): Promise<ProviderClient> {
+    if (row.providerScope === "shared") {
+      const client = this.shared[row.provider];
+      if (!client) throw new HangarError("backend_unavailable", `provider ${row.provider} is no longer configured`);
+      return client;
+    }
+    const own = this.#enabled ? await this.#store.getProvider(row.providerOwner, row.provider) : undefined;
+    if (!own) throw new HangarError("backend_unavailable", `provider ${row.providerOwner}/${row.provider} no longer exists`);
+    return this.#instance(own);
+  }
+
+  /** Top-level fields the provider supports (cached briefly: the builder previews on every edit). */
+  supportedFields(client: ProviderClient): Promise<string[]> {
+    const cached = this.#capabilities.get(client);
+    if (cached && this.#now() - cached.at < CAPABILITIES_TTL_MS) return cached.fields;
+    const fields = client.call("capabilities", {}).then((c) => c.supportedFields);
+    fields.catch(() => this.#capabilities.delete(client));
+    this.#capabilities.set(client, { at: this.#now(), fields });
+    return fields;
+  }
+
+  async list(user: Principal): Promise<ProviderListItem[]> {
+    const counts = await this.#store.envCountsByProvider(user.id);
+    const own = this.#enabled ? await this.#store.listProviders(user.id) : [];
+    return [
+      ...own.map((row) => this.#view(row, counts.get(`user/${row.owner}/${row.name}`) ?? 0)),
+      ...Object.keys(this.shared).map((name) => this.#sharedView(name, counts.get(`shared//${name}`) ?? 0)),
+    ];
+  }
+
+  async get(user: Principal, name: string): Promise<ProviderListItem> {
+    const counts = await this.#store.envCountsByProvider(user.id);
+    const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
+    if (own) return this.#view(own, counts.get(`user/${own.owner}/${name}`) ?? 0);
+    if (this.shared[name]) return this.#sharedView(name, counts.get(`shared//${name}`) ?? 0);
+    throw new HangarError("not_found", `provider ${name} not found`);
+  }
+
+  async create(user: Principal, body: unknown): Promise<ProviderListItem> {
+    const input = parseOrThrow(ProviderInput, body, "provider");
+    return this.#audited(user.id, `providers.create:${input.name}`, async () => {
+      this.#requireEnabled();
+      const definition = this.#definition(input, input.auth);
+      const row = await this.#store.insertProvider({ owner: user.id, name: input.name, description: input.description, ...definition });
+      return this.#view(row, 0);
+    });
+  }
+
+  async update(user: Principal, name: string, body: unknown): Promise<ProviderListItem> {
+    return this.#audited(user.id, `providers.update:${name}`, async () => {
+      this.#requireEnabled();
+      const input = parseOrThrow(ProviderUpdate, body, "provider");
+      const current = await this.#own(user, name);
+      const definition = this.#definition(input, input.auth ?? current.auth);
+      const row = await this.#store.updateProvider({ owner: user.id, name, description: input.description, ...definition });
+      if (!row) throw new HangarError("not_found", `provider ${name} not found`);
+      return this.#view(row, await this.#store.liveEnvsOnUserProvider(user.id, name));
+    });
+  }
+
+  async delete(user: Principal, name: string): Promise<void> {
+    await this.#audited(user.id, `providers.delete:${name}`, async () => {
+      await this.#own(user, name);
+      const live = await this.#store.liveEnvsOnUserProvider(user.id, name);
+      if (live > 0) throw new HangarError("conflict", `provider ${name} still has ${live} environment${live === 1 ? "" : "s"}; delete them first`, { retryable: false });
+      await this.#store.deleteProvider(user.id, name);
+      this.#instances.delete(`${user.id}\0${name}`);
+    });
+  }
+
+  /**
+   * Tests a saved provider and stores the result. A non-empty body (a ProviderUpdate) tests unsaved
+   * edits instead, with the stored credential when it has no `auth`; that result is not stored.
+   */
+  async test(user: Principal, name: string, body: unknown = {}): Promise<ProviderTestResult> {
+    return this.#audited(user.id, `providers.test:${name}`, async () => {
+      this.#requireEnabled();
+      const row = await this.#own(user, name);
+      const edits = body !== null && typeof body === "object" && Object.keys(body).length > 0;
+      if (edits) {
+        const input = parseOrThrow(ProviderUpdate, body, "provider");
+        return this.#test(this.#definition(input, input.auth ?? row.auth));
+      }
+      const result = await this.#test(row);
+      await this.#store.setProviderTest(user.id, name, result);
+      return result;
+    });
+  }
+
+  /** Tests a provider definition before it is saved. */
+  async testInput(user: Principal, body: unknown): Promise<ProviderTestResult> {
+    this.#requireEnabled();
+    const input = parseOrThrow(ProviderInput, body, "provider");
+    return this.#test(this.#definition(input, input.auth));
+  }
+
+  #requireEnabled(): void {
+    if (!this.#enabled) throw new HangarError("forbidden", "user-defined providers are disabled on this broker");
+  }
+
+  async #own(user: Principal, name: string): Promise<ProviderRow> {
+    const row = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
+    if (!row) throw new HangarError("not_found", `provider ${name} not found`);
+    return row;
+  }
+
+  #test(definition: Definition): Promise<ProviderTestResult> {
+    return testCluster(this.#kubeClient(this.#auth(definition)), definition.settings.namespace, this.#now, definition.settings.imagePullSecrets);
+  }
+
+  /** Validates input against what this broker allows and returns what is stored. */
+  #definition(input: ReturnType<typeof ProviderUpdate.parse>, auth: ClusterAuth): Definition {
+    const { allowInsecureTls } = this.#config.userProviders;
+    if (input.insecureSkipTlsVerify && !allowInsecureTls) {
+      throw new HangarError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "insecureSkipTlsVerify" });
+    }
+    const settings: ProviderSettingsRow = {
+      namespace: input.namespace,
+      insecureSkipTlsVerify: input.insecureSkipTlsVerify,
+      imagePullSecrets: input.imagePullSecrets,
+      ...(input.apiServer ? { apiServer: input.apiServer.replace(/\/$/, "") } : {}),
+      ...(input.caCertificate ? { caCertificate: input.caCertificate } : {}),
+      ...(input.bundleImage ? { bundleImage: input.bundleImage } : {}),
+      ...(input.storageClass ? { storageClass: input.storageClass } : {}),
+      ...(input.runtimeClassName ? { runtimeClassName: input.runtimeClassName } : {}),
+    };
+    let resolved: KubeAuth;
+    try {
+      resolved = this.#auth({ kind: input.kind, settings, auth });
+    } catch (error) {
+      if (!(error instanceof HangarError)) throw error;
+      const path = auth.method === "kubeconfig" ? "auth.kubeconfig" : (error.path ?? "auth");
+      throw new HangarError("invalid_spec", error.message, { path });
+    }
+    let url: URL;
+    try {
+      url = new URL(resolved.server);
+    } catch {
+      throw new HangarError("invalid_spec", `${resolved.server} is not a URL`, { path: auth.method === "kubeconfig" ? "auth.kubeconfig" : "apiServer" });
+    }
+    if (url.protocol !== "https:" && !(allowInsecureTls && url.protocol === "http:")) {
+      throw new HangarError("invalid_spec", "the API server must be an https:// URL", { path: auth.method === "kubeconfig" ? "auth.kubeconfig" : "apiServer" });
+    }
+    if (resolved.insecureSkipTlsVerify && !allowInsecureTls) {
+      throw new HangarError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "auth.kubeconfig" });
+    }
+    if (auth.method === "kubeconfig") settings.apiServer = resolved.server;
+    return { kind: input.kind, settings, auth };
+  }
+
+  #auth({ settings, auth }: Definition): KubeAuth {
+    return kubeAuthFromValues({
+      ...(auth.method === "kubeconfig" ? { kubeconfig: auth.kubeconfig, context: auth.context } : { server: settings.apiServer }),
+      ca: settings.caCertificate,
+      insecureSkipTlsVerify: settings.insecureSkipTlsVerify,
+      ...(auth.method === "token" ? { token: auth.token } : {}),
+      ...(auth.method === "clientCertificate" ? { certificate: auth.certificate, key: auth.key } : {}),
+    });
+  }
+
+  #instance(row: ProviderRow): ProviderClient {
+    const key = `${row.owner}\0${row.name}`;
+    const cached = this.#instances.get(key);
+    if (cached?.updatedAt === row.updatedAt) return cached.client;
+    const { settings } = row;
+    const up = this.#config.userProviders;
+    const provider = kubernetesProvider({
+      config: {
+        namespace: settings.namespace,
+        bundleImage: settings.bundleImage ?? up.bundleImage,
+        imagePullSecrets: settings.imagePullSecrets,
+        gateway: up.gateway,
+        networkProfiles: up.networkProfiles,
+        brokerEgress: [...up.brokerEgress, ...ipEgress(this.#config.environmentBrokerUrl ?? this.#config.publicUrl)],
+        ...(settings.storageClass ? { storageClass: settings.storageClass } : {}),
+        ...(settings.runtimeClassName ? { isolation: "sandboxed", runtimeClassName: settings.runtimeClassName } : {}),
+        ...(row.kind === "openshift" ? OPENSHIFT_DEFAULTS : {}),
+      },
+      client: this.#kubeClient(this.#auth(row)),
+    });
+    const client = inProcessClient(provider);
+    this.#instances.set(key, { updatedAt: row.updatedAt, client });
+    return client;
+  }
+
+  #view(row: ProviderRow, environments: number): ProviderListItem {
+    return {
+      ...row.settings,
+      name: row.name,
+      kind: row.kind,
+      ...(row.description ? { description: row.description } : {}),
+      scope: "user",
+      authMethod: row.auth.method,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      environments,
+      ...(row.lastTest ? { lastTest: row.lastTest } : {}),
+    };
+  }
+
+  #sharedView(name: string, environments: number): ProviderListItem {
+    return { name, kind: "operator", scope: "shared", insecureSkipTlsVerify: false, imagePullSecrets: [], environments };
+  }
+}
+
+/** An IP-literal broker URL needs no operator CIDR: environments may always reach it. */
+export function ipEgress(url: string): { cidr: string; ports: number[] }[] {
+  const { hostname, port, protocol } = new URL(url);
+  const host = hostname.replace(/^\[|\]$/g, "");
+  const version = isIP(host);
+  if (!version) return [];
+  return [{ cidr: `${host}/${version === 4 ? 32 : 128}`, ports: [Number(port || (protocol === "https:" ? 443 : 80))] }];
+}

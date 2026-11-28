@@ -1,0 +1,90 @@
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { BrokerConfig, GatewayFileConfig } from "./config.ts";
+import { createBroker, type Broker, type BrokerOptions } from "./broker/broker.ts";
+import { createBrokerServer, listen } from "./broker/http.ts";
+import { defaultUiDir, staticHandler } from "./broker/static.ts";
+import { createGateway, type Gateway } from "./gateway/gateway.ts";
+
+export interface RunningBroker {
+  broker: Broker;
+  server: Server;
+  url: string;
+  close(): Promise<void>;
+}
+
+export interface StartBrokerOptions extends Omit<BrokerOptions, "config"> {
+  eventPollMs?: number;
+  /** Disable the reaper and recovery timers (tests call `broker.reap()` and `broker.recover()` directly). */
+  reaper?: boolean;
+}
+
+const urlOf = (server: Server, host: string) => {
+  const { port } = server.address() as AddressInfo;
+  return `http://${host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host}:${port}`;
+};
+
+export async function startBroker(config: BrokerConfig, options: StartBrokerOptions = {}): Promise<RunningBroker> {
+  const { eventPollMs, reaper, ...brokerOptions } = options;
+  const broker = await createBroker({ ...brokerOptions, config });
+  const uiDir = config.ui.dir ?? defaultUiDir();
+  const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir) : undefined };
+  const server = createBrokerServer(broker, httpOptions);
+  try {
+    await listen(server, config.listen.port, config.listen.host);
+  } catch (error) {
+    await broker.close();
+    throw error;
+  }
+  const extra: Server[] = [];
+  for (const address of config.alsoListen) {
+    const port = address.port ?? (server.address() as AddressInfo).port;
+    try {
+      extra.push(await listen(createBrokerServer(broker, httpOptions), port, address.host));
+    } catch (error) {
+      console.warn(`hangar-broker: not listening on ${address.host}:${port}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const timer = reaper === false ? undefined : setInterval(() => void broker.reap().catch(() => undefined), config.reaper.intervalSeconds * 1000);
+  timer?.unref();
+  const recovery = reaper === false ? undefined : setInterval(() => void broker.recover().catch(() => undefined), config.reaper.recoverIntervalSeconds * 1000);
+  recovery?.unref();
+  const refresh = reaper === false ? undefined : setInterval(() => void broker.forges.refreshDue().catch(() => undefined), config.reaper.forgeRefreshIntervalSeconds * 1000);
+  refresh?.unref();
+  return {
+    broker,
+    server,
+    url: urlOf(server, config.listen.host),
+    async close() {
+      clearInterval(timer);
+      clearInterval(recovery);
+      clearInterval(refresh);
+      for (const each of [server, ...extra]) {
+        each.closeAllConnections();
+        await new Promise<void>((resolve) => each.close(() => resolve()));
+      }
+      await broker.close();
+    },
+  };
+}
+
+export interface RunningGateway {
+  gateway: Gateway;
+  url: string;
+  close(): Promise<void>;
+}
+
+export async function startGateway(config: GatewayFileConfig, overrides: { fetch?: typeof fetch } = {}): Promise<RunningGateway> {
+  const section = config.gateway;
+  const gateway = createGateway({
+    brokerUrl: section.brokerUrl ?? config.publicUrl,
+    issuer: config.publicUrl,
+    gatewaySecret: config.gatewaySecret,
+    hostSuffix: section.hostSuffix ?? config.gatewayHostSuffix,
+    idleTimeoutMs: section.idleTimeoutMinutes * 60_000,
+    activityIntervalMs: section.activityIntervalSeconds * 1000,
+    ...overrides,
+  });
+  await listen(gateway.server, section.listen.port, section.listen.host);
+  return { gateway, url: urlOf(gateway.server, section.listen.host), close: () => gateway.close() };
+}

@@ -1,0 +1,250 @@
+import { z } from "zod";
+
+/**
+ * The broker's account and provider-management API, used by the web console (and the CLI).
+ * Harness-facing environment endpoints live in api.ts.
+ */
+
+/** POST /v1/auth/login — LDAP (or any password backend) sign-in; returns a session token. */
+export const LoginRequest = z.object({ username: z.string().min(1), password: z.string().min(1) });
+export const LoginResponse = z.object({
+  token: z.string(),
+  expiresAt: z.string(),
+  user: z.lazy(() => Me),
+});
+export type LoginResponse = z.infer<typeof LoginResponse>;
+
+/** GET /v1/me */
+export const Me = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  email: z.string().optional(),
+  admin: z.boolean(),
+  /** How this request was authenticated. */
+  via: z.enum(["session", "api-token", "static-token", "oidc"]),
+});
+export type Me = z.infer<typeof Me>;
+
+/** GET /v1/me/tokens, POST /v1/me/tokens { name }, DELETE /v1/me/tokens/{id} — personal API tokens for the CLI and harnesses. */
+export const ApiToken = z.object({
+  id: z.string(),
+  name: z.string(),
+  createdAt: z.string(),
+  lastUsedAt: z.string().optional(),
+  expiresAt: z.string().optional(),
+});
+export type ApiToken = z.infer<typeof ApiToken>;
+export const CreateApiTokenRequest = z.object({ name: z.string().min(1).max(80), expiresInDays: z.number().int().positive().optional() });
+/** The token value is returned exactly once. */
+export const CreateApiTokenResponse = ApiToken.extend({ token: z.string() });
+
+export const ProviderKind = z.enum(["kubernetes", "openshift"]);
+
+/** How the broker authenticates to the user's cluster. Secret fields are write-only: never returned. */
+export const ClusterAuth = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("token"), token: z.string().min(1) }),
+  z.object({ method: z.literal("clientCertificate"), certificate: z.string().min(1), key: z.string().min(1) }),
+  z.object({ method: z.literal("kubeconfig"), kubeconfig: z.string().min(1), context: z.string().optional() }),
+]);
+export type ClusterAuth = z.infer<typeof ClusterAuth>;
+
+const ProviderSettings = z.object({
+  /** https://api.cluster.example:6443 — ignored for kubeconfig auth, which carries its own server. */
+  apiServer: z.string().optional(),
+  namespace: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "must be a valid Kubernetes namespace").max(63),
+  /** PEM CA bundle for the API server; omitted means the system trust store. */
+  caCertificate: z.string().optional(),
+  insecureSkipTlsVerify: z.boolean().default(false),
+  /** Defaults from the broker's config when omitted. */
+  bundleImage: z.string().optional(),
+  storageClass: z.string().optional(),
+  runtimeClassName: z.string().optional(),
+  imagePullSecrets: z.array(z.string()).default([]),
+});
+
+/** POST /v1/providers; PUT /v1/providers/{name} (auth optional on PUT: omitted keeps the stored credential). */
+export const ProviderInput = ProviderSettings.extend({
+  name: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes").max(40),
+  kind: ProviderKind,
+  description: z.string().max(200).optional(),
+  auth: ClusterAuth,
+});
+export type ProviderInput = z.input<typeof ProviderInput>;
+export const ProviderUpdate = ProviderInput.omit({ name: true }).extend({ auth: ClusterAuth.optional() });
+export type ProviderUpdate = z.input<typeof ProviderUpdate>;
+
+/** GET /v1/providers → { items: ProviderView[] } (the user's own plus shared operator providers). */
+export const ProviderView = ProviderSettings.extend({
+  /** Shared operator providers have no namespace to show. */
+  namespace: z.string().optional(),
+  name: z.string(),
+  kind: z.union([ProviderKind, z.literal("operator")]),
+  description: z.string().optional(),
+  /** `user`: defined by this user in the console. `shared`: defined by the operator in broker config. */
+  scope: z.enum(["user", "shared"]),
+  authMethod: z.enum(["token", "clientCertificate", "kubeconfig"]).optional(),
+  createdAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+  environments: z.number().int().default(0),
+  lastTest: z.lazy(() => ProviderTestResult).optional(),
+});
+export type ProviderView = z.infer<typeof ProviderView>;
+
+/** POST /v1/providers/{name}:test (also accepts a ProviderInput body to test before saving: POST /v1/providers:test). */
+export const ProviderTestResult = z.object({
+  ok: z.boolean(),
+  testedAt: z.string(),
+  /** A failed `warning` check does not fail the test: it only limits diagnostics. */
+  checks: z.array(z.object({ name: z.string(), ok: z.boolean(), message: z.string(), warning: z.boolean().optional() })),
+});
+export type ProviderTestResult = z.infer<typeof ProviderTestResult>;
+
+/**
+ * Templates: devcontainer.json partials.
+ * - GET /v1/templates lists what this user can create from: shared (operator) templates and their own.
+ *   A user template shadows a shared one of the same name for that user only.
+ * - POST /v1/templates, PUT|DELETE /v1/templates/{name} manage the user's own.
+ * - Public catalog: an owner sets `visibility: "public"` to publish. GET /v1/catalog/templates?q= lists
+ *   every public template (with its author). Anyone can create an environment from one by its catalog
+ *   ref `<author>/<name>` (CreateEnvironmentRequest.template), or copy it into their own templates with
+ *   POST /v1/catalog/templates/{author}/{name}:copy { name? }. Copies are independent of the original.
+ */
+export const TemplateVisibility = z.enum(["private", "public"]);
+export const TemplateInput = z.object({
+  name: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes").max(40),
+  description: z.string().max(200).optional(),
+  /** devcontainer.json text (JSONC allowed); stored verbatim so comments survive. */
+  source: z.string().min(2),
+  visibility: TemplateVisibility.default("private"),
+  tags: z.array(z.string().max(30)).max(10).default([]),
+});
+export type TemplateInput = z.input<typeof TemplateInput>;
+export const TemplateView = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+  /** `user`: the caller's own. `shared`: operator-defined. `public`: another user's published template. */
+  scope: z.enum(["user", "shared", "public"]),
+  /** Owner's user id for user/public templates. */
+  author: z.string().optional(),
+  /** `<author>/<name>` for user and public templates; the bare name for shared ones. */
+  ref: z.string(),
+  visibility: TemplateVisibility.optional(),
+  tags: z.array(z.string()).default([]),
+  source: z.string(),
+  /** How many environments were created from it (catalog popularity). */
+  uses: z.number().int().default(0),
+  createdAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+});
+export type TemplateView = z.infer<typeof TemplateView>;
+
+/**
+ * Base images: a catalog the builder offers. GET /v1/images lists shared and the user's own;
+ * POST /v1/images, DELETE /v1/images/{id} manage the user's own.
+ */
+export const ImageInput = z.object({
+  /** registry/repo:tag or @sha256:… */
+  ref: z.string().min(1),
+  label: z.string().min(1).max(80),
+  description: z.string().max(200).optional(),
+  /** Hint for the builder's default remoteUser. */
+  defaultUser: z.string().optional(),
+});
+export type ImageInput = z.infer<typeof ImageInput>;
+export const ImageView = ImageInput.extend({ id: z.string(), scope: z.enum(["user", "shared"]), createdAt: z.string().optional() });
+export type ImageView = z.infer<typeof ImageView>;
+
+/**
+ * POST /v1/specs:preview — what the builder calls on every edit. Resolves `source` as the template
+ * layer over the operator defaults (plus the user's overrides), checks policy, and reports the first
+ * problem with its path instead of failing the request.
+ */
+export const SpecPreviewRequest = z.object({ source: z.string(), provider: z.string().optional() });
+export const SpecPreviewResponse = z.object({
+  ok: z.boolean(),
+  /** The resolved spec a provider would receive (present when ok). */
+  resolved: z.record(z.string(), z.unknown()).optional(),
+  specHash: z.string().optional(),
+  error: z.object({ code: z.string(), message: z.string(), path: z.string().optional() }).optional(),
+  /** Fields the chosen provider would refuse (unsupported_field), when `provider` is given. */
+  unsupported: z.array(z.string()).default([]),
+  /** What agents will read (present when ok and there is any): the joined text, the operator's part, and placeholder values as the broker knows them. */
+  instructions: z.object({ text: z.string(), operator: z.string().optional(), placeholders: z.record(z.string(), z.string()) }).optional(),
+  /** The operator's Artifactory defaults per ecosystem, for the builder's Package sources. */
+  artifactory: z
+    .object({ url: z.string(), defaults: z.record(z.string(), z.union([z.string(), z.record(z.string(), z.string())])), allowRepos: z.array(z.string()), osPackages: z.enum(["allow", "deny"]) })
+    .optional(),
+});
+export type SpecPreviewResponse = z.infer<typeof SpecPreviewResponse>;
+
+/**
+ * Forges (GitLab, GitHub) the operator configured, and the caller's connected account on each.
+ * - GET /v1/forges → { items: ForgeView[] }
+ * - POST /v1/forges/{host}/oauth:start → { authorizeUrl }; the browser goes there, and the forge
+ *   sends it back to GET /v1/oauth/callback, which redirects to `/account?forge=<host>&connected=1` (or `&error=…`).
+ * - PUT /v1/forges/{host}/token { token } — a personal access token instead of OAuth, checked against the forge.
+ * - DELETE /v1/forges/{host} — revokes an OAuth grant at the forge where it can, then forgets the account.
+ * Tokens are write-only: never returned here. Environments get them from GET /v1/environment/forge-tokens.
+ */
+export const ForgeKind = z.enum(["gitlab", "github"]);
+export type ForgeKind = z.infer<typeof ForgeKind>;
+export const ForgeView = z.object({
+  host: z.string(),
+  kind: ForgeKind,
+  label: z.string(),
+  /** Whether Connect (OAuth) is available; a token always is. */
+  oauth: z.boolean(),
+  connected: z.boolean(),
+  via: z.enum(["oauth", "token"]).optional(),
+  account: z.string().optional(),
+  scopes: z.array(z.string()).optional(),
+  expiresAt: z.string().optional(),
+  lastRefreshedAt: z.string().optional(),
+  /** The last refresh failure; the account stays connected until its token expires. */
+  error: z.string().optional(),
+});
+export type ForgeView = z.infer<typeof ForgeView>;
+export const ForgeTokenRequest = z.object({ token: z.string().min(1).max(4096) });
+export const OAuthStartResponse = z.object({ authorizeUrl: z.string() });
+
+/** GET /v1/environment/forge-tokens, authenticated with the environment's own `hgv_` credential. */
+export const EnvironmentForgeToken = z.object({
+  host: z.string(),
+  kind: ForgeKind,
+  token: z.string(),
+  /** The username git sends with the token: `oauth2` for GitLab, `x-access-token` for GitHub. */
+  username: z.string(),
+  /** The forge account's name, for the CLIs' config. */
+  account: z.string().optional(),
+  apiHost: z.string().optional(),
+  expiresAt: z.string().optional(),
+});
+export type EnvironmentForgeToken = z.infer<typeof EnvironmentForgeToken>;
+export const EnvironmentForgeTokens = z.object({ items: z.array(EnvironmentForgeToken) });
+
+/**
+ * The caller's Artifactory account (policy `artifactory`), connected with an access or identity token.
+ * - GET /v1/artifactory → ArtifactoryView ({ configured: false } when policy has none)
+ * - PUT /v1/artifactory/token { token, username? } — checked against Artifactory first
+ * - DELETE /v1/artifactory
+ * - GET /v1/artifactory/repositories?type=<ecosystem> → { items: ArtifactoryRepository[] }, read with the caller's token
+ */
+export const ArtifactoryView = z.object({
+  configured: z.boolean(),
+  url: z.string().optional(),
+  connected: z.boolean(),
+  username: z.string().optional(),
+  expiresAt: z.string().optional(),
+  connectedAt: z.string().optional(),
+});
+export type ArtifactoryView = z.infer<typeof ArtifactoryView>;
+export const ArtifactoryTokenRequest = z.object({ token: z.string().min(1).max(8192), username: z.string().min(1).max(200).optional() });
+export const ArtifactoryRepository = z.object({ key: z.string(), type: z.string(), packageType: z.string(), description: z.string().optional() });
+export type ArtifactoryRepository = z.infer<typeof ArtifactoryRepository>;
+
+/** The owner's Artifactory credential, as environments receive it. */
+export const EnvironmentArtifactory = z.object({ url: z.string(), username: z.string().optional(), token: z.string(), expiresAt: z.string().optional() });
+export type EnvironmentArtifactory = z.infer<typeof EnvironmentArtifactory>;
+/** GET /v1/environment/credentials (environment credential): every token the credential agent writes, in one fetch. */
+export const EnvironmentCredentials = z.object({ forges: z.array(EnvironmentForgeToken), artifactory: EnvironmentArtifactory.optional() });
+export type EnvironmentCredentials = z.infer<typeof EnvironmentCredentials>;

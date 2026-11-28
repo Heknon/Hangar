@@ -1,0 +1,1 @@
+{ "name": "echo", "version": "0.0.1", "kind": "ws", "port": 8080, "health": { "http": "/" } }

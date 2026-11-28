@@ -1,0 +1,369 @@
+import { z } from "zod";
+import { Spec } from "./spec.ts";
+import { ZoneApp, ZoneAppName, ZoneCredentials, ZoneKind, ZoneKindInfo, ZoneSize, ZoneTarget } from "./zones.ts";
+
+export const PROTOCOL = "hangar/1";
+export const PROTOCOL_MAJOR = 1;
+
+export const ErrorCode = z.enum([
+  "not_found",
+  "invalid_spec",
+  "unsupported_field",
+  "unsupported_protocol",
+  "locked_field",
+  "policy_denied",
+  "quota_exceeded",
+  "backend_unavailable",
+  "conflict",
+  "unauthorized",
+  "forbidden",
+  "internal",
+]);
+export type ErrorCode = z.infer<typeof ErrorCode>;
+
+export const ErrorBody = z.object({
+  code: ErrorCode,
+  message: z.string(),
+  path: z.string().optional(),
+  retryable: z.boolean(),
+});
+export type ErrorBody = z.infer<typeof ErrorBody>;
+export const ErrorResponse = z.object({ error: ErrorBody });
+export type ErrorResponse = z.infer<typeof ErrorResponse>;
+
+export const State = z.enum([
+  "pending",
+  "provisioning",
+  "bootstrapping",
+  "ready",
+  "stopping",
+  "stopped",
+  "failed",
+  "deleted",
+]);
+export type State = z.infer<typeof State>;
+
+export const Labels = z.record(z.string(), z.string());
+
+/** A runtime the harness wants running inside the environment, e.g. `t3-server@>=0.0.40`. */
+export const RuntimeRequest = z.object({ name: z.string().min(1), version: z.string().optional() });
+export type RuntimeRequest = z.infer<typeof RuntimeRequest>;
+
+export const DiagnosticEvent = z.object({
+  type: z.enum(["Normal", "Warning"]),
+  reason: z.string(),
+  message: z.string(),
+  /** `<Kind>/<name>` */
+  object: z.string(),
+  count: z.number().int().optional(),
+  lastSeen: z.string().optional(),
+});
+export type DiagnosticEvent = z.infer<typeof DiagnosticEvent>;
+
+const PodContainerState = z.object({
+  state: z.enum(["running", "waiting", "terminated"]),
+  reason: z.string().optional(),
+  exitCode: z.number().int().optional(),
+  signal: z.number().int().optional(),
+  message: z.string().optional(),
+});
+
+/** A summary of the environment's pod (Kubernetes): derived from its status, never the raw object. */
+export const PodSummary = z.object({
+  name: z.string(),
+  phase: z.string(),
+  reason: z.string().optional(),
+  message: z.string().optional(),
+  node: z.string().optional(),
+  qosClass: z.string().optional(),
+  conditions: z.array(z.object({ type: z.string(), status: z.string(), reason: z.string().optional(), message: z.string().optional() })).default([]),
+  containers: z
+    .array(
+      PodContainerState.extend({
+        name: z.string(),
+        init: z.boolean(),
+        ready: z.boolean(),
+        started: z.boolean().optional(),
+        restartCount: z.number().int(),
+        lastState: PodContainerState.optional(),
+      }),
+    )
+    .default([]),
+});
+export type PodSummary = z.infer<typeof PodSummary>;
+
+/** Provider-neutral causes of an unhealthy environment. Providers map into these and never invent others. */
+export const ProblemCode = z.enum([
+  "out_of_memory",
+  "out_of_disk",
+  "evicted",
+  "node_lost",
+  "insufficient_resources",
+  "image_unavailable",
+  "disk_unavailable",
+  "admission_denied",
+  "quota_exceeded",
+  "backend_unavailable",
+  "bootstrap_failed",
+  "runtime_crashed",
+  "environment_crashed",
+  "unknown",
+]);
+export type ProblemCode = z.infer<typeof ProblemCode>;
+
+/** Whether trying again plausibly helps, absent anything more specific. */
+export const PROBLEM_RETRYABLE: Record<ProblemCode, boolean> = {
+  out_of_memory: false,
+  out_of_disk: false,
+  evicted: true,
+  node_lost: true,
+  insufficient_resources: true,
+  image_unavailable: false,
+  disk_unavailable: true,
+  admission_denied: false,
+  quota_exceeded: false,
+  backend_unavailable: true,
+  bootstrap_failed: false,
+  runtime_crashed: true,
+  environment_crashed: true,
+  unknown: false,
+};
+
+export const Problem = z.object({
+  code: ProblemCode,
+  /** One human line, e.g. "Ran out of memory (limit 8 GB)". */
+  message: z.string(),
+  retryable: z.boolean(),
+  /** `scheduling`, `image`, `disk`, `bootstrap:<step>`, `runtime:<name>` or `running`. */
+  phase: z.string().optional(),
+  since: z.string(),
+  /** The provider's raw reason, e.g. `OOMKilled` or `ImagePullBackOff`. */
+  detail: z.string().optional(),
+});
+export type Problem = z.infer<typeof Problem>;
+
+/** The broker bringing an environment that went down unexpectedly back up. */
+export const Recovery = z.object({
+  attempt: z.number().int(),
+  maxAttempts: z.number().int(),
+  startedAt: z.string(),
+  nextAttemptAt: z.string().optional(),
+  /** Set once the broker stopped trying. */
+  gaveUp: z.boolean().optional(),
+  lastProblem: Problem,
+});
+export type Recovery = z.infer<typeof Recovery>;
+
+/** Why an environment is not healthy. Providers fill it only then, so healthy status stays small. */
+export const Diagnostics = z.object({
+  pod: PodSummary.optional(),
+  /** Newest first, at most 20. */
+  events: z.array(DiagnosticEvent).default([]),
+  /** At most 100 lines per source; `source` is `<pod>/<container>`, with ` (previous)` for the prior instance. */
+  logs: z.array(z.object({ source: z.string(), lines: z.array(z.string()) })).default([]),
+});
+export type Diagnostics = z.infer<typeof Diagnostics>;
+
+export const Status = z.object({
+  envId: z.string(),
+  owner: z.string(),
+  state: State,
+  phase: z.string().optional(),
+  message: z.string().optional(),
+  createdAt: z.string(),
+  lastActiveAt: z.string(),
+  specHash: z.string(),
+  labels: Labels.default({}),
+  runtimes: z.array(RuntimeRequest).default([]),
+  problem: Problem.optional(),
+  diagnostics: Diagnostics.optional(),
+  /** Set by the broker, never by providers. */
+  recovery: Recovery.optional(),
+});
+export type Status = z.infer<typeof Status>;
+
+const WsEndpoint = z.object({
+  runtime: z.string(),
+  kind: z.literal("ws"),
+  url: z.string(),
+  token: z.string().optional(),
+  expiresAt: z.string().optional(),
+});
+const SshEndpoint = z.object({
+  runtime: z.string(),
+  kind: z.literal("ssh"),
+  host: z.string(),
+  port: z.number().int(),
+  user: z.string(),
+  jump: z.string().optional(),
+  /** Reach the host through this command (`ssh -o ProxyCommand=…`), e.g. `devpod ssh --stdio …`. */
+  proxyCommand: z.string().optional(),
+  /** Absent only when `proxyCommand` authenticates the host itself. */
+  hostKey: z.string().optional(),
+  credential: z.object({
+    /** `none`: `proxyCommand` authenticates, e.g. DevPod's tunnel. */
+    type: z.enum(["cert", "key", "none"]),
+    /** The certificate (`cert`) or private key (`key`). */
+    value: z.string().optional(),
+    privateKey: z.string().optional(),
+    expiresAt: z.string().optional(),
+  }),
+});
+export const Endpoint = z.discriminatedUnion("kind", [WsEndpoint, SshEndpoint]);
+export type Endpoint = z.infer<typeof Endpoint>;
+export type WsEndpoint = z.infer<typeof WsEndpoint>;
+export type SshEndpoint = z.infer<typeof SshEndpoint>;
+
+/** How the environment can verify gateway-forwarded `X-Hangar-Assertion` tokens. */
+export const AssertionConfig = z.object({ issuer: z.string(), jwksUrl: z.string() });
+export type AssertionConfig = z.infer<typeof AssertionConfig>;
+
+/** Which secret (already in `secrets`) clones the repo, and the username to send with it. */
+export const GitCredential = z.object({ username: z.string().default("oauth2"), secret: z.string() });
+export type GitCredential = z.infer<typeof GitCredential>;
+
+/**
+ * How the environment reaches the broker for its owner's forge tokens: a per-environment credential,
+ * minted at create and rotated at every start, that can only read those tokens.
+ */
+export const HangarAccess = z.object({ url: z.string().min(1), token: z.string().min(1) });
+export type HangarAccess = z.infer<typeof HangarAccess>;
+
+/** Every provider request carries the protocol version. */
+const Req = <T extends z.ZodRawShape>(shape: T) =>
+  z.object({ protocol: z.string().default(PROTOCOL), ...shape });
+
+export const Verbs = {
+  capabilities: {
+    request: Req({}),
+    response: z.object({
+      provider: z.object({ name: z.string(), version: z.string() }),
+      protocols: z.array(z.string()),
+      supportedFields: z.array(z.string()),
+      connectKinds: z.array(z.enum(["ws", "ssh"])),
+      maxResources: z
+        .object({ cpus: z.number().optional(), memory: z.string().optional(), storage: z.string().optional(), gpu: z.boolean().optional() })
+        .default({}),
+      persistentDisk: z.boolean().default(false),
+      /** Zone kinds the provider builds; empty means it has no zone verbs. */
+      zoneKinds: z.array(ZoneKind).default([]),
+      zoneTargets: z.array(z.enum(["dynamic", "fixed"])).default([]),
+      /** About each kind in zoneKinds: whether it holds apps, its units and options. */
+      zoneKindInfo: z.record(z.string(), ZoneKindInfo).default({}),
+    }),
+  },
+  create: {
+    request: Req({
+      requestId: z.string().min(1),
+      owner: z.string().min(1),
+      spec: Spec,
+      specHash: z.string(),
+      labels: Labels.default({}),
+      runtimes: z.array(RuntimeRequest).default([]),
+      /** Resolved secret values, by name. Sent only on create and start; never stored in status. */
+      secrets: z.record(z.string(), z.string()).default({}),
+      assertion: AssertionConfig.optional(),
+      git: GitCredential.optional(),
+      hangar: HangarAccess.optional(),
+    }),
+    response: z.object({ envId: z.string(), state: State }),
+  },
+  start: {
+    request: Req({
+      envId: z.string(),
+      secrets: z.record(z.string(), z.string()).optional(),
+      assertion: AssertionConfig.optional(),
+      git: GitCredential.optional(),
+      hangar: HangarAccess.optional(),
+    }),
+    response: z.object({ state: State }),
+  },
+  stop: {
+    request: Req({ envId: z.string() }),
+    response: z.object({ state: State }),
+  },
+  delete: {
+    request: Req({ envId: z.string(), keepDisk: z.boolean().optional() }),
+    response: z.object({ state: z.literal("deleted") }),
+  },
+  status: {
+    request: Req({ envId: z.string() }),
+    response: Status,
+  },
+  connect: {
+    request: Req({ envId: z.string() }),
+    response: z.object({ endpoints: z.array(Endpoint) }),
+  },
+  list: {
+    request: Req({ owner: z.string().optional(), labels: Labels.optional() }),
+    response: z.object({ items: z.array(Status) }),
+  },
+  zoneCreate: {
+    request: Req({
+      zoneId: z.string().regex(/^z-[a-z0-9]{6,20}$/),
+      envId: z.string(),
+      owner: z.string(),
+      kind: ZoneKind,
+      target: ZoneTarget,
+      size: ZoneSize,
+      options: z.record(z.string(), z.string()).default({}),
+      /** Whether the environment runs on this provider (so it may open the environment's egress to the zone). */
+      env: z.object({ local: z.boolean() }).optional(),
+    }),
+    response: z.object({ zoneId: z.string(), handle: z.string(), state: z.enum(["provisioning", "ready"]), warnings: z.array(z.string()).default([]) }),
+  },
+  zoneResize: {
+    request: Req({ zoneId: z.string(), size: ZoneSize }),
+    response: z.object({ state: z.enum(["provisioning", "ready"]) }),
+  },
+  zoneDelete: {
+    request: Req({ zoneId: z.string() }),
+    /** Removes every app first, then the zone itself. `removed`: the apps that went. */
+    response: z.object({ state: z.literal("deleted"), removed: z.array(z.string()).default([]) }),
+  },
+  zoneDeploy: {
+    request: Req({ zoneId: z.string(), app: ZoneAppName, manifest: z.string().min(1) }),
+    response: ZoneApp,
+  },
+  zoneApps: {
+    request: Req({ zoneId: z.string() }),
+    response: z.object({ items: z.array(ZoneApp) }),
+  },
+  zoneRemoveApp: {
+    request: Req({ zoneId: z.string(), app: ZoneAppName }),
+    response: z.object({ removed: z.array(z.string()) }),
+  },
+  zoneLogs: {
+    request: Req({ zoneId: z.string(), app: ZoneAppName, tail: z.number().int().min(1).max(2000).default(200) }),
+    response: z.object({ sources: z.array(z.object({ source: z.string(), lines: z.array(z.string()) })) }),
+  },
+  zoneStatus: {
+    request: Req({ zoneId: z.string() }),
+    response: z.object({
+      zoneId: z.string(),
+      state: z.enum(["provisioning", "ready", "failed", "deleted"]),
+      handle: z.string().optional(),
+      used: z.object({ cpus: z.number().optional(), memory: z.string().optional(), pods: z.number().int().optional(), units: z.record(z.string(), z.number()).optional() }).optional(),
+      message: z.string().optional(),
+    }),
+  },
+  zoneCredentials: {
+    request: Req({ zoneId: z.string() }),
+    response: ZoneCredentials,
+  },
+} as const;
+
+/** Verbs every provider implements; the zone verbs are optional (`capabilities.zoneKinds` says which a provider has). */
+export const CORE_VERBS = ["capabilities", "create", "start", "stop", "delete", "status", "connect", "list"] as const;
+export const ZONE_VERBS = ["zoneCreate", "zoneResize", "zoneDelete", "zoneStatus", "zoneCredentials", "zoneDeploy", "zoneApps", "zoneRemoveApp", "zoneLogs"] as const;
+export type ZoneVerb = (typeof ZONE_VERBS)[number];
+
+export type Verb = keyof typeof Verbs;
+export const VERBS = Object.keys(Verbs) as Verb[];
+export type VerbRequest<V extends Verb> = z.input<(typeof Verbs)[V]["request"]>;
+export type ParsedRequest<V extends Verb> = z.output<(typeof Verbs)[V]["request"]>;
+export type VerbResponse<V extends Verb> = z.output<(typeof Verbs)[V]["response"]>;
+/** What a handler may return: fields with defaults can be left out. */
+export type VerbResponseInput<V extends Verb> = z.input<(typeof Verbs)[V]["response"]>;
+
+export type Capabilities = VerbResponse<"capabilities">;

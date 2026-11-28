@@ -1,0 +1,17 @@
+{
+  "name": "@hangar/provider-memory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "hangar-provider-memory": "./src/bin.ts"
+  },
+  "dependencies": {
+    "@hangar/protocol": "workspace:*",
+    "@hangar/provider-kit": "workspace:*",
+    "@hangar/core": "workspace:*"
+  }
+}

@@ -1,0 +1,50 @@
+apiVersion: hangar/1
+kind: Policy
+images:
+  allow: ["mirror.gcr.io/**", "docker.io/library/**"]
+networkProfiles:
+  open: { egress: ["**"], default: true }
+mcp:
+  allowHttp: ["https://**"]
+  allowStdio: ["/opt/**"]
+skills:
+  allow: ["oci://**", "git+https://**"]
+# Named volumes templates can pick with customizations.hangar.storage. Shared scopes need kubernetes.
+storage:
+  scratch: { scope: environment, size: 20gb }
+# Snapshots of harness and agent state and uncommitted work, so deleted environments can be resumed.
+snapshots: { enabled: true, interval: 30m, retention: 30d, keep: 3, maxSize: 256mb }
+# Zones: who may request extra namespaces, where, and how much without approval. Default deny.
+zones:
+  default: deny
+  rules:
+    - name: everyone
+      match: { templates: [perf] }
+      targets:
+        - { mode: dynamic, kinds: [namespace, compose], maxPerEnv: 2, quota: { cpus: 8, memory: 16gb } }
+      approval: above-quota      # beyond the quota: an approver (admins, or `approvers`) decides
+      # ownerMayApprove: true    # let the environment's owner confirm their own agent's requests
+      maxLifetime: 24h           # a checkpoint, not a kill: extend with a reason, or the zone is released
+limits:
+  # Longer idleTimeout/ttl in specs are clamped to maxIdleTimeout/maxTtl, like resources.
+  perEnv: { cpus: 4, memory: "8gb", maxIdleTimeout: 8h, maxTtl: 30d }
+  perUser: { running: 4, total: 20 }
+lifecycle:
+  # Used when a spec sets no duration of its own.
+  defaultIdleTimeout: 2h
+  defaultTtl: 14d
+# Air-gapped package sources: every environment's pip, uv, npm, docker, apt and dnf use Artifactory's
+# default repositories; users connect a token under Connected accounts. See README "Artifactory".
+# artifactory:
+#   url: https://artifactory.corp/artifactory
+#   ca: ./corp-ca.pem
+#   allowRepos: ["pypi-*", "npm-*", "docker-*"]
+#   ecosystems:
+#     pypi: { default: pypi-official }
+#     npm: { default: npm-official }
+#     docker: { default: docker-official }
+#     apt: { default: { debian-12: debian-bookworm, ubuntu-24.04: ubuntu-noble } }
+#     rpm: { default: { rhel-9: rhel9-baseos, rocky-9: rocky9-baseos } }
+# osPackages: allow     # remoteUser may `sudo apt-get install` / `sudo dnf install`, nothing else
+# instructions: |       # what every agent reads first (replaces Hangar's built-in block)
+#   Packages come only from {{artifactory.url}}; use `hangar-pkg find` before giving up on one.

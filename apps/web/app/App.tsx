@@ -1,0 +1,227 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api, onUnauthorized } from "./lib/api.ts";
+import { clearSession, loadSession, type Session } from "./lib/session.ts";
+import { Link, match, navigate, useLocation } from "./lib/router.tsx";
+import { Icon, Logo, type IconName } from "./components/icons.tsx";
+import { cx, ToastProvider, useToast } from "./components/ui.tsx";
+import { Landing } from "./pages/Landing.tsx";
+import { EnvironmentsPage } from "./pages/Environments.tsx";
+import { TemplatesPage } from "./pages/Templates.tsx";
+import { TemplateBuilder } from "./pages/TemplateBuilder.tsx";
+import { CatalogPage } from "./pages/Catalog.tsx";
+import { ImagesPage } from "./pages/Images.tsx";
+import { ProvidersPage } from "./pages/Providers.tsx";
+import { ProviderFormPage } from "./pages/ProviderForm.tsx";
+import { AccountPage } from "./pages/Account.tsx";
+import { ApprovalsPage } from "./pages/Approvals.tsx";
+
+export function App() {
+  return (
+    <ToastProvider>
+      <Root />
+    </ToastProvider>
+  );
+}
+
+function Root() {
+  const [session, setSession] = useState<Session | undefined>(() => loadSession());
+  const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+
+  useEffect(() => {
+    onUnauthorized(() => {
+      clearSession();
+      setSession(undefined);
+      toastRef.current.info("Your session ended. Sign in again to continue.");
+    });
+  }, []);
+
+  if (!session) return <Landing onSignedIn={setSession} />;
+  return (
+    <Shell
+      session={session}
+      onSignOut={() => {
+        void api.logout().catch(() => {});
+        clearSession();
+        setSession(undefined);
+        navigate("/", { replace: true });
+      }}
+    />
+  );
+}
+
+const NAV: { href: string; label: string; icon: IconName }[] = [
+  { href: "/environments", label: "Environments", icon: "environments" },
+  { href: "/templates", label: "Templates", icon: "templates" },
+  { href: "/catalog", label: "Catalog", icon: "catalog" },
+  { href: "/images", label: "Images", icon: "images" },
+  { href: "/providers", label: "Providers", icon: "providers" },
+  { href: "/account", label: "Account", icon: "account" },
+];
+
+function routeFor(path: string): ReactNode {
+  if (path === "/" || path === "/environments") return <EnvironmentsPage />;
+  let m: Record<string, string> | undefined;
+  if ((m = match("/environments/:envId", path))) return <EnvironmentsPage envId={m.envId!} />;
+  if (path === "/templates") return <TemplatesPage />;
+  if (path === "/templates/new") return <TemplateBuilder key="new" />;
+  if ((m = match("/templates/:name", path))) return <TemplateBuilder key={m.name} name={m.name!} />;
+  if (path === "/catalog") return <CatalogPage />;
+  if ((m = match("/catalog/:author/:name", path))) return <CatalogPage selected={`${m.author}/${m.name}`} />;
+  if (path === "/images") return <ImagesPage />;
+  if (path === "/providers") return <ProvidersPage />;
+  if (path === "/providers/new") return <ProviderFormPage key="new" />;
+  if ((m = match("/providers/:name", path))) return <ProviderFormPage key={m.name} name={m.name!} />;
+  if (path === "/account") return <AccountPage />;
+  if (path === "/approvals") return <ApprovalsPage />;
+  return (
+    <div className="page">
+      <h1>Not found</h1>
+      <p className="muted">
+        There's nothing at <code>{path}</code>. <Link href="/environments">Go to environments</Link>.
+      </p>
+    </div>
+  );
+}
+
+function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
+  const { path } = useLocation();
+  const [navOpen, setNavOpen] = useState(false);
+  const [instance, setInstance] = useState<string>();
+  useEffect(() => {
+    api.wellKnown().then((w) => setInstance(w.instanceName), () => {});
+  }, []);
+  const section = [...NAV, { href: "/approvals" }].find((n) => path === n.href || path.startsWith(`${n.href}/`))?.href ?? (path === "/" ? "/environments" : undefined);
+
+  // Close the mobile nav on navigation.
+  const lastPath = useRef(path);
+  if (lastPath.current !== path) {
+    lastPath.current = path;
+    if (navOpen) setNavOpen(false);
+  }
+
+  // Approvers see Approvals, with how many requests wait; everyone else never sees an empty page for it.
+  const [approvals, setApprovals] = useState<{ approver: boolean; count: number }>({ approver: false, count: 0 });
+  useEffect(() => {
+    let stop = false;
+    const load = () =>
+      api.approvals
+        .list()
+        .then((r) => !stop && setApprovals({ approver: r.approver, count: r.items.length }))
+        .catch(() => undefined);
+    void load();
+    const timer = setInterval(() => document.visibilityState === "visible" && void load(), 30_000);
+    window.addEventListener("hangar:approvals-changed", load);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+      window.removeEventListener("hangar:approvals-changed", load);
+    };
+  }, [path]);
+  const nav = approvals.approver || approvals.count ? [...NAV.slice(0, 1), { href: "/approvals", label: "Approvals", icon: "approvals" as IconName }, ...NAV.slice(1)] : NAV;
+
+  useEffect(() => {
+    const label = [...NAV, { href: "/approvals", label: "Approvals" }].find((n) => n.href === section)?.label;
+    document.title = label ? `${label} · Hangar` : "Hangar";
+  }, [section]);
+
+  return (
+    <div className={cx("shell", navOpen && "nav-open")}>
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
+      <header className="topbar">
+        <button className="btn btn-ghost btn-icon" aria-label="Menu" aria-expanded={navOpen} aria-controls="sidebar" onClick={() => setNavOpen(!navOpen)}>
+          <Icon name={navOpen ? "x" : "menu"} size={18} />
+        </button>
+        <Link href="/environments" className="brand">
+          <Logo size={20} />
+          <span className="brand-name">Hangar</span>
+          {instance && <span className="brand-instance">{instance}</span>}
+        </Link>
+      </header>
+      <aside className="sidebar" id="sidebar">
+        <Link href="/environments" className="brand sidebar-brand">
+          <Logo size={20} />
+          <span className="brand-name">Hangar</span>
+          {instance && (
+            <span className="brand-instance" title={`Instance ${instance}`}>
+              {instance}
+            </span>
+          )}
+        </Link>
+        <nav aria-label="Console">
+          <ul>
+            {nav.map((item) => (
+              <li key={item.href}>
+                <Link href={item.href} className={cx("nav-item", section === item.href && "on")} aria-current={section === item.href ? "page" : undefined}>
+                  <Icon name={item.icon} size={16} />
+                  {item.label}
+                  {item.href === "/approvals" && approvals.count > 0 && (
+                    <span className="nav-count" aria-label={`${approvals.count} waiting`}>
+                      {approvals.count}
+                    </span>
+                  )}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <UserMenu session={session} onSignOut={onSignOut} />
+      </aside>
+      <div className="scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />
+      <main id="main" className="main" tabIndex={-1}>
+        {routeFor(path)}
+      </main>
+    </div>
+  );
+}
+
+function UserMenu({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const user = session.user;
+  const display = user.name ?? user.id;
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className="usermenu" ref={ref}>
+      {open && (
+        <div className="menu" role="menu">
+          <div className="menu-head">
+            <strong>{display}</strong>
+            <span className="muted">{user.email ?? user.id}</span>
+            {user.admin && <span className="muted">Operator admin</span>}
+          </div>
+          <Link href="/account" role="menuitem" className="menu-item" onClick={() => setOpen(false)}>
+            <Icon name="account" /> Account and API tokens
+          </Link>
+          <button role="menuitem" className="menu-item" onClick={onSignOut}>
+            <Icon name="logout" /> Sign out
+          </button>
+        </div>
+      )}
+      <button className="usermenu-button" aria-label={`Account menu for ${display}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="usermenu-text">
+          <span className="usermenu-name">{display}</span>
+          <span className="usermenu-id">{user.id}</span>
+        </span>
+        <Icon name="chevronDown" size={14} />
+      </button>
+    </div>
+  );
+}

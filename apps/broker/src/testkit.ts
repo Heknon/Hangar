@@ -1,0 +1,214 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { Policy, type Environment, type ErrorBody, type Template, type Verb } from "@hangar/protocol";
+import type { ProviderClient } from "@hangar/provider-kit";
+import { BrokerConfig } from "./config.ts";
+import { adaptPglite, postgresDb, type Db } from "./broker/db.ts";
+import { migrate } from "./broker/migrations.ts";
+import type { RepoReader } from "./broker/repo.ts";
+import type { AuditEntry } from "./broker/audit.ts";
+import type { Principal } from "./broker/auth.ts";
+import { startBroker, type RunningBroker, type StartBrokerOptions } from "./server.ts";
+
+export const TOKENS = { alice: "alice-token-0123456789", bob: "bob-token-0123456789ab", root: "root-token-0123456789a" };
+export const GATEWAY_SECRET = "gateway-secret-0123456789";
+
+let seed: Promise<Blob> | undefined;
+
+/** A fresh, migrated in-process Postgres (PGlite), so tests need no database server. Cloned from one seed per worker: booting is slow. */
+export function testDb(): Db {
+  seed ??= (async () => {
+    const db = new PGlite();
+    await migrate(adaptPglite(db));
+    const dump = await db.dumpDataDir("none");
+    await db.close();
+    return dump;
+  })();
+  const db = seed.then(async (loadDataDir) => adaptPglite(await PGlite.create({ loadDataDir })));
+  return {
+    query: async (text, params) => (await db).query(text, params),
+    transaction: async (fn) => (await db).transaction(fn),
+    close: async () => (await db).close(),
+  };
+}
+
+export const principal = (id: string, extra: Partial<Principal> = {}): Principal => ({ id, admin: false, via: "static-token", ...extra });
+
+export function tempDir(): string {
+  return mkdtempSync(join(tmpdir(), "hangar-broker-test-"));
+}
+
+export function testConfig(dataDir: string, extra: Record<string, unknown> = {}): BrokerConfig {
+  return BrokerConfig.parse({
+    instanceName: "test",
+    publicUrl: "https://hangar.test",
+    gatewayUrl: "wss://envs.test",
+    listen: { host: "127.0.0.1", port: 0 },
+    dataDir,
+    auth: {
+      tokens: {
+        [TOKENS.alice]: { user: "alice" },
+        [TOKENS.bob]: { user: "bob" },
+        [TOKENS.root]: { user: "root", admin: true },
+      },
+    },
+    providers: { local: { cli: ["unused"] } },
+    gatewaySecret: GATEWAY_SECRET,
+    ...extra,
+  });
+}
+
+export const testPolicy = (limits = { running: 2, total: 3 }): Policy =>
+  Policy.parse({
+    apiVersion: "hangar/1",
+    kind: "Policy",
+    images: { allow: ["registry.internal/**"] },
+    networkProfiles: { restricted: { egress: [], default: true }, open: { egress: ["**"] } },
+    secrets: { "gitlab-token": { from: "user:gitlab" } },
+    mcp: { allowHttp: ["https://mcp.internal/**"] },
+    storage: { "user-home": { scope: "user", size: "5gb" }, "bob-only": { allow: ["bob"] } },
+    limits: { perUser: limits },
+  });
+
+export const testTemplates = (): Map<string, Template> =>
+  new Map([
+    ["default", { name: "default", spec: { image: "registry.internal/base:1", customizations: { hangar: { lifecycle: { idleTimeout: "1h" } } } } }],
+    [
+      "python",
+      {
+        name: "python",
+        description: "Python 3.12",
+        spec: { image: "registry.internal/python:3.12", postCreateCommand: "uv sync", customizations: { hangar: { secrets: ["gitlab-token"] } } },
+      },
+    ],
+  ]);
+
+/** A repo reader serving fixed files by URL. */
+export function fakeRepoReader(files: Record<string, string>): RepoReader & { credentials: (string | undefined)[] } {
+  const credentials: (string | undefined)[] = [];
+  return {
+    credentials,
+    async read({ url }, credential) {
+      credentials.push(credential);
+      const text = files[url];
+      return text === undefined ? undefined : { path: ".hangar/devcontainer.json", text };
+    },
+  };
+}
+
+/** Records every request a provider receives. */
+export function spyClient(inner: ProviderClient): ProviderClient & { calls: { verb: Verb; request: unknown }[] } {
+  const calls: { verb: Verb; request: unknown }[] = [];
+  return {
+    description: inner.description,
+    calls,
+    call(verb, request) {
+      calls.push({ verb, request });
+      return inner.call(verb, request);
+    },
+  };
+}
+
+export function readAudit(dataDir: string): AuditEntry[] {
+  const path = join(dataDir, "audit.jsonl");
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as AuditEntry);
+}
+
+export type ApiBody = Record<string, unknown> & { error?: ErrorBody };
+
+export function api(baseUrl: string, token: string | undefined) {
+  return async <T = ApiBody>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> => {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: response.status, body: (await response.json()) as T };
+  };
+}
+
+/** Read server-sent events until `until` returns true for an event's data. */
+export async function readEvents(url: string, token: string, until: (env: Environment) => boolean): Promise<Environment[]> {
+  const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  if (!response.ok || !response.body) throw new Error(`events: HTTP ${response.status}`);
+  const events: Environment[] = [];
+  let buffer = "";
+  const decoder = new TextDecoder();
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk as Uint8Array, { stream: true });
+    let index: number;
+    while ((index = buffer.indexOf("\n\n")) !== -1) {
+      const block = buffer.slice(0, index);
+      buffer = buffer.slice(index + 2);
+      const data = block.split("\n").find((line) => line.startsWith("data: "))?.slice(6);
+      if (!data) continue;
+      const event = JSON.parse(data) as Environment;
+      events.push(event);
+      if (until(event)) {
+        await response.body.cancel().catch(() => undefined);
+        return events;
+      }
+    }
+  }
+  return events;
+}
+
+/** A plain node:http request, so tests can set the Host header. */
+export function rawRequest(
+  url: string,
+  options: { method?: string; headers?: Record<string, string> } = {},
+): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method: options.method ?? "GET", headers: options.headers ?? {} }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => (body += chunk));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+/** A broker on a fresh database with the test policy and templates; `config` is merged into testConfig. Close it with `close()`. */
+export async function testBroker(options: StartBrokerOptions & { config?: Record<string, unknown> } = {}): Promise<
+  RunningBroker & { dataDir: string; as: (token: string | undefined) => ReturnType<typeof api> }
+> {
+  const { config, ...rest } = options;
+  const dataDir = tempDir();
+  const running = await startBroker(testConfig(dataDir, config), {
+    db: testDb(),
+    policy: testPolicy(),
+    templates: testTemplates(),
+    reaper: false,
+    failureFloorMs: 0,
+    ...rest,
+  });
+  return { ...running, dataDir, as: (token) => api(running.url, token) };
+}
+
+/** Starts `mirror.gcr.io/library/postgres:16` as container `name` and returns its URL once it accepts connections. Remove it with `docker rm -f name`. */
+export async function startPostgresContainer(name: string): Promise<string> {
+  const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
+  docker("rm", "-f", name);
+  const run = docker("run", "-d", "--name", name, "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=hangar", "-e", "POSTGRES_DB=hangar", "mirror.gcr.io/library/postgres:16");
+  if (run.status !== 0) throw new Error(`could not start postgres: ${run.stderr}`);
+  const url = `postgres://postgres:hangar@${docker("port", name, "5432").stdout.trim().split("\n")[0]}/hangar`;
+  for (let i = 0; i < 120; i++) {
+    // The image runs a temporary server while it initializes; wait for the real one.
+    const logs = docker("logs", name);
+    if (`${logs.stdout}${logs.stderr}`.includes("PostgreSQL init process complete")) {
+      const db = postgresDb(url, { max: 1 });
+      const ok = await db.query("select 1").then(() => true, () => false);
+      await db.close();
+      if (ok) return url;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error("postgres never became ready");
+}

@@ -1,0 +1,177 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { HangarError, type ApiToken, type LoginResponse, type Me } from "@hangar/protocol";
+import { readAudit, testBroker, TOKENS } from "../testkit.ts";
+import { FailureLimiter } from "./accounts.ts";
+import { INVALID_LOGIN, type PasswordBackend } from "./ldap.ts";
+
+const USERS: Record<string, { password: string; name: string; email?: string; admin?: boolean }> = {
+  carol: { password: "carol-pass", name: "Carol C", email: "carol@example.test" },
+  dave: { password: "dave-pass", name: "Dave", admin: true },
+};
+
+/** A directory in a map; the real LDAP backend is tested in ldap.test.ts. */
+const fakeDirectory = (): PasswordBackend & { calls: number } => {
+  const backend = {
+    calls: 0,
+    async verify(username: string, password: string) {
+      backend.calls++;
+      const user = USERS[username];
+      if (!user || user.password !== password) throw new HangarError("unauthorized", INVALID_LOGIN);
+      return { id: username, name: user.name, email: user.email, admin: user.admin ?? false };
+    },
+  };
+  return backend;
+};
+
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  await Promise.all(closers.splice(0).map((close) => close()));
+});
+
+async function setup(options: Parameters<typeof testBroker>[0] = {}) {
+  const directory = fakeDirectory();
+  const t = await testBroker({ passwordBackend: directory, ...options });
+  closers.push(t.close);
+  return { ...t, directory, anon: t.as(undefined) };
+}
+
+describe("sign-in and sessions", () => {
+  it("logs in with a password, authenticates the session everywhere, and logs out", async () => {
+    const t = await setup();
+    const wellKnown = await t.anon<{ auth: { kind: string; password: boolean } }>("GET", "/.well-known/hangar");
+    expect(wellKnown.body.auth).toEqual({ kind: "token", password: true });
+
+    const login = await t.anon<LoginResponse>("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
+    expect(login.status).toBe(200);
+    expect(login.body.token).toMatch(/^hgs_[\w-]{43}$/);
+    expect(login.body.user).toEqual({ id: "carol", name: "Carol C", email: "carol@example.test", admin: false, via: "session" });
+    expect(Date.parse(login.body.expiresAt) - Date.now()).toBeGreaterThan(11.9 * 3_600_000);
+
+    const carol = t.as(login.body.token);
+    expect((await carol<Me>("GET", "/v1/me")).body).toEqual(login.body.user);
+    expect((await carol("GET", "/v1/environments")).status).toBe(200);
+    const stored = await t.broker.store.db.query<{ token_hash: string }>("select token_hash from sessions");
+    expect(stored.rows[0]!.token_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(stored.rows[0]!.token_hash).not.toContain(login.body.token);
+
+    expect((await carol("POST", "/v1/auth/logout")).status).toBe(200);
+    const after = await carol("GET", "/v1/me");
+    expect([after.status, after.body.error?.code]).toEqual([401, "unauthorized"]);
+
+    const admin = await t.anon<LoginResponse>("POST", "/v1/auth/login", { username: "dave", password: "dave-pass" });
+    expect(admin.body.user.admin).toBe(true);
+
+    const audit = readAudit(t.dataDir).filter((e) => e.action.startsWith("auth."));
+    expect(audit.map((e) => `${e.user}:${e.action}:${e.result}`)).toEqual(["carol:auth.login:ok", "carol:auth.logout:ok", "dave:auth.login:ok"]);
+    expect(JSON.stringify(readAudit(t.dataDir))).not.toContain("pass");
+  });
+
+  it("fails every wrong credential the same way and rate-limits by username and address", async () => {
+    const t = await setup();
+    const wrongPassword = await t.anon("POST", "/v1/auth/login", { username: "carol", password: "nope" });
+    const noUser = await t.anon("POST", "/v1/auth/login", { username: "mallory", password: "nope" });
+    expect(wrongPassword.status).toBe(401);
+    expect(wrongPassword.body).toEqual(noUser.body);
+    expect(wrongPassword.body.error).toEqual({ code: "unauthorized", message: INVALID_LOGIN, retryable: false });
+    const empty = await t.anon("POST", "/v1/auth/login", { username: "carol", password: "" });
+    expect([empty.status, empty.body.error?.code]).toEqual([400, "invalid_spec"]);
+
+    for (let i = 0; i < 4; i++) await t.anon("POST", "/v1/auth/login", { username: "carol", password: "nope" });
+    const calls = t.directory.calls;
+    const limited = await fetch(`${t.url}/v1/auth/login`, { method: "POST", body: JSON.stringify({ username: "carol", password: "carol-pass" }) });
+    const limitedBody = (await limited.json()) as { error: { code: string; retryable: boolean } };
+    expect([limited.status, limitedBody.error.code, limitedBody.error.retryable]).toEqual([429, "quota_exceeded", true]);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(800);
+    expect(t.directory.calls).toBe(calls);
+    expect((await t.anon("POST", "/v1/auth/login", { username: "dave", password: "dave-pass" })).status).toBe(200);
+    expect(readAudit(t.dataDir).filter((e) => e.user === "carol").map((e) => e.result)).toEqual([
+      "unauthorized",
+      "invalid_spec",
+      "unauthorized",
+      "unauthorized",
+      "unauthorized",
+      "unauthorized",
+      "quota_exceeded",
+    ]);
+  });
+
+  it("pads failed sign-ins to a minimum duration", async () => {
+    const t = await setup({ failureFloorMs: 150 });
+    for (const username of ["carol", "nobody"]) {
+      const started = Date.now();
+      await t.anon("POST", "/v1/auth/login", { username, password: "wrong" });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(145);
+    }
+  });
+
+  it("expires sessions and says password sign-in is off when no backend is configured", async () => {
+    let clock = Date.now();
+    const t = await setup({ now: () => clock });
+    const { body } = await t.anon<LoginResponse>("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
+    clock += 13 * 3_600_000;
+    expect((await t.as(body.token)("GET", "/v1/me")).status).toBe(401);
+    await t.broker.reap();
+    expect((await t.broker.store.db.query("select * from sessions")).rows).toEqual([]);
+
+    const plain = await testBroker();
+    closers.push(plain.close);
+    const off = await plain.as(undefined)("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
+    expect([off.status, off.body.error?.code]).toEqual([404, "not_found"]);
+    expect((await plain.as(undefined)<{ auth: { password: boolean } }>("GET", "/.well-known/hangar")).body.auth.password).toBe(false);
+  });
+});
+
+describe("personal API tokens", () => {
+  it("creates, uses, lists and deletes tokens; the value is returned once", async () => {
+    const t = await setup();
+    const { body: session } = await t.anon<LoginResponse>("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
+    const carol = t.as(session.token);
+
+    const created = await carol<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "laptop", expiresInDays: 30 });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ id: expect.stringMatching(/^tok_[0-9a-f]{16}$/), name: "laptop", token: expect.stringMatching(/^hgr_/) });
+    expect(Date.parse(created.body.expiresAt!) - Date.now()).toBeGreaterThan(29 * 86_400_000);
+    const duplicate = await carol("POST", "/v1/me/tokens", { name: "laptop" });
+    expect([duplicate.status, duplicate.body.error?.code]).toEqual([409, "conflict"]);
+
+    const viaToken = t.as(created.body.token);
+    expect((await viaToken<Me>("GET", "/v1/me")).body).toEqual({ ...session.user, via: "api-token" });
+    const listed = await carol<{ items: ApiToken[] }>("GET", "/v1/me/tokens");
+    expect(listed.body.items).toHaveLength(1);
+    expect(listed.body.items[0]).not.toHaveProperty("token");
+    expect(listed.body.items[0]!.lastUsedAt).toBeDefined();
+
+    expect((await t.as(TOKENS.bob)("DELETE", `/v1/me/tokens/${created.body.id}`)).status).toBe(404);
+    expect((await carol("DELETE", `/v1/me/tokens/${created.body.id}`)).status).toBe(200);
+    expect((await viaToken("GET", "/v1/me")).status).toBe(401);
+    expect(readAudit(t.dataDir).filter((e) => e.action.startsWith("tokens.")).map((e) => `${e.user}:${e.action}:${e.result}`)).toEqual([
+      `carol:tokens.create:${created.body.id}:ok`,
+      expect.stringMatching(/^carol:tokens\.create:tok_\w+:conflict$/),
+      `bob:tokens.delete:${created.body.id}:not_found`,
+      `carol:tokens.delete:${created.body.id}:ok`,
+    ]);
+  });
+
+  it("lets static-token users mint tokens that keep their identity", async () => {
+    const t = await setup();
+    const root = t.as(TOKENS.root);
+    expect((await root<Me>("GET", "/v1/me")).body).toEqual({ id: "root", admin: true, via: "static-token" });
+    const { body } = await root<{ token: string }>("POST", "/v1/me/tokens", { name: "ci" });
+    expect((await t.as(body.token)<Me>("GET", "/v1/me")).body).toEqual({ id: "root", admin: true, via: "api-token" });
+    expect((await t.as("hgr_not-a-real-token")("GET", "/v1/me")).status).toBe(401);
+  });
+});
+
+it("FailureLimiter forgets failures after the window and on success", () => {
+  let clock = 0;
+  const limiter = new FailureLimiter({ max: 2, windowMs: 1000, now: () => clock });
+  limiter.fail("a");
+  limiter.fail("a");
+  expect(limiter.blocked("a")).toBe(true);
+  expect(limiter.blocked("b")).toBe(false);
+  clock += 1001;
+  expect(limiter.blocked("a")).toBe(false);
+  limiter.fail("a");
+  limiter.reset("a");
+  expect(limiter.blocked("a")).toBe(false);
+});

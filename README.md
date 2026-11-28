@@ -2,80 +2,173 @@
 
 # Hangar
 
-**Open-source cloud environments for coding agents.**
+**Self-hosted cloud environments and deployment zones for coding agents.**
 
-One click gives your agent a fresh, isolated workspace that keeps running after you close your laptop.
-Run it on your own infrastructure, on any backend, air-gapped networks included.
+Run coding agents in isolated workspaces on your own infrastructure, and give them governed places to deploy and test what they build: Kubernetes namespaces, Compose networks, or capacity from your own zone plugins. Works on connected clusters and air-gapped networks.
 
-[Why Hangar](#why-hangar) · [How it works](#how-it-works) · [The spec](#the-environment-spec) · [Roadmap](#roadmap) · [Contributing](#contributing)
+[Why Hangar](#why-hangar) · [Air-gapped networks](#air-gapped-and-regulated-networks) · [Environments](#cloud-coding-environments) · [Zones](#zones) · [How it works](#how-it-works) · [Quickstart](#quickstart)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange.svg)
 ![Protocol: hangar/1](https://img.shields.io/badge/protocol-hangar%2F1-informational.svg)
+![Node: >=22.18](https://img.shields.io/badge/node-%3E%3D22.18-brightgreen.svg)
 
 </div>
 
 ---
 
 > [!NOTE]
-> Hangar is in the design stage. The v0.1 spec is written and Milestone 0 is next. Star or watch the repo to follow along, and open an issue if you want to shape the protocol before it freezes.
-
-## What is Hangar?
-
-Coding agents work best when they have a machine of their own: a real toolchain, a checkout, credentials scoped to the task, and nothing that dies when your laptop sleeps. Hangar is the control plane that hands them one.
-
-- **Harnesses** (the apps you drive agents from) ask Hangar for an environment through one small protocol.
-- **Providers** turn that request into a container, pod or VM on whatever backend you run.
-- **Environments** come up with the agent CLIs, MCP servers and skills already configured, from any image.
-
-[T3 Code](https://github.com/pingdotgg/t3code) is the first supported harness. Any app that speaks the Hangar protocol can be the next one.
+> Hangar is pre-alpha. The broker, gateway, CLI, console and the Docker, SSH, Kubernetes and DevPod providers run end to end, and the protocol may still change before 1.0.
 
 ## Why Hangar?
 
-|                               |                                                                                                                                              |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Survives disconnects**      | The agent runs in the environment, not on your machine. Close the lid, reconnect from another device, and the thread is still going.         |
-| **Bring your own backend**    | SSH hosts, local Podman or Docker, Kubernetes and OpenShift, and every DevPod provider sit behind the same protocol.                          |
-| **Bring any image**           | The harness runtime and agent CLIs are injected at start. Your image only needs its toolchain and a POSIX shell.                             |
-| **Configure agents once**     | Declare MCP servers and skills once. Hangar writes the native config for Claude Code, Codex and OpenCode, so switching agents changes nothing. |
-| **Standard config**           | Environments are described by a plain `devcontainer.json`. Hangar settings live under `customizations.hangar`.                               |
-| **Works fully offline**       | No call leaves your network at runtime. One manifest pins every artifact by digest and is the unit you carry across an air gap.              |
-| **Policy belongs to the operator** | Specs request capabilities; only `policy.yaml` grants them. Default deny, short-lived credentials, per-user secrets, and an audit log of every call. |
+Running coding agents locally breaks down as soon as you use them seriously, and hosted sandboxes do not fit private or air-gapped networks.
+
+1. **Permission fatigue vs. workstation risk.** Approving dozens of tool prompts per refactor is slow, so engineers pass `--dangerously-skip-permissions`. On a workstation with `~/.ssh`, `~/.aws`, kubeconfigs and `.env` files, that exposes the whole machine. In a disposable Hangar environment, with credentials only on tmpfs and egress set by policy, the agent can run unattended.
+2. **Parallel work without local collisions.** Four or five local agents saturate CPU and memory and collide on ports and local databases. Offload them to isolated environments, keep your machine free, and review the branches they push.
+3. **Private networks.** Hosted sandboxes expect the public internet, GitHub.com, Docker Hub and npm, and security teams will not send private repositories or credentials to external VMs. Hangar runs where your code already lives: next to self-hosted GitLab, internal registries, LDAP or OIDC, and restricted OpenShift namespaces.
+4. **Testing beyond file edits.** An agent that writes a service or a migration still needs somewhere to deploy it, load-test it, or reproduce an incident. **Zones** give agents governed targets to do that, and clean up after them.
+
+| Capability | Local CLI | Hosted sandboxes | **Hangar** |
+| --- | :---: | :---: | :---: |
+| Unattended runs without risking workstation keys or files | ✗ | ✓ | **✓** |
+| Parallel tasks without CPU, memory or port collisions | ✗ | ✓ | **✓** |
+| Keeps running through sleep, VPN drops and reboots | ✗ | ✓ | **✓** |
+| Self-hosted on Kubernetes, OpenShift, SSH hosts or Docker | ✓ | ✗ | **✓** |
+| Air-gapped installs, internal Artifactory, forges and corporate CAs | Manual | ✗ | **✓** |
+| Deploy and test in Kubernetes namespaces and Compose stacks | Local only | ✗ | **✓ (Zones)** |
+
+[T3 Code](https://github.com/pingdotgg/t3code) is the first supported orchestrator, alongside Hangar's web console and CLI. Any orchestrator, internal portal or CI scheduler can drive Hangar through the `hangar/1` protocol.
+
+---
+
+## Air-gapped and regulated networks
+
+No request leaves your network at runtime. Nothing pulls `latest` or checks for updates.
+
+| Requirement | How Hangar handles it |
+| --- | --- |
+| **Moving across the air gap** | One release manifest ([`hangar-release.yaml`](examples/release/hangar-release.yaml)) pins every image, OCI artifact, npm package and file by SHA-256 digest. `hangar mirror` fetches and verifies them on the connected side into one tar; `hangar import` verifies every digest again inside (optionally against a copy of the manifest carried separately) and only then pushes to your internal registries. |
+| **Restricted Kubernetes and OpenShift** | The Kubernetes provider creates plain namespaced objects (Pod, Secret, PVC, NetworkPolicy, Service). No CRDs, no operator, no cluster-admin. It supports OpenShift's `restricted` SCC and Pod Security `restricted` (non-root), a sandboxed `RuntimeClass` such as gVisor, and a default-deny NetworkPolicy per environment. |
+| **Enterprise sign-in** | LDAP password sign-in, OIDC, and personal API tokens (`hgr_…`). Stored credentials, cluster kubeconfigs and the gateway's ES256 signing key are encrypted with AES-256-GCM in Postgres. |
+| **Self-hosted forges** | Users connect GitLab and GitHub accounts once (OAuth with PKCE, or a personal access token). Environments clone as the user and get refreshed, host-scoped tokens on tmpfs, across several forge hosts. |
+| **JFrog Artifactory** | Configure `artifactory` once in `policy.yaml`. Hangar points `pip`, `uv`, `npm`, `docker`/`podman`, `apt` and `dnf`/`yum` (and Maven and Go when configured) only at each ecosystem's approved default repository, and never adds extra indexes, so there is no dependency confusion. Users connect an Artifactory token once; environments get it on tmpfs with their forge tokens. |
+| **Packages outside the default repository** | Every agent gets the `artifactory.find_package` MCP tool (and `hangar-pkg find`): when a package is missing from the default repository, it searches every repository of that type and returns the exact install command. `hangar-pkg setup` and `hangar-pkg doctor` repair and inspect the configs inside the environment. |
+| **OS packages, safely** | With `osPackages: allow`, bootstrap installs `sudo` wrappers in `/usr/local/sbin` for `apt-get`, `dnf`/`yum` and `hangar-pkg install`: plain installs from approved repositories only, no extra flags, local `.deb`/`.rpm` files or privilege escalation. |
+| **Corporate CAs and TLS-intercepting proxies** | Set `ca` (or `artifactory.ca`) in `policy.yaml`. Bootstrap adds it to the system trust store and points `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PIP_CERT`, `NODE_EXTRA_CA_CERTS`, `UV_NATIVE_TLS` and Docker/Podman's `certs.d` at it, so internal GitLab, Artifactory and MCP servers work without per-tool tweaks. |
+| **Operator instructions for agents** | Policy's instructions (Artifactory repositories, forge hosts, package rules, what zones the template allows) go at the top of every agent's user-scope `CLAUDE.md` / `AGENTS.md`, before the template's and the user's, without touching the repository. |
+
+---
+
+## Cloud coding environments
+
+- **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/hangar` that brings Node, T3 Code's server, the agent CLIs (`claude-code`, `codex`, `opencode`), Python and uv. An environment uses its image's own copy of each when it is compatible, and on Kubernetes only what the image lacks is copied. Your image needs only glibc and a POSIX shell.
+- **Configure agents once.** Declare HTTP and stdio MCP servers and OCI or Git skills under `customizations.hangar` in `devcontainer.json`. Hangar writes the native config for Claude Code, Codex and OpenCode, so switching agents changes nothing.
+- **Background work that stops when it is done.** Runtimes signal while an agent is working, so the idle reaper stops environments nobody is using without cutting a running turn short.
+- **Snapshots and resume.** With `snapshots.enabled`, Hangar snapshots what a fresh disk cannot rebuild, periodically and on every stop: T3 Code's thread database, agent CLI sessions, `state` paths the spec lists, and uncommitted work as a git bundle. Snapshots go to the broker's disk or S3 (MinIO, Ceph RGW, AWS). A deleted environment comes back with `POST /v1/environments/{id}:resume`, uncommitted changes included.
+- **Warm pools, shared storage and recovery.**
+  - Kubernetes **warm pools** keep pre-booted pods per template for fast starts.
+  - **Named volumes** give per-environment disks, per-template shared caches (`ReadWriteMany`, such as CephFS), and per-user homes shared across templates.
+  - **Recovery** tells crashes, evictions and lost nodes apart from config or quota failures, and restarts only what a restart can fix, with backoff.
+- **Web console.** Environments live and recently deleted, one-click open, sharing with teammates, a visual devcontainer template builder and a template catalog, connected accounts and API tokens, zone approvals, and users' own Kubernetes or OpenShift clusters.
+
+---
+
+## Zones
+
+A **zone** is policy-governed capacity outside the agent's environment, for deploying, testing and debugging: a **Kubernetes namespace**, an isolated **Docker or Podman Compose network**, or anything a **[zone plugin](docs/zone-plugins.md)** builds (VMs, devices, databases, hardware rigs).
+
+Zones do not depend on the environment's own provider. An environment on Docker or an SSH host can get a namespace on a Kubernetes cluster, and any environment can get capacity from a plugin, as far as its template and policy allow.
+
+### Use cases
+
+| Use case | How it works |
+| --- | --- |
+| **Deploy and load-test a service** | The agent asks for a namespace with a reason, deploys (`hangar-zone deploy`, or `helm template … \| hangar-zone deploy -f -`), runs load, reads logs, execs or port-forwards, and releases the zone. |
+| **Reproduce incidents and run integration tests** | An isolated Compose network (API, Postgres, Redis) or a namespace of its own: reproduce the bug against live services, prove the fix, tear it down. |
+| **Shared team namespaces** | A `fixed` target points at an existing namespace. Hangar is the only writer there, so removing an app or releasing the zone deletes exactly what Hangar deployed and leaves teammates' workloads alone. |
+| **Labs and devices** | A zone plugin turns a provisioner (a VM pool, a device farm) into zone kinds with their own units and options; Hangar applies the same quotas, approvals and cleanup. [docs/zone-plugins.md](docs/zone-plugins.md) shows how. |
+
+### Governance and cleanup
+
+- **Three layers decide.** The template sets the hard ceiling (`customizations.hangar.zones.max`). `policy.yaml` sets per-target quotas, per-environment counts, rule budgets across environments, and when approval is needed (`none`, `above-quota`, `always`). The agent asks, with a reason.
+- **Approvals.** Requests within policy are granted at once. Past quota, count, budget or lifetime, they wait for an approver (the rule's or policy's approvers, admins, or the environment's owner where the rule sets `ownerMayApprove`). Pending requests stream to the console and to orchestrators, so an approver can decide from T3 Code too, and the waiting agent hears the answer at once.
+- **Hangar is the only writer.** Manifests are checked before anything is applied (no cluster-scoped objects, RBAC, NetworkPolicies, DaemonSets, autoscalers or host mounts, and nothing over the zone's size), applied with server-side apply and labelled, and recorded. The agent's own credentials can read, follow logs, exec and port-forward, not write. A redeploy removes what the new manifest no longer lists; releasing removes every app, then the zone.
+- **Zones expire.** They go with their environment when it is deleted or stops being used (unless kept with `hangar-zone touch` for an unattended job). `maxLifetime` is a checkpoint, not a kill: the agent must justify more time, and an approver must agree past policy, or the zone is released.
+
+### Inside an environment
+
+```bash
+hangar-zone kinds                                      # what this environment may ask for
+hangar-zone request --cpus 4 --memory 8gb --reason "load test the new cache at 200 rps"
+helm template ./chart | hangar-zone deploy z-1a2b3c api -f -
+hangar-zone apps z-1a2b3c && hangar-zone logs z-1a2b3c api
+hangar-zone connect z-1a2b3c                           # a read-and-debug kubeconfig (or a plugin's keys and addresses)
+hangar-zone release z-1a2b3c                           # removes every app, then the zone
+```
+
+---
 
 ## How it works
 
 ```mermaid
 flowchart TB
-    H["<b>Harnesses</b><br/>T3 Code · any other app · CLI and CI jobs"]
+    H["<b>Orchestrators and clients</b><br/>T3 Code · Hangar console · hangar CLI · CI and schedulers"]
 
-    subgraph Hangar
-        Broker["<b>Broker API</b><br/>resolver · templates · policy · audit"]
-        Gateway["<b>Gateway</b><br/>OIDC/JWT · ws and ssh routing"]
+    subgraph Hangar["Hangar control plane"]
+        Broker["<b>Broker API</b><br/>resolver · policy and audit · templates<br/>forges · snapshots · zones and approvals · recovery"]
+        Gateway["<b>Stateless gateway</b><br/>ES256 JWT · WebSocket and HTTP routing"]
     end
 
-    P["<b>Providers</b><br/>ssh · podman · kubernetes · devpod"]
-    E["<b>Environment</b><br/>any image + injected harness runtime, agent CLIs, MCP and skills"]
+    P["<b>Environment providers</b><br/>kubernetes · docker/podman · ssh · devpod"]
+    ZP["<b>Zone providers</b><br/>kubernetes namespaces · compose networks · zone plugins"]
 
-    H -- "Hangar protocol" --> Broker
+    E["<b>Environment</b><br/>any image + /opt/hangar bundle<br/>T3 Code · Claude Code / Codex / OpenCode · MCP · skills · hangar-zone"]
+    Z["<b>Zones</b><br/>namespaces · compose stacks · plugin capacity"]
+
+    H -- "hangar/1" --> Broker
     Broker -- "provider protocol" --> P
-    P -- "create · start · stop" --> E
-    H -. "ws / ssh" .-> Gateway
-    Gateway -.-> E
+    Broker -- "zone verbs" --> ZP
+    P -- "create · start · stop · delete" --> E
+    ZP -- "create · deploy · credentials · delete" --> Z
+    H -. "WebSocket / HTTP" .-> Gateway
+    Gateway -. "verified token + identity" .-> E
+    E -. "hangar-zone · snapshots · forge tokens" .-> Broker
+    E -. "read · logs · exec · port-forward" .-> Z
 ```
 
-Hangar is built from two protocols and three small pieces:
+Hangar is a few small protocols and replaceable pieces:
 
-1. **The Hangar protocol** is what harnesses speak: discover, sign in with OIDC, say hello, then create, connect to and manage environments. It maps one-to-one onto provider verbs.
-2. **The provider protocol** is eight JSON verbs (`capabilities`, `create`, `start`, `stop`, `delete`, `status`, `connect`, `list`). A provider can be a CLI that reads a request on stdin, or an HTTP service. If you can write a shell script, you can write a provider.
-3. **The resolver** merges operator defaults, a template, the repo's config and per-user overrides into one spec, then checks it against policy.
-4. **The bundle** is injected into the environment at start. It clones the repo, runs lifecycle hooks, writes agent config, and starts the runtimes the harness asked for.
-5. **The gateway** is a stateless reverse proxy that checks a short-lived token and routes WebSocket or SSH traffic straight to the environment.
+1. **`hangar/1`** is what orchestrators, the CLI and the console speak: discovery, sign-in, environment lifecycle, server-sent events, snapshots and resume, zones and approvals.
+2. **The provider protocol** is eight JSON verbs (`capabilities`, `create`, `start`, `stop`, `delete`, `status`, `connect`, `list`) over a CLI's stdin and stdout, or HTTP. If you can write a shell script, you can write a provider.
+3. **Zone verbs** extend it. A zone plugin implements four (`zoneCreate`, `zoneStatus`, `zoneCredentials`, `zoneDelete`), plus app verbs if its zones hold apps. Hangar does the quotas, budgets, approvals, checkpoints and cleanup; the plugin builds and gives back.
+4. **The resolver** merges operator defaults, a template, the repo's `devcontainer.json` and per-user overrides, enforces locked fields and `policy.yaml`, and hashes the result.
+5. **The bundle** (`/opt/hangar`) is mounted read-only into any image. It writes secrets to tmpfs, clones the repo as the user, runs lifecycle hooks, writes agent, MCP and skill config, supervises runtimes, and takes snapshots.
+6. **The gateway** checks short-lived ES256 tokens against the broker's keys and proxies WebSocket and HTTP traffic to environments, passing the user's identity upstream without exposing pod addresses.
 
 Single-user setups can skip the broker and gateway and call a CLI provider directly.
 
-## The environment spec
+---
 
-A repo opts in with a standard devcontainer file at `.hangar/devcontainer.json` (or the usual `.devcontainer/` locations):
+## Providers
+
+Every environment provider passes the same conformance suite (create → ready → connect → stop → start → delete, plus the error cases); zone plugins have a zone conformance suite of their own.
+
+| Provider | Backend | Good for | Zones | Verified |
+| --- | --- | --- | --- | --- |
+| [`kubernetes`](providers/kubernetes) | Plain namespaced pods, disks, Services and NetworkPolicies; warm pools; OpenShift restricted SCC | Teams in production and regulated clusters | `namespace`: dynamic namespaces, OpenShift project requests, or fixed shared namespaces | End to end on a real k3s cluster with a namespace-only service account, plus a fake API server suite |
+| [`docker`](providers/docker) | Local Docker or rootless Podman | Laptops, CI, single servers | `compose`: an isolated network per zone, with checked and capped compose files | Conformance against real Docker, and a Docker environment using a k3s namespace zone |
+| [`ssh`](providers/ssh) | A pool of hosts, one rootless container per environment, short-lived SSH certificates | The smallest multi-machine setup | From any other zone provider | Conformance and certificate login against real `sshd` hosts |
+| [`devpod`](providers/devpod) | `devpod up --ide none` with a generated devcontainer | Reusing existing DevPod providers | From any other zone provider | Conformance against the real `devpod` CLI |
+| [`memory`](providers/memory) | Nothing: environments are records | Testing orchestrators and the broker | Fake namespaces | Conformance over all transports |
+
+---
+
+## Configuration at a glance
+
+### The environment spec
+
+A repository opts in with a standard devcontainer file at `.hangar/devcontainer.json` (or the usual `.devcontainer/` locations). `{ "image": "…" }` on its own is valid; everything else comes from the operator's default template, and unknown keys under `customizations.hangar` fail loudly.
 
 ```jsonc
 {
@@ -85,11 +178,13 @@ A repo opts in with a standard devcontainer file at `.hangar/devcontainer.json` 
   "customizations": {
     "hangar": {
       "schemaVersion": 1,
-      "agents": ["claude-code", "opencode"],
+      "agents": ["claude-code", "codex", "opencode"],
       "secrets": ["llm-key", "gitlab-token"],
       "network": "restricted",
-      "lifecycle": { "idleTimeout": "2h", "persistent": true },
+      "storage": "user-home",
+      "lifecycle": { "idleTimeout": "2h", "ttl": "14d" },
       "mcp": {
+        "code-search": { "type": "http", "url": "https://code-search.internal/mcp" },
         "gitlab": {
           "type": "stdio",
           "command": "/opt/mcp/gitlab-mcp",
@@ -102,45 +197,163 @@ A repo opts in with a standard devcontainer file at `.hangar/devcontainer.json` 
 }
 ```
 
-`{ "image": "…" }` on its own is a valid spec; everything else comes from the operator's default template. Unknown keys under `customizations.hangar` fail loudly instead of being ignored.
+Zones are a template's to give, so the ceiling goes in the template, and a repository or user can only narrow it:
 
-## Providers
+```jsonc
+// templates/perf.jsonc
+{ "customizations": { "hangar": { "zones": { "kinds": ["namespace", "compose"], "max": { "cpus": 16, "memory": "32gb", "count": 2 } } } } }
+```
 
-| Provider     | Backend                                                             | Good for                           |
-| ------------ | ------------------------------------------------------------------- | ---------------------------------- |
-| `ssh`        | A pool of hosts, one rootless Podman container per environment      | The smallest useful setup          |
-| `podman`     | Local rootless Podman or Docker                                     | Laptops and CI                     |
-| `kubernetes` | [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) CRDs on Kubernetes or OpenShift, with warm pools | Teams in production |
-| `devpod`     | `devpod up --ide none` with a generated devcontainer                | Reusing any existing DevPod provider |
+### Operator policy (`policy.yaml`)
 
-Every provider must pass the same conformance suite: create → ready → connect → stop → start → delete, plus the error cases.
+Specs request capabilities; only policy grants them. Everything defaults to deny.
 
-## Roadmap
+```yaml
+apiVersion: hangar/1
+kind: Policy
 
-| Milestone | Scope | Done when |
-| --- | --- | --- |
-| **M0** · no fork | `ssh` provider, bundle and bootstrap; stock T3 Code connects over SSH | An agent session survives the laptop closing and resumes with its history |
-| **M1** · spec and materializer | Resolver with templates, merge and locking; `customizations.hangar` validation; MCP and skills for Claude Code and OpenCode | One template drives the same MCP and skills in both agents |
-| **M2** · Kubernetes | `kubernetes` provider, gateway and ws connect, `policy.yaml` enforcement, audit log | Conformance suite green on OpenShift with the restricted profile |
-| **M3** · harness UI | Cloud target, template picker and environment panel in T3 Code; offline build flag | Click to environment in under 60 s with a warm pool |
-| **M4** · ecosystem | `devpod` and `podman` providers, mirror/import tooling, provider SDK and docs | A third party writes a provider using only the docs |
+images:
+  allow: ["registry.internal/**"]
+networkProfiles:
+  restricted: { egress: ["10.0.0.0/8"], default: true }
+mcp:
+  allowHttp: ["https://*.internal/**"]
+  allowStdio: ["/opt/mcp/**"]
+skills:
+  allow: ["oci://registry.internal/**"]
+
+storage:
+  user-home:  { scope: user, size: 10gb }                                       # one environment at a time
+  team-cache: { scope: template, size: 200gb, access: shared, class: cephfs }   # shared (ReadWriteMany)
+
+snapshots: { enabled: true, interval: 30m, retention: 30d, keep: 3, maxSize: 256mb }
+
+zones:
+  default: deny
+  rules:
+    - name: engineering
+      match: { templates: [perf] }
+      targets:
+        - { mode: dynamic, kinds: [namespace, compose], maxPerEnv: 2, quota: { cpus: 8, memory: 16gb } }
+      budget: { cpus: 64 }        # across every live zone this rule granted
+      approval: above-quota       # past the quota: an approver decides
+      approvers: [platform-leads]
+      maxLifetime: 24h            # a checkpoint: extend with a reason, or the zone is released
+
+limits:
+  perEnv: { cpus: 4, memory: "8gb", maxIdleTimeout: 8h, maxTtl: 30d }
+  perUser: { running: 4, total: 20 }
+```
+
+See [`examples/local`](examples/local) for a complete broker config, policy and templates.
+
+---
+
+## Security
+
+- **Default deny.** Images, egress, MCP servers, skills, forge hosts, Artifactory repositories, OS package installs and zones must be allowed in `policy.yaml`.
+- **No secrets on disk.** Runtime secrets, forge and Artifactory tokens and package manager auth live on tmpfs (`/run/hangar`), private to the environment's user, and never appear in status, diagnostics or the resolved spec.
+- **Short-lived credentials.** Environment credentials (`hgv_…`) rotate on every start, OAuth tokens refresh under a lease so replicas never race, gateway tokens are 15-minute ES256 JWTs, the SSH provider signs short-lived user certificates, and Kubernetes zones hand out expiring `TokenRequest` kubeconfigs.
+- **Encrypted state and an audit log.** Stored credentials, kubeconfigs and the signing key are encrypted at rest (AES-256-GCM); every API call, approval and lifecycle event is audited.
+- **Tight privilege boundaries.** No cluster-admin on Kubernetes, OpenShift restricted SCC supported, and zone manifests cannot escalate privileges, mount host paths, or touch RBAC or network policy.
+
+---
+
+## Quickstart
+
+You need Node 22.18+, pnpm and Docker. Everything below runs on one machine.
+
+### 1. Clone and build the bundle
+
+```bash
+git clone https://github.com/Heknon/Hangar && cd Hangar
+pnpm install
+pnpm --filter @hangar/bundle build
+```
+
+The bundle carries Node, T3 Code's server, the agent CLIs, Python and uv. Options after `--`:
+- `--t3 <npm range>`, `--t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, such as from an internal mirror), `--t3-from <t3code checkout>` (built from source), or `--no-t3`
+- `--agents claude-code,codex` to narrow the agents, `--no-agents` to drop them, `--no-python` to drop Python and uv
+
+### 2. Start Postgres, the broker and the gateway
+
+```bash
+docker run -d --name hangar-postgres -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_USER=hangar -e POSTGRES_PASSWORD=hangar \
+  mirror.gcr.io/library/postgres:16
+
+node apps/broker/src/bin.ts serve --config examples/local/broker.yaml &
+node apps/broker/src/bin.ts gateway --config examples/local/broker.yaml &
+```
+
+Build the console (`pnpm --filter @hangar/web build`) and the broker serves it at http://127.0.0.1:8080/.
+
+### 3. Use the CLI
+
+```bash
+alias hangar="node $PWD/apps/cli/src/bin.ts"
+
+hangar login http://127.0.0.1:8080 --token dev-token-change-me-0123456789
+hangar create --runtime echo --wait          # or --repo https://github.com/you/app --runtime t3-server
+hangar connect <envId>                       # a gateway URL and a 15-minute token (or --ssh, --open)
+hangar stop <envId> && hangar start <envId> --wait
+hangar delete <envId>
+```
+
+### Direct mode and conformance
+
+```bash
+# Talk to a CLI provider without a broker
+hangar --provider "node providers/docker/src/bin.ts" create \
+  --image mirror.gcr.io/library/debian:bookworm-slim --runtime echo --wait
+
+# Run the conformance suite against a provider
+hangar provider conformance --image mirror.gcr.io/library/debian:bookworm-slim --runtime echo \
+  -- node providers/docker/src/bin.ts
+```
+
+### Air-gapped install
+
+```bash
+# Connected side: fetch and verify every digest-pinned artifact into one tar
+hangar mirror --manifest examples/release/hangar-release.yaml --out hangar-0.1.0.tar
+
+# Inside: verify every digest (against a manifest you carried separately), then publish
+hangar import hangar-0.1.0.tar --registry registry.internal/hangar --manifest hangar-release.yaml
+```
+
+---
+
+## Repository layout
+
+| Path | What it is |
+| --- | --- |
+| [`packages/protocol`](packages/protocol) | Wire schemas for `hangar/1`, the provider and zone protocols, the spec, policy and runtime manifests |
+| [`packages/core`](packages/core) | The resolver (layers, merge, locks, `specHash`), policy, storage and zone decisions, secret resolution |
+| [`packages/provider-kit`](packages/provider-kit) | CLI and HTTP transports, clients, `defineZoneProvider`, and the environment and zone conformance suites |
+| [`packages/bundle`](packages/bundle) | What runs inside an environment: `hangar-init`, bootstrap, the MCP, skills and instructions materializer, `hangar-pkg` (and its MCP tool), `hangar-zone`, snapshots, the supervisor |
+| [`providers/`](providers) | `kubernetes`, `docker`, `ssh`, `devpod` and `memory` |
+| [`apps/broker`](apps/broker) | The API server and gateway: Postgres store, LDAP, OIDC and tokens, templates and catalog, users' clusters, forges, snapshots, zones and approvals, recovery, audit |
+| [`apps/web`](apps/web) | The console |
+| [`apps/cli`](apps/cli) | The `hangar` command: direct mode, conformance, `mirror` and `import` |
+| [`docs/architecture.md`](docs/architecture.md) | The contracts between all of the above |
+| [`docs/zone-plugins.md`](docs/zone-plugins.md) | Writing a zone plugin, with a walkthrough for a VM and device provisioner |
+| [`examples/`](examples) | A local broker config, policy and templates, and an air-gap release manifest |
 
 ## Design principles
 
-- **Small protocols, not a platform.** Two wire protocols and a devcontainer file. Everything else is replaceable.
-- **Harness-neutral.** T3 Code is first, not special. Agent CLIs, MCP and skills belong to the environment, so every harness gets them.
-- **Operator in control.** Default deny. Secrets resolve per user at create time and never appear in status, logs or the resolved spec.
-- **Offline is a feature.** Nothing resolves `latest` or checks for updates at runtime.
+- **Small protocols, not a platform.** Two wire protocols, four zone verbs and a devcontainer file. Everything else is replaceable.
+- **Orchestrator-neutral.** T3 Code is first, not special. Agent CLIs, MCP servers, skills and zones belong to the environment, so every orchestrator gets them.
+- **Operator in control.** Default deny, locked template fields, Hangar as the only writer in zones, per-user secrets on tmpfs.
+- **Offline by default.** Digest-pinned transfers, internal Artifactory and CA wiring, and nothing fetched at runtime.
 
 ## Contributing
 
-Hangar is at the stage where a good issue is worth more than a pull request. The most useful things right now:
+Hangar is written in TypeScript so its protocol types can be shared directly with orchestrators like T3 Code. The most useful things right now:
 
-- **Poke holes in the protocol.** Missing verbs, awkward states, error cases we did not think of.
-- **Tell us your backend.** If you would write a provider for Nomad, Firecracker, Proxmox or something else, open an issue describing it.
-- **Bring a harness.** If you build an agent app and want cloud environments for it, we want the protocol to fit you too.
-
-Hangar is written in TypeScript so its protocol types can be shared directly with harnesses like T3 Code.
+- **Write a provider or a zone plugin** for Nomad, Firecracker, Proxmox, cloud VMs or an internal device farm. The conformance suites tell you when it is right.
+- **Connect another orchestrator.** If you build an agent app, a team portal or a CI scheduler, `hangar/1` should fit you too; open an issue where it does not.
+- **Report network edge cases:** air-gapped clusters, OpenShift restricted SCC, TLS-intercepting proxies, self-hosted Artifactory and GitLab.
 
 ## License
 

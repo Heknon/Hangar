@@ -1,0 +1,2 @@
+// Base image
+{ "image": "registry.internal/base:1" }

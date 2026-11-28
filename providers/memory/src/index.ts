@@ -1,0 +1,276 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
+import { defineProvider, type Provider } from "@hangar/provider-kit";
+
+interface Record_ {
+  status: Omit<Status, "state" | "phase"> & { state: State };
+  requestId: string;
+  /** When the current transition started; the visible state is derived from elapsed time. */
+  since: number;
+  target: "ready" | "stopped" | "deleted";
+  /** Set by `crash`; cleared by the next start or stop. */
+  crash?: { state: State; phase?: string; problem: Problem };
+}
+
+interface ZoneRecord {
+  zoneId: string;
+  envId: string;
+  handle: string;
+  size: ZoneSize;
+  deleted?: boolean;
+  apps?: Record<string, { objects: { kind: string; name: string }[]; deployedAt: string }>;
+}
+
+/** Just enough of a manifest to list what it holds: each document's kind and name (or each compose service). */
+function manifestObjects(manifest: string): { kind: string; name: string }[] {
+  const services = /^services:\s*$/m.test(manifest) ? [...manifest.matchAll(/^ {2}([A-Za-z0-9_-]+):/gm)].map((m) => ({ kind: "Service", name: m[1]! })) : [];
+  if (services.length) return services;
+  return manifest
+    .split(/^---\s*$/m)
+    .map((doc) => ({ kind: /^kind:\s*(\S+)/m.exec(doc)?.[1], name: /^\s+name:\s*(\S+)/m.exec(doc)?.[1] ?? /name:\s*([\w.-]+)/.exec(doc)?.[1] }))
+    .filter((o): o is { kind: string; name: string } => !!o.kind && !!o.name);
+}
+
+interface Store {
+  envs: Record<string, Record_>;
+  zones?: Record<string, ZoneRecord>;
+}
+
+export interface MemoryProviderOptions {
+  /** Persist state to this file so separate CLI invocations share it. */
+  stateFile?: string;
+  /** How long an environment takes to become ready. */
+  readyAfterMs?: number;
+  now?: () => number;
+  /** Whether it builds namespace zones (default true); off, it is like a provider with no zone verbs. */
+  zones?: boolean;
+}
+
+/**
+ * A provider with no backend: environments are records whose state advances with time.
+ * Used to test the kit, the broker and harnesses, and as the smallest example of a provider.
+ */
+export interface MemoryTestHooks {
+  setLastActiveAt(envId: string, at: string): void;
+  /** Take a ready environment down as `problem` would (`degraded`: stay ready with an unhealthy runtime). */
+  crash(envId: string, problem: Problem, options?: { state?: "failed" | "stopped"; degraded?: boolean }): void;
+}
+
+export function memoryProvider(options: MemoryProviderOptions = {}): Provider & MemoryTestHooks {
+  const now = options.now ?? Date.now;
+  const readyAfter = options.readyAfterMs ?? 300;
+  let memory: Store = { envs: {} };
+
+  const load = (): Store => {
+    if (!options.stateFile) return memory;
+    try {
+      return JSON.parse(readFileSync(options.stateFile, "utf8")) as Store;
+    } catch {
+      return { envs: {} };
+    }
+  };
+  const save = (store: Store) => {
+    if (options.stateFile) writeFileSync(options.stateFile, JSON.stringify(store));
+    else memory = store;
+  };
+
+  const view = (record: Record_): Status => {
+    if (record.crash) {
+      const { state, phase, problem } = record.crash;
+      return { ...record.status, state, ...(phase ? { phase } : {}), message: problem.message, problem };
+    }
+    const elapsed = now() - record.since;
+    let state: State = record.status.state;
+    let phase: string | undefined;
+    if (record.target === "ready") {
+      if (elapsed >= readyAfter) state = "ready";
+      else if (elapsed >= (readyAfter * 2) / 3) [state, phase] = ["bootstrapping", "runtimes"];
+      else if (elapsed >= readyAfter / 3) [state, phase] = ["provisioning", "image"];
+      else state = "pending";
+    } else if (record.target === "stopped") {
+      state = elapsed >= readyAfter / 3 ? "stopped" : "stopping";
+    }
+    return { ...record.status, state, ...(phase ? { phase } : {}) };
+  };
+
+  const get = (store: Store, envId: string): Record_ => {
+    const record = store.envs[envId];
+    if (!record || record.target === "deleted") throw new HangarError("not_found", `environment ${envId} not found`);
+    return record;
+  };
+
+  const supported = [...REQUIRED_FIELDS, "forwardPorts"];
+
+  const provider = defineProvider("memory", {
+    capabilities: () => ({
+      provider: { name: "memory", version: "0.1.0" },
+      protocols: ["hangar/1"],
+      supportedFields: supported,
+      connectKinds: ["ws"],
+      maxResources: {},
+      persistentDisk: true,
+      zoneKinds: options.zones === false ? [] : ["namespace"],
+      zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
+    }),
+    // Zones are records too: a "namespace" named after the zone (or the fixed one), with fake credentials.
+    zoneCreate: ({ zoneId, envId, target, size, env }) => {
+      const store = load();
+      // An environment that runs elsewhere is not in this store; one that runs here must be.
+      if (env?.local !== false) get(store, envId);
+      const zones = (store.zones ??= {});
+      const existing = zones[zoneId];
+      if (existing && !existing.deleted) return { zoneId, handle: existing.handle, state: "ready" as const };
+      const handle = target.mode === "fixed" ? target.namespace : `hangar-z-${zoneId.slice(2)}`;
+      zones[zoneId] = { zoneId, envId, handle, size };
+      save(store);
+      return { zoneId, handle, state: "ready" as const, warnings: target.mode === "fixed" ? [`namespace ${handle} is shared: only objects labelled hangar.dev/zone=${zoneId} are cleaned up`] : [] };
+    },
+    zoneResize: ({ zoneId, size }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      zone.size = size;
+      save(store);
+      return { state: "ready" as const };
+    },
+    zoneDelete: ({ zoneId }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      const removed = Object.keys(zone?.apps ?? {}).sort();
+      if (zone) {
+        zone.deleted = true;
+        zone.apps = {};
+      }
+      save(store);
+      return { state: "deleted" as const, removed };
+    },
+    zoneStatus: ({ zoneId }) => {
+      const zone = load().zones?.[zoneId];
+      if (!zone || zone.deleted) return { zoneId, state: "deleted" as const };
+      return { zoneId, state: "ready" as const, handle: zone.handle };
+    },
+    zoneDeploy: ({ zoneId, app, manifest }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      const objects = manifestObjects(manifest);
+      if (!objects.length) throw new HangarError("invalid_spec", "the manifest has no objects", { path: "manifest" });
+      (zone.apps ??= {})[app] = { objects, deployedAt: new Date(now()).toISOString() };
+      save(store);
+      return { name: app, state: "ready" as const, objects: objects.map((o) => ({ ...o, ready: true, status: "ready" })), deployedAt: zone.apps[app]!.deployedAt };
+    },
+    zoneApps: ({ zoneId }) => {
+      const zone = load().zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      return {
+        items: Object.entries(zone.apps ?? {})
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, app]) => ({ name, state: "ready" as const, objects: app.objects.map((o) => ({ ...o, ready: true, status: "ready" })), deployedAt: app.deployedAt })),
+      };
+    },
+    zoneRemoveApp: ({ zoneId, app }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      const removed = (zone?.apps?.[app]?.objects ?? []).map((o) => `${o.kind}/${o.name}`);
+      if (zone?.apps) delete zone.apps[app];
+      save(store);
+      return { removed };
+    },
+    zoneLogs: ({ zoneId, app }) => {
+      const zone = load().zones?.[zoneId];
+      return { sources: (zone?.apps?.[app]?.objects ?? []).map((o) => ({ source: `${o.kind}/${o.name}`, lines: [`${o.name} started`, `${o.name} listening`] })) };
+    },
+    zoneCredentials: ({ zoneId }) => {
+      const zone = load().zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      const expiresAt = new Date(now() + 3_600_000).toISOString();
+      return { kind: "kubeconfig" as const, namespace: zone.handle, expiresAt, kubeconfig: `apiVersion: v1\nkind: Config\n# memory provider: no cluster\ncontexts: [{ name: ${zone.handle}, context: { namespace: ${zone.handle} } }]\n` };
+    },
+    create: ({ requestId, owner, spec, specHash, labels, runtimes }) => {
+      for (const field of OPTIONAL_FIELDS) {
+        if (spec[field] !== undefined && !supported.includes(field)) {
+          throw new HangarError("unsupported_field", `memory provider does not support ${field}`, { path: field });
+        }
+      }
+      const store = load();
+      const existing = Object.entries(store.envs).find(([, r]) => r.requestId === requestId);
+      if (existing) return { envId: existing[0], state: view(existing[1]).state };
+      const envId = `env-${randomUUID().slice(0, 8)}`;
+      const at = new Date(now()).toISOString();
+      store.envs[envId] = {
+        requestId,
+        since: now(),
+        target: "ready",
+        status: { envId, owner, state: "pending", createdAt: at, lastActiveAt: at, specHash, labels, runtimes },
+      };
+      save(store);
+      return { envId, state: "pending" };
+    },
+    start: ({ envId }) => {
+      const store = load();
+      const record = get(store, envId);
+      const crashed = !!record.crash;
+      delete record.crash;
+      if (crashed || view(record).state !== "ready") {
+        record.target = "ready";
+        record.since = now();
+        record.status.state = "pending";
+      }
+      save(store);
+      return { state: view(record).state };
+    },
+    stop: ({ envId }) => {
+      const store = load();
+      const record = get(store, envId);
+      delete record.crash;
+      if (record.target !== "stopped") {
+        record.target = "stopped";
+        record.since = now();
+        record.status.state = "stopping";
+      }
+      save(store);
+      return { state: view(record).state };
+    },
+    delete: ({ envId }) => {
+      const store = load();
+      const record = store.envs[envId];
+      if (record) {
+        record.target = "deleted";
+        record.status.state = "deleted";
+      }
+      save(store);
+      return { state: "deleted" as const };
+    },
+    status: ({ envId }) => view(get(load(), envId)),
+    connect: ({ envId }) => {
+      const record = get(load(), envId);
+      if (view(record).state !== "ready") throw new HangarError("conflict", `environment ${envId} is ${view(record).state}, not ready`);
+      return {
+        endpoints: record.status.runtimes
+          .filter((runtime) => runtime.name !== "agents")
+          .map((runtime) => ({ runtime: runtime.name, kind: "ws" as const, url: `ws://memory.invalid/${envId}/${runtime.name}` })),
+      };
+    },
+    list: ({ owner, labels }) => ({
+      items: Object.values(load().envs)
+        .filter((record) => record.target !== "deleted")
+        .filter((record) => !owner || record.status.owner === owner)
+        .filter((record) => Object.entries(labels ?? {}).every(([k, v]) => record.status.labels[k] === v))
+        .map(view),
+    }),
+  });
+  /** For tests: what a busy runtime inside the environment would report. */
+  const setLastActiveAt = (envId: string, at: string) => {
+    const store = load();
+    get(store, envId).status.lastActiveAt = at;
+    save(store);
+  };
+  const crash: MemoryTestHooks["crash"] = (envId, problem, crashOptions = {}) => {
+    const store = load();
+    const record = get(store, envId);
+    record.crash = crashOptions.degraded ? { state: "ready", phase: "degraded", problem } : { state: crashOptions.state ?? "failed", problem };
+    save(store);
+  };
+  return Object.assign(provider, { setLastActiveAt, crash });
+}

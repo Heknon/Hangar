@@ -1,0 +1,269 @@
+import type { Db } from "./db.ts";
+
+/**
+ * Ordered schema migrations; each runs once, in its own transaction, under an advisory lock so
+ * broker replicas starting together apply it exactly once. Never edit a released migration: add one.
+ */
+export const MIGRATIONS: readonly (readonly string[])[] = [
+  [
+    `create table users (
+      id text primary key,
+      name text,
+      email text,
+      admin boolean not null default false,
+      source text not null check (source in ('ldap', 'oidc', 'static')),
+      created_at timestamptz not null default now(),
+      last_login_at timestamptz
+    )`,
+    `create table sessions (
+      token_hash text primary key,
+      user_id text not null references users (id) on delete cascade,
+      created_at timestamptz not null default now(),
+      expires_at timestamptz not null
+    )`,
+    `create index sessions_expires_at on sessions (expires_at)`,
+    `create table api_tokens (
+      id text primary key,
+      user_id text not null references users (id) on delete cascade,
+      name text not null,
+      token_hash text not null unique,
+      created_at timestamptz not null default now(),
+      last_used_at timestamptz,
+      expires_at timestamptz,
+      unique (user_id, name)
+    )`,
+    // Owners are user ids from any auth method, so they are not foreign keys: OIDC and static-token users have no row until they need one.
+    `create table environments (
+      env_id text primary key,
+      provider_scope text not null check (provider_scope in ('shared', 'user')),
+      provider_owner text not null default '',
+      provider text not null,
+      owner text not null,
+      template text,
+      request_id text not null,
+      spec_hash text not null,
+      spec jsonb not null,
+      runtimes jsonb not null,
+      labels jsonb not null,
+      state text not null,
+      created_at timestamptz not null,
+      last_active_at timestamptz not null,
+      idle_timeout text,
+      max_lifetime text,
+      unique (owner, request_id),
+      check ((provider_scope = 'shared') = (provider_owner = ''))
+    )`,
+    `create index environments_live on environments (owner) where state <> 'deleted'`,
+    `create table overrides (user_id text primary key, spec jsonb not null, updated_at timestamptz not null default now())`,
+    `create table credentials (
+      user_id text not null,
+      name text not null,
+      value text not null,
+      updated_at timestamptz not null default now(),
+      primary key (user_id, name)
+    )`,
+    `create table providers (
+      owner text not null,
+      name text not null,
+      kind text not null check (kind in ('kubernetes', 'openshift')),
+      description text,
+      settings jsonb not null,
+      auth_method text not null check (auth_method in ('token', 'clientCertificate', 'kubeconfig')),
+      auth text not null,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now(),
+      last_test jsonb,
+      primary key (owner, name)
+    )`,
+    `create table templates (
+      owner text not null,
+      name text not null,
+      description text,
+      source text not null,
+      visibility text not null default 'private' check (visibility in ('private', 'public')),
+      tags jsonb not null default '[]',
+      uses integer not null default 0 check (uses >= 0),
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now(),
+      primary key (owner, name)
+    )`,
+    `create index templates_public on templates (uses desc, updated_at desc) where visibility = 'public'`,
+    `create table images (
+      id text primary key,
+      owner text not null,
+      ref text not null,
+      label text not null,
+      description text,
+      default_user text,
+      created_at timestamptz not null default now(),
+      unique (owner, ref)
+    )`,
+    `create table signing_keys (id text primary key, jwk text not null, created_at timestamptz not null default now())`,
+    // Small values such as the key check that catches a wrong encryption key at startup.
+    `create table meta (key text primary key, value text not null)`,
+  ],
+  // maxLifetime (a cap from creation) gave way to ttl (delete after this long without activity); recovery needs the desired state.
+  [
+    `alter table environments drop column max_lifetime`,
+    `alter table environments add column ttl text`,
+    `alter table environments add column desired_state text not null default 'running' check (desired_state in ('running', 'stopped', 'deleted'))`,
+    `alter table environments add column recovery jsonb`,
+  ],
+  // Connected forge accounts, the OAuth flows in progress, and each environment's credential for fetching their tokens.
+  [
+    `create table forge_accounts (
+      owner text not null,
+      host text not null,
+      kind text not null check (kind in ('gitlab', 'github')),
+      via text not null check (via in ('oauth', 'token')),
+      access_token text not null,
+      refresh_token text,
+      expires_at timestamptz,
+      scopes jsonb not null default '[]',
+      account text,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now(),
+      last_refreshed_at timestamptz,
+      last_error text,
+      refreshing_until timestamptz,
+      primary key (owner, host)
+    )`,
+    `create index forge_accounts_expiry on forge_accounts (expires_at) where refresh_token is not null`,
+    `create table oauth_states (
+      state_hash text primary key,
+      owner text not null,
+      host text not null,
+      verifier text not null,
+      browser_hash text not null,
+      expires_at timestamptz not null
+    )`,
+    `alter table environments add column env_token_hash text`,
+    `create unique index environments_env_token on environments (env_token_hash) where env_token_hash is not null`,
+  ],
+  // Each user's Artifactory token (policy's one Artifactory), delivered to environments with the forge tokens.
+  [
+    `create table artifactory_accounts (
+      owner text primary key,
+      token text not null,
+      username text,
+      expires_at timestamptz,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    )`,
+  ],
+  // The environment list as a query: who it is shared with, when and by whom it was deleted (retention,
+  // recently deleted), and the idle and ttl deadlines so the reaper reads only candidates.
+  [
+    `alter table environments add column share_with text[] not null default '{}'`,
+    `update environments set share_with = array(
+       select distinct trim(name) from unnest(string_to_array(labels->>'hangar.dev/share-with', ',')) as name where trim(name) <> ''
+     ) where labels ? 'hangar.dev/share-with'`,
+    `alter table environments add column deleted_at timestamptz, add column deleted_by text, add column deleted_reason text`,
+    `update environments set deleted_at = last_active_at where state = 'deleted'`,
+    `alter table environments add column idle_seconds integer, add column ttl_seconds integer`,
+    `update environments set
+       idle_seconds = substring(idle_timeout from '^\\d+')::integer * case right(idle_timeout, 1) when 's' then 1 when 'm' then 60 when 'h' then 3600 else 86400 end
+     where idle_timeout ~ '^\\d+[smhd]$'`,
+    `update environments set
+       ttl_seconds = substring(ttl from '^\\d+')::integer * case right(ttl, 1) when 's' then 1 when 'm' then 60 when 'h' then 3600 else 86400 end
+     where ttl ~ '^\\d+[smhd]$'`,
+    `alter table environments add column idle_at timestamptz, add column ttl_at timestamptz`,
+    `update environments set idle_at = last_active_at + make_interval(secs => idle_seconds), ttl_at = last_active_at + make_interval(secs => ttl_seconds)`,
+    `drop index environments_live`,
+    `create index environments_owner_live on environments (owner, created_at desc, env_id desc) where state <> 'deleted'`,
+    `create index environments_live_created on environments (created_at desc, env_id desc) where state <> 'deleted'`,
+    `create index environments_share_with on environments using gin (share_with) where state <> 'deleted'`,
+    `create index environments_labels on environments using gin (labels jsonb_path_ops) where state <> 'deleted'`,
+    `create index environments_owner_deleted on environments (owner, deleted_at desc, env_id desc) where state = 'deleted'`,
+    `create index environments_deleted_at on environments (deleted_at) where state = 'deleted'`,
+    `create index environments_idle_at on environments (idle_at) where state <> 'deleted' and idle_at is not null`,
+    `create index environments_ttl_at on environments (ttl_at) where state <> 'deleted' and ttl_at is not null`,
+    `create index environments_recover on environments (env_id) where state <> 'deleted' and desired_state = 'running'`,
+  ],
+  // Snapshots of environments' state, and which one a new environment restores on its fresh disk.
+  [
+    `create table snapshots (
+      id text primary key,
+      env_id text not null,
+      owner text not null,
+      key text not null,
+      size bigint not null,
+      reason text not null,
+      created_at timestamptz not null
+    )`,
+    `create index snapshots_env on snapshots (env_id, created_at desc)`,
+    `create index snapshots_created on snapshots (created_at)`,
+    `alter table environments add column restore_from text`,
+  ],
+  // Zones environments requested, and the requests waiting for an approver.
+  [
+    `create table zones (
+      zone_id text primary key,
+      env_id text not null,
+      owner text not null,
+      kind text not null,
+      target jsonb not null,
+      size jsonb not null,
+      state text not null,
+      handle text,
+      rule text not null,
+      reason text not null,
+      duration text,
+      created_at timestamptz not null,
+      expires_at timestamptz,
+      keep_until timestamptz,
+      checkpoint jsonb,
+      warnings jsonb not null default '[]',
+      message text
+    )`,
+    `create index zones_env on zones (env_id)`,
+    `create index zones_live on zones (state) where state not in ('released', 'denied', 'failed')`,
+    `create table zone_requests (
+      id text primary key,
+      zone_id text not null,
+      env_id text not null,
+      owner text not null,
+      type text not null check (type in ('create', 'resize', 'extend')),
+      size jsonb,
+      until timestamptz,
+      reason text not null,
+      exceeds text not null,
+      rule text not null,
+      state text not null check (state in ('pending', 'approved', 'denied', 'expired')),
+      created_at timestamptz not null,
+      decide_by timestamptz not null,
+      decided_by text,
+      decided_at timestamptz,
+      note text
+    )`,
+    `create index zone_requests_pending on zone_requests (zone_id) where state = 'pending'`,
+  ],
+  // Zones from plugins: the zone provider that built each zone (null: the environment's own) and its options.
+  [
+    `alter table zones add column zone_provider text`,
+    `alter table zones add column options jsonb not null default '{}'::jsonb`,
+  ],
+];
+
+const LOCK = 0x48414e47; // "HANG"
+
+export async function migrate(db: Db): Promise<number[]> {
+  // `create table if not exists` races between replicas too, so it takes the lock as well.
+  await db.transaction(async (tx) => {
+    await tx.query("select pg_advisory_xact_lock($1)", [LOCK]);
+    await tx.query("create table if not exists schema_migrations (version integer primary key, applied_at timestamptz not null default now())");
+  });
+  const applied: number[] = [];
+  for (const [index, statements] of MIGRATIONS.entries()) {
+    const version = index + 1;
+    await db.transaction(async (tx) => {
+      await tx.query("select pg_advisory_xact_lock($1)", [LOCK]);
+      const { rows } = await tx.query("select 1 from schema_migrations where version = $1", [version]);
+      if (rows.length) return;
+      for (const statement of statements) await tx.query(statement);
+      await tx.query("insert into schema_migrations (version) values ($1)", [version]);
+      applied.push(version);
+    });
+  }
+  return applied;
+}
