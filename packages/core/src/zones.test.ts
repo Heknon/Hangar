@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ZoneCeiling } from "@hangar/protocol";
 import { parsePolicyText } from "./policy.ts";
 import { resolveSpec } from "./resolve.ts";
-import { canApprove, checkZoneNarrowing, decideExtend, decideZone, type CountedZone, type ZoneContext } from "./zones.ts";
+import { canApprove, checkZoneNarrowing, mayDecide, decideExtend, decideZone, type CountedZone, type ZoneContext } from "./zones.ts";
 
 const policy = parsePolicyText(`
 apiVersion: hangar/1
@@ -95,6 +95,26 @@ describe("zone decisions", () => {
     expect(canApprove(policy, "payments", "platform-lead", false)).toBe(true);
     expect(canApprove(policy, "payments", "eve", false)).toBe(false);
     expect(canApprove(policy, "payments", "eve", true)).toBe(true);
+  });
+});
+
+describe("who decides a request", () => {
+  const withOwner = parsePolicyText(`
+apiVersion: hangar/1
+kind: Policy
+zones:
+  approvers: [platform-lead]
+  rules:
+    - { name: confirm, match: { users: [alice] }, targets: [{ mode: dynamic }], ownerMayApprove: true }
+    - { name: strict, match: { users: [dave] }, targets: [{ mode: dynamic }], approvers: [bob] }
+`);
+  it("the rule's approvers and admins, and the owner only where the rule lets their agent ask them", () => {
+    expect(mayDecide(withOwner, { rule: "confirm", owner: "alice" }, "alice", false)).toBe(true);
+    expect(mayDecide(withOwner, { rule: "strict", owner: "dave" }, "dave", false)).toBe(false);
+    expect(mayDecide(withOwner, { rule: "strict", owner: "dave" }, "bob", false)).toBe(true);
+    expect(mayDecide(withOwner, { rule: "strict", owner: "dave" }, "platform-lead", false)).toBe(true);
+    expect(mayDecide(withOwner, { rule: "strict", owner: "dave" }, "dave", true)).toBe(true);
+    expect(mayDecide(withOwner, { rule: "strict", owner: "dave" }, "mallory", false)).toBe(false);
   });
 });
 

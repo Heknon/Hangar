@@ -293,7 +293,8 @@ devices). Three layers decide, and none can grant itself more:
 
 **Grant or ask.** Within the target's quota, the count, the rule's budget and its lifetime, a request
 is granted at once and provisioned. Past them it waits for an approver (the rule's, policy's, or an
-admin; never the requester) for `approvalTimeout`, then expires. Resizes and extensions follow the
+admin; not the environment's owner, unless the rule sets `ownerMayApprove`, for agents that should ask
+their own human before they grow) for `approvalTimeout`, then expires. Resizes and extensions follow the
 same rules: within limits immediately, beyond them for an approver, for exactly that growth. Declaring
 `duration` up front gets long work approved before it starts.
 

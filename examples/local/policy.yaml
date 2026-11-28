@@ -26,6 +26,7 @@ zones:
         - { mode: dynamic, kinds: [vm, android-device], provider: lab, quota: { units: { vms: 1, devices: 1 } } }
       budget: { units: { devices: 4 } }   # across every environment's live zones under this rule
       approval: above-quota      # beyond the quota: an approver (admins, or `approvers`) decides
+      # ownerMayApprove: true    # let the environment's owner confirm their own agent's requests
       maxLifetime: 24h           # a checkpoint, not a kill: extend with a reason, or the zone is released
 limits:
   # Longer idleTimeout/ttl in specs are clamped to maxIdleTimeout/maxTtl, like resources.

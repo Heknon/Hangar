@@ -101,6 +101,11 @@ export const ZoneRule = z.strictObject({
   /** `none`: beyond the limits is denied. `above-quota` (default): beyond them needs approval. `always`: every request does. */
   approval: z.enum(["none", "above-quota", "always"]).default("above-quota"),
   approvers: z.array(z.string()).default([]),
+  /**
+   * Whether the environment's owner may approve their own agent's requests (an agent asking its human
+   * before it grows). Off by default: approval then means a second person looked.
+   */
+  ownerMayApprove: z.boolean().default(false),
   /** A checkpoint, not a kill: past it someone must say why the zone is still needed. Unset means none. */
   maxLifetime: Duration.optional(),
   onMaxLifetime: z

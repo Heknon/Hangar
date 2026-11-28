@@ -99,7 +99,8 @@ describe("zones", () => {
     expect(big).toMatchObject({ state: "pending", pending: [{ type: "create", exceeds: "12 CPUs is over the 8 CPUs granted without approval", rule: "payments", state: "pending" }] });
     const requestId = big.pending[0]!.id;
     expect((await t.alice<Items<ZoneApproval>>("GET", "/v1/zone-requests")).body.items).toEqual([]);
-    expect((await t.alice("POST", `/v1/zone-requests/${requestId}:approve`, {})).status).toBe(404);
+    const own = await t.alice<{ error?: { code: string; message: string } }>("POST", `/v1/zone-requests/${requestId}:approve`, {});
+    expect([own.status, own.body.error?.message]).toEqual([403, expect.stringContaining("cannot approve your own")]);
     const queue = (await t.bob<Items<ZoneApproval>>("GET", "/v1/zone-requests")).body.items;
     expect(queue.map((r) => [r.id, r.reason])).toEqual([[requestId, "load test at 200 rps"]]);
     const approved = await t.bob<ZoneApproval>("POST", `/v1/zone-requests/${requestId}:approve`, { note: "ok for today" });

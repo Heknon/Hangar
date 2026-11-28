@@ -15,7 +15,7 @@ import {
   type ZoneKindInfo,
   type VerbResponse,
 } from "@hangar/protocol";
-import { canApprove, decideExtend, decideZone, matchZoneRule, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@hangar/core";
+import { canApprove, decideExtend, decideZone, matchZoneRule, mayDecide, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@hangar/core";
 import type { ProviderClient } from "@hangar/provider-kit";
 import type { Principal } from "./auth.ts";
 import type { EnvRow, Store, ZoneRequestRow, ZoneRow } from "./store.ts";
@@ -483,19 +483,22 @@ export class Zones {
   /** Whether this user approves zone requests at all (any rule's approvers, policy's, or an admin). */
   isApprover(user: Principal): boolean {
     if (user.admin) return true;
-    return this.#o.policy.zones.rules.some((r) => canApprove(this.#o.policy, r.name, user.id, false)) || canApprove(this.#o.policy, "default", user.id, false);
+    return this.#o.policy.zones.rules.some((r) => r.ownerMayApprove || canApprove(this.#o.policy, r.name, user.id, false)) || canApprove(this.#o.policy, "default", user.id, false);
   }
 
   // ---- approvers ----
 
   async approvals(user: Principal): Promise<ZoneApproval[]> {
-    return (await this.#o.store.pendingZoneRequests()).filter((r) => canApprove(this.#o.policy, r.rule, user.id, user.admin)).map(approvalView);
+    return (await this.#o.store.pendingZoneRequests()).filter((r) => mayDecide(this.#o.policy, r, user.id, user.admin)).map(approvalView);
   }
 
   async decide(user: Principal, requestId: string, approve: boolean, body: unknown, envOf: (envId: string) => Promise<EnvRow | undefined>): Promise<ZoneApproval> {
     const request = await this.#o.store.getZoneRequest(requestId);
-    if (!request || !canApprove(this.#o.policy, request.rule, user.id, user.admin)) throw new HangarError("not_found", `zone request ${requestId} not found`);
-    if (request.owner === user.id && !user.admin) throw new HangarError("forbidden", "you cannot approve your own zone request");
+    if (!request) throw new HangarError("not_found", `zone request ${requestId} not found`);
+    if (!mayDecide(this.#o.policy, request, user.id, user.admin)) {
+      if (request.owner === user.id) throw new HangarError("forbidden", "you cannot approve your own zone request; its rule's approvers decide it");
+      throw new HangarError("not_found", `zone request ${requestId} not found`);
+    }
     const note = typeof (body as { note?: unknown })?.note === "string" ? (body as { note: string }).note.slice(0, 500) : undefined;
     if (!(await this.#o.store.decideZoneRequest(requestId, approve ? "approved" : "denied", user.id, note, this.#iso))) {
       throw new HangarError("conflict", `zone request ${requestId} was already decided`);

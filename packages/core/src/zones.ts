@@ -43,6 +43,7 @@ const ALLOW_ALL: ZoneRule = {
   budget: {},
   approval: "none",
   approvers: [],
+  ownerMayApprove: false,
   onMaxLifetime: { agentResponse: "15m", approvalResponse: "4h" },
 };
 
@@ -178,6 +179,16 @@ export function decideExtend(policy: Policy, ruleName: string, createdAt: string
   const exceeds = `a lifetime of ${Math.ceil(asked / 3_600_000)}h is longer than the ${rule.maxLifetime} granted without approval`;
   if (rule.approval === "none") return { decision: "deny", code: "quota_exceeded", reason: exceeds };
   return { decision: "approve", rule, exceeds, approvers: [...new Set([...rule.approvers, ...policy.zones.approvers])] };
+}
+
+/**
+ * May this user decide this request? Admins always may; the environment's owner only where the rule
+ * says `ownerMayApprove`; anyone else when they are one of the rule's (or policy's) approvers.
+ */
+export function mayDecide(policy: Policy, request: { rule: string; owner: string }, user: string, admin: boolean): boolean {
+  if (admin) return true;
+  if (request.owner === user) return zoneRuleByName(policy, request.rule)?.ownerMayApprove === true;
+  return canApprove(policy, request.rule, user, false);
 }
 
 /** May this user approve requests under this rule? Admins always may. */
