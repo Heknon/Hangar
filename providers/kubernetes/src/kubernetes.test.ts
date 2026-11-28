@@ -303,9 +303,10 @@ function simulateCluster(fake: FakeKubeApi, options: { deleteLagMs?: number } = 
     const sim = pods.get(name);
     return sim ? sim.cold || sim.delivered !== undefined : false;
   };
-  // Pods shut down gracefully: a DELETE marks them, and they go once the lag has passed.
+  // Pods shut down gracefully, and a disk goes only after its pod (pvc-protection): a DELETE marks
+  // them, they go once the lag has passed, and a POST of the same name meanwhile is a conflict.
   fake.routes.push(({ method, path }) => {
-    if (method !== "DELETE" || !path.startsWith(`${paths.pods(NS)}/`) || !(options.deleteLagMs ?? 0)) return undefined;
+    if (method !== "DELETE" || !(path.startsWith(`${paths.pods(NS)}/`) || path.startsWith(`${paths.pvcs(NS)}/`)) || !(options.deleteLagMs ?? 0)) return undefined;
     const existing = fake.objects.get(path);
     if (!existing) return undefined;
     if (!terminating.has(path)) terminating.set(path, Date.now());
@@ -401,6 +402,22 @@ describe("provider against a fake API server", () => {
     // Claimed pods left the pool; the pool was topped back up.
     expect(poolPods()).toHaveLength(2);
     await client.call("delete", { envId: first.envId });
+  });
+
+  it("holds the pod to the architecture it reports, the cluster's one when the spec names none", async () => {
+    const client = inProcessClient(provider({ architectures: ["arm64"] }));
+    const { envId } = await client.call("create", { requestId: "arch-pinned", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }] });
+    const pod = fake.objects.get(`${paths.pods(NS)}/hangar-${envId}`)!;
+    expect((pod.spec as { nodeSelector?: Record<string, string> }).nodeSelector).toEqual({ "kubernetes.io/arch": "arm64" });
+    expect((await client.call("status", { envId })).placement).toMatchObject({ arch: "arm64" });
+    await client.call("delete", { envId });
+
+    // Two architectures and none asked for: none reported, none pinned.
+    const either = inProcessClient(provider({ architectures: ["amd64", "arm64"] }));
+    const free = await either.call("create", { requestId: "arch-free", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }] });
+    expect((fake.objects.get(`${paths.pods(NS)}/hangar-${free.envId}`)!.spec as { nodeSelector?: unknown }).nodeSelector).toBeUndefined();
+    expect((await either.call("status", { envId: free.envId })).placement?.arch).toBeUndefined();
+    await either.call("delete", { envId: free.envId });
   });
 
   it("a claimed warm environment keeps its disk across stop and start", async () => {
@@ -535,6 +552,36 @@ describe("restart with graceful pod shutdown", () => {
     await client.call("resume", { envId, secrets: { "llm-key": "one" }, context: { name: "renamed" } });
     expect(inputsOf(envId).context).toMatchObject({ name: "renamed", url: "https://hangar.internal" });
     await client.call("delete", { envId });
+  });
+
+  it("a create that reuses an envId waits for its last pod and disk to go, never adopting them", async () => {
+    const client = provider();
+    const request = { requestId: "reused", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" } };
+    const { envId } = await client.call("create", request);
+    await untilReady(client, envId);
+    const pod = `${paths.pods(NS)}/hangar-${envId}`;
+    const disk = `${paths.pvcs(NS)}/${fake.list(paths.pvcs(NS)).find((p) => p.metadata.labels?.["hangar.dev/env-id"] === envId)!.metadata.name}`;
+    const old = { pod: fake.objects.get(pod)!.metadata.uid, disk: fake.objects.get(disk)!.metadata.uid };
+    await client.call("delete", { envId });
+    expect([fake.objects.get(pod)?.metadata.deletionTimestamp, fake.objects.get(disk)?.metadata.deletionTimestamp].every(Boolean)).toBe(true);
+
+    await client.call("create", { ...request, requestId: "reused-again", envId });
+    expect(fake.objects.get(pod)!.metadata.uid).not.toBe(old.pod);
+    expect(fake.objects.get(disk)!.metadata.uid).not.toBe(old.disk);
+    expect(fake.objects.get(pod)!.metadata.deletionTimestamp).toBeUndefined();
+    await untilReady(client, envId);
+    await client.call("delete", { envId });
+  });
+
+  it("refuses a reused envId with a retryable conflict while its last life is still going", async () => {
+    lag.deleteLagMs = 60_000;
+    const client = provider({ suspendTimeoutSeconds: 0.05 });
+    const request = { requestId: "reused-slow", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" } };
+    const { envId } = await client.call("create", request);
+    await untilReady(client, envId);
+    await client.call("delete", { envId });
+    await expect(client.call("create", { ...request, requestId: "reused-slow-2", envId })).rejects.toMatchObject({ code: "conflict", retryable: true, message: expect.stringContaining("still being deleted") });
+    lag.deleteLagMs = 150;
   });
 
   it("gives up with a retryable error when the old pod never goes", async () => {

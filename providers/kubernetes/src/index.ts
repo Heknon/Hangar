@@ -299,6 +299,25 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     }
   };
 
+  /**
+   * A reused envId (a recreate, an archive coming back) must not adopt what its last life is still
+   * deleting: its pod shutting down, its disk going with it (pvc-protection). Wait for them, up to the
+   * stop timeout, then refuse with a retryable conflict. A disk that is not being deleted (kept on
+   * delete) is the environment's to take back.
+   */
+  const untilLeftoversGone = async (envId: string): Promise<void> => {
+    const deadline = now() + config.suspendTimeoutSeconds * 1000;
+    const leftovers = [`${paths.pods(ns)}/${objectName(envId)}`, `${paths.pvcs(ns)}/${diskName(objectName(envId))}`];
+    for (;;) {
+      const going = (await Promise.all(leftovers.map((path) => get(path)))).filter((object) => object?.metadata.deletionTimestamp);
+      if (!going.length) return;
+      if (now() > deadline) {
+        throw new HangarError("conflict", `environment ${envId} is still being deleted (${going.map((o) => o!.kind?.toLowerCase() ?? "object").join(", ")}); try again shortly`, { retryable: true });
+      }
+      await sleep(config.suspendPollMs);
+    }
+  };
+
   /** The spec the environment was created with, from its inputs. */
   const specOf = (env: Env): ResolvedSpec => (JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8")) as InputsFile).spec;
 
@@ -411,10 +430,14 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       if (!requested.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
       refuseUnmet(requested, capabilities());
       const placement = placementFor(requested, capabilities());
-      // The pod ships only the components of the runtimes this request names.
+      // The pod ships only the components of the runtimes this request names, and is held (a node selector)
+      // to the architecture status reports: the spec's, or the cluster's one when the spec names none.
       const resolved: ResolvedSpec = {
         ...requested,
-        customizations: { ...requested.customizations, hangar: { ...requested.customizations.hangar, runtimes: runtimes.map((r) => r.name) } },
+        customizations: {
+          ...requested.customizations,
+          hangar: { ...requested.customizations.hangar, runtimes: runtimes.map((r) => r.name), ...(placement.arch ? { arch: placement.arch } : {}) },
+        },
       };
       if (reuse !== undefined && !/^env-[a-z0-9]{1,32}$/.test(reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
       const envId = reuse ?? `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
@@ -423,6 +446,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         if (existing.anchor.metadata.annotations?.[ANNOTATION.requestId] !== requestId) throw new HangarError("conflict", `${envId} belongs to another request`);
         return { envId, state: (await observeEnv(existing)).observed.state };
       }
+      if (reuse !== undefined) await untilLeftoversGone(envId);
       const { persistent } = podInputs(resolved, config);
       const plan = diskPlan(resolved, objectName(envId), envId);
       const id: EnvIdentity = { envId, owner, requestId, specHash, labels, runtimes };
