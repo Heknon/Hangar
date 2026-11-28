@@ -4,7 +4,7 @@ import { useNow, useResource } from "../lib/hooks.ts";
 import { relativeTime } from "../lib/format.ts";
 import { Link, navigate } from "../lib/router.tsx";
 import { Icon } from "../components/icons.tsx";
-import { Badge, Button, Empty, ErrorState, Loading, PageHeader, useConfirm, useToast } from "../components/ui.tsx";
+import { Button, Empty, ErrorState, Loading, PageHeader, useConfirm, useToast } from "../components/ui.tsx";
 
 export function TemplatesPage() {
   const list = useResource(() => api.templates.list(), []);
@@ -36,7 +36,11 @@ export function TemplatesPage() {
     <div className="page">
       <PageHeader
         title="Templates"
-        description="devcontainer.json partials: an image, resources, agents, MCP servers and skills, reusable for every environment."
+        description={
+          <>
+            Reusable <code>devcontainer.json</code> partials: image, resources, agents, MCP servers, skills and secrets. Every environment starts from one.
+          </>
+        }
         actions={
           <Button variant="primary" icon="plus" onClick={() => navigate("/templates/new")}>
             New template
@@ -49,16 +53,17 @@ export function TemplatesPage() {
         <Loading />
       ) : (
         <>
-          <section className="stack-sm">
-            <h2 className="section-title">Your templates</h2>
+          <section className="stack-sm" aria-labelledby="own-templates">
+            <h2 className="section-title" id="own-templates">
+              Yours
+            </h2>
             {own.length === 0 ? (
               <Empty
-                icon="templates"
-                title="No templates of your own yet"
+                title="You have no templates"
                 action={
                   <div className="row-gap">
-                    <Button icon="plus" onClick={() => navigate("/templates/new")}>
-                      Build one
+                    <Button variant="primary" icon="plus" onClick={() => navigate("/templates/new")}>
+                      New template
                     </Button>
                     <Link className="btn btn-secondary" href="/catalog">
                       Browse the catalog
@@ -66,24 +71,18 @@ export function TemplatesPage() {
                   </div>
                 }
               >
-                <p>The builder writes the devcontainer.json for you. Start from scratch, or copy a shared or public template and adjust it.</p>
+                <p>The builder writes the devcontainer.json as you fill in the form. Or copy a shared template below and change what you need.</p>
               </Empty>
             ) : (
-              <div className="card-grid">
-                {own.map((t) => (
-                  <TemplateCard key={t.ref} t={t} now={now} onDelete={() => remove(t)} />
-                ))}
-              </div>
+              <TemplateTable items={own} now={now} onDelete={remove} />
             )}
           </section>
           {shared.length > 0 && (
-            <section className="stack-sm">
-              <h2 className="section-title">Shared by your operator</h2>
-              <div className="card-grid">
-                {shared.map((t) => (
-                  <TemplateCard key={t.ref} t={t} now={now} />
-                ))}
-              </div>
+            <section className="stack-sm" aria-labelledby="shared-templates">
+              <h2 className="section-title" id="shared-templates">
+                Shared by your operator
+              </h2>
+              <TemplateTable items={shared} now={now} />
             </section>
           )}
         </>
@@ -93,61 +92,95 @@ export function TemplatesPage() {
   );
 }
 
-function TemplateCard({ t, now, onDelete }: { t: TemplateView; now: number; onDelete?: () => void }) {
-  const editable = t.scope === "user";
+function TemplateTable({ items, now, onDelete }: { items: TemplateView[]; now: number; onDelete?: (t: TemplateView) => void }) {
+  const own = !!onDelete;
   return (
-    <article className="card tcard">
-      <header className="tcard-head">
-        <h3>
-          {editable ? (
-            <Link href={`/templates/${encodeURIComponent(t.name)}`}>{t.name}</Link>
-          ) : (
-            <span>{t.name}</span>
-          )}
-        </h3>
-        {t.scope === "shared" ? null : t.visibility === "public" ? (
-          <Badge tone="ok" title="Listed in the catalog">
-            <Icon name="globe" size={11} /> public
-          </Badge>
-        ) : (
-          <Badge tone="muted">
-            <Icon name="lock" size={11} /> private
-          </Badge>
-        )}
-      </header>
-      <p className="tcard-desc">{t.description ?? <span className="muted">No description</span>}</p>
-      {t.tags.length > 0 && (
-        <div className="tags">
-          {t.tags.map((tag) => (
-            <span key={tag} className="tag">
-              {tag}
-            </span>
+    <div className="table-wrap">
+      <table className="table template-table">
+        <colgroup>
+          <col />
+          <col className="hide-md col-tags" />
+          <col className="hide-sm col-visibility" />
+          <col className="hide-sm col-uses" />
+          <col className="hide-md col-updated" />
+          <col className="col-actions" />
+        </colgroup>
+        <thead>
+          <tr>
+            <th scope="col">Template</th>
+            <th scope="col" className="hide-md">
+              Tags
+            </th>
+            <th scope="col" className="hide-sm">
+              Visibility
+            </th>
+            <th scope="col" className="hide-sm num">
+              Uses
+            </th>
+            <th scope="col" className="hide-md">
+              Updated
+            </th>
+            <th scope="col">
+              <span className="sr-only">Actions</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((t) => (
+            <tr key={t.ref}>
+              <td>
+                {own ? (
+                  <Link href={`/templates/${encodeURIComponent(t.name)}`} className="cell-main mono">
+                    {t.ref}
+                  </Link>
+                ) : (
+                  <span className="cell-main mono">{t.ref}</span>
+                )}
+                <div className="cell-sub">{t.description ?? "No description"}</div>
+              </td>
+              <td className="hide-md tag-list">{t.tags.length ? t.tags.join(", ") : "—"}</td>
+              <td className="hide-sm">
+                {!own ? (
+                  <span className="visibility-cell" title="Shared by your operator with everyone">
+                    <Icon name="globe" size={13} /> Everyone
+                  </span>
+                ) : t.visibility === "public" ? (
+                    <span className="visibility-cell" title="Listed in the catalog">
+                      <Icon name="globe" size={13} /> Public
+                    </span>
+                  ) : (
+                    <span className="visibility-cell" title="Only you can see it">
+                      <Icon name="lock" size={13} /> Private
+                  </span>
+                )}
+              </td>
+              <td className="hide-sm num">{t.uses.toLocaleString()}</td>
+              <td className="hide-md nowrap muted" title={t.updatedAt}>
+                {t.updatedAt ? relativeTime(t.updatedAt, now) : "—"}
+              </td>
+              <td className="row-actions">
+                <div className="actions">
+                  <Link className="btn btn-sm btn-secondary" href={`/environments?new=1&template=${encodeURIComponent(t.ref)}`}>
+                    Use
+                  </Link>
+                  {own ? (
+                    <>
+                      <Link className="btn btn-sm btn-ghost hide-sm" href={`/templates/${encodeURIComponent(t.name)}`}>
+                        Edit
+                      </Link>
+                      <Button size="sm" variant="ghost" icon="trash" aria-label={`Delete ${t.name}`} title="Delete" onClick={() => onDelete(t)} />
+                    </>
+                  ) : (
+                    <Link className="btn btn-sm btn-ghost" href={`/templates/new?from=${encodeURIComponent(t.ref)}`}>
+                      Copy and edit
+                    </Link>
+                  )}
+                </div>
+              </td>
+            </tr>
           ))}
-        </div>
-      )}
-      <footer className="tcard-foot">
-        <span className="muted small">
-          <span className="mono">{t.ref}</span> · {t.uses} {t.uses === 1 ? "use" : "uses"}
-          {t.updatedAt && <> · updated {relativeTime(t.updatedAt, now)}</>}
-        </span>
-        <div className="actions">
-          <Link className="btn btn-sm btn-secondary" href={`/environments?new=1&template=${encodeURIComponent(t.ref)}`}>
-            <Icon name="play" size={14} /> Use
-          </Link>
-          {editable ? (
-            <>
-              <Link className="btn btn-sm btn-ghost" href={`/templates/${encodeURIComponent(t.name)}`}>
-                <Icon name="edit" size={14} /> Edit
-              </Link>
-              <Button size="sm" variant="ghost" icon="trash" aria-label={`Delete ${t.name}`} onClick={onDelete} />
-            </>
-          ) : (
-            <Link className="btn btn-sm btn-ghost" href={`/templates/new?from=${encodeURIComponent(t.ref)}`}>
-              <Icon name="copy" size={14} /> Copy and edit
-            </Link>
-          )}
-        </div>
-      </footer>
-    </article>
+        </tbody>
+      </table>
+    </div>
   );
 }

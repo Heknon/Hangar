@@ -4,6 +4,7 @@ import type { MaterializedReport, Spec } from "@hangar/protocol";
 import { claudeCode } from "./claude.ts";
 import { codex } from "./codex.ts";
 import { readIfExists, replaceDir, writeOwned, type Owner } from "./fsutil.ts";
+import { withInstructions } from "./instructions.ts";
 import { opencode } from "./opencode.ts";
 import { defaultSkillName, discoverSkills, fetchSkillSource, parseSkillSource, treeDigest, type FetchContext } from "./skills.ts";
 import { resolveMcp, type AgentAdapter, type ResolvedMcp } from "./types.ts";
@@ -21,6 +22,10 @@ export interface MaterializeOptions extends FetchContext {
   owner: Owner;
   bundleHome: string;
   log: (line: string) => void;
+  /** The environment's instructions with placeholders filled; undefined removes Hangar's region. */
+  instructions?: string | undefined;
+  /** Servers Hangar adds for every agent (the Artifactory MCP server); the spec's own of the same name win. */
+  extraMcp?: Record<string, ResolvedMcp>;
 }
 
 interface State {
@@ -41,7 +46,7 @@ export async function materialize(options: MaterializeOptions): Promise<Material
   const statePath = join(options.home, ".local", "state", "hangar", "materialized.json");
   const previous: State = JSON.parse(readIfExists(statePath) ?? '{"mcp":[],"skills":[]}');
 
-  const servers: Record<string, ResolvedMcp> = {};
+  const servers: Record<string, ResolvedMcp> = { ...options.extraMcp };
   for (const [name, server] of Object.entries(hangar.mcp ?? {})) if (server) servers[name] = resolveMcp(server, options.secrets);
   const stale = previous.mcp.filter((name) => !(name in servers));
 
@@ -51,6 +56,18 @@ export async function materialize(options: MaterializeOptions): Promise<Material
     writeOwned(path, adapter.render(readIfExists(path), servers, stale), 0o600, options.owner);
     written.set(adapter.agent, path);
     options.log(`${adapter.agent}: wrote ${Object.keys(servers).length} MCP server(s) to ${path}`);
+  }
+
+  const instructions: string[] = [];
+  for (const adapter of adapters) {
+    const path = adapter.instructionsPath(options.home);
+    const existing = readIfExists(path);
+    const next = withInstructions(existing, options.instructions);
+    if (next !== undefined && next !== existing) {
+      writeOwned(path, next, 0o644, options.owner);
+      options.log(`${adapter.agent}: ${options.instructions === undefined ? "removed Hangar's instructions from" : "wrote the environment's instructions to"} ${path}`);
+    }
+    if (options.instructions !== undefined) instructions.push(path);
   }
 
   const skills: MaterializedReport["skills"] = [];
@@ -80,5 +97,6 @@ export async function materialize(options: MaterializeOptions): Promise<Material
       writtenTo: adapters.map((adapter) => written.get(adapter.agent)!),
     })),
     skills,
+    ...(instructions.length ? { instructions } : {}),
   };
 }

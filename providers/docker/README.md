@@ -16,7 +16,7 @@ hangar-provider-docker --bundle-image ghcr.io/acme/hangar-bundle:1 --serve 7400 
 | `--bundle-dir` | `HANGAR_DOCKER_BUNDLE_DIR` | | directory on the docker host, bind-mounted read-only at `/opt/hangar` |
 | `--bundle-image` | `HANGAR_DOCKER_BUNDLE_IMAGE` | | image with the bundle at `/opt/hangar` (needs `sh` and `cp`), copied once into a shared volume |
 | `--publish-host` | `HANGAR_DOCKER_PUBLISH_HOST` | `127.0.0.1` | interface runtime ports are published on; also the host in `connect` URLs |
-| `--networks` | `HANGAR_DOCKER_NETWORKS` | `{}` | JSON map: network profile → docker network (`none`, or a name created on demand) |
+| `--networks` | `HANGAR_DOCKER_NETWORKS` | `{}` | JSON map: network profile → docker network (`none`, or a name created on demand). `host` is refused for ws runtimes: it publishes no ports |
 | `--pull-policy` | `HANGAR_DOCKER_PULL_POLICY` | `missing` | `missing`, `always` or `never` |
 | `--build-root` | `HANGAR_DOCKER_BUILD_ROOT` | | directory on the docker host that `build.dockerfile`/`build.context` resolve against |
 | `--allow-run-args` | `HANGAR_DOCKER_ALLOW_RUN_ARGS` | | comma list or JSON array of `runArgs` flags a spec may use (`--flag=value` form only) |

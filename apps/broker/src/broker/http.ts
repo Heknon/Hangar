@@ -50,7 +50,7 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|resume)|\/(events|snapshots))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|resume|recreate)|\/(events|snapshots))?$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
@@ -105,6 +105,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       await broker.recordActivity(envIds);
       return sendJson(res, 200, { ok: true });
     }
+    if (method === "GET" && path === "/v1/environment/credentials") return sendJson(res, 200, await broker.environmentCredentials(req.headers.authorization));
     if (path === "/v1/environment/snapshot") {
       // The environment's own credential, like forge-tokens: never a user's.
       if (method === "PUT") {
@@ -189,6 +190,12 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "PUT" && forge[2] === "/token") return sendJson(res, 200, await broker.forges.putToken(user, host, await readJson(req)));
       if (method === "DELETE" && !forge[2]) return (await broker.forges.disconnect(user, host), sendJson(res, 200, {}));
     }
+    if (path === "/v1/artifactory") {
+      if (method === "GET") return sendJson(res, 200, await broker.artifactory.view(user));
+      if (method === "DELETE") return (await broker.artifactory.disconnect(user), sendJson(res, 200, {}));
+    }
+    if (method === "PUT" && path === "/v1/artifactory/token") return sendJson(res, 200, await broker.artifactory.putToken(user, await readJson(req)));
+    if (method === "GET" && path === "/v1/artifactory/repositories") return sendJson(res, 200, { items: await broker.artifactory.repositories(user, url.searchParams.get("type") ?? undefined) });
     if (method === "GET" && path === "/v1/secrets") return sendJson(res, 200, { items: broker.secrets(user) });
     if (method === "GET" && path === "/v1/network-profiles") return sendJson(res, 200, { items: broker.networkProfiles() });
     if (method === "GET" && path === "/v1/storage-volumes") return sendJson(res, 200, { items: broker.storageVolumes(user) });
@@ -240,7 +247,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/v1/environments:resumable") return sendJson(res, 200, { items: await broker.resumable(user) });
     if (path === "/v1/environments") {
       if (method === "POST") return sendJson(res, 202, await broker.create(user, await readJson(req)));
-      if (method === "GET") return sendJson(res, 200, { items: await broker.list(user, url.searchParams.get("all") === "1") });
+      if (method === "GET") {
+        const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label") };
+        return sendJson(res, 200, await broker.list(user, query));
+      }
     }
     if (path === "/v1/me/overrides") {
       if (method === "GET") return sendJson(res, 200, await broker.getOverrides(user));
@@ -265,6 +275,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "POST" && action === "start") return sendJson(res, 202, await broker.start(user, envId));
       if (method === "POST" && action === "stop") return sendJson(res, 202, await broker.stop(user, envId));
       if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId));
+      if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
       if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
       if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
       if (method === "DELETE" && !action) {
@@ -304,8 +315,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (req.method === "OPTIONS") {
         res.writeHead(204, {
           "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-          // Clients add their own headers (tracing such as traceparent); with bearer-only auth, echoing them is safe.
-          "access-control-allow-headers": typeof req.headers["access-control-request-headers"] === "string" ? req.headers["access-control-request-headers"] : "authorization, content-type",
+          // Clients add tracing headers (traceparent, b3, …); with bearer auth and no cookies, allowing what is asked is safe.
+          "access-control-allow-headers": req.headers["access-control-request-headers"] ?? "authorization, content-type",
           "access-control-max-age": "600",
         });
         res.end();

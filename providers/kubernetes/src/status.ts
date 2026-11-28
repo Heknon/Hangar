@@ -1,7 +1,10 @@
 import type { BootstrapReport, Problem, State } from "@hangar/protocol";
 import { bootstrapProblem, problem, readyStatus } from "@hangar/provider-kit";
 import type { KubeObject } from "./kube.ts";
-import { ANNOTATION, MAIN } from "./manifests.ts";
+import { ANNOTATION, MAIN, PROBE } from "./manifests.ts";
+
+/** Hangar runs /bin/sh in the image (the probe, hangar-init, hooks), so an image without one cannot work. */
+export const NO_SHELL = "the environment image has no /bin/sh, which Hangar needs to probe it and to run hangar-init";
 
 interface Condition {
   type: string;
@@ -53,14 +56,16 @@ export function observe(anchor: KubeObject, pod: KubeObject | undefined, warm: b
   if (scheduled?.status !== "True") return { state: "pending", ...(scheduled?.message ? { message: scheduled.message } : {}) };
 
   const waiting = (container: ContainerStatus | undefined) => container?.state?.waiting;
-  const init = status.initContainerStatuses?.[0];
+  // The image probe, then the bundle copy: the first that has not completed is where the pod is.
+  const init = status.initContainerStatuses?.find((c) => c.state?.terminated?.exitCode !== 0);
   if (init && !init.state?.terminated) {
     const w = waiting(init);
-    if (w?.reason && FATAL_WAITING.has(w.reason)) return { state: "failed", phase: "bundle", message: `${w.reason}: ${w.message ?? ""}`.trim() };
+    if (w?.reason && FATAL_WAITING.has(w.reason)) return { state: "failed", phase: "bundle", message: `${init.name === PROBE ? `${NO_SHELL}: ` : ""}${w.reason}: ${w.message ?? ""}`.trim() };
     return { state: "provisioning", phase: "bundle", ...(w?.reason && w.reason !== "PodInitializing" ? { message: w.reason } : {}) };
   }
-  if (init?.state?.terminated && init.state.terminated.exitCode !== 0) {
-    return { state: "failed", phase: "bundle", message: `bundle copy exited ${init.state.terminated.exitCode}` };
+  if (init?.state?.terminated) {
+    const code = init.state.terminated.exitCode;
+    return { state: "failed", phase: "bundle", message: init.name === PROBE ? `the image probe exited ${code}${code === 126 || code === 127 || code === 128 ? ` (${NO_SHELL})` : ""}` : `bundle copy exited ${code}` };
   }
   const main = status.containerStatuses?.find((c) => c.name === MAIN);
   const w = waiting(main);

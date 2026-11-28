@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { OperatorEnvironment, PackageOverrides } from "./packages.ts";
+import { ComponentName } from "./runtime.ts";
 import { ZoneCeiling } from "./zones.ts";
 
 /** `${secret:<name>}` reference syntax, allowed only in env-like maps. */
@@ -107,6 +108,11 @@ export const HangarCustomizations = z.strictObject({
    * resolution keys each layer's text (`1-template`, `3-user`) and policy joins them under headings.
    */
   instructions: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
+  /**
+   * Force where a component comes from instead of detecting it: `image` uses the image's even at an
+   * incompatible version, `bundle` puts the bundle's ahead of the image's on PATH.
+   */
+  tools: z.partialRecord(ComponentName, z.enum(["image", "bundle"])).optional(),
   operator: OperatorEnvironment.optional(),
   locked: z.array(z.string()).optional(),
 });

@@ -1,9 +1,12 @@
 import { z } from "zod";
 import {
   ApiToken,
+  ArtifactoryRepository,
+  ArtifactoryView,
   ConnectResponse,
   CreateApiTokenResponse,
   Environment,
+  environmentsQueryString,
   ErrorResponse,
   ForgeView,
   HelloResponse,
@@ -22,6 +25,7 @@ import {
   TemplateView,
   WellKnown,
   type CreateEnvironmentRequest,
+  type ListEnvironmentsQuery,
   type ErrorCode,
   type ImageInput,
   type ProviderInput,
@@ -172,6 +176,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   const list = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item) });
+  const page = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), nextCursor: z.string().optional() });
   const seg = encodeURIComponent;
 
   return {
@@ -206,6 +211,13 @@ export function createClient(options: ClientOptions = {}) {
       putToken: (host: string, token: string) => call("PUT", `/v1/forges/${seg(host)}/token`, { body: { token }, schema: ForgeView }),
       disconnect: (host: string) => call("DELETE", `/v1/forges/${seg(host)}`),
     },
+    artifactory: {
+      get: () => call("GET", "/v1/artifactory", { schema: ArtifactoryView }),
+      putToken: (token: string, username?: string) => call("PUT", "/v1/artifactory/token", { body: { token, ...(username ? { username } : {}) }, schema: ArtifactoryView }),
+      disconnect: () => call("DELETE", "/v1/artifactory"),
+      repositories: (ecosystem: string, signal?: AbortSignal) =>
+        call("GET", `/v1/artifactory/repositories?type=${seg(ecosystem)}`, { schema: list(ArtifactoryRepository), ...(signal ? { signal } : {}) }).then((r) => r.items),
+    },
     overrides: {
       get: () => call("GET", "/v1/me/overrides", { schema: z.record(z.string(), z.unknown()) }),
       put: (spec: unknown) => call("PUT", "/v1/me/overrides", { body: spec, schema: z.record(z.string(), z.unknown()) }),
@@ -213,8 +225,13 @@ export function createClient(options: ClientOptions = {}) {
     },
 
     environments: {
-      list: (signal?: AbortSignal) =>
-        call("GET", "/v1/environments", { schema: list(Environment), ...(signal ? { signal } : {}) }).then((r) => r.items),
+      /** One page; pass the previous page's `nextCursor` as `cursor` for the next. */
+      list: (query: Partial<ListEnvironmentsQuery> = {}, signal?: AbortSignal) =>
+        call("GET", `/v1/environments${environmentsQueryString(query)}`, { schema: page(Environment), ...(signal ? { signal } : {}) }),
+      /** Recently deleted, with the resolved spec each was created from. */
+      deleted: (query: Partial<ListEnvironmentsQuery> = {}) =>
+        call("GET", `/v1/environments${environmentsQueryString({ ...query, deleted: true })}`, { schema: page(EnvironmentDetail) }),
+      recreate: (envId: string) => call("POST", `/v1/environments/${seg(envId)}:recreate`, { schema: Environment }),
       get: (envId: string) => call("GET", `/v1/environments/${seg(envId)}`, { schema: EnvironmentDetail }),
       create: (request: CreateEnvironmentRequest) => call("POST", "/v1/environments", { body: request, schema: Environment }),
       start: (envId: string) => call("POST", `/v1/environments/${seg(envId)}:start`, { schema: Environment }),

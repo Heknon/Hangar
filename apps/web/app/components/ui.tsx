@@ -8,6 +8,8 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
+  type KeyboardEvent,
+  type Ref,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
@@ -22,6 +24,7 @@ export const cx = (...names: (string | false | null | undefined)[]) => names.fil
 // Buttons
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  ref?: Ref<HTMLButtonElement>;
   variant?: "primary" | "secondary" | "ghost" | "danger";
   size?: "sm" | "md";
   icon?: IconName;
@@ -139,7 +142,7 @@ const STATE_TONE: Record<State, string> = {
 
 export function StateBadge({ state, phase }: { state: State; phase?: string | undefined }) {
   return (
-    <span className={cx("badge", "state", `tone-${STATE_TONE[state]}`)}>
+    <span className={cx("state", `tone-${STATE_TONE[state]}`)}>
       <span className="dot" aria-hidden="true" />
       <span className="state-name">{state}</span>
       {phase && (state === "bootstrapping" || state === "provisioning") && <span className="badge-phase">· {phase}</span>}
@@ -155,12 +158,10 @@ export function Badge({ children, tone = "neutral", title }: { children: ReactNo
   );
 }
 
-export function Empty({ icon, title, children, action }: { icon: IconName; title: string; children?: ReactNode; action?: ReactNode }) {
+/** An empty list: what's missing and the next step, in words. */
+export function Empty({ title, children, action }: { icon?: IconName; title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="empty">
-      <div className="empty-icon">
-        <Icon name={icon} size={22} />
-      </div>
       <h3>{title}</h3>
       {children && <div className="empty-body">{children}</div>}
       {action && <div className="empty-action">{action}</div>}
@@ -296,7 +297,11 @@ export function Dialog({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      dialog.showModal();
+      // Start on the content rather than ringing the close button; Tab still reaches it first.
+      if (!dialog.querySelector("[autofocus]")) dialog.querySelector<HTMLElement>(".dialog-inner")?.focus();
+    }
     if (!open && dialog.open) dialog.close();
   }, [open]);
   return (
@@ -313,7 +318,7 @@ export function Dialog({
       }}
     >
       {open && (
-        <div className="dialog-inner">
+        <div className="dialog-inner" tabIndex={-1}>
           <header className="dialog-header">
             <div>
               <h2 id={titleId}>{title}</h2>
@@ -329,10 +334,12 @@ export function Dialog({
   );
 }
 
+/** `confirm(title, body, action?, variant?)` resolves true when the user picks `action`; destructive (`danger`) by default. */
 export function useConfirm() {
-  const [request, setRequest] = useState<{ title: string; body: ReactNode; action: string; resolve: (ok: boolean) => void } | undefined>();
+  const [request, setRequest] = useState<{ title: string; body: ReactNode; action: string; variant: "danger" | "primary"; resolve: (ok: boolean) => void } | undefined>();
   const confirm = useCallback(
-    (title: string, body: ReactNode, action = "Delete") => new Promise<boolean>((resolve) => setRequest({ title, body, action, resolve })),
+    (title: string, body: ReactNode, action = "Delete", variant: "danger" | "primary" = "danger") =>
+      new Promise<boolean>((resolve) => setRequest({ title, body, action, variant, resolve })),
     [],
   );
   const close = (ok: boolean) => {
@@ -348,7 +355,7 @@ export function useConfirm() {
       footer={
         <>
           <Button onClick={() => close(false)}>Cancel</Button>
-          <Button variant="danger" onClick={() => close(true)} autoFocus>
+          <Button variant={request?.variant ?? "danger"} onClick={() => close(true)} autoFocus>
             {request?.action}
           </Button>
         </>
@@ -358,6 +365,116 @@ export function useConfirm() {
     </Dialog>
   );
   return [confirm, element] as const;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Overflow menu
+
+export interface MenuAction {
+  label: string;
+  onSelect: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+}
+
+/**
+ * A "…" button with a short menu of row actions. Fixed-positioned from the button so a scrolling
+ * table can't clip it; arrow keys move, Escape and outside clicks close and return focus.
+ */
+export function OverflowMenu({ label, actions }: { label: string; actions: MenuAction[] }) {
+  const [at, setAt] = useState<{ top: number; right: number; up: boolean } | undefined>();
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const items = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)") ?? [])];
+  const close = (refocus = true) => {
+    setAt(undefined);
+    if (refocus) button.current?.focus();
+  };
+  const place = () => {
+    const rect = button.current?.getBoundingClientRect();
+    if (!rect) return;
+    const up = rect.bottom + 40 * actions.length + 16 > window.innerHeight;
+    setAt({ top: up ? rect.top - 4 : rect.bottom + 4, right: window.innerWidth - rect.right, up });
+  };
+  const open = (focus: "first" | "last" = "first") => {
+    place();
+    requestAnimationFrame(() => (focus === "first" ? items()[0] : items().at(-1))?.focus());
+  };
+  const isOpen = !!at;
+  // Fixed to the button: it follows scrolling and resizing, and closes on clicks elsewhere.
+  useEffect(() => {
+    if (!isOpen) return;
+    const outside = (event: Event) => {
+      if (!menu.current?.contains(event.target as Node) && !button.current?.contains(event.target as Node)) close(false);
+    };
+    document.addEventListener("mousedown", outside);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [isOpen]);
+  const onKeyDown = (event: KeyboardEvent) => {
+    const list = items();
+    const index = list.indexOf(document.activeElement as HTMLButtonElement);
+    const move = (to: number) => (event.preventDefault(), list[(to + list.length) % list.length]?.focus());
+    if (event.key === "ArrowDown") move(index + 1);
+    else if (event.key === "ArrowUp") move(index - 1);
+    else if (event.key === "Home") move(0);
+    else if (event.key === "End") move(list.length - 1);
+    else if (event.key === "Escape") (event.preventDefault(), close());
+    else if (event.key === "Tab") close(false);
+  };
+  return (
+    <>
+      <Button
+        ref={button}
+        size="sm"
+        variant="ghost"
+        icon="dots"
+        aria-label={label}
+        title="More actions"
+        aria-haspopup="menu"
+        aria-expanded={!!at}
+        onClick={() => (at ? close() : open())}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            open(event.key === "ArrowDown" ? "first" : "last");
+          }
+        }}
+      />
+      {at && (
+        <div
+          ref={menu}
+          role="menu"
+          aria-label={label}
+          className="menu menu-popover"
+          style={{ top: at.top, right: at.right, transform: at.up ? "translateY(-100%)" : undefined }}
+          onKeyDown={onKeyDown}
+        >
+          {actions.map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className={cx("menu-item", action.danger && "menu-item-danger")}
+              disabled={action.disabled}
+              onClick={() => {
+                close();
+                action.onSelect();
+              }}
+            >
+              {action.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
 }
 
 // ---------------------------------------------------------------------------------------------

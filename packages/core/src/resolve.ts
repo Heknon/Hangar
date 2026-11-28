@@ -19,6 +19,7 @@ const MERGED_OBJECTS = new Set([
   "customizations.hangar.mcp",
   "customizations.hangar.lifecycle",
   "customizations.hangar.packages",
+  "customizations.hangar.tools",
 ]);
 
 /** List fields that union in order with duplicates dropped. */
@@ -40,7 +41,7 @@ export const DEFAULT_LOCKED = ["secrets", "network"] as const;
 /** Per-user overrides may only touch these paths. */
 const USER_ALLOWED = ["customizations.hangar.mcp", "customizations.hangar.skills", INSTRUCTIONS, "remoteEnv"];
 
-const HANGAR_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "lifecycle", "mcp", "skills", "forges", "packages", "instructions", "storage", "state"]);
+const HANGAR_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "lifecycle", "mcp", "skills", "forges", "packages", "instructions", "storage", "state", "tools"]);
 
 /** `network` → `customizations.hangar.network`; `hostRequirements` stays top-level. */
 export function expandLockPath(path: string): string {
@@ -179,7 +180,7 @@ export function resolveSpec(input: ResolveInput): Resolved {
   hangar.schemaVersion = 1;
   if (input.template) hangar.template = input.template.name;
   merged.customizations = { ...customizations, hangar };
-  merged.workspaceFolder ??= "/workspace";
+  merged.workspaceFolder ??= defaultWorkspaceFolder(hangar.repo);
 
   if (merged.image === undefined && merged.build === undefined) {
     throw new HangarError("invalid_spec", "the resolved spec has neither image nor build", { path: "image" });
@@ -188,6 +189,13 @@ export function resolveSpec(input: ResolveInput): Resolved {
 
   const spec = merged as ResolvedSpec;
   return { spec, specHash: specHash(spec) };
+}
+
+/** `/workspaces/<repo name>` as dev containers do, so tools that name a project after its folder name it after the repo. */
+export function defaultWorkspaceFolder(repo: unknown): string {
+  const url = isPlainObject(repo) && typeof repo.url === "string" ? repo.url : "";
+  const name = url.replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:]/).at(-1) ?? "";
+  return /^[A-Za-z0-9._-]+$/.test(name) && name !== "." && name !== ".." ? `/workspaces/${name}` : "/workspace";
 }
 
 const SECRET_REF = /\$\{secret:([A-Za-z0-9_.-]+)\}/g;

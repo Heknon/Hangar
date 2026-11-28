@@ -10,6 +10,7 @@ const entry = (server: ResolvedMcp) =>
 export const opencode: AgentAdapter = {
   agent: "opencode",
   configPath: (home) => join(home, ".config", "opencode", "opencode.json"),
+  instructionsPath: (home) => join(home, ".config", "opencode", "AGENTS.md"),
   skillsDir: (home) => join(home, ".config", "opencode", "skills"),
   render(existing, servers, remove) {
     const config = parseJsonConfig("~/.config/opencode/opencode.json", existing);

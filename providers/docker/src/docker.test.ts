@@ -103,10 +103,22 @@ describe("createArgs", () => {
     createdAt: "2026-01-01T00:00:00.000Z",
     image: "img",
     bundle: ["--mount", "type=bind,src=/b,dst=/opt/hangar,readonly"],
+    bundleComponents: [] as string[],
     network: undefined,
     published: [{ runtime: "echo", kind: "ws" as const, port: 8080 }],
     config: parseConfig({}),
   };
+
+  it("hides the bundle's components no requested runtime needs", () => {
+    const all = ["node", "t3", "claude-code", "codex", "opencode", "python", "uv"];
+    const hidden = (runtimes: { name: string }[]) =>
+      createArgs({ ...base, spec, runtimes, bundleComponents: all })
+        .filter((arg) => arg.startsWith("type=tmpfs,dst=/opt/hangar/components/"))
+        .map((arg) => arg.split("/").at(-1)!.split(",")[0]);
+    expect(hidden([{ name: "echo" }])).toEqual(["t3", "claude-code", "codex", "opencode"]);
+    expect(hidden([{ name: "t3-server" }])).toEqual([]);
+    expect(createArgs({ ...base, spec }).join(" ")).not.toContain("components/");
+  });
 
   it("runs init as root with dropped capabilities, the bundle, tmpfs and both volumes", () => {
     const argv = createArgs({ ...base, spec });
@@ -253,6 +265,16 @@ describe("docker provider with a fake runner", () => {
     const failed = await client.call("status", { envId });
     expect(failed).toMatchObject({ state: "failed", message: "container exited with code 1\nlast line" });
     expect(failed.diagnostics?.logs[0]!.lines).toEqual(["last line"]);
+  });
+
+  it("refuses a ws runtime on Docker's host network, which publishes no ports, before touching Docker", async () => {
+    const { client, calls } = setup({ networks: { open: "host", lan: "bridge" } });
+    const onHost = { ...createRequest, spec: { ...spec, customizations: { hangar: { network: "open" } } }, runtimes: [{ name: "t3-server" }] };
+    await expect(client.call("create", onHost)).rejects.toMatchObject({ code: "invalid_spec", message: expect.stringMatching(/network profile open is Docker's host network.*t3-server.*bridge/) });
+    expect(calls.filter((call) => ["create", "run"].includes(call.argv[0]!))).toEqual([]);
+    // Only ws runtimes are refused; the same runtimes on a bridge profile are fine.
+    await expect(client.call("create", { ...onHost, requestId: "req-2", runtimes: [{ name: "sshd" }] })).resolves.toMatchObject({ envId: expect.any(String) });
+    await expect(client.call("create", { ...onHost, requestId: "req-3", spec: { ...spec, customizations: { hangar: { network: "lan" } } } })).resolves.toMatchObject({ envId: expect.any(String) });
   });
 
   it("reports an unreachable daemon as backend_unavailable", async () => {

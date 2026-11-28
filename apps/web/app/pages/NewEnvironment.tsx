@@ -8,8 +8,8 @@ import { parse as parseJsonc } from "jsonc-parser";
 import { sizeText } from "../components/Zones.tsx";
 import { Link } from "../lib/router.tsx";
 import { KeyValueRows, type Pairs } from "../components/KeyValueRows.tsx";
-import { Badge, Button, Callout, Checkbox, Dialog, Field, Select, StateBadge, TextInput } from "../components/ui.tsx";
-import { Progress } from "./Environments.tsx";
+import { Button, Callout, Checkbox, Dialog, Field, Select, StateBadge, TextInput } from "../components/ui.tsx";
+import { FailureCallout, Progress } from "./Environments.tsx";
 
 export function NewEnvironmentDialog({
   open,
@@ -34,7 +34,7 @@ export function NewEnvironmentDialog({
       open={open}
       onClose={close}
       title={created ? "Starting your environment" : "New environment"}
-      description={created ? undefined : "A fresh workspace from a template, on one of your providers."}
+      description={created ? undefined : "A template, a provider to run it on, and optionally a repo to clone."}
       size="md"
     >
       {open && !created && (
@@ -94,6 +94,11 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   if (runtimes === undefined && hello.data) setRuntimes(hello.data.runtimes.some((r) => r.name === "t3-server") ? ["t3-server"] : []);
 
   const chosenProvider = providers.data?.find((p) => p.name === provider);
+  // Hidden runtimes (test ones like echo) stay requestable by API and CLI; offer them only once chosen.
+  const offered = (hello.data?.runtimes ?? []).filter((r) => !r.hidden || runtimes?.includes(r.name));
+  const connectable = offered.filter((r) => r.kind !== "none");
+  const noConnection = !!hello.data && connectable.length > 0 && !connectable.some((r) => runtimes?.includes(r.name));
+  const KIND: Record<string, string> = { ws: "WebSocket", ssh: "SSH", none: "background" };
   const fieldError = (path: string) => (error && isApiError(error) && error.path === path ? error.message : undefined);
 
   const submit = async (e: FormEvent) => {
@@ -192,7 +197,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         <legend>Repository</legend>
         <div className="grid-2">
           <Field label="Git URL" htmlFor={`${id}-repo`} optional error={fieldError("repo.url") ?? fieldError("customizations.hangar.repo.url")}>
-            <TextInput id={`${id}-repo`} placeholder="https://git.acme.dev/team/app.git" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} inputMode="url" spellCheck={false} />
+            <TextInput id={`${id}-repo`} placeholder="https://git.example.internal/team/app.git" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} inputMode="url" spellCheck={false} />
           </Field>
           <Field label="Ref" htmlFor={`${id}-ref`} optional>
             <TextInput id={`${id}-ref`} placeholder="main" value={repoRef} onChange={(e) => setRepoRef(e.target.value)} disabled={!repoUrl.trim()} spellCheck={false} />
@@ -213,12 +218,13 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           <p className="muted small">{hello.error ? "Couldn't load the broker's runtimes." : "Loading…"}</p>
         ) : (
           <div className="check-grid">
-            {hello.data.runtimes.map((r) => (
+            {offered.map((r) => (
               <Checkbox
                 key={r.name}
                 label={
                   <>
-                    <span className="mono">{r.name}</span> <Badge tone="muted">{r.kind === "none" ? "background" : r.kind}</Badge>
+                    <span className="mono">{r.name}</span>
+                    <span className="runtime-kind">{KIND[r.kind] ?? r.kind}</span>
                   </>
                 }
                 hint={`v${r.version}`}
@@ -227,6 +233,17 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
               />
             ))}
           </div>
+        )}
+        {noConnection && (
+          <Callout tone="warn" title="You won't be able to connect">
+            No runtime that accepts connections is selected. Pick {connectable.map((r, i) => (
+              <span key={r.name}>
+                {i > 0 && (i === connectable.length - 1 ? " or " : ", ")}
+                <code>{r.name}</code>
+              </span>
+            ))}{" "}
+            to connect from T3 Code or a terminal. Without one, the environment only runs background work.
+          </Callout>
         )}
       </fieldset>
 
@@ -243,7 +260,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
       <div className="form-actions">
         <Button onClick={onCancel}>Cancel</Button>
         <Button type="submit" variant="primary" busy={busy} disabled={!template || !provider}>
-          Create environment
+          {noConnection ? "Create without a connection" : "Create environment"}
         </Button>
       </div>
     </form>
@@ -280,16 +297,15 @@ function CreateProgress({ initial, onDone, onConnect, onUpdate }: { initial: Env
       </div>
       {env.state !== "failed" && env.message && <p className="muted small">{env.message.split("\n")[0]}</p>}
       {env.state === "failed" && (
-        <Callout tone="bad" title={env.problem?.message ?? `Failed${env.phase ? ` during ${env.phase}` : ""}`}>
-          {env.message ? <pre className="failure-log">{env.message}</pre> : "The provider did not report a reason."}
+        <FailureCallout env={env}>
           {topWarning && (
             <p className="small">
               <strong>{topWarning.reason}</strong> {topWarning.message} <span className="muted">({topWarning.object})</span>
             </p>
           )}
-        </Callout>
+        </FailureCallout>
       )}
-      {env.state === "ready" && <Callout tone="ok" title="Ready">Your agents, MCP servers and skills are configured. Connect to start working.</Callout>}
+      {env.state === "ready" && <Callout tone="ok" title="Ready">Agents, MCP servers and skills are set up. Connect to start a session.</Callout>}
       {stream === "retrying" && <p className="muted small">Reconnecting to the status stream…</p>}
       <div className="form-actions">
         <Link href={`/environments/${encodeURIComponent(env.envId)}`} className="btn btn-ghost" onClick={onDone}>

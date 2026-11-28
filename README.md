@@ -18,7 +18,7 @@ Run coding agents in isolated workspaces on your own infrastructure, and give th
 ---
 
 > [!NOTE]
-> Hangar is pre-alpha. The broker, gateway, CLI, console and the Docker, SSH, Kubernetes and DevPod providers run end to end, and the protocol may still change before 1.0. [In progress](#in-progress) lists what is designed but not finished.
+> Hangar is pre-alpha. The broker, gateway, CLI, console and the Docker, SSH, Kubernetes and DevPod providers run end to end, and the protocol may still change before 1.0.
 
 ## Why Hangar?
 
@@ -35,7 +35,7 @@ Running coding agents locally breaks down as soon as you use them seriously, and
 | Parallel tasks without CPU, memory or port collisions | ✗ | ✓ | **✓** |
 | Keeps running through sleep, VPN drops and reboots | ✗ | ✓ | **✓** |
 | Self-hosted on Kubernetes, OpenShift, SSH hosts or Docker | ✓ | ✗ | **✓** |
-| Air-gapped installs, internal forges and registries | Manual | ✗ | **✓** |
+| Air-gapped installs, internal Artifactory, forges and corporate CAs | Manual | ✗ | **✓** |
 | Deploy and test in Kubernetes namespaces and Compose stacks | Local only | ✗ | **✓ (Zones)** |
 
 [T3 Code](https://github.com/pingdotgg/t3code) is the first supported orchestrator, alongside Hangar's web console and CLI. Any orchestrator, internal portal or CI scheduler can drive Hangar through the `hangar/1` protocol.
@@ -52,13 +52,17 @@ No request leaves your network at runtime. Nothing pulls `latest` or checks for 
 | **Restricted Kubernetes and OpenShift** | The Kubernetes provider creates plain namespaced objects (Pod, Secret, PVC, NetworkPolicy, Service). No CRDs, no operator, no cluster-admin. It supports OpenShift's `restricted` SCC and Pod Security `restricted` (non-root), a sandboxed `RuntimeClass` such as gVisor, and a default-deny NetworkPolicy per environment. |
 | **Enterprise sign-in** | LDAP password sign-in, OIDC, and personal API tokens (`hgr_…`). Stored credentials, cluster kubeconfigs and the gateway's ES256 signing key are encrypted with AES-256-GCM in Postgres. |
 | **Self-hosted forges** | Users connect GitLab and GitHub accounts once (OAuth with PKCE, or a personal access token). Environments clone as the user and get refreshed, host-scoped tokens on tmpfs, across several forge hosts. |
-| **Corporate package mirrors and CAs** | Policy already declares an Artifactory and a corporate CA; wiring them into every package manager inside environments is [in progress](#in-progress). |
+| **JFrog Artifactory** | Configure `artifactory` once in `policy.yaml`. Hangar points `pip`, `uv`, `npm`, `docker`/`podman`, `apt` and `dnf`/`yum` (and Maven and Go when configured) only at each ecosystem's approved default repository, and never adds extra indexes, so there is no dependency confusion. Users connect an Artifactory token once; environments get it on tmpfs with their forge tokens. |
+| **Packages outside the default repository** | Every agent gets the `artifactory.find_package` MCP tool (and `hangar-pkg find`): when a package is missing from the default repository, it searches every repository of that type and returns the exact install command. `hangar-pkg setup` and `hangar-pkg doctor` repair and inspect the configs inside the environment. |
+| **OS packages, safely** | With `osPackages: allow`, bootstrap installs `sudo` wrappers in `/usr/local/sbin` for `apt-get`, `dnf`/`yum` and `hangar-pkg install`: plain installs from approved repositories only, no extra flags, local `.deb`/`.rpm` files or privilege escalation. |
+| **Corporate CAs and TLS-intercepting proxies** | Set `ca` (or `artifactory.ca`) in `policy.yaml`. Bootstrap adds it to the system trust store and points `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PIP_CERT`, `NODE_EXTRA_CA_CERTS`, `UV_NATIVE_TLS` and Docker/Podman's `certs.d` at it, so internal GitLab, Artifactory and MCP servers work without per-tool tweaks. |
+| **Operator instructions for agents** | Policy's instructions (Artifactory repositories, forge hosts, package rules, what zones the template allows) go at the top of every agent's user-scope `CLAUDE.md` / `AGENTS.md`, before the template's and the user's, without touching the repository. |
 
 ---
 
 ## Cloud coding environments
 
-- **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/hangar` that brings Node, the runtimes an orchestrator asks for (such as T3 Code's server) and the agent CLIs (`claude-code`, `codex`, `opencode`). Your image needs only its toolchain, glibc and a POSIX shell.
+- **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/hangar` that brings Node, T3 Code's server, the agent CLIs (`claude-code`, `codex`, `opencode`), Python and uv. An environment uses its image's own copy of each when it is compatible, and on Kubernetes only what the image lacks is copied. Your image needs only glibc and a POSIX shell.
 - **Configure agents once.** Declare HTTP and stdio MCP servers and OCI or Git skills under `customizations.hangar` in `devcontainer.json`. Hangar writes the native config for Claude Code, Codex and OpenCode, so switching agents changes nothing.
 - **Background work that stops when it is done.** Runtimes signal while an agent is working, so the idle reaper stops environments nobody is using without cutting a running turn short.
 - **Snapshots and resume.** With `snapshots.enabled`, Hangar snapshots what a fresh disk cannot rebuild, periodically and on every stop: T3 Code's thread database, agent CLI sessions, `state` paths the spec lists, and uncommitted work as a git bundle. Snapshots go to the broker's disk or S3 (MinIO, Ceph RGW, AWS). A deleted environment comes back with `POST /v1/environments/{id}:resume`, uncommitted changes included.
@@ -247,8 +251,8 @@ See [`examples/local`](examples/local) for a complete broker config, policy and 
 
 ## Security
 
-- **Default deny.** Images, egress, MCP servers, skills, forge hosts and zones must be allowed in `policy.yaml`.
-- **No secrets on disk.** Runtime secrets and forge tokens live on tmpfs (`/run/hangar`), private to the environment's user, and never appear in status, diagnostics or the resolved spec.
+- **Default deny.** Images, egress, MCP servers, skills, forge hosts, Artifactory repositories, OS package installs and zones must be allowed in `policy.yaml`.
+- **No secrets on disk.** Runtime secrets, forge and Artifactory tokens and package manager auth live on tmpfs (`/run/hangar`), private to the environment's user, and never appear in status, diagnostics or the resolved spec.
 - **Short-lived credentials.** Environment credentials (`hgv_…`) rotate on every start, OAuth tokens refresh under a lease so replicas never race, gateway tokens are 15-minute ES256 JWTs, the SSH provider signs short-lived user certificates, and Kubernetes zones hand out expiring `TokenRequest` kubeconfigs.
 - **Encrypted state and an audit log.** Stored credentials, kubeconfigs and the signing key are encrypted at rest (AES-256-GCM); every API call, approval and lifecycle event is audited.
 - **Tight privilege boundaries.** No cluster-admin on Kubernetes, OpenShift restricted SCC supported, and zone manifests cannot escalate privileges, mount host paths, or touch RBAC or network policy.
@@ -264,10 +268,12 @@ You need Node 22.18+, pnpm and Docker. Everything below runs on one machine.
 ```bash
 git clone https://github.com/Heknon/Hangar && cd Hangar
 pnpm install
-pnpm --filter @hangar/bundle build -- --agents claude-code,codex,opencode --t3 latest
+pnpm --filter @hangar/bundle build
 ```
 
-`--agents` picks the agent CLIs to bundle and `--t3 <version>` bundles T3 Code's server; leave both out for a minimal bundle.
+The bundle carries Node, T3 Code's server, the agent CLIs, Python and uv. Options after `--`:
+- `--t3 <npm range>`, `--t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, such as from an internal mirror), `--t3-from <t3code checkout>` (built from source), or `--no-t3`
+- `--agents claude-code,codex` to narrow the agents, `--no-agents` to drop them, `--no-python` to drop Python and uv
 
 ### 2. Start Postgres, the broker and the gateway
 
@@ -318,13 +324,6 @@ hangar import hangar-0.1.0.tar --registry registry.internal/hangar --manifest ha
 
 ---
 
-## In progress
-
-Designed, partly built, and not yet doing what a README should promise:
-
-- **Artifactory and corporate CAs inside environments.** Policy declares an Artifactory (`artifactory`, with a default repository per ecosystem and `allowRepos`), a corporate CA (`ca`) and `osPackages`, and the resolver already stamps them into specs. Next: bootstrap pointing `pip`, `uv`, `npm`, `docker`/`podman`, `apt`, `dnf`, `maven` and `go` at those repositories and installing the CA in every trust store, `hangar-pkg` (`setup`, `doctor`, `find`) with a `find_package` MCP tool for packages outside the default repository, and sudo wrappers that allow only plain installs from approved repositories.
-- **Operator instructions for agents.** Policy, templates and users can write `instructions`, and the resolver joins them (with what a template's zones allow). Next: writing them into each agent's `CLAUDE.md` / `AGENTS.md` at start, so agents learn about `hangar-zone` and the package rules without being told.
-
 ## Repository layout
 
 | Path | What it is |
@@ -332,7 +331,7 @@ Designed, partly built, and not yet doing what a README should promise:
 | [`packages/protocol`](packages/protocol) | Wire schemas for `hangar/1`, the provider and zone protocols, the spec, policy and runtime manifests |
 | [`packages/core`](packages/core) | The resolver (layers, merge, locks, `specHash`), policy, storage and zone decisions, secret resolution |
 | [`packages/provider-kit`](packages/provider-kit) | CLI and HTTP transports, clients, `defineZoneProvider`, and the environment and zone conformance suites |
-| [`packages/bundle`](packages/bundle) | What runs inside an environment: `hangar-init`, bootstrap, the MCP and skills materializer, `hangar-zone`, snapshots, the supervisor |
+| [`packages/bundle`](packages/bundle) | What runs inside an environment: `hangar-init`, bootstrap, the MCP, skills and instructions materializer, `hangar-pkg` (and its MCP tool), `hangar-zone`, snapshots, the supervisor |
 | [`providers/`](providers) | `kubernetes`, `docker`, `ssh`, `devpod` and `memory` |
 | [`apps/broker`](apps/broker) | The API server and gateway: Postgres store, LDAP, OIDC and tokens, templates and catalog, users' clusters, forges, snapshots, zones and approvals, recovery, audit |
 | [`apps/web`](apps/web) | The console |
@@ -346,7 +345,7 @@ Designed, partly built, and not yet doing what a README should promise:
 - **Small protocols, not a platform.** Two wire protocols, four zone verbs and a devcontainer file. Everything else is replaceable.
 - **Orchestrator-neutral.** T3 Code is first, not special. Agent CLIs, MCP servers, skills and zones belong to the environment, so every orchestrator gets them.
 - **Operator in control.** Default deny, locked template fields, Hangar as the only writer in zones, per-user secrets on tmpfs.
-- **Offline by default.** Digest-pinned transfers and nothing fetched at runtime.
+- **Offline by default.** Digest-pinned transfers, internal Artifactory and CA wiring, and nothing fetched at runtime.
 
 ## Contributing
 
@@ -354,7 +353,7 @@ Hangar is written in TypeScript so its protocol types can be shared directly wit
 
 - **Write a provider or a zone plugin** for Nomad, Firecracker, Proxmox, cloud VMs or an internal device farm. The conformance suites tell you when it is right.
 - **Connect another orchestrator.** If you build an agent app, a team portal or a CI scheduler, `hangar/1` should fit you too; open an issue where it does not.
-- **Report network edge cases:** air-gapped clusters, OpenShift restricted SCC, TLS-intercepting proxies, self-hosted GitLab.
+- **Report network edge cases:** air-gapped clusters, OpenShift restricted SCC, TLS-intercepting proxies, self-hosted Artifactory and GitLab.
 
 ## License
 

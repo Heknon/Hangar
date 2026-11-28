@@ -182,7 +182,7 @@ export class Providers {
   }
 
   #test(definition: Definition): Promise<ProviderTestResult> {
-    return testCluster(this.#kubeClient(this.#auth(definition)), definition.settings.namespace, this.#now);
+    return testCluster(this.#kubeClient(this.#auth(definition)), definition.settings.namespace, this.#now, definition.settings.imagePullSecrets);
   }
 
   /** Validates input against what this broker allows and returns what is stored. */

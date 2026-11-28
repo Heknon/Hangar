@@ -10,6 +10,10 @@ export interface AuditEntry {
   result: string;
   /** For recovery: the problem code that took the environment down. */
   problem?: string;
+  /** For recreate: the deleted environment it was made from. */
+  from?: string;
+  /** For retention.prune: how many deleted environments were forgotten. */
+  count?: number;
 }
 
 export type AuditLog = (entry: AuditEntry) => void;

@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
 import type { JSONPath } from "jsonc-parser";
-import type { ImageView, SpecPreviewResponse, TemplateView } from "@hangar/protocol";
+import type { ForgeView, ImageView, SpecPreviewResponse, TemplateView } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import {
   coerceScalar,
@@ -110,6 +110,7 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
   const images = useResource(() => api.images.list(), []);
   const credentials = useResource(() => api.credentials.list(), []);
   const providers = useResource(() => api.providers.list(), []);
+  const forges = useResource(() => api.forges.list(), []);
   const hello = useResource(() => getHello(), []);
 
   const parsed = useMemo(() => parseSource(source), [source]);
@@ -179,6 +180,7 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
   const saveFieldError = (path: string) => (saveError && (saveError as { path?: string }).path === path ? saveError.message : undefined);
 
   const sectionProps = { doc, set, edit, errorAt, disabled: !!parsed.syntaxError };
+  const [view, setView] = useState<"form" | "json">("form");
 
   return (
     <div className="page page-wide builder">
@@ -187,16 +189,16 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
           <p className="crumbs">
             <Link href="/templates">Templates</Link> <Icon name="chevronRight" size={12} /> {existing ? existing.name : "New"}
           </p>
-          <h1>{existing ? existing.name : base ? `New template from ${base.ref}` : "New template"}</h1>
+          <h1>{existing ? <span className="mono">{existing.ref}</span> : base ? <>New template from <span className="mono">{base.ref}</span></> : "New template"}</h1>
         </div>
         <div className="page-actions">
           {dirty && <span className="muted small" aria-live="polite">Unsaved changes</span>}
           {existing && (
             <Link className="btn btn-secondary" href={`/environments?new=1&template=${encodeURIComponent(existing.ref)}`}>
-              <Icon name="play" /> Use
+              New environment from it
             </Link>
           )}
-          <Button variant="primary" icon="check" onClick={save} busy={saving} disabled={!dirty && !!existing}>
+          <Button variant="primary" onClick={save} busy={saving} disabled={!dirty && !!existing}>
             {existing ? "Save" : "Create template"}
           </Button>
         </div>
@@ -211,7 +213,25 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
 
       <MetaCard meta={meta} setMeta={setMeta} existing={!!existing} nameError={saveFieldError("name")} />
 
-      <div className="builder-panes">
+      <div className="builder-viewswitch">
+        <Segmented
+        label="Edit with"
+        value={view}
+        onChange={setView}
+        options={[
+          { value: "form", label: "Form" },
+          {
+            value: "json",
+            label: (
+              <>
+                JSON {problem && <span className="dot tone-bad" aria-label="has a problem" />}
+              </>
+            ),
+          },
+        ]}
+        />
+      </div>
+      <div className="builder-panes" data-view={view}>
         <div className="builder-form" aria-label="Template form">
           {parsed.syntaxError && (
             <Callout tone="warn" title="The JSON has a syntax error">
@@ -237,6 +257,9 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
             <RuntimeSection {...sectionProps} runtimes={hello.data?.runtimes ?? []} />
             <LifetimeSection {...sectionProps} />
             <RepoSection {...sectionProps} />
+            <ForgesSection {...sectionProps} forges={forges.data} />
+            <InstructionsSection {...sectionProps} preview={preview.data} />
+            <PackagesSection {...sectionProps} preview={preview.data} />
           </fieldset>
         </div>
 
@@ -376,6 +399,17 @@ function ResolvedPane({
         <Loading label="Resolving" />
       ) : null}
       <p className="muted small">The template merged over your operator's defaults and your personal overrides, after policy. This is what a provider receives.</p>
+      {preview.data?.instructions && (
+        <div className="stack-xs">
+          <span className="field-label">What agents read</span>
+          <div className="codeblock">
+            <pre className="wrap" aria-label="Resolved instructions">
+              {preview.data.instructions.text}
+            </pre>
+          </div>
+          <p className="muted small">Written to each agent&apos;s user-scope CLAUDE.md or AGENTS.md at every start, with placeholders filled from the environment (the apt repository is the one for the image&apos;s release).</p>
+        </div>
+      )}
     </div>
   );
 }
@@ -459,7 +493,7 @@ function MetaCard({ meta, setMeta, existing, nameError }: { meta: Meta; setMeta:
 // ---------------------------------------------------------------------------------------------
 // Form sections
 
-interface SectionProps {
+export interface SectionProps {
   doc: JsonObject;
   set: (path: JSONPath, value: unknown) => void;
   edit: (fn: (text: string) => string) => void;
@@ -489,9 +523,12 @@ const FORM_PATHS = [
   "customizations.hangar.lifecycle",
   "customizations.hangar.runtimes",
   "customizations.hangar.repo",
+  "customizations.hangar.forges",
+  "customizations.hangar.instructions",
+  "customizations.hangar.packages",
 ];
 
-function Section({ title, description, children, paths, errorAt, summary, defaultOpen = true }: { title: string; description?: ReactNode; children: ReactNode; paths: string[]; errorAt: SectionProps["errorAt"]; summary?: ReactNode; defaultOpen?: boolean }) {
+export function Section({ title, description, children, paths, errorAt, summary, defaultOpen = true }: { title: string; description?: ReactNode; children: ReactNode; paths: string[]; errorAt: SectionProps["errorAt"]; summary?: ReactNode; defaultOpen?: boolean }) {
   const hasError = paths.some((p) => errorAt(p));
   const [open, setOpen] = useState(defaultOpen);
   const id = useId();
@@ -528,7 +565,7 @@ function BaseSection({ doc, set, edit, errorAt, images }: SectionProps & { image
   const [custom, setCustom] = useState(false);
   const showCustom = custom || (!!image && !known && images.length > 0);
   return (
-    <Section title="Base" paths={["image", "build"]} errorAt={errorAt} description="What the environment starts from. Hangar injects the agent runtime, so any image with glibc and a POSIX shell works.">
+    <Section title="Base" paths={["image", "build"]} errorAt={errorAt} description="Any image with glibc and a POSIX shell; Hangar adds the agent runtime.">
       <Segmented
         label="Base"
         value={mode}
@@ -624,7 +661,7 @@ function ResourcesSection({ doc, set, errorAt }: SectionProps) {
   const gpu = hr.gpu === true ? "true" : hr.gpu === "optional" ? "optional" : "";
   const summary = [hr.cpus && `${hr.cpus} CPU`, hr.memory, hr.storage, hr.gpu && "GPU"].filter(Boolean).join(" · ");
   return (
-    <Section title="Resources" paths={["hostRequirements"]} errorAt={errorAt} summary={summary} description="Requests. Policy caps them per environment; the Resolved tab shows the result.">
+    <Section title="Resources" paths={["hostRequirements"]} errorAt={errorAt} summary={summary} description="Requests, capped by policy.">
       <div className="grid-4">
         <Field label="CPUs" htmlFor={`${id}-c`} error={errorAt("hostRequirements.cpus")}>
           <TextInput
@@ -776,10 +813,10 @@ function EnvSection({ doc, edit, errorAt, secrets }: SectionProps & { secrets: S
       summary={total ? `${total} set` : undefined}
       description={
         scope === "containerEnv"
-          ? "Set on the container itself: every process sees them."
+          ? "On the container: every process sees them."
           : scope === "remoteEnv"
-            ? "Set for the remote user's sessions (terminals, lifecycle commands, runtimes)."
-            : "Hangar-managed env for agents and runtimes; per-user overrides can change these."
+            ? "For the remote user's sessions and commands."
+            : "For agents and runtimes; user overrides can change them."
       }
     >
       <Segmented
@@ -813,7 +850,7 @@ function CommandsSection({ doc, set, errorAt }: SectionProps) {
   ] as const;
   const count = hooks.filter(([k]) => doc[k] !== undefined).length;
   return (
-    <Section title="Lifecycle commands" paths={hooks.map(([k]) => k)} errorAt={errorAt} summary={count ? `${count} set` : undefined} description="Shell commands, run as the remote user in the workspace folder.">
+    <Section title="Lifecycle commands" paths={hooks.map(([k]) => k)} errorAt={errorAt} summary={count ? `${count} set` : undefined} description="Run as the remote user in the workspace.">
       {hooks.map(([key, label, hint]) => {
         const value = doc[key];
         return (
@@ -840,7 +877,7 @@ function AgentsSection({ doc, edit, errorAt }: SectionProps) {
   const agents = readStrings(getIn(doc, H("agents")));
   const extra = agents.filter((a) => !KNOWN_AGENTS.some((k) => k.id === a));
   return (
-    <Section title="Agents" paths={["customizations.hangar.agents"]} errorAt={errorAt} summary={agents.join(", ") || "operator default"} description="Agent CLIs to install and configure. MCP servers and skills below are written into each one's native config.">
+    <Section title="Agents" paths={["customizations.hangar.agents"]} errorAt={errorAt} summary={agents.join(", ") || "operator default"} description="Agent CLIs to install, each configured with the MCP servers and skills below.">
       <div className="check-grid">
         {KNOWN_AGENTS.map((a) => (
           <Checkbox key={a.id} label={a.label} hint={<span className="mono">{a.id}</span>} checked={agents.includes(a.id)} onChange={(on) => edit((t) => toggleInList(t, H("agents"), a.id, on))} />
@@ -901,7 +938,7 @@ function McpSection({ doc, set, edit, errorAt, secrets }: SectionProps & { secre
     set(H("mcp", name), type === "stdio" ? { type, command: "/opt/mcp/" } : { type, url: "https://" });
   };
   return (
-    <Section title="MCP servers" paths={["customizations.hangar.mcp"]} errorAt={errorAt} summary={names.length ? names.join(", ") : undefined} description="Declared once, configured for every agent. stdio commands must be absolute paths or pinned uvx/npx packages.">
+    <Section title="MCP servers" paths={["customizations.hangar.mcp"]} errorAt={errorAt} summary={names.length ? names.join(", ") : undefined} description="Configured for every agent; stdio commands are absolute paths or pinned packages.">
       {names.map((name) => {
         const server = servers[name];
         const P = (...rest: string[]) => H("mcp", name, ...rest);
@@ -962,7 +999,7 @@ function McpSection({ doc, set, edit, errorAt, secrets }: SectionProps & { secre
             ) : (
               <>
                 <Field label="URL" htmlFor={`${id}-${name}-url`} error={errorAt(`${dotted}.url`)}>
-                  <TextInput id={`${id}-${name}-url`} className="mono" value={str(server.url)} onChange={(e) => set(P("url"), e.target.value)} placeholder="https://mcp.acme.dev/sse" spellCheck={false} />
+                  <TextInput id={`${id}-${name}-url`} className="mono" value={str(server.url)} onChange={(e) => set(P("url"), e.target.value)} placeholder="https://mcp.example.internal/sse" spellCheck={false} />
                 </Field>
                 <Field label="Headers" optional>
                   <KeyValueRows value={readEnvMap(server.headers)} onChange={(next) => edit((t) => setMap(t, P("headers"), next))} keyLabel="Header" keyPlaceholder="Authorization" valuePlaceholder="Bearer ${secret:…}" addLabel="Add header" errorFor={(k) => errorAt(`${dotted}.headers.${k}`)} valueSlot={(slot) => <SecretPicker slot={slot} choices={secrets} onDeclare={declare} />} />
@@ -1027,7 +1064,7 @@ function SkillHint({ value }: { value: string }) {
 function SkillsSection({ doc, set, errorAt }: SectionProps) {
   const skills = readStrings(getIn(doc, H("skills")));
   return (
-    <Section title="Skills" paths={["customizations.hangar.skills"]} errorAt={errorAt} summary={skills.length ? `${skills.length}` : undefined} description="Pinned skill bundles, installed for every agent. Nothing resolves latest at runtime, so pin a tag, commit or digest.">
+    <Section title="Skills" paths={["customizations.hangar.skills"]} errorAt={errorAt} summary={skills.length ? `${skills.length}` : undefined} description="Skill bundles for every agent, pinned to a tag, commit or digest.">
       <ListEditor
         items={skills}
         onChange={(next) => set(H("skills"), next.length ? next : undefined)}
@@ -1048,7 +1085,7 @@ function SecretsSection({ doc, set, errorAt, credentials }: SectionProps & { cre
   const secrets = readStrings(getIn(doc, H("secrets")));
   const suggestions = credentials.filter((c) => !secrets.includes(c));
   return (
-    <Section title="Secrets" paths={["customizations.hangar.secrets"]} errorAt={errorAt} summary={secrets.join(", ") || undefined} description="Secrets this template needs, by name. Your operator's policy maps each name to its source (a vault path, or a per-user credential you set under Account).">
+    <Section title="Secrets" paths={["customizations.hangar.secrets"]} errorAt={errorAt} summary={secrets.join(", ") || undefined} description="Named secrets; policy maps each to a vault path or your Account credential.">
       <ListEditor items={secrets} onChange={(next) => set(H("secrets"), next.length ? next : undefined)} placeholder="another-secret" addLabel="Declare" ariaLabel="Secret" hint={(v) => (SECRET_NAME.test(v) ? null : <span className="hint-line hint-error"><Icon name="alert" size={12} /> letters, digits, . _ - only</span>)} />
       {suggestions.length > 0 && (
         <div className="suggestions">
@@ -1070,7 +1107,7 @@ function FeaturesSection({ doc, set, edit, errorAt }: SectionProps) {
   const refs = Object.keys(features);
   const [draft, setDraft] = useState("");
   return (
-    <Section title="Features" paths={["features"]} errorAt={errorAt} summary={refs.length ? `${refs.length}` : undefined} defaultOpen={refs.length > 0} description="Dev container features (OCI refs). They need an image builder, so not every provider supports them.">
+    <Section title="Features" paths={["features"]} errorAt={errorAt} summary={refs.length ? `${refs.length}` : undefined} defaultOpen={refs.length > 0} description="Dev container features; they need a provider with an image builder.">
       {refs.map((ref) => {
         const options = isObject(features[ref]) ? (features[ref] as JsonObject) : {};
         const asPairs: Pairs = Object.fromEntries(Object.entries(options).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]));
@@ -1122,11 +1159,12 @@ function FeaturesSection({ doc, set, edit, errorAt }: SectionProps) {
   );
 }
 
-function RuntimeSection({ doc, edit, errorAt, runtimes }: SectionProps & { runtimes: { name: string; version: string; kind: string }[] }) {
+function RuntimeSection({ doc, edit, errorAt, runtimes: all }: SectionProps & { runtimes: { name: string; version: string; kind: string; hidden?: boolean | undefined }[] }) {
   const selected = readStrings(getIn(doc, H("runtimes")));
-  const extra = selected.filter((r) => !runtimes.some((x) => x.name === r.split("@")[0]));
+  const runtimes = all.filter((r) => !r.hidden || selected.some((s) => s.split("@")[0] === r.name));
+  const extra = selected.filter((r) => !all.some((x) => x.name === r.split("@")[0]));
   return (
-    <Section title="Runtimes" paths={["customizations.hangar.runtimes"]} errorAt={errorAt} summary={selected.join(", ") || undefined} defaultOpen={selected.length > 0} description="Runtimes to start by default. Harnesses can ask for more when they create an environment.">
+    <Section title="Runtimes" paths={["customizations.hangar.runtimes"]} errorAt={errorAt} summary={selected.join(", ") || undefined} defaultOpen={selected.length > 0} description="Started by default; harnesses can ask for more.">
       <div className="check-grid">
         {runtimes.map((r) => (
           <Checkbox
@@ -1195,19 +1233,205 @@ function LifetimeSection({ doc, set, errorAt }: SectionProps) {
   );
 }
 
+/** `customizations.hangar.forges`: which connected forges' tokens the environment gets. None chosen means all of them. */
+export function ForgesSection({ doc, edit, errorAt, forges }: SectionProps & { forges: ForgeView[] | undefined }) {
+  const selected = readStrings(getIn(doc, H("forges")));
+  const unknown = selected.filter((host) => forges && !forges.some((f) => f.host === host));
+  if (forges && forges.length === 0 && selected.length === 0) return null;
+  return (
+    <Section
+      title="Forges"
+      paths={["customizations.hangar.forges"]}
+      errorAt={errorAt}
+      summary={selected.join(", ") || "every connected forge"}
+      defaultOpen={selected.length > 0}
+      description="Whose tokens the environment gets for git and the forge's API; none checked means every forge you've connected."
+    >
+      {!forges ? (
+        <p className="muted small">Loading…</p>
+      ) : (
+        <div className="stack-xs">
+          {forges.map((forge) => (
+            <div key={forge.host} className="forge-choice">
+              <Checkbox
+                label={<span className="mono">{forge.host}</span>}
+                hint={forge.label !== forge.host ? forge.label : undefined}
+                checked={selected.includes(forge.host)}
+                onChange={(on) => edit((t) => toggleInList(t, H("forges"), forge.host, on))}
+              />
+              <span className="forge-state small">
+                {forge.connected ? (
+                  <span className="state tone-ok">
+                    <span className="dot" aria-hidden="true" />
+                    <span>connected{forge.account ? ` as ${forge.account}` : ""}</span>
+                  </span>
+                ) : (
+                  <>
+                    <span className="state tone-muted">
+                      <span className="dot" aria-hidden="true" />
+                      <span>not connected</span>
+                    </span>{" "}
+                    · <Link href="/account">Connect in Account</Link>
+                  </>
+                )}
+              </span>
+            </div>
+          ))}
+          {unknown.map((host) => (
+            <Checkbox key={host} label={<span className="mono">{host}</span>} hint="not configured on this broker" checked onChange={() => edit((t) => toggleInList(t, H("forges"), host, false))} />
+          ))}
+        </div>
+      )}
+      {errorAt("customizations.hangar.forges") && <p className="field-error">{errorAt("customizations.hangar.forges")}</p>}
+    </Section>
+  );
+}
+
 function RepoSection({ doc, set, errorAt }: SectionProps) {
   const id = useId();
   const repo = isObject(getIn(doc, H("repo"))) ? (getIn(doc, H("repo")) as JsonObject) : {};
   return (
-    <Section title="Repository" paths={["customizations.hangar.repo"]} errorAt={errorAt} summary={str(repo.url) || undefined} defaultOpen={!!repo.url} description="A default repo to clone. People creating an environment can still pick another.">
+    <Section title="Repository" paths={["customizations.hangar.repo"]} errorAt={errorAt} summary={str(repo.url) || undefined} defaultOpen={!!repo.url} description="Cloned by default; people can pick another when creating.">
       <div className="grid-2">
         <Field label="Git URL" htmlFor={`${id}-url`} error={errorAt("customizations.hangar.repo.url") ?? errorAt("customizations.hangar.repo")} optional>
-          <TextInput id={`${id}-url`} className="mono" value={str(repo.url)} onChange={(e) => set(H("repo", "url"), e.target.value.trim() || undefined)} placeholder="https://git.acme.dev/team/app.git" spellCheck={false} />
+          <TextInput id={`${id}-url`} className="mono" value={str(repo.url)} onChange={(e) => set(H("repo", "url"), e.target.value.trim() || undefined)} placeholder="https://git.example.internal/team/app.git" spellCheck={false} />
         </Field>
         <Field label="Ref" htmlFor={`${id}-ref`} optional>
           <TextInput id={`${id}-ref`} className="mono" value={str(repo.ref)} onChange={(e) => set(H("repo", "ref"), e.target.value.trim() || undefined)} placeholder="main" disabled={!repo.url} spellCheck={false} />
         </Field>
       </div>
+    </Section>
+  );
+}
+
+/** Environment instructions: the operator's block (always first, read-only) and this template's markdown. */
+export function InstructionsSection({ doc, set, errorAt, preview }: SectionProps & { preview: SpecPreviewResponse | undefined }) {
+  const id = useId();
+  const value = getIn(doc, H("instructions"));
+  const layered = isObject(value);
+  const text = typeof value === "string" ? value : "";
+  const operator = preview?.instructions?.operator;
+  const placeholders = Object.entries(preview?.instructions?.placeholders ?? {});
+  return (
+    <Section
+      title="Instructions"
+      paths={["customizations.hangar.instructions"]}
+      errorAt={errorAt}
+      summary={text ? `${text.split("\n")[0]!.slice(0, 60)}` : operator ? "operator's only" : undefined}
+      defaultOpen={!!text}
+      description="What every agent reads first, outside the repository."
+    >
+      {operator && (
+        <div className="stack-xs">
+          <div className="small">
+            <strong>From your operator</strong> <Badge tone="muted">always included</Badge>
+          </div>
+          <div className="codeblock">
+            <pre className="wrap" aria-label="Operator instructions">
+              {operator}
+            </pre>
+          </div>
+        </div>
+      )}
+      {layered ? (
+        <Callout tone="warn">This template keys instructions by layer; edit them in the JSON.</Callout>
+      ) : (
+        <Field label="This template's instructions" htmlFor={`${id}-text`} error={errorAt("customizations.hangar.instructions")} optional hint="Markdown, added after the operator's. Users can add their own after this in their overrides.">
+          <TextArea id={`${id}-text`} rows={8} value={text} onChange={(e) => set(H("instructions"), e.target.value === "" ? undefined : e.target.value)} placeholder={"Run the test suite with `make test` before committing."} />
+        </Field>
+      )}
+      {placeholders.length > 0 && (
+        <details className="small">
+          <summary>Placeholders</summary>
+          <table className="placeholder-table">
+            <tbody>
+              {placeholders.map(([name, resolved]) => (
+                <tr key={name}>
+                  <td>
+                    <code>{`{{${name}}}`}</code>
+                  </td>
+                  <td className="muted">{resolved}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+    </Section>
+  );
+}
+
+const SINGLE = ["pypi", "npm", "docker", "maven", "go"] as const;
+const BY_RELEASE = ["apt", "rpm"] as const;
+const LABELS: Record<string, string> = { pypi: "Python (pip, uv)", npm: "npm", docker: "Container images", maven: "Maven", go: "Go modules", apt: "Debian / Ubuntu (apt)", rpm: "RHEL / Rocky / Fedora (dnf, yum)" };
+
+function RepoPicker({ ecosystem, value, placeholder, onChange, id }: { ecosystem: string; value: string; placeholder: string; onChange: (next: string) => void; id: string }) {
+  const repos = useResource(() => api.artifactory.repositories(ecosystem), [ecosystem]);
+  return (
+    <>
+      <TextInput id={id} className="mono" list={`${id}-repos`} value={value} onChange={(e) => onChange(e.target.value.trim())} placeholder={placeholder} spellCheck={false} />
+      <datalist id={`${id}-repos`}>
+        {(repos.data ?? []).map((repo) => (
+          <option key={repo.key} value={repo.key}>
+            {repo.type.toLowerCase()}
+          </option>
+        ))}
+      </datalist>
+      {repos.error !== undefined && <p className="field-hint">{isApiError(repos.error) ? repos.error.message : "Can't list repositories"}</p>}
+    </>
+  );
+}
+
+/** Package sources: one default Artifactory repository per ecosystem; empty keeps the operator's. */
+export function PackagesSection({ doc, set, errorAt, preview }: SectionProps & { preview: SpecPreviewResponse | undefined }) {
+  const id = useId();
+  const artifactory = preview?.artifactory;
+  const packages = isObject(getIn(doc, H("packages"))) ? (getIn(doc, H("packages")) as JsonObject) : {};
+  const overridden = Object.keys(packages);
+  if (!artifactory && !overridden.length) return null;
+  const operatorDefault = (eco: string) => artifactory?.defaults[eco];
+  const ecosystems = [...SINGLE, ...BY_RELEASE].filter((eco) => operatorDefault(eco) !== undefined || eco in packages);
+  return (
+    <Section
+      title="Package sources"
+      paths={["customizations.hangar.packages"]}
+      errorAt={errorAt}
+      summary={overridden.length ? overridden.join(", ") : undefined}
+      defaultOpen={overridden.length > 0}
+      description={
+        <>
+          Each tool's default repository{artifactory ? <> in <span className="mono">{artifactory.url}</span></> : null}; agents find the rest with <code>find_package</code>.
+        </>
+      }
+    >
+      {artifactory && artifactory.allowRepos.join() !== "**" && (
+        <p className="muted small">
+          Your operator allows <code>{artifactory.allowRepos.join(", ")}</code>.
+        </p>
+      )}
+      {ecosystems.length === 0 && <p className="muted small">Your operator hasn't set up any ecosystems in Artifactory.</p>}
+      {ecosystems.map((eco) => {
+        const path = `customizations.hangar.packages.${eco}`;
+        const current = isObject(packages[eco]) ? (packages[eco] as JsonObject).default : undefined;
+        const base = operatorDefault(eco);
+        if ((BY_RELEASE as readonly string[]).includes(eco)) {
+          const map = isObject(current) ? (Object.fromEntries(Object.entries(current).map(([k, v]) => [k, str(v)])) as Pairs) : {};
+          const inherited = typeof base === "object" ? Object.entries(base).map(([release, repo]) => `${release}: ${repo}`).join(", ") : "";
+          return (
+            <div key={eco} className="stack-xs">
+              <span className="field-label">{LABELS[eco]}</span>
+              <p className="field-hint">{inherited ? `Operator defaults: ${inherited}.` : "The operator maps no releases; the environment picks a repository named after its release."} Add a release (e.g. {eco === "rpm" ? "rhel-9" : "debian-12"}) to override.</p>
+              <KeyValueRows value={map} keyLabel="Release" valueLabel="Repository" keyPlaceholder="debian-12" valuePlaceholder="debian-bookworm" addLabel="Add release" onChange={(next) => set(H("packages", eco), Object.keys(next).length ? { default: next } : undefined)} />
+              {errorAt(path) && <p className="field-error">{errorAt(path)}</p>}
+            </div>
+          );
+        }
+        return (
+          <Field key={eco} label={LABELS[eco] ?? eco} htmlFor={`${id}-${eco}`} error={errorAt(path)} optional hint={typeof base === "string" ? `Empty uses the operator's ${base}.` : "Not configured by your operator."}>
+            <RepoPicker id={`${id}-${eco}`} ecosystem={eco} value={str(current)} placeholder={typeof base === "string" ? base : ""} onChange={(next) => set(H("packages", eco), next ? { default: next } : undefined)} />
+          </Field>
+        );
+      })}
     </Section>
   );
 }

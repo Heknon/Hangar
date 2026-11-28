@@ -10,6 +10,7 @@ const entry = (server: ResolvedMcp) =>
 export const claudeCode: AgentAdapter = {
   agent: "claude-code",
   configPath: (home) => join(home, ".claude.json"),
+  instructionsPath: (home) => join(home, ".claude", "CLAUDE.md"),
   skillsDir: (home) => join(home, ".claude", "skills"),
   render(existing, servers, remove) {
     const config = parseJsonConfig("~/.claude.json", existing);

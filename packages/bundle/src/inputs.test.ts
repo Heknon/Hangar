@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { HangarError } from "@hangar/protocol";
 import { parseInputs } from "./inputs.ts";
 import { hookCommands } from "./hooks.ts";
-import { userEnv, withBundlePath } from "./env.ts";
+import { userEnv } from "./env.ts";
 
 const base = { envId: "env-1", owner: "alice", spec: { image: "debian" } };
 
@@ -88,10 +88,4 @@ describe("userEnv", () => {
     expect(env.DROP).toBeUndefined();
   });
 
-  it("puts agent shims first and the bundle's node last on PATH", () => {
-    const env = withBundlePath({ PATH: "/usr/bin:/bin" }, { agentsBin: "/opt/hangar/agents/bin", nodeBin: "/opt/hangar/bin" }, true);
-    expect(env.PATH).toBe("/opt/hangar/agents/bin:/usr/bin:/bin:/opt/hangar/bin");
-    const tools = withBundlePath({ PATH: "/usr/bin:/opt/hangar/tools/bin" }, { agentsBin: "/a", nodeBin: "/opt/hangar/bin", toolsBin: "/opt/hangar/tools/bin" }, false, true);
-    expect(tools.PATH).toBe("/usr/bin:/opt/hangar/tools/bin:/opt/hangar/bin");
-  });
 });

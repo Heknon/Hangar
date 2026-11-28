@@ -115,6 +115,18 @@ describe("gateway", () => {
     expect((await get("/healthz")).status).toBe(200);
   });
 
+  it("answers CORS preflights without a token, but not the request that follows", async () => {
+    const origin = { origin: "http://localhost:5733" };
+    const preflight = await rawRequest(`${gateway.url}/e/env-abc/echo/.well-known/t3/environment`, {
+      method: "OPTIONS",
+      headers: { ...origin, "access-control-request-method": "GET", "access-control-request-headers": "traceparent, b3" },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers["access-control-allow-origin"]).toBe("http://localhost:5733");
+    expect(preflight.headers["access-control-allow-headers"]).toBe("traceparent, b3");
+    expect((await get("/e/env-abc/echo/.well-known/t3/environment", origin)).status).toBe(401);
+  });
+
   it("proxies HTTP by path with a bearer token, forwarding the assertion and stripping client hangar headers", async () => {
     const token = await mint();
     const { status, echo } = await get("/e/env-abc/echo/hello/world?x=1", {

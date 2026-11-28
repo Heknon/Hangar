@@ -1,88 +1,41 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { api, isApiError } from "../lib/api.ts";
 import { saveSession, type Session } from "../lib/session.ts";
-import { Icon, Logo } from "../components/icons.tsx";
+import { Logo } from "../components/icons.tsx";
 import { Button, Callout, Checkbox, Field, TextInput } from "../components/ui.tsx";
 
 export function Landing({ onSignedIn }: { onSignedIn: (session: Session) => void }) {
   const [instance, setInstance] = useState<string>();
+  const [protocols, setProtocols] = useState<string[]>([]);
   useEffect(() => {
-    api.wellKnown().then((w) => setInstance(w.instanceName), () => {});
+    api.wellKnown().then(
+      (w) => {
+        setInstance(w.instanceName);
+        setProtocols(w.protocols);
+      },
+      () => {},
+    );
   }, []);
+  useEffect(() => {
+    document.title = instance ? `Sign in · ${instance} · Hangar` : "Sign in · Hangar";
+  }, [instance]);
 
   return (
     <div className="landing">
       <header className="landing-top">
-        <div className="brand">
-          <Logo size={26} />
+        <span className="brand">
+          <Logo size={20} />
           <span className="brand-name">Hangar</span>
-          {instance && <span className="brand-instance">{instance}</span>}
-        </div>
-        <a className="landing-link" href="https://github.com/Heknon/Hangar" target="_blank" rel="noreferrer">
-          Open source on GitHub <Icon name="external" size={13} />
-        </a>
+        </span>
       </header>
       <main className="landing-main">
-        <section className="hero" aria-labelledby="hero-title">
-          <h1 id="hero-title">Open-source cloud environments for coding agents</h1>
-          <p className="hero-lede">
-            Each agent gets a workspace of its own on your Kubernetes, OpenShift or Docker hosts. It keeps running after you close your laptop, and comes back from a snapshot after it is deleted.
-          </p>
-          <ArchitectureDiagram />
-        </section>
         <SignIn onSignedIn={onSignedIn} {...(instance ? { instance } : {})} />
       </main>
-      <footer className="landing-footer">MIT licensed. Specs request capabilities; only the operator's policy grants them.</footer>
+      <footer className="landing-footer">
+        <span>Hangar, open source (MIT)</span>
+        {protocols.length > 0 && <span className="mono">{protocols.join(" ")}</span>}
+      </footer>
     </div>
-  );
-}
-
-function ArchitectureDiagram() {
-  return (
-    <figure className="arch" aria-label="How Hangar works: harnesses call the broker, which asks a provider to run an environment; the gateway routes connections.">
-      <svg viewBox="0 0 560 176" role="img" aria-hidden="true">
-        <defs>
-          <marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M0 0 8 4 0 8z" className="arch-arrowhead" />
-          </marker>
-        </defs>
-        <g className="arch-box">
-          <rect x="4" y="20" width="112" height="56" rx="10" />
-          <text x="60" y="44" className="arch-title">Harness</text>
-          <text x="60" y="62" className="arch-sub">T3 Code · CLI · CI</text>
-        </g>
-        <g className="arch-box arch-accent">
-          <rect x="164" y="20" width="120" height="56" rx="10" />
-          <text x="224" y="44" className="arch-title">Broker</text>
-          <text x="224" y="62" className="arch-sub">templates · policy</text>
-        </g>
-        <g className="arch-box">
-          <rect x="332" y="20" width="104" height="56" rx="10" />
-          <text x="384" y="44" className="arch-title">Provider</text>
-          <text x="384" y="62" className="arch-sub">k8s · OpenShift</text>
-        </g>
-        <g className="arch-box arch-env">
-          <rect x="452" y="12" width="104" height="152" rx="12" />
-          <text x="504" y="36" className="arch-title">Environment</text>
-          <text x="504" y="58" className="arch-sub">any image</text>
-          <text x="504" y="84" className="arch-chip">agents</text>
-          <text x="504" y="106" className="arch-chip">MCP · skills</text>
-          <text x="504" y="128" className="arch-chip">runtimes</text>
-        </g>
-        <g className="arch-box">
-          <rect x="164" y="112" width="120" height="44" rx="10" />
-          <text x="224" y="139" className="arch-title">Gateway</text>
-        </g>
-        <path d="M116 48h44" className="arch-line" markerEnd="url(#arr)" />
-        <path d="M284 48h44" className="arch-line" markerEnd="url(#arr)" />
-        <path d="M436 48h12" className="arch-line" markerEnd="url(#arr)" />
-        <path d="M60 76v58h100" className="arch-line dashed" markerEnd="url(#arr)" />
-        <path d="M284 134h164" className="arch-line dashed" markerEnd="url(#arr)" />
-        <text x="138" y="40" className="arch-label">API</text>
-        <text x="306" y="40" className="arch-label">create</text>
-        <text x="366" y="128" className="arch-label">ws · ssh, short-lived token</text>
-      </svg>
-    </figure>
   );
 }
 
@@ -142,9 +95,11 @@ function SignIn({ onSignedIn, instance }: { onSignedIn: (session: Session) => vo
   const wait = lockedUntil ? Math.max(0, Math.ceil((lockedUntil - now) / 1000)) : 0;
 
   return (
-    <section className="signin card" aria-labelledby={`${formId}-title`}>
-      <h2 id={`${formId}-title`}>Sign in{instance ? ` to ${instance}` : ""}</h2>
-      <p className="muted">Use your company directory account.</p>
+    <section className="signin" aria-labelledby={`${formId}-title`}>
+      <h1 id={`${formId}-title`}>
+        Sign in{instance ? <> to <span className="mono">{instance}</span></> : null}
+      </h1>
+      <p className="signin-lede">Cloud dev environments for coding agents, on your company&apos;s clusters. Use your directory (LDAP) account.</p>
       <form onSubmit={submit} noValidate>
         <Field label="Username" htmlFor={`${formId}-user`} error={error?.field === "username" ? error.title : undefined}>
           <TextInput
@@ -182,7 +137,7 @@ function SignIn({ onSignedIn, instance }: { onSignedIn: (session: Session) => vo
         </Button>
       </form>
       <p className="signin-foot muted">
-        Using the CLI or a harness? Sign in here once, then create a personal API token under Account.
+        Using the <code>hangar</code> CLI, T3 Code or CI? Sign in here once, then create an API token under Account.
       </p>
     </section>
   );

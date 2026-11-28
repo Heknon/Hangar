@@ -205,6 +205,19 @@ describe("kubernetes diagnostics", () => {
     expect(status.diagnostics!.pod!.containers[1]).toMatchObject({ name: MAIN, started: true, ready: false, state: "running" });
   });
 
+  it("says an image without /bin/sh cannot run the probe, and a copy that failed", async () => {
+    const probe = (state: Record<string, unknown>, lastState?: Record<string, unknown>) => ({ name: "hangar-probe", state, ...(lastState ? { lastState } : {}), ready: false, restartCount: 2 });
+    const noShell = await statusOf({
+      pod: { phase: "Pending", conditions: [scheduled], initContainerStatuses: [probe({ waiting: { reason: "CrashLoopBackOff" } }, { terminated: { exitCode: 128, reason: "StartError" } }), { name: "hangar-bundle", state: { waiting: { reason: "PodInitializing" } } }] },
+    });
+    expect(noShell).toMatchObject({ state: "failed", phase: "bundle", problem: { code: "bootstrap_failed", retryable: false, phase: "image" } });
+    expect(noShell.message).toContain("the environment image has no /bin/sh");
+    const copyFailed = await statusOf({
+      pod: { phase: "Pending", conditions: [scheduled], initContainerStatuses: [{ name: "hangar-probe", state: { terminated: { exitCode: 0 } } }, { name: "hangar-bundle", state: { terminated: { exitCode: 1 } }, restartCount: 0 }] },
+    });
+    expect(copyFailed).toMatchObject({ state: "failed", phase: "bundle", message: "bundle copy exited 1" });
+  });
+
   it("still answers status when events and logs are forbidden", async () => {
     fake.routes = [({ path }) => (/\/events$|\/log$/.test(path) ? { status: 403, body: { message: "forbidden" } } : undefined)];
     const status = await statusOf({

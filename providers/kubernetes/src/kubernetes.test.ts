@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { resolveSpec } from "@hangar/core";
+import { componentsScript, resolveSpec } from "@hangar/core";
 import { inProcessClient, runConformance } from "@hangar/provider-kit";
 import type { ResolvedSpec } from "@hangar/protocol";
 import { parseConfig } from "./config.ts";
@@ -27,7 +27,7 @@ const spec = (extra: Record<string, unknown> = {}): ResolvedSpec =>
       hostRequirements: { cpus: 2, memory: "4gb", storage: "20gb" },
       containerEnv: { LANG: "C.UTF-8", TOKEN: "${secret:llm-key}" },
       remoteUser: "dev",
-      customizations: { hangar: { network: "restricted", secrets: ["llm-key"] } },
+      customizations: { hangar: { network: "restricted", secrets: ["llm-key"], runtimes: ["t3-server"] } },
       ...extra,
     },
   }).spec;
@@ -45,11 +45,28 @@ describe("manifests", () => {
       terminationGracePeriodSeconds: 10,
       securityContext: { seccompProfile: { type: "RuntimeDefault" } },
       initContainers: [
+        // The image probe runs in the environment image, so the copy skips what the image already has.
+        {
+          name: "hangar-probe",
+          image: "registry.internal/python:3.12",
+          imagePullPolicy: "IfNotPresent",
+          command: ["/bin/sh", "-c", componentsScript(), "hangar-components", "detect", "/mnt/hangar/.image", "node=node", "t3=t3", "claude-code=claude", "codex=codex", "opencode=opencode", "python=python3", "uv=uv"],
+          env: [
+            { name: "LANG", value: "C.UTF-8" },
+            { name: "HANGAR_HOME", value: "/opt/hangar" },
+          ],
+          securityContext: {
+            runAsUser: 0,
+            allowPrivilegeEscalation: false,
+            capabilities: { drop: ["ALL"], add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"] },
+          },
+          volumeMounts: [{ name: "hangar-bundle", mountPath: "/mnt/hangar" }],
+        },
         {
           name: "hangar-bundle",
           image: "registry.internal/hangar-bundle:0.1.0",
           imagePullPolicy: "IfNotPresent",
-          command: ["/bin/sh", "-c", "cp -R /opt/hangar/. /mnt/hangar/"],
+          command: ["/bin/sh", "-c", componentsScript(), "hangar-components", "copy", "/opt/hangar", "/mnt/hangar", "node", "t3", "claude-code", "codex", "opencode", "python", "uv"],
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
           volumeMounts: [{ name: "hangar-bundle", mountPath: "/mnt/hangar" }],
         },

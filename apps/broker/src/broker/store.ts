@@ -1,9 +1,20 @@
 import { HangarError, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import { parseDuration } from "@hangar/core";
 import type { Db, Queryable } from "./db.ts";
 import { migrate } from "./migrations.ts";
 import type { SecretBox } from "./secretbox.ts";
 
 export type ProviderScope = "shared" | "user";
+
+export const SHARE_LABEL = "hangar.dev/share-with";
+export const ACTIVE_STATES: readonly State[] = ["pending", "provisioning", "bootstrapping", "ready"];
+
+/** The users an environment is shared with, from its `hangar.dev/share-with` label. */
+export const shareWith = (labels: Record<string, string>): string[] => [
+  ...new Set((labels[SHARE_LABEL] ?? "").split(",").map((name) => name.trim()).filter(Boolean)),
+];
+
+export type DeletedReason = "user" | "ttl" | "gone";
 
 export interface EnvRow {
   envId: string;
@@ -28,6 +39,9 @@ export interface EnvRow {
   recovery: RecoveryRecord | undefined;
   /** The snapshot this environment restores on its fresh disk, when it was created from one. */
   restoreFrom?: string | undefined;
+  deletedAt?: string | undefined;
+  deletedBy?: string | undefined;
+  deletedReason?: DeletedReason | undefined;
 }
 
 export interface SnapshotRow {
@@ -71,6 +85,32 @@ export type ZoneRequestRow = Omit<ZoneApproval, "size" | "until" | "decidedBy" |
   decidedBy: string | undefined;
   note: string | undefined;
 };
+
+/** One page of `GET /v1/environments`. `viewer` undefined lists everyone's (admins). */
+export interface EnvListFilter {
+  viewer: string | undefined;
+  deleted: boolean;
+  /** With `deleted`: only deletions at or after this time. */
+  deletedSince?: string | undefined;
+  states: readonly State[];
+  template?: string | undefined;
+  provider?: string | undefined;
+  labels: Record<string, string>;
+  q?: string | undefined;
+  limit: number;
+  cursor?: string | undefined;
+}
+
+const encodeCursor = (at: string, envId: string) => Buffer.from(JSON.stringify([at, envId])).toString("base64url");
+function decodeCursor(cursor: string): [string, string] {
+  try {
+    const value: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+    if (Array.isArray(value) && value.length === 2 && typeof value[1] === "string" && !Number.isNaN(Date.parse(String(value[0])))) return [String(value[0]), value[1]];
+  } catch {}
+  throw new HangarError("invalid_spec", "invalid cursor", { path: "cursor" });
+}
+const likePattern = (text: string) => `%${text.replace(/[\\%_]/g, "\\$&")}%`;
+const seconds = (duration: string | undefined) => (duration ? Math.round(parseDuration(duration) / 1000) : null);
 
 export type DesiredState = "running" | "stopped" | "deleted";
 
@@ -168,6 +208,15 @@ export interface ForgeAccountRow {
   lastError: string | undefined;
 }
 
+export interface ArtifactoryAccountRow {
+  owner: string;
+  token: string;
+  username: string | undefined;
+  expiresAt: string | undefined;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface OAuthStateRow {
   owner: string;
   host: string;
@@ -211,6 +260,9 @@ const envFrom = (r: Raw): EnvRow => ({
   desiredState: (r.desired_state ?? "running") as DesiredState,
   recovery: (r.recovery ?? undefined) as RecoveryRecord | undefined,
   restoreFrom: str(r.restore_from),
+  deletedAt: isoOpt(r.deleted_at),
+  deletedBy: str(r.deleted_by),
+  deletedReason: (r.deleted_reason ?? undefined) as DeletedReason | undefined,
 });
 
 const zoneFrom = (r: Raw): ZoneRow => ({
@@ -344,8 +396,10 @@ export class Store {
 
   async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery">): Promise<void> {
     await this.db.query(
-      `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at, idle_timeout, ttl)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) on conflict do nothing`,
+      `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at,
+         idle_timeout, ttl, share_with, idle_seconds, ttl_seconds, idle_at, ttl_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::integer, $19::integer,
+         $14::timestamptz + make_interval(secs => $18::integer), $14::timestamptz + make_interval(secs => $19::integer)) on conflict do nothing`,
       [
         row.envId,
         row.providerScope,
@@ -363,6 +417,9 @@ export class Store {
         row.lastActiveAt,
         row.idleTimeout ?? null,
         row.ttl ?? null,
+        shareWith(row.labels),
+        seconds(row.idleTimeout),
+        seconds(row.ttl),
       ],
     );
   }
@@ -377,13 +434,94 @@ export class Store {
     return raw && envFrom(raw);
   }
 
-  /** Every environment that is not deleted. */
-  async liveEnvs(): Promise<EnvRow[]> {
-    return (await this.db.query("select * from environments where state <> 'deleted' order by created_at")).rows.map(envFrom);
+  /** A page of environments, newest first (newest deletion first for `deleted`), and the cursor for the next. */
+  async listEnvs(filter: EnvListFilter): Promise<{ rows: EnvRow[]; nextCursor?: string }> {
+    const params: unknown[] = [];
+    const p = (value: unknown) => (params.push(value), `$${params.length}`);
+    const at = filter.deleted ? "deleted_at" : "created_at";
+    const where = [filter.deleted ? "state = 'deleted' and deleted_at is not null" : "state <> 'deleted'"];
+    if (filter.deleted && filter.deletedSince) where.push(`deleted_at >= ${p(filter.deletedSince)}`);
+    if (filter.viewer !== undefined) {
+      // Shared environments are someone else's; only their owner sees them once deleted.
+      const viewer = p(filter.viewer);
+      where.push(filter.deleted ? `owner = ${viewer}` : `(owner = ${viewer} or share_with @> array[${viewer}]::text[])`);
+    }
+    if (filter.states.length) {
+      // Recovery that gave up shows as failed whatever the last observed state.
+      const gaveUp = filter.states.includes("failed") ? " or (recovery->>'gaveUp')::boolean is true" : "";
+      where.push(`(state = any(${p([...filter.states])}::text[])${gaveUp})`);
+    }
+    if (filter.template) where.push(`template = ${p(filter.template)}`);
+    if (filter.provider) where.push(`provider = ${p(filter.provider)}`);
+    if (Object.keys(filter.labels).length) where.push(`labels @> ${p(jsonb(filter.labels))}::jsonb`);
+    if (filter.q) {
+      const q = p(likePattern(filter.q));
+      where.push(`(env_id ilike ${q} or template ilike ${q} or labels::text ilike ${q})`);
+    }
+    if (filter.cursor) {
+      const [cursorAt, cursorId] = decodeCursor(filter.cursor);
+      where.push(`(${at}, env_id) < (${p(cursorAt)}::timestamptz, ${p(cursorId)})`);
+    }
+    const sql = `select * from environments where ${where.join(" and ")} order by ${at} desc, env_id desc limit ${p(filter.limit + 1)}`;
+    const rows = (await this.db.query(sql, params)).rows.map(envFrom);
+    if (rows.length <= filter.limit) return { rows };
+    const page = rows.slice(0, filter.limit);
+    const last = page.at(-1)!;
+    return { rows: page, nextCursor: encodeCursor(filter.deleted ? last.deletedAt! : last.createdAt, last.envId) };
   }
 
+  /** Environments the reaper may act on: past their idle deadline while active, or their ttl deadline. */
+  async reapCandidates(now: string): Promise<EnvRow[]> {
+    const { rows } = await this.db.query(
+      "select * from environments where state <> 'deleted' and ((idle_at < $1 and state = any($2::text[])) or ttl_at < $1) order by env_id",
+      [now, [...ACTIVE_STATES]],
+    );
+    return rows.map(envFrom);
+  }
+
+  /** Environments meant to be running: the only ones recovery looks at. */
+  async recoveryCandidates(): Promise<EnvRow[]> {
+    return (await this.db.query("select * from environments where state <> 'deleted' and desired_state = 'running' order by env_id")).rows.map(envFrom);
+  }
+
+  async usage(owner: string): Promise<{ running: number; total: number }> {
+    const raw = await this.#one(
+      "select count(*) filter (where state = any($2::text[])) as running, count(*) as total from environments where owner = $1 and state <> 'deleted'",
+      [owner, [...ACTIVE_STATES]],
+    );
+    return { running: Number(raw?.running ?? 0), total: Number(raw?.total ?? 0) };
+  }
+
+  /**
+   * Marks an environment deleted and revokes its credential. A user's or the reaper's delete records who;
+   * the provider reporting it gone only fills in what nobody recorded.
+   */
+  /** `keepToken`: the environment credential outlives the delete, for the snapshot it uploads as it shuts down. */
+  async markDeleted(envId: string, by: string, reason: DeletedReason, at: string, options: { keepToken?: boolean } = {}): Promise<void> {
+    const keep = reason === "gone";
+    await this.db.query(
+      `update environments set state = 'deleted', desired_state = 'deleted'${options.keepToken ? "" : ", env_token_hash = null"},
+         deleted_at = ${keep ? "coalesce(deleted_at, $4)" : "$4"}, deleted_by = ${keep ? "coalesce(deleted_by, $2)" : "$2"},
+         deleted_reason = ${keep ? "coalesce(deleted_reason, $3)" : "$3"}
+       where env_id = $1`,
+      [envId, by, reason, at],
+    );
+  }
+
+  /** The owner's environments that are not deleted. */
   async liveEnvsOf(owner: string): Promise<EnvRow[]> {
-    return (await this.db.query("select * from environments where owner = $1 and state <> 'deleted' order by created_at", [owner])).rows.map(envFrom);
+    const { rows } = await this.db.query("select * from environments where owner = $1 and state <> 'deleted' order by created_at", [owner]);
+    return rows.map(envFrom);
+  }
+
+  /** Removes the rows of environments deleted before `before`, except those with snapshots left to resume from. */
+  async pruneDeleted(before: string): Promise<number> {
+    return (
+      await this.db.query(
+        "delete from environments e where state = 'deleted' and deleted_at < $1 and not exists (select 1 from snapshots s where s.env_id = e.env_id) returning env_id",
+        [before],
+      )
+    ).rows.length;
   }
 
   /** Live environment counts per provider for one owner, keyed `scope/providerOwner/name`. */
@@ -417,7 +555,11 @@ export class Store {
 
   async touch(envIds: readonly string[], at: string): Promise<void> {
     if (envIds.length === 0) return;
-    await this.db.query("update environments set last_active_at = $2 where env_id = any($1::text[]) and last_active_at < $2", [[...envIds], at]);
+    await this.db.query(
+      `update environments set last_active_at = $2, idle_at = $2::timestamptz + make_interval(secs => idle_seconds), ttl_at = $2::timestamptz + make_interval(secs => ttl_seconds)
+       where env_id = any($1::text[]) and last_active_at < $2`,
+      [[...envIds], at],
+    );
   }
 
   // Users, sessions and API tokens
@@ -756,6 +898,26 @@ export class Store {
 
   async deleteExpiredOAuthStates(now: string): Promise<void> {
     await this.db.query("delete from oauth_states where expires_at <= $1", [now]);
+  }
+
+  // Artifactory accounts
+
+  async getArtifactoryAccount(owner: string): Promise<ArtifactoryAccountRow | undefined> {
+    const raw = await this.#one("select * from artifactory_accounts where owner = $1", [owner]);
+    if (!raw) return undefined;
+    return { owner: String(raw.owner), token: this.#box.decrypt(String(raw.token)), username: str(raw.username), expiresAt: isoOpt(raw.expires_at), createdAt: iso(raw.created_at), updatedAt: iso(raw.updated_at) };
+  }
+
+  async putArtifactoryAccount(row: Pick<ArtifactoryAccountRow, "owner" | "token" | "username" | "expiresAt">, at: string): Promise<void> {
+    await this.db.query(
+      `insert into artifactory_accounts (owner, token, username, expires_at, created_at, updated_at) values ($1, $2, $3, $4, $5, $5)
+       on conflict (owner) do update set token = excluded.token, username = excluded.username, expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
+      [row.owner, this.#box.encrypt(row.token), row.username ?? null, row.expiresAt ?? null, at],
+    );
+  }
+
+  async deleteArtifactoryAccount(owner: string): Promise<boolean> {
+    return (await this.db.query("delete from artifactory_accounts where owner = $1 returning owner", [owner])).rows.length > 0;
   }
 
   // Environment credentials

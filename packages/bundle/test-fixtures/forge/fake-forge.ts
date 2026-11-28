@@ -1,5 +1,5 @@
-// A GitHub- and GitLab-shaped forge with git smart HTTP (git http-backend), and the broker's forge-token
-// endpoint, for the bundle's Docker test. Runs in a sidecar with the bundle's node; node builtins only.
+// A GitHub- and GitLab-shaped forge with git smart HTTP (git http-backend), and the broker's
+// credentials endpoint, for the bundle's Docker test. Runs in a sidecar with the bundle's node; node builtins only.
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer as createHttp, type IncomingMessage, type ServerResponse } from "node:http";
@@ -91,8 +91,8 @@ function forge(req: IncomingMessage, res: ServerResponse) {
 createHttps({ cert: readFileSync("/certs/server.pem"), key: readFileSync("/certs/server.key") }, forge).listen(443);
 
 createHttp((req, res) => {
-  if (req.url !== "/v1/environment/forge-tokens" || req.headers.authorization !== `Bearer ${ENV_TOKEN}`) return json(res, 401, { error: { code: "unauthorized", message: "invalid environment credential" } });
+  if (req.url !== "/v1/environment/credentials" || req.headers.authorization !== `Bearer ${ENV_TOKEN}`) return json(res, 401, { error: { code: "unauthorized", message: "invalid environment credential" } });
   json(res, 200, {
-    items: Object.entries(USERS).map(([host, user]) => ({ host, kind: user.kind, token: user.token, username: user.username, account: user.account, apiHost: host })),
+    forges: Object.entries(USERS).map(([host, user]) => ({ host, kind: user.kind, token: user.token, username: user.username, account: user.account, apiHost: host })),
   });
 }).listen(80, () => process.stdout.write("fake forge ready\n"));

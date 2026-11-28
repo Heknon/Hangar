@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { HangarError, parseRuntimeRef, type Environment, type SshEndpoint, type State, type WsEndpoint } from "@hangar/protocol";
 import { parseSpecText } from "@hangar/core";
 import { parse, parseLabels, parseSeconds, positionals, splitCommand, splitDashDash } from "../args.ts";
-import type { Backend } from "../backend.ts";
+import type { Backend, ListInput } from "../backend.ts";
 import { age, fields, json, table, UsageError, type Ctx } from "../io.ts";
 
 export function describe(env: Environment): string {
@@ -181,29 +181,96 @@ export async function create(argv: string[], ctx: Ctx, backend: Backend): Promis
   return 0;
 }
 
-export const listUsage = `usage: hangar list [--all] [--json]
+export const listUsage = `usage: hangar list [options]
 
-List your environments. --all lists everyone's (admins only on a broker).
+List your environments and those shared with you, newest first.
+
+  --state <s,…>       only these states (ready, stopped, failed, …)
+  --template <name>   only environments from this template
+  --provider <name>   only environments on this provider
+  --label <k=v>       only environments with this label (repeatable)
+  --search <text>     a substring of the envId, a label or the template
+  --limit <n>         page size (default 50, max 200)
+  --page-all          fetch every page (--json always does)
+  --deleted           recently deleted environments instead (hangar recreate brings one back)
+  --all               everyone's (admins only on a broker)
+  --json              print the environments as a JSON array
 `;
 
 export async function list(argv: string[], ctx: Ctx, backend: Backend): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { all: { type: "boolean" }, json: { type: "boolean" } }, listUsage);
+  const { values, positionals: rest } = parse(
+    argv,
+    {
+      all: { type: "boolean" },
+      deleted: { type: "boolean" },
+      state: { type: "string" },
+      template: { type: "string" },
+      provider: { type: "string" },
+      label: { type: "string", multiple: true },
+      search: { type: "string" },
+      limit: { type: "string" },
+      "page-all": { type: "boolean" },
+      json: { type: "boolean" },
+    },
+    listUsage,
+  );
   positionals(rest, [], listUsage);
-  const items = await backend.list(values.all ?? false);
+  parseLabels(values.label);
+  const limit = values.limit === undefined ? undefined : Number(values.limit);
+  if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1 && limit <= 200)) throw new UsageError("--limit must be 1 to 200", listUsage);
+  const query: ListInput = {
+    all: values.all ?? false,
+    deleted: values.deleted,
+    state: values.state?.split(",").map((s) => s.trim()).filter(Boolean),
+    template: values.template,
+    provider: values.provider,
+    label: values.label,
+    q: values.search,
+    limit,
+  };
+  const items: Environment[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await backend.list({ ...query, ...(cursor ? { cursor } : {}) });
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor && (values.json || values["page-all"]));
   if (values.json) {
     ctx.out(json(items));
     return 0;
   }
   if (!items.length) {
-    ctx.err("no environments\n");
+    ctx.err(values.deleted ? "no recently deleted environments\n" : "no environments\n");
     return 0;
   }
   ctx.out(
-    table(
-      ["env", "state", "owner", "provider", "template", "age"],
-      items.map((e) => [e.envId, e.phase ? `${e.state} (${e.phase})` : e.state, e.owner, e.provider, e.template ?? "-", age(e.createdAt)]),
-    ),
+    values.deleted
+      ? table(
+          ["env", "owner", "template", "deleted", "by"],
+          items.map((e) => [e.envId, e.owner, e.template ?? "-", e.deletedAt ? age(e.deletedAt) : "-", e.deletedReason === "ttl" ? "system (ttl)" : e.deletedReason === "gone" ? "system (provider)" : (e.deletedBy ?? "-")]),
+        )
+      : table(
+          ["env", "state", "owner", "provider", "template", "age"],
+          items.map((e) => [e.envId, e.phase ? `${e.state} (${e.phase})` : e.state, e.owner, e.provider, e.template ?? "-", age(e.createdAt)]),
+        ),
   );
+  if (cursor) ctx.err(`showing the first ${items.length}; --page-all lists every page\n`);
+  return 0;
+}
+
+export const recreateUsage = `usage: hangar recreate <envId> [--wait] [--timeout <seconds>] [--json]
+
+Create a new environment from a recently deleted one: its resolved spec, template, runtimes and labels,
+checked against today's policy. Secrets are resolved again; the new environment gets a new id.
+`;
+
+export async function recreate(argv: string[], ctx: Ctx, backend: Backend): Promise<number> {
+  const { values, positionals: rest } = parse(argv, { wait: { type: "boolean" }, timeout: { type: "string" }, json: { type: "boolean" } }, recreateUsage);
+  const [envId] = positionals(rest, ["envId"], recreateUsage);
+  const timeoutMs = parseSeconds(values.timeout, 600, "timeout");
+  let env = await backend.recreate(envId!);
+  if (values.wait) env = await waitFor(ctx, backend, env.envId, ["ready"], timeoutMs);
+  ctx.out(values.json ? json(env) : renderEnvironment(env));
   return 0;
 }
 

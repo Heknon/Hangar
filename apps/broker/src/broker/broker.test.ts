@@ -129,11 +129,25 @@ describe("broker over HTTP", () => {
     expect((await deleted).at(-1)).toMatchObject({ envId: one.envId, state: "deleted" });
   });
 
+  it("also listens where asked, skipping an address this machine does not have", async () => {
+    const broker = await startBroker(testConfig(tempDir(), { alsoListen: [{ host: "127.0.0.2" }, { host: "192.0.2.1" }] }), {
+      db: testDb(),
+      providers: { local: inProcessClient(memoryProvider({})) },
+      repoReader: fakeRepoReader({}),
+      policy: testPolicy(),
+      templates: testTemplates(),
+      reaper: false,
+    });
+    running.push(broker);
+    const port = new URL(broker.url).port;
+    expect((await fetch(`http://127.0.0.2:${port}/.well-known/hangar`)).status).toBe(200);
+  });
+
   it("answers CORS preflights so browser harnesses can call the API", async () => {
     const t = await setup();
     const preflight = await fetch(`${t.url}/v1/environments`, {
       method: "OPTIONS",
-      headers: { origin: "https://app.example", "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type" },
+      headers: { origin: "https://app.example", "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type, traceparent, b3" },
     });
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
@@ -162,7 +176,7 @@ describe("broker over HTTP", () => {
       protocol: "hangar/1",
       user: { id: "alice" },
       quotas: { running: 2, total: 3, used: { running: 0, total: 0 } },
-      runtimes: [{ name: "t3-server", version: "0.0.40", kind: "ws" }],
+      runtimes: [{ name: "t3-server", version: "0.1.13", kind: "ws" }],
     });
     const bad = await t.alice("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["hangar/2"] });
     expect([bad.status, bad.body.error?.code]).toEqual([400, "unsupported_protocol"]);
@@ -257,6 +271,19 @@ describe("broker over HTTP", () => {
     expect(body.endpoints[0]).toMatchObject({ url: `wss://${env.envId}--echo.envs.test:8443/` });
     expect(broker.broker.issuer).toBe("https://hangar.test");
     expect(broker.broker.jwksUrl).toBe("https://hangar.test/.well-known/jwks.json");
+  });
+
+  it("hands environments the JWKS on the broker URL they reach, keeping the public issuer", async () => {
+    const broker = await startBroker(testConfig(tempDir(), { environmentBrokerUrl: "http://172.17.0.1:8080/" }), {
+      db: testDb(),
+      providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+      templates: testTemplates(),
+      policy: testPolicy(),
+      reaper: false,
+    });
+    running.push(broker);
+    expect(broker.broker.issuer).toBe("https://hangar.test");
+    expect(broker.broker.jwksUrl).toBe("http://172.17.0.1:8080/.well-known/jwks.json");
   });
 
   it("reaps idle environments, and gateway activity keeps them alive", async () => {

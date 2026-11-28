@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { posix } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import {
   BootstrapReport,
   HangarError,
@@ -15,7 +16,7 @@ import {
   type State,
   type Status,
 } from "@hangar/protocol";
-import { parseSize } from "@hangar/core";
+import { neededComponents, parseSize } from "@hangar/core";
 import { bootstrapProblem, boundDiagnostics, defineProvider, latest, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
@@ -96,6 +97,12 @@ function runError(what: string, r: RunResult): HangarError {
 
 export const homeOf = (spec: Spec) => (!spec.remoteUser || spec.remoteUser === "root" ? "/root" : `/home/${spec.remoteUser}`);
 export const workspaceOf = (spec: Spec) => spec.workspaceFolder ?? "/workspace";
+
+/** The bundle's components that none of the requested runtimes needs. */
+export const unneededComponents = (spec: Spec, runtimes: readonly RuntimeRequest[], inBundle: readonly string[]): string[] => {
+  const needed = new Set<string>(neededComponents(spec.customizations?.hangar ?? {}, runtimes.map((r) => r.name)));
+  return inBundle.filter((name) => !needed.has(name));
+};
 const declaredSecrets = (spec: Spec) => spec.customizations?.hangar?.secrets ?? [];
 
 function checkRunArgs(value: unknown, allow: readonly string[]): string[] {
@@ -124,6 +131,35 @@ function checkForwardPorts(value: unknown): number[] {
 function checkSecrets(spec: Spec, secrets: Record<string, string>): void {
   const missing = declaredSecrets(spec).filter((name) => !Object.hasOwn(secrets, name));
   if (missing.length) throw new HangarError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
+}
+
+/** A runtime's kind from the bundle directory's manifest when it is readable here, else the defaults. */
+function runtimeKind(name: string, config: DockerConfig): string | undefined {
+  if (config.bundleDir) {
+    try {
+      return RuntimeManifest.parse(JSON.parse(readFileSync(join(config.bundleDir, "runtimes", name, "runtime.json"), "utf8"))).kind;
+    } catch {
+      // not on this host, or not in the bundle: fall back to the defaults
+    }
+  }
+  return DEFAULT_MANIFESTS[name]?.kind;
+}
+
+/**
+ * Docker's host network publishes no ports, so a ws runtime there has no endpoint for the gateway,
+ * and fixed runtime ports would collide between environments.
+ */
+export function checkNetwork(spec: Spec, runtimes: readonly RuntimeRequest[], config: DockerConfig, kindOf = (name: string) => runtimeKind(name, config)): void {
+  const profile = spec.customizations?.hangar?.network;
+  if (profile === undefined || config.networks[profile] !== "host") return;
+  const ws = runtimes.map((runtime) => runtime.name).filter((name) => kindOf(name) === "ws");
+  if (ws.length) {
+    throw new HangarError(
+      "invalid_spec",
+      `network profile ${profile} is Docker's host network, which publishes no ports, so ${ws.join(", ")} would have no endpoint (and fixed runtime ports collide between environments); map ${profile} to a bridge network (e.g. "bridge" or a named one) in the docker provider's networks`,
+      { path: "customizations.hangar.network" },
+    );
+  }
 }
 
 /** Everything that can be refused without touching Docker. */
@@ -182,6 +218,8 @@ export function createArgs(input: {
   createdAt: string;
   image: string;
   bundle: string[];
+  /** Component directories the bundle has, from `ensureBundle`. */
+  bundleComponents: string[];
   network: string | undefined;
   published: Published[];
   config: DockerConfig;
@@ -217,6 +255,8 @@ export function createArgs(input: {
     ...caps.flatMap((cap) => ["--cap-add", cap]),
     "--tmpfs", "/run/hangar:rw,nosuid,nodev,mode=0755,size=64m",
     ...input.bundle,
+    // Components no requested runtime needs stay out of the container: an empty mount hides each.
+    ...unneededComponents(spec, input.runtimes, input.bundleComponents).flatMap((name) => ["--mount", `type=tmpfs,dst=/opt/hangar/components/${name},tmpfs-size=4096`]),
     "-v", `${workspace}:${workspaceOf(spec)}`,
     ...(homeOf(spec) === workspaceOf(spec) ? [] : ["-v", `${home}:${homeOf(spec)}`]),
     "-e", "HANGAR_HOME=/opt/hangar",
@@ -406,18 +446,26 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     return tag;
   };
 
-  /** Mount flags that put the bundle at /opt/hangar. */
-  const ensureBundle = async (): Promise<string[]> => {
-    if (config.bundleDir) return ["--mount", `type=bind,src=${config.bundleDir},dst=/opt/hangar,readonly`];
+  /** Mount flags that put the bundle at /opt/hangar, and the components it has (none in an older bundle). */
+  const ensureBundle = async (): Promise<{ mount: string[]; components: string[] }> => {
+    if (config.bundleDir) {
+      let components: string[] = [];
+      try {
+        components = readdirSync(join(config.bundleDir, "components"));
+      } catch {
+        // an older bundle without components
+      }
+      return { mount: ["--mount", `type=bind,src=${config.bundleDir},dst=/opt/hangar,readonly`], components };
+    }
     const image = config.bundleImage!;
     await ensureImage(image, "bundleImage");
     const id = (await must("docker image inspect", ["image", "inspect", "--format", "{{.Id}}", image])).trim();
     const volume = `${config.namePrefix}-bundle-${id.replace(/^sha256:/, "").slice(0, 12)}`;
-    await must("populating the bundle volume", [
+    const listed = await must("populating the bundle volume", [
       "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh", "-v", `${volume}:/dst`, image,
-      "-c", "test -f /dst/.hangar-complete || { cp -a /opt/hangar/. /dst/ && touch /dst/.hangar-complete; }",
+      "-c", "test -f /dst/.hangar-complete || { cp -a /opt/hangar/. /dst/ && touch /dst/.hangar-complete; }; ls /dst/components 2>/dev/null || true",
     ], { timeoutMs: 5 * 60_000 });
-    return ["-v", `${volume}:/opt/hangar:ro`];
+    return { mount: ["-v", `${volume}:/opt/hangar:ro`], components: listed.split("\n").map((line) => line.trim()).filter(Boolean) };
   };
 
   /** Ports to publish: each requested runtime's manifest from the bundle, else the defaults. */
@@ -491,11 +539,13 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     phase("image");
     const image = await resolveImage(spec, request.specHash);
     phase("bundle");
-    const bundle = await ensureBundle();
+    const { mount: bundle, components: bundleComponents } = await ensureBundle();
     const published = await runtimePorts(image, bundle, request.runtimes);
+    // The bundle's own manifests decide when the create-time check could only guess (a bundle image).
+    checkNetwork(spec, request.runtimes, config, (name) => published.find((entry) => entry.runtime === name)?.kind);
     const network = await ensureNetwork(spec.customizations?.hangar?.network);
     phase("container");
-    const argv = createArgs({ ...request, envId, createdAt, image, bundle, network, published, config });
+    const argv = createArgs({ ...request, envId, createdAt, image, bundle, bundleComponents, network, published, config });
     const created = await run(argv);
     if (created.code !== 0) {
       if (isConflict(created)) return;
@@ -539,6 +589,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       if (existing) return { envId: existing.Config.Labels?.[LABEL.envId] ?? envId, state: (await toStatus(existing)).state };
 
       checkSpec(spec, config);
+      checkNetwork(spec, request.runtimes, config);
       checkSecrets(spec, request.secrets);
       const createdAt = new Date().toISOString();
       if (!config.background) {

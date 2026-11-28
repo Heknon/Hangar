@@ -12,7 +12,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { text } from "node:stream/consumers";
-import { checkPolicy, parseSpecText, resolveSpec, specHash } from "@hangar/core";
+import { checkPolicy, fillPlaceholders, INSTRUCTIONS_TITLE, operatorInstructions, parseSpecText, resolveSpec, specHash } from "@hangar/core";
 import {
   HangarError,
   Policy,
@@ -39,16 +39,16 @@ const id = (prefix: string) => `${prefix}-${randomBytes(3).toString("hex")}`;
 // Data
 
 const USERS: Record<string, { password: string; name: string; email: string; admin: boolean }> = {
-  alice: { password: "hangar", name: "Alice Chen", email: "alice@acme.dev", admin: false },
-  admin: { password: "hangar", name: "Platform Admin", email: "platform@acme.dev", admin: true },
+  alice: { password: "hangar", name: "Alice Varga", email: "alice@corp.example", admin: false },
+  admin: { password: "hangar", name: "Hangar operator", email: "platform@corp.example", admin: true },
 };
 
 const POLICY = Policy.parse({
   apiVersion: "hangar/1",
   kind: "Policy",
-  images: { allow: ["mirror.gcr.io/**", "docker.io/library/**", "registry.internal/**", "ghcr.io/acme/**", "nvcr.io/nvidia/**"] },
+  images: { allow: ["mirror.gcr.io/**", "docker.io/library/**", "registry.internal/**", "ghcr.io/corp/**", "nvcr.io/nvidia/**"] },
   features: { allow: ["ghcr.io/devcontainers/features/**"] },
-  networkProfiles: { open: { egress: ["**"], default: true }, restricted: { egress: ["*.acme.dev", "registry.internal"] } },
+  networkProfiles: { open: { egress: ["**"], default: true }, restricted: { egress: ["*.corp.example", "registry.internal"] } },
   secrets: {
     "llm-key": { from: "user:anthropic" },
     "openai-key": { from: "user:openai" },
@@ -56,9 +56,31 @@ const POLICY = Policy.parse({
     "github-token": { from: "user:github" },
   },
   mcp: { allowHttp: ["https://**"], allowStdio: ["/opt/**", "npx:@modelcontextprotocol/*", "uvx:*"] },
-  skills: { allow: ["oci://registry.internal/**", "git+https://git.acme.dev/**", "file:///opt/**"] },
+  skills: { allow: ["oci://registry.internal/**", "git+https://git.corp.example/**", "file:///opt/**"] },
   limits: { perEnv: { cpus: 8, memory: "32gb", storage: "200gb" }, perUser: { running: 4, total: 20 } },
+  osPackages: "allow",
+  artifactory: {
+    url: "https://artifactory.corp.example/artifactory",
+    allowRepos: ["pypi-*", "npm-*", "docker-*", "debian-*"],
+    ecosystems: {
+      pypi: { default: "pypi-official" },
+      npm: { default: "npm-official" },
+      docker: { default: "docker-official" },
+      apt: { default: { "debian-12": "debian-bookworm", "ubuntu-24.04": "ubuntu-noble" } },
+    },
+  },
 });
+
+const ARTIFACTORY_REPOS = [
+  { key: "pypi-official", type: "VIRTUAL", packageType: "pypi" },
+  { key: "pypi-ml", type: "LOCAL", packageType: "pypi" },
+  { key: "pypi-remote", type: "REMOTE", packageType: "pypi" },
+  { key: "npm-official", type: "VIRTUAL", packageType: "npm" },
+  { key: "npm-internal", type: "LOCAL", packageType: "npm" },
+  { key: "docker-official", type: "VIRTUAL", packageType: "docker" },
+  { key: "debian-bookworm", type: "REMOTE", packageType: "debian" },
+];
+const artifactoryAccounts = new Map<string, { username: string; connectedAt: string }>();
 
 const DEFAULTS: Spec = {
   image: "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
@@ -69,7 +91,7 @@ const DEFAULTS: Spec = {
 
 const RUNTIMES = [
   { name: "t3-server", version: "0.0.40", kind: "ws" as const },
-  { name: "echo", version: "0.1.0", kind: "ws" as const },
+  { name: "echo", version: "0.1.0", kind: "ws" as const, hidden: true },
   { name: "agents", version: "0.1.0", kind: "none" as const },
   { name: "sshd", version: "0.1.0", kind: "ssh" as const },
 ];
@@ -188,7 +210,7 @@ const templates: (TemplateView & { owner?: string })[] = [
       ["carol", "go-microservices", "Go 1.23 with buf, golangci-lint and a Postgres sidecar-free test setup", ["go", "grpc"], 96, `{
   "image": "mirror.gcr.io/library/golang:1.23-bookworm",
   "postCreateCommand": "go mod download",
-  "customizations": { "hangar": { "schemaVersion": 1, "agents": ["opencode", "codex"], "skills": ["git+https://git.acme.dev/skills.git#v2.1/go-review"] } }
+  "customizations": { "hangar": { "schemaVersion": 1, "agents": ["opencode", "codex"], "skills": ["git+https://git.corp.example/skills.git#v2.1/go-review"] } }
 }`],
       ["dana", "data-science", "Jupyter-free data science: pandas, polars, duckdb; GPU optional", ["python", "data", "gpu"], 143, `{
   "image": "registry.internal/datasci:2026.11",
@@ -269,7 +291,7 @@ const providers: StoredProvider[] = [
     scope: "user",
     owner: "alice",
     description: "On-prem OpenShift 4.16 lab cluster",
-    apiServer: "https://api.ocp-lab.acme.internal:6443",
+    apiServer: "https://api.ocp-lab.corp.internal:6443",
     namespace: "alice-sandboxes",
     authMethod: "kubeconfig",
     insecureSkipTlsVerify: false,
@@ -297,7 +319,7 @@ interface Step {
   message?: string;
   ms: number;
 }
-type StoredEnv = Environment & { plan: Step[]; spec: Record<string, unknown> };
+type StoredEnv = Environment & { plan: Step[]; spec: Record<string, unknown>; deletingBy?: string };
 
 const BOOT: Step[] = [
   { state: "provisioning", phase: "scheduling", ms: 1400 },
@@ -336,13 +358,13 @@ function env(partial: Partial<StoredEnv> & Pick<StoredEnv, "envId" | "state">): 
 }
 
 const environments: StoredEnv[] = [
-  env({ envId: "env-7f3a2c", state: "ready", template: "alice/python-uv", labels: { repo: "acme/billing-api", thread: "refactor-invoices" }, createdAt: ago(60 * 26), lastActiveAt: ago(2), runtimes: [{ name: "t3-server" }, { name: "sshd" }] }),
+  env({ envId: "env-7f3a2c", state: "ready", template: "alice/python-uv", labels: { repo: "payments/billing-api", thread: "refactor-invoices" }, createdAt: ago(60 * 26), lastActiveAt: ago(2), runtimes: [{ name: "t3-server" }, { name: "sshd" }] }),
   env({
     envId: "env-91bd04",
     state: "bootstrapping",
     phase: "postCreateCommand",
     template: "alice/node-web",
-    labels: { repo: "acme/storefront" },
+    labels: { repo: "web/storefront" },
     createdAt: ago(3),
     lastActiveAt: ago(1),
     plan: [
@@ -358,9 +380,17 @@ const environments: StoredEnv[] = [
     phase: "postCreateCommand",
     template: "bob/rust-dev",
     provider: "ocp-lab",
-    labels: { repo: "acme/edge-proxy" },
+    labels: { repo: "net/edge-proxy" },
     createdAt: ago(48),
     lastActiveAt: ago(44),
+    problem: {
+      code: "bootstrap_failed",
+      message: "postCreateCommand failed: postCreateCommand exited with status 1 after 38s",
+      retryable: false,
+      phase: "bootstrap:postCreateCommand",
+      since: ago(44),
+      detail: "log: /run/hangar/logs/postCreateCommand.log",
+    },
     message:
       "postCreateCommand exited with status 1 after 38s\n" +
       "  info: downloading component 'clippy'\n" +
@@ -370,6 +400,26 @@ const environments: StoredEnv[] = [
   }),
   env({ envId: "env-4a77e1", state: "stopped", template: "default", provider: "docker-local", createdAt: ago(60 * 24 * 4), lastActiveAt: ago(60 * 20), runtimes: [{ name: "echo" }] }),
   env({ envId: "env-d03f99", state: "provisioning", phase: "pulling image", template: "gpu-pytorch", labels: { experiment: "lora-sweep" }, createdAt: ago(1), lastActiveAt: ago(1), plan: BOOT.slice(2) }),
+  // Enough older ones that the list pages (50 at a time).
+  ...Array.from({ length: 52 }, (_, i) =>
+    env({
+      envId: `env-${(0xa000 + i * 37).toString(16)}${i % 10}`,
+      state: "stopped",
+      template: i % 3 ? "alice/python-uv" : "default",
+      provider: i % 4 ? "prod-k8s" : "docker-local",
+      labels: { repo: ["payments/billing-api", "web/storefront", "data/etl"][i % 3]!, ...(i % 5 === 0 ? { thread: `sweep-${i}` } : {}) },
+      createdAt: ago(60 * 24 * (6 + i)),
+      lastActiveAt: ago(60 * 24 * (5 + i)),
+    }),
+  ),
+];
+environments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+type DeletedEnv = StoredEnv & { deletedAt: string; deletedBy: string; deletedReason: "user" | "ttl" | "gone" };
+const deletedEnvs: DeletedEnv[] = [
+  { ...env({ envId: "env-5e21aa", state: "deleted", template: "alice/python-uv", labels: { repo: "payments/billing-api", thread: "pdf-export" }, createdAt: ago(60 * 24 * 9), lastActiveAt: ago(60 * 24 * 2) }), deletedAt: ago(60 * 5), deletedBy: "alice", deletedReason: "user" },
+  { ...env({ envId: "env-0b9c47", state: "deleted", template: "default", provider: "docker-local", createdAt: ago(60 * 24 * 21), lastActiveAt: ago(60 * 24 * 14) }), deletedAt: ago(60 * 24), deletedBy: "system", deletedReason: "ttl" },
+  { ...env({ envId: "env-77d310", state: "deleted", template: "gpu-pytorch", labels: { experiment: "lora-sweep-2" }, createdAt: ago(60 * 24 * 12), lastActiveAt: ago(60 * 24 * 11) }), deletedAt: ago(60 * 24 * 6), deletedBy: "system", deletedReason: "gone" },
 ];
 
 const tokens: (ApiToken & { owner: string; secret: string })[] = [
@@ -378,12 +428,12 @@ const tokens: (ApiToken & { owner: string; secret: string })[] = [
   { id: "tok-3", owner: "alice", name: "CI: nightly evals", createdAt: ago(60 * 24 * 70), expiresAt: new Date(Date.now() + 86400e3 * 20).toISOString(), secret: "hgr_ci" },
 ];
 const FORGES = [
-  { host: "gitlab.acme.internal", kind: "gitlab", label: "GitLab (gitlab.acme.internal)", oauth: true },
+  { host: "gitlab.corp.internal", kind: "gitlab", label: "GitLab (gitlab.corp.internal)", oauth: true },
   { host: "github.com", kind: "github", label: "GitHub", oauth: true },
-  { host: "ghe.acme.internal", kind: "github", label: "GitHub Enterprise (ghe.acme.internal)", oauth: false },
+  { host: "ghe.corp.internal", kind: "github", label: "GitHub Enterprise (ghe.corp.internal)", oauth: false },
 ] as const;
 const forgeAccounts = new Map<string, Map<string, Record<string, unknown>>>([
-  ["alice", new Map([["gitlab.acme.internal", { via: "oauth", account: "alice", scopes: ["api", "write_repository"], expiresAt: new Date(Date.now() + 90 * 60e3).toISOString(), lastRefreshedAt: new Date(Date.now() - 30 * 60e3).toISOString() }]])],
+  ["alice", new Map([["gitlab.corp.internal", { via: "oauth", account: "alice", scopes: ["api", "write_repository"], expiresAt: new Date(Date.now() + 90 * 60e3).toISOString(), lastRefreshedAt: new Date(Date.now() - 30 * 60e3).toISOString() }]])],
 ]);
 const credentials = new Map<string, Map<string, string>>([["alice", new Map([["anthropic", "sk-…"], ["gitlab", "glpat-…"]])]]);
 const overrides = new Map<string, Spec>([
@@ -416,7 +466,10 @@ setInterval(() => {
     e.lastActiveAt = now();
     const following = e.plan[0];
     (e as StoredEnv & { dueAt?: number }).dueAt = following ? t + following.ms * SPEED : undefined;
-    if (e.state === "deleted") environments.splice(environments.indexOf(e), 1);
+    if (e.state === "deleted") {
+      environments.splice(environments.indexOf(e), 1);
+      deletedEnvs.unshift({ ...e, plan: [], deletedAt: now(), deletedBy: e.deletingBy ?? "system", deletedReason: e.deletingBy ? "user" : "gone" });
+    }
   }
 }, 250).unref();
 
@@ -458,9 +511,28 @@ function principal(req: IncomingMessage): string {
 }
 
 const view = (e: StoredEnv): Environment => {
-  const { plan: _plan, spec: _spec, ...rest } = e;
+  const { plan: _plan, spec: _spec, deletingBy: _by, ...rest } = e;
   return rest;
 };
+
+/** The broker's list filters (`GET /v1/environments`), over the mock's arrays. */
+function listPage<T extends StoredEnv>(items: T[], query: URLSearchParams, toView: (e: T) => unknown) {
+  const states = (query.get("state") ?? "").split(",").filter(Boolean);
+  const labels = query.getAll("label").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)] as const);
+  const q = (query.get("q") ?? "").toLowerCase();
+  const matching = items.filter(
+    (e) =>
+      (!states.length || states.includes(e.state)) &&
+      (!query.get("template") || e.template === query.get("template")) &&
+      (!query.get("provider") || e.provider === query.get("provider")) &&
+      labels.every(([k, v]) => e.labels[k] === v) &&
+      (!q || [e.envId, e.template ?? "", ...Object.entries(e.labels).flat()].some((text) => text.toLowerCase().includes(q))),
+  );
+  const start = Number(query.get("cursor") ?? 0);
+  const limit = Math.min(200, Number(query.get("limit") ?? 50));
+  const end = start + limit;
+  return { items: matching.slice(start, end).map(toView), ...(end < matching.length ? { nextCursor: String(end) } : {}) };
+}
 const templateView = (t: (typeof templates)[number]): TemplateView => {
   const { owner: _owner, ...rest } = t;
   return rest;
@@ -527,14 +599,27 @@ function preview(source: string, providerName: string | undefined, user: string)
     }
     const { spec } = resolveSpec({ defaults: DEFAULTS, template: { name: "this-template", spec: template }, user: overrides.get(user) });
     const resolved = checkPolicy(spec, POLICY, { user, runtimes: [] });
-    return { ok: true, resolved, specHash: specHash(resolved), unsupported };
+    const hangar = resolved.customizations.hangar;
+    const placeholders: Record<string, string> = {
+      "artifactory.url": POLICY.artifactory!.url,
+      "artifactory.pypi.default": hangar.operator?.artifactory?.ecosystems.pypi?.default ?? "not configured",
+      "artifactory.npm.default": hangar.operator?.artifactory?.ecosystems.npm?.default ?? "not configured",
+      "artifactory.docker.default": hangar.operator?.artifactory?.ecosystems.docker?.default ?? "not configured",
+      "network.profile": hangar.network ?? "the default",
+      forges: FORGES.map((f) => f.host).join(", "),
+      osPackages: "allowed with `sudo apt-get install` / `sudo dnf install` when the environment starts as root and the image has sudo",
+      workspace: resolved.workspaceFolder ?? "/workspace",
+    };
+    const instructions = typeof hangar.instructions === "string" ? { text: `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(hangar.instructions, placeholders)}`, operator: operatorInstructions(POLICY), placeholders } : undefined;
+    const artifactory = { url: POLICY.artifactory!.url, defaults: Object.fromEntries(Object.entries(POLICY.artifactory!.ecosystems).map(([k, v]) => [k, (v as { default: unknown }).default])), allowRepos: POLICY.artifactory!.allowRepos, osPackages: POLICY.osPackages };
+    return { ok: true, resolved, specHash: specHash(resolved), unsupported, ...(instructions ? { instructions } : {}), artifactory };
   } catch (cause) {
     const error = HangarError.wrap(cause);
     return { ok: false, error: { code: error.code, message: error.message, ...(error.path ? { path: error.path } : {}) }, unsupported };
   }
 }
 
-const ENV = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect)|\/(events))?$/;
+const ENV = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|recreate)|\/(events))?$/;
 
 async function route(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? "/", "http://mock");
@@ -544,7 +629,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
 
   if (method === "GET" && path === "/healthz") return send(res, 200, { ok: true });
   if (method === "GET" && path === "/.well-known/hangar") {
-    return send(res, 200, { name: "hangar", instanceName: "acme-dev", protocols: ["hangar/1"], apiBase: "/v1", auth: { kind: "token" } });
+    return send(res, 200, { name: "hangar", instanceName: "dev-eu1", protocols: ["hangar/1"], apiBase: "/v1", auth: { kind: "token" } });
   }
   if (method === "POST" && path === "/v1/auth/login") {
     const { username, password } = (await body(req)) as { username?: string; password?: string };
@@ -554,7 +639,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       const retry = Math.ceil((failedLogins[0]! + 60_000 - t) / 1000);
       return send(res, 429, { error: { code: "quota_exceeded", message: "too many sign-in attempts", retryable: true } }, { "retry-after": String(retry) });
     }
-    if (username === "ldap-down") return fail("backend_unavailable", "LDAP server ldaps://ldap.acme.internal:636 is unreachable");
+    if (username === "ldap-down") return fail("backend_unavailable", "LDAP server ldaps://ldap.corp.internal:636 is unreachable");
     const user = username ? USERS[username] : undefined;
     if (!user || user.password !== password) {
       failedLogins.push(t);
@@ -637,6 +722,26 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   if (forge && !forgeMatch?.[2] && method === "DELETE") {
     if (!accounts.delete(forge.host)) fail("not_found", `no ${forge.host} account is connected`);
     return send(res, 200, {});
+  }
+
+  // Artifactory: any token that starts with "art-" is accepted
+  if (path === "/v1/artifactory" && method === "GET") {
+    const account = artifactoryAccounts.get(user);
+    return send(res, 200, { configured: true, url: POLICY.artifactory!.url, connected: !!account, ...account });
+  }
+  if (path === "/v1/artifactory/token" && method === "PUT") {
+    const { token, username } = await body(req);
+    if (typeof token !== "string" || !token.startsWith("art-")) fail("invalid_spec", "Artifactory rejected the token (HTTP 401)", "token");
+    artifactoryAccounts.set(user, { username: typeof username === "string" && username ? username : user, connectedAt: now() });
+    return send(res, 200, { configured: true, url: POLICY.artifactory!.url, connected: true, ...artifactoryAccounts.get(user) });
+  }
+  if (path === "/v1/artifactory" && method === "DELETE") {
+    if (!artifactoryAccounts.delete(user)) fail("not_found", "no Artifactory account is connected");
+    return send(res, 200, {});
+  }
+  if (path === "/v1/artifactory/repositories" && method === "GET") {
+    const type = { apt: "debian" }[url.searchParams.get("type") ?? ""] ?? url.searchParams.get("type");
+    return send(res, 200, { items: ARTIFACTORY_REPOS.filter((r) => !type || r.packageType === type) });
   }
 
   // Credentials and overrides
@@ -791,7 +896,11 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   }
 
   // Environments
-  if (path === "/v1/environments" && method === "GET") return send(res, 200, { items: environments.filter((e) => e.owner === user).map(view) });
+  if (path === "/v1/environments/events" && method === "GET") return streamAll(user, req, res);
+  if (path === "/v1/environments" && method === "GET") {
+    if (url.searchParams.get("deleted") === "1") return send(res, 200, listPage(deletedEnvs.filter((e) => e.owner === user), url.searchParams, (e) => ({ ...view(e), spec: e.spec })));
+    return send(res, 200, listPage(environments.filter((e) => e.owner === user), url.searchParams, view));
+  }
   if (path === "/v1/environments" && method === "POST") {
     const input = (await body(req)) as { template?: string; provider?: string; repo?: { url: string; ref?: string }; runtimes?: string[]; labels?: Record<string, string> };
     const mine = environments.filter((e) => e.owner === user);
@@ -818,6 +927,14 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     return send(res, 202, view(e));
   }
   const envMatch = ENV.exec(path);
+  if (envMatch?.[2] === "recreate" && method === "POST") {
+    const gone = deletedEnvs.find((x) => x.envId === decodeURIComponent(envMatch[1]!) && x.owner === user);
+    if (!gone) return fail("not_found", `no recently deleted environment ${envMatch[1]}`);
+    const e = env({ envId: id("env"), state: "pending", template: gone.template, provider: gone.provider, labels: gone.labels, runtimes: gone.runtimes, createdAt: now(), lastActiveAt: now(), spec: gone.spec, plan: BOOT });
+    setPlan(e, e.plan);
+    environments.unshift(e);
+    return send(res, 202, view(e));
+  }
   if (envMatch) {
     const e = environments.find((x) => x.envId === decodeURIComponent(envMatch[1]!) && x.owner === user);
     if (!e) return fail("not_found", `no environment ${envMatch[1]}`);
@@ -842,14 +959,14 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       if (e.state !== "ready") fail("conflict", `environment is ${e.state}; connect needs ready`);
       const expiresAt = new Date(Date.now() + 15 * 60e3).toISOString();
       const jwt = (runtime: string) =>
-        [{ alg: "ES256", typ: "JWT" }, { iss: "https://hangar.acme.dev", aud: e.envId, sub: user, runtime, exp: Math.floor(Date.now() / 1000) + 900 }]
+        [{ alg: "ES256", typ: "JWT" }, { iss: "https://hangar.corp.example", aud: e.envId, sub: user, runtime, exp: Math.floor(Date.now() / 1000) + 900 }]
           .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
           .join(".") + "." + randomBytes(32).toString("base64url");
       const endpoints = e.runtimes.flatMap((r): object[] => {
         const rt = RUNTIMES.find((x) => x.name === r.name);
-        if (rt?.kind === "ws") return [{ runtime: r.name, kind: "ws", url: `wss://${e.envId}--${r.name}.gw.acme.dev/`, token: jwt(r.name), expiresAt }];
+        if (rt?.kind === "ws") return [{ runtime: r.name, kind: "ws", url: `wss://${e.envId}--${r.name}.gw.corp.example/`, token: jwt(r.name), expiresAt }];
         if (rt?.kind === "ssh")
-          return [{ runtime: r.name, kind: "ssh", host: `${e.envId}.ssh.acme.dev`, port: 2222, user: "dev", hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0ck+mock+host+key", credential: { type: "cert", value: "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ… alice", expiresAt } }];
+          return [{ runtime: r.name, kind: "ssh", host: `${e.envId}.ssh.corp.example`, port: 2222, user: "dev", hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0ck+mock+host+key", credential: { type: "cert", value: "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ… alice", expiresAt } }];
         return [];
       });
       return send(res, 200, { endpoints });
@@ -857,6 +974,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (!action && method === "GET") return send(res, 200, { ...view(e), spec: e.spec });
     if (!action && method === "DELETE") {
       e.state = "stopping";
+      e.deletingBy = user;
       setPlan(e, [{ state: "deleted", ms: 1500 }]);
       return send(res, 200, view(e));
     }
@@ -881,6 +999,30 @@ function stream(envId: string, req: IncomingMessage, res: ServerResponse) {
     }
   };
   const timer = setInterval(tick, 300);
+  const keepAlive = setInterval(() => res.write(": keep-alive\n\n"), 15_000);
+  tick();
+  req.on("close", () => (clearInterval(timer), clearInterval(keepAlive)));
+}
+
+function streamAll(user: string, req: IncomingMessage, res: ServerResponse) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+  const last = new Map<string, string>();
+  const tick = () => {
+    const seen = new Set<string>();
+    for (const e of environments) {
+      if (e.owner !== user) continue;
+      seen.add(e.envId);
+      const payload = JSON.stringify(view(e));
+      if (last.get(e.envId) !== payload) res.write(`event: status\ndata: ${payload}\n\n`);
+      last.set(e.envId, payload);
+    }
+    for (const [envId, payload] of last) {
+      if (seen.has(envId)) continue;
+      last.delete(envId);
+      res.write(`event: status\ndata: ${JSON.stringify({ ...JSON.parse(payload), state: "deleted" })}\n\n`);
+    }
+  };
+  const timer = setInterval(tick, 500);
   const keepAlive = setInterval(() => res.write(": keep-alive\n\n"), 15_000);
   tick();
   req.on("close", () => (clearInterval(timer), clearInterval(keepAlive)));

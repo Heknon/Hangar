@@ -364,7 +364,7 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
             </button>
             {advanced && (
               <div className="grid-2">
-                <Field label="Bundle image" htmlFor={`${id}-bundle`} optional hint="Where the cluster pulls Hangar's runtime bundle; defaults to the broker's">
+                <Field label="Bundle image" htmlFor={`${id}-bundle`} optional hint="Where the cluster pulls Hangar's runtime bundle; defaults to the broker's. Mirror it into your Artifactory registry on an air-gapped cluster, e.g. artifactory.corp/docker-local/hangar-bundle:0.1.0">
                   <TextInput id={`${id}-bundle`} className="mono" value={form.bundleImage} onChange={(e) => up("bundleImage", e.target.value)} placeholder="registry.internal/hangar/bundle:0.1.0" spellCheck={false} />
                 </Field>
                 <Field label="Storage class" htmlFor={`${id}-sc`} optional hint="For persistent disks">
@@ -373,8 +373,8 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
                 <Field label="Runtime class" htmlFor={`${id}-rc`} optional hint="e.g. gvisor or kata for sandboxed isolation">
                   <TextInput id={`${id}-rc`} className="mono" value={form.runtimeClassName} onChange={(e) => up("runtimeClassName", e.target.value)} placeholder="gvisor" spellCheck={false} />
                 </Field>
-                <Field label="Image pull secrets" htmlFor={`${id}-ips`} optional hint="Secret names in the namespace, comma separated">
-                  <TextInput id={`${id}-ips`} className="mono" value={form.imagePullSecrets} onChange={(e) => up("imagePullSecrets", e.target.value)} placeholder="registry-internal" spellCheck={false} />
+                <Field label="Image pull secrets" htmlFor={`${id}-ips`} optional hint="Secret names in the namespace, comma separated. Environment and bundle images from a private registry such as Artifactory need one (kubectl create secret docker-registry …); Test checks that each exists.">
+                  <TextInput id={`${id}-ips`} className="mono" value={form.imagePullSecrets} onChange={(e) => up("imagePullSecrets", e.target.value)} placeholder="artifactory-pull" spellCheck={false} />
                 </Field>
               </div>
             )}

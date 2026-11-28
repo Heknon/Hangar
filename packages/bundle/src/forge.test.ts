@@ -26,10 +26,12 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.close();
 });
 
-/** The broker's token endpoint; `answer` decides each response. */
-async function fakeBroker(answer: (token: string | undefined) => { status: number; body: unknown }) {
+/** The broker's credentials endpoint; `answer` decides each response (`{ items }` bodies are forge tokens). */
+async function fakeBroker(answer: (token: string | undefined, path: string) => { status: number; body: unknown }) {
   const server = createServer((req, res) => {
-    const { status, body } = answer(/^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1]);
+    const answered = answer(/^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1], req.url ?? "");
+    const items = (answered.body as { items?: unknown }).items;
+    const { status, body } = items && req.url === "/v1/environment/credentials" ? { ...answered, body: { forges: items, ...(answered.body as { artifactory?: unknown }) } } : answered;
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   });
@@ -141,6 +143,26 @@ describe("credential agent", () => {
     expect(readFileSync(paths.credentials, "utf8")).toBe("gitlab.test\toauth2\tglo-two\n");
     expect(reports.at(-1)).toEqual({ lastRefreshAt: "2026-11-01T10:01:00.000Z", hosts: ["gitlab.test"], error: "the broker answered 503: broker restarting" });
     agent.stop();
+  });
+
+  it("hands the Artifactory credential to its hook, and falls back to forge-tokens on an older broker", async () => {
+    const artifactory = { url: "https://a.corp/artifactory", username: "alice", token: "art-1", expiresAt: "2026-11-01T10:03:00Z" };
+    const seen: (typeof artifactory | undefined)[] = [];
+    const paths: string[] = [];
+    const url = await fakeBroker((_, path) => (paths.push(path), { status: 200, body: { items, artifactory } }));
+    const agent = credentialAgent({ access: { url, token: "hgv_env" }, paths: forgePaths(join(temp(), "forge")), helper: "/h", owner: undefined, onReport: () => {}, log: () => {}, onArtifactory: (a) => void seen.push(a as typeof artifactory) });
+    await agent.start();
+    expect(seen).toEqual([artifactory]);
+    expect(agent.artifactory).toEqual(artifactory);
+    expect(paths).toEqual(["/v1/environment/credentials"]);
+    agent.stop();
+
+    const legacy = await fakeBroker((_, path) => (path === "/v1/environment/credentials" ? { status: 404, body: { error: { code: "not_found", message: "no route" } } } : { status: 200, body: { items } }));
+    const old = credentialAgent({ access: { url: legacy, token: "hgv_env" }, paths: forgePaths(join(temp(), "forge")), helper: "/h", owner: undefined, onReport: () => {}, log: () => {}, onArtifactory: (a) => void seen.push(a as typeof artifactory) });
+    expect((await old.start()).map((i) => i.host)).toEqual(["gitlab.test", "github.test"]);
+    expect(seen.at(-1)).toBeUndefined();
+    old.stop();
+    expect(nextDelay([artifactory], Date.parse("2026-11-01T10:00:00Z"))).toBe(60_000);
   });
 
   it("gives up quickly at start when the broker is unreachable, without failing", async () => {

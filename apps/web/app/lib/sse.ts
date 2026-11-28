@@ -112,16 +112,29 @@ export async function readSse(url: string, options: StreamOptions): Promise<void
 
 export type WatchState = "connecting" | "live" | "retrying" | "closed";
 
+interface WatchOptions {
+  signal: AbortSignal;
+  onState?: (state: WatchState) => void;
+  fetch?: typeof fetch;
+}
+
 /**
  * Follow `GET /v1/environments/{id}/events`, reconnecting with backoff until the environment is
  * deleted, the stream is aborted, or the broker says the environment is gone.
  */
-export function watchEnvironment(
-  envId: string,
-  onStatus: (environment: Environment) => void,
-  options: { signal: AbortSignal; onState?: (state: WatchState) => void; fetch?: typeof fetch },
-): void {
-  const url = `/v1/environments/${encodeURIComponent(envId)}/events`;
+export function watchEnvironment(envId: string, onStatus: (environment: Environment) => void, options: WatchOptions): void {
+  follow(`/v1/environments/${encodeURIComponent(envId)}/events`, onStatus, options, true);
+}
+
+/**
+ * Follow `GET /v1/environments/events`: every environment the list shows, as it changes, and once
+ * more as `deleted` when it goes. Reconnects with backoff until aborted.
+ */
+export function watchEnvironments(onStatus: (environment: Environment) => void, options: WatchOptions): void {
+  follow("/v1/environments/events", onStatus, options, false);
+}
+
+function follow(url: string, onStatus: (environment: Environment) => void, options: WatchOptions, untilDeleted: boolean): void {
   let attempt = 0;
   const run = async () => {
     while (!options.signal.aborted) {
@@ -155,7 +168,7 @@ export function watchEnvironment(
         if (options.signal.aborted) break;
         if (error instanceof ApiError && (error.code === "not_found" || error.code === "unauthorized" || error.code === "forbidden")) break;
       }
-      if (deleted || options.signal.aborted) break;
+      if ((untilDeleted && deleted) || options.signal.aborted) break;
       attempt++;
       const delay = Math.min(15_000, 500 * 2 ** Math.min(attempt, 5));
       await new Promise<void>((resolve) => {

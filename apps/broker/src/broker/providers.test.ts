@@ -88,6 +88,17 @@ describe("user-defined providers", () => {
     ]);
   });
 
+  it("warns when an image pull secret (for Artifactory's registry) is missing from the namespace", async () => {
+    const t = await setup();
+    fake.put("/api/v1/namespaces/team-a/secrets/artifactory-pull", { metadata: { name: "artifactory-pull" } } as KubeObject);
+    const result = (await t.alice<ProviderTestResult>("POST", "/v1/providers:test", input({ imagePullSecrets: ["artifactory-pull", "missing-pull"] }))).body;
+    expect(result.ok).toBe(true);
+    expect(result.checks.filter((c) => c.name.startsWith("imagePullSecret:"))).toEqual([
+      { name: "imagePullSecret:artifactory-pull", ok: true, message: "image pull secret artifactory-pull exists" },
+      { name: "imagePullSecret:missing-pull", ok: false, warning: true, message: "image pull secret missing-pull does not exist in team-a: pulls from a registry that needs it (Artifactory) will fail" },
+    ]);
+  });
+
   it("tests reachability, credentials, namespace and namespace-scoped RBAC (no CRDs), and keeps the last result", async () => {
     const t = await setup();
     await t.alice("POST", "/v1/providers", input());
@@ -149,8 +160,8 @@ describe("user-defined providers", () => {
     const row = (await t.broker.store.getEnv(created.body.envId))!;
     expect([row.providerScope, row.providerOwner, row.provider]).toEqual(["user", "alice", "team-a"]);
 
-    const pod = fake.objects.get(`/api/v1/namespaces/team-a/pods/hangar-${created.body.envId}`)!.spec as { containers: { image: string; securityContext: Record<string, unknown> }[]; initContainers: { image: string }[] };
-    expect(pod.initContainers[0]!.image).toBe("registry.internal/bundle:1");
+    const pod = fake.objects.get(`/api/v1/namespaces/team-a/pods/hangar-${created.body.envId}`)!.spec as { containers: { image: string; securityContext: Record<string, unknown> }[]; initContainers: { name: string; image: string }[] };
+    expect(pod.initContainers.find((c) => c.name === "hangar-bundle")!.image).toBe("registry.internal/bundle:1");
     expect(pod.containers[0]!.securityContext).toMatchObject({ runAsNonRoot: true });
     const policy = fake.objects.get(`/apis/networking.k8s.io/v1/namespaces/team-a/networkpolicies/hangar-${created.body.envId}`)!;
     expect(JSON.stringify(policy.spec)).toContain('"openshift-dns"');
