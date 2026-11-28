@@ -68,12 +68,13 @@ export function findLeaks(output: string, fixtures: Record<string, string> = { .
 /**
  * Which fixtures leaked, per output: `{ logs: [...], spans: [...] }`, with clean outputs left out, so a
  * test asserts `toEqual({})` and a failure names the path and the value. Telemetry outputs are checked
- * for secrets and personal data; API responses (the caller's own names are fine there) for secrets only.
+ * for secrets and personal data (`personal` adds a test's own fixtures, such as environment names); API
+ * responses (the caller's own names are fine there) for secrets only.
  */
-export function leakReport(telemetry: Record<string, string>, responses: Record<string, string> = {}): Record<string, string[]> {
+export function leakReport(telemetry: Record<string, string>, responses: Record<string, string> = {}, personal: Record<string, string> = {}): Record<string, string[]> {
   const report: Record<string, string[]> = {};
   for (const [name, text] of Object.entries(telemetry)) {
-    const leaked = findLeaks(text);
+    const leaked = findLeaks(text, { ...LEAK_SECRETS, ...LEAK_PERSONAL, ...personal });
     if (leaked.length) report[name] = leaked;
   }
   for (const [name, text] of Object.entries(responses)) {
