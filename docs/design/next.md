@@ -791,7 +791,28 @@ never from the broker's keys.
   reaper actions, Spot interruptions, run duration and exit codes, snapshot bytes and time, active
   zones, approval wait, estimated burn, budget use, webhook and payment-provider delivery results.
 - **Health:** `/healthz`, plus `/readyz` checking Postgres, the encryption key and the snapshot store.
-- **Audit:** an optional sink (JSONL file, HTTP, OTLP logs).
+- **No personal data.** Logs, span attributes, metrics and everything exported carry no personal
+  data. One central function, next to the secret redactor, decides what may leave:
+  - never sent: email addresses, display names, usernames and LDAP DNs, OIDC subjects, raw IP
+    addresses and User-Agent strings, repository URLs, git authors, environment and template names
+    (users choose them), home directories in paths (`/home/<user>` becomes `/home/~`), and the
+    arguments, environment and output of commands users run;
+  - `user_id` and `org_id` are keyed hashes (HMAC-SHA256 with a deployment telemetry key, 16 hex
+    characters), so one user's requests can be followed without knowing who they are;
+  - IP addresses are hashed the same way with a key that rotates daily, so an address cannot be
+    tracked from one day to the next;
+  - metric labels hold only bounded values (provider kind, route template, status, error code,
+    state), never ids or names;
+  - HTTP paths are logged as route templates (`/v1/environments/{id}`), because names appear in raw
+    paths;
+  - error messages that echo user input are scrubbed on the way out.
+
+  A personal-data leak test runs next to the secret-leak test: a known email, name, username, IPv4
+  and IPv6 address, repository URL, environment name and home path go through every log, span,
+  metric and error path, and none may come out.
+- **Audit:** an optional sink (JSONL file, HTTP, OTLP logs). The audit log is not telemetry: it is
+  the operator's record of who did what, so it holds real user ids, but never secrets. It is written
+  only when the operator configures it, and follows the retention the owner chooses (section 17).
 - `deploy/observability/`: Grafana dashboards and Prometheus alert rules.
 
 ## 14. Air gap and connected mode
@@ -801,7 +822,7 @@ never from the broker's keys.
 | Pricing | `live`, then `bundled` | `ratecard` or `bundled`, labelled |
 | Sign-in | Google, password, any OIDC | LDAP, internal OIDC (ADFS, Keycloak), password |
 | Billing | `cloud` mode only: free beta by default, or a payment provider (Paddle) when configured | never loaded |
-| Telemetry | to whatever OTLP endpoint is configured | internal collector or off; nothing phones home |
+| Telemetry | to whatever OTLP endpoint is configured, with no personal data | internal collector or off; nothing phones home |
 | Docs | `/docs`, bundled | the same static build, served by the broker |
 
 An offline test suite runs the broker in `self-hosted` mode with outbound network blocked. It asserts
@@ -1114,7 +1135,7 @@ protections against AI slop, verification).
 | Phase | Scope | Done when |
 | --- | --- | --- |
 | 0 | Merge both branches into `master` | one history, all tests green |
-| 1 | Telemetry: logs, redaction, traces, metrics, `/readyz` | a secret-leak test covers every path; a trace runs from the API through to a bootstrap step |
+| 1 | Telemetry: logs, redaction, traces, metrics, `/readyz`, no personal data | a secret-leak test and a personal-data leak test cover every path; a trace runs from the API through to a bootstrap step |
 | 2 | Names, pause levels (`stop` and `archive` on existing providers, `lifecycle.pause`), the control runtime (run, shell and tcp channels), the single `hangar` binary and the section 2 command set, `hangar ssh`, ports and previews, runtimes made opt-in, the environment contract (section 19) and its conformance checks | `hangar new`, `run`, `shell`, `ssh` and `port` work on docker, ssh and kubernetes restricted, as non-root |
 | 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities; the `probe` verb and stored results per scope; the `unsupported` safety net; Kubernetes VolumeSnapshot and PVC clone | probe on a cluster without VolumeSnapshot reports it unavailable with a reason, and fork picks light without a failed attempt; revoking RBAC after a probe still forks via fallback and triggers a re-probe |
 | 4 | Auth providers (OIDC, password, LDAP), sharing roles, scoped tokens, optional orgs, retention settings, state moved from memory to Postgres, deployment modes, external ticks, bring-your-own gateway | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
