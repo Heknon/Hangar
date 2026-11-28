@@ -26,18 +26,23 @@ export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
     snapshotDuration: metrics.histogram("hangar_snapshot_store_duration_seconds", "Time to receive and store a snapshot, by reason and result", { unit: "s", buckets: SECONDS_BUCKETS }),
     approvalWait: metrics.histogram("hangar_zone_approval_wait_seconds", "Time from a zone request needing approval until it is decided or expires", { unit: "s", buckets: SECONDS_BUCKETS }),
     auditDropped: metrics.counter("hangar_audit_dropped", "Audit entries the HTTP sink dropped because its queue was full"),
-    /** Re-reads the row counts the gauges report: on a timer, never on a scrape, and untraced. */
-    refresh: async () => {
-      const read = <R extends Record<string, unknown>>(text: string) => withoutTracing(() => probe<R>(options.db, text, GAUGE_QUERY_TIMEOUT_MS)).then((result) => result.rows);
-      const [environments, zones] = await Promise.all([
-        read<{ state: string; provider: string; n: string | number }>(
-          "select state, case when provider_scope = 'shared' then provider else 'user' end as provider, count(*) as n from environments where state <> 'deleted' group by 1, 2",
-        ),
-        read<{ state: string; kind: string; n: string | number }>("select state, kind, count(*) as n from zones where state not in ('released', 'denied', 'failed') group by 1, 2"),
-      ]);
-      counts.environments = environments.map((row) => ({ value: Number(row.n), labels: { state: row.state, provider: row.provider } }));
-      counts.zones = zones.map((row) => ({ value: Number(row.n), labels: { state: row.state, kind: row.kind } }));
+    /** Re-reads the row counts the gauges report: on a timer, never on a scrape, untraced, and never two at once. */
+    refresh: () => {
+      refreshing ??= read().finally(() => (refreshing = undefined));
+      return refreshing;
     },
+  };
+  let refreshing: Promise<void> | undefined;
+  const read = async () => {
+    const rows = <R extends Record<string, unknown>>(text: string) => withoutTracing(() => probe<R>(options.db, text, GAUGE_QUERY_TIMEOUT_MS)).then((result) => result.rows);
+    const [environments, zones] = await Promise.all([
+      rows<{ state: string; provider: string; n: string | number }>(
+        "select state, case when provider_scope = 'shared' then provider else 'user' end as provider, count(*) as n from environments where state <> 'deleted' group by 1, 2",
+      ),
+      rows<{ state: string; kind: string; n: string | number }>("select state, kind, count(*) as n from zones where state not in ('released', 'denied', 'failed') group by 1, 2"),
+    ]);
+    counts.environments = environments.map((row) => ({ value: Number(row.n), labels: { state: row.state, provider: row.provider } }));
+    counts.zones = zones.map((row) => ({ value: Number(row.n), labels: { state: row.state, kind: row.kind } }));
   };
   // Every replica reports the same totals from Postgres; dashboards take the max.
   const counts: Record<"environments" | "zones", { value: number; labels: Record<string, string> }[]> = { environments: [], zones: [] };

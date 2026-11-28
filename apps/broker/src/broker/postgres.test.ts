@@ -59,4 +59,35 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
       await two.close();
     }
   });
+
+  it("holds at most two probe backends, each for at most the statement timeout, while a table is locked", async () => {
+    const db = postgresDb(url);
+    const locker = postgresDb(url, { max: 1 });
+    await db.query("create table if not exists probe_lock (n int)");
+    let release: () => void = () => {};
+    const held = locker.transaction(async (tx) => {
+      await tx.query("lock table probe_lock in access exclusive mode");
+      await new Promise<void>((resolve) => (release = resolve));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const backends = async () =>
+      Number((await db.query<{ n: string }>("select count(*) as n from pg_stat_activity where query like '/* hangar probe */%' and state <> 'idle'")).rows[0]!.n);
+    try {
+      let most = 0;
+      for (let i = 0; i < 25; i++) {
+        await db.probe!("select count(*) from probe_lock", 100).catch(() => undefined);
+        most = Math.max(most, await backends());
+      }
+      expect(most).toBeLessThanOrEqual(2);
+      // The server ends what is left within its statement and lock timeouts.
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      expect(await backends()).toBe(0);
+      // And the API's pool was never taken.
+      expect((await db.query<{ one: number }>("select 1 as one")).rows[0]!.one).toBe(1);
+    } finally {
+      release();
+      await held;
+      await Promise.all([db.close(), locker.close()]);
+    }
+  }, 30_000);
 });
