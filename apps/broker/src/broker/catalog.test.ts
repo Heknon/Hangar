@@ -149,9 +149,15 @@ describe("spec preview", () => {
     }
 
     const narrow = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: SOURCE, provider: "narrow" });
-    expect(narrow.body).toMatchObject({ ok: true, unsupported: ["remoteUser", "workspaceFolder"] });
+    expect(narrow.body).toMatchObject({
+      ok: true,
+      unsupported: [
+        { field: "remoteUser", reason: expect.stringContaining("does not support remoteUser") },
+        { field: "workspaceFolder", reason: expect.stringContaining("does not support workspaceFolder") },
+      ],
+    });
     const denied = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: `{ "image": "docker.io/evil:1", "runArgs": [] }`, provider: "narrow" });
-    expect(denied.body).toMatchObject({ ok: false, error: { code: "policy_denied" }, unsupported: ["runArgs"] });
+    expect(denied.body).toMatchObject({ ok: false, error: { code: "policy_denied" }, unsupported: [{ field: "runArgs" }] });
     const unknown = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: SOURCE, provider: "nope" });
     expect(unknown.body).toMatchObject({ ok: false, error: { code: "invalid_spec", path: "provider" } });
     expect((await t.alice("POST", "/v1/specs:preview", {})).status).toBe(400);

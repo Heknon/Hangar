@@ -41,7 +41,7 @@ export const DEFAULT_LOCKED = ["secrets", "network"] as const;
 /** Per-user overrides may only touch these paths. */
 const USER_ALLOWED = ["customizations.hangar.mcp", "customizations.hangar.skills", INSTRUCTIONS, "remoteEnv"];
 
-const HANGAR_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "lifecycle", "mcp", "skills", "forges", "packages", "instructions", "storage", "state", "tools"]);
+const HANGAR_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "arch", "capacity", "region", "lifecycle", "mcp", "skills", "forges", "packages", "instructions", "storage", "state", "tools"]);
 
 /** `network` → `customizations.hangar.network`; `hostRequirements` stays top-level. */
 export function expandLockPath(path: string): string {

@@ -598,12 +598,12 @@ function validateProvider(input: Record<string, unknown>, creating: boolean) {
 }
 
 function preview(source: string, providerName: string | undefined, user: string) {
-  const unsupported: string[] = [];
+  const unsupported: { field: string; reason: string }[] = [];
   try {
     const template = parseSpecText(source, "template");
     const provider = providers.find((p) => p.name === providerName);
     if (provider && provider.kind !== "operator") {
-      for (const field of ["build", "features", "mounts", "runArgs", "dockerComposeFile"]) if (field in template) unsupported.push(field);
+      for (const field of ["build", "features", "mounts", "runArgs", "dockerComposeFile"]) if (field in template) unsupported.push({ field, reason: `the kubernetes provider does not support ${field}` });
     }
     const { spec } = resolveSpec({ defaults: DEFAULTS, template: { name: "this-template", spec: template }, user: overrides.get(user) });
     const resolved = checkPolicy(spec, POLICY, { user, runtimes: [] });

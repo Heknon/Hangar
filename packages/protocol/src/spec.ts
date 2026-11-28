@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { OperatorEnvironment, PackageOverrides } from "./packages.ts";
 import { PauseLevel } from "./pause.ts";
+import { Arch, Capacity, Region } from "./placement.ts";
 import { ComponentName } from "./runtime.ts";
 import { ZoneCeiling } from "./zones.ts";
 
@@ -111,6 +112,12 @@ export const HangarCustomizations = z.strictObject({
   env: EnvMap.optional(),
   secrets: z.array(z.string()).optional(),
   network: z.string().optional(),
+  /** The CPU architecture, the same on every provider (the environment contract, next.md section 19). */
+  arch: Arch.optional(),
+  /** `on-demand` (the default), `spot`, or `spot-with-fallback`. */
+  capacity: Capacity.optional(),
+  /** A portable region (`eu`, `eu-de`, `us-east`) or a provider's own location name, which works only there. */
+  region: Region.optional(),
   lifecycle: Lifecycle.optional(),
   mcp: z.record(z.string(), McpServer.nullable()).optional(),
   skills: z.array(z.string()).optional(),

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { PauseDescriptor, PauseLevel } from "./pause.ts";
+import { Note, PauseDescriptor, PauseLevel } from "./pause.ts";
+import { Placement, UnmetField } from "./placement.ts";
 import { Endpoint, Labels, RuntimeRequest, State, Status } from "./provider.ts";
 import { Spec } from "./spec.ts";
 
@@ -98,6 +99,37 @@ export const Environment = Status.extend({
   pauseLevels: z.array(PauseDescriptor).default([]),
 });
 export type Environment = z.infer<typeof Environment>;
+
+/**
+ * POST /v1/specs:check: resolve what a create would (template, repo, spec, runtimes) and check it against one
+ * provider (`provider`) or every provider the caller can use, before anything is created. `hangar spec`.
+ */
+export const SpecCheckRequest = CreateEnvironmentRequest.omit({ requestId: true, name: true, labels: true, restoreFrom: true });
+export type SpecCheckRequest = z.input<typeof SpecCheckRequest>;
+
+/** One provider's answer: whether it can meet the spec, what it cannot meet and why, and where it would place it. */
+export const SpecCheckProvider = z.object({
+  provider: z.string(),
+  scope: z.enum(["shared", "user"]),
+  ok: z.boolean(),
+  unsupported: z.array(UnmetField).default([]),
+  placement: Placement.optional(),
+  /** The provider could not be asked (its backend is down): neither a yes nor a no. */
+  error: z.string().optional(),
+});
+export type SpecCheckProvider = z.infer<typeof SpecCheckProvider>;
+
+export const SpecCheckResponse = z.object({
+  /** The spec resolves and policy allows it; each provider's `ok` says whether that provider can run it. */
+  ok: z.boolean(),
+  error: z.object({ code: z.string(), message: z.string(), path: z.string().optional() }).optional(),
+  resolved: z.record(z.string(), z.unknown()).optional(),
+  specHash: z.string().optional(),
+  /** About the spec as a whole: a provider's own region name, for one, makes it run only there. */
+  notes: z.array(Note).default([]),
+  providers: z.array(SpecCheckProvider).default([]),
+});
+export type SpecCheckResponse = z.infer<typeof SpecCheckResponse>;
 
 /** POST /v1/environments/{id}:pause. Without `level`: policy's default, the provider's, then the cheapest that keeps the disk. */
 export const PauseRequest = z.object({ level: PauseLevel.optional() });

@@ -321,6 +321,45 @@ NetworkPolicy is written first, so the pod is never unselected. Inputs reach a c
 `exec`. A miss (no ready pod) falls back to a cold pod, and every create tops the pool up. A paused
 warm environment resumes as an ordinary pod on the same disk.
 
+## The environment contract
+
+An environment is the same on every provider (next.md section 19); a provider may do less, never
+differently, and says what it cannot do before anything is created.
+
+**Placement.** A spec asks for `customizations.hangar.arch` (`amd64`, `arm64`), `capacity` (`on-demand`,
+`spot`, `spot-with-fallback`) and `region`: portable (`eu`, `us`, `asia`, narrowed as `eu-de`, `us-east`) or a
+provider's own location name, which works only there. Each provider describes what it can give in
+`capabilities.placement` (regions, architectures, capacity) and `maxResources`; core's `unmetFields` compares a
+spec with them and gives each field it cannot meet with a reason. The broker refuses such a create with
+`unsupported_field` before asking the provider, every provider refuses it again itself (`refuseUnmet`), and
+status reports `placement`: the region it picked (`eu` is met by `eu-de`), the architecture and the capacity
+(`spot-with-fallback` is met by on-demand). docker and ssh take their region from config and their architecture
+from the daemon; kubernetes from config (`region`, `architectures`, which adds a `kubernetes.io/arch` node
+selector); devpod and memory promise neither unless told. Fields Hangar does not know are still the
+provider's to take or refuse at create.
+
+**Checking first.** `POST /v1/specs:check` resolves what a create would (template, repo, spec, runtimes,
+overrides, policy) and answers for one provider (`provider`) or every provider the caller can use: `ok`, what
+it cannot meet and why, and where it would place it; a region that is not portable gets a note. Nothing is
+created. `hangar spec --provider/--portable` (phase 2c) prints it. The builder's preview reports the same
+reasons.
+
+**Inside.** create and resume carry `context` (the environment's name and the Hangar URL it can reach);
+providers add the region they picked and write it to inputs.json. Bootstrap gives hooks, runtimes and login
+shells (`/etc/profile.d/hangar.sh` when root) `HANGAR_ENV_ID`, `HANGAR_ENV_NAME`, `HANGAR_OWNER`,
+`HANGAR_URL`, `HANGAR_REGION` (empty when the provider names none) and `TZ=UTC` unless the spec sets `TZ`;
+nothing names the provider. `HANGAR_NETWORKS` comes with environment networks (phase 4b). A rename reaches
+`HANGAR_ENV_NAME` at the next resume. A provider that wraps another (ssh over docker) tells the environment its
+own envId, the one gateway tokens name. User and paths: `remoteUser` (uid 1000 when bootstrap creates it),
+home `/home/<user>`, the workspace at `workspaceFolder`, all writable and the same after a pause.
+
+**Conformance.** `runContractConformance` checks it on one provider: it refuses an architecture, capacity and
+region it cannot meet, before create and leaving nothing behind; it reports where it placed what it can; and
+where the test can run a command inside, a `postStartCommand` records what user code sees (user, uid, home,
+working directory, writability, the variables) and every item is compared, after create and again after a
+pause and resume, with `uname -m` against the reported architecture. `pnpm check` runs it on memory (from
+outside), docker and ssh with the real bundle; the k3s real-cluster test runs it on kubernetes.
+
 ## Storage volumes
 
 `policy.storage` names volumes; a spec picks one with `customizations.hangar.storage` (lockable, like

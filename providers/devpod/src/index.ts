@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { BootstrapReport, HangarError, REQUIRED_FIELDS, type EnvironmentTelemetry, type PauseDescriptor, type HangarAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
+import { BootstrapReport, HangarError, REQUIRED_FIELDS, type Capabilities, type EnvironmentContext, type EnvironmentTelemetry, type PauseDescriptor, type HangarAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
 import { sha256 } from "@hangar/core";
-import { bootstrapProblem, defineProvider, inputsTelemetry, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
+import { bootstrapProblem, defineProvider, inputsContext, inputsTelemetry, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DevpodConfig, type DevpodConfigInput } from "./config.ts";
 import { devcontainerFor, FEATURE_DIR, isLocalFeature } from "./devcontainer.ts";
 import { invocation, lastLines, READ_BOOTSTRAP, runDevpod, sshArgs } from "./devpod.ts";
@@ -83,10 +83,12 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
   const running = (op: OpRecord | undefined) => !!op && !op.finishedAt && alive(op.pid);
 
   /** Run `devpod up` and the inputs delivery in a detached worker, so create and start return at once. */
-  const launchUp = (sidecar: Sidecar, upArgs: string[], secrets: Record<string, string>, hangar: HangarAccess | undefined, telemetry: EnvironmentTelemetry | undefined) => {
+  const launchUp = (sidecar: Sidecar, upArgs: string[], secrets: Record<string, string>, hangar: HangarAccess | undefined, telemetry: EnvironmentTelemetry | undefined, context: EnvironmentContext | undefined) => {
     const trace = inputsTelemetry(telemetry);
+    // DevPod's own provider decides where the machine runs, so there is no region to tell the environment.
+    const about = inputsContext(context, undefined);
     const opFile = join(envDir(sidecar.envId), "op.json");
-    const inputs = JSON.stringify({ envId: sidecar.envId, owner: sidecar.owner, spec: sidecar.spec, runtimes: sidecar.runtimes, secrets, ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}) });
+    const inputs = JSON.stringify({ envId: sidecar.envId, owner: sidecar.owner, spec: sidecar.spec, runtimes: sidecar.runtimes, secrets, ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) });
     const request: OpRequest = { invocation: inv, ...ctx, upArgs, workspace: workspaceOf(sidecar.envId), user: config.adminUser, inputs, opFile, timeoutMs: 30 * 60_000 };
     const child = spawn(process.execPath, [OP_SCRIPT], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
     writeFileSync(opFile, JSON.stringify({ kind: "up", pid: child.pid!, startedAt: new Date().toISOString() } satisfies OpRecord));
@@ -152,20 +154,28 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
     };
   };
 
-  return defineProvider("devpod", {
-    capabilities: () => ({
-      provider: { name: "devpod", version: VERSION },
-      protocols: ["hangar/1"],
-      supportedFields: SUPPORTED,
-      connectKinds: ["ssh"],
-      maxResources: {},
-      persistentDisk: true,
-      pause: PAUSE,
-    }),
+  // Where and on what a workspace runs is the DevPod provider's to decide, so devpod promises no region or architecture.
+  const capabilities = (): Capabilities => ({
+    provider: { name: "devpod", version: VERSION },
+    protocols: ["hangar/1"],
+    supportedFields: SUPPORTED,
+    connectKinds: ["ssh"],
+    maxResources: {},
+    persistentDisk: true,
+    pause: PAUSE,
+    placement: { regions: [], arch: [], capacity: ["on-demand"] },
+    zoneKinds: [],
+    zoneTargets: [],
+    zoneKindInfo: {},
+  });
 
-    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, hangar, telemetry }) {
+  return defineProvider("devpod", {
+    capabilities,
+
+    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, hangar, telemetry, context }) {
       const resolved = spec as ResolvedSpec;
       if (!resolved.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
+      refuseUnmet(resolved, capabilities());
       refuseSharedVolume(resolved, "devpod");
       const devcontainer = devcontainerFor(resolved, config);
       if (reuse !== undefined && !/^env-[a-z0-9]{1,32}$/.test(reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
@@ -193,16 +203,16 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       };
       writeFileSync(join(dir, "hangar.json"), JSON.stringify(sidecar, null, 2));
       const providerOptions = Object.entries(config.providerOptions).flatMap(([k, v]) => ["--provider-option", `${k}=${v}`]);
-      launchUp(sidecar, ["up", join(dir, "workspace"), "--id", workspaceOf(envId), "--ide", "none", "--provider", config.provider, "--configure-ssh=false", ...providerOptions], secrets, hangar, telemetry);
+      launchUp(sidecar, ["up", join(dir, "workspace"), "--id", workspaceOf(envId), "--ide", "none", "--provider", config.provider, "--configure-ssh=false", ...providerOptions], secrets, hangar, telemetry, context);
       return { envId, state: "pending" };
     },
 
-    async resume({ envId, secrets, hangar, telemetry }) {
+    async resume({ envId, secrets, hangar, telemetry, context }) {
       const sidecar = mustSidecar(envId);
       const current = await observe(envId);
       if (current.state === "ready" || current.state === "bootstrapping" || current.state === "provisioning") return { state: current.state };
       // DevPod keeps no copy of the secrets; a start without them delivers none.
-      launchUp(sidecar, ["up", workspaceOf(envId), "--ide", "none", "--configure-ssh=false"], secrets ?? {}, hangar, telemetry);
+      launchUp(sidecar, ["up", workspaceOf(envId), "--ide", "none", "--configure-ssh=false"], secrets ?? {}, hangar, telemetry, context);
       return { state: "provisioning" };
     },
 

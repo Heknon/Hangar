@@ -62,6 +62,24 @@ export function defaultWorkspace(inputs: Inputs): string {
   return inputs.spec.workspaceFolder ?? `/workspaces/${name || "workspace"}`;
 }
 
+/**
+ * The environment contract's variables (next.md section 19), the same on every provider: its id, name and
+ * owner, the Hangar URL it can reach, and the region its provider picked (empty when the provider names
+ * none). TZ is UTC unless the spec sets it. Hooks, runtimes and login shells all get them.
+ */
+export function contractEnv(inputs: Inputs): Record<string, string> {
+  const spec = inputs.spec;
+  const setsTz = [spec.containerEnv, spec.remoteEnv, spec.customizations?.hangar?.env].some((layer) => layer && Object.hasOwn(layer, "TZ"));
+  return {
+    HANGAR_ENV_ID: inputs.envId,
+    HANGAR_ENV_NAME: inputs.context?.name ?? "",
+    HANGAR_OWNER: inputs.owner,
+    HANGAR_URL: inputs.context?.url ?? inputs.hangar?.url ?? "",
+    HANGAR_REGION: inputs.context?.region ?? "",
+    ...(setsTz ? {} : { TZ: "UTC" }),
+  };
+}
+
 /** Who the environment belongs to, and how to verify the gateway's X-Hangar-Assertion. */
 export function identityEnv(inputs: Inputs): Record<string, string> {
   return {
@@ -173,7 +191,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     return { user, identity };
   });
 
-  const base = userEnv(imageEnv, spec, inputs.secrets, user);
+  // The contract's variables go under the spec's env, so a template's own TZ (or anything else it sets) wins.
+  const base = userEnv({ ...imageEnv, ...contractEnv(inputs) }, spec, inputs.secrets, user);
   const components = await step("components", async (log) => {
     const needed = neededComponents(hangar, runtimes.map((entry) => entry.manifest.name));
     let image = new Map<string, Found>();
@@ -200,9 +219,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   const pkg = pkgPaths(join(paths.run, "pkg"));
   const packages = await step("packages", (log) => {
     const prepared = preparePackages({ operator: hangar.operator, user, isRoot, bundleHome: paths.home, paths: pkg, log });
-    if (isRoot && (dirs.head.length || dirs.tail.length || inputs.hangar || Object.keys(prepared.env).length) && existsSync("/etc")) {
+    if (isRoot && existsSync("/etc")) {
+      // Login shells (an ssh session, a terminal) get the contract's variables too, whatever the image's profile sets.
+      const contract = Object.fromEntries(Object.keys(contractEnv(inputs)).map((key) => [key, base[key] ?? ""]));
       mkdirSync("/etc/profile.d", { recursive: true });
-      writeFileSync("/etc/profile.d/hangar.sh", profileScript(paths, { ...dirs, forge: !!inputs.hangar, env: prepared.env }), { mode: 0o644 });
+      writeFileSync("/etc/profile.d/hangar.sh", profileScript(paths, { ...dirs, forge: !!inputs.hangar, env: { ...contract, ...prepared.env } }), { mode: 0o644 });
     }
     return prepared;
   });

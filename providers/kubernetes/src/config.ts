@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { HangarError } from "@hangar/protocol";
+import { Arch, HangarError, Region } from "@hangar/protocol";
 
 const LabelMap = z.record(z.string(), z.string());
 const Selector = z.strictObject({ namespaceSelector: LabelMap.optional(), podSelector: LabelMap.optional() });
@@ -32,6 +32,13 @@ export const KubernetesConfig = z.strictObject({
   kubeconfig: z.string().optional(),
   context: z.string().optional(),
   namespace: z.string().default("hangar"),
+  /** Where the cluster is, as a portable region (`eu-de`); environments asking for another are refused. */
+  region: Region.optional(),
+  /**
+   * The architectures of the cluster's nodes. A spec asking for one of these gets a `kubernetes.io/arch` node
+   * selector; one asking for another is refused. Empty (the default): the provider cannot promise one.
+   */
+  architectures: z.array(Arch).default([]),
   bundleImage: z.string().min(1),
   bundleImagePullPolicy: z.enum(["Always", "IfNotPresent", "Never"]).default("IfNotPresent"),
   /**

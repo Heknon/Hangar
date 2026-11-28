@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
-import { defineProvider, pauseLevel, type Provider } from "@hangar/provider-kit";
+import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
+import { placementFor } from "@hangar/core";
+import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
 
 interface Record_ {
   status: Omit<Status, "state" | "phase"> & { state: State };
@@ -45,6 +46,10 @@ export interface MemoryProviderOptions {
   now?: () => number;
   /** Whether it builds namespace zones (default true); off, it is like a provider with no zone verbs. */
   zones?: boolean;
+  /** The regions it says it places environments in (portable names); none by default. */
+  regions?: string[];
+  /** The architectures it says it runs; none by default, so a spec asking for one is refused. */
+  arch?: Arch[];
 }
 
 /**
@@ -103,18 +108,22 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
   const supported = [...REQUIRED_FIELDS, "forwardPorts"];
   const pause: PauseDescriptor[] = [{ level: "stop", default: true, label: "Stop", billing: "none", survives: "disk", resumeSeconds: { typical: 1 }, notes: [] }];
 
+  const capabilities = (): Capabilities => ({
+    provider: { name: "memory", version: "0.1.0" },
+    protocols: ["hangar/1"],
+    supportedFields: supported,
+    connectKinds: ["ws"],
+    maxResources: {},
+    persistentDisk: true,
+    zoneKinds: options.zones === false ? [] : ["namespace"],
+    zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
+    zoneKindInfo: {},
+    pause,
+    placement: { regions: options.regions ?? [], arch: options.arch ?? [], capacity: ["on-demand"] },
+  });
+
   const provider = defineProvider("memory", {
-    capabilities: () => ({
-      provider: { name: "memory", version: "0.1.0" },
-      protocols: ["hangar/1"],
-      supportedFields: supported,
-      connectKinds: ["ws"],
-      maxResources: {},
-      persistentDisk: true,
-      zoneKinds: options.zones === false ? [] : ["namespace"],
-      zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
-      pause,
-    }),
+    capabilities,
     // Zones are records too: a "namespace" named after the zone (or the fixed one), with fake credentials.
     zoneCreate: ({ zoneId, envId, target, size, env }) => {
       const store = load();
@@ -195,6 +204,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
           throw new HangarError("unsupported_field", `memory provider does not support ${field}`, { path: field });
         }
       }
+      refuseUnmet(spec, capabilities());
       const store = load();
       const existing = Object.entries(store.envs).find(([, r]) => r.requestId === requestId && r.target !== "deleted");
       if (existing) return { envId: existing[0], state: view(existing[1]).state };
@@ -205,7 +215,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
         requestId,
         since: now(),
         target: "ready",
-        status: { envId, owner, state: "pending", createdAt: at, lastActiveAt: at, specHash, labels, runtimes },
+        status: { envId, owner, state: "pending", createdAt: at, lastActiveAt: at, specHash, labels, runtimes, placement: placementFor(spec, capabilities()) },
       };
       save(store);
       return { envId, state: "pending" };

@@ -385,12 +385,14 @@ function ResolvedPane({
       )}
       {preview.data && preview.data.unsupported.length > 0 && (
         <Callout tone="warn" title={`${provider || "This provider"} would refuse ${preview.data.unsupported.length === 1 ? "a field" : "some fields"}`}>
-          {preview.data.unsupported.map((f) => (
-            <code key={f} className="chip-code">
-              {f}
-            </code>
-          ))}
-          <p className="small">These need an image builder or host access the provider doesn't have. Remove them, or pick another provider.</p>
+          <ul className="small">
+            {preview.data.unsupported.map((u) => (
+              <li key={u.field}>
+                <code>{u.field}</code>: {u.reason}
+              </li>
+            ))}
+          </ul>
+          <p className="small">Remove them, or pick another provider.</p>
         </Callout>
       )}
       {text ? (

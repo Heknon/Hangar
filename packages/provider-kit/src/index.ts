@@ -7,3 +7,4 @@ export * from "./bootstrap.ts";
 export * from "./zone-provider.ts";
 export * from "./zone-conformance.ts";
 export * from "./pause.ts";
+export * from "./contract.ts";

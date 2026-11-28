@@ -55,9 +55,10 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
         networks: config.networks,
         pullPolicy: config.pullPolicy,
         background: config.background,
+        ...(config.region ? { region: config.region } : {}),
         ...(config.bundleDir ? { bundleDir: config.bundleDir } : { bundleImage: config.bundleImage }),
       },
-      { runner, name: "ssh", logger: logger.child({ host: host.name }) },
+      { runner, name: "ssh", logger: logger.child({ host: host.name }), publicId: (inner) => outerId(host.name, inner) },
     );
     return { host, runner, docker };
   });

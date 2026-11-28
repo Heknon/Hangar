@@ -10,6 +10,7 @@ import {
   PROTOCOL,
   RenameEnvironmentRequest,
   parseRuntimeRef,
+  SpecCheckRequest,
   SpecPreviewRequest,
   type ConnectResponse,
   type Endpoint,
@@ -31,6 +32,8 @@ import {
   type ResolvedSpec,
   type RuntimeRequest,
   type Spec,
+  type SpecCheckProvider,
+  type SpecCheckResponse,
   type SpecPreviewResponse,
   type State,
   type Status,
@@ -39,6 +42,9 @@ import {
 import {
   checkPolicy,
   choosePauseLevel,
+  isPortableRegion,
+  placementFor,
+  unmetFields,
   checkUserLayer,
   defaultNetworkProfile,
   fillPlaceholders,
@@ -503,23 +509,12 @@ export class Broker {
       if (request.name !== undefined && (await this.store.nameTaken(user.id, request.name))) throw new HangarError("conflict", `you already have an environment named ${request.name}`, { path: "name" });
       const name = request.name ?? (await this.#freeName(user.id));
       const provider = await this.providers.resolve(user, request.provider);
-
-      const repoSpec = request.spec ?? (request.repo && request.useRepoConfig !== false ? await this.#readRepo(user.id, request.repo) : undefined);
-      const layers = await this.templates.layers(user, request.template ?? repoSpec?.customizations?.hangar?.template);
-      const { defaults, template } = layers;
-      const requestLayer: Spec = {
-        customizations: {
-          hangar: {
-            ...(request.repo ? { repo: { url: request.repo.url, ...(request.repo.ref ? { ref: request.repo.ref } : {}) } } : {}),
-            ...(request.runtimes.length ? { runtimes: request.runtimes.map((r) => runtimeRef(parseRuntimeRef(r))) } : {}),
-          },
-        },
-      };
-      const overrides = await this.store.getOverrides(user.id);
-      const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults, template, repo: repoSpec, user: overrides, request: requestLayer }));
-      const runtimes = this.#runtimes(resolved.spec);
-      const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes }));
+      const { layers, spec, runtimes } = await this.#resolveRequest(user, request);
+      const { template } = layers;
       specHashForAudit = specHash(spec);
+      // What the provider cannot meet is refused here too, the same way for every provider, before it is asked.
+      const unmet = unmetFields(spec, await this.providers.capabilities(provider.client));
+      if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
 
       let restoreFrom: string | undefined;
       if (request.restoreFrom !== undefined) {
@@ -535,6 +530,72 @@ export class Broker {
       await this.templates.countUse(layers);
       return { result: this.#toEnvironment(row, { state: row.state }, await this.#pauseLevels(row)), envId: row.envId };
     });
+  }
+
+  /** The spec a create would give the provider: the template, the repo's file, the user's overrides and the request, through policy. */
+  async #resolveRequest(
+    user: Principal,
+    request: { template?: string | undefined; spec?: Spec | undefined; repo?: { url: string; ref?: string | undefined } | undefined; useRepoConfig?: boolean | undefined; runtimes?: (string | RuntimeRequest)[] | undefined },
+  ) {
+    const repoSpec = request.spec ?? (request.repo && request.useRepoConfig !== false ? await this.#readRepo(user.id, request.repo) : undefined);
+    const layers = await this.templates.layers(user, request.template ?? repoSpec?.customizations?.hangar?.template);
+    const { defaults, template } = layers;
+    const requestLayer: Spec = {
+      customizations: {
+        hangar: {
+          ...(request.repo ? { repo: { url: request.repo.url, ...(request.repo.ref ? { ref: request.repo.ref } : {}) } } : {}),
+          ...(request.runtimes?.length ? { runtimes: request.runtimes.map((r) => runtimeRef(parseRuntimeRef(r))) } : {}),
+        },
+      },
+    };
+    const overrides = await this.store.getOverrides(user.id);
+    const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults, template, repo: repoSpec, user: overrides, request: requestLayer }));
+    const runtimes = this.#runtimes(resolved.spec);
+    const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes }));
+    return { layers, spec, runtimes };
+  }
+
+  /**
+   * POST /v1/specs:check: what a create would resolve, checked against one provider or every provider the
+   * caller can use, from their capabilities alone: whether each can meet it, what it cannot and why, and where
+   * it would place it. Nothing is created. Spec and policy problems are reported in `error`, not thrown.
+   */
+  async checkSpec(user: Principal, body: unknown): Promise<SpecCheckResponse> {
+    const request = parseOrThrow(SpecCheckRequest, body, "check");
+    let spec: ResolvedSpec | undefined;
+    let error: SpecCheckResponse["error"];
+    try {
+      spec = (await this.#resolveRequest(user, request)).spec;
+    } catch (cause) {
+      if (!(cause instanceof HangarError) || !["invalid_spec", "locked_field", "policy_denied", "forbidden", "unsupported_field", "not_found"].includes(cause.code)) throw cause;
+      error = { code: cause.code, message: cause.message, ...(cause.path ? { path: cause.path } : {}) };
+    }
+    const targets = request.provider === undefined ? await this.#usableProviders(user) : [await this.providers.resolve(user, request.provider)];
+    const providers = spec
+      ? await Promise.all(
+          targets.map(async (target): Promise<SpecCheckProvider> => {
+            const base = { provider: target.name, scope: target.scope };
+            let capabilities;
+            try {
+              capabilities = await this.providers.capabilities(target.client);
+            } catch (cause) {
+              return { ...base, ok: false, unsupported: [], error: HangarError.wrap(cause).message };
+            }
+            const unsupported = unmetFields(spec!, capabilities);
+            return { ...base, ok: unsupported.length === 0, unsupported, ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }) };
+          }),
+        )
+      : [];
+    const region = spec?.customizations.hangar.region;
+    const notes = region && !isPortableRegion(region) ? [{ severity: "warning" as const, text: `${region} is not a portable region (eu, us, asia, or narrowed like eu-de), so only providers that know that location run this spec.` }] : [];
+    return { ok: !error, ...(error ? { error } : {}), ...(spec ? { resolved: spec, specHash: specHash(spec) } : {}), notes, providers };
+  }
+
+  /** Every provider the caller can create on: the shared ones and their own. */
+  async #usableProviders(user: Principal) {
+    const listed = await this.providers.list(user);
+    const resolved = await Promise.all(listed.map((item) => this.providers.resolve(user, item.name).then((p) => (p.scope === item.scope ? p : undefined), () => undefined)));
+    return resolved.filter((p): p is NonNullable<typeof p> => !!p);
   }
 
   /**
@@ -590,6 +651,7 @@ export class Broker {
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),
+      context: this.#context(input.name),
     });
     if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${provider.name} returned an invalid envId ${created.envId}`);
     const at = new Date(this.#now()).toISOString();
@@ -784,6 +846,7 @@ export class Broker {
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),
+      context: this.#context(row.name),
     });
     if (created.envId !== row.envId) {
       // A provider that ignores the envId it was given: what it made is not this environment.
@@ -1078,8 +1141,7 @@ export class Broker {
         if (!(error instanceof HangarError) || out.error) throw error;
         return { ok: false, error: { code: error.code, message: error.message, path: "provider" }, unsupported: [] };
       }
-      const supported = await this.providers.supportedFields(provider.client);
-      out.unsupported = Object.keys(fields).filter((field) => !supported.includes(field));
+      out.unsupported = unmetFields(fields, await this.providers.capabilities(provider.client));
     }
     return out;
   }
@@ -1498,7 +1560,13 @@ export class Broker {
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),
+      context: this.#context(row.name),
     };
+  }
+
+  /** What an environment is told about itself (HANGAR_ENV_NAME, HANGAR_URL): its name, and the URL it reaches Hangar on. */
+  #context(name: string): { name: string; url: string } {
+    return { name, url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, "") };
   }
 
   /** The trace an environment's bootstrap continues, and where it reports (`telemetry.environmentEndpoint`). */
@@ -1575,7 +1643,7 @@ export class Broker {
     if (row.state === "deleted") return this.#toEnvironment(row, { state: "deleted" });
     const levels = await this.#pauseLevels(row);
     if (row.pause?.archived) return this.#toEnvironment(row, { state: "paused" }, levels);
-    let status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem"> & { lastActiveAt?: string };
+    let status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem" | "placement"> & { lastActiveAt?: string };
     try {
       status = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
     } catch (error) {
@@ -1605,7 +1673,7 @@ export class Broker {
 
   #toEnvironment(
     row: EnvRow,
-    status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem"> & { lastActiveAt?: string },
+    status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem" | "placement"> & { lastActiveAt?: string },
     pauseLevels: PauseDescriptor[] = [],
   ): Environment & { spec: ResolvedSpec } {
     // A busy runtime counts as activity: show the later of the broker's and the provider's clocks while it runs.
@@ -1626,6 +1694,7 @@ export class Broker {
       ...(problem ? { problem } : {}),
       ...(status.diagnostics ? { diagnostics: status.diagnostics } : {}),
       ...(recovery ? { recovery } : {}),
+      ...(status.placement && Object.keys(status.placement).length ? { placement: status.placement } : {}),
       createdAt: row.createdAt,
       lastActiveAt,
       specHash: row.specHash,

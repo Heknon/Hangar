@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PauseDescriptor, PauseLevel, PauseState } from "./pause.ts";
+import { Placement, PlacementCapabilities } from "./placement.ts";
 import { Spec } from "./spec.ts";
 import { ZoneApp, ZoneAppName, ZoneCredentials, ZoneKind, ZoneKindInfo, ZoneSize, ZoneTarget } from "./zones.ts";
 
@@ -182,6 +183,8 @@ export const Status = z.object({
   recovery: Recovery.optional(),
   /** While paused: the level, copied from its descriptor when it paused. Set by the broker. */
   pause: PauseState.optional(),
+  /** Where it actually runs: the region the provider picked, the architecture and the capacity. */
+  placement: Placement.optional(),
 });
 export type Status = z.infer<typeof Status>;
 
@@ -248,6 +251,13 @@ export const EnvironmentTelemetry = z
   .catch(undefined);
 export type EnvironmentTelemetry = z.infer<typeof EnvironmentTelemetry>;
 
+/**
+ * What the environment is told about itself (the environment contract): its name and the Hangar URL it can
+ * reach, as HANGAR_ENV_NAME and HANGAR_URL. Providers add the region they picked and pass it to inputs.json.
+ */
+export const EnvironmentContext = z.object({ name: z.string().max(64).optional(), url: z.string().max(2048).optional() });
+export type EnvironmentContext = z.infer<typeof EnvironmentContext>;
+
 /** Every provider request carries the protocol version. */
 const Req = <T extends z.ZodRawShape>(shape: T) =>
   z.object({ protocol: z.string().default(PROTOCOL), ...shape });
@@ -276,6 +286,8 @@ export const Verbs = {
         .refine((levels) => new Set(levels.map((l) => l.level)).size === levels.length, "each pause level is described once")
         .refine((levels) => levels.filter((l) => l.default).length <= 1, "at most one pause level is the default")
         .refine((levels) => levels.every((l) => l.level !== "archive"), "archive is the broker's level, added when snapshots are on"),
+      /** The regions, architectures and capacity it can place environments in; a spec asking for more is refused before create. */
+      placement: PlacementCapabilities.default({ regions: [], arch: [], capacity: ["on-demand"] }),
     }),
   },
   create: {
@@ -297,6 +309,7 @@ export const Verbs = {
       git: GitCredential.optional(),
       hangar: HangarAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
+      context: EnvironmentContext.optional(),
     }),
     response: z.object({ envId: z.string(), state: State }),
   },
@@ -308,6 +321,7 @@ export const Verbs = {
       git: GitCredential.optional(),
       hangar: HangarAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
+      context: EnvironmentContext.optional(),
     }),
     response: z.object({ state: State }),
   },

@@ -4,16 +4,18 @@ import {
   OPTIONAL_FIELDS,
   REQUIRED_FIELDS,
   type DiagnosticEvent,
+  type Capabilities,
   type Diagnostics,
   type PauseDescriptor,
+  type Placement,
   type ResolvedSpec,
   type RuntimeRequest,
   type Status,
 } from "@hangar/protocol";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { sha256 } from "@hangar/core";
-import { boundDiagnostics, defineProvider, inputsTelemetry, latest, MAX_LOG_LINES, pauseLevel, type Provider } from "@hangar/provider-kit";
+import { placementFor, sha256 } from "@hangar/core";
+import { boundDiagnostics, defineProvider, inputsContext, inputsTelemetry, latest, MAX_LOG_LINES, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { explain, logTargets, newestFirst, podSummary, toEvent, type KubeEvent } from "./diagnose.ts";
 import { parseConfig, type KubernetesConfig, type KubernetesConfigInput } from "./config.ts";
 import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";
@@ -154,6 +156,15 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     if (result.exitCode !== 0) throw new HangarError("backend_unavailable", `delivering inputs to ${envId} failed: ${result.stderr.trim()}`);
   };
 
+  const placementOf = (env: Env): { placement?: Placement } => {
+    const text = env.anchor.metadata.annotations?.[ANNOTATION.placement];
+    try {
+      return text ? { placement: JSON.parse(text) as Placement } : {};
+    } catch {
+      return {};
+    }
+  };
+
   const identity = (env: Env) => {
     const a = env.anchor.metadata.annotations ?? {};
     const json = <T>(value: string | undefined, fallback: T): T => (value ? (JSON.parse(value) as T) : fallback);
@@ -261,6 +272,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       ...(extra.diagnostics ? { diagnostics: extra.diagnostics } : {}),
       createdAt: created,
       lastActiveAt: latest(lastActiveAt(env.anchor, env.pod), extra.report?.activeAt) ?? created,
+      ...placementOf(env),
     };
   };
 
@@ -370,26 +382,35 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
   const zonesOn = config.zones.dynamic !== "off" || config.zones.fixedNamespaces.length > 0;
 
+  const capabilities = (): Capabilities => ({
+    provider: { name: "kubernetes", version: VERSION },
+    protocols: ["hangar/1"],
+    supportedFields: SUPPORTED,
+    connectKinds: ["ws"],
+    maxResources: {},
+    persistentDisk: true,
+    pause: PAUSE,
+    // One cluster: its region and the architectures its operator says its nodes have.
+    placement: { regions: config.region ? [config.region] : [], arch: config.architectures, capacity: ["on-demand"] },
+    zoneKinds: [],
+    zoneTargets: [],
+    zoneKindInfo: {},
+    ...(zonesOn ? { zoneKindInfo: { namespace: { description: "A Kubernetes namespace", apps: true, format: "Kubernetes manifests (YAML)", units: [], options: {} } }, zoneKinds: ["namespace"], zoneTargets: [...(config.zones.dynamic !== "off" ? ["dynamic" as const] : []), ...(config.zones.fixedNamespaces.length ? ["fixed" as const] : [])] } : {}),
+  });
+
   return defineProvider("kubernetes", {
-    capabilities: () => ({
-      provider: { name: "kubernetes", version: VERSION },
-      protocols: ["hangar/1"],
-      supportedFields: SUPPORTED,
-      connectKinds: ["ws"],
-      maxResources: {},
-      persistentDisk: true,
-      pause: PAUSE,
-      ...(zonesOn ? { zoneKindInfo: { namespace: { description: "A Kubernetes namespace", apps: true, format: "Kubernetes manifests (YAML)", units: [], options: {} } }, zoneKinds: ["namespace"], zoneTargets: [...(config.zones.dynamic !== "off" ? ["dynamic" as const] : []), ...(config.zones.fixedNamespaces.length ? ["fixed" as const] : [])] } : {}),
-    }),
+    capabilities,
 
     ...(zonesOn ? zoneHandlers({ kube, config, now }) : {}),
 
-    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry }) {
+    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry, context }) {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined) throw new HangarError("unsupported_field", `the kubernetes provider does not support ${field}`, { path: field });
       }
       const requested = spec as ResolvedSpec;
       if (!requested.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
+      refuseUnmet(requested, capabilities());
+      const placement = placementFor(requested, capabilities());
       // The pod ships only the components of the runtimes this request names.
       const resolved: ResolvedSpec = {
         ...requested,
@@ -407,7 +428,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const id: EnvIdentity = { envId, owner, requestId, specHash, labels, runtimes };
       const childLabels = envLabels(envId, owner);
       const trace = inputsTelemetry(telemetry);
-      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}) };
+      const about = inputsContext(context, placement);
+      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) };
 
       // The policy comes first: a claimed warm pod leaves its pool's policy the moment it is relabelled.
       await createOrKeep(paths.networkPolicies(ns), networkPolicy(envId, resolved, config, { labels: childLabels }));
@@ -427,6 +449,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const annotations: Record<string, string> = {
         [ANNOTATION.pod]: podName,
         [ANNOTATION.desired]: "running",
+        [ANNOTATION.placement]: JSON.stringify(placement),
         ...(disk ? { [ANNOTATION.disk]: disk.claimName } : {}),
         ...(disk?.subPathPrefix ? { [ANNOTATION.diskPrefix]: disk.subPathPrefix } : {}),
         ...(claimed ? { [ANNOTATION.delivery]: "exec" } : {}),
@@ -446,9 +469,10 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { envId, state: "pending" };
     },
 
-    async resume({ envId, secrets, assertion, git, hangar, telemetry }) {
+    async resume({ envId, secrets, assertion, git, hangar, telemetry, context }) {
       const env = await mustFind(envId);
-      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
+      const about = context ? inputsContext(context, placementOf(env).placement) : undefined;
+      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(about ? { context: about } : {}) };
       const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
       const inputs = JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8") || "{}") as InputsFile;
       // This start's trace replaces the create's; none at all when this call has none.
