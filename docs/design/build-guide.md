@@ -110,6 +110,9 @@ UI work is not done until it has been looked at.
   drift.
 - **Secrets:** a test pushes known secret values through every new log line, trace attribute, error
   and API response, and asserts that none come out.
+- **Personal data:** the same test pushes known personal data (email, name, username, IP address,
+  repository URL, environment name, home path) through every new log line, span and metric, and
+  asserts that none comes out raw (next.md section 13).
 - **Air gap:** the offline suite (outbound network blocked, `self-hosted` mode) still passes.
 - Real backends are exercised where the phase touches them (Docker, k3s, and the opt-in cloud e2e
   tests). Report what was run and what was skipped, and why.
