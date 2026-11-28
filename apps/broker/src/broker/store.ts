@@ -20,6 +20,8 @@ export interface EnvRow {
   envId: string;
   /** Unique per owner among live environments; a deleted one keeps its name. */
   name: string;
+  /** Names it had before a rename. */
+  formerNames?: string[] | undefined;
   providerScope: ProviderScope;
   /** The user-defined provider's owner; empty for shared providers. */
   providerOwner: string;
@@ -260,6 +262,7 @@ const jsonb = (value: unknown) => JSON.stringify(value);
 const envFrom = (r: Raw): EnvRow => ({
   envId: String(r.env_id),
   name: String(r.name),
+  formerNames: (r.former_names ?? []) as string[],
   providerScope: r.provider_scope as ProviderScope,
   providerOwner: String(r.provider_owner),
   provider: String(r.provider),
@@ -487,7 +490,9 @@ export class Store {
 
   /** Renames a live environment; `conflict` when the owner already has one by that name. */
   async rename(envId: string, name: string): Promise<void> {
-    await unique(`you already have an environment named ${name}`, () => this.db.query("update environments set name = $2 where env_id = $1 and state <> 'deleted'", [envId, name]));
+    await unique(`you already have an environment named ${name}`, () =>
+      this.db.query("update environments set former_names = former_names || to_jsonb(name), name = $2 where env_id = $1 and state <> 'deleted' and name <> $2", [envId, name]),
+    );
   }
 
   async getEnv(envId: string): Promise<EnvRow | undefined> {

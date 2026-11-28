@@ -23,6 +23,8 @@ interface Store extends TelemetryContext {
   matcher?: RegExp | undefined;
   /** Names this call knows belong to a person (the caller's, the ones in its request): kept out of its telemetry's free text. */
   personal?: Set<string>;
+  /** Names of environments in this call: matched as exact tokens of any length, so `dev` or `web` count too. */
+  names?: Set<string>;
   personalMatcher?: RegExp | undefined;
 }
 
@@ -41,7 +43,7 @@ export function withContext<T>(fields: TelemetryContext, fn: () => T): T {
       ...outer,
       ...defined(fields),
       ...(outer?.secrets ? { secrets: new Set(outer.secrets), matcher: outer.matcher } : {}),
-      ...(outer?.personal ? { personal: new Set(outer.personal), personalMatcher: outer.personalMatcher } : {}),
+      ...(outer?.personal || outer?.names ? { personal: new Set(outer.personal), names: new Set(outer.names), personalMatcher: outer.personalMatcher } : {}),
     },
     fn,
   );
@@ -100,12 +102,30 @@ export function addPersonal(values: Iterable<string | undefined>): void {
   if (!store) return;
   store.personal ??= new Set();
   for (const value of values) if (value && value.length >= 4 && !/^(env|z|snap)-[a-z0-9]+$/.test(value)) store.personal.add(value.slice(0, 256));
-  store.personalMatcher = personalMatcher(store.personal);
+  store.personalMatcher = personalMatcher(store.personal, store.names);
 }
 
-function personalMatcher(values: Set<string>): RegExp | undefined {
+/**
+ * Environment names in the current call (next.md section 1). A name is a token users chose, and a valid one
+ * can be as short as `ml`, so each is scrubbed wherever it stands alone, at any length: bounded by anything
+ * that cannot be part of a name, so `dev` goes from "dev failed" but not from "dev-server" or "devices".
+ */
+export function addEnvironmentNames(values: Iterable<string | undefined>): void {
+  const store = storage.getStore();
+  if (!store) return;
+  store.names ??= new Set();
+  for (const value of values) if (value && /^[a-z0-9][a-z0-9-]{0,38}$/.test(value)) store.names.add(value);
+  store.personalMatcher = personalMatcher(store.personal ?? new Set(), store.names);
+}
+
+function personalMatcher(values: Set<string>, names: Set<string> = new Set()): RegExp | undefined {
   const patterns = [...new Set([...values].flatMap((value) => [namePattern(value), escapeRegExp(encodeURIComponent(value))]).filter(Boolean))].sort((a, b) => b.length - a.length);
-  return patterns.length ? new RegExp(`(?<![A-Za-z0-9])(?:${patterns.join("|")})(?![A-Za-z0-9])`, "gi") : undefined;
+  const exact = [...names].map(escapeRegExp).sort((a, b) => b.length - a.length);
+  const parts = [
+    ...(patterns.length ? [`(?<![A-Za-z0-9])(?:${patterns.join("|")})(?![A-Za-z0-9])`] : []),
+    ...(exact.length ? [`(?<![A-Za-z0-9-])(?:${exact.join("|")})(?![A-Za-z0-9-])`] : []),
+  ];
+  return parts.length ? new RegExp(parts.join("|"), "gi") : undefined;
 }
 
 /** The current call's scope (its secrets and names), to scrub later what it started: a span ends after its call. */
@@ -120,7 +140,8 @@ export function withScopes<T>(scopes: readonly (Scope | undefined)[], fn: () => 
   if (stores.length <= 1) return stores[0] ? storage.run(stores[0], fn) : fn();
   const secrets = new Set(stores.flatMap((store) => [...(store.secrets ?? [])]));
   const personal = new Set(stores.flatMap((store) => [...(store.personal ?? [])]));
-  return storage.run({ ...stores[0], secrets, matcher: secretMatcher(secrets, MIN_PASSED_SECRET_LENGTH), personal, personalMatcher: personalMatcher(personal) }, fn);
+  const names = new Set(stores.flatMap((store) => [...(store.names ?? [])]));
+  return storage.run({ ...stores[0], secrets, matcher: secretMatcher(secrets, MIN_PASSED_SECRET_LENGTH), personal, names, personalMatcher: personalMatcher(personal, names) }, fn);
 }
 
 export function scopedPersonal(): RegExp | undefined {

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { addPersonal, addSecrets, withContext } from "./context.ts";
+import { addEnvironmentNames, addPersonal, addSecrets, withContext } from "./context.ts";
 import {
   deriveTelemetryKey,
   ERROR_LIMIT,
@@ -141,6 +141,17 @@ describe("redactSecrets", () => {
 });
 
 describe("scrubText", () => {
+  it("scrubs environment names as exact tokens at any length, and nothing they are only part of", () => {
+    withContext({}, () => {
+      addEnvironmentNames(["ml", "web", "snap-x", "Not A Name"]);
+      expect(scrubText("ml failed; web is paused; devices and web-server and xml stay")).toBe("[name] failed; [name] is paused; devices and web-server and xml stay");
+      // A name that is not a valid one is ignored, not turned into a pattern.
+      expect(scrubText("Not A Name")).toBe("Not A Name");
+    });
+    // Forgotten outside the call.
+    expect(scrubText("ml failed")).toBe("ml failed");
+  });
+
   it("removes every personal-data shape that can appear in an error message", () => {
     const text = [
       `mail ${LEAK_PERSONAL.email}`,

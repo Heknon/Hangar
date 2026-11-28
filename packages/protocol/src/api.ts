@@ -45,14 +45,14 @@ export type Template = z.infer<typeof Template>;
 /**
  * An environment's name: unique per owner among environments that are not deleted, addressed by others as
  * `owner/name`. Lowercase letters, digits and single hyphens, at most 39 characters, and never shaped like an
- * envId (`env-…`), so a name and an id cannot be confused.
+ * id (`env-…`, `snap-…`, `z-…`), so a name and an id cannot be confused.
  */
 export const EnvironmentName = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,38}$/, "a name is 1 to 39 lowercase letters, digits and hyphens, starting with a letter or digit")
   .refine((name) => !name.includes("--"), "a name cannot contain --")
   .refine((name) => !name.endsWith("-"), "a name cannot end with -")
-  .refine((name) => !name.startsWith("env-"), "a name cannot start with env-, which is how envIds start");
+  .refine((name) => !/^(env|snap|z)-/.test(name), "a name cannot start with env-, snap- or z-, which is how ids start");
 export type EnvironmentName = z.infer<typeof EnvironmentName>;
 
 /** PATCH /v1/environments/{id}: rename. Share links use the envId, so they keep working. */

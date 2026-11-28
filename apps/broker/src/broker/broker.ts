@@ -64,7 +64,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
-import { addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
+import { addEnvironmentNames, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -629,6 +629,10 @@ export class Broker {
     input: { name: string; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string },
   ): Promise<EnvRow> {
     const { provider, spec, runtimes, labels, requestId } = input;
+    // The name (given, generated, or carried over from a deleted environment) and labels reach the provider in
+    // this call, which may repeat them in an error: they are personal data of this call, whoever chose them.
+    addPersonal([input.name, ...Object.values(labels), ...(provider.scope === "user" ? [provider.name] : [])]);
+    addEnvironmentNames([input.name]);
     const used = await this.store.usage(user.id);
     const limits = this.policy.limits.perUser;
     if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);

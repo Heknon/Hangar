@@ -4,7 +4,7 @@ import { parse as parseYaml } from "yaml";
 import { HangarError, ProviderInput, ProviderUpdate, type Capabilities, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { addPersonal, addSecrets, withContext } from "@hangar/telemetry";
+import { addEnvironmentNames, addPersonal, addSecrets, withContext } from "@hangar/telemetry";
 import { kubeAuthFromValues, kubeClient, kubernetesProvider, OPENSHIFT_DEFAULTS, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
@@ -165,7 +165,9 @@ export class Providers {
   /** The provider an environment was created on, whoever is asking. */
   async forEnv(row: EnvRow): Promise<ProviderClient> {
     // Whatever the provider says about this environment stays clear of its owner's names in telemetry.
-    addPersonal([row.owner, row.name, row.providerOwner, ...Object.values(row.labels)]);
+    // A user-defined provider's name is the user's choice too; a shared one's is the operator's.
+    addPersonal([row.owner, row.name, ...(row.formerNames ?? []), row.providerOwner, ...(row.providerScope === "user" ? [row.provider] : []), ...Object.values(row.labels)]);
+    addEnvironmentNames([row.name, ...(row.formerNames ?? [])]);
     if (row.providerScope === "shared") {
       const client = this.shared[row.provider];
       if (!client) throw new HangarError("backend_unavailable", `provider ${row.provider} is no longer configured`);

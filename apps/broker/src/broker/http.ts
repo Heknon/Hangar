@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
-import { addContext, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
+import { addContext, addEnvironmentNames, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
@@ -38,6 +38,8 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     const record = body as Record<string, unknown>;
     const labels = record.labels && typeof record.labels === "object" ? Object.values(record.labels as Record<string, unknown>) : [];
     addPersonal([record.name, record.template, record.provider, record.username, record.author, ...labels].filter((value): value is string => typeof value === "string"));
+    // An environment's name can be as short as `ml`: scrubbed as an exact token at any length.
+    if (typeof record.name === "string") addEnvironmentNames([record.name]);
   }
   return body;
 }
@@ -490,6 +492,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       await context.with(caller, () =>
         withContext({ request_id: requestId }, () => {
           addPersonal(chosen);
+          // Any path segment may be an environment's name (`/v1/environments/ml`), however short.
+          addEnvironmentNames(chosen.filter((value): value is string => typeof value === "string"));
           // An event stream lives as long as the client watches: it gets no span, and its polls none either.
           return route.endsWith("/events")
             ? withoutTracing(() => handle(req, res))

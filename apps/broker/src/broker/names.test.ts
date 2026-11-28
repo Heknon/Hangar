@@ -28,7 +28,7 @@ const path = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponen
 describe("environment names", () => {
   it("follow the syntax: lowercase words joined by single hyphens, never shaped like an envId", () => {
     for (const ok of ["a", "my-app", "x1", "a".repeat(39), "2-fast"]) expect(EnvironmentName.safeParse(ok).success, ok).toBe(true);
-    for (const bad of ["", "-a", "a-", "a--b", "My-App", "a_b", "a".repeat(40), "env-123", "env-my-app", "a/b"]) expect(EnvironmentName.safeParse(bad).success, bad).toBe(false);
+    for (const bad of ["", "-a", "a-", "a--b", "My-App", "a_b", "a".repeat(40), "env-123", "env-my-app", "snap-1", "z-abc", "a/b"]) expect(EnvironmentName.safeParse(bad).success, bad).toBe(false);
     for (let i = 0; i < 50; i++) expect(EnvironmentName.parse(generatedName(i % 10))).toMatch(/^[a-z]+-[a-z]+(-[0-9a-f]{4})?$/);
   });
 
