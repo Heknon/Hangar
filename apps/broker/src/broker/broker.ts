@@ -675,8 +675,9 @@ export class Broker {
     return this.#view(await this.#access(user, envId));
   }
 
-  async start(user: Principal, envId: string): Promise<Environment> {
-    return this.#verb(user, "start", envId, async (row) => {
+  /** Brings a paused (or failed) environment back on its provider. */
+  async #resumePaused(user: Principal, envId: string): Promise<Environment> {
+    return this.#verb(user, "resume", envId, async (row) => {
       if (!ACTIVE.has(row.state)) {
         const used = await this.store.usage(row.owner);
         if (used.running >= this.policy.limits.perUser.running) {
@@ -687,8 +688,8 @@ export class Broker {
       // A running environment keeps its inputs (start is a no-op there), so its credential must keep working.
       const live = await provider.call("status", { envId }).then((s) => s.state, () => row.state);
       const since = new Date(this.#now()).toISOString();
-      const { state } = await provider.call("start", await this.#startRequest(row, !ACTIVE.has(live)));
-      if (!ACTIVE.has(live)) await this.store.awaitReady(envId, "start", since);
+      const { state } = await provider.call("resume", await this.#startRequest(row, !ACTIVE.has(live)));
+      if (!ACTIVE.has(live)) await this.store.awaitReady(envId, "resume", since);
       await this.store.setState(envId, state);
       await this.store.setDesired(envId, "running");
       await this.store.setRecovery(envId, undefined);
@@ -697,11 +698,11 @@ export class Broker {
     });
   }
 
-  async stop(user: Principal | "system", envId: string): Promise<Environment> {
-    return this.#verb(user, "stop", envId, async (row) => {
-      const { state } = await (await this.providers.forEnv(row)).call("stop", { envId });
+  async pause(user: Principal | "system", envId: string): Promise<Environment> {
+    return this.#verb(user, "pause", envId, async (row) => {
+      const { state } = await (await this.providers.forEnv(row)).call("pause", { envId });
       await this.store.setState(envId, state);
-      await this.store.setDesired(envId, "stopped");
+      await this.store.setDesired(envId, "paused");
       await this.store.setRecovery(envId, undefined);
       return this.#toEnvironment(row, { state });
     });
@@ -977,13 +978,13 @@ export class Broker {
   }
 
   /**
-   * POST /v1/environments/{id}:resume. A stopped environment is started. A deleted one comes back as a new
+   * POST /v1/environments/{id}:resume. A paused environment is brought back. A deleted one comes back as a new
    * environment with the same template, repo, runtimes, labels and provider, restoring its newest snapshot
    * (or `snapshot`) onto the fresh disk. Returns the environment to connect to.
    */
   async resume(user: Principal, envId: string, body: unknown): Promise<Environment> {
     const row = await this.#access(user, envId, { includeDeleted: true });
-    if (row.state !== "deleted") return this.start(user, envId);
+    if (row.state !== "deleted") return this.#resumePaused(user, envId);
     const options = (body ?? {}) as { snapshot?: unknown };
     const snapshots = await this.snapshots.list(row.envId);
     const chosen = typeof options.snapshot === "string" ? snapshots.find((s) => s.id === options.snapshot) : snapshots[0];
@@ -1072,7 +1073,7 @@ export class Broker {
    * Stop environments idle past `idleTimeout` and delete those inactive past `ttl`. Activity is the later
    * of the stored `lastActiveAt` (gateway, connect, start) and the provider's (a runtime busy with an
    * agent turn), so each candidate's provider is asked first; unreachable means skip, never act on a guess.
-   * Returns the envIds stopped or deleted.
+   * Returns the envIds paused or deleted.
    */
   async reap(): Promise<string[]> {
     const now = this.#now();
@@ -1096,7 +1097,7 @@ export class Broker {
         this.logger.warn("Reaper skipped an environment because its provider did not answer status", { env_id: row.envId, error });
         continue;
       }
-      // A stopped environment's provider only knows when it stopped; its clock runs from the last activity.
+      // A paused environment's provider only knows when it paused; its clock runs from the last activity.
       // A restart by the recovery loop resets the provider's start time; that is not user activity.
       const restartedAt = Date.parse(row.recovery?.lastAttemptAt ?? "");
       const providerActive = ACTIVE.has(reported.state) && !(Date.parse(reported.lastActiveAt) <= restartedAt + RESTART_GRACE_MS);
@@ -1112,9 +1113,9 @@ export class Broker {
           (error: unknown) => this.logger.warn("Reaper could not delete an environment; the next pass tries again", { env_id: row.envId, error }),
         );
       } else if (over(lastActiveAt, idleMs) && ACTIVE.has(reported.state)) {
-        await this.stop("system", row.envId).then(
-          () => (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "stop" })),
-          (error: unknown) => this.logger.warn("Reaper could not stop an environment; the next pass tries again", { env_id: row.envId, error }),
+        await this.pause("system", row.envId).then(
+          () => (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "pause" })),
+          (error: unknown) => this.logger.warn("Reaper could not pause an environment; the next pass tries again", { env_id: row.envId, error }),
         );
       }
     }
@@ -1139,7 +1140,7 @@ export class Broker {
   }
 
   /**
-   * Bring back environments meant to be running that went down unexpectedly: failed, stopped, or
+   * Bring back environments meant to be running that went down unexpectedly: failed, paused, or
    * degraded for a while. Retryable problems get up to four attempts with backoff; a few uncertain
    * ones get one; deterministic ones (bad config, missing image, denied) none. Returns the envIds restarted.
    */
@@ -1171,12 +1172,12 @@ export class Broker {
         await save({ ...record, degradedSince: record.degradedSince ?? at, readySince: undefined });
         continue;
       }
-      if (!degraded && reported.state !== "failed" && reported.state !== "stopped") continue;
+      if (!degraded && reported.state !== "failed" && reported.state !== "paused") continue;
       if (record.gaveUp) continue;
 
       const problem: Problem = reported.problem ?? {
         code: "environment_crashed",
-        message: reported.state === "stopped" ? "The environment stopped unexpectedly" : (reported.message?.split("\n")[0] ?? "The environment failed"),
+        message: reported.state === "paused" ? "The environment paused unexpectedly" : (reported.message?.split("\n")[0] ?? "The environment failed"),
         retryable: true,
         phase: "running",
         since: at,
@@ -1200,8 +1201,8 @@ export class Broker {
       try {
         const provider = await this.providers.forEnv(row);
         // A running container or pod that is degraded or failed in place needs a real restart.
-        if (reported.state !== "stopped") await provider.call("stop", { envId: row.envId });
-        const { state } = await provider.call("start", await this.#startRequest(row));
+        if (reported.state !== "paused") await provider.call("pause", { envId: row.envId });
+        const { state } = await provider.call("resume", await this.#startRequest(row));
         await this.store.setState(row.envId, state);
         restarted.push(row.envId);
         this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "restarted" });

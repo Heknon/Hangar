@@ -143,7 +143,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
   };
 
   const replace = (env: Environment, next: Environment) => list.set((page = { items: [] }) => ({ ...page, items: page.items.map((e) => (e.envId === env.envId ? next : e)) }));
-  const act = async (env: Environment, action: "start" | "stop" | "delete") => {
+  const act = async (env: Environment, action: "resume" | "pause" | "delete") => {
     if (action === "delete") {
       const ok = await confirm(
         `Delete ${env.envId}?`,
@@ -157,11 +157,11 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
     try {
       if (action === "delete") {
         await api.environments.remove(env.envId);
-        replace(env, { ...env, state: "stopping", phase: "deleting" });
+        replace(env, { ...env, state: "pausing", phase: "deleting" });
         toast.ok(`Deleting ${env.envId}`);
         if (envId === env.envId) navigate("/environments");
       } else {
-        replace(env, action === "start" ? await api.environments.start(env.envId) : await api.environments.stop(env.envId));
+        replace(env, action === "resume" ? await api.environments.resume(env.envId) : await api.environments.pause(env.envId));
       }
     } catch (error) {
       toast.error(error);
@@ -417,10 +417,10 @@ function EnvProblem({ env }: { env: Environment }) {
   );
 }
 
-const canStart = (env: Environment) => env.state === "stopped" || env.state === "failed";
-const canStop = (env: Environment) => env.state === "ready" || env.state === "bootstrapping" || env.state === "provisioning" || env.state === "pending";
+const canResume = (env: Environment) => env.state === "paused" || env.state === "failed";
+const canPause = (env: Environment) => env.state === "ready" || env.state === "bootstrapping" || env.state === "provisioning" || env.state === "pending";
 
-/** The row's one primary action inline (Connect, Start or Retry); the rest in the overflow menu. */
+/** The row's one primary action inline (Connect, Resume or Retry); the rest in the overflow menu. */
 function RowActions({
   env,
   busy,
@@ -431,17 +431,17 @@ function RowActions({
 }: {
   env: Environment;
   busy: string | undefined;
-  onAction: (a: "start" | "stop" | "delete") => void;
+  onAction: (a: "resume" | "pause" | "delete") => void;
   onConnect: () => void;
   onOpen: () => void;
   toast: ReturnType<typeof useToast>;
 }) {
   const menu: MenuAction[] = [
-    ...(canStop(env) ? [{ label: "Stop", onSelect: () => onAction("stop"), disabled: !!busy }] : []),
-    ...(canStart(env) ? [{ label: env.state === "failed" ? "Retry" : "Start", onSelect: () => onAction("start"), disabled: !!busy }] : []),
+    ...(canPause(env) ? [{ label: "Pause", onSelect: () => onAction("pause"), disabled: !!busy }] : []),
+    ...(canResume(env) ? [{ label: env.state === "failed" ? "Retry" : "Resume", onSelect: () => onAction("resume"), disabled: !!busy }] : []),
     { label: "Copy ID", onSelect: () => void copyText(env.envId).then((ok) => ok && toast.ok(`Copied ${env.envId}`)) },
     { label: "Open details", onSelect: onOpen },
-    { label: "Delete", onSelect: () => onAction("delete"), danger: true, disabled: env.state === "stopping" || !!busy },
+    { label: "Delete", onSelect: () => onAction("delete"), danger: true, disabled: env.state === "pausing" || !!busy },
   ];
   return (
     <div className="actions">
@@ -450,9 +450,9 @@ function RowActions({
           Connect
         </Button>
       )}
-      {canStart(env) && (
-        <Button size="sm" busy={busy === "start"} onClick={() => onAction("start")}>
-          {env.state === "failed" ? "Retry" : "Start"}
+      {canResume(env) && (
+        <Button size="sm" busy={busy === "resume"} onClick={() => onAction("resume")}>
+          {env.state === "failed" ? "Retry" : "Resume"}
         </Button>
       )}
       <OverflowMenu label={`Actions for ${env.envId}`} actions={menu} />
@@ -461,7 +461,7 @@ function RowActions({
 }
 
 /** The drawer's actions, spelled out. */
-function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy: string | undefined; onAction: (a: "start" | "stop" | "delete") => void; onConnect: () => void }) {
+function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy: string | undefined; onAction: (a: "resume" | "pause" | "delete") => void; onConnect: () => void }) {
   return (
     <div className="actions">
       {env.state === "ready" && (
@@ -469,17 +469,17 @@ function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy
           Connect
         </Button>
       )}
-      {canStart(env) && (
-        <Button size="sm" busy={busy === "start"} onClick={() => onAction("start")}>
-          {env.state === "failed" ? "Retry" : "Start"}
+      {canResume(env) && (
+        <Button size="sm" busy={busy === "resume"} onClick={() => onAction("resume")}>
+          {env.state === "failed" ? "Retry" : "Resume"}
         </Button>
       )}
-      {canStop(env) && (
-        <Button size="sm" variant="ghost" icon="stop" busy={busy === "stop"} onClick={() => onAction("stop")}>
-          Stop
+      {canPause(env) && (
+        <Button size="sm" variant="ghost" icon="stop" busy={busy === "pause"} onClick={() => onAction("pause")}>
+          Pause
         </Button>
       )}
-      <Button size="sm" variant="ghost" icon="trash" busy={busy === "delete"} disabled={env.state === "stopping"} onClick={() => onAction("delete")}>
+      <Button size="sm" variant="ghost" icon="trash" busy={busy === "delete"} disabled={env.state === "pausing"} onClick={() => onAction("delete")}>
         Delete
       </Button>
     </div>
@@ -697,7 +697,7 @@ function EnvironmentDrawer({
   envId: string | undefined;
   live: Environment | undefined;
   onClose: () => void;
-  onAction: (a: "start" | "stop" | "delete") => void;
+  onAction: (a: "resume" | "pause" | "delete") => void;
   onConnect: () => void;
   busy: string | undefined;
 }) {
@@ -773,7 +773,7 @@ function EnvironmentDrawer({
           </dl>
           {(() => {
             const ceiling = (env.spec?.customizations as { hangar?: { zones?: ZoneCeiling } } | undefined)?.hangar?.zones;
-            return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "stopped" && env.state !== "stopping"} />;
+            return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "paused" && env.state !== "pausing"} />;
           })()}
           <SnapshotsSection envId={env.envId} />
           <section>

@@ -47,8 +47,8 @@ describe.skipIf(!kubeconfig)("real cluster", () => {
         const pool = await kube.request("GET", `${paths.pods(namespace)}?labelSelector=hangar.dev%2Frole%3Dpool`);
         expect(pool.items?.length).toBeGreaterThan(0);
       } else {
-        await client.call("stop", { envId });
-        await client.call("start", { envId, secrets: { s: "w" } });
+        await client.call("pause", { envId });
+        await client.call("resume", { envId, secrets: { s: "w" } });
       }
       await client.call("delete", { envId });
     }

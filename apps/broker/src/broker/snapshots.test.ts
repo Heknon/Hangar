@@ -56,7 +56,7 @@ describe("snapshots", () => {
     const token = first!.hangar!.token;
     expect((first!.spec as { customizations: { hangar: { snapshots?: unknown } } }).customizations.hangar.snapshots).toEqual({ interval: "30m", maxSize: "1mb" });
 
-    const put = (archive: string, reason = "stop", as = token) => t.env(as)("PUT", `/v1/environment/snapshot?reason=${reason}`, Buffer.from(archive));
+    const put = (archive: string, reason = "pause", as = token) => t.env(as)("PUT", `/v1/environment/snapshot?reason=${reason}`, Buffer.from(archive));
     const one = await put("archive-1", "periodic");
     expect(one.status).toBe(201);
     expect(one.json()).toMatchObject({ envId: created.envId, owner: "alice", size: 9, reason: "periodic", id: expect.stringMatching(/^snap-/) });
@@ -75,13 +75,13 @@ describe("snapshots", () => {
 
     const listed = (await t.alice<Items<Snapshot>>("GET", `/v1/environments/${created.envId}/snapshots`)).body.items;
     expect(listed.map((s) => [s.reason, s.size])).toEqual([
-      ["stop", 13],
+      ["pause", 13],
       ["periodic", 9],
     ]);
     expect((await t.bob("GET", `/v1/environments/${created.envId}/snapshots`)).status).toBe(404);
 
     const resumable = (await t.alice<Items<{ environment: Environment; latest: Snapshot; snapshots: number; resumedAs?: string }>>("GET", "/v1/environments:resumable")).body.items;
-    expect(resumable).toMatchObject([{ environment: { envId: created.envId, state: "deleted" }, latest: { reason: "stop", size: 13 }, snapshots: 2 }]);
+    expect(resumable).toMatchObject([{ environment: { envId: created.envId, state: "deleted" }, latest: { reason: "pause", size: 13 }, snapshots: 2 }]);
     expect((await t.bob<Items<unknown>>("GET", "/v1/environments:resumable")).body.items).toEqual([]);
 
     const resumed = await t.alice<Environment>("POST", `/v1/environments/${created.envId}:resume`, {});
@@ -102,7 +102,7 @@ describe("snapshots", () => {
   it("resuming a stopped environment starts it; one without snapshots cannot be resumed once deleted", async () => {
     const t = await setup();
     const env = (await t.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
-    await t.alice("POST", `/v1/environments/${env.envId}:stop`);
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`);
     const started = await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`, {});
     expect([started.status, started.body.envId]).toEqual([202, env.envId]);
     await t.alice("DELETE", `/v1/environments/${env.envId}`);
@@ -166,7 +166,7 @@ describe("snapshots", () => {
     mkdirSync(join(home, ".t3"));
     writeFileSync(join(home, ".t3", "state.db"), "thread history");
     const { archive } = await takeSnapshot({ envId: env.envId, home, paths: ["~/.t3"], maxSize: "1mb", scratch: join(home, ".scratch") });
-    await uploadSnapshot(access, archive, "stop");
+    await uploadSnapshot(access, archive, "pause");
     await t.alice("DELETE", `/v1/environments/${env.envId}`);
 
     const resumed = (await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`, {})).body;

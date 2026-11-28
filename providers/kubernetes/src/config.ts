@@ -71,7 +71,7 @@ export const KubernetesConfig = z.strictObject({
     podSelector: { "k8s-app": "kube-dns" },
     ports: [53],
   }),
-  /** How long start waits for a stopped environment's old pod to go before creating the new one. */
+  /** How long resume waits for a paused environment's old pod to go before creating the new one. */
   suspendTimeoutSeconds: z.number().positive().default(120),
   suspendPollMs: z.number().int().positive().default(1000),
   /** Egress every environment gets regardless of network profile, e.g. the broker for forge tokens. */

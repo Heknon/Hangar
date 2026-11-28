@@ -320,12 +320,12 @@ export function mapState(info: Inspect, report: unknown, logTail: string | undef
     case "restarting":
       return { state: "bootstrapping", phase: "init" };
     case "paused":
-      return { state: "stopped", message: "container is paused" };
+      return { state: "paused", message: "container is paused" };
     case "removing":
-      return { state: "stopping" };
+      return { state: "pausing" };
     case "exited":
       // hangar-init exits 0 on SIGTERM; 143/137 are SIGTERM/SIGKILL from `docker stop`.
-      if (!s.OOMKilled && [0, 137, 143].includes(s.ExitCode)) return { state: "stopped" };
+      if (!s.OOMKilled && [0, 137, 143].includes(s.ExitCode)) return { state: "paused" };
       return {
         state: "failed",
         message: `container exited with code ${s.ExitCode}${s.OOMKilled ? " (out of memory)" : ""}${s.Error ? `: ${s.Error}` : ""}${logTail ? `\n${logTail}` : ""}`,
@@ -508,10 +508,10 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     envId: string,
     info: { owner: string; spec: Spec; runtimes: RuntimeRequest[] },
     secrets: Record<string, string>,
-    assertion: ParsedRequest<"start">["assertion"],
-    git: ParsedRequest<"start">["git"],
-    hangar: ParsedRequest<"start">["hangar"],
-    telemetry: ParsedRequest<"start">["telemetry"],
+    assertion: ParsedRequest<"resume">["assertion"],
+    git: ParsedRequest<"resume">["git"],
+    hangar: ParsedRequest<"resume">["hangar"],
+    telemetry: ParsedRequest<"resume">["telemetry"],
   ) => {
     const trace = inputsTelemetry(telemetry);
     const inputs = {
@@ -620,7 +620,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       return { envId, state: "provisioning" as const };
     },
 
-    start: async ({ envId, secrets, assertion, git, hangar, telemetry }) => {
+    resume: async ({ envId, secrets, assertion, git, hangar, telemetry }) => {
       if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
       const info = await get(envId);
       if (info.State.Status === "running") return { state: (await toStatus(info)).state };
@@ -635,14 +635,14 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       return { state: "bootstrapping" as const };
     },
 
-    stop: async ({ envId }) => {
+    pause: async ({ envId }) => {
       if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
       const inspect = await get(envId);
       // With snapshots, stopping runs one before init exits: give it the time.
       const spec = (parseJson(inspect.Config.Labels?.[LABEL.spec] ?? "") ?? {}) as Spec;
       const timeout = spec.customizations?.hangar?.snapshots ? Math.max(config.stopTimeoutSec, 40) : config.stopTimeoutSec;
       await must("docker stop", ["stop", "-t", String(timeout), containerName(config.namePrefix, envId)], { timeoutMs: (timeout + 30) * 1000 });
-      return { state: "stopped" as const };
+      return { state: "paused" as const };
     },
 
     delete: async ({ envId, keepDisk }) => {

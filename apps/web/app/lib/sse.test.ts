@@ -86,7 +86,7 @@ describe("readSse / watchEnvironment", () => {
 
   it("follows an environment until it is deleted", async () => {
     const fetchImpl: typeof fetch = async () =>
-      streamResponse([`event: status\ndata: ${JSON.stringify(env("stopping"))}\n\n`, `event: status\ndata: ${JSON.stringify(env("deleted"))}\n\n`]);
+      streamResponse([`event: status\ndata: ${JSON.stringify(env("pausing"))}\n\n`, `event: status\ndata: ${JSON.stringify(env("deleted"))}\n\n`]);
     const states: string[] = [];
     await new Promise<void>((resolve) => {
       watchEnvironment("env-1", (e) => states.push(e.state), {
@@ -95,7 +95,7 @@ describe("readSse / watchEnvironment", () => {
         onState: (s) => s === "closed" && resolve(),
       });
     });
-    expect(states).toEqual(["stopping", "deleted"]);
+    expect(states).toEqual(["pausing", "deleted"]);
   });
 
   it("stops on not_found instead of reconnecting forever", async () => {

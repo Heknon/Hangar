@@ -85,10 +85,10 @@ async function lifecycle(provider?: ProviderClient) {
   expect(claims.upstream).toMatch(/^ws:\/\//);
   expect(claims.exp! - claims.iat!).toBe(15 * 60);
 
-  expect((await t.alice<Environment>("POST", `/v1/environments/${env.envId}:stop`)).status).toBe(202);
-  await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "stopped");
-  expect((await t.alice<Environment>("POST", `/v1/environments/${env.envId}:start`)).status).toBe(202);
-  const startCall = t.provider.calls.find((c) => c.verb === "start")!.request as VerbRequest<"start">;
+  expect((await t.alice<Environment>("POST", `/v1/environments/${env.envId}:pause`)).status).toBe(202);
+  await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "paused");
+  expect((await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`)).status).toBe(202);
+  const startCall = t.provider.calls.find((c) => c.verb === "resume")!.request as VerbRequest<"resume">;
   expect(startCall.secrets).toEqual({ "gitlab-token": "glpat-secret", "hangar-git": "git-token" });
   await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "ready");
 
@@ -98,7 +98,7 @@ async function lifecycle(provider?: ProviderClient) {
   expect((await t.alice<Items<Environment>>("GET", "/v1/environments")).body.items).toEqual([]);
 
   const audit = readAudit(t.dataDir).filter((e) => e.envId === env.envId);
-  expect(audit.map((e) => `${e.action}:${e.result}`)).toEqual(["create:ok", "connect:ok", "stop:ok", "start:ok", "delete:ok"]);
+  expect(audit.map((e) => `${e.action}:${e.result}`)).toEqual(["create:ok", "connect:ok", "pause:ok", "resume:ok", "delete:ok"]);
   expect(audit.every((e) => e.user === "alice" && e.specHash === env.specHash)).toBe(true);
 }
 
@@ -208,7 +208,7 @@ describe("broker over HTTP", () => {
     for (const [method, path] of [
       ["GET", `/v1/environments/${env.envId}`],
       ["POST", `/v1/environments/${env.envId}:connect`],
-      ["POST", `/v1/environments/${env.envId}:stop`],
+      ["POST", `/v1/environments/${env.envId}:pause`],
       ["DELETE", `/v1/environments/${env.envId}`],
     ] as const) {
       const response = await t.bob(method, path);
@@ -219,7 +219,7 @@ describe("broker over HTTP", () => {
     expect((await t.bob<Items<Environment>>("GET", "/v1/environments?all=1")).body.items).toHaveLength(1);
     expect((await t.root<Items<Environment>>("GET", "/v1/environments?all=1")).body.items).toHaveLength(2);
     expect((await t.root("GET", `/v1/environments/${env.envId}`)).status).toBe(200);
-    expect(readAudit(t.dataDir).find((e) => e.user === "bob" && e.action === "stop")).toMatchObject({ envId: env.envId, result: "not_found" });
+    expect(readAudit(t.dataDir).find((e) => e.user === "bob" && e.action === "pause")).toMatchObject({ envId: env.envId, result: "not_found" });
   });
 
   it("surfaces locked_field, policy_denied, forbidden overrides and quota_exceeded with their HTTP status", async () => {
@@ -245,8 +245,8 @@ describe("broker over HTTP", () => {
     const overRunning = await t.alice("POST", "/v1/environments", {});
     expect([overRunning.status, overRunning.body.error?.code, overRunning.body.error?.retryable]).toEqual([429, "quota_exceeded", false]);
 
-    await t.alice("POST", `/v1/environments/${first.body.envId}:stop`);
-    await readEvents(`${t.url}/v1/environments/${first.body.envId}/events`, TOKENS.alice, (e) => e.state === "stopped");
+    await t.alice("POST", `/v1/environments/${first.body.envId}:pause`);
+    await readEvents(`${t.url}/v1/environments/${first.body.envId}/events`, TOKENS.alice, (e) => e.state === "paused");
     expect((await t.alice("POST", "/v1/environments", {})).status).toBe(202);
     const overTotal = await t.alice("POST", "/v1/environments", {});
     expect([overTotal.status, overTotal.body.error?.code]).toEqual([429, "quota_exceeded"]);
@@ -300,8 +300,8 @@ describe("broker over HTTP", () => {
 
     expect(await t.broker.reap()).toEqual([idle.envId]);
     expect((await t.broker.store.getEnv(busy.envId))!.lastActiveAt).toBe(new Date(clock - 20 * 60_000).toISOString());
-    expect((await t.broker.store.getEnv(forever.envId))!.state).not.toBe("stopping");
-    expect(readAudit(t.dataDir).at(-1)).toMatchObject({ user: "system", action: "stop", envId: idle.envId, result: "ok" });
+    expect((await t.broker.store.getEnv(forever.envId))!.state).not.toBe("pausing");
+    expect(readAudit(t.dataDir).at(-1)).toMatchObject({ user: "system", action: "pause", envId: idle.envId, result: "ok" });
     expect(await t.broker.reap()).toEqual([]);
   });
 
@@ -337,7 +337,7 @@ describe("broker over HTTP", () => {
     clock += 60 * 60_000;
     control.down = true;
     expect(await t.broker.reap()).toEqual([]);
-    expect((await t.broker.store.getEnv(busy.envId))!.state).not.toMatch(/^stop/);
+    expect((await t.broker.store.getEnv(busy.envId))!.state).not.toMatch(/^paus/);
     control.down = false;
     expect(await t.broker.reap()).toEqual([busy.envId]);
   });
@@ -353,11 +353,11 @@ describe("broker over HTTP", () => {
 
     clock += 3 * 60 * 60_000;
     expect((await t.broker.reap()).sort()).toEqual([gone.envId, used.envId, unreachable.envId].sort());
-    expect((await t.broker.store.getEnv(gone.envId))!.state).toMatch(/^stop/);
+    expect((await t.broker.store.getEnv(gone.envId))!.state).toMatch(/^paus/);
 
     clock += 14 * 24 * 60 * 60_000 - 3 * 60 * 60_000 + 60_000;
     // `used` restarted a day ago and ran an agent turn: the start is its last activity.
-    await t.broker.start(principal("alice"), used.envId);
+    await t.broker.resume(principal("alice"), used.envId, {});
     memory.setLastActiveAt(used.envId, new Date(clock).toISOString());
     const reaped = await (async () => {
       const inner = client.call;

@@ -24,7 +24,7 @@ import { ensureOwnedDir, ensureUser, lookupUser, type UserInfo } from "./user.ts
 import { applySnapshot, downloadSnapshot, statePaths, takeSnapshot, uploadSnapshot } from "./snapshot.ts";
 
 /** Takes a snapshot and uploads it; set once bootstrap is ready when policy enables snapshots. */
-export type Snapshotter = (reason: "stop" | "periodic" | "manual") => Promise<{ size: number }>;
+export type Snapshotter = (reason: "pause" | "periodic" | "manual") => Promise<{ size: number }>;
 
 /** Thrown after a step failure has been recorded in bootstrap.json. Its message never carries a command's output. */
 export class StepFailed extends Error {}

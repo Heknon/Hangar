@@ -181,8 +181,8 @@ describe("mapState", () => {
     ["running, no report yet", info("running"), undefined, { state: "bootstrapping", phase: "init" }],
     ["running step", info("running"), report("running", { step: "clone" }), { state: "bootstrapping", phase: "clone" }],
     ["ready", info("running"), report("ready"), { state: "ready" }],
-    ["stopped", info("exited", 0), undefined, { state: "stopped" }],
-    ["stop timeout", info("exited", 137), undefined, { state: "stopped" }],
+    ["paused", info("exited", 0), undefined, { state: "paused" }],
+    ["stop timeout", info("exited", 137), undefined, { state: "paused" }],
   ] as const)("%s", (_, inspect, bootstrap, expected) => {
     expect(mapState(inspect, bootstrap, undefined)).toEqual(expected);
   });
@@ -298,10 +298,10 @@ describe("docker provider with a fake runner", () => {
     const { client, calls } = setup();
     const secretSpec = { ...spec, customizations: { hangar: { secrets: ["llm-key"] } } };
     const { envId } = await client.call("create", { ...createRequest, spec: secretSpec, secrets: { "llm-key": "v1" } });
-    await client.call("stop", { envId });
-    expect((await client.call("status", { envId })).state).toBe("stopped");
-    await expect(client.call("start", { envId })).rejects.toMatchObject({ code: "invalid_spec", message: expect.stringContaining("start needs secrets") });
-    await client.call("start", { envId, secrets: { "llm-key": "v2" } });
+    await client.call("pause", { envId });
+    expect((await client.call("status", { envId })).state).toBe("paused");
+    await expect(client.call("resume", { envId })).rejects.toMatchObject({ code: "invalid_spec", message: expect.stringContaining("start needs secrets") });
+    await client.call("resume", { envId, secrets: { "llm-key": "v2" } });
     expect(JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!).secrets).toEqual({ "llm-key": "v2" });
   });
 
@@ -312,11 +312,11 @@ describe("docker provider with a fake runner", () => {
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
     expect(inputs().assertion).toEqual(assertion);
     expect(JSON.stringify(containers.get(`hangar-${envId}`)!.labels)).not.toContain("jwks");
-    await client.call("stop", { envId });
-    await client.call("start", { envId });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId });
     expect(inputs()).not.toHaveProperty("assertion");
-    await client.call("stop", { envId });
-    await client.call("start", { envId, assertion });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId, assertion });
     expect(inputs().assertion).toEqual(assertion);
   });
 
@@ -331,9 +331,9 @@ describe("docker provider with a fake runner", () => {
       expect(written.otlpEndpoint).toBe(telemetry.otlpEndpoint);
       const create = (await tracing.spans()).find((span) => span.name === "serve create")!;
       expect(written.traceparent).toBe(`00-${create.spanContext().traceId}-${create.spanContext().spanId}-01`);
-      await client.call("stop", { envId });
+      await client.call("pause", { envId });
       await tracing.shutdown();
-      await client.call("start", { envId });
+      await client.call("resume", { envId });
       expect(inputs()).not.toHaveProperty("telemetry");
     } finally {
       await tracing.shutdown();
@@ -346,16 +346,16 @@ describe("docker provider with a fake runner", () => {
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
     expect(inputs().hangar).toEqual({ url: "https://hangar.internal", token: "hgv_one" });
     expect(JSON.stringify(containers.get(`hangar-${envId}`)!.labels)).not.toContain("hgv_");
-    await client.call("stop", { envId });
-    await client.call("start", { envId, hangar: { url: "https://hangar.internal", token: "hgv_two" } });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId, hangar: { url: "https://hangar.internal", token: "hgv_two" } });
     expect(inputs().hangar.token).toBe("hgv_two");
   });
 
   it("start without secrets works when none are declared", async () => {
     const { client } = setup();
     const { envId } = await client.call("create", createRequest);
-    await client.call("stop", { envId });
-    expect((await client.call("start", { envId })).state).toBe("bootstrapping");
+    await client.call("pause", { envId });
+    expect((await client.call("resume", { envId })).state).toBe("bootstrapping");
   });
 
   it("deletes the container and volumes unless keepDisk, and is idempotent", async () => {
@@ -444,7 +444,7 @@ describe("docker provider with a fake runner", () => {
     expect(await client.call("status", { envId })).toMatchObject({ state: "provisioning", phase: "image", owner: "alice" });
     expect((await client.call("create", createRequest)).envId).toBe(envId);
     expect((await client.call("list", { owner: "alice" })).items).toHaveLength(1);
-    await expect(client.call("stop", { envId })).rejects.toMatchObject({ code: "conflict" });
+    await expect(client.call("pause", { envId })).rejects.toMatchObject({ code: "conflict" });
     release();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect((await client.call("status", { envId })).state).toBe("bootstrapping");

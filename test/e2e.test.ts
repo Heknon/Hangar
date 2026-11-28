@@ -165,7 +165,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
       expect(reply).toContain("hello hangar");
     }
 
-    expect(hangarJson<{ state: string }>("stop", env.envId, "--wait").state).toBe("stopped");
+    expect(hangarJson<{ state: string }>("stop", env.envId, "--wait").state).toBe("paused");
     expect(hangarJson<{ state: string }>("start", env.envId, "--wait").state).toBe("ready");
     if (useRealBundle && bridgeGateway) {
       // The restart rotated the environment's credential; the new one works.

@@ -223,8 +223,8 @@ describe("status mapping", () => {
   const anchor = (desired = "running", extra: Partial<KubeObject["metadata"]> = {}) => obj("a", { metadata: { name: "a", annotations: { "hangar.dev/desired": desired }, ...extra } });
   it("maps the desired state and the pod's status", () => {
     expect(observe(anchor(), runningPod({ conditions: [cond("PodScheduled", "True"), cond("Ready", "True")] }), false)).toEqual({ state: "ready", readBootstrap: true });
-    expect(observe(anchor("stopped"), undefined, false)).toEqual({ state: "stopped" });
-    expect(observe(anchor("stopped"), runningPod(), false)).toEqual({ state: "stopping" });
+    expect(observe(anchor("paused"), undefined, false)).toEqual({ state: "paused" });
+    expect(observe(anchor("paused"), runningPod(), false)).toEqual({ state: "pausing" });
     expect(observe(anchor(), undefined, false)).toMatchObject({ state: "failed", problem: { code: "environment_crashed", retryable: true } });
     expect(observe(anchor(), obj("p", { status: { phase: "Failed" } }), false)).toEqual({ state: "failed", message: "pod failed" });
     expect(observe(anchor(), obj("p", { metadata: { name: "p", deletionTimestamp: "2026-01-01T00:00:00Z" } }), false)).toMatchObject({ state: "pending" });
@@ -412,9 +412,9 @@ describe("provider against a fake API server", () => {
     expect(claimed).toMatch(/^hangar-pool-python-/);
     expect(anchor()["hangar.dev/disk"]).toBe(diskName(claimed));
     await untilReady(client, envId);
-    await client.call("stop", { envId });
-    expect((await client.call("status", { envId })).state).toBe("stopped");
-    await client.call("start", { envId });
+    await client.call("pause", { envId });
+    expect((await client.call("status", { envId })).state).toBe("paused");
+    await client.call("resume", { envId });
     expect(anchor()["hangar.dev/pod"]).toBe(`hangar-${envId}`);
     const restarted = fake.objects.get(`${paths.pods(NS)}/hangar-${envId}`)!;
     expect((restarted.spec as { volumes: Record<string, unknown>[] }).volumes).toContainEqual({ name: DISK, persistentVolumeClaim: { claimName: diskName(claimed) } });
@@ -447,8 +447,8 @@ describe("provider against a fake API server", () => {
     expect(endpoints).toEqual([{ runtime: "t3-server", kind: "ws", url: `http://hangar-${envId}.${NS}.svc.cluster.local:8080` }]);
     expect((fake.objects.get(`${paths.services(NS)}/hangar-${envId}`)!.spec as { selector: object }).selector).toEqual({ "hangar.dev/env-id": envId });
 
-    await client.call("stop", { envId });
-    await client.call("start", { envId, secrets: { "llm-key": "two" } });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId, secrets: { "llm-key": "two" } });
     expect(secrets()).toEqual({ "llm-key": "two" });
 
     const pvc = `${paths.pvcs(NS)}/${diskName(`hangar-${envId}`)}`;
@@ -465,7 +465,7 @@ describe("provider against a fake API server", () => {
     await untilReady(client, envId);
     fake.objects.delete(`${paths.pods(NS)}/hangar-${envId}`);
     expect(await client.call("status", { envId })).toMatchObject({ state: "failed", problem: { code: "environment_crashed", retryable: true } });
-    await client.call("start", { envId });
+    await client.call("resume", { envId });
     await untilReady(client, envId);
     await client.call("delete", { envId });
   });
@@ -501,10 +501,10 @@ describe("restart with graceful pod shutdown", () => {
     const name = `hangar-${envId}`;
     const before = pods.get(name)!.generation;
 
-    await client.call("stop", { envId });
+    await client.call("pause", { envId });
     expect(fake.objects.get(`${paths.pods(NS)}/${name}`)?.metadata.deletionTimestamp).toBeDefined();
-    expect((await client.call("status", { envId })).state).toBe("stopping");
-    await client.call("start", { envId, secrets: { "llm-key": "two" }, hangar: { ...hangar, token: "hgv_two" } });
+    expect((await client.call("status", { envId })).state).toBe("pausing");
+    await client.call("resume", { envId, secrets: { "llm-key": "two" }, hangar: { ...hangar, token: "hgv_two" } });
     expect(inputsOf(envId)).toMatchObject({ hangar: { token: "hgv_two" }, secrets: { "llm-key": "two" } });
     await untilReady(client, envId);
     expect(pods.get(name)!.generation).toBeGreaterThan(before);
@@ -517,12 +517,12 @@ describe("restart with graceful pod shutdown", () => {
     const { envId } = await client.call("create", { requestId: "traced", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, telemetry: first });
     expect(inputsOf(envId).telemetry).toEqual(first);
     await untilReady(client, envId);
-    await client.call("stop", { envId });
+    await client.call("pause", { envId });
     const second = { traceparent: "00-1bf7651916cd43dd8448eb211c80319c-c7ad6b7169203331-01" };
-    await client.call("start", { envId, secrets: { "llm-key": "one" }, telemetry: second });
+    await client.call("resume", { envId, secrets: { "llm-key": "one" }, telemetry: second });
     expect(inputsOf(envId).telemetry).toEqual(second);
-    await client.call("stop", { envId });
-    await client.call("start", { envId, secrets: { "llm-key": "one" } });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId, secrets: { "llm-key": "one" } });
     expect(inputsOf(envId)).not.toHaveProperty("telemetry");
     await client.call("delete", { envId });
   });
@@ -532,8 +532,8 @@ describe("restart with graceful pod shutdown", () => {
     const client = provider({ suspendTimeoutSeconds: 0.05 });
     const { envId } = await client.call("create", { requestId: "stuck", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" } });
     await untilReady(client, envId);
-    await client.call("stop", { envId });
-    await expect(client.call("start", { envId })).rejects.toMatchObject({ code: "backend_unavailable", retryable: true });
+    await client.call("pause", { envId });
+    await expect(client.call("resume", { envId })).rejects.toMatchObject({ code: "backend_unavailable", retryable: true });
   });
 });
 
@@ -586,12 +586,12 @@ describe("storage volumes", () => {
       code: "conflict",
       message: expect.stringContaining(`environment ${first.envId} is using it`),
     });
-    await c.call("stop", { envId: first.envId });
+    await c.call("pause", { envId: first.envId });
     const second = await c.call("create", { requestId: "home-3", owner: "alice", spec: home, specHash: "h" });
     expect(claimOf(second.envId)).toMatch(/^hangar-vol-user-home-[0-9a-f]{10}$/);
-    await expect(c.call("start", { envId: first.envId })).rejects.toMatchObject({ code: "conflict" });
+    await expect(c.call("resume", { envId: first.envId })).rejects.toMatchObject({ code: "conflict" });
     await c.call("delete", { envId: second.envId });
-    await c.call("start", { envId: first.envId });
+    await c.call("resume", { envId: first.envId });
     await c.call("delete", { envId: first.envId });
   });
 

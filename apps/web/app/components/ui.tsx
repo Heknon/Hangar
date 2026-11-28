@@ -134,8 +134,8 @@ const STATE_TONE: Record<State, string> = {
   provisioning: "progress",
   bootstrapping: "progress",
   ready: "ok",
-  stopping: "neutral",
-  stopped: "muted",
+  pausing: "neutral",
+  paused: "muted",
   failed: "bad",
   deleted: "muted",
 };

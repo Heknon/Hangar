@@ -43,12 +43,12 @@ const provider = defineProvider("leaky", {
     if (on("LEAK_STATUS_FAILED")) return { ...status, state: "failed", message: `crashed: ${JSON.stringify(status)} | ${noise}` };
     return status;
   },
-  start: async (request) => {
+  resume: async (request) => {
     if (on("LEAK_FAIL_START")) {
       logger.error("Start failed", { error: `start of ${JSON.stringify(request)} failed | ${noise}` });
       throw new HangarError("backend_unavailable", `start of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
     }
-    return inner.start(request);
+    return inner.resume(request);
   },
 });
 

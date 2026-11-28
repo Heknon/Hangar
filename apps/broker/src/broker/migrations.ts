@@ -245,6 +245,15 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   ],
   // A create or start waiting to be seen ready, for hangar_environment_ready_seconds: { since, start }.
   [`alter table environments add column ready_wait jsonb`],
+  // Pause replaces stop as the user's verb: paused, pausing, and snapshots taken as an environment pauses.
+  [
+    `alter table environments drop constraint environments_desired_state_check`,
+    `update environments set desired_state = 'paused' where desired_state = 'stopped'`,
+    `alter table environments add constraint environments_desired_state_check check (desired_state in ('running', 'paused', 'deleted'))`,
+    `update environments set state = 'paused' where state = 'stopped'`,
+    `update environments set state = 'pausing' where state = 'stopping'`,
+    `update snapshots set reason = 'pause' where reason = 'stop'`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

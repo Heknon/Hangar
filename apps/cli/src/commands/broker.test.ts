@@ -35,7 +35,7 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
   const script =
     options.script ??
     ((env: Environment) =>
-      env.state === "stopping" ? [{ state: "stopped" }] : [{ state: "provisioning", phase: "image" }, { state: "bootstrapping", phase: "runtimes" }, { state: "ready" }]);
+      env.state === "pausing" ? [{ state: "paused" }] : [{ state: "provisioning", phase: "image" }, { state: "bootstrapping", phase: "runtimes" }, { state: "ready" }]);
 
   const sse = async (req: RecordedRequest, res: ServerResponse, envId: string) => {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -118,8 +118,8 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
     if (!match || !env) return sendError(res, 404, "not_found", `environment ${match?.[1]} not found`);
     const [, envId, action, events] = match as unknown as [string, string, string | undefined, string | undefined];
     if (events) return sse(req, res, envId);
-    if (action === "start" || action === "stop") {
-      const next = { ...env, state: action === "start" ? "pending" : "stopping", phase: undefined } as Environment;
+    if (action === "resume" || action === "pause") {
+      const next = { ...env, state: action === "resume" ? "pending" : "pausing", phase: undefined } as Environment;
       envs.set(envId, next);
       pending.set(envId, script(next));
       return sendJson(res, 200, next);
@@ -268,7 +268,7 @@ describe("hangar against a broker", () => {
     expect(status.out).toMatch(/runtimes\s+t3-server/);
 
     const stopped = await cli(["stop", "env-1", "--wait"], { env });
-    expect(stopped.out).toBe("env-1  stopped\n");
+    expect(stopped.out).toBe("env-1  paused\n");
     const started = await cli(["start", "env-1", "--wait", "--json"], { env });
     expect(JSON.parse(started.out).state).toBe("ready");
 

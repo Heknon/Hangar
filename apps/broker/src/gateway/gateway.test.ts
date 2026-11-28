@@ -30,14 +30,14 @@ const runtimeServers = new Map<string, Server>();
 const memory = memoryProvider({ readyAfterMs: 0 });
 const restartable = {
   ...memory,
-  async stop(request: Parameters<typeof memory.stop>[0]) {
+  async pause(request: Parameters<typeof memory.pause>[0]) {
     const server = runtimeServers.get(request.envId);
     runtimeServers.delete(request.envId);
     if (server) {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
-    return memory.stop(request);
+    return memory.pause(request);
   },
   async connect(request: Parameters<typeof memory.connect>[0]) {
     let server = runtimeServers.get(request.envId);
@@ -273,8 +273,8 @@ describe("gateway", () => {
     const asToken = (endpoint: typeof first) => ({ authorization: `Bearer ${endpoint.kind === "ws" ? endpoint.token : ""}` });
     expect((await get(path, asToken(first))).body).toBe(JSON.stringify({ runtime: env.envId }));
 
-    await broker.broker.stop(alice, env.envId);
-    await broker.broker.start(alice, env.envId);
+    await broker.broker.pause(alice, env.envId);
+    await broker.broker.resume(alice, env.envId, {});
     const second = (await broker.broker.connect(alice, env.envId)).endpoints[0]!;
     const upstreamOf = (endpoint: typeof first) => (decodeJwt(endpoint.kind === "ws" ? endpoint.token! : "").upstream as string);
     expect(upstreamOf(second)).not.toBe(upstreamOf(first));

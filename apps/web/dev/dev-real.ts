@@ -20,7 +20,7 @@ const capture = (inner: ProviderClient): ProviderClient => ({
   async call(verb, request) {
     const response = await inner.call(verb, request);
     if (verb === "create") tokens.set((response as { envId: string }).envId, (request as VerbRequest<"create">).hangar?.token ?? "");
-    if (verb === "start" && (request as VerbRequest<"start">).hangar) tokens.set((request as VerbRequest<"start">).envId, (request as VerbRequest<"start">).hangar!.token);
+    if (verb === "resume" && (request as VerbRequest<"resume">).hangar) tokens.set((request as VerbRequest<"resume">).envId, (request as VerbRequest<"resume">).hangar!.token);
     return response;
   },
 });
@@ -111,7 +111,7 @@ await b.zones.deploy(await row(perf.envId), zone1.zoneId, { app: "checkout-api",
 await b.zones.deploy(await row(perf.envId), zone1.zoneId, { app: "loadgen", manifest: "apiVersion: batch/v1\nkind: Job\nmetadata: { name: k6-200rps }\n" }, "alice");
 await b.zones.request(await row(perf.envId), { size: { cpus: 12, memory: "16gb" }, reason: "Soak test overnight against a production-sized dataset", kind: "namespace", duration: "30h" });
 now = Date.now() - 3 * 24 * 60 * 60_000;
-for (const [i, reason] of (["periodic", "periodic", "stop"] as const).entries()) {
+for (const [i, reason] of (["periodic", "periodic", "pause"] as const).entries()) {
   now += 60 * 60_000 * (i + 1);
   await b.snapshots.upload(`Bearer ${tokens.get(old.envId)}`, reason, Buffer.concat([archive, Buffer.alloc(40_000 * (i + 1))]));
 }
@@ -132,7 +132,7 @@ if (providers.docker) {
     manifest: "services:\n  web:\n    image: mirror.gcr.io/library/busybox:1.37\n    command: [sh, -c, 'mkdir -p /w && echo ok > /w/index.html && httpd -f -p 8080 -h /w']\n  db:\n    image: mirror.gcr.io/library/busybox:1.37\n    command: [sleep, '86400']\n",
   }, "alice");
 }
-await b.stop(alice, docs.envId);
+await b.pause(alice, docs.envId);
 await b.delete(alice, old.envId);
 now = Date.now();
 

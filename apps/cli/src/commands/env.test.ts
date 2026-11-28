@@ -22,7 +22,7 @@ group("status output", () => {
     expect(describe(recovering)).toBe("env-1  bootstrapping [restarting, attempt 2 of 4]");
     const spec = { customizations: { hangar: { lifecycle: { idleTimeout: "2h", ttl: "14d" } } } };
     expect(lifecycleLine({ ...base, spec }, NOW)).toBe("stops in 1h if idle; deleted in 14d if unused");
-    expect(lifecycleLine({ ...base, state: "stopped", spec }, NOW)).toBe("deleted in 14d if unused");
+    expect(lifecycleLine({ ...base, state: "paused", spec }, NOW)).toBe("deleted in 14d if unused");
   });
 
   it("prints the problem, pod summary, events and logs", () => {

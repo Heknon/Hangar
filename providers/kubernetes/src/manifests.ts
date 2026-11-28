@@ -42,7 +42,7 @@ export const ANNOTATION = {
   disk: "hangar.dev/disk",
   /** The environment's directory on a shared volume, e.g. `envs/env-abc/`. */
   diskPrefix: "hangar.dev/disk-prefix",
-  /** `running` or `stopped`: what the last start or stop asked for. */
+  /** `running` or `paused`: what the last resume or pause asked for. */
   desired: "hangar.dev/desired",
   /** `exec` when the current pod receives inputs.json through exec (a claimed warm pod). */
   delivery: "hangar.dev/delivery",

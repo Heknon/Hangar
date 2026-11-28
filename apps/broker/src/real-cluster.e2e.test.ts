@@ -115,12 +115,12 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     expect(reached).toBe("zone-ok");
 
     // Stop: the bundle snapshots on the way down.
-    await alice("POST", `/v1/environments/${env.envId}:stop`);
+    await alice("POST", `/v1/environments/${env.envId}:pause`);
     const snapshots = await until("a stop snapshot", async () => {
       const items = (await alice<{ items: Snapshot[] }>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items;
-      return items.some((s) => s.reason === "stop") ? items : undefined;
+      return items.some((s) => s.reason === "pause") ? items : undefined;
     }, 120_000);
-    expect(snapshots[0]).toMatchObject({ reason: "stop", owner: "alice" });
+    expect(snapshots[0]).toMatchObject({ reason: "pause", owner: "alice" });
 
     // Delete: the zone goes first, with exactly its app; the team's own objects stay.
     await alice("DELETE", `/v1/environments/${env.envId}`);

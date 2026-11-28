@@ -114,7 +114,7 @@ function decodeCursor(cursor: string): [string, string] {
 const likePattern = (text: string) => `%${text.replace(/[\\%_]/g, "\\$&")}%`;
 const seconds = (duration: string | undefined) => (duration ? Math.round(parseDuration(duration) / 1000) : null);
 
-export type DesiredState = "running" | "stopped" | "deleted";
+export type DesiredState = "running" | "paused" | "deleted";
 
 /** The broker's bookkeeping for bringing an environment back after it went down unexpectedly. */
 export interface RecoveryRecord {
@@ -365,7 +365,7 @@ const KEY_CHECK = "hangar key check";
 
 export interface ReadyWait {
   since: string;
-  start: "create" | "start";
+  start: "create" | "resume";
 }
 
 /** Broker state in Postgres. Credential values, cluster credentials and the signing key are encrypted with `box`. */

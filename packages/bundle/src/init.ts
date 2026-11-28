@@ -41,7 +41,7 @@ const SNAPSHOT_ON_STOP_MS = Number(process.env.HANGAR_SNAPSHOT_TIMEOUT_MS ?? 20_
 /** On tmpfs that survives a container restart in the same pod: the traceparent a boot already used. */
 const TRACE_MARKER = join(paths.run, ".traceparent-used");
 
-const snapshot = (reason: "stop" | "periodic") => {
+const snapshot = (reason: "pause" | "periodic") => {
   if (!snapshotter) return Promise.resolve();
   const run = (inFlight ?? Promise.resolve())
     .catch(() => undefined)
@@ -62,7 +62,7 @@ async function shutdown(signal: string): Promise<void> {
   // Runtimes are down, so their state is at rest: the snapshot a resume restores.
   if (snapshotter) {
     await Promise.race([
-      snapshot("stop"),
+      snapshot("pause"),
       sleep(SNAPSHOT_ON_STOP_MS).then(() => logger.warn("Stop snapshot timed out, so the environment stops without it")),
     ]);
   }

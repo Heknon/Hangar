@@ -90,7 +90,7 @@ export function ZonesSection({ envId, ceiling, envActive }: { envId: string; cei
           {current.map((zone) => (
             <ZoneCard key={zone.zoneId} zone={zone} envId={envId} onChange={reload} />
           ))}
-          {!envActive && <p className="small text-warn">The environment is stopped: its zones are released at the next check unless kept.</p>}
+          {!envActive && <p className="small text-warn">The environment is paused: its zones are released at the next check unless kept.</p>}
         </>
       )}
       {past.length > 0 && (

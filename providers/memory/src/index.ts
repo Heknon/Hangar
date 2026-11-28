@@ -8,7 +8,7 @@ interface Record_ {
   requestId: string;
   /** When the current transition started; the visible state is derived from elapsed time. */
   since: number;
-  target: "ready" | "stopped" | "deleted";
+  target: "ready" | "paused" | "deleted";
   /** Set by `crash`; cleared by the next start or stop. */
   crash?: { state: State; phase?: string; problem: Problem };
 }
@@ -54,7 +54,7 @@ export interface MemoryProviderOptions {
 export interface MemoryTestHooks {
   setLastActiveAt(envId: string, at: string): void;
   /** Take a ready environment down as `problem` would (`degraded`: stay ready with an unhealthy runtime). */
-  crash(envId: string, problem: Problem, options?: { state?: "failed" | "stopped"; degraded?: boolean }): void;
+  crash(envId: string, problem: Problem, options?: { state?: "failed" | "paused"; degraded?: boolean }): void;
 }
 
 export function memoryProvider(options: MemoryProviderOptions = {}): Provider & MemoryTestHooks {
@@ -88,8 +88,8 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       else if (elapsed >= (readyAfter * 2) / 3) [state, phase] = ["bootstrapping", "runtimes"];
       else if (elapsed >= readyAfter / 3) [state, phase] = ["provisioning", "image"];
       else state = "pending";
-    } else if (record.target === "stopped") {
-      state = elapsed >= readyAfter / 3 ? "stopped" : "stopping";
+    } else if (record.target === "paused") {
+      state = elapsed >= readyAfter / 3 ? "paused" : "pausing";
     }
     return { ...record.status, state, ...(phase ? { phase } : {}) };
   };
@@ -207,7 +207,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       save(store);
       return { envId, state: "pending" };
     },
-    start: ({ envId }) => {
+    resume: ({ envId }) => {
       const store = load();
       const record = get(store, envId);
       const crashed = !!record.crash;
@@ -220,14 +220,14 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       save(store);
       return { state: view(record).state };
     },
-    stop: ({ envId }) => {
+    pause: ({ envId }) => {
       const store = load();
       const record = get(store, envId);
       delete record.crash;
-      if (record.target !== "stopped") {
-        record.target = "stopped";
+      if (record.target !== "paused") {
+        record.target = "paused";
         record.since = now();
-        record.status.state = "stopping";
+        record.status.state = "pausing";
       }
       save(store);
       return { state: view(record).state };

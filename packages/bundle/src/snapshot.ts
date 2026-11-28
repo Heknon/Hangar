@@ -314,7 +314,7 @@ export async function applySnapshot(archive: Buffer, options: ApplyOptions): Pro
 
 const base = (access: HangarAccess) => access.url.replace(/\/$/, "");
 
-export async function uploadSnapshot(access: HangarAccess, archive: Buffer, reason: "stop" | "periodic" | "manual", fetchImpl: typeof fetch = fetch): Promise<void> {
+export async function uploadSnapshot(access: HangarAccess, archive: Buffer, reason: "pause" | "periodic" | "manual", fetchImpl: typeof fetch = fetch): Promise<void> {
   const response = await fetchImpl(`${base(access)}/v1/environment/snapshot?reason=${reason}`, {
     method: "PUT",
     headers: { authorization: `Bearer ${access.token}`, "content-type": "application/gzip" },

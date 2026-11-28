@@ -103,8 +103,8 @@ describe("devpod provider with a fake devpod CLI", () => {
       },
     ]);
 
-    await client.call("stop", { envId });
-    await client.call("start", { envId, secrets: { "llm-key": "rotated" } });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId, secrets: { "llm-key": "rotated" } });
     await waitForState(client, envId, ["ready"], { timeoutMs: 10_000 });
     expect(fake.devpodState()[`hangar-${envId}`]!.run.inputs).toMatchObject({ secrets: { "llm-key": "rotated" } });
 

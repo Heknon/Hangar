@@ -136,14 +136,14 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
       return { ...created, envId: outerId(target.host.name, created.envId) };
     },
 
-    start: ({ envId, ...rest }) => {
+    resume: ({ envId, ...rest }) => {
       const { member, inner } = route(envId);
-      return member.docker.start({ ...rest, envId: inner });
+      return member.docker.resume({ ...rest, envId: inner });
     },
 
-    stop: ({ envId, ...rest }) => {
+    pause: ({ envId, ...rest }) => {
       const { member, inner } = route(envId);
-      return member.docker.stop({ ...rest, envId: inner });
+      return member.docker.pause({ ...rest, envId: inner });
     },
 
     delete: async ({ envId, ...rest }) => {

@@ -38,7 +38,7 @@ async function setup() {
   running.push(running_);
   const broker = running_.broker;
   const create = async (spec?: object) => (await broker.create(alice, spec ? { spec } : {})).envId;
-  const crash = (envId: string, code: ProblemCode, options: { state?: "failed" | "stopped"; degraded?: boolean } = {}) =>
+  const crash = (envId: string, code: ProblemCode, options: { state?: "failed" | "paused"; degraded?: boolean } = {}) =>
     memory.crash(envId, problem(code, `went down: ${code}`, { since: new Date(clock.now).toISOString() }), options);
   const get = (envId: string): Promise<Environment> => broker.get(alice, envId);
   const advance = (ms: number) => (clock.now += ms);
@@ -71,11 +71,11 @@ describe("recovery", () => {
     const broken = await t.create();
     t.crash(broken, "bootstrap_failed");
     const stopped = await t.create();
-    await t.broker.stop(alice, stopped);
+    await t.broker.pause(alice, stopped);
     expect(await t.broker.recover()).toEqual([]);
     expect(await t.get(broken)).toMatchObject({ state: "failed", problem: { code: "bootstrap_failed", retryable: false } });
     expect((await t.get(broken)).recovery).toBeUndefined();
-    expect((await t.get(stopped)).state).toBe("stopped");
+    expect((await t.get(stopped)).state).toBe("paused");
   });
 
   it("backs off 0 s, 30 s, 2 min, 10 min, then gives up", async () => {
@@ -94,7 +94,7 @@ describe("recovery", () => {
     t.advance(60 * MIN);
     expect(await t.broker.recover()).toEqual([]);
 
-    await t.broker.start(alice, envId);
+    await t.broker.resume(alice, envId, {});
     expect((await t.get(envId)).recovery).toBeUndefined();
   });
 

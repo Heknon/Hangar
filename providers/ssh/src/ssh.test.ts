@@ -182,9 +182,9 @@ describe("ssh provider over fake hosts", () => {
     const status = await client.call("status", { envId: b.envId });
     expect(status).toMatchObject({ envId: b.envId, state: "ready", owner: "alice" });
     const before = fakes.get("h0")!.state.calls.length;
-    await client.call("stop", { envId: b.envId });
+    await client.call("pause", { envId: b.envId });
     expect(fakes.get("h0")!.state.calls.length).toBe(before);
-    expect((await client.call("status", { envId: b.envId })).state).toBe("stopped");
+    expect((await client.call("status", { envId: b.envId })).state).toBe("paused");
 
     const { endpoints } = await client.call("connect", { envId: a.envId });
     expect(endpoints).toEqual([{ runtime: "echo", kind: "ws", url: "http://h0.lan:48080" }]);

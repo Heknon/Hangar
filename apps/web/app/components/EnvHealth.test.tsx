@@ -58,6 +58,6 @@ describe("environment health", () => {
     const deadlines = lifecycleDeadlines({ ...env, spec }, NOW);
     expect(deadlines.stops).toMatch(/^Stops in 1 hour if idle$/);
     expect(deadlines.deleted).toMatch(/^Deleted in (2 weeks|14 days) if unused$/);
-    expect(lifecycleDeadlines({ ...env, state: "stopped", spec }, NOW).stops).toBeUndefined();
+    expect(lifecycleDeadlines({ ...env, state: "paused", spec }, NOW).stops).toBeUndefined();
   });
 });

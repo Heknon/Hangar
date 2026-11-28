@@ -112,13 +112,13 @@ export async function runConformance(client: ProviderClient, options: Conformanc
     }
     await options.checkConnect?.({ endpoints });
   });
-  await step("stop releases compute", async () => {
-    await client.call("stop", { envId });
-    await waitForState(client, envId, ["stopped"], { timeoutMs });
-    await client.call("stop", { envId });
+  await step("pause releases compute", async () => {
+    await client.call("pause", { envId });
+    await waitForState(client, envId, ["paused"], { timeoutMs });
+    await client.call("pause", { envId });
   });
-  await step("start brings it back", async () => {
-    await client.call("start", { envId });
+  await step("resume brings it back", async () => {
+    await client.call("resume", { envId });
     await waitForState(client, envId, ["ready"], { timeoutMs });
   });
   await step("delete removes the environment", async () => {

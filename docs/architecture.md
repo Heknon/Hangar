@@ -156,7 +156,7 @@ A ready report with any runtime `healthy: false` (one crash-looping after it fir
 `ready` with `phase: "degraded"` and a message naming the runtimes and their last log line: the state
 stays `ready` so connect keeps working for the healthy ones. Providers read the report while ready too.
 
-**Busy signal.** The idle reaper must not stop an environment while an agent works for a user who has
+**Busy signal.** The idle reaper must not pause an environment while an agent works for a user who has
 closed their laptop. Init creates `/run/hangar/activity/` (owned by `remoteUser`) and gives every
 runtime `HANGAR_ACTIVITY_FILE=/run/hangar/activity/<runtime>`. A runtime doing work on a user's behalf
 touches that file at least every 60 s; init stats the directory every 30 s and records the newest
@@ -164,8 +164,8 @@ mtime as `activeAt` in bootstrap.json. Providers report `lastActiveAt` as the la
 start and `activeAt`. Runtimes that never touch the file count only client traffic, as before.
 
 **Persistence.** `workspaceFolder` and the user's home directory live on the environment's disk,
-which survives a stop unless the spec sets `lifecycle.persistent: false` (then the disk is wiped on
-stop). Persistence is the default because an idle stop must not destroy the workspace or a harness's
+which survives a pause unless the spec sets `lifecycle.persistent: false` (then the disk is wiped on
+pause). Persistence is the default because an idle pause must not destroy the workspace or a harness's
 state in the home directory (T3 Code's thread database, for one); `/run/hangar` is always fresh.
 
 ## Connect, the gateway and tokens
@@ -211,21 +211,21 @@ continues after the client leaves).
 **Gateway verdicts.** Responses the gateway writes itself carry `X-Hangar-Gateway` (exposed to browser
 clients through `Access-Control-Expose-Headers`): `token-rejected` on a 401 for a missing, expired,
 tampered or mismatched token, and `upstream-unavailable` on a 502 when the runtime's port does not
-answer (typically a stopped environment). A client that sees the first connects again for a fresh
-token; the second, starts the environment and connects again (a restart can change the upstream, so
+answer (typically a paused environment). A client that sees the first connects again for a fresh
+token; the second, resumes the environment and connects again (a restart can change the upstream, so
 old tokens never revive). A response without the header came from the app.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
 
 ## Lifecycle, problems and recovery
 
-`lifecycle.idleTimeout` stops an environment and `lifecycle.ttl` deletes it and its disk; both run
-from the last activity, so `idleTimeout: 2h, ttl: 14d` means "stopped 2 h after you leave, deleted 14
+`lifecycle.idleTimeout` pauses an environment and `lifecycle.ttl` deletes it and its disk; both run
+from the last activity, so `idleTimeout: 2h, ttl: 14d` means "paused 2 h after you leave, deleted 14
 days after you last used it", and `ttl` must be the longer. There is no cap from creation. Activity is
-the later of the broker's own record (gateway traffic, connect, start) and the provider's
+the later of the broker's own record (gateway traffic, connect, resume) and the provider's
 `lastActiveAt` (the busy signal). The reaper therefore asks the provider's `status` for each candidate
 before acting, persists the newer time, and skips the environment when the provider does not answer:
-it never stops or deletes on missing information. Policy can default and cap both durations; the
+it never pauses or deletes on missing information. Policy can default and cap both durations; the
 resolved spec shows the effective values.
 
 Unhealthy environments carry two things. `problem` is provider-neutral and stable: a code from a fixed
@@ -252,17 +252,17 @@ Harnesses should branch on `problem.code`, never on messages or diagnostics. The
 | `unknown` | nothing more specific applies | no (one restart is tried) |
 
 **Recovery.** The broker records what the user asked for (`desiredState`: running after create and
-start, stopped after stop or an idle stop, deleted). Every 15 s it checks environments meant to run;
-one that reports `failed`, `stopped`, or `degraded` for over 90 s is restarted (stop then start, with
+resume, paused after a pause or an idle pause, deleted). Every 15 s it checks environments meant to run;
+one that reports `failed`, `paused`, or `degraded` for over 90 s is restarted (pause then resume, with
 secrets re-resolved), at 0 s, 30 s, 2 min and 10 min after it was first seen down. Retryable problems
 get four attempts, `out_of_memory`, `environment_crashed` and `unknown` at least one, and deterministic
 ones (`bootstrap_failed`, `image_unavailable`, `admission_denied`, `quota_exceeded`, `out_of_disk`)
 none: the next attempt would fail the same way. Fifteen minutes of healthy `ready` resets the count;
 after the last attempt the environment shows `failed` with "gave up". `recovery` on the environment
 shows the attempt, and `problem` the cause, while it comes back. Restarts are not user activity, the
-reaper leaves an environment alone mid-recovery, and an environment the user stopped is never
+reaper leaves an environment alone mid-recovery, and an environment the user paused is never
 recovered. Recovery lives in the broker rather than in providers because only the broker knows intent. A restart
-is a provider `stop` then `start`; the kubernetes provider's `start` waits for the old pod to be gone
+is a provider `pause` then `resume`; the kubernetes provider's `resume` waits for the old pod to be gone
 before creating the new one, so the new pod mounts the disk alone and reads fresh inputs.
 
 ## The kubernetes provider
@@ -274,8 +274,8 @@ it needs, and the broker's provider test checks each one with an access review.
 
 | Object | Name | Lives |
 | --- | --- | --- |
-| Secret (the **anchor**) | `hangar-<envId>-inputs` | create → delete. Holds inputs.json, the identity, and annotations naming the environment's pod and disk and its desired state (`running`/`stopped`). |
-| Pod | `hangar-<envId>`, or a claimed warm pod's own name | start → stop. A bare pod: stop deletes it, start creates a new one. |
+| Secret (the **anchor**) | `hangar-<envId>-inputs` | create → delete. Holds inputs.json, the identity, and annotations naming the environment's pod and disk and its desired state (`running`/`paused`). |
+| Pod | `hangar-<envId>`, or a claimed warm pod's own name | resume → pause. A bare pod: pause deletes it, resume creates a new one. |
 | PersistentVolumeClaim | `<pod>-disk` | create → delete, unless `persistent: false` (then an emptyDir). `keepDisk` detaches it instead of deleting it. |
 | NetworkPolicy | `hangar-<envId>` | create → delete. Default deny: DNS, the broker, the network profile, and the gateway in. |
 | Service | `hangar-<envId>` | first connect → delete. |
@@ -291,8 +291,8 @@ per template and pod shape, each with its own disk when the template is persiste
 NetworkPolicy. A create claims the oldest ready one by relabelling the pod and its disk, a patch that
 carries the pod's `resourceVersion` so two creates cannot win the same pod; the environment's own
 NetworkPolicy is written first, so the pod is never unselected. Inputs reach a claimed pod through
-`exec`. A miss (no ready pod) falls back to a cold pod, and every create tops the pool up. A stopped
-warm environment restarts as an ordinary pod on the same disk.
+`exec`. A miss (no ready pod) falls back to a cold pod, and every create tops the pool up. A paused
+warm environment resumes as an ordinary pod on the same disk.
 
 ## Storage volumes
 
@@ -327,8 +327,8 @@ manifest's `state` (t3-server: `~/.t3`), the session directories of the spec's a
 committed onto HEAD through a temporary index (the user's index, branches and refs are untouched), plus
 every commit not on a remote. Links and devices are skipped; an archive over `maxSize` is not taken.
 
-**When.** On every stop: init stops the runtimes first, so their state is at rest, then uploads within
-20 s (providers allow 40 s to stop when snapshots are on). And every `interval` while the environment
+**When.** On every pause: init stops the runtimes first, so their state is at rest, then uploads within
+20 s (providers allow 40 s to pause when snapshots are on). And every `interval` while the environment
 saw activity since the last one, so a crash loses little and idle environments cost nothing.
 
 **Where.** The bundle uploads with the environment's own credential (`PUT /v1/environment/snapshot`),
@@ -340,7 +340,7 @@ The reaper deletes snapshots older than `retention` of environments that no long
 environment leaves its credential able to do one thing, upload the snapshot taken as it shuts down; it
 reads no forge tokens.
 
-**Resume.** `POST /v1/environments/{id}:resume` starts a stopped environment. For a deleted one it
+**Resume.** `POST /v1/environments/{id}:resume` brings a paused environment back. For a deleted one it
 creates a new environment with the same template, repo, runtimes, labels and provider, restoring the
 newest snapshot (or `{ "snapshot": "<id>" }`); the request is idempotent. `restoreFrom` on create does
 the same for any of the user's snapshots. Bootstrap's `restore` step runs on a fresh disk only, after
@@ -369,7 +369,7 @@ same rules: within limits immediately, beyond them for an approver, for exactly 
 `duration` up front gets long work approved before it starts.
 
 **Lifetime.** A zone follows its environment: deleting the environment releases its zones first, and an
-environment that is no longer meant to run (stopped by the user or the idle reaper) releases them,
+environment that is no longer meant to run (paused by the user or the idle reaper) releases them,
 except zones `touch`ed to outlive it for an unattended job. `maxLifetime` is a checkpoint, not a
 kill: `agentResponse` before it the zone enters `checkpoint` and the agent must `extend` (granted
 within `maxLifetime` from creation, otherwise sent to an approver on the approver's clock,
@@ -678,7 +678,7 @@ otherwise the SDK is not even loaded and spans cost nothing. W3C context is alwa
 | Client to broker, client to gateway | `traceparent` header; a client's `tracestate` is dropped at the edge, never exported or passed on |
 | Broker to a CLI provider | `TRACEPARENT` env var (never inherited from the broker's own env) |
 | Broker to an HTTP provider (`--serve`) | headers |
-| Provider to the environment | `telemetry` in create and start, written to inputs.json with the provider's own span as the parent |
+| Provider to the environment | `telemetry` in create and resume, written to inputs.json with the provider's own span as the parent |
 | Gateway to the app | `traceparent` header (the gateway's span) |
 
 Spans: every API request (with a request id, also returned as `x-request-id`), each Postgres query and
@@ -699,7 +699,7 @@ fails at startup. The broker: `hangar_http_request_duration_seconds` (route, met
 `hangar_provider_request_duration_seconds` (provider, verb, code), `hangar_environments` and `hangar_zones`
 (counted in Postgres every 30 s, untraced, one refresh at a time, on the probe pool described under Health, so
 a scrape never waits on the database; every replica reports the same totals, so take the max),
-`hangar_environment_ready_seconds` (from just before the provider's create or start, recorded in the
+`hangar_environment_ready_seconds` (from just before the provider's create or resume, recorded in the
 environment's row, until first seen ready, by whichever replica sees it; a wait not seen within an hour
 records nothing, and the reaper clears it),
 `hangar_recovery_attempts_total` (problem, result), `hangar_reaper_actions_total`, `hangar_snapshot_size_bytes`,

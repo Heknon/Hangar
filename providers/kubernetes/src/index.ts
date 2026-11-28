@@ -431,7 +431,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { envId, state: "pending" };
     },
 
-    async start({ envId, secrets, assertion, git, hangar, telemetry }) {
+    async resume({ envId, secrets, assertion, git, hangar, telemetry }) {
       const env = await mustFind(envId);
       const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
       const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
@@ -442,7 +442,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         const { telemetry: _, ...kept } = inputs;
         await kube.request("PATCH", path, { data: { "inputs.json": Buffer.from(JSON.stringify({ ...kept, ...fresh, ...(trace ? { telemetry: trace } : {}) })).toString("base64") } }, MERGE);
       }
-      const running = env.pod && !env.pod.metadata.deletionTimestamp && !isPodDone(env.pod) && env.anchor.metadata.annotations?.[ANNOTATION.desired] !== "stopped";
+      const running = env.pod && !env.pod.metadata.deletionTimestamp && !isPodDone(env.pod) && env.anchor.metadata.annotations?.[ANNOTATION.desired] !== "paused";
       if (!running) {
         // A finished pod, or one still shutting down after a stop: it goes first, so the new pod reads fresh inputs.
         if (env.pod && !env.pod.metadata.deletionTimestamp) await remove(`${paths.pods(ns)}/${env.podName}`);
@@ -457,9 +457,9 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { state: (await status(envId)).state };
     },
 
-    async stop({ envId }) {
+    async pause({ envId }) {
       const env = await mustFind(envId);
-      await annotate(envId, { [ANNOTATION.desired]: "stopped" });
+      await annotate(envId, { [ANNOTATION.desired]: "paused" });
       if (env.pod) await remove(`${paths.pods(ns)}/${env.podName}`);
       return { state: (await status(envId)).state };
     },

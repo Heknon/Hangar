@@ -36,8 +36,8 @@ export const State = z.enum([
   "provisioning",
   "bootstrapping",
   "ready",
-  "stopping",
-  "stopped",
+  "pausing",
+  "paused",
   "failed",
   "deleted",
 ]);
@@ -285,7 +285,7 @@ export const Verbs = {
     }),
     response: z.object({ envId: z.string(), state: State }),
   },
-  start: {
+  resume: {
     request: Req({
       envId: z.string(),
       secrets: z.record(z.string(), z.string()).optional(),
@@ -296,7 +296,7 @@ export const Verbs = {
     }),
     response: z.object({ state: State }),
   },
-  stop: {
+  pause: {
     request: Req({ envId: z.string() }),
     response: z.object({ state: State }),
   },
@@ -372,7 +372,7 @@ export const Verbs = {
 } as const;
 
 /** Verbs every provider implements; the zone verbs are optional (`capabilities.zoneKinds` says which a provider has). */
-export const CORE_VERBS = ["capabilities", "create", "start", "stop", "delete", "status", "connect", "list"] as const;
+export const CORE_VERBS = ["capabilities", "create", "resume", "pause", "delete", "status", "connect", "list"] as const;
 export const ZONE_VERBS = ["zoneCreate", "zoneResize", "zoneDelete", "zoneStatus", "zoneCredentials", "zoneDeploy", "zoneApps", "zoneRemoveApp", "zoneLogs"] as const;
 export type ZoneVerb = (typeof ZONE_VERBS)[number];
 

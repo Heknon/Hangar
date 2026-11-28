@@ -84,7 +84,7 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|resume|recreate)|\/(events|snapshots))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate)|\/(events|snapshots))?$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
@@ -383,8 +383,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const events = sub === "events" ? sub : undefined;
       if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
       if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
-      if (method === "POST" && action === "start") return sendJson(res, 202, await broker.start(user, envId));
-      if (method === "POST" && action === "stop") return sendJson(res, 202, await broker.stop(user, envId));
+      if (method === "POST" && action === "pause") return sendJson(res, 202, await broker.pause(user, envId));
       if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId));
       if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
       if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);

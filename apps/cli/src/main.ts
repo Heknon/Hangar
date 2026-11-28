@@ -26,8 +26,8 @@ Environments
   list                 list environments (--state, --label, --search, --deleted, …)
   status <id>          show one environment
   events <id>          stream status changes
-  start <id>           start a stopped environment
-  stop <id>            stop an environment (keeps its disk)
+  start <id>           resume a paused environment
+  stop <id>            pause an environment (keeps its disk)
   delete <id>          delete an environment
   recreate <id>        a new environment from a recently deleted one
   connect <id>         print endpoints; --ssh to open a shell, --open for a browser

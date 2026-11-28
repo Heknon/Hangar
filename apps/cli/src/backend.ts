@@ -83,8 +83,8 @@ export function brokerBackend(client: BrokerClient): Backend {
     list: (input) => client.json(Page, "GET", `/v1/environments${environmentsQueryString(input)}`),
     recreate: (envId) => client.json(OneEnvironment, "POST", envPath(envId, ":recreate")),
     status,
-    start: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":start"))),
-    stop: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":stop"))),
+    start: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":resume"))),
+    stop: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":pause"))),
     delete: async (envId, keepDisk) => void (await client.json(z.unknown(), "DELETE", envPath(envId), { query: { keepDisk: keepDisk ? "1" : undefined } })),
     connect: (envId) => client.json(ConnectResponse, "POST", envPath(envId, ":connect")),
     async follow(envId, done, timeoutMs) {
@@ -170,8 +170,8 @@ export function directBackend(options: DirectOptions): Backend {
       throw new UsageError("recreate needs a broker: direct mode keeps no record of deleted environments");
     },
     status,
-    start: async (envId) => void (await client.call("start", { envId })),
-    stop: async (envId) => void (await client.call("stop", { envId })),
+    start: async (envId) => void (await client.call("resume", { envId })),
+    stop: async (envId) => void (await client.call("pause", { envId })),
     delete: async (envId, keepDisk) => void (await client.call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) })),
     connect: (envId) => client.call("connect", { envId }),
     async follow(envId, done, timeoutMs) {

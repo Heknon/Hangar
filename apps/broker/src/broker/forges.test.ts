@@ -144,7 +144,7 @@ async function setup(options: { policy?: Policy } = {}) {
     const response = await fetch(`${t.url}/v1/environment/forge-tokens`, { headers: { authorization: `Bearer ${token}` } });
     return { status: response.status, body: (await response.json()) as Items<EnvironmentForgeToken> & { error?: { code: string } } };
   };
-  const hangarOf = (verb: "create" | "start", index = -1) => (provider.calls.filter((c) => c.verb === verb).at(index)!.request as VerbRequest<"create">).hangar!;
+  const hangarOf = (verb: "create" | "resume", index = -1) => (provider.calls.filter((c) => c.verb === verb).at(index)!.request as VerbRequest<"create">).hangar!;
   return { ...t, gitlab, github, clock, provider, repoReader, alice, bob, start, callback, connect, forges, envTokens, hangarOf };
 }
 
@@ -285,13 +285,13 @@ describe("environment forge tokens", () => {
     expect((await t.alice("GET", "/v1/environments")).status).toBe(200);
     expect((await t.as(created.token)("GET", "/v1/environments")).status).toBe(401);
 
-    await t.alice("POST", `/v1/environments/${env.envId}:start`);
-    expect(t.provider.calls.filter((c) => c.verb === "start").at(-1)!.request).not.toHaveProperty("hangar");
+    await t.alice("POST", `/v1/environments/${env.envId}:resume`);
+    expect(t.provider.calls.filter((c) => c.verb === "resume").at(-1)!.request).not.toHaveProperty("hangar");
     expect((await t.envTokens(created.token)).status).toBe(200);
 
-    await t.alice("POST", `/v1/environments/${env.envId}:stop`);
-    await t.alice("POST", `/v1/environments/${env.envId}:start`);
-    const rotated = t.hangarOf("start");
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`);
+    await t.alice("POST", `/v1/environments/${env.envId}:resume`);
+    const rotated = t.hangarOf("resume");
     expect(rotated.token).not.toBe(created.token);
     expect((await t.envTokens(created.token)).status).toBe(401);
     expect((await t.envTokens(rotated.token)).body.items).toHaveLength(2);

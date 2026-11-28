@@ -185,7 +185,7 @@ export const listUsage = `usage: hangar list [options]
 
 List your environments and those shared with you, newest first.
 
-  --state <s,…>       only these states (ready, stopped, failed, …)
+  --state <s,…>       only these states (ready, paused, failed, …)
   --template <name>   only environments from this template
   --provider <name>   only environments on this provider
   --label <k=v>       only environments with this label (repeatable)
@@ -317,7 +317,7 @@ export async function lifecycle(verb: "start" | "stop", argv: string[], ctx: Ctx
   const [envId] = positionals(rest, ["envId"], usage);
   const timeoutMs = parseSeconds(values.timeout, 600, "timeout");
   await backend[verb](envId!);
-  const env = values.wait ? await waitFor(ctx, backend, envId!, [verb === "start" ? "ready" : "stopped"], timeoutMs) : await backend.status(envId!);
+  const env = values.wait ? await waitFor(ctx, backend, envId!, [verb === "start" ? "ready" : "paused"], timeoutMs) : await backend.status(envId!);
   ctx.out(values.json ? json(env) : `${describe(env)}\n`);
   return 0;
 }

@@ -107,7 +107,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       throw new HangarError("backend_unavailable", `devpod status failed: ${lastLines(result.stderr)}`);
     }
     const state = (JSON.parse(result.stdout) as { state?: string }).state;
-    if (state === "Stopped") return { state: "stopped" };
+    if (state === "Stopped") return { state: "paused" };
     if (state === "Busy") return { state: "provisioning", phase: "devpod" };
     if (state !== "Running") {
       return { state: "failed", message: `DevPod reports the workspace as ${state ?? "unknown"}`, problem: problem("environment_crashed", `DevPod reports the workspace as ${state ?? "unknown"}`, { detail: state }) };
@@ -184,7 +184,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       return { envId, state: "pending" };
     },
 
-    async start({ envId, secrets, hangar, telemetry }) {
+    async resume({ envId, secrets, hangar, telemetry }) {
       const sidecar = mustSidecar(envId);
       const current = await observe(envId);
       if (current.state === "ready" || current.state === "bootstrapping" || current.state === "provisioning") return { state: current.state };
@@ -193,7 +193,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       return { state: "provisioning" };
     },
 
-    async stop({ envId }) {
+    async pause({ envId }) {
       mustSidecar(envId);
       const op = opOf(envId);
       if (running(op)) throw new HangarError("conflict", `environment ${envId} is still starting`);

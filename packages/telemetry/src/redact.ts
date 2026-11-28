@@ -318,7 +318,7 @@ export const TELEMETRY_FIELDS: Readonly<Record<string, Rule>> = {
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 /** A label: one word of code-chosen text (`invalid_spec`, `user:kubernetes`, `bootstrap`), never a sentence. */
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,47}$/;
-/** A route template: `/v1/environments/{id}:start`, or `ui`, `unmatched`. */
+/** A route template: `/v1/environments/{id}:pause`, or `ui`, `unmatched`. */
 const ROUTE = /^(?:ui|unmatched|(?:\/[A-Za-z0-9_.:{}-]{1,48}){1,10})$/;
 export const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"]);
 
