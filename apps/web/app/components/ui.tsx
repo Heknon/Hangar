@@ -182,9 +182,23 @@ export function Callout({ tone = "info", title, children }: { tone?: "info" | "w
   );
 }
 
+/** What failed, by the error's code: never a bare "something went wrong". */
+const ERROR_TITLES: Record<string, string> = {
+  network: "Can't reach the broker",
+  backend_unavailable: "The broker can't reach a backend it needs",
+  unauthorized: "Your session ended",
+  forbidden: "You don't have access to this",
+  not_found: "Not found",
+  quota_exceeded: "A limit was reached",
+  internal: "The broker failed to answer",
+};
+function errorTitle(error: unknown): string {
+  return (isApiError(error) && ERROR_TITLES[error.code]) || "The request failed";
+}
+
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   return (
-    <Callout tone="bad" title={isApiError(error) && error.code === "network" ? "Can't reach the broker" : "Something went wrong"}>
+    <Callout tone="bad" title={errorTitle(error)}>
       <p>{describeError(error)}</p>
       {onRetry && (
         <Button size="sm" icon="refresh" onClick={onRetry}>
@@ -195,12 +209,25 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
   );
 }
 
+/** A wait that says what it waits for, and after three seconds for how long. */
 export function Loading({ label = "Loading" }: { label?: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
   return (
     <div className="loading" role="status" aria-live="polite">
       <span className="skeleton" />
       <span className="skeleton short" />
-      <span className="sr-only">{label}…</span>
+      {seconds >= 3 ? (
+        <span className="muted small">
+          {label}, {seconds} s
+        </span>
+      ) : (
+        <span className="sr-only">{label}…</span>
+      )}
     </div>
   );
 }
