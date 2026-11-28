@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -17,6 +17,9 @@ const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0
 if (!dockerOk) console.warn("skipping bundle Docker integration tests: `docker info` failed");
 
 const packageRoot = join(import.meta.dirname, "..");
+// Built apart from packages/bundle/dist, which a developer's own environments may be using.
+const bundleOut = mkdtempSync(join(tmpdir(), "hangar-test-bundle-"));
+const bundleRoot = join(bundleOut, "opt", "hangar");
 const prefix = `hangar-test-bundle-${process.pid}`;
 const containers: string[] = [];
 const networks: string[] = [];
@@ -28,7 +31,7 @@ function runContainer(name: string, extra: string[] = [], image = IMAGE): string
   containers.push(name);
   docker([
     "run", "-d", "--name", name, "-p", "127.0.0.1::8080",
-    "-v", `${join(packageRoot, "dist", "opt", "hangar")}:/opt/hangar:ro`,
+    "-v", `${bundleRoot}:/opt/hangar:ro`,
     "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`,
     "--tmpfs", "/run/hangar",
     ...extra,
@@ -146,13 +149,14 @@ const inputs = {
 
 describe.skipIf(!dockerOk)("bundle in Docker", () => {
   beforeAll(async () => {
-    await buildBundle({ forgeClis: true, agents: [], t3: false });
+    await buildBundle({ forgeClis: true, agents: [], t3: false, outDir: bundleOut });
   }, 300_000);
   afterAll(() => {
     for (const name of containers) spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
     for (const name of networks) spawnSync("docker", ["network", "rm", name], { stdio: "ignore" });
     for (const id of docker(["ps", "-aq", "--filter", `name=${prefix}-p-`]).split("\n").filter(Boolean)) spawnSync("docker", ["rm", "-f", id], { stdio: "ignore" });
     for (const v of docker(["volume", "ls", "-q", "--filter", `name=${prefix}-p-`]).split("\n").filter(Boolean)) spawnSync("docker", ["volume", "rm", "-f", v], { stdio: "ignore" });
+    rmSync(bundleOut, { recursive: true, force: true });
   });
 
   it("bootstraps, serves the echo runtime, stops fast and skips postCreate on restart", async () => {
@@ -203,10 +207,10 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     docker([
       "run", "-d", "--name", forge, "--network", network,
       "--network-alias", "github.test", "--network-alias", "gitlab.test", "--network-alias", "hangar.test",
-      "-v", `${join(packageRoot, "dist", "opt", "hangar")}:/opt/hangar:ro`,
+      "-v", `${bundleRoot}:/opt/hangar:ro`,
       "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`,
       "-v", `${certs}:/certs:ro`,
-      "--entrypoint", "/opt/hangar/bin/node", SCM, "/opt/hangar-fixtures/forge/fake-forge.ts",
+      "--entrypoint", "/opt/hangar/components/node/bin/node", SCM, "/opt/hangar-fixtures/forge/fake-forge.ts",
     ]);
     for (let i = 0; !docker(["logs", forge]).includes("fake forge ready"); i++) {
       if (i > 100) throw new Error(`the fake forge did not start:\n${docker(["logs", forge])}`);
@@ -255,8 +259,8 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     containers.push(server);
     docker([
       "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test", "--network-alias", "hangar.test",
-      "-v", `${join(packageRoot, "dist", "opt", "hangar")}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certs}:/certs:ro`,
-      "--entrypoint", "/opt/hangar/bin/node", IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
+      "-v", `${bundleRoot}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certs}:/certs:ro`,
+      "--entrypoint", "/opt/hangar/components/node/bin/node", IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
     ]);
     for (let i = 0; !docker(["logs", server]).includes("fake artifactory ready"); i++) {
       if (i > 100) throw new Error(`the fake Artifactory did not start:\n${docker(["logs", server])}`);
@@ -363,8 +367,8 @@ artifactory:
     containers.push(server);
     docker([
       "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test",
-      "-v", `${join(packageRoot, "dist", "opt", "hangar")}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certificates(["artifactory.test"])}:/certs:ro`,
-      "--entrypoint", "/opt/hangar/bin/node", IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
+      "-v", `${bundleRoot}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certificates(["artifactory.test"])}:/certs:ro`,
+      "--entrypoint", "/opt/hangar/components/node/bin/node", IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
     ]);
     for (let i = 0; !docker(["logs", server]).includes("fake artifactory ready"); i++) {
       if (i > 100) throw new Error(`the fake Artifactory did not start:\n${docker(["logs", server])}`);
@@ -372,7 +376,7 @@ artifactory:
     }
     const rocky = `${prefix}-rpm-rocky`;
     containers.push(rocky);
-    docker(["run", "-d", "--name", rocky, "--network", network, "-v", `${join(packageRoot, "dist", "opt", "hangar")}:/opt/hangar:ro`, "--tmpfs", "/run/hangar", "--entrypoint", "sleep", "mirror.gcr.io/library/rockylinux:9", "infinity"]);
+    docker(["run", "-d", "--name", rocky, "--network", network, "-v", `${bundleRoot}:/opt/hangar:ro`, "--tmpfs", "/run/hangar", "--entrypoint", "sleep", "mirror.gcr.io/library/rockylinux:9", "infinity"]);
     const url = "http://artifactory.test/artifactory";
     const config = { url, ecosystems: { rpm: { default: { "rocky-9": "rhel9-baseos" } } }, ca: false, osPackages: { state: "allowed", reason: "allowed: you are root", sudo: "" }, user: { name: "root", uid: 0, gid: 0, home: "/root" } };
     docker(["exec", "-i", rocky, "sh", "-c", "mkdir -p /run/hangar/pkg && cat > /run/hangar/pkg/config.json"], JSON.stringify(config));
@@ -405,7 +409,7 @@ artifactory:
   }, 60_000);
 
   it("records a busy runtime's activity in bootstrap.json and the docker provider's lastActiveAt, and reports a crashed runtime as degraded", async () => {
-    const client = inProcessClient(dockerProvider({ bundleDir: join(packageRoot, "dist", "opt", "hangar"), namePrefix: `${prefix}-p` }, { log: () => {} }));
+    const client = inProcessClient(dockerProvider({ bundleDir: bundleRoot, namePrefix: `${prefix}-p` }, { log: () => {} }));
     const spec = { image: IMAGE, containerEnv: { HANGAR_ACTIVITY_POLL_MS: "300" }, customizations: { hangar: {} } };
     const { envId } = await client.call("create", { requestId: "activity", owner: "alice", spec, specHash: "h", runtimes: [{ name: "echo" }] });
     const name = `${prefix}-p-${envId}`;

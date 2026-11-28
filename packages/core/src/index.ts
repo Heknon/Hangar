@@ -1,3 +1,4 @@
+export * from "./components.ts";
 export * from "./instructions.ts";
 export * from "./parse.ts";
 export * from "./policy.ts";

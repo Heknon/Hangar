@@ -304,6 +304,23 @@ describe("tool configs", () => {
   });
 });
 
+describe("hangar-pkg doctor's tools", () => {
+  it("shows where bootstrap took each tool from, with or without Artifactory", async () => {
+    const paths = pkgPaths(join(temp(), "pkg"));
+    const report = join(temp(), "bootstrap.json");
+    writeFileSync(report, JSON.stringify({ state: "ready", updatedAt: "x", components: [{ name: "python", source: "image", version: "3.12.3", path: "/usr/local/bin/python3" }, { name: "uv", source: "bundle", version: "0.13.10", path: "/opt/hangar/components/uv/bin/uv" }] }));
+    const out: string[] = [];
+    const io = { out: (t: string) => out.push(t), err: (t: string) => out.push(t), paths, report, isRoot: false };
+    expect(await main(["doctor"], io)).toBe(0);
+    expect(out.join("\n")).toMatch(/python\s+image\s+3\.12\.3\s+\/usr\/local\/bin\/python3/);
+    expect(out.join("\n")).toMatch(/uv\s+bundle\s+0\.13\.10/);
+    expect(out.join("\n")).toContain("Artifactory  not configured");
+    out.length = 0;
+    await main(["doctor", "--json"], io);
+    expect(JSON.parse(out.at(-1)!).components).toHaveLength(2);
+  });
+});
+
 describe("hangar-pkg install from another repository", () => {
   const installCtx = (root: string, run: InstallContext["run"], extra: Partial<InstallContext> = {}): InstallContext => ({
     config: configFor(temp()),

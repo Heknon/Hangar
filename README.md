@@ -83,7 +83,7 @@ pnpm install
 pnpm --filter @hangar/bundle build
 ```
 
-The bundle carries Node, T3 Code's server and the agent CLIs (Claude Code, Codex, OpenCode), so environment images need none of them. T3 Code defaults to its latest release; pass `-- --t3 <npm range>`, `-- --t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, e.g. from an internal mirror), `-- --t3-from <t3code checkout>` (built from source with that checkout's toolchain), or `-- --no-t3`. `-- --agents claude-code,codex` narrows the agents and `-- --no-agents` drops them. `dist/manifest.json` records what went in.
+The bundle carries Node, T3 Code's server, the agent CLIs (Claude Code, Codex, OpenCode), Python and uv, so environment images need none of them; an environment uses its image's own copy of each when it is compatible and the bundle's otherwise, and Kubernetes copies only what the image lacks ([details](docs/architecture.md#the-bundle-contract-provider--environment)). T3 Code defaults to its latest release; pass `-- --t3 <npm range>`, `-- --t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, e.g. from an internal mirror), `-- --t3-from <t3code checkout>` (built from source with that checkout's toolchain), or `-- --no-t3`. `-- --agents claude-code,codex` narrows the agents, `-- --no-agents` drops them and `-- --no-python` drops Python and uv. `-- --out <dir>` builds elsewhere. `dist/manifest.json` records what went in, with each component's size.
 
 Start Postgres for the broker's state, then the broker and the gateway with the example config (environments become Docker containers):
 

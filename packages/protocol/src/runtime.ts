@@ -1,5 +1,20 @@
 import { z } from "zod";
 
+/** What the bundle can supply when the environment image lacks it (`/opt/hangar/components/<name>`). */
+export const COMPONENT_NAMES = ["node", "t3", "claude-code", "codex", "opencode", "python", "uv"] as const;
+export const ComponentName = z.enum(COMPONENT_NAMES);
+export type ComponentName = z.infer<typeof ComponentName>;
+
+/** Where bootstrap took a component from: the image (preferred when compatible), the bundle, or neither. */
+export const ComponentStatus = z.object({
+  name: ComponentName,
+  source: z.enum(["image", "bundle", "missing"]),
+  version: z.string().optional(),
+  path: z.string().optional(),
+  note: z.string().optional(),
+});
+export type ComponentStatus = z.infer<typeof ComponentStatus>;
+
 /**
  * A runtime bundle's manifest, at `/opt/hangar/runtimes/<name>/runtime.json` inside an environment.
  * Paths in `start.command` may use `${HANGAR_HOME}` (the bundle root) and `${PORT}`.
@@ -51,6 +66,8 @@ export const BootstrapReport = z.object({
     .default([]),
   /** The forge credential agent: never fails bootstrap, only notes its last refresh and error. */
   forge: z.object({ lastRefreshAt: z.string().optional(), hosts: z.array(z.string()).default([]), error: z.string().optional() }).optional(),
+  /** Each component the environment needs, and where it came from. */
+  components: z.array(ComponentStatus).optional(),
   /** Newest mtime under /run/hangar/activity: a runtime was busy on a user's behalf (e.g. an agent turn). */
   activeAt: z.string().optional(),
   updatedAt: z.string(),

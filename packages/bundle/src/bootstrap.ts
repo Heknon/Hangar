@@ -3,12 +3,13 @@ import { userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { HangarError, MaterializedReport, type EnvironmentArtifactory } from "@hangar/protocol";
 import { cloneRepo } from "./clone.ts";
-import { userEnv, withBundlePath } from "./env.ts";
+import { componentDirs, componentPath, componentStatus, detectImage, loadComponents, selectComponents, type Found } from "./components.ts";
+import { userEnv } from "./env.ts";
 import { credentialAgent, forgeEnv, forgePaths, includeInSystemGitconfig, writeForgeFiles } from "./forge.ts";
 import { hookCommands } from "./hooks.ts";
 import type { Inputs } from "./inputs.ts";
 import { appendLog, tailLines } from "./log.ts";
-import { fillPlaceholders, INSTRUCTIONS_TITLE, joinInstructions } from "@hangar/core";
+import { fillPlaceholders, INSTRUCTIONS_TITLE, joinInstructions, neededComponents } from "@hangar/core";
 import { materialize } from "./materialize/index.ts";
 import { pkgPaths } from "./pkg/config.ts";
 import { configure, placeholderValues, preparePackages } from "./pkg/environment.ts";
@@ -19,8 +20,6 @@ import { writeJsonAtomic, type Reporter, type RuntimeStatus } from "./report.ts"
 import { loadRuntimes, resolveRuntimes } from "./runtimes/manifest.ts";
 import { supervise, type Supervised } from "./runtimes/supervisor.ts";
 import { ensureOwnedDir, ensureUser, lookupUser, type UserInfo } from "./user.ts";
-
-export const AGENTS_RUNTIME = "agents";
 
 /** Thrown after a step failure has been recorded in bootstrap.json. */
 export class StepFailed extends Error {}
@@ -57,19 +56,21 @@ function currentUser(): UserInfo {
   return { name: info.username, uid: info.uid, gid: info.gid, home: process.env.HOME ?? info.homedir, shell: info.shell ?? "/bin/sh" };
 }
 
-/** Login shells get what runtimes get: the bundled CLIs and the forge config directories. */
-export function profileScript(paths: BundlePaths, options: { agents: boolean; tools: boolean; forge: boolean; env?: Record<string, string> }): string {
-  const tail = [...(options.tools ? [paths.toolsBin] : []), paths.nodeBin].join(":");
-  const marker = options.agents ? paths.agentsBin : options.tools ? paths.toolsBin : paths.nodeBin;
+/** Login shells get what runtimes get: the bundle's bins the image lacks and the forge config directories. */
+export function profileScript(paths: BundlePaths, options: { head: readonly string[]; tail: readonly string[]; forge: boolean; env?: Record<string, string> }): string {
+  const dirs = [...options.head, ...options.tail];
   const forge = forgePaths(paths.forge);
-  return `# Written by hangar-init: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
-export HANGAR_HOME=${JSON.stringify(paths.home)}
-case ":$PATH:" in
-  *":${marker}:"*) ;;
-  *) PATH="${options.agents ? `${paths.agentsBin}:` : ""}$PATH:${tail}" ;;
+  const path = dirs.length
+    ? `case ":$PATH:" in
+  *":${dirs[0]}:"*) ;;
+  *) PATH="${[...options.head, "$PATH", ...options.tail].join(":")}" ;;
 esac
 export PATH
-${options.forge ? `export GH_CONFIG_DIR=${JSON.stringify(forge.gh)}
+`
+    : "";
+  return `# Written by hangar-init: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
+export HANGAR_HOME=${JSON.stringify(paths.home)}
+${path}${options.forge ? `export GH_CONFIG_DIR=${JSON.stringify(forge.gh)}
 export GLAB_CONFIG_DIR=${JSON.stringify(forge.glab)}
 ` : ""}${Object.entries(options.env ?? {}).map(([key, value]) => `export ${key}=${JSON.stringify(value)}\n`).join("")}`;
 }
@@ -101,7 +102,6 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
     log(`env ${inputs.envId} for ${inputs.owner}; runtimes: ${resolved.map((entry) => entry.manifest.name).join(", ") || "none"}`);
     return resolved;
   });
-  const withAgents = runtimes.some((entry) => entry.manifest.name === AGENTS_RUNTIME);
   const tools = existsSync(paths.toolsBin);
 
   await step("secrets", (log) => {
@@ -142,16 +142,36 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
     return { user, identity };
   });
 
-  let env = withBundlePath(userEnv(process.env, spec, inputs.secrets, user), paths, withAgents, tools);
-  env.HANGAR_HOME = paths.home;
+  const base = userEnv(process.env, spec, inputs.secrets, user);
+  const components = await step("components", async (log) => {
+    const needed = neededComponents(hangar, runtimes.map((entry) => entry.manifest.name));
+    let image = new Map<string, Found>();
+    try {
+      image = await detectImage(paths.home, needed, { ...identity, env: { ...base, PATH: componentPath(base.PATH, paths.home, { head: [], tail: [] }) } });
+    } catch (error) {
+      log(`detecting the image's tools failed, so the bundle's are used: ${HangarError.wrap(error).message}`);
+    }
+    const t3Request = inputs.runtimes.find((request) => request.name === "t3-server")?.version;
+    const choices = selectComponents({ home: paths.home, needed, bundle: loadComponents(paths.home), image, tools: hangar.tools, ranges: t3Request ? { t3: t3Request } : {} });
+    for (const choice of choices) log(`${choice.name}: ${choice.source}${choice.version ? ` ${choice.version}` : ""}${choice.path ? ` at ${choice.path}` : ""}${choice.note ? ` (${choice.note})` : ""}`);
+    reporter.components(choices.map(componentStatus));
+    const t3 = choices.find((choice) => choice.name === "t3");
+    if (t3?.source === "missing") throw new HangarError("not_found", `t3-server needs T3 Code, and neither the image (t3 ${t3Request ?? "at the bundle's version"}) nor the bundle has it`);
+    return choices;
+  });
+  // The core's bin (hangar-pkg) always, after gh and glab.
+  const dirs = componentDirs(components, [...(tools ? [paths.toolsBin] : []), join(paths.home, "bin")]);
+  let env: Record<string, string> = { ...base, PATH: componentPath(base.PATH, paths.home, dirs), HANGAR_HOME: paths.home, HANGAR_NODE: process.execPath };
+  const t3 = components.find((choice) => choice.name === "t3" && choice.path);
+  if (t3?.path) env.HANGAR_T3 = t3.path;
   const cwd = workspace;
 
   const pkg = pkgPaths(join(paths.run, "pkg"));
   const packages = await step("packages", (log) => {
     const prepared = preparePackages({ operator: hangar.operator, user, isRoot, bundleHome: paths.home, paths: pkg, log });
-    if (isRoot && (withAgents || tools || inputs.hangar || Object.keys(prepared.env).length) && existsSync("/etc")) {
+    if (isRoot && (dirs.head.length || dirs.tail.length || inputs.hangar || Object.keys(prepared.env).length) && existsSync("/etc")) {
       mkdirSync("/etc/profile.d", { recursive: true });
-      writeFileSync("/etc/profile.d/hangar.sh", profileScript(paths, { agents: withAgents, tools, forge: !!inputs.hangar, env: prepared.env }), { mode: 0o644 });
+      writeFileSync("/etc/profile.d/hangar.sh", profileScript(paths, { ...dirs, forge: !!inputs.hangar, env: prepared.env }), { mode: 0o644 });
     }
     return prepared;
   });

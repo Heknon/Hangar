@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { posix } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import {
   BootstrapReport,
   HangarError,
@@ -123,6 +124,35 @@ function checkForwardPorts(value: unknown): number[] {
 function checkSecrets(spec: Spec, secrets: Record<string, string>): void {
   const missing = declaredSecrets(spec).filter((name) => !Object.hasOwn(secrets, name));
   if (missing.length) throw new HangarError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
+}
+
+/** A runtime's kind from the bundle directory's manifest when it is readable here, else the defaults. */
+function runtimeKind(name: string, config: DockerConfig): string | undefined {
+  if (config.bundleDir) {
+    try {
+      return RuntimeManifest.parse(JSON.parse(readFileSync(join(config.bundleDir, "runtimes", name, "runtime.json"), "utf8"))).kind;
+    } catch {
+      // not on this host, or not in the bundle: fall back to the defaults
+    }
+  }
+  return DEFAULT_MANIFESTS[name]?.kind;
+}
+
+/**
+ * Docker's host network publishes no ports, so a ws runtime there has no endpoint for the gateway,
+ * and fixed runtime ports would collide between environments.
+ */
+export function checkNetwork(spec: Spec, runtimes: readonly RuntimeRequest[], config: DockerConfig, kindOf = (name: string) => runtimeKind(name, config)): void {
+  const profile = spec.customizations?.hangar?.network;
+  if (profile === undefined || config.networks[profile] !== "host") return;
+  const ws = runtimes.map((runtime) => runtime.name).filter((name) => kindOf(name) === "ws");
+  if (ws.length) {
+    throw new HangarError(
+      "invalid_spec",
+      `network profile ${profile} is Docker's host network, which publishes no ports, so ${ws.join(", ")} would have no endpoint (and fixed runtime ports collide between environments); map ${profile} to a bridge network (e.g. "bridge" or a named one) in the docker provider's networks`,
+      { path: "customizations.hangar.network" },
+    );
+  }
 }
 
 /** Everything that can be refused without touching Docker. */
@@ -492,6 +522,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     phase("bundle");
     const bundle = await ensureBundle();
     const published = await runtimePorts(image, bundle, request.runtimes);
+    // The bundle's own manifests decide when the create-time check could only guess (a bundle image).
+    checkNetwork(spec, request.runtimes, config, (name) => published.find((entry) => entry.runtime === name)?.kind);
     const network = await ensureNetwork(spec.customizations?.hangar?.network);
     phase("container");
     const argv = createArgs({ ...request, envId, createdAt, image, bundle, network, published, config });
@@ -534,6 +566,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       if (existing) return { envId: existing.Config.Labels?.[LABEL.envId] ?? envId, state: (await toStatus(existing)).state };
 
       checkSpec(spec, config);
+      checkNetwork(spec, request.runtimes, config);
       checkSecrets(spec, request.secrets);
       const createdAt = new Date().toISOString();
       if (!config.background) {

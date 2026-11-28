@@ -29,7 +29,7 @@ const PROJECT = "github.com/acme/app";
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const bridgeGateway = dockerOk ? spawnSync("docker", ["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], { encoding: "utf8" }).stdout.trim() : "";
-const enabled = dockerOk && !!bridgeGateway && (!!ARCHIVE || (!!PREBUILT && existsSync(join(PREBUILT, "runtimes/t3-server/t3/t3"))));
+const enabled = dockerOk && !!bridgeGateway && (!!ARCHIVE || (!!PREBUILT && existsSync(join(PREBUILT, "components/t3/t3"))));
 
 const processes: ChildProcess[] = [];
 let dir = "";
@@ -209,7 +209,7 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
     socket.close();
 
     // The busy signal: T3 Code gets the activity file (its environ is readable only by its own user), and a touch moves bootstrap.json's activeAt.
-    const t3Env = dockerExec(container, ["sh", "-c", 'for p in /proc/[0-9]*; do [ "$p" = "/proc/$$" ] && continue; if grep -q "t3-server/t3/t3" "$p/cmdline" 2>/dev/null; then tr "\\0" "\\n" < "$p/environ"; exit 0; fi; done; exit 1'], "dev");
+    const t3Env = dockerExec(container, ["sh", "-c", 'for p in /proc/[0-9]*; do [ "$p" = "/proc/$$" ] && continue; if grep -q "components/t3/t3" "$p/cmdline" 2>/dev/null; then tr "\\0" "\\n" < "$p/environ"; exit 0; fi; done; exit 1'], "dev");
     expect(t3Env.stdout).toContain("HANGAR_ACTIVITY_FILE=/run/hangar/activity/t3-server");
     const touchedAt = Date.now();
     expect(dockerExec(container, ["sh", "-c", "date -u +%FT%TZ > /run/hangar/activity/t3-server"], "dev").status).toBe(0);

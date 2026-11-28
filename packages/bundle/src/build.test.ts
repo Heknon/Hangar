@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { FORGE_CLIS, localT3Archive } from "./build.ts";
+import { FORGE_CLIS, localT3Archive, PYTHON, UV } from "./build.ts";
 
 describe("forge CLIs", () => {
   it("the example release manifest pins the same archives the bundle build verifies", () => {
@@ -11,6 +11,10 @@ describe("forge CLIs", () => {
     for (const cli of Object.values(FORGE_CLIS)) {
       expect(example).toContain(`ref: ${cli.base(cli.version)}/${cli.archive(cli.version)}`);
       expect(example).toContain(`digest: sha256:${cli.sha256}`);
+    }
+    for (const download of [PYTHON, UV]) {
+      expect(example).toContain(`ref: ${download.base}/${download.archive}`);
+      expect(example).toContain(`digest: sha256:${download.sha256}`);
     }
   });
 });

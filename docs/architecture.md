@@ -41,24 +41,56 @@ entrypoint, as root when the backend allows it.
 
 ```
 /opt/hangar/
-  bin/node              Node runtime (the image does not need one)
-  bin/hangar-init       POSIX sh: exec "$HANGAR_HOME/bin/node" "$HANGAR_HOME/lib/init.mjs" "$@"
+  bin/hangar-init       POSIX sh: runs lib/init.mjs on the bundle's Node, else the image's (>= 22.18)
+  bin/hangar-pkg, bin/git-credential-hangar
   lib/*.mjs             bundled init, bootstrap and materializer
+  lib/components.sh     detects components in the image and copies the missing ones (below)
   runtimes/<name>/runtime.json   RuntimeManifest, plus that runtime's files
-  runtimes/t3-server/t3/         T3 Code's self-contained linux-x64 server
-  agents/               agent CLIs (Claude Code, Codex, OpenCode)
+  tools/bin/            gh and glab (image builds)
+  components.json       name, version, digest, size, bins and detection rule of each component
+  components/<name>/    node, t3, claude-code, codex, opencode, python, uv
 ```
 
-**The bundle, not the image, provides T3 Code and the agents.** Images are the user's or the
-template's choice and cannot be relied on to carry Node, T3 Code or agent CLIs, so a plain
-`debian:bookworm-slim` must work. By default the build includes the `t3-server` runtime and every
-agent in `AGENT_PACKAGES` (npm installs, versions recorded in `manifest.json`; `--agents` narrows,
-`--no-agents` drops them). T3 Code comes from one of three sources, all recorded in `manifest.json`
-with the archive's sha256: `--t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, e.g. an
-air-gapped mirror; checked against a `SHA256SUMS` beside it when there is one), `--t3-from <checkout>`
-(runs that checkout's own `build-cli-archive.ts` for linux-x64, with its toolchain on PATH), or
-`--t3 <npm range>` (default `latest`: the GitHub release's archive, checked against its `SHA256SUMS`).
-`--no-t3` leaves the runtime out; the broker's `runtimes` must then not list it.
+**Core and components.** The core (a few MB) is what every environment needs. Everything else is a
+component: Node, T3 Code's self-contained linux-x64 server, each agent CLI (npm installs, one directory
+each), CPython (python-build-standalone `install_only`, with `python`, `pip` and `venv`) and uv (static
+musl). All are on by default and recorded in `manifest.json` with the core's and each component's size.
+`--agents` narrows the agents, `--no-agents` drops them, `--no-python` drops python and uv. T3 Code
+comes from one of three sources, recorded with the archive's sha256: `--t3-archive <t3-<v>-linux-x64.tar.gz>`
+(a prebuilt archive, e.g. an air-gapped mirror; checked against a `SHA256SUMS` beside it when there is
+one), `--t3-from <checkout>` (runs that checkout's own `build-cli-archive.ts`), or `--t3 <npm range>`
+(default `latest`: the GitHub release's archive, checked against its `SHA256SUMS`). `--no-t3` leaves the
+runtime out; the broker's `runtimes` must then not list it.
+
+**Image first, bundle as fallback.** A plain `debian:bookworm-slim` must work, but an image built with
+everything it needs should not get a second copy of it. An environment needs node (init runs on it),
+python and uv always, the agents in `customizations.hangar.agents` (all when unset), and t3 when
+t3-server runs. Bootstrap's `components` step runs `components.sh detect` as `remoteUser`, with the login
+shell's PATH added to the container's and the bundle's own dirs left out, and takes the image's copy when
+its `--version` fits the component's range: node `>=22.18` (init is built for node22), python `>=3.10`,
+t3 the runtime request's version or else the bundle's, anything else at any version. Otherwise it takes
+the bundle's. The choice per component (`source: image | bundle | missing`, version, path) is in
+bootstrap.json's `components`, which `hangar-pkg doctor` prints. PATH is the image's own dirs first, then the bundle bins it lacks, then
+`tools/bin` and the core's `bin` (`hangar-pkg`); t3 stays off PATH (the runtime gets `HANGAR_T3`). An image copy at an incompatible version
+stays first on PATH for the user's shell (it is their image) while init and the runtimes use the bundle's
+by absolute path; the component's `note` says so. A template can force one side with
+`customizations.hangar.tools: { python: "bundle" }` (the bundle's goes ahead of the image's on PATH) or
+`"image"` (the image's at any version); the field merges per key across layers and policy ignores it.
+Python needs nothing at runtime: uv finds whichever `python3` is on PATH, and pip and uv read
+`hangar-pkg`'s configs through the same env vars as an image's own.
+
+**What each provider delivers.** Docker bind-mounts `bundleDir` read-only, or copies `bundleImage` into
+a volume once per host per image id; either way nothing is copied per environment and only detection and
+PATH apply. Kubernetes copies into an emptyDir for every pod, so it copies only what is missing: the
+`hangar-probe` init container runs `components.sh detect` in the environment's own image, with the main
+container's securityContext, user and env, and writes `/mnt/hangar/.image`; `hangar-bundle` then copies
+the core and only the components that probe did not find at a compatible version (or that `tools` forces
+to the bundle), and logs which. An image with everything gets the core only. The script is part of the
+pod shape hash, so changing it rolls new pod templates; `bundleCopyCommand` still replaces the copy, and a
+bundle without `components.txt` is copied whole. An image without `/bin/sh` fails at the probe with that
+reason (phase `bundle`): hangar-init, hooks and the readiness probe need a shell anyway. The ssh provider
+runs Docker on each host with the same `bundleDir` or `bundleImage`, so the Docker rule applies; devpod
+installs the bundle as a Dev Container Feature at image build, so there is nothing to copy at start.
 
 **Inputs.** `hangar-init` waits for `/run/hangar/inputs.json` (or the path in `HANGAR_INPUTS`):
 
@@ -85,14 +117,15 @@ etcd) remains the platform's copy; protect it with RBAC and etcd encryption like
 
 1. Write secrets to `/run/hangar/secrets/<name>` and export env vars that reference them.
 2. Ensure `remoteUser` exists (append to `/etc/passwd` if needed) and owns the persistent paths.
-3. Packages: trust the operator's CA, write the OS-package sudo rule when policy allows it, and hangar-pkg's config (see [Artifactory](#artifactory-and-package-sources)).
-4. Start the credential agent when inputs carry `hangar` (see [Forge credentials](#forge-credentials)); it never fails bootstrap. Then write every package manager's config.
-5. Clone `repo` at `ref` into `workspaceFolder` unless the disk already has it: with the agent's git helper when it has a token for the repo's host, otherwise with `git` (askpass).
-6. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/hangar/created`).
-7. Run the materializer (agent configs, MCP, skills, instructions); write `/run/hangar/materialized.json`.
-8. `postStartCommand` (every start).
-9. Start each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
-10. Report `ready` once every runtime's health check passes; keep supervising them.
+3. Components: take each tool from the image when it is compatible, else from the bundle (above); write `components`.
+4. Packages: trust the operator's CA, write the OS-package sudo rule when policy allows it, and hangar-pkg's config (see [Artifactory](#artifactory-and-package-sources)).
+5. Start the credential agent when inputs carry `hangar` (see [Forge credentials](#forge-credentials)); it never fails bootstrap. Then write every package manager's config.
+6. Clone `repo` at `ref` into `workspaceFolder` unless the disk already has it: with the agent's git helper when it has a token for the repo's host, otherwise with `git` (askpass).
+7. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/hangar/created`).
+8. Run the materializer (agent configs, MCP, skills, instructions); write `/run/hangar/materialized.json`.
+9. `postStartCommand` (every start).
+10. Start each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
+11. Report `ready` once every runtime's health check passes; keep supervising them.
 
 User steps run as `remoteUser`. When init is not root (restricted platforms), everything runs as the
 current user and root-only runtimes such as `sshd` are skipped with a message.

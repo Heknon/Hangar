@@ -1,4 +1,5 @@
-import { ECOSYSTEMS, Ecosystem, HangarError } from "@hangar/protocol";
+import { dirname, join } from "node:path";
+import { BootstrapReport, ECOSYSTEMS, Ecosystem, HangarError, type ComponentStatus } from "@hangar/protocol";
 import { artifactoryClient } from "./client.ts";
 import { loadConfig, loadCredentials, pkgPaths, readText, type PkgConfig, type PkgPaths } from "./config.ts";
 import { detectDistro, osDefault } from "./distro.ts";
@@ -32,6 +33,19 @@ export interface Io {
   paths?: PkgPaths;
   sysRoot?: string;
   isRoot?: boolean;
+  /** bootstrap.json, for the tools section of doctor; default beside the pkg directory. */
+  report?: string;
+}
+
+/** Where bootstrap took each tool from; empty before bootstrap wrote it or outside an environment. */
+function readComponents(path: string): ComponentStatus[] {
+  const parsed = BootstrapReport.safeParse(JSON.parse(readText(path) ?? "{}"));
+  return parsed.success ? (parsed.data.components ?? []) : [];
+}
+
+export function formatComponents(components: ComponentStatus[]): string {
+  if (!components.length) return "Tools        not recorded (bootstrap.json has no components)";
+  return table([["TOOL", "SOURCE", "VERSION", "PATH", "NOTE"], ...components.map((c) => [c.name, c.source, c.version ?? "", c.path ?? "", c.note ?? ""])]);
 }
 
 export function runtime(paths: PkgPaths, sysRoot?: string) {
@@ -109,6 +123,12 @@ export async function main(argv: string[], io: Io): Promise<number> {
     return runManager(checked.argv);
   }
 
+  const components = () => readComponents(io.report ?? join(dirname(paths.dir), "bootstrap.json"));
+  if (command === "doctor" && !loadConfig(paths)) {
+    const tools = components();
+    print({ artifactory: null, components: tools }, `${formatComponents(tools)}\n\nArtifactory  not configured for this environment: packages come from wherever the image points`);
+    return 0;
+  }
   const rt = runtime(paths, io.sysRoot);
   const call = async (name: ToolName, input: Record<string, unknown>): Promise<unknown> => {
     switch (name) {
@@ -147,7 +167,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
     }
     case "doctor": {
       const report = (await call("doctor", {})) as DoctorReport;
-      print(report, formatDoctor(report));
+      const tools = components();
+      print({ ...report, components: tools }, `${formatDoctor(report)}\n\n${formatComponents(tools)}`);
       return report.ecosystems.every((row) => row.state === "ok" || row.state === "unavailable") ? 0 : 1;
     }
     case "find": {

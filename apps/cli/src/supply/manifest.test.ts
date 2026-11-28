@@ -28,6 +28,8 @@ describe("release manifest", () => {
     expect(parseManifest(text).artifacts.map((a) => [a.name, a.kind])).toEqual([
       ["gh_2.105.0_linux_amd64.tar.gz", "file"],
       ["glab_1.133.0_linux_amd64.tar.gz", "file"],
+      ["cpython-3.13.18+20261124-x86_64-unknown-linux-gnu-install_only.tar.gz", "file"],
+      ["uv-x86_64-unknown-linux-musl.tar.gz", "file"],
     ]);
   });
 

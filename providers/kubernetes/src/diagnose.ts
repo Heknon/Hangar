@@ -1,8 +1,8 @@
 import type { DiagnosticEvent, Diagnostics, PodSummary, ProblemCode } from "@hangar/protocol";
 import { problem } from "@hangar/provider-kit";
 import type { KubeObject } from "./kube.ts";
-import { MAIN } from "./manifests.ts";
-import type { Observed } from "./status.ts";
+import { MAIN, PROBE } from "./manifests.ts";
+import { NO_SHELL, type Observed } from "./status.ts";
 
 interface ContainerStateObject {
   waiting?: { reason?: string; message?: string };
@@ -233,7 +233,14 @@ export function explain(observed: Observed, gathered: Gathered): Observed {
     }
     if (waiting?.reason === "CrashLoopBackOff") {
       const lastLine = gathered.logs.find((l) => l.source === `${pod!.metadata.name}/${c.name} (previous)`)?.lines.filter((l) => l.trim()).at(-1);
-      const code = c.lastState?.terminated?.exitCode ?? "?";
+      const last = c.lastState?.terminated;
+      const code = last?.exitCode ?? "?";
+      // The probe is a plain sh script that always exits 0; it fails only when the image cannot run it.
+      if (c.name === PROBE) {
+        const noShell = last?.reason === "StartError" || code === 126 || code === 127 || code === 128;
+        const message = `the image probe exited ${code} (restarting)${noShell ? `: ${NO_SHELL}` : lastLine ? `: ${lastLine}` : ""}`;
+        return keep("bundle", message, noShell ? "bootstrap_failed" : "environment_crashed", "image", { hard: true, detail: last?.reason ?? "CrashLoopBackOff" });
+      }
       const who = c.name === MAIN ? "hangar-init" : c.name;
       return keep(init ? "bundle" : "crash-loop", `${who} exited ${code} (restarting)${lastLine ? `: ${lastLine}` : ""}`, "environment_crashed", "running", { hard: true, detail: "CrashLoopBackOff" });
     }

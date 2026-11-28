@@ -1,5 +1,5 @@
 import { HangarError, type AssertionConfig, type GitCredential, type HangarAccess, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
-import { canonicalJson, parseSize, sha256 } from "@hangar/core";
+import { COMPONENT_COMMANDS, canonicalJson, componentsScript, neededComponents, parseSize, sha256 } from "@hangar/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeObject } from "./kube.ts";
 
@@ -36,6 +36,7 @@ export const ANNOTATION = {
 export const CLAIM_UID_LABEL = "agents.x-k8s.io/claim-uid";
 
 export const MAIN = "workspace";
+export const PROBE = "hangar-probe";
 export const RUN_DIR = "/run/hangar";
 export const INPUTS_MOUNT = `${RUN_DIR}/inputs`;
 export const DISK = "hangar-disk";
@@ -90,13 +91,34 @@ function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
     // Persistent unless the spec opts out: an idle stop must not wipe the workspace and the harness's state.
     persistent: hangar.lifecycle?.persistent !== false,
     network: profileName,
+    // Pod templates serve any runtime request (warm pools), so t3 counts whether or not t3-server runs.
+    components: neededComponents(hangar).map((name) => (hangar.tools?.[name] ? `${name}=${hangar.tools[name]}` : name)),
   };
+}
+
+const BUNDLE_MOUNT = "/mnt/hangar";
+
+/** The image probe: which components the environment image already has, as its user sees them in a login shell. */
+const probeCommand = (components: readonly string[]) => [
+  "/bin/sh",
+  "-c",
+  componentsScript(),
+  "hangar-components",
+  "detect",
+  `${BUNDLE_MOUNT}/.image`,
+  ...components.map((entry) => entry.split("=")[0]!).map((name) => `${name}=${COMPONENT_COMMANDS[name as keyof typeof COMPONENT_COMMANDS]}`),
+];
+
+/** The bundle's core, then only the components the probe did not find at a compatible version. */
+export function bundleCopyCommand(spec: ResolvedSpec, config: KubernetesConfig): string[] {
+  return config.bundleCopyCommand ?? ["/bin/sh", "-c", componentsScript(), "hangar-components", "copy", "/opt/hangar", BUNDLE_MOUNT, ...podInputs(spec, config).components];
 }
 
 /** The pod shape hash: one SandboxTemplate (and warm pool) per Hangar template × shape. */
 export function shapeHash(spec: ResolvedSpec, config: KubernetesConfig): string {
-  const { bundleImage, bundleCopyCommand, restricted, runAsUser, isolation, runtimeClassName, storageClass, defaultStorage } = config;
-  return sha256(canonicalJson({ pod: podInputs(spec, config), bundleImage, bundleCopyCommand, restricted, runAsUser, isolation, runtimeClassName, storageClass, defaultStorage })).slice(0, 10);
+  const { bundleImage, restricted, runAsUser, isolation, runtimeClassName, storageClass, defaultStorage } = config;
+  // The script is in the hash so a change to how components are chosen rolls new pod templates.
+  return sha256(canonicalJson({ pod: podInputs(spec, config), bundleImage, bundleCopyCommand: bundleCopyCommand(spec, config), components: sha256(componentsScript()), restricted, runAsUser, isolation, runtimeClassName, storageClass, defaultStorage })).slice(0, 10);
 }
 
 export interface PodOptions {
@@ -153,13 +175,23 @@ export function sandboxBlueprint(spec: ResolvedSpec, config: KubernetesConfig, o
     securityContext: podSecurity,
     ...(config.imagePullSecrets.length ? { imagePullSecrets: config.imagePullSecrets.map((name) => ({ name })) } : {}),
     initContainers: [
+      // Runs in the environment image as its user, so the copy below skips what the image already has.
+      {
+        name: PROBE,
+        image: pod.image,
+        imagePullPolicy: config.imagePullPolicy,
+        command: probeCommand(pod.components),
+        env: env.filter((entry) => entry.name !== "HANGAR_INPUTS"),
+        securityContext: containerSecurity,
+        volumeMounts: [{ name: "hangar-bundle", mountPath: BUNDLE_MOUNT }],
+      },
       {
         name: "hangar-bundle",
         image: config.bundleImage,
         imagePullPolicy: config.bundleImagePullPolicy,
-        command: config.bundleCopyCommand,
+        command: bundleCopyCommand(spec, config),
         securityContext: initSecurity,
-        volumeMounts: [{ name: "hangar-bundle", mountPath: "/mnt/hangar" }],
+        volumeMounts: [{ name: "hangar-bundle", mountPath: BUNDLE_MOUNT }],
       },
     ],
     containers: [

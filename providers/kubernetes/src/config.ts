@@ -34,8 +34,11 @@ export const KubernetesConfig = z.strictObject({
   namespace: z.string().default("hangar"),
   bundleImage: z.string().min(1),
   bundleImagePullPolicy: z.enum(["Always", "IfNotPresent", "Never"]).default("IfNotPresent"),
-  /** How the init container copies the bundle into the shared emptyDir (mounted at /mnt/hangar). */
-  bundleCopyCommand: z.array(z.string()).default(["/bin/sh", "-c", "cp -R /opt/hangar/. /mnt/hangar/"]),
+  /**
+   * How the bundle init container copies the bundle into the shared emptyDir (mounted at /mnt/hangar).
+   * Default: the bundle's core plus only the components the image probe found missing (/mnt/hangar/.image).
+   */
+  bundleCopyCommand: z.array(z.string()).optional(),
   imagePullPolicy: z.enum(["Always", "IfNotPresent", "Never"]).default("IfNotPresent"),
   imagePullSecrets: z.array(z.string()).default([]),
   storageClass: z.string().optional(),

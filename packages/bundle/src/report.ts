@@ -1,5 +1,5 @@
 import { renameSync, writeFileSync } from "node:fs";
-import type { BootstrapReport } from "@hangar/protocol";
+import type { BootstrapReport, ComponentStatus } from "@hangar/protocol";
 import { redact } from "./log.ts";
 
 export type RuntimeStatus = BootstrapReport["runtimes"][number];
@@ -33,6 +33,7 @@ export function createReporter(path: string, secrets: () => readonly string[]) {
     runtimes: (runtimes: RuntimeStatus[]) => write({ runtimes }),
     activity: (activeAt: string) => write({ activeAt }),
     forge: (forge: NonNullable<BootstrapReport["forge"]>) => write({ forge }),
+    components: (components: ComponentStatus[]) => write({ components }),
   };
 }
 export type Reporter = ReturnType<typeof createReporter>;

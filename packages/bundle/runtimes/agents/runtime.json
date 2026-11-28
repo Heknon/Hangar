@@ -1,6 +1,6 @@
 {
   "name": "agents",
   "version": "0.1.0",
-  "description": "Puts the agent CLIs in $HANGAR_HOME/agents/bin on PATH for other runtimes and login shells.",
+  "description": "The agent CLIs, from the image or the bundle (see bootstrap.json components); required by runtimes that drive agents.",
   "kind": "none"
 }

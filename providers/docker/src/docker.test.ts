@@ -255,6 +255,16 @@ describe("docker provider with a fake runner", () => {
     expect(failed.diagnostics?.logs[0]!.lines).toEqual(["last line"]);
   });
 
+  it("refuses a ws runtime on Docker's host network, which publishes no ports, before touching Docker", async () => {
+    const { client, calls } = setup({ networks: { open: "host", lan: "bridge" } });
+    const onHost = { ...createRequest, spec: { ...spec, customizations: { hangar: { network: "open" } } }, runtimes: [{ name: "t3-server" }] };
+    await expect(client.call("create", onHost)).rejects.toMatchObject({ code: "invalid_spec", message: expect.stringMatching(/network profile open is Docker's host network.*t3-server.*bridge/) });
+    expect(calls.filter((call) => ["create", "run"].includes(call.argv[0]!))).toEqual([]);
+    // Only ws runtimes are refused; the same runtimes on a bridge profile are fine.
+    await expect(client.call("create", { ...onHost, requestId: "req-2", runtimes: [{ name: "sshd" }] })).resolves.toMatchObject({ envId: expect.any(String) });
+    await expect(client.call("create", { ...onHost, requestId: "req-3", spec: { ...spec, customizations: { hangar: { network: "lan" } } } })).resolves.toMatchObject({ envId: expect.any(String) });
+  });
+
   it("reports an unreachable daemon as backend_unavailable", async () => {
     const down = dockerProvider({ bundleDir: "/b" }, { ...silent, runner: async () => ({ code: 1, stdout: "", stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" }) });
     await expect(inProcessClient(down).call("status", { envId: "env-abc" })).rejects.toMatchObject({ code: "backend_unavailable", retryable: true });
