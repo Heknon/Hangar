@@ -33,7 +33,7 @@ The rules that already hold stay:
 - **One CLI.** Everything a person or script runs is a `hangar` subcommand (section 16). No more
   `hangar-*` binaries, and every command uses whole words.
 - Every feature works in both connected and air-gapped deployments. A feature that needs the internet
-  (live pricing, Stripe, Google sign-in) turns off cleanly when the network is not there.
+  (live pricing, payments, Google sign-in) turns off cleanly when the network is not there.
 
 ## What already exists (after the merge)
 
@@ -779,7 +779,7 @@ never from the broker's keys.
 - **Logs:** structured JSON, one logger shared by the broker, gateway, providers and bundle. Context
   comes from `AsyncLocalStorage` (`service`, `version`, `trace_id`, `span_id`, `request_id`,
   `env_id`, `user_id`, `org_id`, `provider`, `zone_id`). A central redactor removes bearer tokens,
-  `hgv_`, `hgs_` and `hgr_` tokens, cloud, Stripe and OAuth keys, and any `secrets` map. Tests feed
+  `hgv_`, `hgs_` and `hgr_` tokens, cloud, payment-provider and OAuth keys, and any `secrets` map. Tests feed
   known secrets through every log, trace and error path and assert that none come out.
 - **Traces:** OpenTelemetry spans from HTTP through the resolver, policy, Postgres, provider calls,
   bootstrap steps, gateway upgrades, runs, snapshots, zones, webhooks and billing. W3C `traceparent`
@@ -789,7 +789,7 @@ never from the broker's keys.
   route and error code, active WebSockets, bytes proxied, environments by state and provider,
   create-to-ready time (warm or cold), bootstrap step time, recovery attempts by `problem.code`,
   reaper actions, Spot interruptions, run duration and exit codes, snapshot bytes and time, active
-  zones, approval wait, estimated burn, budget use, webhook and Stripe delivery results.
+  zones, approval wait, estimated burn, budget use, webhook and payment-provider delivery results.
 - **Health:** `/healthz`, plus `/readyz` checking Postgres, the encryption key and the snapshot store.
 - **Audit:** an optional sink (JSONL file, HTTP, OTLP logs).
 - `deploy/observability/`: Grafana dashboards and Prometheus alert rules.
@@ -800,7 +800,7 @@ never from the broker's keys.
 | --- | --- | --- |
 | Pricing | `live`, then `bundled` | `ratecard` or `bundled`, labelled |
 | Sign-in | Google, password, any OIDC | LDAP, internal OIDC (ADFS, Keycloak), password |
-| Billing | Stripe in `cloud` mode only | never loaded |
+| Billing | `cloud` mode only: free beta by default, or a payment provider (Paddle) when configured | never loaded |
 | Telemetry | to whatever OTLP endpoint is configured | internal collector or off; nothing phones home |
 | Docs | `/docs`, bundled | the same static build, served by the broker |
 
@@ -1126,7 +1126,7 @@ protections against AI slop, verification).
 | 6d | `hetzner`, `digitalocean` and `fly` | the same, for each |
 | 6e | `boat` | the same |
 | 7 | `estimate`, pricing sources, ledger, budgets, Costs UI, Cost Explorer | `so far` matches the ledger; the offline suite shows `bundled` prices |
-| 8 | Entitlements, Stripe (billing.md) | the self-hosted offline suite passes; Stripe test-mode e2e passes |
+| 8 | Entitlements, the free beta, the `PaymentProvider` interface and the Paddle adapter (billing.md) | the self-hosted offline suite passes; the beta tests pass in `cloud` mode; the Paddle adapter passes against its fake; the opt-in Paddle sandbox e2e passes when credentials are given |
 | 9 | Landing page and `/docs` | `/docs` serves with network blocked; link and drift checks run in CI |
 
 ## Open questions
