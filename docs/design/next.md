@@ -62,17 +62,18 @@ scripts and tests keep working.
 | `hangar sh <name>` | interactive shell (section 3) |
 | `hangar exec <name> -- <cmd…>` | run one command, stream stdout and stderr, exit with its code |
 | `hangar run [--ephemeral] [--repo URL] -- <cmd…>` | create, exec, then delete (and release zones) whatever happens, including on Ctrl-C |
-| `hangar stop <name>` | stop; print `stopped · so far $0.0014` |
-| `hangar resume <name>` | start if stopped, restore if deleted; print `my-app is running again, same files · so far $0.0014` |
-| `hangar fork <name> <new-name> [--from <snapshot>]` | section 5 |
-| `hangar snap save|list|restore|rm <name> [label]` | named snapshots, section 5 |
+| `hangar pause <name> [--mode suspend\|stop\|park\|archive]` | pause at the provider's cheapest resumable level (section 5); print `paused · disk kept · $0.0011/hr · so far $0.0014` |
+| `hangar stop <name>` | alias for `pause --mode stop` |
+| `hangar resume <name>` | resume from any pause level, or restore if deleted; print `my-app is running again, same files · so far $0.0014` |
+| `hangar fork <name> <new-name> [--from <snapshot>]` | section 6 |
+| `hangar snap save\|list\|restore\|rm <name> [label]` | named snapshots, section 6 |
 | `hangar port <name> <port> [--local 15432] [--public-link 1h]` | section 4 |
 | `hangar logs <name> [-f]` | bootstrap and runtime logs |
 | `hangar ssh <name>` / `hangar ssh-proxy <name>` | SSH over the gateway WebSocket (section 3) |
 | `hangar rm <name>` | delete |
 
 Output is short by default (one progress line that updates in place, then one summary line), with
-`--json` on every command. Cost appears only when the provider reports an estimate (section 9).
+`--json` on every command. Cost appears only when the provider reports an estimate (section 10).
 
 ## 3. Shell, exec and SSH without sshd
 
@@ -119,13 +120,46 @@ for the idle reaper. A long `exec` also touches the busy-signal file.
 - `hangar port <name> 5432 --local 15432` opens a local listener and tunnels each connection over the
   control runtime's `tcp` channel. Nothing is exposed publicly.
 
-## 5. Snapshots and fork
+## 5. Pause and resume
+
+**Pause** is the user-facing verb for "stop paying for this, but keep it". Each provider offers some
+of the levels below, and pause goes as deep as policy allows. Resume works from every level, and
+from a deleted environment that has a snapshot.
+
+| Level | What happens | What survives | Cost while paused | Resume |
+| --- | --- | --- | --- | --- |
+| `suspend` | memory saved to disk, compute released: EC2 hibernate, Boat native pause, a VM memory snapshot | running processes, open shells, agent mid-turn | disk only | seconds; same processes |
+| `stop` | compute released, disk attached and kept: Kubernetes deletes the pod and keeps the PVC (today's behaviour), EC2 stop, Docker stop | the whole disk | disk only (Docker and SSH: nothing extra) | the time to schedule a pod or boot a VM |
+| `park` | compute deleted, disk kept detached: Hetzner deletes the server and keeps the Volume | the whole disk | disk only | create a server, reattach |
+| `archive` | light snapshot taken, then compute and disk deleted | the light snapshot (section 6) | snapshot storage only, cents per month | fresh disk, restore |
+
+- Providers list the levels they support in `capabilities.pause` (`suspend`, `stop`, `park`), and
+  `probe` (section 6) checks them per scope. EC2 hibernation, for example, needs a supported instance
+  type, an encrypted root volume large enough for RAM, and the option set at launch. `archive` needs
+  only snapshots to be on, so it works on every provider.
+- `hangar pause` uses the policy default, falling back to the deepest level that still keeps the
+  disk: `suspend`, then `stop`, then `park`. `--mode` picks one; `archive` must be asked for or set by
+  policy.
+- Policy escalates over time with `lifecycle.pause`. For example
+  `{ idle: 2h → stop, after: 3d → archive }` means "stop 2 h after you leave, archive after 3 days
+  stopped". The existing `idleTimeout` becomes shorthand for the first step, and `ttl` still deletes.
+  Named snapshots and shared storage volumes are never removed by archiving.
+- Status: the protocol state stays `stopped`, so existing harnesses keep working. A new `pause` field
+  carries `{ level, since, costHourly?, resumeEstimate }`. The CLI and console show "paused" with the
+  level and the rate, such as `paused · disk kept · $0.0011/hr`.
+- The cost ledger (section 10) records each pause level as its own interval with its own rate, so
+  `so far` is exact across pauses.
+- Kubernetes warm pools: a paused environment's pod is never returned to the pool; it is deleted as
+  today. A Kubernetes `suspend` level could come later with checkpoint/restore (CRIU) where the
+  cluster allows it. It is not in the first version.
+
+## 6. Snapshots and fork
 
 Two things are easy to mix up, so the design names them separately:
 
 | Kind | What it holds | Where | Always available |
 | --- | --- | --- | --- |
-| **light** | the existing snapshot archive: runtime-declared paths, git bundle, working tree | broker snapshot store (directory, S3, MinIO, or the provider's bucket, section 8) | yes, when snapshots are on |
+| **light** | the existing snapshot archive: runtime-declared paths, git bundle, working tree | broker snapshot store (directory, S3, MinIO, or the provider's bucket, section 9) | yes, when snapshots are on |
 | **disk** | the whole data disk | provider-native: Kubernetes VolumeSnapshot or PVC clone, EBS snapshot, Hetzner volume snapshot (via server image), Boat fork | only where the provider and the cluster allow it |
 
 Neither kind captures running processes. A fork has the same files and the same agent history stored
@@ -212,7 +246,7 @@ policy (`snapshots.named.max`, `snapshots.named.maxBytes`). `snap restore` on a 
 stops it, restores, and starts it again. For a light snapshot that means a fresh disk plus the
 restore step bootstrap already has.
 
-## 6. Runtimes
+## 7. Runtimes
 
 Bundle components ship only when a runtime asks for them (already the direction on `pensive`). The
 built-in manifests are:
@@ -228,7 +262,7 @@ built-in manifests are:
 The default runtime set for a new environment is `agents` (plus `control`). Templates and
 `customizations.hangar.runtimes` choose others.
 
-## 7. Auth providers
+## 8. Auth providers
 
 Sign-in becomes a list of configured providers rather than LDAP only. Set it in `broker.yaml` or
 through `HANGAR_AUTH_PROVIDERS`, with per-provider settings in env vars or files for secrets.
@@ -252,15 +286,15 @@ auth:
 - The cloud deployment enables `google` and `password`. Self-hosted enables whatever the operator
   configures. LDAP remains the air-gap default.
 - Login rate limiting moves from process memory into Postgres, because the broker may run as many
-  instances (section 10).
+  instances (section 11).
 - SCIM provisioning is listed in billing.md under Team, and is self-hosted-free like everything else.
 
-## 8. Providers: generalized user providers, AWS, Hetzner, Boat
+## 9. Providers: generalized user providers, AWS, Hetzner, Boat
 
 `ProviderKind` in `packages/protocol/src/console.ts` grows from `kubernetes | openshift` to also
 `aws | hetzner | boat`. Each kind has a Zod-discriminated config and credential shape, encrypted with
 the existing secretbox, and is validated by `/v1/providers:test` before saving. That route checks
-both the connection and `probe` (section 5), so the wizard ends with a table of what works with
+both the connection and `probe` (section 6), so the wizard ends with a table of what works with
 these credentials, and why anything doesn't. The console provider form becomes a per-kind wizard.
 Probing applies to the existing `kubernetes` and `openshift` kinds too.
 
@@ -283,7 +317,8 @@ version.
   never reach the console output or the instance metadata service.
 - **Disk:** one encrypted `gp3` data volume per persistent environment (`DeleteOnTermination: false`,
   tagged `hangar:envId`, `hangar:owner`, `hangar:template`) holding `$HOME` and the workspace.
-  `stop` stops the instance. A Spot interruption maps to `evicted`; recovery launches a replacement in
+  Pause levels: `suspend` (EC2 hibernate, where `probe` confirms the instance type and root volume
+  allow it) and `stop` (stop the instance). Neither bills compute. A Spot interruption maps to `evicted`; recovery launches a replacement in
   the volume's AZ and reattaches it.
 - **Fork and disk snapshots:** EBS snapshot, then a new volume from it.
 - **Networking:** private IPs when the broker and gateway are in the VPC. Otherwise the control
@@ -299,12 +334,9 @@ version.
 - An API token, tested and encrypted. `cx`, `cpx` and `cax` types by cpus, memory and arch, across
   locations.
 - A Hetzner Volume per persistent environment for `$HOME` and the workspace.
-- Hetzner bills stopped servers, so stop has two modes:
-  - `stop: power-off`: cheap to resume, but still billed.
-  - `stop: park` (the default): detach the volume and delete the server. The volume keeps billing,
-    but it costs far less than a server. Resume creates a server and reattaches the volume.
-  - `park: snapshot` additionally takes a light snapshot and deletes the volume, so the environment
-    costs nothing while parked. Resume then comes from the snapshot.
+- Hetzner bills powered-off servers at the full rate, so its pause levels are `park` (the default:
+  delete the server, keep the Volume) and `archive` (section 5). `stop` (power-off) is offered only
+  for a fast resume, and the UI shows that it is still billed.
 - Snapshots go to Hetzner Object Storage or any S3-compatible bucket.
 
 ### Boat
@@ -322,7 +354,7 @@ org's bucket, otherwise the broker's `snapshots.store`. The chosen store is reco
 snapshot row, so a later change of config never strands an archive. Credentials for provider buckets
 come from the provider's assumed role, never from the broker's own keys.
 
-## 9. Cost
+## 10. Cost
 
 - **`estimate` capability (optional):** for a resolved spec the provider returns
   `{ currency, computeHourly, spotHourly?, storageMonthly, estimatedMonthly, pricingSource, updatedAt }`.
@@ -347,9 +379,9 @@ come from the provider's assumed role, never from the broker's own keys.
 - **UI:** live estimates in New Environment and the Template Builder, and a Costs page broken down by
   provider, user, template and zones.
 
-## 10. Deployment modes and background work
+## 11. Deployment modes and background work
 
-- `HANGAR_MODE=self-hosted` (default) or `cloud`. Section 13 covers what differs; the rest is in
+- `HANGAR_MODE=self-hosted` (default) or `cloud`. Section 14 covers what differs; the rest is in
   billing.md.
 - **Background loops** (reaper, recovery, OAuth refresh, webhook delivery, pricing refresh, billing
   sync) become plain functions, each run under a Postgres advisory lock:
@@ -368,7 +400,7 @@ come from the provider's assumed role, never from the broker's own keys.
 - Any broker state kept in process memory (login rate limits, caches that must agree across
   instances) moves to Postgres.
 
-## 11. SDKs and webhooks
+## 12. SDKs and webhooks
 
 - **OpenAPI 3.1** is generated from the `@hangar/protocol` Zod schemas, and CI fails when the
   committed spec drifts.
@@ -379,11 +411,11 @@ come from the provider's assumed role, never from the broker's own keys.
   the OpenAPI spec and the same ergonomic layer on top.
 - **Webhooks:** per user (personal) or per org. Each one has a URL, an event filter, and a secret.
   Deliveries are signed `X-Hangar-Signature: t=<ts>,v1=<hmac-sha256(secret, ts.body)>`, retried with
-  exponential backoff for 24 h, and logged. Events: `env.ready`, `env.stopped`, `env.resumed`,
+  exponential backoff for 24 h, and logged. Events: `env.ready`, `env.paused` (with the level), `env.resumed`, `env.archived`,
   `env.failed`, `env.deleted`, `env.snapshot`, `env.forked`, `zone.requested`, `zone.approved`,
   `zone.released`, `budget.warning`, `budget.exceeded`. Payloads never contain secrets.
 
-## 12. Observability (`packages/telemetry`)
+## 13. Observability (`packages/telemetry`)
 
 - **Logs:** structured JSON, one logger shared by the broker, gateway, providers and bundle. Context
   comes from `AsyncLocalStorage` (`service`, `version`, `trace_id`, `span_id`, `request_id`,
@@ -403,7 +435,7 @@ come from the provider's assumed role, never from the broker's own keys.
 - **Audit:** an optional sink (JSONL file, HTTP, OTLP logs).
 - `deploy/observability/`: Grafana dashboards and Prometheus alert rules.
 
-## 13. Air gap and connected mode
+## 14. Air gap and connected mode
 
 | Concern | Connected | Air-gapped |
 | --- | --- | --- |
@@ -416,7 +448,7 @@ come from the provider's assumed role, never from the broker's own keys.
 An offline test suite runs the broker in `self-hosted` mode with outbound network blocked. It asserts
 that no request leaves the host, every entitlement check allows, and `/docs` serves.
 
-## 14. Public site and docs
+## 15. Public site and docs
 
 - `/` in `cloud` mode: the landing page. It has a three-step terminal demo (`new`, then
   `exec`/`port`/`fork`, then `resume` with the accrued-cost line) and a cost calculator using
@@ -437,7 +469,7 @@ Each phase ends with `pnpm check` green, conformance passing for every provider,
 | --- | --- | --- |
 | 0 | Merge both branches into `master` | one history, all tests green |
 | 1 | Telemetry: logs, redaction, traces, metrics, `/readyz` | a secret-leak test covers every path; a trace runs from the API through to a bootstrap step |
-| 2 | Names, the control runtime (exec, pty, tcp), CLI aliases, `ssh-proxy`, ports and previews, runtimes made opt-in | `hangar new && hangar exec && hangar sh && hangar port` work on docker, ssh and kubernetes restricted, as non-root |
+| 2 | Names, pause levels (`stop` and `archive` on existing providers, `lifecycle.pause`), the control runtime (exec, pty, tcp), CLI aliases, `ssh-proxy`, ports and previews, runtimes made opt-in | `hangar new && hangar exec && hangar sh && hangar port` work on docker, ssh and kubernetes restricted, as non-root |
 | 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities; the `probe` verb and stored results per scope; the `unsupported` safety net; Kubernetes VolumeSnapshot and PVC clone | probe on a cluster without VolumeSnapshot reports it unavailable with a reason, and fork picks light without a failed attempt; revoking RBAC after a probe still forks via fallback and triggers a re-probe |
 | 4 | Auth providers (OIDC, password, LDAP), state moved from memory to Postgres, deployment modes, external ticks | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
 | 5 | OpenAPI generation, TS and Python SDKs, webhooks | SDK e2e tests against the docker provider; signature verification examples tested |
