@@ -1,6 +1,7 @@
-import { HangarError, RuntimeManifest, Status, type RuntimeRequest, type Spec } from "@hangar/protocol";
+import { HangarError, RuntimeManifest, Status, Verbs, type Capabilities, type RuntimeRequest, type Spec } from "@hangar/protocol";
 import type { z } from "zod";
-import { defineProvider, type Provider } from "@hangar/provider-kit";
+import { unmetFields } from "@hangar/core";
+import { defineProvider, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { containerName, dockerProvider, LABEL, type Inspect, type Runner } from "@hangar/provider-docker";
 import { parseConfig, type SshConfigInput, type SshHost } from "./config.ts";
 import { caPublicKey, issueCert, sshRunner } from "./ssh.ts";
@@ -111,25 +112,49 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
     return { port: manifest.success && manifest.data.port ? manifest.data.port : 2222, hostKey };
   };
 
+  /** What each host says it can do; a host that cannot answer is left out, as it is of scheduling. */
+  const hostCapabilities = async () => {
+    const answers = await Promise.allSettled(pool.map((member) => member.docker.capabilities({ protocol: "hangar/1" })));
+    return answers.flatMap((answer, i) => (answer.status === "fulfilled" ? [{ member: pool[i]!, capabilities: Verbs.capabilities.response.parse(answer.value) }] : []));
+  };
+  const unique = <T>(values: T[]) => [...new Set(values)];
+
+  /** The pool's placement: every host's regions, architectures and capacity together. */
+  const capabilities = async (): Promise<Capabilities> => {
+    const hosts = await hostCapabilities();
+    // No host answers: the first one's own error says why.
+    const first = hosts[0]?.capabilities ?? Verbs.capabilities.response.parse(await pool[0]!.docker.capabilities({ protocol: "hangar/1" }));
+    const all = hosts.map((h) => h.capabilities.placement);
+    return {
+      ...first,
+      provider: { name: "ssh", version: "0.1.0" },
+      connectKinds: config.caKey ? ["ws", "ssh"] : ["ws"],
+      placement: { regions: unique(all.flatMap((p) => p.regions)), arch: unique(all.flatMap((p) => p.arch)), capacity: unique(all.flatMap((p) => p.capacity)) },
+    };
+  };
+
   return defineProvider("ssh", {
-    capabilities: async () => {
-      const inner = await pool[0]!.docker.capabilities({ protocol: "hangar/1" });
-      return { ...inner, provider: { name: "ssh", version: "0.1.0" }, connectKinds: config.caKey ? ["ws", "ssh"] : ["ws"] };
-    },
+    capabilities,
 
     create: async (request) => {
       const key = `${request.owner}\0${request.requestId}`;
       // An envId given back names its host: the environment comes back where its id says it lives.
       const reuse = request.envId === undefined ? undefined : route(request.envId);
       const hosts = await survey(request.owner, request.requestId);
-      const target =
-        reuse?.member ??
-        hosts.find((s) => s.existing)?.member ??
-        scheduled.get(key) ??
-        hosts
-          .filter((s) => s.member.host.maxEnvs === undefined || s.count < s.member.host.maxEnvs)
+      const placed = reuse?.member ?? hosts.find((s) => s.existing)?.member ?? scheduled.get(key);
+      let target = placed;
+      if (!target) {
+        // A new environment goes to the least full host that meets its spec (an arm64 one for arch arm64).
+        const able = new Set((await hostCapabilities()).filter((h) => !unmetFields(request.spec, h.capabilities).length).map((h) => h.member));
+        if (!able.size) {
+          refuseUnmet(request.spec, await capabilities());
+          throw new HangarError("unsupported_field", "no single ssh host meets everything this spec asks for", { path: "customizations.hangar" });
+        }
+        target = hosts
+          .filter((s) => able.has(s.member) && (s.member.host.maxEnvs === undefined || s.count < s.member.host.maxEnvs))
           .sort((a, b) => a.count - b.count)[0]?.member;
-      if (!target) throw new HangarError("quota_exceeded", "every ssh host is at its maxEnvs limit", { retryable: true });
+      }
+      if (!target) throw new HangarError("quota_exceeded", "every ssh host that meets this spec is at its maxEnvs limit", { retryable: true });
       let spec: Spec = request.spec;
       if (config.caKey && request.runtimes.some((r) => r.name === "sshd")) {
         caPub ??= caPublicKey(config.caKey, options.keygen);
