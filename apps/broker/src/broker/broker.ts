@@ -51,7 +51,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
-import { createLogger, type Logger } from "@hangar/telemetry";
+import { createLogger, currentCarrier, deriveTelemetryKey, registerSecret, setTelemetryKey, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -59,7 +59,7 @@ import { auditor, fileAuditLog, type Audited, type AuditEntry, type AuditLog } f
 import type { Principal } from "./auth.ts";
 import { Images, Templates } from "./catalog.ts";
 import { EnvRateLimiter, Forges } from "./forges.ts";
-import { postgresDb, type Db } from "./db.ts";
+import { postgresDb, tracedDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
 import { ldapBackend, type PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
@@ -149,14 +149,17 @@ function providerClients(providers: BrokerConfig["providers"]): Record<string, P
 export async function createBroker(options: BrokerOptions): Promise<Broker> {
   const { config } = options;
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
-  const box = secretBox(loadEncryptionKey(config.encryptionKey, config.dataDir));
+  const encryptionKey = loadEncryptionKey(config.encryptionKey, config.dataDir);
+  const box = secretBox(encryptionKey);
+  setTelemetryKey(config.telemetry.hashKey ?? deriveTelemetryKey(encryptionKey));
+  registerSecret(config.gatewaySecret);
   let db = options.db;
   if (!db) {
     if (!config.database.url) throw new Error("the broker needs a Postgres database: set database.url or HANGAR_DATABASE_URL");
     db = postgresDb(config.database.url);
   }
   try {
-    const store = await Store.open(db, box);
+    const store = await Store.open(tracedDb(db), box);
     return new Broker(options, store, await loadSigner(store, config.publicUrl));
   } catch (error) {
     await db.close().catch(() => undefined);
@@ -186,7 +189,7 @@ export class Broker {
   readonly #audited: Audited;
   readonly #now: () => number;
   readonly #env: NodeJS.ProcessEnv;
-  readonly #logger: Logger;
+  readonly logger: Logger;
 
   constructor(options: BrokerOptions, store: Store, signer: Signer) {
     const { config } = options;
@@ -198,7 +201,7 @@ export class Broker {
     this.#audit = options.audit ?? fileAuditLog(join(config.dataDir, "audit.jsonl"));
     this.#now = options.now ?? Date.now;
     this.#env = options.env ?? process.env;
-    this.#logger = options.logger ?? createLogger({ service: "hangar-broker" });
+    this.logger = options.logger ?? createLogger({ service: "hangar-broker" });
     this.#audited = auditor(this.#audit, this.#now);
     const common = { store, config, audited: this.#audited, now: this.#now };
     this.accounts = new Accounts({
@@ -210,7 +213,7 @@ export class Broker {
     this.providers = new Providers({ ...common, shared: options.providers ?? providerClients(config.providers), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
-    this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.#logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
     this.snapshots = new Snapshots({
@@ -231,7 +234,7 @@ export class Broker {
       // Zones follow their environment: in use while it is meant to run (a crash being recovered included).
       envActive: (env) => env.desiredState === "running",
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
-      logger: this.#logger,
+      logger: this.logger,
     });
   }
 
@@ -368,6 +371,7 @@ export class Broker {
       assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
+      ...this.#telemetry(),
     });
     if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${provider.name} returned an invalid envId ${created.envId}`);
     const at = new Date(this.#now()).toISOString();
@@ -732,7 +736,7 @@ export class Broker {
   async environmentForgeTokens(authorization: string | undefined): Promise<EnvironmentForgeToken[]> {
     const row = await this.#environmentRow(authorization);
     const items = await this.forges.tokensFor(row);
-    this.#logger.debug("Sent forge tokens to an environment", { env_id: row.envId, hosts: items.map((item) => item.host) });
+    this.logger.debug("Sent forge tokens to an environment", { env_id: row.envId, hosts: items.map((item) => item.host) });
     return items;
   }
 
@@ -740,7 +744,7 @@ export class Broker {
   async environmentCredentials(authorization: string | undefined): Promise<EnvironmentCredentials> {
     const row = await this.#environmentRow(authorization);
     const [forges, artifactory] = await Promise.all([this.forges.tokensFor(row), this.artifactory.forEnvironment(row)]);
-    this.#logger.debug("Sent credentials to an environment", { env_id: row.envId, hosts: forges.map((item) => item.host), artifactory: !!artifactory });
+    this.logger.debug("Sent credentials to an environment", { env_id: row.envId, hosts: forges.map((item) => item.host), artifactory: !!artifactory });
     return { forges, ...(artifactory ? { artifactory } : {}) };
   }
 
@@ -878,7 +882,7 @@ export class Broker {
     const now = this.#now();
     const acted: string[] = [];
     await this.accounts.cleanup().catch(() => undefined);
-    await this.prune().catch((error: unknown) => this.#logger.warn("Pruning deleted environments failed; the next reaper pass tries again", { error }));
+    await this.prune().catch((error: unknown) => this.logger.warn("Pruning deleted environments failed; the next reaper pass tries again", { error }));
     for (const row of await this.store.reapCandidates(new Date(now).toISOString())) {
       const idleMs = row.idleTimeout && ACTIVE.has(row.state) ? parseDuration(row.idleTimeout) : undefined;
       const ttlMs = row.ttl ? parseDuration(row.ttl) : undefined;
@@ -891,7 +895,7 @@ export class Broker {
       try {
         reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
       } catch (error) {
-        this.#logger.warn("Reaper skipped an environment because its provider did not answer status", { env_id: row.envId, error });
+        this.logger.warn("Reaper skipped an environment because its provider did not answer status", { env_id: row.envId, error });
         continue;
       }
       // A stopped environment's provider only knows when it stopped; its clock runs from the last activity.
@@ -907,20 +911,20 @@ export class Broker {
           await this.store.markDeleted(row.envId, "system", "ttl", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
         }).then(
           () => acted.push(row.envId),
-          (error: unknown) => this.#logger.warn("Reaper could not delete an environment; the next pass tries again", { env_id: row.envId, error }),
+          (error: unknown) => this.logger.warn("Reaper could not delete an environment; the next pass tries again", { env_id: row.envId, error }),
         );
       } else if (over(lastActiveAt, idleMs) && ACTIVE.has(reported.state)) {
         await this.stop("system", row.envId).then(
           () => acted.push(row.envId),
-          (error: unknown) => this.#logger.warn("Reaper could not stop an environment; the next pass tries again", { env_id: row.envId, error }),
+          (error: unknown) => this.logger.warn("Reaper could not stop an environment; the next pass tries again", { env_id: row.envId, error }),
         );
       }
     }
-    const releasedZones = await this.zones.tick((id) => this.store.getEnv(id)).catch((error: unknown) => (this.#logger.warn("Reaper could not check zones; the next pass tries again", { error }), []));
-    if (releasedZones.length) this.#logger.debug("Reaper released zones", { zone_ids: releasedZones });
+    const releasedZones = await this.zones.tick((id) => this.store.getEnv(id)).catch((error: unknown) => (this.logger.warn("Reaper could not check zones; the next pass tries again", { error }), []));
+    if (releasedZones.length) this.logger.debug("Reaper released zones", { zone_ids: releasedZones });
     if (this.snapshots.enabled) {
-      const pruned = await this.snapshots.prune().catch((error: unknown) => (this.#logger.warn("Reaper could not prune snapshots; the next pass tries again", { error }), []));
-      if (pruned.length) this.#logger.debug("Reaper pruned snapshots", { snapshot_ids: pruned });
+      const pruned = await this.snapshots.prune().catch((error: unknown) => (this.logger.warn("Reaper could not prune snapshots; the next pass tries again", { error }), []));
+      if (pruned.length) this.logger.debug("Reaper pruned snapshots", { snapshot_ids: pruned });
     }
     return acted;
   }
@@ -947,7 +951,7 @@ export class Broker {
       try {
         reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
       } catch (error) {
-        this.#logger.warn("Recovery skipped an environment because its provider did not answer status", { env_id: row.envId, error });
+        this.logger.warn("Recovery skipped an environment because its provider did not answer status", { env_id: row.envId, error });
         continue;
       }
       await this.#observe(row, reported.state);
@@ -1001,7 +1005,7 @@ export class Broker {
         this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: "ok", problem: problem.code });
       } catch (error) {
         const code = HangarError.wrap(error).code;
-        this.#logger.warn("Recovery could not restart an environment; it tries again at the next attempt", { env_id: row.envId, error });
+        this.logger.warn("Recovery could not restart an environment; it tries again at the next attempt", { env_id: row.envId, error });
         this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: code, problem: problem.code });
       }
     }
@@ -1038,6 +1042,7 @@ export class Broker {
   #envAccess(): { hangar: HangarAccess; hash: string } | undefined {
     if (!this.config.forges.length && !this.policy.artifactory && !this.snapshots.enabled && !this.zones.possible) return undefined;
     const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
+    registerSecret(token);
     return { hangar: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
   }
 
@@ -1052,7 +1057,15 @@ export class Broker {
       assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
+      ...this.#telemetry(),
     };
+  }
+
+  /** The trace an environment's bootstrap continues, and where it reports (`telemetry.environmentEndpoint`). */
+  #telemetry(): { telemetry?: { traceparent?: string; tracestate?: string; otlpEndpoint?: string } } {
+    const endpoint = this.config.telemetry.environmentEndpoint;
+    const telemetry = { ...currentCarrier(), ...(endpoint ? { otlpEndpoint: endpoint } : {}) };
+    return Object.keys(telemetry).length ? { telemetry } : {};
   }
 
   /** The owner's connected forge account for `host` first, then a per-user credential named by the hostname. */
@@ -1089,8 +1102,10 @@ export class Broker {
       userCredential: async (owner, name) => this.store.getCredential(owner, name),
     });
     // The user's credential for the repo's host clones it, under a reserved name specs cannot declare.
+    for (const value of Object.values(secrets)) registerSecret(value);
     const repo = spec.customizations.hangar.repo;
     const credential = repo ? await this.#repoCredential(user, repo.url) : undefined;
+    registerSecret(credential?.token);
     if (!credential) return { secrets };
     return { secrets: { ...secrets, [GIT_SECRET]: credential.token }, git: { username: credential.username, secret: GIT_SECRET } };
   }

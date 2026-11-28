@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 import { HangarError, ProviderInput, ProviderUpdate, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
+import { withContext } from "@hangar/telemetry";
 import { kubeAuthFromValues, kubeClient, kubernetesProvider, OPENSHIFT_DEFAULTS, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
@@ -34,6 +35,17 @@ export interface ProvidersOptions {
 
 const CAPABILITIES_TTL_MS = 60_000;
 
+/**
+ * A client whose calls carry the provider in the logging context and on spans: a shared provider's
+ * name (the operator chose it), or `user:<kind>` for one a user defined and named.
+ */
+export function labelledClient(client: ProviderClient, label: string): ProviderClient {
+  return {
+    description: client.description,
+    call: (verb, request) => withContext({ provider: label }, () => client.call(verb, request)),
+  };
+}
+
 /** Shared (operator) providers from broker config, plus the Kubernetes and OpenShift clusters users add themselves. */
 export class Providers {
   readonly shared: Record<string, ProviderClient>;
@@ -46,7 +58,7 @@ export class Providers {
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; fields: Promise<string[]> }>();
 
   constructor(options: ProvidersOptions) {
-    this.shared = options.shared;
+    this.shared = Object.fromEntries(Object.entries(options.shared).map(([name, client]) => [name, labelledClient(client, name)]));
     this.#store = options.store;
     this.#config = options.config;
     this.#audited = options.audited;
@@ -255,7 +267,7 @@ export class Providers {
       },
       client: this.#kubeClient(this.#auth(row)),
     });
-    const client = inProcessClient(provider);
+    const client = labelledClient(inProcessClient(provider), `user:${row.kind}`);
     this.#instances.set(key, { updatedAt: row.updatedAt, client });
     return client;
   }

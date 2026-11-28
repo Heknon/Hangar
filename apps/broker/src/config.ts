@@ -131,6 +131,16 @@ export const DEFAULT_RUNTIMES: RuntimeInfo[] = [
   { name: "sshd", version: "0.1.0", kind: "ssh", hidden: false },
 ];
 
+const Telemetry = z.strictObject({
+  /** The OTLP/HTTP endpoint environments send their bootstrap traces and metrics to; it must be reachable from inside them. Unset: environments send nothing. */
+  environmentEndpoint: z.url().optional(),
+  /**
+   * The key that turns user and org ids, and (with a daily key derived from it) IP addresses, into the
+   * pseudonyms telemetry carries. Unset: derived from the encryption key. Never logged.
+   */
+  hashKey: z.string().min(16).optional(),
+});
+
 export const GatewaySection = z.strictObject({
   listen: Listen.default({ host: "0.0.0.0", port: 8081 }),
   /** Where the gateway reaches the broker (JWKS, activity); defaults to publicUrl. */
@@ -223,6 +233,11 @@ export const BrokerConfig = z.strictObject({
   environmentBrokerUrl: z.url().optional(),
   /** Base images the console's builder offers to everyone. */
   images: z.array(z.strictObject({ ref: z.string().min(1), label: z.string().min(1), description: z.string().optional(), defaultUser: z.string().optional() })).default([]),
+  /**
+   * Logs, traces and metrics. The broker's own traces and metric pushes go to OTEL_EXPORTER_OTLP_ENDPOINT
+   * when it is set; nothing is sent otherwise.
+   */
+  telemetry: Telemetry.default({}),
   /** The web console; `dir` defaults to apps/web/dist in this repository when it exists. */
   ui: z.strictObject({ dir: z.string().optional() }).default({}),
 });

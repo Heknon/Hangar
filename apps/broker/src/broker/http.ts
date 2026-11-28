@@ -1,8 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
+import { addContext, context, contextFromCarrier, redactSecrets, registerPersonal, SpanKind, withContext, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
@@ -13,6 +14,8 @@ export interface HttpOptions {
   eventPollMs?: number;
   /** Serves the web console for non-API paths. */
   ui?: StaticHandler | undefined;
+  /** The access log and failed requests; defaults to the broker's. */
+  logger?: Logger;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -23,12 +26,63 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
 async function readJson(req: IncomingMessage): Promise<unknown> {
   const raw = await text(req);
   if (!raw.trim()) return {};
+  let body: unknown;
   try {
-    return JSON.parse(raw);
+    body = JSON.parse(raw);
   } catch {
     throw new HangarError("invalid_spec", "request body is not JSON");
   }
+  registerChosenNames(body);
+  return body;
 }
+
+/**
+ * Names users choose in a request (a template, a provider, a token's name, label values) may come back in
+ * an error message; registering them keeps them out of telemetry while the API response still shows them.
+ */
+function registerChosenNames(body: unknown): void {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return;
+  const record = body as Record<string, unknown>;
+  for (const key of ["name", "template", "provider", "displayName", "title", "author"]) if (typeof record[key] === "string") registerPersonal(record[key] as string);
+  const labels = record.labels;
+  if (typeof labels === "object" && labels !== null) for (const value of Object.values(labels)) if (typeof value === "string") registerPersonal(value);
+}
+
+/** Path segments that are part of a route, not something a user named. */
+const STATIC_SEGMENTS = new Set([
+  "v1", ".well-known", "hangar", "jwks.json", "healthz", "readyz", "metrics", "environment", "environments", "environments:resumable", "events",
+  "snapshots", "snapshot", "zones", "zones:kinds", "apps", "logs", "credentials", "forge-tokens", "me", "tokens", "overrides", "templates",
+  "catalog", "images", "providers", "providers:test", "forges", "oauth:start", "token", "oauth", "callback", "artifactory", "repositories",
+  "secrets", "network-profiles", "storage-volumes", "zone-requests", "hello", "specs:preview", "auth", "login", "logout", "internal", "activity",
+]);
+const ROUTE_VERBS = new Set(["start", "stop", "connect", "resume", "recreate", "resize", "extend", "touch", "approve", "deny", "copy", "test"]);
+
+/**
+ * The route a path matched, with every segment a user or the system chose replaced by `{id}`: what
+ * spans, logs and metrics carry instead of the raw path (`/v1/catalog/templates/{id}/{id}:copy`).
+ */
+export function routeTemplate(path: string): string {
+  if (!isApiPath(path)) return "ui";
+  const segments = path.split("/").slice(1, 9);
+  return `/${segments
+    .map((segment) => {
+      if (STATIC_SEGMENTS.has(segment)) return segment;
+      const verb = segment.slice(segment.lastIndexOf(":") + 1);
+      return segment.includes(":") && ROUTE_VERBS.has(verb) ? `{id}:${verb}` : "{id}";
+    })
+    .join("/")}`;
+}
+
+/** Path segments a user chose (template, provider, credential names), registered so error messages echoing them stay out of telemetry. */
+function registerPathNames(path: string): void {
+  for (const segment of path.split("/")) {
+    if (!segment || STATIC_SEGMENTS.has(segment)) continue;
+    const name = decodeURIComponent(segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment);
+    registerPersonal(name);
+  }
+}
+
+const QUIET_ROUTES = new Set(["/healthz", "/readyz", "/metrics", "ui"]);
 
 /** A raw body, refused with 413 past `limit` bytes without reading the rest. */
 async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
@@ -168,6 +222,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
 
     const user: Principal = await broker.accounts.authenticate(req.headers.authorization);
+    // Telemetry carries a pseudonym of the id; the name and email it never carries.
+    for (const value of [user.id, user.name, user.email]) registerPersonal(value);
+    registerPathNames(path);
+    addContext({ user_id: user.id });
     const { accounts, providers, templates, images } = broker;
     if (method === "POST" && path === "/v1/auth/logout") return (await accounts.logout(user, req.headers.authorization), sendJson(res, 200, {}));
     if (method === "GET" && path === "/v1/me") return sendJson(res, 200, accounts.me(user));
@@ -306,7 +364,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
   };
 
   const origins = broker.config.corsOrigins;
-  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const logger = options.logger ?? broker.logger;
+  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     // Harnesses running in a browser call the broker cross-origin. Auth is a bearer token, never a cookie.
     const origin = req.headers.origin;
     if (origin && (origins.includes("*") || origins.includes(origin))) {
@@ -328,9 +387,51 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     } catch (cause) {
       const error = HangarError.wrap(cause);
       const retryAfter = (cause as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+      const status = (cause as { statusOverride?: number }).statusOverride ?? error.httpStatus;
+      if (status >= 500) logger.error("Request failed", { code: error.code, error });
+      res.setHeader("x-hangar-error-code", error.code);
+      // The caller sees its own names in the message, but never a secret.
+      const body = { ...error.toBody(), message: redactSecrets(error.message) };
       if (res.headersSent) res.end();
-      else sendJson(res, (cause as { statusOverride?: number }).statusOverride ?? error.httpStatus, { error: error.toBody() }, typeof retryAfter === "number" ? { "retry-after": String(retryAfter) } : {});
+      else sendJson(res, status, { error: body }, typeof retryAfter === "number" ? { "retry-after": String(retryAfter) } : {});
     }
+  };
+
+  /**
+   * Every request is a server span (continuing the caller's traceparent) with a request id, logged on
+   * completion by route template, never by raw path: names users chose appear in paths.
+   */
+  return (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const path = new URL(req.url ?? "/", "http://broker").pathname;
+    const method = req.method ?? "GET";
+    const route = routeTemplate(path);
+    const requestId = randomUUID();
+    res.setHeader("x-request-id", requestId);
+    const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
+    const traceparent = header("traceparent");
+    const tracestate = header("tracestate");
+    const caller = contextFromCarrier({ ...(traceparent ? { traceparent } : {}), ...(tracestate ? { tracestate } : {}) });
+    const started = performance.now();
+    return context.with(caller, () =>
+      withContext({ request_id: requestId }, () =>
+        withSpan(`${method} ${route}`, { kind: SpanKind.SERVER, attributes: { "http.request.method": method, "http.route": route, "hangar.request_id": requestId } }, async (span) => {
+          const errorCode = () => {
+            const code = res.getHeader("x-hangar-error-code");
+            return typeof code === "string" ? code : undefined;
+          };
+          // "close" fires for every response, including event streams the client hangs up on.
+          res.once("close", () => {
+            if (QUIET_ROUTES.has(route)) return;
+            const code = errorCode();
+            logger.info("Request", { method, route, status: res.statusCode, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: req.socket.remoteAddress });
+          });
+          await handle(req, res);
+          span.setAttribute("http.response.status_code", res.statusCode);
+          const code = errorCode();
+          if (code) span.setAttribute("error.type", code);
+        }),
+      ),
+    );
   };
 }
 

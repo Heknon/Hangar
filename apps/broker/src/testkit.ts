@@ -13,6 +13,7 @@ import type { RepoReader } from "./broker/repo.ts";
 import type { AuditEntry } from "./broker/audit.ts";
 import type { Principal } from "./broker/auth.ts";
 import { startBroker, type RunningBroker, type StartBrokerOptions } from "./server.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 export const TOKENS = { alice: "alice-token-0123456789", bob: "bob-token-0123456789ab", root: "root-token-0123456789a" };
 export const GATEWAY_SECRET = "gateway-secret-0123456789";
@@ -187,6 +188,7 @@ export async function testBroker(options: StartBrokerOptions & { config?: Record
     templates: testTemplates(),
     reaper: false,
     failureFloorMs: 0,
+    logger: silentLogger,
     ...rest,
   });
   return { ...running, dataDir, as: (token) => api(running.url, token) };

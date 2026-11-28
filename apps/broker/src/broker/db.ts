@@ -1,4 +1,5 @@
 import pg from "pg";
+import { SpanKind, withSpan } from "@hangar/telemetry";
 
 export type Row = Record<string, unknown>;
 
@@ -33,6 +34,21 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
       }
     },
     close: () => pool.end(),
+  };
+}
+
+/** A span per query and per transaction. The query text has placeholders, never values. */
+export function tracedDb(db: Db): Db {
+  const traced = (q: Queryable): Queryable => ({
+    query<R extends Row = Row>(text: string, params?: unknown[]) {
+      const operation = /^\s*(\w+)/.exec(text)?.[1]?.toUpperCase() ?? "QUERY";
+      return withSpan(`db ${operation}`, { kind: SpanKind.CLIENT, attributes: { "db.system.name": "postgresql", "db.operation.name": operation, "db.query.text": text.slice(0, 2000) } }, () => q.query<R>(text, params));
+    },
+  });
+  return {
+    ...traced(db),
+    transaction: (fn) => withSpan("db transaction", { kind: SpanKind.CLIENT, attributes: { "db.system.name": "postgresql" } }, () => db.transaction((tx) => fn(traced(tx)))),
+    close: () => db.close(),
   };
 }
 
