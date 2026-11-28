@@ -1339,7 +1339,7 @@ export function PackagesSection({ doc, set, errorAt, preview }: SectionProps & {
           return (
             <div key={eco} className="stack-xs">
               <span className="field-label">{LABELS[eco]}</span>
-              <p className="field-hint">{inherited ? `Operator defaults: ${inherited}.` : "The operator maps no releases; the environment picks a repository named after its release."} Add a release (e.g. debian-12) to override.</p>
+              <p className="field-hint">{inherited ? `Operator defaults: ${inherited}.` : "The operator maps no releases; the environment picks a repository named after its release."} Add a release (e.g. {eco === "rpm" ? "rhel-9" : "debian-12"}) to override.</p>
               <KeyValueRows value={map} keyLabel="Release" valueLabel="Repository" keyPlaceholder="debian-12" valuePlaceholder="debian-bookworm" addLabel="Add release" onChange={(next) => set(H("packages", eco), Object.keys(next).length ? { default: next } : undefined)} />
               {errorAt(path) && <p className="field-error">{errorAt(path)}</p>}
             </div>
