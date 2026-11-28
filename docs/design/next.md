@@ -14,6 +14,11 @@ The rules that already hold stay:
 - Small protocols. New provider abilities are **optional capabilities**, not required verbs.
 - Policy belongs to the operator.
 - Secrets never appear in status, logs, traces or the resolved spec.
+- **Clients are provider-agnostic.** The console, CLI and SDKs never branch on a provider's kind or
+  carry provider-specific wording. Anything a user needs to know about a provider's behaviour
+  (billing while paused, what survives, why a capability is missing, how long a resume takes)
+  arrives as data from the provider through the broker, and clients render it as-is. Adding a
+  provider never needs a UI change.
 - Every feature works in both connected and air-gapped deployments. A feature that needs the internet
   (live pricing, Stripe, Google sign-in) turns off cleanly when the network is not there.
 
@@ -133,20 +138,51 @@ from a deleted environment that has a snapshot.
 | `park` | compute deleted, disk kept detached: Hetzner deletes the server and keeps the Volume | the whole disk | disk only | create a server, reattach |
 | `archive` | light snapshot taken, then compute and disk deleted | the light snapshot (section 6) | snapshot storage only, cents per month | fresh disk, restore |
 
-- Providers list the levels they support in `capabilities.pause` (`suspend`, `stop`, `park`), and
-  `probe` (section 6) checks them per scope. EC2 hibernation, for example, needs a supported instance
+- Providers describe each level they support in `capabilities.pause`. The broker adds `archive`
+  itself when snapshots are on. Clients build the pause menu, labels and warnings only from this
+  data:
+
+  ```jsonc
+  "pause": [
+    {
+      "level": "park",
+      "default": true,
+      "label": "Park",
+      "billing": "storage",                  // none | storage | compute (compute = still billed as running)
+      "survives": "disk",                    // memory | disk | snapshot
+      "resumeSeconds": { "typical": 45 },
+      "notes": []
+    },
+    {
+      "level": "stop",
+      "label": "Power off",
+      "billing": "compute",
+      "survives": "disk",
+      "resumeSeconds": { "typical": 15 },
+      "notes": [{ "severity": "warning", "text": "This provider bills powered-off servers at the full hourly rate." }]
+    }
+  ]
+  ```
+
+  `billing` and `survives` are fixed enums, so clients can sort levels and pick icons without
+  knowing the provider. `label` and `notes` are the provider's own words, shown verbatim. The
+  estimate (section 10) adds `costHourly` per level for the environment's actual spec, so the
+  console can show "Park · $0.0011/hr · disk kept" for any provider.
+- `probe` (section 6) checks the levels per scope and can mark one unavailable with a reason, which
+  is also shown verbatim. EC2 hibernation, for example, needs a supported instance
   type, an encrypted root volume large enough for RAM, and the option set at launch. `archive` needs
   only snapshots to be on, so it works on every provider.
-- `hangar pause` uses the policy default, falling back to the deepest level that still keeps the
-  disk: `suspend`, then `stop`, then `park`. `--mode` picks one; `archive` must be asked for or set by
+- `hangar pause` uses the policy default, then the provider's `default`, then the cheapest level
+  whose `survives` is `memory` or `disk`, by `billing` and then `costHourly`. `--mode` picks one; `archive` must be asked for or set by
   policy.
 - Policy escalates over time with `lifecycle.pause`. For example
   `{ idle: 2h → stop, after: 3d → archive }` means "stop 2 h after you leave, archive after 3 days
   stopped". The existing `idleTimeout` becomes shorthand for the first step, and `ttl` still deletes.
   Named snapshots and shared storage volumes are never removed by archiving.
 - Status: the protocol state stays `stopped`, so existing harnesses keep working. A new `pause` field
-  carries `{ level, since, costHourly?, resumeEstimate }`. The CLI and console show "paused" with the
-  level and the rate, such as `paused · disk kept · $0.0011/hr`.
+  carries `{ level, label, billing, survives, since, costHourly?, resumeSeconds, notes }`, copied from
+  the descriptor at pause time. The CLI and console render it generically, for example
+  `paused (Park) · disk kept · $0.0011/hr`.
 - The cost ledger (section 10) records each pause level as its own interval with its own rate, so
   `so far` is exact across pauses.
 - Kubernetes warm pools: a paused environment's pod is never returned to the pool; it is deleted as
@@ -216,8 +252,9 @@ cloned from a 1 GiB PVC, or an S3 put/get/delete.
   user with their own namespace on a shared provider;
 - on demand: a "Re-check" button in the console, and `hangar provider check <name>`.
 
-Results are stored per `(provider, scope)` in Postgres. The console's provider page shows them with
-reasons. The CLI's `hangar new` and `hangar fork` print the fork and snapshot fidelity ahead of time
+Results are stored per `(provider, scope)` in Postgres. The console's provider page lists them with
+the provider's `reason` text, unchanged. Capability names map to generic labels in one shared table
+in `@hangar/protocol`, not in the UI. The CLI's `hangar new` and `hangar fork` print the fork and snapshot fidelity ahead of time
 when it is lower than disk.
 
 **Choosing a method.** The broker reads the stored results for the environment's scope and picks the
@@ -308,9 +345,11 @@ version.
 - **Auth:** an IAM role created from a CloudFormation template Hangar generates, linked with a
   Quick-Create URL. Hangar assumes it with a unique `ExternalId`. Write actions are scoped to
   resources tagged `hangar:managed=true`. Describe, Pricing and Cost Explorer actions cannot be scoped
-  by tag; the template and the docs say so plainly. The connection test checks `AssumeRole` and
+  by tag. The template and the docs say so plainly, and the provider returns that as a note in its
+  connection-test result, so the wizard shows it like any other note. The connection test checks `AssumeRole` and
   simulates each required action. IAM Identity Center device flow is an option for interactive use,
-  with a warning that the reaper and recovery stop working when the session expires.
+  with a warning note, returned by the provider, that the reaper and recovery stop working when the
+  session expires.
 - **Compute:** `cpus`, `memory` and arch map to an instance type table (`t3`, `c7i`, `c6i`, `c7g`, …).
   `capacity: on-demand | spot | spot-with-fallback`. User data installs rootless Docker or Podman and
   the bundle. Inputs are delivered over SSM or the control channel, never in user data, so secrets
@@ -334,9 +373,10 @@ version.
 - An API token, tested and encrypted. `cx`, `cpx` and `cax` types by cpus, memory and arch, across
   locations.
 - A Hetzner Volume per persistent environment for `$HOME` and the workspace.
-- Hetzner bills powered-off servers at the full rate, so its pause levels are `park` (the default:
-  delete the server, keep the Volume) and `archive` (section 5). `stop` (power-off) is offered only
-  for a fast resume, and the UI shows that it is still billed.
+- Hetzner bills powered-off servers at the full rate, so the provider describes `park` as its
+  default level (delete the server, keep the Volume, `billing: storage`). It also describes `stop`
+  (power off, `billing: compute`) with a warning note for users who want the faster resume. The
+  console needs no Hetzner-specific code to show any of this.
 - Snapshots go to Hetzner Object Storage or any S3-compatible bucket.
 
 ### Boat
