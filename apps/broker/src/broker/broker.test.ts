@@ -133,11 +133,13 @@ describe("broker over HTTP", () => {
     const t = await setup();
     const preflight = await fetch(`${t.url}/v1/environments`, {
       method: "OPTIONS",
-      headers: { origin: "https://app.example", "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type" },
+      headers: { origin: "https://app.example", "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type, traceparent, b3" },
     });
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
     expect(preflight.headers.get("access-control-allow-headers")).toContain("authorization");
+    expect(preflight.headers.get("access-control-allow-headers")).toContain("traceparent");
+    expect(preflight.headers.get("access-control-allow-headers")).toContain("b3");
     const list = await fetch(`${t.url}/v1/environments`, { headers: { origin: "https://app.example", authorization: "Bearer nope-nope-nope-nope" } });
     expect(list.status).toBe(401);
     expect(list.headers.get("access-control-allow-origin")).toBe("*");
