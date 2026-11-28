@@ -2,6 +2,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace-base";
 import { createLogger, type Logger } from "./logger.ts";
+
+export type { ReadableSpan };
 import { initTracing, type Tracing } from "./tracing.ts";
 
 /**

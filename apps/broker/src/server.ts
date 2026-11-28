@@ -5,7 +5,7 @@ import { createBroker, type Broker, type BrokerOptions } from "./broker/broker.t
 import { createBrokerServer, listen } from "./broker/http.ts";
 import { defaultUiDir, staticHandler } from "./broker/static.ts";
 import { createGateway, type Gateway } from "./gateway/gateway.ts";
-import { createLogger } from "@hangar/telemetry";
+import { createLogger, deriveTelemetryKey, registerSecret, setTelemetryKey, type Logger } from "@hangar/telemetry";
 
 export interface RunningBroker {
   broker: Broker;
@@ -76,8 +76,11 @@ export interface RunningGateway {
   close(): Promise<void>;
 }
 
-export async function startGateway(config: GatewayFileConfig, overrides: { fetch?: typeof fetch } = {}): Promise<RunningGateway> {
+export async function startGateway(config: GatewayFileConfig, overrides: { fetch?: typeof fetch; logger?: Logger } = {}): Promise<RunningGateway> {
   const section = config.gateway;
+  // The gateway has no encryption key; without telemetry.hashKey its pseudonyms come from the gateway secret.
+  setTelemetryKey(config.telemetry.hashKey ?? deriveTelemetryKey(Buffer.from(config.gatewaySecret)));
+  registerSecret(config.gatewaySecret);
   const gateway = createGateway({
     brokerUrl: section.brokerUrl ?? config.publicUrl,
     issuer: config.publicUrl,

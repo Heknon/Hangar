@@ -250,6 +250,8 @@ export const GatewayFileConfig = z.object({
   gatewaySecret: z.string().min(16),
   gatewayHostSuffix: z.string().optional(),
   gateway: GatewaySection.default({ listen: { host: "0.0.0.0", port: 8081 }, idleTimeoutMinutes: 60, activityIntervalSeconds: 30 }),
+  /** Set the same hashKey as the broker's so the gateway's pseudonyms match it. */
+  telemetry: z.object({ hashKey: z.string().min(16).optional() }).default({}),
 });
 export type GatewayFileConfig = z.infer<typeof GatewayFileConfig>;
 

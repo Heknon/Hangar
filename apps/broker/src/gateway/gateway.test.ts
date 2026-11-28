@@ -7,6 +7,9 @@ import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
 import { GatewayFileConfig } from "../config.ts";
+import { pseudonym, silentLogger } from "@hangar/telemetry";
+import { memoryTracing } from "@hangar/telemetry/testing";
+import type { ReadableSpan } from "@hangar/telemetry/testing";
 import { GATEWAY_SECRET, rawRequest, principal, tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";
 
 interface Echo {
@@ -76,6 +79,7 @@ beforeAll(async () => {
       gatewaySecret: GATEWAY_SECRET,
       gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url, hostSuffix: "envs.test" },
     }),
+    { logger: silentLogger },
   );
 });
 
@@ -289,5 +293,27 @@ describe("gateway", () => {
     await gateway.gateway.flushActivity();
     const after = (await broker.broker.store.getEnv(env.envId))!.lastActiveAt;
     expect(Date.parse(after) - Date.parse(before)).toBe(60_000);
+  });
+
+  it("traces a proxied request and an upgrade under the client's traceparent and passes its own span upstream", async () => {
+    const tracing = memoryTracing();
+    try {
+      const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+      const { echo } = await get("/e/env-abc/echo/hello", { authorization: `Bearer ${await mint()}`, traceparent });
+      const { socket } = await wsOpen(`${gateway.url.replace("http", "ws")}/e/env-abc/echo/?hangar_token=${await mint()}`, { traceparent });
+      socket.close();
+      expect((await get("/e/env-abc/echo/x", { traceparent })).status).toBe(401);
+      const spans = tracing.spans();
+      const [http, rejected] = spans.filter((span) => span.name === "gateway http") as [ReadableSpan, ReadableSpan];
+      const ws = spans.find((span) => span.name === "gateway websocket")!;
+      for (const span of [http, ws, rejected]) expect(span.parentSpanContext?.spanId).toBe("00f067aa0ba902b7");
+      expect(http.attributes).toMatchObject({ "hangar.env_id": "env-abc", "hangar.user_id": pseudonym("alice"), "http.response.status_code": 200 });
+      expect(ws.attributes["http.response.status_code"]).toBe(101);
+      expect(rejected.attributes["error.type"]).toBe("token-rejected");
+      expect(echo!.headers.traceparent).toBe(`00-4bf92f3577b34da6a3ce929d0e0e4736-${http.spanContext().spanId}-01`);
+      expect(lastUpgrade.traceparent).toBe(`00-4bf92f3577b34da6a3ce929d0e0e4736-${ws.spanContext().spanId}-01`);
+    } finally {
+      await tracing.shutdown();
+    }
   });
 });
