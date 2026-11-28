@@ -1,0 +1,101 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vitest";
+import type { SpecCheckResponse } from "@hangar/protocol";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const verdicts: Record<string, Record<string, boolean>> = { default: { local: true, "us-arm": true }, "arm-build": { local: false, "us-arm": true } };
+let failChecks = false;
+const check = vi.fn(async ({ template }: { template: string }): Promise<SpecCheckResponse> => {
+  if (failChecks) throw new Error("broker down");
+  return {
+    providers: Object.entries(verdicts[template]!).map(([provider, ok]) => ({ provider, ok, unsupported: ok ? [] : [{ field: "customizations.hangar.arch", reason: "local runs amd64 only" }] })),
+    notes: [],
+  } as unknown as SpecCheckResponse;
+});
+vi.mock("../lib/shared.ts", () => ({ getHello: async () => ({ runtimes: [{ name: "t3-server", kind: "ws", version: "1" }] }) }));
+vi.mock("../lib/api.ts", async (actual) => {
+  const real = await actual<typeof import("../lib/api.ts")>();
+  const shared = (name: string) => ({ ref: name, name, scope: "shared", description: "" });
+  return {
+    ...real,
+    api: {
+      ...real.api,
+      templates: { list: async () => [shared("default"), shared("arm-build")] },
+      catalog: { list: async () => [] },
+      providers: { list: async () => [{ name: "local", scope: "operator", kind: "operator" }, { name: "us-arm", scope: "operator", kind: "operator" }] },
+      specs: { check: (body: { template: string }) => check(body) },
+      environments: { ...real.api.environments, create: async () => Promise.reject(new real.ApiError("conflict", "you already have an environment named my-app", { status: 409, path: "name" })) },
+    },
+  };
+});
+const { NewEnvironmentDialog } = await import("./NewEnvironment.tsx");
+
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
+};
+const choose = (select: HTMLSelectElement, value: string) => {
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+};
+
+describe("the new environment form and the spec check", () => {
+  it("picks a provider that can run the template until the user picks one, and starts each template's check afresh", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<NewEnvironmentDialog open initialTemplate="default" onClose={() => {}} onCreated={() => {}} onConnect={() => {}} />));
+    await settle();
+    const [templateSelect, providerSelect] = [...host.ownerDocument.querySelectorAll<HTMLSelectElement>("select")];
+    expect([templateSelect!.value, providerSelect!.value]).toEqual(["default", "local"]);
+
+    // arm-build cannot run on local: the provider moves to one that can, with no warning to read.
+    await act(async () => choose(templateSelect!, "arm-build"));
+    await settle();
+    expect(providerSelect!.value).toBe("us-arm");
+    expect(host.ownerDocument.body.textContent).not.toContain("can't run this template");
+
+    // Picked by hand, it stays: the check says why, and "Use us-arm" moves focus to the provider.
+    await act(async () => choose(providerSelect!, "local"));
+    await settle();
+    expect(providerSelect!.value).toBe("local");
+    expect(host.ownerDocument.body.textContent).toContain("local can't run this template as it is");
+    const use = [...host.ownerDocument.querySelectorAll("button")].find((b) => b.textContent === "Use us-arm")!;
+    await act(async () => use.click());
+    await settle();
+    expect(providerSelect!.value).toBe("us-arm");
+    expect(host.ownerDocument.activeElement).toBe(providerSelect);
+
+    // A check that fails says so quietly, and the last template's verdict is gone.
+    failChecks = true;
+    await act(async () => choose(providerSelect!, "local"));
+    await act(async () => choose(templateSelect!, "default"));
+    await settle();
+    expect(host.ownerDocument.body.textContent).toContain("Couldn't check which providers can run this template");
+    expect(host.ownerDocument.body.textContent).not.toContain("can't run this template as it is");
+    await act(async () => root.unmount());
+    failChecks = false;
+  });
+
+  it("says a field's error at the field only, as a sentence with what to do next", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<NewEnvironmentDialog open initialTemplate="default" onClose={() => {}} onCreated={() => {}} onConnect={() => {}} />));
+    await settle();
+    const name = host.ownerDocument.querySelector<HTMLInputElement>("input[placeholder='my-app']")!;
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => (set.call(name, "my-app"), name.dispatchEvent(new Event("input", { bubbles: true }))));
+    await act(async () => host.ownerDocument.querySelector<HTMLFormElement>("form")!.requestSubmit());
+    await settle();
+    const text = host.ownerDocument.body.textContent!;
+    expect(text.split("You already have an environment named my-app.")).toHaveLength(2);
+    expect(text).toContain("Pick another, or leave it empty for a generated one.");
+    expect(text).not.toContain("Couldn't create the environment");
+    // Editing the name clears it.
+    await act(async () => (set.call(name, "my-app-2"), name.dispatchEvent(new Event("input", { bubbles: true }))));
+    expect(host.ownerDocument.body.textContent).not.toContain("You already have");
+    await act(async () => root.unmount());
+  });
+});

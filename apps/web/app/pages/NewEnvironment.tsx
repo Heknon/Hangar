@@ -11,6 +11,12 @@ import { KeyValueRows, type Pairs } from "../components/KeyValueRows.tsx";
 import { Button, Callout, Checkbox, Dialog, Field, Select, StateBadge, TextInput } from "../components/ui.tsx";
 import { FailureCallout, Progress } from "./Environments.tsx";
 
+/** The request paths a field of the form shows its own error for. */
+const FIELD_PATHS = new Set(["name", "template", "provider", "repo.url", "customizations.hangar.repo.url"]);
+
+/** A broker message ("you already have …") as a sentence. */
+const sentence = (text: string) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : text);
+
 export function NewEnvironmentDialog({
   open,
   initialTemplate,
@@ -62,6 +68,8 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const [name, setName] = useState("");
   const [template, setTemplate] = useState(initialTemplate ?? "");
   const [provider, setProvider] = useState("");
+  // Once the user picks a provider, the spec check stops picking one for them.
+  const [providerPicked, setProviderPicked] = useState(false);
   const [repoUrl, setRepoUrl] = useState("");
   const [repoRef, setRepoRef] = useState("");
   const [useRepoConfig, setUseRepoConfig] = useState(true);
@@ -100,7 +108,12 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const connectable = offered.filter((r) => r.kind !== "none");
   const noConnection = !!hello.data && connectable.length > 0 && !connectable.some((r) => runtimes?.includes(r.name));
   const KIND: Record<string, string> = { ws: "WebSocket", ssh: "SSH", none: "background" };
-  const fieldError = (path: string) => (error && isApiError(error) && error.path === path ? error.message : undefined);
+  const fieldError = (path: string) =>
+    error && isApiError(error) && error.path === path
+      ? `${sentence(error.message)}${error.code === "conflict" && path === "name" ? " Pick another, or leave it empty for a generated one." : ""}`
+      : undefined;
+  // An error a field already shows (under Name, Template, Provider or Git URL) is not said again at the bottom.
+  const shownAtField = !!error && isApiError(error) && !!error.path && FIELD_PATHS.has(error.path);
   const nameCheck = name ? EnvironmentName.safeParse(name) : undefined;
   const issue = nameCheck && !nameCheck.success ? nameCheck.error.issues[0]?.message : undefined;
   const nameProblem = issue ? `${issue[0]!.toUpperCase()}${issue.slice(1)}.` : undefined;
@@ -108,19 +121,27 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   // Whether the provider can run what this would create, before anything is created (the environment contract).
   // The repo's own config is read only at create, so the check covers the template and the request.
   const [check, setCheck] = useState<SpecCheckResponse>();
+  const [checkFailed, setCheckFailed] = useState(false);
   // Every provider at once, so a refusal can point at one that would run it.
   const checkKey = JSON.stringify([template, runtimes]);
   useEffect(() => {
+    // The last template's verdict is not this one's: none until the check answers.
+    setCheck(undefined);
+    setCheckFailed(false);
     if (!template || runtimes === undefined) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      api.specs
-        .check({ template, runtimes }, controller.signal)
-        .then(setCheck, () => setCheck(undefined));
+      api.specs.check({ template, runtimes }, controller.signal).then(
+        (answer) => setCheck(answer),
+        () => !controller.signal.aborted && setCheckFailed(true),
+      );
     }, 250);
     return () => (clearTimeout(timer), controller.abort());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkKey]);
+  // Until the user picks one, the provider follows the check: the preferred one that can run the template.
+  const runnable = check ? usable.find((p) => check.providers.some((v) => v.provider === p.name && v.ok))?.name : undefined;
+  if (!providerPicked && runnable && runnable !== provider && !check?.providers.find((v) => v.provider === provider)?.ok) setProvider(runnable);
   const verdict = check?.providers.find((p) => p.provider === provider);
   const cannot = verdict && !verdict.ok && verdict.unsupported.length ? verdict.unsupported : undefined;
   const elsewhere = cannot ? check?.providers.filter((p) => p.ok && p.provider !== provider).map((p) => p.provider) : undefined;
@@ -150,7 +171,11 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   return (
     <form onSubmit={submit} className="stack">
       <Field label="Name" htmlFor={`${id}-name`} optional error={nameProblem ?? fieldError("name")} hint="How you and the CLI refer to it. Leave it empty for one like brisk-otter; you can rename it later.">
-        <TextInput id={`${id}-name`} value={name} onChange={(e) => setName(e.target.value.toLowerCase())} placeholder="my-app" maxLength={39} spellCheck={false} autoComplete="off" invalid={!!(nameProblem ?? fieldError("name"))} />
+        <TextInput
+          id={`${id}-name`}
+          value={name}
+          onChange={(e) => (setName(e.target.value.toLowerCase()), isApiError(error) && error.path === "name" && setError(undefined))}
+          placeholder="my-app" maxLength={39} spellCheck={false} autoComplete="off" invalid={!!(nameProblem ?? fieldError("name"))} />
       </Field>
       <Field label="Template" htmlFor={`${id}-tpl`} error={fieldError("template")} hint={
           customRef ? (
@@ -213,7 +238,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           ) : undefined
         }
       >
-        <Select id={`${id}-prov`} value={provider} onChange={(e) => setProvider(e.target.value)}>
+        <Select id={`${id}-prov`} value={provider} onChange={(e) => (setProvider(e.target.value), setProviderPicked(true))}>
           {!providers.data && <option value="">Loading…</option>}
           {(providers.data ?? []).map((p) => (
             <option key={p.name} value={p.name}>
@@ -235,7 +260,16 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           {elsewhere?.length ? (
             <p className="small">
               {elsewhere.length === 1 ? `${elsewhere[0]} can run it.` : `These can run it: ${elsewhere.join(", ")}.`}{" "}
-              <Button size="sm" variant="ghost" onClick={() => setProvider(elsewhere[0]!)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setProvider(elsewhere[0]!);
+                  setProviderPicked(true);
+                  // The callout and this button go with the switch: the keyboard lands on what changed.
+                  requestAnimationFrame(() => document.getElementById(`${id}-prov`)?.focus());
+                }}
+              >
                 Use {elsewhere[0]}
               </Button>
             </p>
@@ -244,6 +278,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           )}
         </Callout>
       )}
+      {checkFailed && <p className="small muted">Couldn't check which providers can run this template. Creating it still checks.</p>}
       {check?.notes.map((note) => (
         <p key={note.text} className={note.severity === "warning" ? "small text-warn" : "small muted"}>
           {note.text}
@@ -308,9 +343,9 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         <KeyValueRows value={labels} onChange={setLabels} keyLabel="Label" keyPlaceholder="thread" valuePlaceholder="refactor-invoices" addLabel="Add label" />
       </fieldset>
 
-      {error && (
+      {error && !shownAtField && (
         <Callout tone="bad" title={isApiError(error) && error.code === "quota_exceeded" ? "Quota reached" : isApiError(error) && error.code === "policy_denied" ? "Not allowed by policy" : "Couldn't create the environment"}>
-          {error.message}
+          {sentence(error.message)}
         </Callout>
       )}
       <div className="form-actions">
