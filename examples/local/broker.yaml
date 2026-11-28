@@ -31,13 +31,10 @@ providers:
     env:
       HANGAR_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/hangar
       HANGAR_DOCKER_NETWORKS: '{"open": "bridge"}'
-# Zone plugins: build zones for any environment. This one leases VMs and Android devices from a
-# pretend lab; point DEVICE_LAB_URL at a real one (see docs/zone-plugins.md).
-zoneProviders:
-  lab:
-    cli: ["node", "providers/device-lab/src/bin.ts"]
-    env:
-      DEVICE_LAB_FAKE_STATE: ./.hangar/device-lab.json
+# Zone plugins build zones (VMs, devices, clusters) for any environment; see docs/zone-plugins.md.
+# zoneProviders:
+#   sahara:
+#     cli: ["node", "/opt/hangar-zone-sahara/bin.js"]
 # Let users add their own Kubernetes/OpenShift clusters in the console.
 userProviders:
   enabled: true

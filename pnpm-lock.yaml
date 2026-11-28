@@ -66,9 +66,6 @@ importers:
       '@hangar/provider-memory':
         specifier: workspace:*
         version: link:../../providers/memory
-      '@hangar/zone-device-lab':
-        specifier: workspace:*
-        version: link:../../providers/device-lab
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
@@ -197,15 +194,6 @@ importers:
       '@hangar/protocol':
         specifier: workspace:*
         version: link:../protocol
-
-  providers/device-lab:
-    dependencies:
-      '@hangar/protocol':
-        specifier: workspace:*
-        version: link:../../packages/protocol
-      '@hangar/provider-kit':
-        specifier: workspace:*
-        version: link:../../packages/provider-kit
 
   providers/devpod:
     dependencies:

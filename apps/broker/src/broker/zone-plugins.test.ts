@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Policy, type Environment, type Template, type VerbRequest, type Zone } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
+import { defineZoneProvider, inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
-import { deviceLabZones, fakeLab } from "@hangar/zone-device-lab";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
@@ -15,15 +14,50 @@ afterEach(async () => {
 });
 
 /**
+ * A stand-in zone plugin: leases VMs and Android devices that become ready `readyAfterMs` after they are
+ * asked for, on the test's clock. Enough to drive the broker through a plugin's whole lifecycle.
+ */
+function stubPlugin(now: () => number, readyAfterMs: number) {
+  const leases = new Map<string, { kind: string; count: number; at: number }>();
+  const unit = (kind: string) => (kind === "vm" ? "vms" : "devices");
+  const provider = defineZoneProvider({
+    name: "stub",
+    kinds: {
+      vm: { description: "Linux VMs, reached over SSH", units: ["vms"], options: { image: "the VM image" } },
+      "android-device": { description: "Android devices, reached over ADB", units: ["devices"], options: { android: "Android version" } },
+    },
+    zoneCreate: ({ zoneId, kind, size }) => {
+      if (!leases.has(zoneId)) leases.set(zoneId, { kind, count: size.units?.[unit(kind)] ?? 1, at: now() });
+      return { zoneId, handle: `stub/${zoneId}`, state: "provisioning" };
+    },
+    zoneStatus: ({ zoneId }) => {
+      const lease = leases.get(zoneId);
+      if (!lease) return { zoneId, state: "deleted" };
+      return { zoneId, state: now() - lease.at >= readyAfterMs ? "ready" : "provisioning" };
+    },
+    zoneCredentials: ({ zoneId }) => {
+      const lease = leases.get(zoneId)!;
+      const addresses = Array.from({ length: lease.count }, (_, i) => `10.30.0.${10 + i}:5555`);
+      return { kind: "env", env: { ADB_DEVICES: addresses.join(" ") }, files: [] };
+    },
+    zoneDelete: ({ zoneId }) => {
+      leases.delete(zoneId);
+      return { state: "deleted", removed: [] };
+    },
+  });
+  return { provider, leases };
+}
+
+/**
  * Two environment providers: `ssh` builds no zones, `k8s` builds namespaces. A plugin, `lab`, builds VMs and
- * Android devices. An SSH environment may have any of them, as policy allows.
+ * Android devices (the stub above). An SSH environment may have any of them, as policy allows.
  */
 async function setup() {
   let now = Date.parse("2026-11-01T10:00:00Z");
   const ssh = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0, zones: false })));
   const k8s = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0 })));
-  const lab = fakeLab({ readyAfterMs: 5 * 60_000, now: () => now, capacity: { "android-device": 3 } });
-  const labClient = spyClient(inProcessClient(deviceLabZones(lab, { name: "sahara" })));
+  const lab = stubPlugin(() => now, 5 * 60_000);
+  const labClient = spyClient(inProcessClient(lab.provider));
   const policy = Policy.parse({
     ...testPolicy({ running: 5, total: 20 }),
     zones: {
@@ -157,7 +191,7 @@ describe("zones from plugins, for any environment", () => {
     // The owner sees the same, and releases it: the lease goes back to the lab.
     expect((await t.alice<Items<Zone>>("GET", `/v1/environments/${t.envId}/zones`)).body.items[0]).toMatchObject({ provider: "lab", state: "ready" });
     expect((await t.alice<Zone>("DELETE", `/v1/environments/${t.envId}/zones/${zoneId}`)).body.state).toBe("released");
-    expect(await t.lab.get(zoneId)).toBeUndefined();
+    expect(t.lab.leases.has(zoneId)).toBe(false);
   });
 
   it("an SSH environment gets a namespace from the Kubernetes provider, without the environment egress it cannot use", async () => {

@@ -8,8 +8,8 @@ A plugin builds zones for any environment, whatever runs it. An environment on S
 can have a VM from your lab, a phone from your device farm and a namespace from your cluster, as far as
 its template and policy allow.
 
-This guide builds one, using the example in [`providers/device-lab`](../providers/device-lab), which
-leases VMs and Android devices from a lab. The last section maps it onto Sahara.
+This guide walks through one for a lab that leases VMs and Android devices. The last section maps it onto
+Sahara.
 
 ## What Hangar does, and what the plugin does
 
@@ -39,7 +39,7 @@ releasing the zone is the whole promise.
 import { defineZoneProvider } from "@hangar/provider-kit";
 
 export const plugin = defineZoneProvider({
-  name: "device-lab",
+  name: "sahara",
   kinds: {
     vm: {
       description: "Linux VMs leased from the lab, reached over SSH",
@@ -115,8 +115,7 @@ const results = await runZoneConformance(cliClient(["node", "src/bin.ts"]), {
 
 It builds a zone, checks that a second create returns the same one, waits for ready, fetches credentials,
 refuses a kind the plugin does not build, and deletes the zone twice. The zone is always deleted at the
-end. `providers/device-lab/src/device-lab.test.ts` runs it in process, as a CLI, and against a lab over
-HTTP.
+end. Run it in process while you write the plugin, then against the CLI build the broker will run.
 
 ## Run it
 
@@ -124,10 +123,10 @@ Add it to `broker.yaml` as a CLI or an HTTP service:
 
 ```yaml
 zoneProviders:
-  lab:
-    cli: [node, providers/device-lab/src/bin.ts]
-    env: { DEVICE_LAB_URL: https://lab.internal, DEVICE_LAB_TOKEN_FILE: /etc/hangar/lab-token }
-  # or: lab: { http: https://hangar-lab.internal, token: ... }
+  sahara:
+    cli: [node, /opt/hangar-zone-sahara/bin.js]     # its bin calls runCli(plugin) from @hangar/provider-kit
+    env: { SAHARA_URL: https://sahara.internal, SAHARA_TOKEN_FILE: /etc/hangar/sahara-token }
+  # or: sahara: { http: https://hangar-sahara.internal, token: ... }   # serveProvider(plugin, port)
 ```
 
 The plugin's own credential to the backend lives here, with the broker; agents never see it.
@@ -149,7 +148,7 @@ zones:
     - name: mobile
       match: { templates: [mobile] }
       targets:
-        - { mode: dynamic, kinds: [android-device, vm], provider: lab, quota: { units: { devices: 1, vms: 1 } } }
+        - { mode: dynamic, kinds: [android-device, vm], provider: sahara, quota: { units: { devices: 1, vms: 1 } } }
       budget: { units: { devices: 6 } }    # across every mobile environment's live zones
       approvers: [mobile-leads]
       maxLifetime: 8h
@@ -183,44 +182,47 @@ time.
 ## Sahara
 
 Sahara provisions temporary VMs and Android devices on the air-gapped network, which is the shape of the
-example. Two ways to connect it:
+plugin above. Each verb is a Sahara call, keyed by Hangar's zone id:
 
-1. **Sahara speaks something like the example's REST API.** `httpLab` in
-   [`lab.ts`](../providers/device-lab/src/lab.ts) expects `POST /v1/leases` (the lease request as JSON),
-   `GET /v1/leases/{key}` and `DELETE /v1/leases/{key}`, with a lease carrying `state` and `machines`. If
-   Sahara is close, a thin adapter service in front of it is enough, and the plugin runs as it is.
+```ts
+export const plugin = defineZoneProvider({
+  name: "sahara",
+  kinds: { vm: { units: ["vms"], options: { image: "VM image" } }, "android-device": { units: ["devices"], options: { android: "Android version", model: "device model" } } },
 
-2. **Write a `Lab` for Sahara.** It is the usual way. `Lab` is three calls:
+  async zoneCreate({ zoneId, kind, size, options, owner }) {
+    // Find a reservation tagged with the zone id first: create must be idempotent.
+    const existing = await sahara.findReservation({ tag: zoneId });
+    const reservation = existing ?? (await sahara.reserve({
+      tag: zoneId, owner,
+      type: kind === "vm" ? "vm" : "android",
+      count: size.units?.[kind === "vm" ? "vms" : "devices"] ?? 1,
+      image: options.image, androidVersion: options.android, model: options.model,
+    }));
+    return { zoneId, handle: `sahara/${reservation.id}`, state: reservation.ready ? "ready" : "provisioning" };
+  },
 
-   ```ts
-   export function saharaLab(client: SaharaClient): Lab {
-     return {
-       async lease({ key, kind, count, options, owner }) {
-         // Find a reservation tagged with `key` first: lease must be idempotent.
-         const existing = await client.findReservation({ tag: key });
-         const reservation = existing ?? (await client.reserve({
-           tag: key, owner, count,
-           type: kind === "vm" ? "vm" : "android",
-           image: options.image, androidVersion: options.android, model: options.model,
-         }));
-         return toLease(key, kind, reservation);
-       },
-       async get(key) {
-         const reservation = await client.findReservation({ tag: key });
-         return reservation && toLease(key, kindOf(reservation), reservation);
-       },
-       async release(key) {
-         const reservation = await client.findReservation({ tag: key });
-         if (reservation) await client.cancel(reservation.id);   // gone already: nothing to do
-       },
-     };
-   }
-   ```
+  async zoneStatus({ zoneId }) {
+    const reservation = await sahara.findReservation({ tag: zoneId });
+    if (!reservation) return { zoneId, state: "deleted" };
+    return { zoneId, state: reservation.failed ? "failed" : reservation.ready ? "ready" : "provisioning" };
+  },
 
-   `toLease` maps Sahara's states onto `pending`, `ready`, `failed` and `released`, and each machine onto
-   `{ id, host, port, user, privateKey }` for a VM or `{ id, host, port, serial }` for a device. Then
-   `deviceLabZones(saharaLab(client))` is the plugin: credentials, units, options and conformance come
-   with it. Swap the kinds or options in `providers/device-lab/src/index.ts` for the ones Sahara offers.
+  async zoneCredentials({ zoneId }) {
+    const reservation = await sahara.findReservation({ tag: zoneId });
+    // VMs: a key file per machine and an ssh_config; devices: the addresses to `adb connect`.
+    return toCredentials(reservation);
+  },
+
+  async zoneDelete({ zoneId }) {
+    const reservation = await sahara.findReservation({ tag: zoneId });
+    if (reservation) await sahara.cancel(reservation.id);   // gone already: nothing to do
+    return { state: "deleted", removed: [] };
+  },
+});
+```
+
+`sahara` is whatever client Sahara offers; `toCredentials` turns a reservation into the `env` credentials
+described above.
 
 Questions to settle with Sahara before writing it:
 
