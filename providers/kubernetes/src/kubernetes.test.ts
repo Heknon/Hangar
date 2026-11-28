@@ -27,7 +27,7 @@ const spec = (extra: Record<string, unknown> = {}): ResolvedSpec =>
       hostRequirements: { cpus: 2, memory: "4gb", storage: "20gb" },
       containerEnv: { LANG: "C.UTF-8", TOKEN: "${secret:llm-key}" },
       remoteUser: "dev",
-      customizations: { hangar: { network: "restricted", secrets: ["llm-key"] } },
+      customizations: { hangar: { network: "restricted", secrets: ["llm-key"], runtimes: ["t3-server"] } },
       ...extra,
     },
   }).spec;

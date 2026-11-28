@@ -285,8 +285,13 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined) throw new HangarError("unsupported_field", `the kubernetes provider does not support ${field}`, { path: field });
       }
-      const resolved = spec as ResolvedSpec;
-      if (!resolved.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
+      const requested = spec as ResolvedSpec;
+      if (!requested.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
+      // The pod ships only the components of the runtimes this request names.
+      const resolved: ResolvedSpec = {
+        ...requested,
+        customizations: { ...requested.customizations, hangar: { ...requested.customizations.hangar, runtimes: runtimes.map((r) => r.name) } },
+      };
       const envId = `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
       const existing = await findEnv(envId);
       if (existing) {

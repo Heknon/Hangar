@@ -132,7 +132,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
   });
 
   it("the Kubernetes init containers, run on Docker, copy only what the image lacks, and init runs on the image's node", { timeout: 10 * 60_000 }, async () => {
-    const spec = resolveSpec({ defaults: { image: DERIVED, remoteUser: "dev", customizations: { hangar: { agents: ["codex"] } } } }).spec;
+    const spec = resolveSpec({ defaults: { image: DERIVED, remoteUser: "dev", customizations: { hangar: { agents: ["codex"], runtimes: ["t3-server"] } } } }).spec;
     const config = parseConfig({ namespace: "hangar", bundleImage: "busybox-with-the-bundle" });
     const { initContainers } = (sandbox({ envId: "env-k8s", owner: "alice", requestId: "r", specHash: "x", labels: {}, runtimes: [] }, spec, config).spec as {
       podTemplate: { spec: { initContainers: { command: string[] }[] } };

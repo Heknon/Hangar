@@ -10,7 +10,9 @@ import { sandbox, shapeHash } from "./manifests.ts";
 
 const config = parseConfig({ namespace: "hangar-envs", bundleImage: "registry.internal/hangar-bundle:0.1.0" });
 const id = { envId: "env-abc", owner: "alice", requestId: "req-1", specHash: "sha256:x", labels: {}, runtimes: [{ name: "t3-server" }] };
-const spec = (hangar: Record<string, unknown> = {}): ResolvedSpec => resolveSpec({ defaults: { image: "registry.internal/app:1", customizations: { hangar } } }).spec;
+// create puts the requested runtimes in the spec; these pods run T3 Code unless a test says otherwise.
+const spec = (hangar: Record<string, unknown> = {}): ResolvedSpec =>
+  resolveSpec({ defaults: { image: "registry.internal/app:1", customizations: { hangar: { runtimes: ["t3-server"], ...hangar } } } }).spec;
 
 interface Container {
   name: string;
@@ -71,6 +73,14 @@ describe("what the Kubernetes init containers copy", () => {
     expect(result.core).toEqual(["bin", "components", "components.txt", "runtimes"]);
     expect(result.image).toMatch(/^node 22\.20\.0 \/.*\/image\/node$/m);
     expect(result.image).toMatch(/^t3 0\.1\.13 /m);
+  });
+
+  it("ships no runtime's components unless that runtime is requested", () => {
+    const copied = (runtimes: string[]) => pod(spec({ runtimes })).initContainers.find((c) => c.name === "hangar-bundle")!.command.slice(7);
+    expect(copied(["sshd"])).toEqual(["node", "python", "uv"]);
+    expect(copied(["agents"])).toEqual(["node", "claude-code", "codex", "opencode", "python", "uv"]);
+    expect(copied(["t3-server"])).toEqual(["node", "t3", "claude-code", "codex", "opencode", "python", "uv"]);
+    expect(shapeHash(spec({ runtimes: ["sshd"] }), config)).not.toBe(shapeHash(spec(), config));
   });
 
   it("copies every component when the image has none", () => {

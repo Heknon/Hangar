@@ -91,8 +91,8 @@ function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
     // Persistent unless the spec opts out: an idle stop must not wipe the workspace and the harness's state.
     persistent: hangar.lifecycle?.persistent !== false,
     network: profileName,
-    // Pod templates serve any runtime request (warm pools), so t3 counts whether or not t3-server runs.
-    components: neededComponents(hangar).map((name) => (hangar.tools?.[name] ? `${name}=${hangar.tools[name]}` : name)),
+    // create puts the requested runtimes here, so a pod template (and warm pool) is per runtime set.
+    components: neededComponents(hangar, hangar.runtimes ?? []).map((name) => (hangar.tools?.[name] ? `${name}=${hangar.tools[name]}` : name)),
   };
 }
 

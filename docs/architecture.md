@@ -64,8 +64,10 @@ runtime out; the broker's `runtimes` must then not list it.
 
 **Image first, bundle as fallback.** A plain `debian:bookworm-slim` must work, but an image built with
 everything it needs should not get a second copy of it. An environment needs node (init runs on it),
-python and uv always, the agents in `customizations.hangar.agents` (all when unset), and t3 when
-t3-server runs. Bootstrap's `components` step runs `components.sh detect` as `remoteUser`, with the login
+python and uv always. A runtime's components ship only when it is requested: t3 with t3-server, the
+agent CLIs with the agents runtime (which t3-server requires), narrowed by `customizations.hangar.agents`.
+Kubernetes copies nothing else into the pod (requested runtimes are part of the pod shape, so a warm pool
+serves one runtime set); Docker hides the rest of the mounted bundle behind empty mounts. Bootstrap's `components` step runs `components.sh detect` as `remoteUser`, with the login
 shell's PATH added to the container's and the bundle's own dirs left out, and takes the image's copy when
 its `--version` fits the component's range: node `>=22.18` (init is built for node22), python `>=3.10`,
 t3 the runtime request's version or else the bundle's, anything else at any version. Otherwise it takes

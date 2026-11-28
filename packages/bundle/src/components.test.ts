@@ -78,10 +78,12 @@ describe("component selection", () => {
     expect(componentPath("/opt/hangar/components/node/bin:/usr/bin:/opt/hangar/tools/bin", "/opt/hangar", { head: [], tail: ["/opt/hangar/components/uv/bin"] })).toBe("/usr/bin:/opt/hangar/components/uv/bin");
   });
 
-  it("needs node, python and uv always, the spec's agents (all when unset), and t3 with t3-server", () => {
-    expect(neededComponents({}, ["echo"])).toEqual(["node", "claude-code", "codex", "opencode", "python", "uv"]);
-    expect(neededComponents({ agents: ["codex"] }, ["t3-server", "agents"])).toEqual(["node", "t3", "codex", "python", "uv"]);
-    expect(neededComponents({ agents: [] })).toEqual(["node", "t3", "python", "uv"]);
+  it("needs node, python and uv always, and a runtime's components only when it is requested", () => {
+    expect(neededComponents({}, ["echo"])).toEqual(["node", "python", "uv"]);
+    expect(neededComponents({}, ["sshd"])).toEqual(["node", "python", "uv"]);
+    expect(neededComponents({}, ["agents"])).toEqual(["node", "claude-code", "codex", "opencode", "python", "uv"]);
+    expect(neededComponents({ agents: ["codex"] }, ["t3-server"])).toEqual(["node", "t3", "codex", "python", "uv"]);
+    expect(neededComponents({ agents: [] }, ["t3-server"])).toEqual(["node", "t3", "python", "uv"]);
   });
 
   it("writes components.txt for the sh side and a login profile with the same PATH order", () => {

@@ -14,14 +14,17 @@ export const COMPONENT_COMMANDS: Record<ComponentName, string> = {
 
 export const AGENT_COMPONENTS = ["claude-code", "codex", "opencode"] as const satisfies readonly ComponentName[];
 
+export const ALL_COMPONENTS = Object.keys(COMPONENT_COMMANDS) as ComponentName[];
+
 /**
- * What an environment needs from its image or the bundle: node (init runs on it), python and uv always,
- * the agents the spec names (all when it names none), and t3 when t3-server runs. With `runtimes`
- * unknown (a pod template that serves any request) t3 counts.
+ * What an environment needs from its image or the bundle: node (init runs on it), python and uv always;
+ * a runtime's components only when it is requested: t3 for t3-server, the agent CLIs for the agents
+ * runtime (which t3-server requires), narrowed to the agents the spec names.
  */
-export function neededComponents(hangar: Pick<HangarCustomizations, "agents">, runtimes?: readonly string[]): ComponentName[] {
-  const agents = hangar.agents ? AGENT_COMPONENTS.filter((agent) => hangar.agents!.includes(agent)) : AGENT_COMPONENTS;
-  return ["node", ...(runtimes === undefined || runtimes.includes("t3-server") ? (["t3"] as const) : []), ...agents, "python", "uv"];
+export function neededComponents(hangar: Pick<HangarCustomizations, "agents">, runtimes: readonly string[]): ComponentName[] {
+  const agentsRun = runtimes.includes("agents") || runtimes.includes("t3-server");
+  const agents = !agentsRun ? [] : hangar.agents ? AGENT_COMPONENTS.filter((agent) => hangar.agents!.includes(agent)) : AGENT_COMPONENTS;
+  return ["node", ...(runtimes.includes("t3-server") ? (["t3"] as const) : []), ...agents, "python", "uv"];
 }
 
 /**
