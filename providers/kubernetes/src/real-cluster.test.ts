@@ -13,6 +13,7 @@ import { paths } from "./manifests.ts";
  * The provider against a real cluster, with the real bundle (`node packages/bundle/src/build.ts --image`,
  * loaded into the cluster as hangar-bundle:dev), as an identity that is admin of one namespace only:
  *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_K8S_REAL_NAMESPACE=hangar-test vitest run providers/kubernetes/src/real-cluster.test.ts
+ * (HANGAR_K8S_REAL_BUNDLE_IMAGE names another bundle image, so a branch can test its own)
  */
 const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
 const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
@@ -21,7 +22,8 @@ const image = process.env.HANGAR_K8S_REAL_IMAGE ?? "mirror.gcr.io/library/debian
 const config = {
   kubeconfig,
   namespace,
-  bundleImage: "hangar-bundle:dev",
+  // Another tag lets a branch test its own bundle without replacing the shared hangar-bundle:dev.
+  bundleImage: process.env.HANGAR_K8S_REAL_BUNDLE_IMAGE ?? "hangar-bundle:dev",
   bundleImagePullPolicy: "IfNotPresent" as const,
   networkProfiles: { open: { egress: ["0.0.0.0/0"] } },
   defaultNetworkProfile: "open",
