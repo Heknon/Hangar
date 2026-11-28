@@ -17,6 +17,6 @@
       "T3CODE_TAILSCALE_SERVE": "false"
     }
   },
-  "health": { "tcp": true },
+  "health": { "http": "/.well-known/t3/environment" },
   "requires": ["agents"]
 }

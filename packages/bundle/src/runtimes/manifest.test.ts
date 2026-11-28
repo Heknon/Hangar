@@ -13,7 +13,7 @@ describe("runtime manifests", () => {
     const catalog = loadRuntimes(shipped);
     expect([...catalog.keys()].sort()).toEqual(["agents", "echo", "sshd", "t3-server"]);
     expect(catalog.get("echo")!.manifest).toMatchObject({ kind: "ws", port: 8080, health: { http: "/healthz" } });
-    expect(catalog.get("t3-server")!.manifest).toMatchObject({ kind: "ws", port: 3773, requires: ["agents"], health: { tcp: true } });
+    expect(catalog.get("t3-server")!.manifest).toMatchObject({ kind: "ws", port: 3773, requires: ["agents"], health: { http: "/.well-known/t3/environment" } });
     expect(catalog.get("sshd")!.manifest).toMatchObject({ kind: "ssh", port: 2222, start: { root: true } });
     expect(catalog.get("agents")!.manifest.kind).toBe("none");
   });
