@@ -877,6 +877,94 @@ output in those paths (`node_modules`, virtualenvs) is excluded, and `postCreate
 it. When source and target differ in architecture, the broker returns a note saying anything in
 `$HOME` compiled for the old one may need rebuilding.
 
+## 18. Infrastructure as code
+
+Platform teams set up Hangar and its backends the same way they set up everything else. Terraform is
+the main path. Helm and each cloud's native template are offered where people expect them.
+
+### Setting up a backend
+
+Each provider publishes what it needs from the backend as data: verbs and resources for Kubernetes,
+IAM actions for AWS, roles for GCP and Azure. That same list drives three things:
+
+- the provider's `probe` (section 6), which checks the permissions against a live account;
+- the generated setup artifacts below;
+- the provider's docs page.
+
+A CI check regenerates the artifacts from the list and fails on any difference, so a setup file can
+never grant less (or more) than the provider uses.
+
+| Backend | Terraform module | Also |
+| --- | --- | --- |
+| Kubernetes, OpenShift | `hangar-kubernetes`: namespace, service account, Role and RoleBinding from `access.ts`, plus optional ClusterRole for dynamic zone namespaces, optional `VolumeSnapshotClass`, optional NetworkPolicy for the broker and gateway | Helm chart `hangar-kubernetes` with the same values; plain YAML via `helm template` |
+| AWS | `hangar-aws`: the IAM role with `ExternalId`, optional snapshot bucket, optional VPC and security group | CloudFormation template and Quick-Create link (section 9) |
+| GCP | `hangar-gcp`: service account, custom role, Workload Identity Federation binding, optional GCS bucket | `gcloud` setup script |
+| Azure | `hangar-azure`: resource group, service principal with federated credential, role assignment, optional storage account | "Deploy to Azure" template |
+| Hetzner, DigitalOcean, Fly.io, Boat | none needed beyond a token; modules for the optional bucket where the cloud has one | |
+
+Every module outputs exactly what the matching `hangar_provider` resource needs, so the two chain
+together in one plan.
+
+### Configuring Hangar: the `hangar/hangar` Terraform provider
+
+A thin client over the REST API. It is generated from the same OpenAPI spec as the SDKs (section 12)
+and published to the Terraform Registry. For air gaps, `hangar airgap mirror` includes it as a
+filesystem mirror.
+
+Resources:
+
+- `hangar_provider` (credentials from variables, marked sensitive, never in plan output);
+- `hangar_template`;
+- `hangar_policy` (the operator `policy.yaml`, in self-hosted mode);
+- `hangar_storage_volume`;
+- `hangar_zone_rule`;
+- `hangar_webhook`;
+- `hangar_budget`;
+- `hangar_org`, `hangar_org_member`;
+- `hangar_share`;
+- `hangar_token` (scoped, with expiry; the secret is output once);
+- `hangar_gateway` (section 11).
+
+Data sources: `hangar_provider_probe`, so a plan can fail when a needed capability is missing;
+`hangar_template`; `hangar_user`.
+
+- Every resource supports `terraform import` by name.
+- Every resource is read back from the API on refresh, so changes made in the console show up as
+  drift.
+- In cloud mode, resources respect entitlements. A `hangar_zone_rule` on a Personal account fails at
+  plan time with the same `plan_required` message the CLI shows.
+
+**Environments are not Terraform resources.** They change state all day (pause, resume, fork) and are
+often short-lived, so Terraform would report constant drift. Long-lived shared environments are
+modelled as templates plus `hangar new` in automation. The provider has a read-only
+`hangar_environment` data source for referencing an existing one.
+
+**Hangar never runs Terraform itself.** Providers call cloud and Kubernetes APIs directly. Running
+Terraform per environment would mean state files to store and lock, slower create and pause, and a
+Terraform binary in the broker and in air-gapped installs.
+
+### An example
+
+```hcl
+module "cluster" {
+  source    = "hangar/kubernetes/hangar"
+  namespace = "hangar-envs"
+  zones     = { dynamic = true }
+}
+
+resource "hangar_provider" "prod_k8s" {
+  name       = "prod-k8s"
+  kind       = "kubernetes"
+  cluster    = module.cluster.connection   # API URL, CA, service-account token
+  warm_pools = { default = 2 }
+}
+
+data "hangar_provider_probe" "prod_k8s" {
+  provider_id = hangar_provider.prod_k8s.id
+  require     = ["fork.volume-clone", "pause.stop"]
+}
+```
+
 ## Phases
 
 Each phase ends with `pnpm check` green, conformance passing for every provider, and
@@ -891,10 +979,10 @@ protections against AI slop, verification).
 | 2 | Names, pause levels (`stop` and `archive` on existing providers, `lifecycle.pause`), the control runtime (run, shell and tcp channels), the single `hangar` binary and the section 2 command set, `hangar ssh`, ports and previews, runtimes made opt-in | `hangar new`, `run`, `shell`, `ssh` and `port` work on docker, ssh and kubernetes restricted, as non-root |
 | 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities; the `probe` verb and stored results per scope; the `unsupported` safety net; Kubernetes VolumeSnapshot and PVC clone | probe on a cluster without VolumeSnapshot reports it unavailable with a reason, and fork picks light without a failed attempt; revoking RBAC after a probe still forks via fallback and triggers a re-probe |
 | 4 | Auth providers (OIDC, password, LDAP), sharing roles, scoped tokens, optional orgs, retention settings, state moved from memory to Postgres, deployment modes, external ticks, bring-your-own gateway | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
-| 5 | OpenAPI generation, TS and Python SDKs, webhooks | SDK e2e tests against the docker provider; signature verification examples tested |
-| 6a | Generalized user providers (schema-driven wizard), snapshot store adapters (S3, GCS, Azure Blob) and routing, hosted store and storage usage | the wizard adds a provider kind with no console change; the Storage page lists and sorts real snapshots |
-| 6b | `aws` | conformance green on the fake; opt-in real e2e passes |
-| 6c | `gcp` and `azure` | the same, for each |
+| 5 | OpenAPI generation, TS and Python SDKs, the `hangar/hangar` Terraform provider, webhooks | SDK e2e tests against the docker provider; the Terraform provider's acceptance tests create, import and drift-check every resource; signature verification examples tested |
+| 6a | Generalized user providers (schema-driven wizard), the permission lists as data, the generated Kubernetes Terraform module and Helm chart, snapshot store adapters (S3, GCS, Azure Blob) and routing, hosted store and storage usage | the wizard adds a provider kind with no console change; the module and chart applied to k3s give exactly the access the probe requires, and CI fails on drift; the Storage page lists and sorts real snapshots |
+| 6b | `aws`, with its Terraform module | conformance green on the fake; opt-in real e2e passes; the module and CloudFormation template are generated from the same list |
+| 6c | `gcp` and `azure`, with their Terraform modules | the same, for each |
 | 6d | `hetzner`, `digitalocean` and `fly` | the same, for each |
 | 6e | `boat` | the same |
 | 7 | `estimate`, pricing sources, ledger, budgets, Costs UI, Cost Explorer | `so far` matches the ledger; the offline suite shows `bundled` prices |
