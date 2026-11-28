@@ -64,6 +64,8 @@ page of docs, spend time on research:
 - Spinners with no text. Every wait says what it waits for, and shows elapsed time after 3 s.
 - Dead ends. Every error and empty state names the next action.
 - Provider-specific code or wording in clients (next.md, Goal). Caveats arrive as data.
+- An environment that behaves differently by provider: another path, user, variable, size or
+  name (next.md, section 19). A provider may do less, never differently, and says so before create.
 - Hidden cost. Anything that starts billing shows the rate before you confirm.
 
 ## 4. UX before polish

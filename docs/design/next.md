@@ -26,6 +26,10 @@ The rules that already hold stay:
   (billing while paused, what survives, why a capability is missing, how long a resume takes)
   arrives as data from the provider through the broker, and clients render it as-is. Adding a
   provider never needs a UI change.
+- **Uniform environments.** An environment is the same on every provider: size, region, user,
+  paths, variables, runtimes, lifecycle and network names (section 19). A provider may do less, but
+  never differently, and says what it can't do as data before anything is created. Uniformity is
+  what makes environments on different clouds work together.
 - **One CLI.** Everything a person or script runs is a `hangar` subcommand (section 16). No more
   `hangar-*` binaries, and every command uses whole words.
 - Every feature works in both connected and air-gapped deployments. A feature that needs the internet
@@ -100,13 +104,14 @@ environment are listed only there.
 
 | Command | Does |
 | --- | --- |
-| `hangar new <name> [--cpus 4] [--memory 8gb] [--disk 20gb] [--provider aws] [--capacity spot] [--repo URL] [--template T]` | create and wait until ready; print the spec, the provider and the hourly rate |
+| `hangar new <name> [--cpus 4] [--memory 8gb] [--disk 20gb] [--arch arm64] [--region eu] [--provider aws] [--capacity spot] [--repo URL] [--template T]` | create and wait until ready; print the spec, the provider and the hourly rate |
 | `hangar list [--all]` | your environments (`--all`: shared with you and deleted ones that can be resumed) |
 | `hangar status <env> [--watch]` | state, pause level, cost so far, problem and recent events |
 | `hangar logs <env> [-f] [--runtime NAME]` | bootstrap and runtime logs |
 | `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `paused (Park) · disk kept · $0.0011/hr · so far $0.0014` |
 | `hangar resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files · so far $0.0014` |
-| `hangar fork <env> <new-name> [--from SNAPSHOT]` | section 6 |
+| `hangar fork <env> <new-name> [--from SNAPSHOT] [--provider P]` | section 6; to another provider, section 19 |
+| `hangar move <env> --provider <name> [--region eu]` | move to another provider or region, keeping the envId, name, shares and networks (section 19) |
 | `hangar rename <env> <new-name>` | rename |
 | `hangar delete <env> [--keep-snapshots]` | delete |
 
@@ -130,6 +135,15 @@ environment are listed only there.
 | `hangar port preview <env> <port> [--link 1h]` | a preview URL; `--link` makes a share link that expires |
 | `hangar port forward <env> <port> [--local-port N]` | tunnel to `localhost`, nothing public |
 | `hangar port list <env>` / `hangar port close <env> <port>` | |
+
+**Networks**
+
+| Command | Does |
+| --- | --- |
+| `hangar network create <name>` / `list` / `delete <name>` | environment networks across providers (section 19) |
+| `hangar network add <network> <env>` / `remove <network> <env>` | |
+| `hangar network expose <env> <port>` / `unexpose <env> <port>` | let members of the environment's networks reach this port |
+| `hangar network status <network>` | members, names, and each pair's path (`direct` or `relay`) and latency |
 
 **Snapshots**
 
@@ -167,7 +181,7 @@ environment are listed only there.
 | Command | Does |
 | --- | --- |
 | `hangar init` | write `.hangar/devcontainer.json` for the current repository, asking a few questions |
-| `hangar spec [--repo URL] [--template T]` | show the resolved spec for this repository, and whether policy allows it |
+| `hangar spec [--repo URL] [--template T] [--provider P \| --portable]` | show the resolved spec, whether policy allows it, and what a provider (or each one) cannot meet (section 19) |
 | `hangar template list` / `show <name>` / `publish <file>` | templates |
 
 **Administration**
@@ -187,6 +201,8 @@ environment are listed only there.
 | --- | --- |
 | `hangar zone request <kind>` / `list` / `deploy <zone> <file>` / `logs <zone>` / `release <zone>` | zones |
 | `hangar package find <name>` / `setup` / `doctor` / `mcp` | Artifactory package sources |
+| `hangar network hosts` | peer names and addresses, when they could not be written to `/etc/hosts` |
+| `hangar identity token [--audience AUD]` | a workload identity token for this environment (section 19) |
 
 Output is short by default: one progress line that updates in place, then one summary line. Cost
 appears only when the provider gives an estimate (section 10).
@@ -476,10 +492,15 @@ kind needs no console code. Probing applies to the existing `kubernetes` and `op
 Every provider below is first-class. Each one:
 
 - implements the 8 environment verbs through `@hangar/provider-kit`, in-process and as a CLI;
+- meets the environment contract (section 19): portable sizes, regions and arch, the same user,
+  paths and variables, and says before create what it cannot meet;
+- describes in `capabilities.network.direct` which scopes its environments can reach directly, for
+  environment networks (section 19);
 - describes its pause levels, fork methods, estimate and notes as data (sections 5 and 6);
 - creates a snapshot bucket in one click where its cloud has object storage;
-- ships a fake API for tests, passes the conformance suite, and has an opt-in real-cloud e2e test
-  that is gated by env vars and never runs in `pnpm check`;
+- ships a fake API for tests, passes the conformance suite (including its cross-provider part,
+  section 19), and has an opt-in real-cloud e2e test that is gated by env vars, runs paired with
+  `docker`, and never runs in `pnpm check`;
 - tags or labels everything it creates with `hangar-managed`, `hangar-env`, `hangar-owner` and
   `hangar-template` (in each cloud's own label syntax), so cleanup and cost reports find it.
 
@@ -491,6 +512,8 @@ workspace. Inputs are delivered over the control channel or the cloud's own run-
 never in user data or metadata, so secrets never reach console output or a metadata server.
 Networking is the same for all of them: private IPs when the broker and gateway share the network or
 a tailnet (section 11), otherwise a public address that accepts only the gateway's signed traffic.
+Environments in one VPC or private network reach each other's control runtimes directly for
+environment networks; everything else uses the relay (section 19).
 
 ### AWS (EC2 + EBS)
 
@@ -595,7 +618,8 @@ a tailnet (section 11), otherwise a public address that accepts only the gateway
 - **Fork:** Fly volume fork, then a new Machine.
 - **Snapshot bucket:** Tigris (S3-compatible, integrated with Fly), created in one click.
 - **Networking:** the gateway reaches Machines over Fly's private network when it runs on Fly too.
-  Otherwise it goes through Fly's proxy with the gateway's signed traffic only.
+  Otherwise it goes through Fly's proxy with the gateway's signed traffic only. Machines in the same
+  Fly org reach each other directly for environment networks (section 19).
 - **Pricing:** Fly's published rates, shipped as `bundled` and refreshed with each release, because
   there is no pricing API.
 
@@ -740,13 +764,14 @@ never from the broker's keys.
   committed spec drifts.
 - **`@hangar/sdk` (TypeScript):** a hand-written ergonomic layer over the protocol types:
   `hangar.create(name, opts)`, `env.run()`, `env.shell()`, `env.fork()`, `env.preview(port)`, `env.forward(port)`,
-  `env.snapshot()`, `env.stop()`, `env.resume()`, `env.delete()`, `env.zones`.
+  `env.snapshot()`, `env.move()`, `env.stop()`, `env.resume()`, `env.delete()`, `env.zones`,
+  `hangar.networks`.
 - **`hangar-sdk` (Python):** sync and async clients (`httpx`), with `pydantic` models generated from
   the OpenAPI spec and the same ergonomic layer on top.
 - **Webhooks:** per user (personal) or per org. Each one has a URL, an event filter, and a secret.
   Deliveries are signed `X-Hangar-Signature: t=<ts>,v1=<hmac-sha256(secret, ts.body)>`, retried with
   exponential backoff for 24 h, and logged. Events: `env.ready`, `env.paused` (with the level), `env.resumed`, `env.archived`,
-  `env.failed`, `env.deleted`, `env.snapshot`, `env.forked`, `zone.requested`, `zone.approved`,
+  `env.failed`, `env.deleted`, `env.snapshot`, `env.forked`, `env.moved`, `network.path_changed`, `zone.requested`, `zone.approved`,
   `zone.released`, `budget.warning`, `budget.exceeded`, `storage.warning`. Payloads never contain secrets.
 
 ## 13. Observability (`packages/telemetry`)
@@ -874,7 +899,7 @@ everything 30 days after an account is closed.
 work) and the paths runtimes declare: agent histories, `CLAUDE.md` and agent config, T3 Code's thread
 database. None of that depends on the provider, so a snapshot taken on Docker resumes on AWS. Build
 output in those paths (`node_modules`, virtualenvs) is excluded, and `postCreateCommand` rebuilds
-it. When source and target differ in architecture, the broker returns a note saying anything in
+it. `hangar move` and `fork --provider` build on this (section 19). When source and target differ in architecture, the broker returns a note saying anything in
 `$HOME` compiled for the old one may need rebuilding.
 
 ## 18. Infrastructure as code
@@ -923,7 +948,8 @@ Resources:
 - `hangar_org`, `hangar_org_member`;
 - `hangar_share`;
 - `hangar_token` (scoped, with expiry; the secret is output once);
-- `hangar_gateway` (section 11).
+- `hangar_gateway` (section 11);
+- `hangar_network` and `hangar_network_member` (section 19), so a network's membership is declared next to the providers it spans.
 
 Data sources: `hangar_provider_probe`, so a plan can fail when a needed capability is missing;
 `hangar_template`; `hangar_user`.
@@ -965,6 +991,119 @@ data "hangar_provider_probe" "prod_k8s" {
 }
 ```
 
+## 19. Uniformity
+
+An environment is the same thing on every provider. The same template gives the same size, user,
+paths, variables, commands and network names on Docker, Kubernetes, AWS or Boat. Uniformity is what
+lets environments on different clouds talk to each other, lets work move between clouds, and lets a
+script written against one provider run against all of them.
+
+The rule: **a provider may do less, but never differently.** Where a provider cannot do something,
+it says so as data (capabilities, `probe` results, `unsupported` errors and notes, sections 5 and 6),
+before anything is created. It never quietly gives a smaller machine, another path or another user.
+Neither clients nor the code running inside an environment ever check which provider they are on.
+
+### The environment contract
+
+Every provider gives every environment the items below. Conformance checks each one, so a provider
+that breaks one fails conformance (section 9).
+
+| Item | Contract |
+| --- | --- |
+| Size | `cpus`, `memory`, `disk`, `arch` (`amd64` or `arm64`) and `capacity` (`on-demand`, `spot` or `spot-with-fallback`) mean the same everywhere. A provider picks the smallest size that meets every value. When it rounds up, it returns the real size and a note. It never gives less. |
+| Region | A portable region: `eu`, `us`, `asia`, or a country such as `eu-de` or `us-east`. Each provider maps it to its own locations and returns the one it picked. A provider's own location name is accepted too, but makes the template work only there, and `hangar spec` says so. |
+| Image | The devcontainer image, features and lifecycle hooks run as written. A provider that cannot run them (Boat cannot run a custom image) fails at `hangar spec` and in the New Environment form, with `unsupported_field`, not halfway through a create. |
+| User | `remoteUser`, uid 1000 unless the image says otherwise, home `/home/<user>`. Never root unless the template asks and policy allows. |
+| Paths | The workspace is `/workspaces/<repo>` (or `/workspace`); `$HOME` persists. The same paths survive pause, fork and move. |
+| Variables | `HANGAR_ENV_ID`, `HANGAR_ENV_NAME`, `HANGAR_OWNER`, `HANGAR_URL`, `HANGAR_REGION`, `HANGAR_NETWORKS`, and `TZ=UTC` unless the template sets it. No variable names the provider. |
+| Egress | Outbound traffic follows the policy's network profile. When a proxy is in use, `HTTPS_PROXY`, `NO_PROXY` and the CA bundle are set the same way on every provider. |
+| Runtimes | The control runtime and the template's runtimes listen on the same ports and get the same URLs. |
+| Lifecycle | The same states, the same pause enums (section 5), the same error codes, the same webhook events. |
+| Labels | `hangar-managed`, `hangar-env`, `hangar-owner`, `hangar-template`, in each cloud's own syntax. |
+
+`hangar spec --provider <name>` checks a template against a provider before anything is created, and
+lists every item the provider cannot meet. `hangar spec --portable` checks it against every provider
+you can use, and prints a table of where it runs and why not elsewhere.
+
+### Environment networks
+
+Environments can reach each other across providers and clouds: an API on Hetzner talks to its
+database on AWS, a test runner on Kubernetes calls a service on Fly.io.
+
+- **A network** is a named group of environments owned by a user or an org:
+  `hangar network create staging`, `hangar network add staging api`. An environment can be in more
+  than one. Adding one needs the `admin` role on it (section 17). In cloud mode, org networks are a
+  Team feature, and personal networks are free.
+- **Nothing is reachable by default.** A member publishes a port to its networks with
+  `hangar network expose api 8080`. Only published ports are reachable, and only by members.
+- **Names.** Each member is `<env-name>.<network>.hangar` inside the others. Each peer gets its own
+  loopback address (`127.77.x.y`), so ports keep their real numbers: `psql -h db.staging.hangar` works
+  unchanged. Binding a loopback address needs no root. Writing the names to `/etc/hosts` does, so when
+  bootstrap is not root (OpenShift restricted), the names are in `HANGAR_PEERS` and
+  `hangar network hosts` instead. The environment's status says which applies, as data.
+- **Transport.** The control runtimes connect to each other with the `tcp` channel (section 3). The
+  broker picks the path for each pair, best first:
+  - `direct`: both ends share a private network (the same cluster, VPC, Fly org or tailnet). The
+    provider describes which scopes it can reach directly in `capabilities.network.direct`, and
+    `probe` checks it. The Kubernetes provider adds the NetworkPolicy rule for the control port;
+    Docker puts the containers on one network.
+  - `relay`: through the gateway. It works on every provider, because it uses the same path as
+    `hangar shell`.
+
+  Traffic is encrypted end to end between the two control runtimes (Noise, with keys registered with
+  the broker), so neither the gateway nor the private network sees the bytes.
+- **Connections survive relay reconnects.** An application's TCP connection ends at its own control
+  runtime. The stream between the control runtimes has sequence numbers and a buffer, like shell
+  replay, so when a relay WebSocket ends (Vercel's function limit, a gateway restart), the runtimes
+  reconnect and the application's connection stays open.
+- **Cost and limits.** Relayed bytes count toward the owner's proxy quota (billing.md). The network's
+  status shows each pair's path, its latency and whether it is relayed, so users can see why a call
+  is slow and fix it with a shared network or their own gateway (section 11).
+- **Policy** can turn networks off, limit them to one org, or forbid networks that cross zones or
+  providers.
+
+### Workload identity
+
+Every environment gets a short-lived identity token that clouds accept directly, so code on any
+provider can call any cloud without a stored key.
+
+- The broker is an OIDC issuer (`/.well-known/openid-configuration` and a JWKS, with its own key,
+  not the gateway's). The control runtime keeps a fresh token at `$HANGAR_HOME/identity/token`
+  (15 minutes, refreshed at 10), and `hangar identity token --audience <aud>` prints one for any
+  audience.
+- Claims: `sub` = `env:<owner>/<name>`, plus `env_id`, `owner`, `org`, `template` and `networks`.
+  There is no provider claim, so a trust policy written for an environment keeps working when the
+  environment moves.
+- It works with AWS `AssumeRoleWithWebIdentity`, GCP Workload Identity Federation, Azure federated
+  credentials, Vault's JWT auth and Kubernetes service account issuers. `/docs` shows a trust policy
+  for each.
+- A cloud must be able to fetch the JWKS. Behind a firewall, the broker can publish its JWKS to a
+  bucket, or use Vault, and says so in a note when neither is set up.
+
+### Moving between providers
+
+`hangar move <env> --provider gcp [--region eu]` moves an environment: a light snapshot, a resume on
+the target, then the old compute and disk are deleted once the target is ready. The envId, name,
+shares, ports, network memberships and identity `sub` stay, so links, peers and trust policies keep
+working. If the target fails, the source is untouched and resumes as before. `hangar fork <env> <new>
+--provider aws` does the same into a new environment and keeps the source.
+
+Light snapshots carry the workspace and the runtime paths only (cross-provider resume, section 17),
+so the result says what was not carried over, such as build output that `postCreateCommand` rebuilds.
+
+### Conformance across providers
+
+The conformance suite grows a cross-provider part that runs every pair of providers it is given:
+
+- each item of the environment contract, from inside the environment;
+- `move` and cross-provider `fork`, comparing the workspace before and after;
+- a network with one member on each provider: names resolve, published ports answer, unpublished
+  ports do not, and a relay reconnect leaves an open connection working;
+- a workload identity token, verified against the fake clouds' federation endpoints.
+
+`pnpm check` runs it on `memory`, `docker` and `ssh`. Each cloud provider's opt-in e2e runs it paired
+with `docker`.
+
 ## Phases
 
 Each phase ends with `pnpm check` green, conformance passing for every provider, and
@@ -976,12 +1115,13 @@ protections against AI slop, verification).
 | --- | --- | --- |
 | 0 | Merge both branches into `master` | one history, all tests green |
 | 1 | Telemetry: logs, redaction, traces, metrics, `/readyz` | a secret-leak test covers every path; a trace runs from the API through to a bootstrap step |
-| 2 | Names, pause levels (`stop` and `archive` on existing providers, `lifecycle.pause`), the control runtime (run, shell and tcp channels), the single `hangar` binary and the section 2 command set, `hangar ssh`, ports and previews, runtimes made opt-in | `hangar new`, `run`, `shell`, `ssh` and `port` work on docker, ssh and kubernetes restricted, as non-root |
+| 2 | Names, pause levels (`stop` and `archive` on existing providers, `lifecycle.pause`), the control runtime (run, shell and tcp channels), the single `hangar` binary and the section 2 command set, `hangar ssh`, ports and previews, runtimes made opt-in, the environment contract (section 19) and its conformance checks | `hangar new`, `run`, `shell`, `ssh` and `port` work on docker, ssh and kubernetes restricted, as non-root |
 | 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities; the `probe` verb and stored results per scope; the `unsupported` safety net; Kubernetes VolumeSnapshot and PVC clone | probe on a cluster without VolumeSnapshot reports it unavailable with a reason, and fork picks light without a failed attempt; revoking RBAC after a probe still forks via fallback and triggers a re-probe |
 | 4 | Auth providers (OIDC, password, LDAP), sharing roles, scoped tokens, optional orgs, retention settings, state moved from memory to Postgres, deployment modes, external ticks, bring-your-own gateway | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
+| 4b | Environment networks, workload identity, `move` and cross-provider fork, the cross-provider conformance suite (section 19) | an environment on docker and one on kubernetes in one network reach each other by name, directly and through the relay, and an open connection survives a gateway restart; `move` from docker to kubernetes keeps the envId, shares and network; an identity token assumes a role on the fake AWS |
 | 5 | OpenAPI generation, TS and Python SDKs, the `hangar/hangar` Terraform provider, webhooks | SDK e2e tests against the docker provider; the Terraform provider's acceptance tests create, import and drift-check every resource; signature verification examples tested |
 | 6a | Generalized user providers (schema-driven wizard), the permission lists as data, the generated Kubernetes Terraform module and Helm chart, snapshot store adapters (S3, GCS, Azure Blob) and routing, hosted store and storage usage | the wizard adds a provider kind with no console change; the module and chart applied to k3s give exactly the access the probe requires, and CI fails on drift; the Storage page lists and sorts real snapshots |
-| 6b | `aws`, with its Terraform module | conformance green on the fake; opt-in real e2e passes; the module and CloudFormation template are generated from the same list |
+| 6b | `aws`, with its Terraform module | conformance green on the fake, including the cross-provider part paired with docker; opt-in real e2e passes; the module and CloudFormation template are generated from the same list |
 | 6c | `gcp` and `azure`, with their Terraform modules | the same, for each |
 | 6d | `hetzner`, `digitalocean` and `fly` | the same, for each |
 | 6e | `boat` | the same |
