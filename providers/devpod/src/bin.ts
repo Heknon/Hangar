@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { runCli, serveProvider } from "@hangar/provider-kit";
+import { createLogger } from "@hangar/telemetry";
 import { devpodProvider, loadConfig } from "./index.ts";
 
 const { values, positionals } = parseArgs({
@@ -19,7 +20,7 @@ if (values.serve) {
   const token = process.env.HANGAR_PROVIDER_TOKEN;
   if (!token) throw new Error("--serve needs HANGAR_PROVIDER_TOKEN");
   const server = await serveProvider(provider, Number(values.port), { token }, values.host);
-  process.stderr.write(`hangar-provider-devpod listening on ${JSON.stringify(server.address())}\n`);
+  createLogger({ service: "hangar-provider-devpod" }).info("Listening", { address: server.address() });
 } else {
   await runCli(provider, positionals);
 }

@@ -11,6 +11,7 @@ import { dockerProvider } from "@hangar/provider-docker";
 import { checkPolicy, parsePolicyText, resolveSpec } from "@hangar/core";
 import { buildBundle } from "./build.ts";
 import { debRelease } from "../test-fixtures/artifactory/fake-artifactory.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 const IMAGE = "mirror.gcr.io/library/debian:bookworm-slim";
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
@@ -409,7 +410,7 @@ artifactory:
   }, 60_000);
 
   it("records a busy runtime's activity in bootstrap.json and the docker provider's lastActiveAt, and reports a crashed runtime as degraded", async () => {
-    const client = inProcessClient(dockerProvider({ bundleDir: bundleRoot, namePrefix: `${prefix}-p` }, { log: () => {} }));
+    const client = inProcessClient(dockerProvider({ bundleDir: bundleRoot, namePrefix: `${prefix}-p` }, { logger: silentLogger }));
     const spec = { image: IMAGE, containerEnv: { HANGAR_ACTIVITY_POLL_MS: "300" }, customizations: { hangar: {} } };
     const { envId } = await client.call("create", { requestId: "activity", owner: "alice", spec, specHash: "h", runtimes: [{ name: "echo" }] });
     const name = `${prefix}-p-${envId}`;

@@ -9,6 +9,7 @@ import { dockerProvider } from "@hangar/provider-docker";
 import { kubeClient, kubernetesProvider, loadKubeAuth } from "@hangar/provider-kubernetes";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 /**
  * A Docker environment with a Kubernetes zone: the environment runs on one provider, its zone on another.
@@ -59,7 +60,7 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
       },
       client: kube,
     });
-    const docker = dockerProvider({ namePrefix: prefix, zones: true, ...(network ? { networks: { e2e: network } } : {}), bundleDir: join(import.meta.dirname, "..", "..", "..", "packages", "bundle", "dist", "opt", "hangar") }, { log: () => {} });
+    const docker = dockerProvider({ namePrefix: prefix, zones: true, ...(network ? { networks: { e2e: network } } : {}), bundleDir: join(import.meta.dirname, "..", "..", "..", "packages", "bundle", "dist", "opt", "hangar") }, { logger: silentLogger });
     const policy = Policy.parse({
       ...testPolicy({ running: 4, total: 10 }),
       images: { allow: ["**"] },

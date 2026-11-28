@@ -21,6 +21,7 @@ import { bootstrapProblem, boundDiagnostics, defineProvider, latest, problem, re
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
 import { composeZoneHandlers } from "./zones.ts";
+import { createLogger, type Logger } from "@hangar/telemetry";
 
 export * from "./config.ts";
 export * from "./runner.ts";
@@ -72,7 +73,8 @@ interface Pending {
 export interface DockerProviderOptions {
   runner?: Runner;
   name?: string;
-  log?: (line: string) => void;
+  /** Defaults to JSON lines on stderr as `hangar-provider-docker`. */
+  logger?: Logger;
 }
 
 export const containerName = (prefix: string, envId: string) => `${prefix}-${envId}`;
@@ -349,7 +351,7 @@ function parseJson(text: string): unknown {
 export function dockerProvider(configInput: DockerConfigInput = {}, options: DockerProviderOptions = {}): Provider {
   const config = parseConfig(configInput);
   const runner = options.runner ?? localRunner(config.bin);
-  const log = options.log ?? ((line: string) => process.stderr.write(`[hangar-docker] ${line}\n`));
+  const logger = options.logger ?? createLogger({ service: `hangar-provider-${options.name ?? "docker"}` });
   const pending = new Map<string, Pending>();
 
   const run = (argv: string[], opts: { stdin?: string; timeoutMs?: number } = {}) => runner(argv, opts);
@@ -422,7 +424,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   const ensureImage = async (ref: string, path: string) => {
     if (config.pullPolicy !== "always" && (await imageExists(ref))) return;
     if (config.pullPolicy === "never") throw new HangarError("invalid_spec", `image ${ref} is not present and pullPolicy is never`, { path });
-    log(`pulling ${ref}`);
+    logger.info("Pulling the environment's image");
     const r = await run(["pull", ref], { timeoutMs: config.pullTimeoutMs });
     if (r.code === 0) return;
     if (/not found|manifest unknown|denied|invalid reference|repository does not exist/i.test(tail(r))) {
@@ -439,7 +441,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const tag = `${config.namePrefix}-build:${specHash.replace(/^sha256:/, "").slice(0, 16)}`;
     if (config.pullPolicy !== "always" && (await imageExists(tag))) return tag;
     const { context, dockerfile } = buildPaths(spec.build, config.buildRoot!);
-    log(`building ${tag} from ${context}`);
+    logger.info("Building the environment's image", { tag, context });
     const args = Object.entries(spec.build.args ?? {}).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]);
     const r = await run(["build", "-t", tag, "-f", dockerfile, ...args, context], { timeoutMs: config.pullTimeoutMs });
     if (r.code !== 0) throw new HangarError("invalid_spec", `docker build failed: ${tail(r, 10)}`, { path: "build" });
@@ -474,7 +476,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     if (!names.length) return [];
     const script = 'for n do echo "--- $n"; cat "/opt/hangar/runtimes/$n/runtime.json" 2>/dev/null; echo; done';
     const r = await run(["run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh", ...bundle, image, "-c", script, "sh", ...names]);
-    if (r.code !== 0) log(`could not read runtime manifests, using defaults: ${tail(r)}`);
+    if (r.code !== 0) logger.warn("Could not read the bundle's runtime manifests, so the default ports are used", { error: tail(r) });
     const sections = new Map<string, string>();
     for (const part of r.code === 0 ? r.stdout.split(/^--- /m).slice(1) : []) {
       const newline = part.indexOf("\n");
@@ -602,11 +604,11 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       pending.set(envId, entry);
       provision(request, envId, createdAt, (phase) => (entry.status.phase = phase)).then(
         async () => {
-          if (entry.cancelled) await removeAll(envId, entry.cancelled.keepDisk).catch((e: unknown) => log(`cleanup of ${envId} failed: ${String(e)}`));
+          if (entry.cancelled) await removeAll(envId, entry.cancelled.keepDisk).catch((error: unknown) => logger.warn("Cleaning up a cancelled environment failed; delete it again to retry", { env_id: envId, error }));
           pending.delete(envId);
         },
         (error: unknown) => {
-          log(`provisioning ${envId} failed: ${error instanceof Error ? error.message : String(error)}`);
+          logger.warn("Provisioning an environment failed; its status shows why", { env_id: envId, error });
           if (entry.cancelled) pending.delete(envId);
           else entry.error = error instanceof Error ? error.message : String(error);
         },

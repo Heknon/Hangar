@@ -7,6 +7,7 @@ import { HangarError } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { containerName, LABEL, type Inspect, type Runner } from "@hangar/provider-docker";
 import { certArgs, configFromArgs, issueCert, outerId, parseConfig, parseEnvId, shellQuote, sshArgv, sshProvider, sshRunner, USER_CA_ENV, type SshHost } from "./index.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 
@@ -87,7 +88,7 @@ function setup(hostsExtra: Partial<SshHost>[] = [{}, {}], extra: object = {}) {
   const fakes = new Map(hostsExtra.map((_, i) => [`h${i}`, fakeHost(`h${i}`)]));
   const provider = sshProvider(
     { hosts: hostsExtra.map((e, i) => host(`h${i}`, e)), bundleDir: "/opt/b", knownHostsFile: "/kh", ...extra },
-    { runnerFor: (h) => fakes.get(h.name)!.runner, log: () => {} },
+    { runnerFor: (h) => fakes.get(h.name)!.runner, logger: silentLogger },
   );
   return { fakes, client: inProcessClient(provider) };
 }

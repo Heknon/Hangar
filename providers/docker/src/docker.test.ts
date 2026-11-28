@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { inProcessClient } from "@hangar/provider-kit";
 import { configFromArgs, createArgs, dockerProvider, inspectEvents, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 interface FakeContainer {
   name: string;
@@ -84,7 +85,7 @@ function fakeDocker() {
 
 const spec = { image: "mirror.gcr.io/library/busybox", workspaceFolder: "/workspaces/app", remoteUser: "dev", customizations: { hangar: {} } };
 const createRequest = { requestId: "req-1", owner: "alice", spec, specHash: "sha256:abc", labels: { team: "a" }, runtimes: [{ name: "echo" }] };
-const silent = { log: () => {} };
+const silent = { logger: silentLogger };
 
 function setup(config: Parameters<typeof dockerProvider>[0] = {}) {
   const docker = fakeDocker();

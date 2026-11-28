@@ -4,6 +4,7 @@ import { defineProvider, type Provider } from "@hangar/provider-kit";
 import { containerName, dockerProvider, LABEL, type Inspect, type Runner } from "@hangar/provider-docker";
 import { parseConfig, type SshConfigInput, type SshHost } from "./config.ts";
 import { caPublicKey, issueCert, sshRunner } from "./ssh.ts";
+import { createLogger, type Logger } from "@hangar/telemetry";
 
 export * from "./config.ts";
 export * from "./ssh.ts";
@@ -25,7 +26,8 @@ export interface SshProviderOptions {
   runnerFor?: (host: SshHost) => Runner;
   /** Runs ssh-keygen locally. */
   keygen?: Runner;
-  log?: (line: string) => void;
+  /** Defaults to JSON lines on stderr as `hangar-provider-ssh`. */
+  logger?: Logger;
 }
 
 const parseJson = (text: string | undefined): unknown => {
@@ -42,7 +44,7 @@ const parseJson = (text: string | undefined): unknown => {
  */
 export function sshProvider(configInput: SshConfigInput, options: SshProviderOptions = {}): Provider {
   const config = parseConfig(configInput);
-  const log = options.log ?? ((line: string) => process.stderr.write(`[hangar-ssh] ${line}\n`));
+  const logger = options.logger ?? createLogger({ service: "hangar-provider-ssh" });
   const pool = config.hosts.map((host) => {
     const runner = options.runnerFor?.(host) ?? sshRunner(host, config);
     const docker = dockerProvider(
@@ -55,7 +57,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
         background: config.background,
         ...(config.bundleDir ? { bundleDir: config.bundleDir } : { bundleImage: config.bundleImage }),
       },
-      { runner, name: "ssh", log: (line) => log(`${host.name}: ${line}`) },
+      { runner, name: "ssh", logger: logger.child({ host: host.name }) },
     );
     return { host, runner, docker };
   });
@@ -191,7 +193,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
       return {
         items: results.flatMap((result, i) => {
           if (result.status === "fulfilled") return result.value;
-          log(`list: skipping host ${pool[i]!.host.name}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`);
+          logger.warn("List skipped a host that did not answer", { host: pool[i]!.host.name, error: result.reason });
           return [];
         }),
       };
