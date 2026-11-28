@@ -6,7 +6,7 @@ import { createLogger } from "./logger.ts";
 import { createMetrics } from "./metrics.ts";
 import { forgetSecrets, pseudonym } from "./redact.ts";
 import { findLeaks, LEAK_PERSONAL, LEAK_SECRETS, memoryTracing } from "./testing.ts";
-import { carrierEnv, carrierFromEnv, contextFromCarrier, currentCarrier, initTracing, linkTo, trace, withoutTracing, withSpan } from "./tracing.ts";
+import { carrierEnv, carrierFromEnv, contextFromCarrier, currentCarrier, failSpan, initTracing, linkTo, SpanStatusCode, trace, withoutTracing, withSpan, type Span } from "./tracing.ts";
 
 afterEach(() => forgetSecrets());
 
@@ -202,6 +202,53 @@ describe("tracing", () => {
     } finally {
       await tracing.shutdown();
     }
+  });
+
+  it("scrubs a span that ends outside the call that started it, with the scope from its start", async () => {
+    const tracing = memoryTracing();
+    try {
+      let span: Span | undefined;
+      await withContext({}, async () => {
+        addSecrets([LEAK_SECRETS.secretValue]);
+        addPersonal([LEAK_PERSONAL.environmentName]);
+        span = trace.getTracer("t").startSpan(`upgrade ${LEAK_PERSONAL.environmentName}`);
+        span.setStatus({ code: SpanStatusCode.ERROR, message: `closed with ${LEAK_SECRETS.secretValue}` });
+      });
+      // Ended from a timer set outside the call: no scope is active here.
+      await new Promise<void>((resolve) => setTimeout(() => (span!.end(), resolve()), 5));
+      const [exported] = await tracing.spans();
+      expect(exported!.name).toBe("upgrade [name]");
+      expect(exported!.status.message).toBe("closed with [redacted]");
+    } finally {
+      await tracing.shutdown();
+    }
+  });
+
+  it("scrubs a status set directly when the span ends, in the call's scope", async () => {
+    const tracing = memoryTracing();
+    try {
+      await withContext({}, async () => {
+        addSecrets([LEAK_SECRETS.secretValue]);
+        const span = trace.getTracer("t").startSpan("direct");
+        span.setStatus({ code: SpanStatusCode.ERROR, message: `raw ${LEAK_SECRETS.secretValue} for ${LEAK_PERSONAL.email}` });
+        span.end();
+      });
+      const [exported] = await tracing.spans();
+      expect(exported!.status.message).toBe("raw [redacted] for [email]");
+    } finally {
+      await tracing.shutdown();
+    }
+  });
+
+  it("failSpan scrubs the message itself, before any processor sees it", async () => {
+    let status: { message?: string } = {};
+    const span = { setStatus: (value: { message?: string }) => (status = value), setAttribute: () => span } as unknown as Span;
+    await withContext({}, async () => {
+      addSecrets([LEAK_SECRETS.secretValue]);
+      addPersonal([LEAK_PERSONAL.displayName]);
+      failSpan(span, new Error(`${LEAK_PERSONAL.displayName} saw ${LEAK_SECRETS.secretValue}`));
+    });
+    expect(status.message).toBe("[name] saw [redacted]");
   });
 
   it("never takes or sends tracestate", async () => {
