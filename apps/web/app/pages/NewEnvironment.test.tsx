@@ -24,7 +24,12 @@ vi.mock("../lib/api.ts", async (actual) => {
       ...real.api,
       templates: { list: async () => [shared("default"), shared("arm-build")] },
       catalog: { list: async () => [] },
-      providers: { list: async () => [{ name: "local", scope: "operator", kind: "operator" }, { name: "us-arm", scope: "operator", kind: "operator" }] },
+      providers: {
+        list: async () => [
+          { name: "local", scope: "operator", kind: "operator", placement: { regions: ["eu-de"], arch: ["amd64"], capacity: ["on-demand"] } },
+          { name: "us-arm", scope: "operator", kind: "operator", placement: { regions: ["us-east"], arch: ["arm64"], capacity: ["on-demand"] } },
+        ],
+      },
       specs: { check: (body: { template: string }) => check(body) },
       environments: { ...real.api.environments, create: async () => Promise.reject(new real.ApiError("conflict", "you already have an environment named my-app", { status: 409, path: "name" })) },
     },
@@ -67,12 +72,15 @@ describe("the new environment form and the spec check", () => {
     expect(providerSelect!.value).toBe("us-arm");
     expect(host.ownerDocument.activeElement).toBe(providerSelect);
 
-    // A check that fails says so quietly, and the last template's verdict is gone.
+    // A check that fails says so quietly, and the last template's verdict is gone; where the provider runs,
+    // from the provider list, stays where it was.
     failChecks = true;
     await act(async () => choose(providerSelect!, "local"));
     await act(async () => choose(templateSelect!, "default"));
+    expect(host.ownerDocument.body.textContent).toContain("Runs in eu-de, amd64.");
     await settle();
     expect(host.ownerDocument.body.textContent).toContain("Couldn't check which providers can run this template");
+    expect(host.ownerDocument.body.textContent).toContain("Runs in eu-de, amd64.");
     expect(host.ownerDocument.body.textContent).not.toContain("can't run this template as it is");
     await act(async () => root.unmount());
     failChecks = false;
@@ -93,6 +101,8 @@ describe("the new environment form and the spec check", () => {
     expect(text.split("You already have an environment named my-app.")).toHaveLength(2);
     expect(text).toContain("Pick another, or leave it empty for a generated one.");
     expect(text).not.toContain("Couldn't create the environment");
+    // The keyboard is on the field to fix, where the message is.
+    expect(host.ownerDocument.activeElement).toBe(name);
     // Editing the name clears it.
     await act(async () => (set.call(name, "my-app-2"), name.dispatchEvent(new Event("input", { bubbles: true }))));
     expect(host.ownerDocument.body.textContent).not.toContain("You already have");

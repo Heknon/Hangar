@@ -75,7 +75,8 @@ export function PauseConfirmBody({ level, env }: { level: PauseDescriptor; env?:
       </p>
       {live > 0 && (
         <p>
-          Its {live === 1 ? "live zone" : `${live} live zones`} and everything deployed in {live === 1 ? "it are" : "them are"} released, unless kept.
+          Its {live === 1 ? "live zone" : `${live} live zones`} and everything deployed in {live === 1 ? "it are" : "them are"} released, except a zone you chose
+          to keep for a while (Keep, in the zone's row): that one stays until its time is up.
         </p>
       )}
       {level.notes.map((note) => (

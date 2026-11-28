@@ -28,6 +28,7 @@ import {
   StateBadge,
   Tabs,
   useConfirm,
+  useKeepFocus,
   useToast,
   type MenuAction,
 } from "../components/ui.tsx";
@@ -35,8 +36,8 @@ import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "../compon
 import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
 import { ZonesSection } from "../components/Zones.tsx";
 import { SnapshotsSection } from "../components/Snapshots.tsx";
-import { levelSummary, needsConfirm, PauseButton, PauseConfirmBody, pauseMenuActions } from "../components/Pause.tsx";
-import { capitalize, pauseActionLabel, stateWords } from "../lib/pauseWords.ts";
+import { billingText, needsConfirm, PauseButton, PauseConfirmBody, pauseMenuActions, resumeText, survivesText } from "../components/Pause.tsx";
+import { capitalize, stateWords } from "../lib/pauseWords.ts";
 
 /** What a row or the drawer asks for; a pause names the level picked, or none for the broker's choice. */
 type EnvAction = "resume" | "delete" | { pause: PauseDescriptor | undefined };
@@ -151,15 +152,10 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
   const act = async (env: Environment, action: EnvAction) => {
     if (typeof action === "object" && action.pause && needsConfirm(action.pause)) {
       const level = action.pause;
-      if (!(await confirm(`${pauseActionLabel(level)}: ${env.name}?`, <PauseConfirmBody level={level} env={env} />, pauseActionLabel(level), "primary"))) return;
+      if (!(await confirm(`${level.label} ${env.name}?`, <PauseConfirmBody level={level} env={env} />, level.label, "primary"))) return;
     }
     if (action === "delete") {
-      const ok = await confirm(
-        `Delete ${env.name}?`,
-        <p>
-          The environment and its disk are removed{env.zones?.live ? `, with its ${env.zones.live} zone${env.zones.live === 1 ? "" : "s"} and everything deployed in them` : ""}. Anything not pushed from <code>{"/workspace"}</code> is lost unless snapshots are on. It stays under Recently deleted, where you can recreate it from the same spec, or resume it from its newest snapshot.
-        </p>,
-      );
+      const ok = await confirm(`Delete ${env.name}?`, <DeleteConfirmBody env={env} />);
       if (!ok) return;
     }
     const label = typeof action === "object" ? "pause" : action;
@@ -432,6 +428,25 @@ const canResume = (env: Environment) => env.state === "paused" || env.state === 
 const canPause = (env: Environment) => env.state === "ready" || env.state === "bootstrapping" || env.state === "provisioning" || env.state === "pending";
 
 /** The row's one primary action inline (Connect, Resume or Retry); the rest in the overflow menu. */
+/** What deleting removes, by how the environment is now: an archived one has no disk left, only its snapshot. */
+export function DeleteConfirmBody({ env }: { env: Environment }) {
+  const zones = env.zones?.live ? `, with its ${env.zones.live} zone${env.zones.live === 1 ? "" : "s"} and everything deployed in them` : "";
+  if (env.state === "paused" && env.pause?.level === "archive") {
+    return (
+      <p>
+        The environment is removed{zones}. It has no disk any more: what it had is in the snapshot it was archived with, which stays. Under Recently deleted you can resume
+        it from that snapshot, or recreate it from the same spec.
+      </p>
+    );
+  }
+  return (
+    <p>
+      The environment and its disk are removed{zones}. Anything not pushed from <code>{"/workspace"}</code> is lost unless snapshots are on. It stays under Recently deleted,
+      where you can recreate it from the same spec, or resume it from its newest snapshot.
+    </p>
+  );
+}
+
 function RowActions({
   env,
   busy,
@@ -454,15 +469,16 @@ function RowActions({
     { label: "Open details", onSelect: onOpen },
     { label: "Delete", onSelect: () => onAction("delete"), danger: true, disabled: env.state === "pausing" || !!busy },
   ];
+  const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
   return (
-    <div className="actions">
+    <div className="actions" {...focus}>
       {env.state === "ready" && (
         <Button size="sm" onClick={onConnect}>
           Connect
         </Button>
       )}
       {canResume(env) && (
-        <Button size="sm" busy={busy === "resume"} onClick={() => onAction("resume")}>
+        <Button size="sm" busy={busy === "resume"} onClick={() => onAction("resume")} data-focus-next>
           {env.state === "failed" ? "Retry" : "Resume"}
         </Button>
       )}
@@ -473,15 +489,17 @@ function RowActions({
 
 /** The drawer's actions, spelled out. */
 function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy: string | undefined; onAction: (a: EnvAction) => void; onConnect: () => void }) {
+  // A Pause replaced by Resume (or the other way) keeps the keyboard on the control that replaced it.
+  const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
   return (
-    <div className="actions">
+    <div className="actions" {...focus}>
       {env.state === "ready" && (
         <Button size="sm" variant="primary" onClick={onConnect}>
           Connect
         </Button>
       )}
       {canResume(env) && (
-        <Button size="sm" busy={busy === "resume"} onClick={() => onAction("resume")}>
+        <Button size="sm" busy={busy === "resume"} onClick={() => onAction("resume")} data-focus-next>
           {env.state === "failed" ? "Retry" : "Resume"}
         </Button>
       )}
@@ -797,9 +815,9 @@ function EnvironmentDrawer({
           </dl>
           {(() => {
             const ceiling = (env.spec?.customizations as { hangar?: { zones?: ZoneCeiling } } | undefined)?.hangar?.zones;
-            return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "paused" && env.state !== "pausing"} />;
+            return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "paused" && env.state !== "pausing"} refresh={env.state} />;
           })()}
-          <SnapshotsSection envId={env.envId} />
+          <SnapshotsSection envId={env.envId} refresh={`${env.state}|${env.pause?.since ?? ""}`} />
           <section>
             <h3 className="section-title">Resolved spec</h3>
             {specText ? (
@@ -854,6 +872,8 @@ export function EnvTitle({ env, onRenamed }: { env: Environment; onRenamed: () =
       onRenamed();
     } catch (cause) {
       setServerError(renameError(cause));
+      // The name is what to fix: the keyboard goes back to it, where the message is.
+      requestAnimationFrame(() => document.getElementById(`rename-${env.envId}`)?.focus());
     } finally {
       setSaving(false);
     }
@@ -915,14 +935,20 @@ export const sentence = (text: string | undefined) => (text ? `${text[0]!.toUppe
  * What a paused environment kept, what it costs, and the provider's own notes, all from its pause level,
  * in the badge's words ("Paused, stopped", "Archived").
  */
-function PausedCallout({ env, pause, now }: { env: Environment; pause: NonNullable<Environment["pause"]>; now: number }) {
+export function PausedCallout({ env, pause, now }: { env: Environment; pause: NonNullable<Environment["pause"]>; now: number }) {
   const archiving = env.state === "pausing" && env.phase === "archiving";
+  // While archiving, how long it has been, once it is long enough to wonder (3 s), by the second.
+  const tick = useNow(archiving ? 1000 : 60_000);
+  const waited = Math.floor((tick - Date.parse(pause.since)) / 1000);
+  const when = env.state === "paused" ? ` ${relativeTime(pause.since, now)}` : "";
+  // What it kept, unless the provider's own note already says (an archive's: the disk is deleted).
+  const kept = pause.survives === "snapshot" ? "" : `${survivesText(pause)}, `;
   return (
     <Callout tone={pause.notes.some((n) => n.severity === "warning") ? "warn" : "info"}>
       <p className="small">
         {archiving
-          ? "Taking a snapshot. The disk is deleted once it is saved."
-          : `${capitalize(stateWords(env.state, env.phase, pause))}${env.state === "paused" ? ` ${relativeTime(pause.since, now)}` : ""}: ${levelSummary(pause)}.`}
+          ? `Taking a snapshot. The disk is deleted once it is saved.${waited >= 3 ? ` ${waited < 90 ? `${waited} s` : `${Math.round(waited / 60)} min`} so far.` : ""}`
+          : `${capitalize(stateWords(env.state, env.phase, pause))}${when}: ${kept}${billingText(pause)}. Resuming takes ${resumeText(pause)}.`}
       </p>
       {pause.notes.map((note) => (
         <p key={note.text} className={note.severity === "warning" ? "small text-warn" : "small muted"}>

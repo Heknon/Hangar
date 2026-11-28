@@ -252,6 +252,11 @@ li code,
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* Busy: still focusable (aria-disabled), so the keyboard stays where it was. */
+.btn[aria-disabled="true"] {
+  opacity: 0.7;
+  cursor: progress;
+}
 .btn > svg {
   flex: none;
 }
@@ -2782,7 +2787,8 @@ a.cell-main:hover {
 }
 .snapshot-list li {
   display: grid;
-  grid-template-columns: 1fr auto auto auto auto;
+  /* When, why, size, newest, delete: every row has all five, so the columns line up. */
+  grid-template-columns: 1fr auto 4.5em 4.5em auto;
   align-items: center;
   gap: 12px;
   padding: 6px 0;
@@ -2825,7 +2831,8 @@ a.cell-main:hover {
 }
 @media (max-width: 640px) {
   .snapshot-list li {
-    grid-template-columns: 1fr auto auto;
+    grid-template-columns: 1fr 4.5em 4.5em auto;
+    gap: 8px;
   }
   .snapshot-list li > :nth-child(2) {
     display: none;

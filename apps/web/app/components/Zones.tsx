@@ -49,8 +49,9 @@ const live = (z: Zone) => !["released", "denied", "failed"].includes(z.state);
  * The zones an environment holds: their apps, approvals waiting, and the lifetime checkpoint. Everything in
  * a zone was deployed through Hangar, which is why releasing one can promise to remove exactly that.
  */
-export function ZonesSection({ envId, ceiling, envActive }: { envId: string; ceiling: ZoneCeiling | undefined; envActive: boolean }) {
-  const zones = useResource(() => api.zones.list(envId), [envId]);
+/** `refresh` changes with the environment's state: a pause releases its zones, so they load again then. */
+export function ZonesSection({ envId, ceiling, envActive, refresh }: { envId: string; ceiling: ZoneCeiling | undefined; envActive: boolean; refresh?: string | undefined }) {
+  const zones = useResource(() => api.zones.list(envId), [envId, refresh]);
   const { reload } = zones;
   useEffect(() => {
     const timer = setInterval(() => document.visibilityState === "visible" && reload(), 10_000);

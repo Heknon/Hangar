@@ -65,6 +65,8 @@ describe("renaming in the drawer", () => {
     expect(t.error()).toBeUndefined();
     await act(async () => t.button("Save").click());
     expect(t.error()).toBe("You already have an environment named taken. Pick another name, or rename that environment first.");
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    expect(document.activeElement).toBe(t.input());
     await act(async () => type(t.input(), "taken-2"));
     expect(t.error()).toBeUndefined();
     await act(async () => t.root.unmount());

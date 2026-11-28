@@ -12,7 +12,9 @@ import { Button, Callout, Checkbox, Dialog, Field, Select, StateBadge, TextInput
 import { FailureCallout, Progress } from "./Environments.tsx";
 
 /** The request paths a field of the form shows its own error for. */
-const FIELD_PATHS = new Set(["name", "template", "provider", "repo.url", "customizations.hangar.repo.url"]);
+const FIELD_PATHS = new Set(["name", "template", "provider", "repo.url", "repo.ref", "customizations.hangar.repo.url"]);
+/** The input each of those paths belongs to (its id suffix), to put the keyboard on the one to fix. */
+const FIELD_INPUTS: Record<string, string> = { name: "name", template: "tpl", provider: "prov", "repo.url": "repo", "customizations.hangar.repo.url": "repo", "repo.ref": "ref" };
 
 /** A broker message ("you already have …") as a sentence. */
 const sentence = (text: string) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : text);
@@ -163,6 +165,9 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
       onCreated(env);
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)));
+      // An error about one field: the keyboard goes to that field, where the message is.
+      const input = isApiError(cause) && cause.path ? FIELD_INPUTS[cause.path] : undefined;
+      if (input) requestAnimationFrame(() => document.getElementById(`${id}-${input}`)?.focus());
     } finally {
       setBusy(false);
     }
@@ -233,8 +238,9 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
             </>
           ) : chosenProvider?.lastTest && !chosenProvider.lastTest.ok ? (
             <span className="text-warn">This provider's last connection test failed.</span>
-          ) : verdict?.ok && verdict.placement?.region ? (
-            <>Runs in {[verdict.placement.region, verdict.placement.arch].filter(Boolean).join(", ")}.</>
+          ) : chosenProvider?.placement && (chosenProvider.placement.regions.length || chosenProvider.placement.arch.length) ? (
+            // From the provider list, not the check: it stays put while a check runs or fails.
+            <>Runs in {[chosenProvider.placement.regions.join(" or "), chosenProvider.placement.arch.join(" or ")].filter(Boolean).join(", ")}.</>
           ) : undefined
         }
       >
@@ -290,7 +296,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           <Field label="Git URL" htmlFor={`${id}-repo`} optional error={fieldError("repo.url") ?? fieldError("customizations.hangar.repo.url")}>
             <TextInput id={`${id}-repo`} placeholder="https://git.example.internal/team/app.git" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} inputMode="url" spellCheck={false} />
           </Field>
-          <Field label="Ref" htmlFor={`${id}-ref`} optional>
+          <Field label="Ref" htmlFor={`${id}-ref`} optional error={fieldError("repo.ref")}>
             <TextInput id={`${id}-ref`} placeholder="main" value={repoRef} onChange={(e) => setRepoRef(e.target.value)} disabled={!repoUrl.trim()} spellCheck={false} />
           </Field>
         </div>
