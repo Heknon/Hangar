@@ -9,6 +9,7 @@ import type { BootstrapReport, MaterializedReport } from "@hangar/protocol";
 import { inProcessClient, waitForState } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
 import { checkPolicy, parsePolicyText, resolveSpec } from "@hangar/core";
+import { otlpCollector } from "@hangar/telemetry/testing";
 import { buildBundle } from "./build.ts";
 import { debRelease } from "../test-fixtures/artifactory/fake-artifactory.ts";
 import { silentLogger } from "@hangar/telemetry";
@@ -195,6 +196,35 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(docker(["exec", name, "cat", "/home/dev/created.txt"])).toBe("created");
     expect(docker(["exec", name, "cat", "/home/dev/started.txt"])).toBe("started\nstarted");
     expect(await echo(`ws://${docker(["port", name, "8080/tcp"]).split("\n")[0]}/`, "again")).toBe("again");
+  }, 90_000);
+
+  it("continues the inputs' trace: every step is a span under it, sent to the inputs' endpoint", async () => {
+    // Containers reach the host on Docker's bridge gateway.
+    const bridge = docker(["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"]);
+    const collector = await otlpCollector("0.0.0.0");
+    try {
+      const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+      const parent = "00f067aa0ba902b7";
+      const name = runContainer(`${prefix}-traced`, ["-e", "OTEL_EXPORTER_OTLP_ENDPOINT=http://192.0.2.1:9"]);
+      writeInputs(name, { ...inputs, telemetry: { traceparent: `00-${traceId}-${parent}-01`, otlpEndpoint: `http://${bridge}:${collector.port}` } });
+      expect(await waitForReport(name)).toMatchObject({ state: "ready" });
+      const deadline = Date.now() + 15_000;
+      while (!collector.spans.some((span) => span.name === "bootstrap") && Date.now() < deadline) await sleep(200);
+      const root = collector.spans.find((span) => span.name === "bootstrap");
+      expect(root, JSON.stringify(collector.spans)).toMatchObject({ service: "hangar-bundle", traceId, parentSpanId: parent, attributes: { "hangar.env_id": "env-e2e" } });
+      const steps = collector.spans.filter((span) => span.parentSpanId === root!.spanId).map((span) => span.name);
+      expect(steps).toEqual(expect.arrayContaining(["bootstrap inputs", "bootstrap secrets", "bootstrap clone", "bootstrap materialize", "bootstrap runtimes"]));
+      expect(collector.spans.every((span) => span.traceId === traceId)).toBe(true);
+      // The step metric goes to the same endpoint; no span or metric carries the secret.
+      while (!collector.bodies.some((entry) => entry.path === "/v1/metrics") && Date.now() < deadline) await sleep(200);
+      expect(collector.bodies.find((entry) => entry.path === "/v1/metrics")?.body).toContain("hangar_bootstrap_step_duration_seconds");
+      expect(collector.bodies.map((entry) => entry.body).join("\n")).not.toContain("sk-e2e-secret");
+      // The process log is JSON lines carrying the same trace.
+      const lines = docker(["logs", name]).split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(lines.find((line) => line.msg === "Environment is ready")).toMatchObject({ service: "hangar-bundle", env_id: "env-e2e", trace_id: traceId });
+    } finally {
+      await collector.close();
+    }
   }, 90_000);
 
   it("clones and pushes with the forge credential agent's helper, and the bundled gh and glab are signed in", async () => {

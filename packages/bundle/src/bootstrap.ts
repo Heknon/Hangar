@@ -7,7 +7,7 @@ import { componentDirs, componentPath, componentStatus, detectImage, loadCompone
 import { userEnv } from "./env.ts";
 import { credentialAgent, forgeEnv, forgePaths, includeInSystemGitconfig, writeForgeFiles } from "./forge.ts";
 import { hookCommands } from "./hooks.ts";
-import type { Logger } from "@hangar/telemetry";
+import { withSpan, type Logger } from "@hangar/telemetry";
 import type { Inputs } from "./inputs.ts";
 import { appendLog, tailLines } from "./step-log.ts";
 import { fillPlaceholders, INSTRUCTIONS_TITLE, joinInstructions, neededComponents } from "@hangar/core";
@@ -38,6 +38,8 @@ export interface BootstrapOptions {
   readyTimeoutMs: number;
   /** Supervised runtimes are pushed here as they start, so a shutdown can stop them mid-bootstrap. */
   supervised: Supervised[];
+  /** Called as each step ends, for the step-duration metric. */
+  onStep?: (step: string, seconds: number, result: "ok" | "failed") => void;
 }
 
 export function defaultWorkspace(inputs: Inputs): string {
@@ -88,21 +90,27 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   const hangar = spec.customizations?.hangar ?? {};
   const isRoot = process.getuid?.() === 0;
 
-  const step = async <T>(name: string, body: (log: (line: string) => void, logPath: string) => Promise<T> | T): Promise<T> => {
-    reporter.step(name);
-    logger.info("Bootstrap step started", { step: name });
-    const logPath = join(paths.logs, `${name}.log`);
-    const log = (line: string) => appendLog(logPath, line);
-    try {
-      return await body(log, logPath);
-    } catch (cause) {
-      const error = HangarError.wrap(cause);
-      log(`hangar: ${error.message}`);
-      reporter.fail(name, error.message, tailLines(logPath, 200));
-      logger.error("Bootstrap step failed; its log is in /run/hangar/logs", { step: name, error });
-      throw new StepFailed(error.message);
-    }
-  };
+  // Each step is a span under the trace that created or started the environment (inputs' telemetry).
+  const step = <T>(name: string, body: (log: (line: string) => void, logPath: string) => Promise<T> | T): Promise<T> =>
+    withSpan(`bootstrap ${name}`, { attributes: { "hangar.step": name } }, async () => {
+      reporter.step(name);
+      logger.info("Bootstrap step started", { step: name });
+      const logPath = join(paths.logs, `${name}.log`);
+      const log = (line: string) => appendLog(logPath, line);
+      const started = performance.now();
+      try {
+        const out = await body(log, logPath);
+        options.onStep?.(name, (performance.now() - started) / 1000, "ok");
+        return out;
+      } catch (cause) {
+        const error = HangarError.wrap(cause);
+        options.onStep?.(name, (performance.now() - started) / 1000, "failed");
+        log(`hangar: ${error.message}`);
+        reporter.fail(name, error.message, tailLines(logPath, 200));
+        logger.error("Bootstrap step failed; its log is in /run/hangar/logs", { step: name, error });
+        throw new StepFailed(error.message);
+      }
+    });
 
   const runtimes = await step("inputs", (log) => {
     const resolved = resolveRuntimes(inputs.runtimes, loadRuntimes(paths.runtimes));

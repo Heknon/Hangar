@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { durationMs, HangarError } from "@hangar/protocol";
-import { addContext, createLogger, withContext } from "@hangar/telemetry";
+import { addContext, contextFromCarrier, createLogger, initTracing, withContext, withSpan, type Tracing } from "@hangar/telemetry";
+import { createMetrics, SECONDS_BUCKETS, type Metrics } from "@hangar/telemetry/metrics";
 import { ACTIVITY_POLL_MS, pollActivity } from "./activity.ts";
 import { bootstrap, StepFailed, type Snapshotter } from "./bootstrap.ts";
 import { parseInputs, type Inputs } from "./inputs.ts";
@@ -21,6 +22,8 @@ const supervised: Supervised[] = [];
 let shuttingDown = false;
 let snapshotter: Snapshotter | undefined;
 let inFlight: Promise<unknown> | undefined;
+let tracing: Tracing | undefined;
+let metrics: Metrics | undefined;
 /** Enough for a snapshot within the providers' stop grace period. */
 const SNAPSHOT_ON_STOP_MS = Number(process.env.HANGAR_SNAPSHOT_TIMEOUT_MS ?? 20_000);
 
@@ -50,6 +53,7 @@ async function shutdown(signal: string): Promise<void> {
     ]);
   }
   await terminateAll(GRACE_MS);
+  await Promise.all([tracing?.shutdown(), metrics?.shutdown().catch(() => undefined)]);
   process.exit(0);
 }
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
@@ -100,9 +104,19 @@ async function main(): Promise<void> {
     logger.info("Inputs file is read-only, so it stays in place");
   }
 
+  // Spans and the step metric go only where inputs say, never to an endpoint the image's own env names.
+  const endpoint = inputs.telemetry?.otlpEndpoint;
+  tracing = initTracing({ service: "hangar-bundle", endpoint, env: {} });
+  metrics = endpoint ? createMetrics({ service: "hangar-bundle", prometheus: false, otlpEndpoint: endpoint, env: {} }) : undefined;
+  const stepDuration = metrics?.histogram("hangar_bootstrap_step_duration_seconds", "How long each bootstrap step took", { unit: "s", buckets: SECONDS_BUCKETS });
+  const flush = () => Promise.all([tracing?.flush().catch(() => undefined), metrics?.flush().catch(() => undefined)]);
+
   const readyTimeoutMs = Number(process.env.HANGAR_READY_TIMEOUT ?? 300) * 1000;
   try {
-    snapshotter = await bootstrap({ inputs, paths, reporter, logger, readyTimeoutMs, supervised });
+    snapshotter = await withSpan("bootstrap", { parent: contextFromCarrier(inputs.telemetry), attributes: { "hangar.env_id": inputs.envId } }, () =>
+      bootstrap({ inputs, paths, reporter, logger, readyTimeoutMs, supervised, onStep: (step, seconds, result) => stepDuration?.record(seconds, { step, result }) }),
+    );
+    await flush();
     const interval = inputs.spec.customizations?.hangar?.snapshots?.interval;
     if (snapshotter && interval) {
       // Periodic snapshots only while something happened since the last one, so idle environments cost nothing.
@@ -120,6 +134,7 @@ async function main(): Promise<void> {
       reporter.fail(reporter.current.step ?? "bootstrap", wrapped.message, []);
       logger.error("Bootstrap failed", { step: reporter.current.step, error: wrapped });
     }
+    await flush();
   }
 }
 

@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace-base";
 import { createLogger, type Logger } from "./logger.ts";
 import { initTracing, type Tracing } from "./tracing.ts";
@@ -79,4 +81,58 @@ export function memoryTracing(service = "hangar-test"): MemoryTracing {
         spans().map((span) => ({ name: span.name, attributes: span.attributes, events: span.events, status: span.status, resource: span.resource.attributes })),
       ),
   };
+}
+
+export interface CollectedSpan {
+  service: string;
+  name: string;
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  attributes: Record<string, unknown>;
+  status?: { code?: number; message?: string };
+}
+
+type OtlpValue = Record<string, unknown>;
+type OtlpAttribute = { key: string; value: OtlpValue };
+type OtlpTraces = { resourceSpans?: { resource?: { attributes?: OtlpAttribute[] }; scopeSpans?: { spans?: Record<string, unknown>[] }[] }[] };
+
+const otlpValue = (v: OtlpValue | undefined) => v?.stringValue ?? v?.intValue ?? v?.boolValue ?? v?.doubleValue;
+
+/** A fake OTLP/HTTP collector (JSON encoding), for asserting on what processes and environments actually send. */
+export async function otlpCollector(host = "127.0.0.1"): Promise<{ url: string; port: number; spans: CollectedSpan[]; bodies: { path: string; body: string }[]; close(): Promise<void> }> {
+  const spans: CollectedSpan[] = [];
+  const bodies: { path: string; body: string }[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      bodies.push({ path: req.url ?? "", body });
+      if (req.url === "/v1/traces") {
+        const parsed = JSON.parse(body || "{}") as OtlpTraces;
+        for (const resource of parsed.resourceSpans ?? []) {
+          const service = String(otlpValue(resource.resource?.attributes?.find((a) => a.key === "service.name")?.value) ?? "");
+          for (const scope of resource.scopeSpans ?? []) {
+            for (const span of scope.spans ?? []) {
+              const attributes = Object.fromEntries(((span.attributes as OtlpAttribute[] | undefined) ?? []).map((a) => [a.key, otlpValue(a.value)]));
+              spans.push({
+                service,
+                name: String(span.name),
+                traceId: String(span.traceId),
+                spanId: String(span.spanId),
+                ...(span.parentSpanId ? { parentSpanId: String(span.parentSpanId) } : {}),
+                attributes,
+                ...(span.status ? { status: span.status as CollectedSpan["status"] } : {}),
+              });
+            }
+          }
+        }
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, host, resolve));
+  const { port } = server.address() as AddressInfo;
+  return { url: `http://${host}:${port}`, port, spans, bodies, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }
