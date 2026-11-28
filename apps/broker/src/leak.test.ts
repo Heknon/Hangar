@@ -46,6 +46,16 @@ const NAMES = {
   otherOwner: "ghost-owner",
   otherName: "marble-thistle",
   label: "orchid-thesis-label",
+  /** Only a recreate's own create carries it: its label, nowhere in the request. */
+  recreateLabel: "ember-recreate-tag",
+  /** Short names: only the exact-token matcher keeps them out (personal values start at four characters). */
+  shortRecreate: "jqw",
+  shortLive: "wqx",
+  /** A live environment renamed: its provider still says the old name. */
+  formerName: "birch-former",
+  formerRenamed: "birch-latter",
+  /** A user's own provider, which repeats its name in its errors about an environment it runs. */
+  userProvider: "spare-cluster-own",
 } as const;
 const generated: Record<string, string> = {};
 /** Requests come from this address, on the socket itself (nothing reads X-Forwarded-For): it must never appear. */
@@ -71,6 +81,9 @@ let metricsText = "";
 /** A user's own cluster, whose namespace and service account are names the user chose, and which fails every namespaced call with a 500 naming them. */
 let kube: FakeKubeApi;
 let kubeUrl = "";
+/** A second namespace on it that works, until `breakSpare`: then every call there fails naming the user's provider. */
+const SPARE_NS = "spare-ns";
+let breakSpare = false;
 
 async function userCluster(): Promise<void> {
   kube = new FakeKubeApi();
@@ -78,9 +91,13 @@ async function userCluster(): Promise<void> {
   const object = (extra: Record<string, unknown>) => ({ metadata: { name: "x" }, ...extra }) as KubeObject;
   kube.put("/version", object({ gitVersion: "v1.31.2" }));
   kube.put(`/api/v1/namespaces/${environmentName}`, object({}));
+  kube.put(`/api/v1/namespaces/${SPARE_NS}`, object({}));
   kube.routes.push(({ method, path }) => {
     if (method === "POST" && path.startsWith("/apis/authentication")) return { status: 201, body: { status: { userInfo: { username: `system:serviceaccount:${environmentName}:${username}` } } } };
     if (method === "POST" && path.startsWith("/apis/authorization")) return { status: 201, body: { status: { allowed: true } } };
+    if (breakSpare && path.includes(`/namespaces/${SPARE_NS}/`)) {
+      return { status: 500, body: { kind: "Status", status: "Failure", reason: "InternalError", code: 500, message: `the cluster behind ${NAMES.userProvider} is down` } };
+    }
     if (path.includes(`/namespaces/${environmentName}/`)) {
       return { status: 500, body: { kind: "Status", status: "Failure", reason: "InternalError", code: 500, message: `cannot create in namespace "${environmentName}" as ${username}` } };
     }
@@ -134,7 +151,7 @@ function call(name: string, method: string, path: string, body?: unknown, header
 
 /** A template whose secret has no recognisable shape and a name no pattern knows: only the broker's scoped secrets stop it. */
 const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { hangar: { secrets: ["motd"] } } } }]]);
-const policy = testPolicy({ running: 10, total: 10 });
+const policy = testPolicy({ running: 20, total: 30 });
 policy.secrets.motd = { from: "user:motd", allow: ["*"] };
 // Snapshots on, so environments can be archived (the store itself is unreachable).
 policy.snapshots.enabled = true;
@@ -268,11 +285,15 @@ beforeAll(async () => {
   // Recreate and resume carry a deleted environment's name to a provider that fails, repeating it.
   const doomed = idOf(await call("create-recreate-source", "POST", "/v1/environments", { template: "default", name: NAMES.recreateFails }));
   await call("delete-recreate-source", "DELETE", path(doomed));
+  // A recreate of one with a short name and a label of its own: neither is in the recreate request.
+  const short = idOf(await call("create-short-source", "POST", "/v1/environments", { template: "default", name: NAMES.shortRecreate, labels: { task: NAMES.recreateLabel } }));
+  await call("delete-short-source", "DELETE", path(short));
   const resumable = idOf(await call("create-resume-source", "POST", "/v1/environments", { template: "default", name: NAMES.resumeFails }));
   await call("delete-resume-source", "DELETE", path(resumable));
   await broker.broker.store.insertSnapshot({ id: "snap-leaktest", envId: resumable, owner: username, key: "k", size: 1, reason: "pause", createdAt: new Date().toISOString() });
   writeFileSync(failCreate, "");
   await call("recreate-fails", "POST", path(doomed, ":recreate"));
+  await call("recreate-short-fails", "POST", path(short, ":recreate"));
   await call("resume-deleted-fails", "POST", path(resumable, ":resume"), {});
   rmSync(failCreate);
   // Archive: it pauses and waits for a snapshot that never comes, with the provider failing every status,
@@ -289,6 +310,11 @@ beforeAll(async () => {
   await call("resume-deleted-by-name", "POST", path(NAMES.again, ":resume"), {});
   // A named environment left running: recovery's failing restart below repeats its name, with no request in flight.
   await call("create-named-live", "POST", "/v1/environments", { template: "default", name: NAMES.live });
+  // Running too, for the background passes below: one with a short name, and one renamed, whose provider
+  // repeats the name it was created with.
+  await call("create-short-live", "POST", "/v1/environments", { template: "default", name: NAMES.shortLive });
+  await call("create-former", "POST", "/v1/environments", { template: "default", name: NAMES.formerName });
+  await call("rename-former", "PATCH", path(NAMES.formerName), { name: NAMES.formerRenamed });
   await call("spec-check", "POST", "/v1/specs:check", { template: "default", spec: { customizations: { hangar: { region: "zz-nowhere" } } } });
 
   // Background passes, with the provider failing every status with all the fixtures in its error.
@@ -317,6 +343,17 @@ beforeAll(async () => {
   // A user's own cluster: a 5xx whose message names its namespace and service account.
   await call("user-cluster", "POST", "/v1/providers", { name: "own-cluster", kind: "kubernetes", apiServer: kubeUrl, namespace: environmentName, auth: { method: "token", token: kube.token } });
   await call("user-cluster-create", "POST", "/v1/environments", { template: "default", provider: "own-cluster" });
+  // Another of the user's providers, which works: an environment on it, then its cluster fails every call,
+  // naming the provider, while background passes look at the environment with no request in flight.
+  await call("user-provider", "POST", "/v1/providers", { name: NAMES.userProvider, kind: "kubernetes", apiServer: kubeUrl, namespace: SPARE_NS, auth: { method: "token", token: kube.token } });
+  await call("user-provider-create", "POST", "/v1/environments", { template: "default", provider: NAMES.userProvider });
+  breakSpare = true;
+  await broker.broker.recover();
+  await broker.broker.reap();
+  breakSpare = false;
+  // Then the provider is gone (removed under it): the broker's own error names it, before any call to it.
+  await broker.broker.store.deleteProvider(username, NAMES.userProvider);
+  await broker.broker.recover();
   await broker.broker.metrics.refresh();
   metricsText = await (await fetch(`${broker.metricsUrl}/metrics`)).text();
 
@@ -375,6 +412,13 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["pause-fails"]).toMatch(/^503/);
     expect(responses["create-named-fails"]).toMatch(/^503/);
     expect(responses["recreate-fails"]).toMatch(/^503/);
+    expect(responses["recreate-short-fails"]).toMatch(/^503/);
+    expect(responses["create-short-live"]).toMatch(/^202/);
+    expect(responses["rename-former"]).toMatch(/^200/);
+    expect(responses["user-provider"]).toMatch(/^201/);
+    expect(responses["user-provider-create"]).toMatch(/^202/);
+    expect(brokerLogger.text()).toMatch(/the cluster behind \[name\] is down/);
+    expect(brokerLogger.text()).toMatch(/provider \[name\]\/\[name\] no longer exists/);
     expect(responses["resume-deleted-fails"]).toMatch(/^503/);
     expect(Object.values(generated).every((name) => /^[a-z]+-[a-z]+$/.test(name))).toBe(true);
     expect(readFileSync(providerLog, "utf8")).toContain("Pause failed");
