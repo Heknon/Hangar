@@ -119,6 +119,8 @@ describe("recently deleted", () => {
     const byTtl = await t.create(alice, { spec: { customizations: { hangar: { lifecycle: { idleTimeout: "1h", ttl: "1d" } } } } });
     const shared = await t.create(alice, { labels: { "hangar.dev/share-with": "bob" } });
     await t.broker.delete(alice, byUser);
+    // Distinct deletion times: equal ones would order by the random envId.
+    t.clock.now += 1000;
     await t.broker.delete(alice, shared);
     t.clock.now += 2 * DAY;
     expect(await t.broker.reap()).toEqual([byTtl]);

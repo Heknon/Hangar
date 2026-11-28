@@ -20,7 +20,7 @@ describe("hangar resolve", () => {
     expect(spec).toMatchObject({
       image: "registry.internal/python:3.12",
       remoteUser: "dev",
-      workspaceFolder: "/workspace",
+      workspaceFolder: "/workspaces/a",
       postCreateCommand: { "1-template": "pip install uv", "2-repo": "uv sync" },
       hostRequirements: { cpus: 8, memory: "32gb" },
       customizations: {

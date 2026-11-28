@@ -28,12 +28,22 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
   const { eventPollMs, reaper, ...brokerOptions } = options;
   const broker = await createBroker({ ...brokerOptions, config });
   const uiDir = config.ui.dir ?? defaultUiDir();
-  const server = createBrokerServer(broker, { eventPollMs, ui: uiDir ? staticHandler(uiDir) : undefined });
+  const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir) : undefined };
+  const server = createBrokerServer(broker, httpOptions);
   try {
     await listen(server, config.listen.port, config.listen.host);
   } catch (error) {
     await broker.close();
     throw error;
+  }
+  const extra: Server[] = [];
+  for (const address of config.alsoListen) {
+    const port = address.port ?? (server.address() as AddressInfo).port;
+    try {
+      extra.push(await listen(createBrokerServer(broker, httpOptions), port, address.host));
+    } catch (error) {
+      console.warn(`hangar-broker: not listening on ${address.host}:${port}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   const timer = reaper === false ? undefined : setInterval(() => void broker.reap().catch(() => undefined), config.reaper.intervalSeconds * 1000);
   timer?.unref();
@@ -49,8 +59,10 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
       clearInterval(timer);
       clearInterval(recovery);
       clearInterval(refresh);
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      for (const each of [server, ...extra]) {
+        each.closeAllConnections();
+        await new Promise<void>((resolve) => each.close(() => resolve()));
+      }
       await broker.close();
     },
   };

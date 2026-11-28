@@ -7,6 +7,7 @@ gatewayUrl: ws://127.0.0.1:8081
 # routing: it serves from the root of its origin, so the /e/<envId>/<runtime>/ path form does not work for it.
 gatewayHostSuffix: localhost
 listen: { host: 127.0.0.1, port: 8080 }
+alsoListen: [{ host: 172.17.0.1 }]
 dataDir: ./.hangar-dev/data
 # Postgres holds all broker state. HANGAR_DATABASE_URL overrides this.
 database:
@@ -47,9 +48,10 @@ userProviders:
 #     oauth: { clientId: "…", clientSecretEnv: HANGAR_GITLAB_OAUTH_SECRET }
 #   - { host: github.com, kind: github }
 # Where environments reach the broker (default publicUrl): for those tokens, and for the keys T3 Code checks
-# its Hangar sign-in against. Containers can't reach the host's 127.0.0.1: listen on the Docker bridge too
-# and use its gateway address, e.g.
-# environmentBrokerUrl: http://172.17.0.1:8080
+# its Hangar sign-in against. Containers can't reach the host's 127.0.0.1, so the broker also listens on
+# Docker's default bridge (Linux), never on every interface. On Docker Desktop use
+# http://host.docker.internal:8080 instead; the bridge address is then skipped with a warning.
+environmentBrokerUrl: http://172.17.0.1:8080
 images:
   - { ref: mirror.gcr.io/library/debian:bookworm-slim, label: Debian 12, defaultUser: dev }
 # Runtimes harnesses may request; list only what your bundle was built with

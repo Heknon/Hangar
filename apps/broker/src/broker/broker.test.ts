@@ -129,6 +129,20 @@ describe("broker over HTTP", () => {
     expect((await deleted).at(-1)).toMatchObject({ envId: one.envId, state: "deleted" });
   });
 
+  it("also listens where asked, skipping an address this machine does not have", async () => {
+    const broker = await startBroker(testConfig(tempDir(), { alsoListen: [{ host: "127.0.0.2" }, { host: "192.0.2.1" }] }), {
+      db: testDb(),
+      providers: { local: inProcessClient(memoryProvider({})) },
+      repoReader: fakeRepoReader({}),
+      policy: testPolicy(),
+      templates: testTemplates(),
+      reaper: false,
+    });
+    running.push(broker);
+    const port = new URL(broker.url).port;
+    expect((await fetch(`http://127.0.0.2:${port}/.well-known/hangar`)).status).toBe(200);
+  });
+
   it("answers CORS preflights so browser harnesses can call the API", async () => {
     const t = await setup();
     const preflight = await fetch(`${t.url}/v1/environments`, {
