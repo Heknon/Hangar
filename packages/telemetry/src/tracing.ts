@@ -132,6 +132,21 @@ export function withSpan<T>(name: string, options: SpanOptions, fn: (span: Span)
   });
 }
 
+/**
+ * Replaces each named async method of `target` with one that runs in a `<prefix> <method>` span,
+ * attributes from `attributes(method, args)`. For services whose every entry point should be a span
+ * (snapshots, zones, background passes) without wrapping each body by hand.
+ */
+export function traceMethods<T extends object>(target: T, prefix: string, methods: readonly (keyof T & string)[], attributes?: (method: string, args: unknown[]) => Attributes): T {
+  const record = target as Record<string, unknown>;
+  for (const method of methods) {
+    const original = record[method];
+    if (typeof original !== "function") throw new Error(`${prefix}.${method} is not a method`);
+    record[method] = (...args: unknown[]) => withSpan(`${prefix} ${method}`, { attributes: attributes?.(method, args) ?? {} }, () => (original as (...a: unknown[]) => unknown).apply(target, args));
+  }
+  return target;
+}
+
 /** Marks a span failed, with the error's code when it has one. */
 export function failSpan(span: Span, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);

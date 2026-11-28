@@ -61,6 +61,25 @@ describe("broker tracing", () => {
   });
 });
 
+describe("background tracing", () => {
+  it("makes each reaper and recovery pass a root span with its queries under it", async () => {
+    const t = await testBroker({ providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) } });
+    try {
+      await t.broker.reap();
+      await t.broker.recover();
+    } finally {
+      await t.close();
+    }
+    const spans = tracing.spans();
+    for (const name of ["broker reap", "broker recover"]) {
+      const pass = spans.find((span) => span.name === name)!;
+      expect(pass.parentSpanContext).toBeUndefined();
+      expect(spans.some((span) => span.name.startsWith("db ") && span.parentSpanContext?.spanId === pass.spanContext().spanId)).toBe(true);
+    }
+    expect(spans.map((span) => span.name)).toEqual(expect.arrayContaining(["broker prune", "zone tick"]));
+  });
+});
+
 describe("routeTemplate", () => {
   it("keeps route words and verbs and replaces every chosen segment", () => {
     expect(routeTemplate("/v1/environments/env-7f3a:start")).toBe("/v1/environments/{id}:start");

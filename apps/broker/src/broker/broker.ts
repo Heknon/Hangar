@@ -51,7 +51,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
-import { createLogger, currentCarrier, deriveTelemetryKey, registerSecret, setTelemetryKey, type Logger } from "@hangar/telemetry";
+import { createLogger, currentCarrier, deriveTelemetryKey, registerSecret, setTelemetryKey, traceMethods, type Attributes, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -218,7 +218,7 @@ export class Broker {
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
     this.snapshots = new Snapshots({
       store,
-      objects: options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch),
+      objects: traceMethods(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch), "snapshot-store", ["put", "get", "delete"]),
       policy: this.policy,
       now: this.#now,
       envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
@@ -236,6 +236,19 @@ export class Broker {
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
       logger: this.logger,
     });
+
+    // Entry points that are not API requests (environments' own calls, background passes) are spans of their own.
+    const zoneAttributes = (_method: string, args: unknown[]): Attributes => {
+      const env = args[0] as { envId?: unknown } | undefined;
+      return {
+        ...(typeof env?.envId === "string" ? { "hangar.env_id": env.envId } : {}),
+        ...(typeof args[1] === "string" && args[1].startsWith("z-") ? { "hangar.zone_id": args[1] } : {}),
+      };
+    };
+    traceMethods(this.zones, "zone", ["request", "resize", "extend", "touch", "deploy", "removeApp", "release", "decide", "tick"], zoneAttributes);
+    traceMethods(this.snapshots, "snapshot", ["upload", "restoreFor", "prune"], (method, args) => (method === "upload" ? { "hangar.snapshot.reason": String(args[1]), "hangar.snapshot.bytes": (args[2] as Buffer).length } : {}));
+    traceMethods(this.forges, "forges", ["refreshDue"]);
+    traceMethods(this as Broker, "broker", ["reap", "recover", "prune"]);
   }
 
   get issuer(): string {
