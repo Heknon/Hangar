@@ -9,6 +9,9 @@ Hangar should be as easy to use as a hosted sandbox product and useful without a
 harness. T3 Code is one runtime among several: a plain shell, headless commands, SSH (VS Code and
 Cursor Remote-SSH), `code-server`, agent CLIs (Claude Code, Codex, OpenCode), or a custom app.
 
+The goal of the whole plan is a complete product: every pillar below ships, and every provider in
+section 9 is first-class. The phases at the end only set the order, and each may be split further.
+
 Nothing has shipped and there are no customers, so this design changes the protocol and CLI freely:
 it stays `hangar/1`, nothing is kept only for backward compatibility, and old names are renamed, not
 aliased.
@@ -142,11 +145,12 @@ environment are listed only there.
 | `hangar share add <env> <user> --role viewer\|user\|admin` | section 17 |
 | `hangar share list <env>` / `hangar share remove <env> <user>` | |
 
-**Cost**
+**Cost and storage**
 
 | Command | Does |
 | --- | --- |
 | `hangar cost [<env>] [--month 2026-11]` | accrued and forecast, by environment and provider |
+| `hangar storage` | snapshot storage per environment, largest first, against your quota (section 6) |
 | `hangar budget list` / `hangar budget set <scope> <amount>` | section 10 |
 
 **Account**
@@ -390,6 +394,28 @@ policy (`snapshots.named.max`, `snapshots.named.maxBytes`). `snap restore` on a 
 stops it, restores, and starts it again. For a light snapshot that means a fresh disk plus the
 restore step bootstrap already has.
 
+### Storage usage
+
+Users see what their snapshots take, so they can keep it in check themselves:
+
+- The console's **Storage** page lists every environment (live, paused, archived or deleted with
+  snapshots kept), with:
+  - its snapshot count;
+  - its total compressed size;
+  - which store holds it;
+  - the date of its last snapshot.
+
+  It sorts by size by default, largest first. From the row you can delete the environment, or
+  only its snapshots. A bar at the top shows use against the hosted quota (billing.md) when the
+  hosted store is in use.
+- `hangar storage` prints the same table; `hangar list --sort storage` sorts environments by it.
+- Each environment's detail view shows its snapshot sizes next to its cost.
+- At 80% of a quota, owners get a warning (console banner, webhook `storage.warning`). At 100%:
+  - nothing already saved is deleted;
+  - automatic snapshots keep only the newest per environment;
+  - `snapshot save` and the `archive` pause level are refused with `quota_exceeded`, which says how
+    much to free and links to the Storage page.
+
 ## 7. Runtimes
 
 Bundle components ship only when a runtime asks for them (already the direction on `pensive`). The
@@ -417,13 +443,17 @@ auth:
     - { kind: ldap, id: corp, ... }               # existing
     - { kind: oidc, id: google, issuer: https://accounts.google.com, clientId: ..., clientSecretFile: ... }
     - { kind: oidc, id: adfs, issuer: https://adfs.example.com/adfs, ... }   # ADFS 2016+, Entra ID, Okta, Keycloak, Authentik
-    - { kind: saml, id: legacy-idp, metadataUrl: ... }    # later phase
     - { kind: password, signup: true, requireEmailVerification: true }
 ```
 
 - `oidc` covers Google, GitHub (through its OAuth flow with a small adapter), ADFS, Entra ID, Okta and
   Keycloak. Users are keyed by `(providerId, subject)` and linked to one Hangar user by verified email
   when the operator allows linking.
+- **No SAML.** SAML depends on XML signature verification, which has a long history of
+  authentication bypasses. In March 2025, two critical bugs in ruby-saml (CVE-2025-25291 and
+  CVE-2025-25292, CVSS 9.8) let attackers sign in as any user, because two XML parsers disagreed about
+  the same document. Hangar stays OIDC-only. An organisation whose identity provider speaks only SAML
+  puts Keycloak, Entra ID or Okta in front of it to bridge SAML to OIDC, and the docs show how.
 - `password`: local accounts with argon2id hashes, rate limits in Postgres, and optional self-signup.
   Email verification and password reset need SMTP. Without SMTP, signup is off and admins invite
   users with one-time links.
@@ -433,19 +463,34 @@ auth:
   instances (section 11).
 - SCIM provisioning is listed in billing.md under Team, and is self-hosted-free like everything else.
 
-## 9. Providers: generalized user providers, AWS, Hetzner, Boat
+## 9. Providers
 
-`ProviderKind` in `packages/protocol/src/console.ts` grows from `kubernetes | openshift` to also
-`aws | hetzner | boat`. Each kind has a Zod-discriminated config and credential shape, encrypted with
-the existing secretbox, and is validated by `/v1/providers:test` before saving. That route checks
-both the connection and `probe` (section 6), so the wizard ends with a table of what works with
-these credentials, and why anything doesn't. The console provider form becomes a per-kind wizard.
-Probing applies to the existing `kubernetes` and `openshift` kinds too.
+`ProviderKind` in `packages/protocol/src/console.ts` grows from `kubernetes | openshift` to
+`kubernetes | openshift | aws | gcp | azure | hetzner | digitalocean | fly | boat`. Each kind has a
+Zod-discriminated config and credential shape, encrypted as in section 11, and is validated by
+`/v1/providers:test` before saving. That route checks both the connection and `probe` (section 6),
+so the wizard ends with a table of what works with these credentials, and why anything doesn't. The
+console provider form is one generic wizard driven by a form schema the provider returns, so a new
+kind needs no console code. Probing applies to the existing `kubernetes` and `openshift` kinds too.
 
-All three implement the 8 environment verbs through `@hangar/provider-kit`, run in-process and as
-a CLI, include a fake API for tests, and pass the conformance suite. An opt-in real-cloud e2e test is
-gated by env vars and never runs in `pnpm check`. Zone verbs are optional and not part of the first
-version.
+Every provider below is first-class. Each one:
+
+- implements the 8 environment verbs through `@hangar/provider-kit`, in-process and as a CLI;
+- describes its pause levels, fork methods, estimate and notes as data (sections 5 and 6);
+- creates a snapshot bucket in one click where its cloud has object storage;
+- ships a fake API for tests, passes the conformance suite, and has an opt-in real-cloud e2e test
+  that is gated by env vars and never runs in `pnpm check`;
+- tags or labels everything it creates with `hangar-managed`, `hangar-env`, `hangar-owner` and
+  `hangar-template` (in each cloud's own label syntax), so cleanup and cost reports find it.
+
+Zone verbs are optional and not part of the first version of any of these.
+
+**Common shape for VM clouds** (AWS, GCP, Azure, Hetzner, DigitalOcean): a VM runs rootless Docker
+or Podman and the bundle, and a separate data disk per persistent environment holds `$HOME` and the
+workspace. Inputs are delivered over the control channel or the cloud's own run-command service,
+never in user data or metadata, so secrets never reach console output or a metadata server.
+Networking is the same for all of them: private IPs when the broker and gateway share the network or
+a tailnet (section 11), otherwise a public address that accepts only the gateway's signed traffic.
 
 ### AWS (EC2 + EBS)
 
@@ -467,14 +512,50 @@ version.
   allow it) and `stop` (stop the instance). Neither bills compute. A Spot interruption maps to `evicted`; recovery launches a replacement in
   the volume's AZ and reattaches it.
 - **Fork and disk snapshots:** EBS snapshot, then a new volume from it.
-- **Networking:** private IPs when the broker and gateway are in the VPC, or on the same Tailscale
-  tailnet (section 11). Otherwise the instance gets a public address that accepts only the gateway's
-  signed traffic. We build no tunnel or connector of our own. That is
-  also how the Vercel-hosted deployment reaches them.
 - **Snapshot bucket:** either **use an existing bucket** (checked with a put, get and delete through
   the assumed role) or **create one for me**: `hangar-snapshots-<account>-<region>-<suffix>` with
   Block Public Access, SSE-S3 (or a KMS key), a TLS-only bucket policy, and a lifecycle rule
   matching `snapshots.retention` that leaves named snapshots alone (they use their own prefix).
+- **Pricing:** `live` from the Price List API and Spot price history. Billed cost from Cost Explorer
+  (section 10).
+
+### Google Cloud (Compute Engine + Persistent Disk)
+
+- **Auth:** Workload Identity Federation, so Hangar holds no key: the broker's identity is trusted
+  by a service account in the customer's project. A service-account key is an option when federation
+  isn't possible. Hangar generates a setup script (`gcloud`) and a Terraform module that create the
+  service account with a custom role limited to the Hangar resources.
+- **Compute:** `e2`, `n2`, `c3` and `t2a` (Arm) types by cpus, memory and arch. Spot VMs for
+  `capacity: spot`.
+- **Disk:** a `pd-balanced` data disk per persistent environment.
+- **Pause levels:**
+  - `suspend`: memory is kept; there is no CPU charge, and the saved memory is billed as storage.
+    Google ends a suspension after 60 days, so the provider describes that limit as a note, and the
+    broker moves the environment to `stop` before it.
+  - `stop`.
+- **Fork:** disk snapshot, then a new disk.
+- **Snapshot bucket:** a GCS bucket with uniform access, public access prevention and a lifecycle
+  rule, through the native API.
+- **Pricing:** `live` from the Cloud Billing Catalog API. Billed cost from the customer's billing
+  export, if they have one.
+
+### Azure (Virtual Machines + Managed Disks)
+
+- **Auth:** a service principal with a federated credential, so there is no secret. A client secret
+  is an option. A "Deploy to Azure" template creates a resource group and a role assignment scoped
+  to it. Everything Hangar makes lives in that group, which is a tighter boundary than tags.
+- **Compute:** `B`, `D` and `Dp` (Arm) series by cpus, memory and arch. Spot for `capacity: spot`.
+- **Disk:** a Premium SSD v2 or Standard SSD data disk per persistent environment.
+- **Pause levels:**
+  - `suspend` is hibernation, on sizes where `probe` confirms it.
+  - `stop` always *deallocates*. A VM that is only stopped keeps billing compute, so the provider
+    never leaves one in that state.
+- **Fork:** disk snapshot, then a new disk.
+- **Snapshot bucket:** a Blob Storage container in a new storage account, with public access off,
+  TLS only and a lifecycle policy. Blob Storage is not S3-compatible, so the snapshot store gets a
+  native Azure Blob adapter (see "Snapshot stores" below).
+- **Pricing:** `live` from the public Retail Prices API. Billed cost from the Cost Management query
+  API.
 
 ### Hetzner Cloud
 
@@ -485,42 +566,106 @@ version.
   default level (delete the server, keep the Volume, `billing: storage`). It also describes `stop`
   (power off, `billing: compute`) with a warning note for users who want the faster resume. The
   console needs no Hetzner-specific code to show any of this.
-- Snapshots go to Hetzner Object Storage or any S3-compatible bucket.
+- Snapshots go to Hetzner Object Storage, created for you in one click, or any S3-compatible bucket.
+- Pricing: `live` from `/v1/pricing`.
 
-### Boat
+### DigitalOcean (Droplets + Volumes)
 
-- An API key, tested and encrypted. `cpus` and `memory` map to Boat sizes. Native stop, resume and
-  fork are used where available, and fork is advertised only if the API offers it. The bundle is
-  injected at start, and Hangar's light snapshots allow resuming onto a different provider.
-- Before building: confirm the Boat API surface and that its terms allow use by a third-party control
-  plane.
+- **Auth:** a scoped API token, tested and encrypted.
+- **Compute:** Basic, General Purpose and CPU-Optimized sizes by cpus and memory.
+- **Disk:** a Volume per persistent environment.
+- **Pause levels:** DigitalOcean bills powered-off Droplets at the full rate, so:
+  - `park` is the default: destroy the Droplet, keep the Volume (`billing: storage`);
+  - `stop` (power off) is offered, with a warning note.
+- **Fork:** volume snapshot, then a new volume.
+- **Snapshot bucket:** a Spaces bucket (S3-compatible), created in one click.
+- **Pricing:** `live` from the sizes API, which returns hourly prices.
 
-### Snapshot store routing
+### Fly.io (Machines + Volumes)
 
-The snapshot store is chosen per environment: the provider's bucket if it has one, otherwise the
-org's bucket, otherwise the broker's `snapshots.store`. The chosen store is recorded on each
-snapshot row, so a later change of config never strands an archive. Credentials for provider buckets
-come from the provider's assumed role, never from the broker's own keys.
+- **Auth:** an org-scoped Fly API token. The provider creates one Fly app per owner to hold that
+  owner's Machines.
+- **Compute:** Machines sized by cpus, memory and CPU kind (`shared`, `performance`), in any region.
+- **Disk:** a Fly Volume per persistent environment. Fly bills volumes, and a stopped Machine's root
+  filesystem, in every state. The provider describes that in each level's `billing` and in notes.
+- **Pause levels:**
+  - `suspend`: only for Machines with 2 GB of memory or less. Fly does not guarantee a resume
+    instead of a cold boot, so the provider adds a note.
+  - `stop`.
+- **Fork:** Fly volume fork, then a new Machine.
+- **Snapshot bucket:** Tigris (S3-compatible, integrated with Fly), created in one click.
+- **Networking:** the gateway reaches Machines over Fly's private network when it runs on Fly too.
+  Otherwise it goes through Fly's proxy with the gateway's signed traffic only.
+- **Pricing:** Fly's published rates, shipped as `bundled` and refreshed with each release, because
+  there is no pricing API.
+
+### Boat (boat.dev)
+
+Checked against Boat's API docs and terms (effective 2026-10-12).
+
+- **API:** a bearer API key at `https://boat.dev/api/v1`. It offers create, stop, resume, fork,
+  delete, list and status; a commands endpoint (sync up to 600 s, or detached); SSH key upload; port
+  hosting with a public URL; and saved snapshots.
+- **Sizes:** four fixed sizes (`small`, `default` 4 vCPU / 8 GB, `large`, `xlarge`), no custom size,
+  so the provider rounds up and says so in a note. Regions are EU only (Germany, Finland, France) and
+  cannot be chosen, which is also a note.
+- **Bootstrap:** no custom images and no user data. The provider installs the bundle with Boat's
+  setup file, and runs `hangar environment boot` as a systemd service, which Boat restarts on
+  resume. So the image is always Boat's Ubuntu: `devcontainer.json` `image` is unsupported (an
+  `unsupported_field` error), and features and lifecycle hooks still apply.
+- **Pause levels:** only `stop`. It removes the machine and keeps the disk, with no machine time
+  billed. Boat says a resume within about 10 minutes often gets the same machine with memory intact,
+  but this isn't guaranteed, so Hangar describes it as `survives: disk`, with a note.
+- **Fork:** native. A fork of a running sandbox uses its last automatic snapshot (taken every
+  minute), so the provider stops the source first or uses a saved snapshot, and reports which.
+- **Pricing:** per-second rates, shipped as `bundled`. Boat also has a $20 monthly minimum and
+  charges for extra saved snapshots, both stated as notes.
+- **Terms.** TOS section 8 allows building a product on Boat for your own end users. Sections 2 and
+  6 forbid sharing, reselling or brokering accounts or API keys "without our written approval".
+  - A self-hosted Hangar where you put in your own key, for yourself, looks fine.
+  - The hosted service storing customers' Boat keys is close to "brokering API keys".
+
+  So the Boat provider ships for self-hosted first. It is enabled in cloud mode only after Boat gives
+  written approval (support@ascii.dev). This is not a legal opinion.
+
+### Snapshot stores
+
+The snapshot store interface gets three adapters:
+
+- **S3-compatible:** AWS S3, MinIO, Ceph, Hetzner Object Storage, DigitalOcean Spaces, Tigris,
+  Cloudflare R2. This is the existing SigV4 client.
+- **Google Cloud Storage:** native, with service-account or federated credentials.
+- **Azure Blob Storage:** native, with service-principal credentials.
+
+The store is chosen per environment: the provider's bucket if it has one, otherwise the owner's
+bucket, otherwise the hosted store in cloud mode (billing.md), otherwise the broker's
+`snapshots.store`. The chosen store is recorded on each snapshot row, so a later config change never
+strands an archive. Credentials for provider buckets come from the provider's own credentials,
+never from the broker's keys.
 
 ## 10. Cost
 
 - **`estimate` capability (optional):** for a resolved spec the provider returns
   `{ currency, computeHourly, spotHourly?, storageMonthly, estimatedMonthly, pricingSource, updatedAt }`.
 - **Pricing sources:**
-  - `live`: AWS Price List API and Spot pricing, Hetzner `/v1/pricing`, Boat rates. Cached daily in
-    Postgres.
+  - `live`: each cloud's pricing API where it has one (section 9). Cached daily in Postgres.
   - `bundled`: prices shipped in the release, labelled "sample prices as of <date>". Used when the
     broker detects no internet access, and for the public calculator.
   - `ratecard`: `policy.yaml` rates for on-prem Kubernetes, SSH or Docker chargeback.
 
   The broker picks the first that works, in the order configured, and the UI always shows which
-  source it used. In an air-gapped install, AWS and Hetzner are normally not configured at all, so
+  source it used. In an air-gapped install, public clouds are normally not configured at all, so
   there is nothing to fetch.
 - **Ledger:** one row per state interval: `(envId, state, startedAt, endedAt, computeRate,
   storageRate, diskGb, source)`. Accrued cost is computed from that, which is where
   `so far $0.0014` comes from. The UI and CLI label it an estimate.
-- **Cost Explorer (optional, AWS):** a daily `GetCostAndUsage` and `GetCostForecast` filtered by the
-  `hangar:*` tags, cached, so the console shows estimated next to billed.
+- **Billed cost (optional):** a daily sync of what the cloud actually charged for resources with Hangar's
+  labels, so the console shows estimated next to billed. Sources:
+  - AWS: Cost Explorer `GetCostAndUsage` and `GetCostForecast`;
+  - Azure: the Cost Management query API;
+  - GCP: the customer's billing export.
+
+  Other providers show estimates only.
 - **Budgets:** monthly budgets per user, team or template, with warning thresholds (a webhook plus a
   console banner) and an optional hard cap that blocks new creates and starts. Running environments
   are never stopped by a cap unless policy says so.
@@ -602,7 +747,7 @@ come from the provider's assumed role, never from the broker's own keys.
   Deliveries are signed `X-Hangar-Signature: t=<ts>,v1=<hmac-sha256(secret, ts.body)>`, retried with
   exponential backoff for 24 h, and logged. Events: `env.ready`, `env.paused` (with the level), `env.resumed`, `env.archived`,
   `env.failed`, `env.deleted`, `env.snapshot`, `env.forked`, `zone.requested`, `zone.approved`,
-  `zone.released`, `budget.warning`, `budget.exceeded`. Payloads never contain secrets.
+  `zone.released`, `budget.warning`, `budget.exceeded`, `storage.warning`. Payloads never contain secrets.
 
 ## 13. Observability (`packages/telemetry`)
 
@@ -747,15 +892,15 @@ protections against AI slop, verification).
 | 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities; the `probe` verb and stored results per scope; the `unsupported` safety net; Kubernetes VolumeSnapshot and PVC clone | probe on a cluster without VolumeSnapshot reports it unavailable with a reason, and fork picks light without a failed attempt; revoking RBAC after a probe still forks via fallback and triggers a re-probe |
 | 4 | Auth providers (OIDC, password, LDAP), sharing roles, scoped tokens, optional orgs, retention settings, state moved from memory to Postgres, deployment modes, external ticks, bring-your-own gateway | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
 | 5 | OpenAPI generation, TS and Python SDKs, webhooks | SDK e2e tests against the docker provider; signature verification examples tested |
-| 6 | Generalized user providers, then `aws` and `hetzner` and `boat`, and snapshot store routing | conformance green on fakes; opt-in real e2e passes once per provider |
+| 6a | Generalized user providers (schema-driven wizard), snapshot store adapters (S3, GCS, Azure Blob) and routing, hosted store and storage usage | the wizard adds a provider kind with no console change; the Storage page lists and sorts real snapshots |
+| 6b | `aws` | conformance green on the fake; opt-in real e2e passes |
+| 6c | `gcp` and `azure` | the same, for each |
+| 6d | `hetzner`, `digitalocean` and `fly` | the same, for each |
+| 6e | `boat` (self-hosted; cloud mode after written approval) | the same |
 | 7 | `estimate`, pricing sources, ledger, budgets, Costs UI, Cost Explorer | `so far` matches the ledger; the offline suite shows `bundled` prices |
 | 8 | Entitlements, Stripe (billing.md) | the self-hosted offline suite passes; Stripe test-mode e2e passes |
 | 9 | Landing page and `/docs` | `/docs` serves with network blocked; link and drift checks run in CI |
 
 ## Open questions
 
-- Webhooks for personal users: agent builders often need them. Either free, or Team only (billing.md
-  lists them as Team for now).
-- Should hosted free users get a small Hangar-hosted snapshot quota, or must they bring a bucket?
-- SAML: needed in the first auth phase, or is OIDC enough (ADFS and Entra both do OIDC)?
-- Boat: API and terms review before phase 6.
+- Boat: ask for written approval to use customer API keys from the hosted service (section 9).

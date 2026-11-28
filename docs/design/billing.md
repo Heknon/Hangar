@@ -25,16 +25,18 @@ without a release.
 | Price | $0 | **$5 per seat per month** (2 seats minimum) | custom |
 | Users | 1 | 2 or more | any |
 | Environments, sessions, compute hours | unlimited | unlimited | unlimited |
-| BYOC providers (AWS, Hetzner, Boat, Kubernetes, Docker, SSH) | yes | yes | yes |
+| BYOC providers (AWS, GCP, Azure, Hetzner, DigitalOcean, Fly.io, Boat, Kubernetes, Docker, SSH) | yes | yes | yes |
 | CLI, API, TS and Python SDKs | yes | yes | yes |
 | `shell`, `run`, `ssh`, port previews and forwarding | yes | yes | yes |
 | Named snapshots and fork | yes | yes | yes |
-| BYO snapshot bucket, 1-click AWS bucket | yes | yes | yes |
+| Hosted snapshot storage | 1 GB | 25 GB per seat, pooled across the org | custom |
+| BYO snapshot bucket, 1-click bucket on clouds with object storage | yes | yes | yes |
+| Storage page: size per environment, largest first, delete from the list | yes | yes | yes |
 | Cost estimates and accrued cost per environment | yes | yes | yes |
 | Sharing environments with other users (viewer, user, admin) and shared templates | no | yes | yes |
 | Zones and approvals | no | yes | yes |
 | Team cost dashboards, forecasts, budgets and caps | no | yes | yes |
-| Webhooks | no (open question) | yes | yes |
+| Webhook endpoints | 2 | unlimited | unlimited |
 | SSO (Google Workspace domain, OIDC, ADFS, Entra) | no | yes | yes |
 | Audit log export | no | yes | yes |
 | SCIM, SIEM streaming, custom zone plugins, SLA | no | no | yes |
@@ -54,7 +56,7 @@ This sets the floor for pricing and the guardrails on the free plan.
 | Gateway bandwidth | shell, preview and port traffic proxied through Vercel | per-org monthly proxy quota (Personal 20 GB, Team 100 GB per seat, pooled); over the quota, previews slow down and shells keep working; in-VPC or direct endpoints bypass the gateway |
 | Postgres | rows per environment, ledger, events | events and ledger rows compacted after 90 days |
 | Function time | API calls, cron ticks, open WebSockets | WebSocket idle timeout; ticks process bounded batches |
-| Snapshot storage | only if Hangar hosts snapshots for free users | BYO bucket by default; a hosted quota is an open question |
+| Snapshot storage | hosted quota: 1 GB Personal, 25 GB per Team seat | object storage is about $0.015 to $0.023 per GB-month, so a full Team seat costs us $0.40 to $0.60 of its $5, and a full Personal account about 2 cents; light snapshots are compressed text and git data, so most accounts use a fraction; quota behaviour is in next.md section 6; BYO buckets cost us nothing |
 
 ## Entitlements
 
@@ -67,7 +69,15 @@ interface Entitlements {
 type Feature = "shared_envs" | "shared_templates" | "zones" | "team_costs" | "budgets"
   | "webhooks" | "sso" | "audit_export" | "scim" | "siem" | "custom_zone_plugins";
 type Decision = { allowed: true } | { allowed: false; reason: "plan" | "grace_expired"; upgradeUrl?: string };
+
+interface Entitlements {
+  limit(subject: { userId: string; orgId?: string }, quota: Quota): Promise<number>;   // Infinity when unlimited
+}
+type Quota = "webhook_endpoints" | "hosted_storage_bytes";
 ```
+
+Quotas use the same checker. Self-hosted returns `Infinity` for every quota; it has no hosted store,
+because snapshots go to the operator's own.
 
 - `self-hosted` mode binds `AllowAll`, a constant that returns `{ allowed: true }` and never touches
   the database or the network. A unit test asserts that in this mode the billing module is never
@@ -141,9 +151,7 @@ billing_webhook_events  stripeEventId (pk), type, receivedAt, processedAt, error
 
 ## Open questions
 
-- Webhooks on Personal: they matter to solo agent builders, and cost little to run.
 - Flat $20 per team up to 5 seats, then $5 each, instead of a pure $5 per seat: simpler to explain,
   but slightly worse for 2- and 3-person teams.
-- A hosted snapshot quota for Personal (for example 5 GB), or BYO bucket only.
 - Whether Team's 2-seat minimum is needed at all, or a single paying user can buy Team for
   governance features.
