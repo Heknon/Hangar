@@ -57,7 +57,7 @@ import { createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, regist
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
-import { auditor, fileAuditLog, type Audited, type AuditEntry, type AuditLog } from "./audit.ts";
+import { auditor, auditSinks, type Audited, type AuditEntry, type AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { Images, Templates } from "./catalog.ts";
 import { EnvRateLimiter, Forges } from "./forges.ts";
@@ -189,6 +189,7 @@ export class Broker {
   readonly #repoReader: RepoReader;
   readonly #envLimiter: EnvRateLimiter;
   readonly #audit: AuditLog;
+  readonly #closeAudit: () => Promise<void>;
   readonly #audited: Audited;
   readonly #now: () => number;
   readonly #env: NodeJS.ProcessEnv;
@@ -204,10 +205,12 @@ export class Broker {
     this.signer = signer;
     this.policy = options.policy ?? (config.policy ? loadPolicy(config.policy) : permissivePolicy());
     this.#repoReader = options.repoReader ?? gitRepoReader();
-    this.#audit = options.audit ?? fileAuditLog(join(config.dataDir, "audit.jsonl"));
+    this.logger = options.logger ?? createLogger({ service: "hangar-broker" });
     this.#now = options.now ?? Date.now;
     this.#env = options.env ?? process.env;
-    this.logger = options.logger ?? createLogger({ service: "hangar-broker" });
+    const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    this.#audit = sinks.log;
+    this.#closeAudit = sinks.close;
     this.metrics = brokerMetrics({ env: this.#env, db: store.db });
     this.#audited = auditor(this.#audit, this.#now);
     const common = { store, config, audited: this.#audited, now: this.#now };
@@ -290,6 +293,7 @@ export class Broker {
 
   async close(): Promise<void> {
     await this.metrics.metrics.shutdown().catch(() => undefined);
+    await this.#closeAudit();
     await this.store.close();
   }
 

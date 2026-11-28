@@ -59,6 +59,8 @@ export function testConfig(dataDir: string, extra: Record<string, unknown> = {})
     },
     providers: { local: { cli: ["unused"] } },
     gatewaySecret: GATEWAY_SECRET,
+    // Tests read the trail back with readAudit.
+    audit: { sinks: [{ kind: "file" }] },
     ...extra,
   });
 }

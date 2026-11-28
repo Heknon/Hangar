@@ -240,6 +240,26 @@ export const BrokerConfig = z.strictObject({
    * when it is set; nothing is sent otherwise.
    */
   telemetry: Telemetry.default({}),
+  /**
+   * The audit trail (who did what, with real user ids), written only to these sinks; none by default. It is
+   * the operator's record, not telemetry: it never goes through the log or trace pipelines.
+   */
+  audit: z
+    .strictObject({
+      sinks: z
+        .array(
+          z.discriminatedUnion("kind", [
+            /** JSON lines; `path` defaults to `<dataDir>/audit.jsonl`. */
+            z.strictObject({ kind: z.literal("file"), path: z.string().optional() }),
+            /** Each entry POSTed as JSON, with a bearer token from `tokenEnv` when set. */
+            z.strictObject({ kind: z.literal("http"), url: z.url(), tokenEnv: z.string().optional() }),
+            /** OTLP log records; `endpoint` defaults to OTEL_EXPORTER_OTLP_ENDPOINT. */
+            z.strictObject({ kind: z.literal("otlp"), endpoint: z.url().optional() }),
+          ]),
+        )
+        .default([]),
+    })
+    .default({ sinks: [] }),
   /** The web console; `dir` defaults to apps/web/dist in this repository when it exists. */
   ui: z.strictObject({ dir: z.string().optional() }).default({}),
 });
@@ -273,6 +293,7 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
     templates: rel(config.templates),
     policy: rel(config.policy),
     database: { url: env.HANGAR_DATABASE_URL || config.database.url },
+    audit: { sinks: config.audit.sinks.map((sink) => (sink.kind === "file" && sink.path ? { ...sink, path: resolve(base, sink.path) } : sink)) },
     ...(encryptionKey ? { encryptionKey } : {}),
     ui: { ...(config.ui.dir ? { dir: resolve(base, config.ui.dir) } : {}) },
     snapshots: config.snapshots.store.kind === "filesystem" && config.snapshots.store.dir ? { store: { kind: "filesystem", dir: resolve(base, config.snapshots.store.dir) } } : config.snapshots,
