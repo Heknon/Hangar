@@ -489,7 +489,12 @@ so the wizard ends with a table of what works with these credentials, and why an
 console provider form is one generic wizard driven by a form schema the provider returns, so a new
 kind needs no console code. Probing applies to the existing `kubernetes` and `openshift` kinds too.
 
-Every provider below is first-class. Each one:
+**Scope for now: AWS is the only cloud built.** Phase 6b builds `aws` fully. GCP, Azure, Hetzner,
+DigitalOcean, Fly.io and Boat stay designed below so the interfaces keep room for them, but they are
+deferred: no code, fakes or modules until they are scheduled again. `ProviderKind` gains only `aws`
+for now.
+
+Every provider below is first-class once built. Each one:
 
 - implements the 8 environment verbs through `@hangar/provider-kit`, in-process and as a CLI;
 - meets the environment contract (section 19): portable sizes, regions and arch, the same user,
@@ -654,7 +659,8 @@ Checked against Boat's API docs and terms (effective 2026-10-12).
 
 ### Snapshot stores
 
-The snapshot store interface gets three adapters:
+The snapshot store interface gets three adapters. Only S3-compatible is built now; the GCS and
+Azure Blob adapters are deferred with their clouds:
 
 - **S3-compatible:** AWS S3, MinIO, Ceph, Hetzner Object Storage, DigitalOcean Spaces, Tigris,
   Cloudflare R2. This is the existing SigV4 client.
@@ -689,7 +695,8 @@ never from the broker's keys.
   - Azure: the Cost Management query API;
   - GCP: the customer's billing export.
 
-  Other providers show estimates only.
+  Other providers show estimates only. Only the AWS source is built now; Azure and GCP are
+  deferred with their providers.
 - **Budgets:** monthly budgets per user, team or template, with warning thresholds (a webhook plus a
   console banner) and an optional hard cap that blocks new creates and starts. Running environments
   are never stopped by a cap unless policy says so.
@@ -962,9 +969,9 @@ never grant less (or more) than the provider uses.
 | --- | --- | --- |
 | Kubernetes, OpenShift | `hangar-kubernetes`: namespace, service account, Role and RoleBinding from `access.ts`, plus optional ClusterRole for dynamic zone namespaces, optional `VolumeSnapshotClass`, optional NetworkPolicy for the broker and gateway | Helm chart `hangar-kubernetes` with the same values; plain YAML via `helm template` |
 | AWS | `hangar-aws`: the IAM role with `ExternalId`, optional snapshot bucket, optional VPC and security group | CloudFormation template and Quick-Create link (section 9) |
-| GCP | `hangar-gcp`: service account, custom role, Workload Identity Federation binding, optional GCS bucket | `gcloud` setup script |
-| Azure | `hangar-azure`: resource group, service principal with federated credential, role assignment, optional storage account | "Deploy to Azure" template |
-| Hetzner, DigitalOcean, Fly.io, Boat | none needed beyond a token; modules for the optional bucket where the cloud has one | |
+| GCP (deferred) | `hangar-gcp`: service account, custom role, Workload Identity Federation binding, optional GCS bucket | `gcloud` setup script |
+| Azure (deferred) | `hangar-azure`: resource group, service principal with federated credential, role assignment, optional storage account | "Deploy to Azure" template |
+| Hetzner, DigitalOcean, Fly.io, Boat (deferred) | none needed beyond a token; modules for the optional bucket where the cloud has one | |
 
 Every module outputs exactly what the matching `hangar_provider` resource needs, so the two chain
 together in one plan.
@@ -1160,14 +1167,15 @@ protections against AI slop, verification).
 | 4 | Auth providers (OIDC, password, LDAP), sharing roles, scoped tokens, optional orgs, retention settings, state moved from memory to Postgres, deployment modes, external ticks, bring-your-own gateway | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
 | 4b | Environment networks, workload identity, `move` and cross-provider fork, the cross-provider conformance suite (section 19) | an environment on docker and one on kubernetes in one network reach each other by name, directly and through the relay, and an open connection survives a gateway restart; `move` from docker to kubernetes keeps the envId, shares and network; an identity token assumes a role on the fake AWS |
 | 5 | OpenAPI generation, TS and Python SDKs, the `hangar/hangar` Terraform provider, webhooks | SDK e2e tests against the docker provider; the Terraform provider's acceptance tests create, import and drift-check every resource; signature verification examples tested |
-| 6a | Generalized user providers (schema-driven wizard), the permission lists as data, the generated Kubernetes Terraform module and Helm chart, snapshot store adapters (S3, GCS, Azure Blob) and routing, hosted store and storage usage | the wizard adds a provider kind with no console change; the module and chart applied to k3s give exactly the access the probe requires, and CI fails on drift; the Storage page lists and sorts real snapshots |
-| 6b | `aws`, with its Terraform module | conformance green on the fake, including the cross-provider part paired with docker; opt-in real e2e passes; the module and CloudFormation template are generated from the same list |
-| 6c | `gcp` and `azure`, with their Terraform modules | the same, for each |
-| 6d | `hetzner`, `digitalocean` and `fly` | the same, for each |
-| 6e | `boat` | the same |
-| 7 | `estimate`, pricing sources, ledger, budgets, Costs UI, Cost Explorer | `so far` matches the ledger; the offline suite shows `bundled` prices |
+| 6a | Generalized user providers (schema-driven wizard), the permission lists as data, the generated Kubernetes Terraform module and Helm chart, snapshot store routing (the S3-compatible adapter only), hosted store and storage usage | the wizard adds a provider kind with no console change; the module and chart applied to k3s give exactly the access the probe requires, and CI fails on drift; the Storage page lists and sorts real snapshots |
+| 6b | `aws` in full: EC2 + EBS, every verb and pause level, snapshots and fork, spot with fallback, placement, the probe, live pricing, the IAM permission list, its Terraform module and CloudFormation template | conformance green on the fake, including the cross-provider part paired with docker; opt-in real e2e passes when credentials are given; the module and CloudFormation template are generated from the same list |
+| 7 | `estimate`, pricing sources, ledger, budgets, Costs UI, Cost Explorer (AWS) | `so far` matches the ledger; the offline suite shows `bundled` prices |
 | 8 | Entitlements, the free beta, the `PaymentProvider` interface and the Paddle adapter (billing.md) | the self-hosted offline suite passes; the beta tests pass in `cloud` mode; the Paddle adapter passes against its fake; the opt-in Paddle sandbox e2e passes when credentials are given |
 | 9 | Landing page and `/docs` | `/docs` serves with network blocked; link and drift checks run in CI |
+
+Deferred, not scheduled: the `gcp` and `azure` providers with their modules, `hetzner`,
+`digitalocean`, `fly` and `boat`, and the GCS and Azure Blob snapshot adapters. Their designs above
+stay, so nothing built now closes them off.
 
 ## Open questions
 
