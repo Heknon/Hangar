@@ -152,8 +152,9 @@ export const Resumable = z.object({
   environment: z.lazy(() => Environment),
   latest: Snapshot,
   snapshots: z.number().int(),
-  /** A live environment already resumed from it, if any. */
+  /** A live environment already resumed from it, if any: its envId and its name. */
   resumedAs: z.string().optional(),
+  resumedAsName: z.string().optional(),
 });
 export type Resumable = z.infer<typeof Resumable>;
 

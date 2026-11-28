@@ -91,7 +91,7 @@ describe("snapshots", () => {
     const second = creates(t).at(-1)!;
     const restored = await t.env(second.hangar!.token)("GET", "/v1/environment/snapshot");
     expect([restored.status, restored.buffer.toString()]).toEqual([200, "archive-final"]);
-    expect((await t.alice<Items<{ resumedAs?: string }>>("GET", "/v1/environments:resumable")).body.items[0]!.resumedAs).toBe(resumed.body.envId);
+    expect((await t.alice<Items<{ resumedAs?: string; resumedAsName?: string }>>("GET", "/v1/environments:resumable")).body.items[0]).toMatchObject({ resumedAs: resumed.body.envId, resumedAsName: resumed.body.name });
     // Resuming again is the same request: the same environment, not another one.
     expect((await t.alice<Environment>("POST", `/v1/environments/${created.envId}:resume`, {})).body.envId).toBe(resumed.body.envId);
 

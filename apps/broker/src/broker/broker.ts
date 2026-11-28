@@ -807,12 +807,12 @@ export class Broker {
     return Promise.all(
       rows.map(async (row) => {
         const snapshots = await this.snapshots.list(row.envId);
-        const resumedAs = live.find((e) => e.requestId.startsWith(`resume:${row.envId}:`))?.envId;
+        const resumed = live.find((e) => e.requestId.startsWith(`resume:${row.envId}:`));
         return {
           environment: this.#toEnvironment(row, { state: "deleted" }),
           latest: snapshotView(snapshots[0]!),
           snapshots: snapshots.length,
-          ...(resumedAs ? { resumedAs } : {}),
+          ...(resumed ? { resumedAs: resumed.envId, resumedAsName: resumed.name } : {}),
         };
       }),
     );

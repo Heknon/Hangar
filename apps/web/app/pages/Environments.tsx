@@ -613,7 +613,7 @@ function DeletedEnvironments() {
                           if (!item || env.owner !== me) return null;
                           return item.resumedAs ? (
                             <Link href={`/environments/${encodeURIComponent(item.resumedAs)}`} className="small">
-                              Resumed as {items.find((e) => e.envId === item.resumedAs)?.name ?? item.resumedAs}
+                              Resumed as {item.resumedAsName ?? item.resumedAs}
                             </Link>
                           ) : (
                             <Button size="sm" variant="primary" icon="history" busy={resuming === env.envId} disabled={resuming !== undefined} onClick={() => resume(item)} title={`From its snapshot of ${relativeTime(item.latest.createdAt, now)}`}>
