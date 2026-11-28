@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import { HangarError, type Status } from "@hangar/protocol";
+import { context, contextFromCarrier } from "@hangar/telemetry";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
 
 export interface HttpProviderOptions {
@@ -49,7 +50,11 @@ export function createProviderHandler(provider: Provider, options: HttpProviderO
       sendJson(res, 400, { error: new HangarError("invalid_spec", "request body is not JSON").toBody() });
       return;
     }
-    const response = await dispatch(provider, match[1]!, body);
+    const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
+    const traceparent = header("traceparent");
+    const tracestate = header("tracestate");
+    const caller = contextFromCarrier({ ...(traceparent ? { traceparent } : {}), ...(tracestate ? { tracestate } : {}) });
+    const response = await context.with(caller, () => dispatch(provider, match[1]!, body));
     sendJson(res, isErrorResponse(response) ? HangarError.from(response.error).httpStatus : 200, response);
   };
 }

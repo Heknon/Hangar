@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { HangarError, PROTOCOL, Verbs, type Verb, type VerbRequest, type VerbResponse } from "@hangar/protocol";
+import { carrierEnv, currentContext, injectHeaders, SpanKind, withSpan } from "@hangar/telemetry";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
 
 /** How the broker (or the CLI) talks to a provider, whatever its transport. */
@@ -17,12 +18,22 @@ function unwrap<V extends Verb>(verb: V, response: unknown): VerbResponse<V> {
 
 const withProtocol = (request: object) => ({ protocol: PROTOCOL, ...request });
 
+/** A client span around one provider call; the transport puts its context on the wire. */
+const callSpan = <T>(transport: string, verb: string, fn: () => Promise<T>): Promise<T> =>
+  withSpan(`provider ${verb}`, { kind: SpanKind.CLIENT, attributes: { "hangar.verb": verb, "hangar.provider.transport": transport, ...providerAttribute() } }, fn);
+
+/** The provider the caller is talking to, when it said (the broker labels its clients). */
+const providerAttribute = (): { "hangar.provider"?: string } => {
+  const provider = currentContext().provider;
+  return provider ? { "hangar.provider": provider } : {};
+};
+
 /** Calls a provider object directly, through the same validation as the other transports. */
 export function inProcessClient(provider: Provider): ProviderClient {
   return {
     description: `in-process:${provider.name}`,
-    async call(verb, request) {
-      return unwrap(verb, await dispatch(provider, verb, withProtocol(request)));
+    call(verb, request) {
+      return callSpan("in-process", verb, async () => unwrap(verb, await dispatch(provider, verb, withProtocol(request))));
     },
   };
 }
@@ -34,8 +45,13 @@ export function cliClient(command: readonly string[], options: { env?: NodeJS.Pr
   return {
     description: `cli:${command.join(" ")}`,
     call(verb, request) {
-      return new Promise((resolve, reject) => {
-        const child = spawn(bin, [...args, verb], { env: options.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
+      return callSpan("cli", verb, () => new Promise((resolve, reject) => {
+        // W3C trace context for the provider process, as the TRACEPARENT and TRACESTATE env vars.
+        const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+        delete env.TRACEPARENT;
+        delete env.TRACESTATE;
+        Object.assign(env, carrierEnv());
+        const child = spawn(bin, [...args, verb], { env, stdio: ["pipe", "pipe", "pipe"] });
         let stdout = "";
         let stderr = "";
         const timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs ?? 10 * 60_000);
@@ -59,7 +75,7 @@ export function cliClient(command: readonly string[], options: { env?: NodeJS.Pr
           }
         });
         child.stdin.end(JSON.stringify(withProtocol(request)));
-      });
+      }));
     },
   };
 }
@@ -68,22 +84,24 @@ export function httpClient(baseUrl: string, token?: string, fetchImpl: typeof fe
   const base = baseUrl.replace(/\/$/, "");
   return {
     description: `http:${base}`,
-    async call(verb, request) {
-      let response: Response;
-      try {
-        response = await fetchImpl(`${base}/v1/${verb}`, {
-          method: "POST",
-          headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify(withProtocol(request)),
-        });
-      } catch (error) {
-        throw new HangarError("backend_unavailable", `provider ${base} is unreachable: ${String(error)}`);
-      }
-      const body: unknown = await response.json().catch(() => ({}));
-      if (!response.ok && !isErrorResponse(body)) {
-        throw new HangarError("backend_unavailable", `provider ${base} returned HTTP ${response.status}`);
-      }
-      return unwrap(verb, body);
+    call(verb, request) {
+      return callSpan("http", verb, async () => {
+        let response: Response;
+        try {
+          response = await fetchImpl(`${base}/v1/${verb}`, {
+            method: "POST",
+            headers: injectHeaders({ "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }),
+            body: JSON.stringify(withProtocol(request)),
+          });
+        } catch (error) {
+          throw new HangarError("backend_unavailable", `provider ${base} is unreachable: ${String(error)}`);
+        }
+        const body: unknown = await response.json().catch(() => ({}));
+        if (!response.ok && !isErrorResponse(body)) {
+          throw new HangarError("backend_unavailable", `provider ${base} returned HTTP ${response.status}`);
+        }
+        return unwrap(verb, body);
+      });
     },
   };
 }
