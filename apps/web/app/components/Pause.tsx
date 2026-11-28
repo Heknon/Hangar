@@ -1,4 +1,5 @@
 import type { Environment, PauseDescriptor, PauseState } from "@hangar/protocol";
+import { pauseActionLabel } from "../lib/pauseWords.ts";
 import { Button, OverflowMenu, type MenuAction } from "./ui.tsx";
 
 /**
@@ -50,24 +51,33 @@ export function PauseButton({ env, busy, onPause }: { env: Environment; busy: bo
       </Button>
     );
   }
-  const actions: MenuAction[] = levels.map((level) => ({ label: level.label, hint: levelSummary(level), onSelect: () => onPause(level), disabled: busy }));
+  const actions: MenuAction[] = levels.map((level) => ({ label: pauseActionLabel(level), hint: levelSummary(level), onSelect: () => onPause(level), disabled: busy }));
   return <OverflowMenu label={`Pause ${env.name}`} trigger={{ label: "Pause", icon: "stop", busy }} actions={actions} />;
 }
 
-/** Row menu entries: "Pause" for a single level, "Pause: <label>" for each when there are several. */
+/** Row menu entries: "Pause" for a single level, "Pause (<label>)" for each when there are several, as in the drawer. */
 export function pauseMenuActions(env: Environment, busy: boolean, onPause: (level: PauseDescriptor | undefined) => void): MenuAction[] {
   const levels = orderedLevels(env);
   if (levels.length <= 1) return [{ label: "Pause", onSelect: () => onPause(levels[0]), disabled: busy }];
-  return levels.map((level) => ({ label: `Pause: ${level.label}`, hint: levelSummary(level), onSelect: () => onPause(level), disabled: busy }));
+  return levels.map((level) => ({ label: pauseActionLabel(level), hint: levelSummary(level), onSelect: () => onPause(level), disabled: busy }));
 }
 
-/** What the confirmation says before a level that deletes the disk or that the provider warns about. */
-export function PauseConfirmBody({ level }: { level: PauseDescriptor }) {
+/**
+ * What the confirmation says before a level that deletes the disk or that the provider warns about. A
+ * paused environment's zones are released (unless kept), with everything deployed in them: it says so.
+ */
+export function PauseConfirmBody({ level, env }: { level: PauseDescriptor; env?: Pick<Environment, "zones"> | undefined }) {
+  const live = env?.zones?.live ?? 0;
   return (
     <div className="stack-sm">
       <p>
         {survivesText(level)[0]!.toUpperCase() + survivesText(level).slice(1)}; {billingText(level)}. Resuming takes {resumeText(level)}.
       </p>
+      {live > 0 && (
+        <p>
+          Its {live === 1 ? "live zone" : `${live} live zones`} and everything deployed in {live === 1 ? "it are" : "them are"} released, unless kept.
+        </p>
+      )}
       {level.notes.map((note) => (
         <p key={note.text} className={note.severity === "warning" ? "text-warn small" : "muted small"}>
           {note.text}

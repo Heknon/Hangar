@@ -1018,6 +1018,8 @@ a.cell-main:hover {
   bottom: auto;
   left: auto;
   min-width: 168px;
+  /* The placement keeps 8 px from either edge; this keeps the other side on screen too. */
+  max-width: min(320px, calc(100vw - 16px));
   z-index: 60;
 }
 .menu-popover .menu-item:focus-visible {
@@ -3162,17 +3164,20 @@ a.cell-main:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
   text-align: left;
-}
-/* The level a paused environment is at, in its provider's words: kept at every width. */
-.state-detail {
-  font-weight: 400;
-  color: var(--muted);
 }
 .menu-item-hint {
   color: var(--muted);
   font-size: 12px;
   max-width: 280px;
+  /* A long hint (an envId, a level's summary) wraps inside the menu instead of widening it. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Badges spell pause levels out ("Paused, stopped"): only the first letter is capitalized. */
+.state-name.state-words {
+  text-transform: none;
 }
 .env-id {
   font-family: var(--mono);

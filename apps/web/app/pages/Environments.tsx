@@ -36,6 +36,7 @@ import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
 import { ZonesSection } from "../components/Zones.tsx";
 import { SnapshotsSection } from "../components/Snapshots.tsx";
 import { levelSummary, needsConfirm, PauseButton, PauseConfirmBody, pauseMenuActions } from "../components/Pause.tsx";
+import { capitalize, pauseActionLabel, stateWords } from "../lib/pauseWords.ts";
 
 /** What a row or the drawer asks for; a pause names the level picked, or none for the broker's choice. */
 type EnvAction = "resume" | "delete" | { pause: PauseDescriptor | undefined };
@@ -150,7 +151,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
   const act = async (env: Environment, action: EnvAction) => {
     if (typeof action === "object" && action.pause && needsConfirm(action.pause)) {
       const level = action.pause;
-      if (!(await confirm(`${level.label} ${env.name}?`, <PauseConfirmBody level={level} />, level.label, "primary"))) return;
+      if (!(await confirm(`${pauseActionLabel(level)}: ${env.name}?`, <PauseConfirmBody level={level} env={env} />, pauseActionLabel(level), "primary"))) return;
     }
     if (action === "delete") {
       const ok = await confirm(
@@ -890,15 +891,18 @@ function EnvTitle({ env, onRenamed }: { env: Environment; onRenamed: () => void 
 /** "a name cannot contain --" as a sentence. */
 const sentence = (text: string | undefined) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}.` : undefined);
 
-/** What a paused environment kept, what it costs, and the provider's own notes, all from its pause level. */
+/**
+ * What a paused environment kept, what it costs, and the provider's own notes, all from its pause level,
+ * in the badge's words ("Paused, stopped", "Archived").
+ */
 function PausedCallout({ env, pause, now }: { env: Environment; pause: NonNullable<Environment["pause"]>; now: number }) {
   const archiving = env.state === "pausing" && env.phase === "archiving";
   return (
     <Callout tone={pause.notes.some((n) => n.severity === "warning") ? "warn" : "info"}>
       <p className="small">
         {archiving
-          ? `Archiving since ${relativeTime(pause.since, now)}: once the snapshot it takes as it pauses is in, the disk is deleted.`
-          : `Paused ${relativeTime(pause.since, now)}: ${levelSummary(pause)}.`}
+          ? "Taking a snapshot. The disk is deleted once it is saved."
+          : `${capitalize(stateWords(env.state, env.phase, pause))}${env.state === "paused" ? ` ${relativeTime(pause.since, now)}` : ""}: ${levelSummary(pause)}.`}
       </p>
       {pause.notes.map((note) => (
         <p key={note.text} className={note.severity === "warning" ? "small text-warn" : "small muted"}>

@@ -14,8 +14,9 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
-import type { State } from "@hangar/protocol";
+import type { PauseState, State } from "@hangar/protocol";
 import { describeError, isApiError } from "../lib/api.ts";
+import { capitalize, stateWords } from "../lib/pauseWords.ts";
 import { Icon, type IconName } from "./icons.tsx";
 
 export const cx = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(" ");
@@ -38,6 +39,7 @@ export function Button({ variant = "secondary", size = "md", icon, busy, childre
       className={cx("btn", `btn-${variant}`, size === "sm" && "btn-sm", !children && "btn-icon", className)}
       disabled={disabled || busy}
       aria-busy={busy || undefined}
+      data-autofocus={rest.autoFocus || undefined}
       {...rest}
     >
       {icon && <Icon name={icon} size={size === "sm" ? 14 : 16} />}
@@ -86,7 +88,7 @@ export function Field({
 }
 
 export function TextInput({ invalid, className, ...rest }: InputHTMLAttributes<HTMLInputElement> & { invalid?: boolean }) {
-  return <input className={cx("input", className)} aria-invalid={invalid || undefined} {...rest} />;
+  return <input className={cx("input", className)} aria-invalid={invalid || undefined} data-autofocus={rest.autoFocus || undefined} {...rest} />;
 }
 
 export function TextArea({ invalid, className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement> & { invalid?: boolean }) {
@@ -140,12 +142,11 @@ const STATE_TONE: Record<State, string> = {
   deleted: "muted",
 };
 
-export function StateBadge({ state, phase, pause }: { state: State; phase?: string | undefined; pause?: { label: string } | undefined }) {
+export function StateBadge({ state, phase, pause }: { state: State; phase?: string | undefined; pause?: Pick<PauseState, "level" | "label"> | undefined }) {
   return (
     <span className={cx("state", `tone-${STATE_TONE[state]}`)}>
       <span className="dot" aria-hidden="true" />
-      <span className="state-name">{state}</span>
-      {pause && (state === "paused" || state === "pausing") && <span className="state-detail">({phase === "archiving" ? "archiving" : pause.label})</span>}
+      <span className="state-name state-words">{capitalize(stateWords(state, phase, pause))}</span>
       {phase && (state === "bootstrapping" || state === "provisioning") && <span className="badge-phase">· {phase}</span>}
     </span>
   );
@@ -327,8 +328,10 @@ export function Dialog({
     if (!dialog) return;
     if (open && !dialog.open) {
       dialog.showModal();
-      // Start on the content rather than ringing the close button; Tab still reaches it first.
-      if (!dialog.querySelector("[autofocus]")) dialog.querySelector<HTMLElement>(".dialog-inner")?.focus();
+      // React's autoFocus ran while the dialog was still closed, and leaves no attribute behind: our
+      // controls mark it as data-autofocus. Without one, start on the content rather than ringing the
+      // close button; Tab still reaches it first.
+      (dialog.querySelector<HTMLElement>("[data-autofocus]") ?? dialog.querySelector<HTMLElement>(".dialog-inner"))?.focus();
     }
     if (!open && dialog.open) dialog.close();
   }, [open]);
@@ -412,9 +415,10 @@ export interface MenuAction {
  * table can't clip it; arrow keys move, Escape and outside clicks close and return focus.
  */
 export function OverflowMenu({ label, actions, trigger }: { label: string; actions: MenuAction[]; trigger?: { label: string; icon?: IconName; busy?: boolean } }) {
-  const [at, setAt] = useState<{ top: number; right: number; up: boolean } | undefined>();
+  const [at, setAt] = useState<{ top: number; left?: number; right?: number; up: boolean } | undefined>();
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const menuId = useId();
   const items = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)") ?? [])];
   const close = (refocus = true) => {
     setAt(undefined);
@@ -424,7 +428,11 @@ export function OverflowMenu({ label, actions, trigger }: { label: string; actio
     const rect = button.current?.getBoundingClientRect();
     if (!rect) return;
     const up = rect.bottom + 40 * actions.length + 16 > window.innerHeight;
-    setAt({ top: up ? rect.top - 4 : rect.bottom + 4, right: window.innerWidth - rect.right, up });
+    // Opened from the left half of the screen it grows rightwards, else leftwards; either way it keeps
+    // 8 px from the edges (its max-width leaves room), so a phone never cuts it off.
+    const fromLeft = rect.left + rect.width / 2 < window.innerWidth / 2;
+    const side = fromLeft ? { left: Math.max(8, rect.left) } : { right: Math.max(8, window.innerWidth - rect.right) };
+    setAt({ top: up ? rect.top - 4 : rect.bottom + 4, ...side, up });
   };
   const open = (focus: "first" | "last" = "first") => {
     place();
@@ -486,10 +494,10 @@ export function OverflowMenu({ label, actions, trigger }: { label: string; actio
           role="menu"
           aria-label={label}
           className="menu menu-popover"
-          style={{ top: at.top, right: at.right, transform: at.up ? "translateY(-100%)" : undefined }}
+          style={{ top: at.top, left: at.left, right: at.right, transform: at.up ? "translateY(-100%)" : undefined }}
           onKeyDown={onKeyDown}
         >
-          {actions.map((action) => (
+          {actions.map((action, i) => (
             <button
               key={action.label}
               type="button"
@@ -497,6 +505,9 @@ export function OverflowMenu({ label, actions, trigger }: { label: string; actio
               tabIndex={-1}
               className={cx("menu-item", action.danger && "menu-item-danger")}
               disabled={action.disabled}
+              // The label names the item; the hint is read after it, as its description.
+              aria-labelledby={action.hint ? `${menuId}-${i}` : undefined}
+              aria-describedby={action.hint ? `${menuId}-${i}-hint` : undefined}
               onClick={() => {
                 close();
                 action.onSelect();
@@ -504,8 +515,10 @@ export function OverflowMenu({ label, actions, trigger }: { label: string; actio
             >
               {action.hint ? (
                 <span className="menu-item-text">
-                  <span>{action.label}</span>
-                  <span className="menu-item-hint">{action.hint}</span>
+                  <span id={`${menuId}-${i}`}>{action.label}</span>
+                  <span id={`${menuId}-${i}-hint`} className="menu-item-hint">
+                    {action.hint}
+                  </span>
                 </span>
               ) : (
                 action.label
