@@ -155,7 +155,7 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   const encryptionKey = loadEncryptionKey(config.encryptionKey, config.dataDir);
   const box = secretBox(encryptionKey);
   setTelemetryKey(config.telemetry.hashKey ?? deriveTelemetryKey(encryptionKey));
-  registerSecret(config.gatewaySecret);
+  registerConfiguredSecrets(config, options.env ?? process.env);
   let db = options.db;
   if (!db) {
     if (!config.database.url) throw new Error("the broker needs a Postgres database: set database.url or HANGAR_DATABASE_URL");
@@ -168,6 +168,27 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
     await db.close().catch(() => undefined);
     throw error;
   }
+}
+
+/**
+ * Every secret broker.yaml holds or names (static tokens, the gateway secret, LDAP and OAuth client
+ * secrets, the snapshot store's and sinks' credentials, the database password), so the redactor knows
+ * them even where they have no recognisable shape.
+ */
+function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv): void {
+  const fromEnv = (name: string | undefined) => (name ? env[name] : undefined);
+  for (const token of Object.keys(config.auth.tokens ?? {})) registerSecret(token);
+  registerSecret(config.gatewaySecret);
+  registerSecret(config.encryptionKey);
+  registerSecret(config.telemetry.hashKey);
+  registerSecret(config.auth.ldap?.bindPassword);
+  registerSecret(fromEnv(config.auth.ldap?.bindPasswordEnv));
+  for (const forge of config.forges) registerSecret(forge.oauth?.clientSecret ?? fromEnv(forge.oauth?.clientSecretEnv));
+  const store = config.snapshots.store;
+  if (store.kind === "s3") for (const name of [store.secretAccessKeyEnv, store.sessionTokenEnv]) registerSecret(fromEnv(name));
+  registerSecret(fromEnv(config.telemetry.metricsTokenEnv));
+  for (const sink of config.audit.sinks) if (sink.kind === "http") registerSecret(fromEnv(sink.tokenEnv));
+  if (config.database.url && URL.canParse(config.database.url)) registerSecret(decodeURIComponent(new URL(config.database.url).password) || undefined);
 }
 
 const GIT_SECRET = "hangar-git";

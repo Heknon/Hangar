@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
-import { addContext, context, contextFromCarrier, redactSecrets, registerPersonal, SpanKind, withContext, withSpan, type Logger } from "@hangar/telemetry";
+import { addContext, context, contextFromCarrier, redactSecrets, registerPersonal, registerSecret, SpanKind, withContext, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
@@ -232,6 +232,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
 
     const user: Principal = await broker.accounts.authenticate(req.headers.authorization);
+    // Registered only once signed in, so unauthenticated requests cannot crowd real values out of the registries.
+    registerSecret(/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1]);
+    // A User-Agent identifies people as much as a name; it is never logged, and kept out of echoed messages.
+    if (typeof req.headers["user-agent"] === "string") registerPersonal(req.headers["user-agent"]);
     // Telemetry carries a pseudonym of the id; the name and email it never carries.
     for (const value of [user.id, user.name, user.email]) registerPersonal(value);
     registerPathNames(path);
