@@ -2888,3 +2888,7 @@ li code,
   padding-top: 20px;
   margin-top: 4px;
 }
+
+.approval-kind {
+  font-weight: 400;
+}

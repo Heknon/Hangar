@@ -189,7 +189,7 @@ See [docs/architecture.md](docs/architecture.md#snapshots-and-resume).
 
 ### Zones
 
-Because agents do not run on your laptop, they can do more than edit code: deploy what they changed, load-test it, reproduce an incident. A zone is a place to do that, a Kubernetes namespace or a Docker network, requested within what the environment's template allows and policy grants. Small requests are granted at once; larger ones, more of a zone, or more time wait for an approver. A `maxLifetime` checkpoint asks the agent (then an approver) to justify more time: silence releases it.
+Because agents do not run on your laptop, they can do more than edit code: deploy what they changed, load-test it, reproduce an incident. A zone is a place to do that, a Kubernetes namespace, a Docker network, or VMs and devices from a lab through a [zone plugin](docs/zone-plugins.md), requested within what the environment's template allows and policy grants. Any environment can have any kind its template and policy allow: an SSH environment can get a Kubernetes namespace. Small requests are granted at once; larger ones, more of a zone, or more time wait for an approver. A `maxLifetime` checkpoint asks the agent (then an approver) to justify more time: silence releases it.
 
 **Everything deployed in a zone is removed with it.** Hangar is the only writer in a zone: apps are deployed through it, under a name, and it records every object. The zone's own credentials can look, follow logs, exec and port-forward, not write. So removing an app, or releasing the zone, removes exactly what was deployed and nothing else, even in a namespace shared with a team.
 

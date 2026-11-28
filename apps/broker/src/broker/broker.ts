@@ -692,7 +692,13 @@ export class Broker {
     const items = await Promise.all(
       (await this.zones.approvals(user)).map(async (a) => {
         const repo = (await this.store.getEnv(a.envId))?.spec.customizations.hangar.repo?.url;
-        return repo ? { ...a, repo } : a;
+        const zone = await this.store.getZone(a.zoneId);
+        const view = zone && (await this.zones.view(zone));
+        return {
+          ...a,
+          ...(repo ? { repo } : {}),
+          ...(view ? { kind: view.kind, options: view.options, ...(view.kindInfo?.description ? { kindDescription: view.kindInfo.description } : {}) } : {}),
+        };
       }),
     );
     return { items, approver: this.zones.isApprover(user) };

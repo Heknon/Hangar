@@ -83,8 +83,8 @@ const human = (size: string) => size.replace(/^(\d+(?:\.\d+)?)\s*(kb|mb|gb|tb)$/
 function amount(dim: string, n: number, raw?: string): string {
   if (dim === "cpus") return `${n} CPUs`;
   if (dim === "memory") return raw ? human(raw) : `${Math.ceil(n / 1e9)} GB`;
-  if (dim === "pods") return `${n} pods`;
-  return `${n} ${dim}`;
+  if (dim === "pods") return `${n} pod${n === 1 ? "" : "s"}`;
+  return `${n} ${n === 1 ? dim.replace(/s$/, "") : dim}`;
 }
 
 /** The dimensions where `have` goes over `limit`; a dimension the limit leaves out is not limited. */

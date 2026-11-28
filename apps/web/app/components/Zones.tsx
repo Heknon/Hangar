@@ -129,7 +129,7 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
       `Release ${zone.handle ?? zone.zoneId}?`,
       <div className="stack-sm">
         {!withApps ? (
-          <p>It goes back to {zone.provider ?? "its provider"}, and this environment loses access to it.</p>
+          <p>It goes back to {zone.provider ? `the ${zone.provider} zone provider` : "its provider"}, and this environment loses access to it.</p>
         ) : appList.length ? (
           <>
             <p>Hangar removes exactly what was deployed here, and nothing else{shared ? ` in the shared namespace ${zone.handle}` : ""}:</p>
@@ -230,11 +230,11 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
           </div>
           <p className="muted small">
             The agent reaches it with <code>hangar-zone connect {zone.zoneId}</code>
-            {zone.provider ? `, from ${zone.provider}` : ""}.
+            {zone.provider ? <>, from the {zone.provider} zone provider</> : null}.
           </p>
           <p className="zone-promise">
             <Icon name="check" size={14} />
-            <span>Releasing gives it back to {zone.provider ?? "its provider"}: nothing stays held.</span>
+            <span>Releasing gives it back: nothing stays held for this environment.</span>
           </p>
         </div>
       )}

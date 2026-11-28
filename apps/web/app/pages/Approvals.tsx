@@ -5,7 +5,7 @@ import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
 import { Link } from "../lib/router.tsx";
 import { Badge, Button, Empty, ErrorState, Loading, PageHeader, TextInput, useToast } from "../components/ui.tsx";
-import { sizeText } from "../components/Zones.tsx";
+import { sizeText, ZONE_KIND_LABEL } from "../components/Zones.tsx";
 import { repoName } from "./Environments.tsx";
 
 const WHAT: Record<ZoneApproval["type"], string> = { create: "A new zone", resize: "More for a zone", extend: "More time for a zone" };
@@ -60,7 +60,10 @@ function ApprovalCard({ request, onDecided }: { request: ZoneApproval; onDecided
     <article className="approval-card card">
       <header className="approval-head">
         <div>
-          <div className="approval-what">{WHAT[request.type]}</div>
+          <div className="approval-what">
+            {WHAT[request.type]}
+            {request.kind && <span className="muted approval-kind">: {ZONE_KIND_LABEL[request.kind] ?? request.kindDescription ?? request.kind}</span>}
+          </div>
           <div className="muted small">
             for <strong>{request.owner}</strong> · <Link href={`/environments/${encodeURIComponent(request.envId)}`}>{request.repo ? repoName({ repo: { url: request.repo } }) : request.envId}</Link> · <span className="nowrap">rule {request.rule}</span>
           </div>
@@ -72,7 +75,10 @@ function ApprovalCard({ request, onDecided }: { request: ZoneApproval; onDecided
       <p className="approval-reason">“{request.reason}”</p>
       <dl className="facts approval-facts">
         <dt>Asks for</dt>
-        <dd>{request.size ? sizeText(request.size) : request.until ? `until ${absoluteTime(request.until)}` : "more"}</dd>
+        <dd>
+          {request.size ? sizeText(request.size) : request.until ? `until ${absoluteTime(request.until)}` : "more"}
+          {Object.entries(request.options ?? {}).map(([k, v]) => ` · ${k} ${v}`)}
+        </dd>
         <dt>Past policy</dt>
         <dd>
           <ul className="zone-why">

@@ -118,7 +118,7 @@ zones:
 
   it("grants within the unit quota and names the target, so the broker knows which provider builds it", () => {
     expect(decideZone(lab, c(), device(1))).toMatchObject({ decision: "grant", target: { kinds: ["android-device"], provider: "sahara" } });
-    expect(decideZone(lab, c(), device(2))).toMatchObject({ decision: "approve", exceeds: "2 devices is over the 1 devices granted without approval" });
+    expect(decideZone(lab, c(), device(2))).toMatchObject({ decision: "approve", exceeds: "2 devices is over the 1 device granted without approval" });
     expect(decideZone(lab, c(), device(3))).toMatchObject({ decision: "deny", code: "quota_exceeded", reason: expect.stringContaining("2 devices") });
   });
 

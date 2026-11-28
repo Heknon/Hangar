@@ -20,7 +20,11 @@ zones:
   rules:
     - name: everyone
       match: { templates: [perf] }
-      targets: [{ mode: dynamic, maxPerEnv: 2, quota: { cpus: 8, memory: 16gb } }]
+      targets:
+        - { mode: dynamic, kinds: [namespace, compose], maxPerEnv: 2, quota: { cpus: 8, memory: 16gb } }
+        # From the lab plugin: one VM or one phone without asking, more for an approver.
+        - { mode: dynamic, kinds: [vm, android-device], provider: lab, quota: { units: { vms: 1, devices: 1 } } }
+      budget: { units: { devices: 4 } }   # across every environment's live zones under this rule
       approval: above-quota      # beyond the quota: an approver (admins, or `approvers`) decides
       maxLifetime: 24h           # a checkpoint, not a kill: extend with a reason, or the zone is released
 limits:

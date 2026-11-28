@@ -1,4 +1,4 @@
-// Can request zones (namespaces of its own) to deploy into and load-test against
+// Can request zones to deploy into and test against: namespaces or compose networks, VMs and phones from the lab
 {
   "image": "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
   "remoteUser": "dev",
@@ -8,7 +8,7 @@
       "agents": ["claude-code", "codex", "opencode"],
       "lifecycle": { "idleTimeout": "2h", "ttl": "14d" },
       // The most an environment of this template may hold; policy decides what is granted without asking.
-      "zones": { "kinds": ["namespace"], "max": { "cpus": 16, "memory": "32gb", "count": 2 } },
+      "zones": { "kinds": ["namespace", "compose", "vm", "android-device"], "max": { "cpus": 16, "memory": "32gb", "units": { "vms": 2, "devices": 2 }, "count": 3 } },
       "locked": []
     }
   }

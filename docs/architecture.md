@@ -282,13 +282,13 @@ kept at `~/.local/state/hangar/unrestored-wip.bundle` instead.
 ## Zones
 
 A zone is capacity an environment requests beyond its own pod, to deploy into, load-test and debug in:
-a Kubernetes namespace, or a Docker network for compose apps. Three layers decide, and none can grant
-itself more:
+a Kubernetes namespace, a Docker network for compose apps, or whatever a zone plugin builds (VMs, Android
+devices). Three layers decide, and none can grant itself more:
 
 | Layer | Says |
 | --- | --- |
-| Template (`customizations.hangar.zones`) | The ceiling: which kinds, and the most CPU, memory and zones an environment of this kind may hold. Later layers can only narrow it; a template without zones gives none. Past the ceiling a request is denied, not approved. |
-| Policy (`zones`) | Default deny (or `default: allow`, one allow-all rule). Rules match users and templates (globs) and list targets: `dynamic` (a namespace made for the zone), `fixed` (a named, existing namespace, optionally `exclusive`) or `any`. Each target has a quota and a count per environment; each rule a budget across its live zones, `approval` (`none`, `above-quota`, `always`), `approvers`, and an optional `maxLifetime`. |
+| Template (`customizations.hangar.zones`) | The ceiling: which kinds, and the most CPU, memory, units (`devices`, `vms`) and zones an environment of this kind may hold. Later layers can only narrow it; a template without zones gives none. Past the ceiling a request is denied, not approved. |
+| Policy (`zones`) | Default deny (or `default: allow`, one allow-all rule). Rules match users and templates (globs) and list targets: `dynamic` (a namespace made for the zone), `fixed` (a named, existing namespace, optionally `exclusive`) or `any`. A target may list the `kinds` it covers and the `provider` that builds them. Each target has a quota and a count per environment; each rule a budget across its live zones, `approval` (`none`, `above-quota`, `always`), `approvers`, and an optional `maxLifetime`. |
 | The agent | Asks, with a reason, through `hangar-zone` in the environment (the environment credential, `/v1/environment/zones`). |
 
 **Grant or ask.** Within the target's quota, the count, the rule's budget and its lifetime, a request
@@ -341,6 +341,22 @@ namespaces, capabilities, devices or builds; named volumes only. Each service is
 0.25 CPU and 256 MB), and the sum is held to the zone's size.
 
 Providers without zones say so in `capabilities` (`zoneKinds: []`) and refuse the zone verbs.
+
+**Zone providers, and any environment.** Zones are not tied to the provider that runs the environment.
+The broker's candidates for a zone are the environment's own provider, then `zoneProviders` from
+`broker.yaml` (plugins that speak only the zone verbs), then the other shared providers that build zones;
+the policy target's `provider` picks one by name. So an SSH or Docker environment can have a Kubernetes
+namespace, and any environment a VM or a device from a lab. The zone row records which provider built it,
+and every later verb (deploy, credentials, release) goes there. `zoneCreate` tells the provider whether
+the environment is its own (`env.local`): the Kubernetes provider opens the environment pod's egress to
+the zone only then; an environment elsewhere reaches the zone through `zones.apiServer` with its
+kubeconfig (`kubectl port-forward` for services). Kinds are open names a provider advertises with
+`zoneKindInfo` (whether they hold apps, their units and options); sizes count CPU, memory, pods and named
+units, and the template ceiling, target quota and rule budget hold each one. A provider that answers
+`zoneCreate` with `provisioning` is followed with `zoneStatus` (on each look and each reaper pass) until
+it is ready, failed or gone. Plugin credentials are `{ kind: "env", env, files }`, which `hangar-zone
+connect` writes under `~/.hangar/zones/<id>/`. Kinds without apps have no app verbs; releasing gives the
+zone back, and that is the promise. Writing one: [zone-plugins.md](zone-plugins.md).
 
 ## Broker state, accounts and tokens
 

@@ -9,6 +9,7 @@ import { inProcessClient, type ProviderClient } from "../../../packages/provider
 import { memoryProvider } from "../../../providers/memory/src/index.ts";
 import { kubernetesProvider } from "../../../providers/kubernetes/src/index.ts";
 import { dockerProvider } from "../../../providers/docker/src/index.ts";
+import { deviceLabZones, fakeLab } from "../../../providers/device-lab/src/index.ts";
 import { startBroker } from "../../broker/src/server.ts";
 import { tempDir, testConfig, testDb, testPolicy } from "../../broker/src/testkit.ts";
 
@@ -62,6 +63,13 @@ const policy = Policy.parse({
         budget: { cpus: 24 },
         maxLifetime: "24h",
       },
+      {
+        name: "mobile",
+        match: { templates: ["mobile"] },
+        targets: [{ mode: "dynamic", kinds: ["android-device", "vm"], provider: "lab", quota: { units: { devices: 2, vms: 1 } } }],
+        budget: { units: { devices: 6 } },
+        maxLifetime: "8h",
+      },
     ],
   },
 });
@@ -73,6 +81,14 @@ const templates = new Map<string, Template>([
       name: "perf",
       description: "Can deploy and load-test in zones",
       spec: { image: "registry.internal/base:1", customizations: { hangar: { agents: ["claude-code"], zones: { kinds: ["namespace", "compose"], max: { cpus: 16, memory: "32gb", count: 2 } } } } },
+    },
+  ],
+  [
+    "mobile",
+    {
+      name: "mobile",
+      description: "Android app work, with phones and VMs from the lab",
+      spec: { image: "registry.internal/android:1", customizations: { hangar: { agents: ["claude-code"], zones: { kinds: ["android-device", "vm"], max: { units: { devices: 4, vms: 2 }, count: 3 } } } } },
     },
   ],
 ]);
@@ -87,7 +103,9 @@ const passwordBackend = {
   },
 };
 let now = Date.now();
-const broker = await startBroker(config, { db: testDb(), providers, policy, templates, passwordBackend: passwordBackend as never, eventPollMs: 500, reaper: false, now: () => now });
+// A zone plugin: phones and VMs from a pretend lab, for any environment.
+const zoneProviders = { lab: inProcessClient(deviceLabZones(fakeLab({ readyAfterMs: 0 }), { name: "sahara" })) };
+const broker = await startBroker(config, { db: testDb(), providers, zoneProviders, policy, templates, passwordBackend: passwordBackend as never, eventPollMs: 500, reaper: false, now: () => now });
 console.log(`real broker on http://127.0.0.1:${port} (alice, bob or root; password hangar)`);
 
 // ---- seed ----
@@ -131,6 +149,11 @@ if (providers.docker) {
     manifest: "services:\n  web:\n    image: mirror.gcr.io/library/busybox:1.37\n    command: [sh, -c, 'mkdir -p /w && echo ok > /w/index.html && httpd -f -p 8080 -h /w']\n  db:\n    image: mirror.gcr.io/library/busybox:1.37\n    command: [sleep, '86400']\n",
   }, "alice");
 }
+// Phones from the lab plugin, and two VMs waiting for an approver (past the one granted without asking).
+const mobile = await b.create(alice, { requestId: "seed-mobile", template: "mobile", repo: { url: "https://gitlab.internal/acme/android-app.git" }, useRepoConfig: false, runtimes: ["t3-server"], labels: { task: "checkout-ui-tests" } });
+await ready(mobile.envId);
+await b.zones.request(await row(mobile.envId), { kind: "android-device", size: { units: { devices: 2 } }, options: { android: "14", model: "pixel-8" }, reason: "Run the checkout UI tests on two phones" });
+await b.zones.request(await row(mobile.envId), { kind: "vm", size: { units: { vms: 2 } }, options: { image: "ubuntu-24.04" }, reason: "Two backend VMs for the payment sandbox the app talks to" });
 await b.stop(alice, docs.envId);
 await b.delete(alice, old.envId);
 now = Date.now();
