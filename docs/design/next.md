@@ -143,18 +143,61 @@ on disk, and its runtimes start fresh.
 Each is optional. A provider that lists nothing still gets light snapshots and light fork from the
 broker, because those only need the bundle and the snapshot store.
 
-**Choosing a method at run time.** Advertising is not enough. A cluster may lack the VolumeSnapshot
-CRD, have no `VolumeSnapshotClass` for the storage class, or deny the namespace admin RBAC on
-`volumesnapshots`. So:
+What a provider *can* do and what works *for this user* are different questions. One cluster gives
+alice's namespace a `VolumeSnapshotClass` and RBAC on `volumesnapshots`; another cluster, or bob's
+namespace on the same one, has neither. So the broker finds out when the provider is hooked up,
+not when someone runs `fork`.
 
-1. The broker tries the provider's methods in order. A provider that finds a method unusable returns
-   `unsupported` with `retryable: false` and a reason. That is a new `ErrorCode`, distinct from
-   `failed`.
-2. The broker caches that answer per provider and storage class for 1 h, then falls back to the next
-   method, and finally to light.
-3. The response says what happened: `{ envId, name, method: "volume-clone" | "light" | …,
-   fidelity: "disk" | "workspace", notes: [...] }`. The CLI prints one line when fidelity is
-   `workspace`, so nobody assumes they got a full disk copy.
+**Probing (new optional verb `probe`).** The provider is given its config and credentials, plus a
+scope: a namespace, a storage class, a region. It actually checks each capability it advertises and
+returns what works:
+
+```jsonc
+{
+  "checkedAt": "2026-11-28T10:00:00Z",
+  "scope": { "namespace": "hangar-alice", "storageClass": "ceph-rbd" },
+  "results": {
+    "fork.volume-clone":    { "available": true },
+    "fork.volume-snapshot": { "available": false, "reason": "no VolumeSnapshotClass for driver rbd.csi.ceph.com" },
+    "snapshots.disk":       { "available": false, "reason": "RBAC: cannot create volumesnapshots in hangar-alice" },
+    "estimate":             { "available": true, "source": "ratecard" },
+    "snapshotStore":        { "available": true, "store": "s3://hangar-snapshots-…" }
+  }
+}
+```
+
+Checks never touch user data. Most are read-only: `SelfSubjectAccessReview`, listing CRDs and
+`VolumeSnapshotClass` objects, IAM `SimulatePrincipalPolicy`, describe calls. When a read-only check
+can't prove anything, the probe creates a tiny labelled test object and deletes it: a 1 GiB PVC
+cloned from a 1 GiB PVC, or an S3 put/get/delete.
+
+**When probes run:**
+
+- in `/v1/providers:test`, before a provider is saved, so the wizard shows a capability table before
+  you commit;
+- on save;
+- daily;
+- whenever the provider's config or credentials change;
+- the first time a new scope is used, such as a template that picks a different storage class or a
+  user with their own namespace on a shared provider;
+- on demand: a "Re-check" button in the console, and `hangar provider check <name>`.
+
+Results are stored per `(provider, scope)` in Postgres. The console's provider page shows them with
+reasons. The CLI's `hangar new` and `hangar fork` print the fork and snapshot fidelity ahead of time
+when it is lower than disk.
+
+**Choosing a method.** The broker reads the stored results for the environment's scope and picks the
+best available method. Light is always last. There's no trial and error on the user's request.
+
+**The safety net.** A check can go stale: RBAC revoked an hour later, a snapshot class deleted. A
+provider that hits a method it can't use returns `unsupported` with `retryable: false` and a reason.
+That is a new `ErrorCode`, distinct from `failed`. The broker marks that result unavailable,
+schedules a re-probe of the scope, and falls back to the next method in the same request. That
+should be rare, and it is logged and counted
+(`hangar_capability_drift_total{provider,capability}`).
+
+**The response says what happened:** `{ envId, name, method: "volume-clone" | "light" | …,
+fidelity: "disk" | "workspace", notes: [...] }`.
 
 **Fork API.** `POST /v1/environments/{id}:fork` with `{ name, snapshot?, overrides? }`. A source
 environment that is running is snapshotted first: a light snapshot via the bundle, or a disk snapshot
@@ -216,8 +259,10 @@ auth:
 
 `ProviderKind` in `packages/protocol/src/console.ts` grows from `kubernetes | openshift` to also
 `aws | hetzner | boat`. Each kind has a Zod-discriminated config and credential shape, encrypted with
-the existing secretbox, and is validated by `/v1/providers:test` before saving. The console provider
-form becomes a per-kind wizard.
+the existing secretbox, and is validated by `/v1/providers:test` before saving. That route checks
+both the connection and `probe` (section 5), so the wizard ends with a table of what works with
+these credentials, and why anything doesn't. The console provider form becomes a per-kind wizard.
+Probing applies to the existing `kubernetes` and `openshift` kinds too.
 
 All three implement the 8 environment verbs through `@hangar/provider-kit`, run in-process and as
 a CLI, include a fake API for tests, and pass the conformance suite. An opt-in real-cloud e2e test is
@@ -393,7 +438,7 @@ Each phase ends with `pnpm check` green, conformance passing for every provider,
 | 0 | Merge both branches into `master` | one history, all tests green |
 | 1 | Telemetry: logs, redaction, traces, metrics, `/readyz` | a secret-leak test covers every path; a trace runs from the API through to a bootstrap step |
 | 2 | Names, the control runtime (exec, pty, tcp), CLI aliases, `ssh-proxy`, ports and previews, runtimes made opt-in | `hangar new && hangar exec && hangar sh && hangar port` work on docker, ssh and kubernetes restricted, as non-root |
-| 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities and the `unsupported` fallback; Kubernetes VolumeSnapshot and PVC clone | fork succeeds on a cluster without VolumeSnapshot and reports `fidelity: workspace` |
+| 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities; the `probe` verb and stored results per scope; the `unsupported` safety net; Kubernetes VolumeSnapshot and PVC clone | probe on a cluster without VolumeSnapshot reports it unavailable with a reason, and fork picks light without a failed attempt; revoking RBAC after a probe still forks via fallback and triggers a re-probe |
 | 4 | Auth providers (OIDC, password, LDAP), state moved from memory to Postgres, deployment modes, external ticks | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
 | 5 | OpenAPI generation, TS and Python SDKs, webhooks | SDK e2e tests against the docker provider; signature verification examples tested |
 | 6 | Generalized user providers, then `aws` and `hetzner` and `boat`, and snapshot store routing | conformance green on fakes; opt-in real e2e passes once per provider |
