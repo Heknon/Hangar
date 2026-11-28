@@ -628,7 +628,9 @@ removed. Each API request is logged once, when it closes, by route template.
   provider's calls carry its namespace and kube identity (context and user names, the certificate's subject,
   the service account); the bootstrap carries the owner, the user it runs as, the repository's URL and path
   segments, and the ref. They live in the call's context only and are forgotten when it ends; nothing is
-  registered process-wide. Span names are fixed text or route templates, never built from user input.
+  registered process-wide. Values added in an inner scope do not reach outer spans or logs, so they are added
+  in the scope that owns the operation (the request, the background pass), not in one a helper opens for
+  itself: the error a call throws is logged by its caller, after the call's own scope has ended. Span names are fixed text or route templates, never built from user input.
 - *Secrets* never leave anywhere: token shapes (bearer and `hgv_`/`hgs_`/`hgr_` tokens, forge, cloud,
   Stripe/Paddle, OAuth and LLM keys, PEM and PGP private keys), credentials in URLs, query strings,
   `key=value` and JSON pairs, headers (`Cookie`, `X-Api-Key`, …) and flags (`--password x`), and known values

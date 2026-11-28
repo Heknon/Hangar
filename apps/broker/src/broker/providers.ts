@@ -98,18 +98,22 @@ export function kubeIdentity(row: Pick<ProviderRow, "owner" | "name" | "settings
   return names.filter((name): name is string => typeof name === "string" && !/^(system|serviceaccount|default)$/.test(name));
 }
 
-/** A user-defined cluster's client: its calls keep the user's namespace and identity, and its credentials, out of telemetry. */
+/**
+ * A user-defined cluster's client: its calls keep the user's namespace and identity, and its
+ * credentials, out of telemetry. They are added to the caller's scope, not a scope of the call's own:
+ * the error a call throws is logged by its caller (a request's 5xx, recovery, the reaper) after the
+ * call has returned, and an inner scope would be gone by then.
+ */
 function scopedClient(client: ProviderClient, row: ProviderRow): ProviderClient {
   const names = kubeIdentity(row);
   const auth = row.auth as { token?: string; key?: string; kubeconfig?: string };
   return {
     description: client.description,
-    call: (verb, request) =>
-      withContext({}, () => {
-        addPersonal(names);
-        addSecrets([auth.token, auth.key]);
-        return client.call(verb, request);
-      }),
+    call: (verb, request) => {
+      addPersonal(names);
+      addSecrets([auth.token, auth.key]);
+      return client.call(verb, request);
+    },
   };
 }
 
@@ -268,11 +272,10 @@ export class Providers {
   }
 
   #test(definition: Definition): Promise<ProviderTestResult> {
-    return withContext({}, () => {
-      addPersonal(kubeIdentity({ owner: "", name: "", ...definition }));
-      addSecrets([(definition.auth as { token?: string }).token, (definition.auth as { key?: string }).key]);
-      return testCluster(this.#kubeClient(this.#auth(definition)), definition.settings.namespace, this.#now, definition.settings.imagePullSecrets);
-    });
+    // In the caller's scope, like every user-cluster call: whatever logs this test's failure still has them.
+    addPersonal(kubeIdentity({ owner: "", name: "", ...definition }));
+    addSecrets([(definition.auth as { token?: string }).token, (definition.auth as { key?: string }).key]);
+    return testCluster(this.#kubeClient(this.#auth(definition)), definition.settings.namespace, this.#now, definition.settings.imagePullSecrets);
   }
 
   /** Validates input against what this broker allows and returns what is stored. */

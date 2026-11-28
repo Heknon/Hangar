@@ -9,6 +9,8 @@ import WebSocket from "ws";
 import { HangarError } from "@hangar/protocol";
 import { forgetSecrets, pseudonym, setTelemetryKey } from "@hangar/telemetry";
 import { capturingLogger, LEAK_PERSONAL, LEAK_SECRETS, leakReport, memoryTracing, otlpCollector, type MemoryTracing } from "@hangar/telemetry/testing";
+import type { KubeObject } from "@hangar/provider-kubernetes";
+import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
 import type { Db } from "./broker/db.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates } from "./testkit.ts";
@@ -46,6 +48,25 @@ let broker: RunningBroker;
 let gateway: ChildProcess | undefined;
 let gatewayUrl = "";
 let metricsText = "";
+/** A user's own cluster, whose namespace and service account are names the user chose, and which fails every namespaced call with a 500 naming them. */
+let kube: FakeKubeApi;
+let kubeUrl = "";
+
+async function userCluster(): Promise<void> {
+  kube = new FakeKubeApi();
+  kubeUrl = await kube.listen();
+  const object = (extra: Record<string, unknown>) => ({ metadata: { name: "x" }, ...extra }) as KubeObject;
+  kube.put("/version", object({ gitVersion: "v1.31.2" }));
+  kube.put(`/api/v1/namespaces/${environmentName}`, object({}));
+  kube.routes.push(({ method, path }) => {
+    if (method === "POST" && path.startsWith("/apis/authentication")) return { status: 201, body: { status: { userInfo: { username: `system:serviceaccount:${environmentName}:${username}` } } } };
+    if (method === "POST" && path.startsWith("/apis/authorization")) return { status: 201, body: { status: { allowed: true } } };
+    if (path.includes(`/namespaces/${environmentName}/`)) {
+      return { status: 500, body: { kind: "Status", status: "Failure", reason: "InternalError", code: 500, message: `cannot create in namespace "${environmentName}" as ${username}` } };
+    }
+    return undefined;
+  });
+}
 
 const freePort = () =>
   new Promise<number>((done) => {
@@ -105,6 +126,7 @@ function start(db: Db) {
     testConfig(join(dir, "data"), {
       auth: { tokens: { [TOKEN]: { user: username, name: displayName } } },
       telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
+      userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] } } },
       snapshots: { store: { kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "snapshots" } },
       providers: {
         leaky: {
@@ -141,6 +163,7 @@ beforeAll(async () => {
   setTelemetryKey(Buffer.alloc(32, 9));
   tracing = memoryTracing("hangar-broker");
   collector = await otlpCollector();
+  await userCluster();
   const db = testDb();
   // The first broker leaves the database open for the restart.
   broker = await start({ ...db, close: async () => {} });
@@ -187,6 +210,10 @@ beforeAll(async () => {
   broker = await start(db);
   await call("after-restart-provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes" } });
   await call("after-restart-template", "GET", `/v1/templates/${username}`);
+
+  // A user's own cluster: a 5xx whose message names its namespace and service account.
+  await call("user-cluster", "POST", "/v1/providers", { name: "own-cluster", kind: "kubernetes", apiServer: kubeUrl, namespace: environmentName, auth: { method: "token", token: kube.token } });
+  await call("user-cluster-create", "POST", "/v1/environments", { template: "default", provider: "own-cluster" });
   await broker.broker.metrics.refresh();
   metricsText = await (await fetch(`${broker.metricsUrl}/metrics`)).text();
 
@@ -218,6 +245,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await kube?.close();
   gateway?.kill("SIGKILL");
   await broker?.close();
   await tracing?.shutdown();
@@ -229,6 +257,9 @@ describe("leak test: secrets and personal data", () => {
   it("exercised every path (so a clean result means something)", async () => {
     expect(Object.keys(responses).length).toBeGreaterThanOrEqual(16);
     expect(responses["provider-error"]).toMatch(/^503/);
+    expect(responses["user-cluster"]).toMatch(/^201/);
+    expect(responses["user-cluster-create"]).toMatch(/^5\d\d/);
+    expect(brokerLogger.text()).toMatch(/kubernetes 500 on [A-Z]+ \/api\/v1\/namespaces\/\[name\]\//);
     expect(responses["create-notes-fails"]).toMatch(/^503/);
     expect(responses["create-notes"]).toMatch(/^202/);
     expect(responses["credential-db-error"]).toMatch(/^500/);
