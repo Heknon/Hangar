@@ -251,6 +251,19 @@ describe("broker over HTTP", () => {
     expect(broker.broker.jwksUrl).toBe("https://hangar.test/.well-known/jwks.json");
   });
 
+  it("hands environments the JWKS on the broker URL they reach, keeping the public issuer", async () => {
+    const broker = await startBroker(testConfig(tempDir(), { environmentBrokerUrl: "http://172.17.0.1:8080/" }), {
+      db: testDb(),
+      providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+      templates: testTemplates(),
+      policy: testPolicy(),
+      reaper: false,
+    });
+    running.push(broker);
+    expect(broker.broker.issuer).toBe("https://hangar.test");
+    expect(broker.broker.jwksUrl).toBe("http://172.17.0.1:8080/.well-known/jwks.json");
+  });
+
   it("reaps idle environments, and gateway activity keeps them alive", async () => {
     let clock = Date.now();
     const t = await setup({ now: () => clock, limits: { running: 5, total: 5 } });

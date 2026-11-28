@@ -1,4 +1,4 @@
-// Debian with git, as a non-root user
+// Debian with git, as a non-root user, running T3 Code
 {
   "image": "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
   "remoteUser": "dev",
@@ -6,6 +6,7 @@
     "hangar": {
       "schemaVersion": 1,
       "agents": ["claude-code", "codex", "opencode"],
+      "runtimes": ["t3-server"],
       "lifecycle": { "idleTimeout": "2h", "ttl": "14d" },
       "locked": []
     }

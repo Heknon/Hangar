@@ -45,8 +45,20 @@ entrypoint, as root when the backend allows it.
   bin/hangar-init       POSIX sh: exec "$HANGAR_HOME/bin/node" "$HANGAR_HOME/lib/init.mjs" "$@"
   lib/*.mjs             bundled init, bootstrap and materializer
   runtimes/<name>/runtime.json   RuntimeManifest, plus that runtime's files
-  agents/               agent CLIs, when the bundle was built with them
+  runtimes/t3-server/t3/         T3 Code's self-contained linux-x64 server
+  agents/               agent CLIs (Claude Code, Codex, OpenCode)
 ```
+
+**The bundle, not the image, provides T3 Code and the agents.** Images are the user's or the
+template's choice and cannot be relied on to carry Node, T3 Code or agent CLIs, so a plain
+`debian:bookworm-slim` must work. By default the build includes the `t3-server` runtime and every
+agent in `AGENT_PACKAGES` (npm installs, versions recorded in `manifest.json`; `--agents` narrows,
+`--no-agents` drops them). T3 Code comes from one of three sources, all recorded in `manifest.json`
+with the archive's sha256: `--t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, e.g. an
+air-gapped mirror; checked against a `SHA256SUMS` beside it when there is one), `--t3-from <checkout>`
+(runs that checkout's own `build-cli-archive.ts` for linux-x64, with its toolchain on PATH), or
+`--t3 <npm range>` (default `latest`: the GitHub release's archive, checked against its `SHA256SUMS`).
+`--no-t3` leaves the runtime out; the broker's `runtimes` must then not list it.
 
 **Inputs.** `hangar-init` waits for `/run/hangar/inputs.json` (or the path in `HANGAR_INPUTS`):
 
@@ -134,8 +146,12 @@ app's header then passes through untouched.
 
 **Identity upstream.** The gateway strips any client-sent `X-Hangar-*` headers, then sets
 `X-Hangar-Assertion: <the verified JWT>` and `X-Hangar-User: <sub>`. The broker hands the environment
-its issuer and JWKS URL (`assertion` in create/start, then in inputs), so an app inside can verify
-the assertion itself and trust the gateway's user without a shared secret. It reports activity to
+its issuer and JWKS URL (`assertion` in create/start, then in inputs; the JWKS is on
+`environmentBrokerUrl`, which environments can reach, while the issuer stays `publicUrl`), so an app
+inside can verify the assertion itself and trust the gateway's user without a shared secret. Init
+passes them to runtimes as `HANGAR_ENV_ID`, `HANGAR_OWNER`, `HANGAR_ASSERTION_ISSUER` and
+`HANGAR_ASSERTION_JWKS_URL`; T3 Code's `POST /api/auth/hangar` checks the assertion's issuer,
+audience (envId) and subject (owner) against them and returns a one-time pairing credential. It reports activity to
 the broker so the idle reaper knows the environment is in use (see the busy signal for work that
 continues after the client leaves).
 

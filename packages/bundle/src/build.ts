@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { GIT_CREDENTIAL_HELPER } from "./forge.ts";
@@ -142,19 +142,68 @@ async function officialNode(cacheDir: string): Promise<string> {
   return binary;
 }
 
-/**
- * The `t3` npm package is a launcher that downloads T3 Code's self-contained executable from the
- * GitHub release on first run. Fetch that executable now so the environment never downloads at runtime.
- */
-async function installT3(dir: string, range: string, cacheDir: string): Promise<string> {
-  npmInstall(dir, [`t3@${range}`]);
-  const { version } = readPackage(join(dir, "node_modules", "t3"));
-  const archive = `t3-${version}-linux-x64.tar.gz`;
-  const data = await downloadVerified(`https://github.com/pingdotgg/t3code/releases/download/v${version}`, "SHA256SUMS", archive, cacheDir);
-  const target = join(dir, "t3");
-  mkdirSync(target, { recursive: true });
-  execFileSync("tar", ["-xzf", "-", "-C", target, "--strip-components=1", "--no-same-owner"], { input: data });
-  return version;
+/** Where T3 Code's linux-x64 archive comes from. */
+export type T3Source =
+  /** A prebuilt `t3-<version>-linux-x64.tar.gz`, e.g. from an internal mirror. */
+  | { archive: string }
+  /** A T3 Code checkout, built with its own toolchain (Node, vp, cargo, patchelf) on PATH. */
+  | { from: string }
+  /** An npm range of the `t3` package; its GitHub release's archive is downloaded. */
+  | { range: string };
+
+export interface T3Archive {
+  version: string;
+  source: "archive" | "checkout" | "release";
+  sha256: string;
+  data: Buffer;
+}
+
+const T3_ARCHIVE_NAME = /^t3-(.+)-linux-x64\.tar\.gz$/;
+
+/** The archive's sha256 must match a SHA256SUMS beside it when there is one. */
+export function localT3Archive(path: string): Omit<T3Archive, "source"> {
+  const version = T3_ARCHIVE_NAME.exec(basename(path))?.[1];
+  if (!version) throw new Error(`${path} is not named t3-<version>-linux-x64.tar.gz`);
+  const data = readFileSync(path);
+  const sha256 = digest(data);
+  const sums = join(dirname(path), "SHA256SUMS");
+  if (existsSync(sums)) {
+    const listed = readFileSync(sums, "utf8").split(/\r?\n/).map((line) => /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line.trim())).find((m) => m?.[2] === basename(path))?.[1];
+    if (listed && listed.toLowerCase() !== sha256) throw new Error(`${path} does not match ${sums}`);
+  }
+  return { version, sha256, data };
+}
+
+/** Runs the checkout's own release steps for linux-x64 (see its release-desktop workflow). */
+function buildT3Checkout(checkout: string, cacheDir: string): string {
+  const run = (command: string, args: string[], env: NodeJS.ProcessEnv = {}) =>
+    execFileSync(command, args, { cwd: checkout, stdio: "inherit", env: { ...process.env, PATH: `${join(checkout, "node_modules", ".bin")}:${process.env.PATH}`, T3CODE_TELEMETRY_CHANNEL: "dev", ...env } });
+  const sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: checkout, encoding: "utf8" }).trim();
+  const version = `${readPackage(join(checkout, "apps", "server")).version}-dev.${sha}`;
+  const monitor = join(cacheDir, "t3-resource-monitor");
+  run("cargo", ["build", "--locked", "--release", "--manifest-path", "native/resource-monitor/Cargo.toml"], { CARGO_TARGET_DIR: join(monitor, "target") });
+  mkdirSync(join(monitor, "linux-x64"), { recursive: true });
+  copyFileSync(join(monitor, "target", "release", "t3-resource-monitor"), join(monitor, "linux-x64", "t3-resource-monitor"));
+  run("vp", ["run", "--filter", "t3", "build"]);
+  run("node", ["apps/server/scripts/cli.ts", "build-exe"]);
+  const out = join(cacheDir, "t3-from");
+  run("node", ["scripts/build-cli-archive.ts", "--platform", "linux", "--arch", "x64", "--version", version, "--resource-monitor-dir", monitor, "--output-dir", out]);
+  return join(out, `t3-${version}-linux-x64.tar.gz`);
+}
+
+/** The newest published `t3` matching `range`, and its release archive, checked against the release's SHA256SUMS. */
+async function releaseT3Archive(range: string, cacheDir: string): Promise<Omit<T3Archive, "source">> {
+  const listed = JSON.parse(execFileSync("npm", ["view", `t3@${range}`, "version", "--json"], { encoding: "utf8" })) as string | string[];
+  const version = Array.isArray(listed) ? listed.at(-1) : listed;
+  if (!version) throw new Error(`no published t3 matches ${range}`);
+  const data = await downloadVerified(`https://github.com/pingdotgg/t3code/releases/download/v${version}`, "SHA256SUMS", `t3-${version}-linux-x64.tar.gz`, cacheDir);
+  return { version, sha256: digest(data), data };
+}
+
+async function t3Archive(source: T3Source, cacheDir: string): Promise<T3Archive> {
+  if ("archive" in source) return { ...localT3Archive(source.archive), source: "archive" };
+  if ("from" in source) return { ...localT3Archive(buildT3Checkout(source.from, cacheDir)), source: "checkout" };
+  return { ...(await releaseT3Archive(source.range, cacheDir)), source: "release" };
 }
 
 /** gh and glab into `binDir`, from their pinned, verified linux-x64 release archives. */
@@ -175,20 +224,27 @@ async function installForgeClis(binDir: string, cacheDir: string): Promise<Recor
 export interface BuildOptions {
   /** Node binary to ship; default is the official build of the running version. */
   node?: string;
+  /** Agent CLIs, as `name` or `name@version`; default every one in AGENT_PACKAGES, `[]` for none. */
   agents?: string[];
-  t3?: string;
+  /** T3 Code's server (the t3-server runtime); default the latest release, `false` for none. */
+  t3?: T3Source | false;
   image?: boolean;
   /** gh and glab in tools/bin; on by default for image builds. */
   forgeClis?: boolean;
+  /** Where the bundle (`<outDir>/opt/hangar`) and its manifest go; default packages/bundle/dist. */
+  outDir?: string;
 }
 
 export async function buildBundle(options: BuildOptions = {}) {
-  const dist = join(packageRoot, "dist");
+  const dist = resolve(options.outDir ?? join(packageRoot, "dist"));
+  const cacheDir = join(packageRoot, "dist", ".cache");
   const root = join(dist, "opt", "hangar");
+  const t3 = options.t3 ?? { range: "latest" };
+  const agents = options.agents ?? Object.keys(AGENT_PACKAGES);
   rmSync(root, { recursive: true, force: true });
   for (const dir of ["bin", "lib", "runtimes"]) mkdirSync(join(root, dir), { recursive: true });
 
-  copyFileSync(options.node ?? (await officialNode(join(dist, ".cache"))), join(root, "bin", "node"));
+  copyFileSync(options.node ?? (await officialNode(cacheDir)), join(root, "bin", "node"));
   chmodSync(join(root, "bin", "node"), 0o755);
   writeFileSync(join(root, "bin", "hangar-init"), HANGAR_INIT, { mode: 0o755 });
   writeFileSync(join(root, "bin", "git-credential-hangar"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
@@ -207,14 +263,14 @@ export async function buildBundle(options: BuildOptions = {}) {
   await build({ ...common, entryPoints: [join(packageRoot, "src", "init.ts")], outfile: join(root, "lib", "init.mjs") });
   await build({ ...common, entryPoints: [join(packageRoot, "src", "pkg", "bin.ts")], outfile: join(root, "lib", "pkg.mjs") });
 
-  for (const name of ["agents", "echo", "sshd", ...(options.t3 ? ["t3-server"] : [])]) {
+  for (const name of ["agents", "echo", "sshd", ...(t3 ? ["t3-server"] : [])]) {
     cpSync(join(packageRoot, "runtimes", name), join(root, "runtimes", name), { recursive: true });
   }
   await build({ ...common, entryPoints: [join(packageRoot, "src", "echo-server.ts")], outfile: join(root, "runtimes", "echo", "server.mjs") });
 
   let agentVersions: Record<string, string> = {};
-  if (options.agents?.length) {
-    const specs = options.agents.map((agent) => {
+  if (agents.length) {
+    const specs = agents.map((agent) => {
       const [name, version] = agent.split(/@(?=[^@]*$)/);
       const pkg = AGENT_PACKAGES[name!];
       if (!pkg) throw new Error(`unknown agent ${name}; known: ${Object.keys(AGENT_PACKAGES).join(", ")}`);
@@ -224,15 +280,18 @@ export async function buildBundle(options: BuildOptions = {}) {
     agentVersions = writeShims(join(root, "agents"), specs.map((entry) => entry.pkg));
   }
 
-  const forgeClis = (options.forgeClis ?? options.image) ? await installForgeClis(join(root, "tools", "bin"), join(dist, ".cache")) : undefined;
+  const forgeClis = (options.forgeClis ?? options.image) ? await installForgeClis(join(root, "tools", "bin"), cacheDir) : undefined;
 
-  let t3Version: string | undefined;
-  if (options.t3) {
+  let t3Info: Omit<T3Archive, "data"> | undefined;
+  if (t3) {
+    const { data, ...info } = await t3Archive(t3, cacheDir);
+    t3Info = info;
     const dir = join(root, "runtimes", "t3-server");
-    t3Version = await installT3(dir, options.t3, join(dist, ".cache"));
+    mkdirSync(join(dir, "t3"), { recursive: true });
+    execFileSync("tar", ["-xzf", "-", "-C", join(dir, "t3"), "--strip-components=1", "--no-same-owner"], { input: data, maxBuffer: Infinity });
     const manifestPath = join(dir, "runtime.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    manifest.version = t3Version;
+    manifest.version = info.version;
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   }
 
@@ -243,7 +302,7 @@ export async function buildBundle(options: BuildOptions = {}) {
     node: process.version,
     libc: "glibc",
     agents: agentVersions,
-    ...(t3Version ? { t3: t3Version } : {}),
+    ...(t3Info ? { t3: t3Info } : {}),
     ...(forgeClis ? { tools: forgeClis } : {}),
     ...(options.image ? { image: "hangar-bundle:dev" } : {}),
   };
@@ -261,16 +320,36 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     options: {
       node: { type: "string" },
       agents: { type: "string" },
+      "no-agents": { type: "boolean" },
       t3: { type: "string" },
+      "t3-archive": { type: "string" },
+      "t3-from": { type: "string" },
+      "no-t3": { type: "boolean" },
+      out: { type: "string" },
       image: { type: "boolean", default: false },
       "forge-clis": { type: "boolean" },
       "no-forge-clis": { type: "boolean" },
     },
   });
+  const t3Flags = (["t3", "t3-archive", "t3-from", "no-t3"] as const).filter((flag) => values[flag] !== undefined);
+  if (t3Flags.length > 1) throw new Error(`pass one of --${t3Flags.join(", --")}`);
+  if (values.agents && values["no-agents"]) throw new Error("pass --agents or --no-agents, not both");
+  // pnpm runs this in packages/bundle; paths are relative to where the command was typed.
+  const path = (value: string) => resolve(process.env.INIT_CWD ?? process.cwd(), value);
+  const t3: T3Source | false | undefined = values["no-t3"]
+    ? false
+    : values["t3-archive"]
+      ? { archive: path(values["t3-archive"]) }
+      : values["t3-from"]
+        ? { from: path(values["t3-from"]) }
+        : values.t3
+          ? { range: values.t3 }
+          : undefined;
   const { root, manifest } = await buildBundle({
     ...(values.node ? { node: values.node } : {}),
-    ...(values.agents ? { agents: values.agents.split(",").map((agent) => agent.trim()).filter(Boolean) } : {}),
-    ...(values.t3 ? { t3: values.t3 } : {}),
+    ...(values["no-agents"] ? { agents: [] } : values.agents ? { agents: values.agents.split(",").map((agent) => agent.trim()).filter(Boolean) } : {}),
+    ...(t3 !== undefined ? { t3 } : {}),
+    ...(values.out ? { outDir: path(values.out) } : {}),
     image: values.image,
     ...(values["forge-clis"] || values["no-forge-clis"] ? { forgeClis: !!values["forge-clis"] && !values["no-forge-clis"] } : {}),
   });

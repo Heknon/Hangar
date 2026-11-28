@@ -146,7 +146,7 @@ const inputs = {
 
 describe.skipIf(!dockerOk)("bundle in Docker", () => {
   beforeAll(async () => {
-    await buildBundle({ forgeClis: true });
+    await buildBundle({ forgeClis: true, agents: [], t3: false });
   }, 300_000);
   afterAll(() => {
     for (const name of containers) spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });

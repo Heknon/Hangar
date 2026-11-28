@@ -188,8 +188,9 @@ export class Broker {
     return this.config.publicUrl;
   }
 
+  /** Where environments fetch the keys, so it is on the URL they can reach. */
   get jwksUrl(): string {
-    return `${this.config.publicUrl.replace(/\/$/, "")}/.well-known/jwks.json`;
+    return `${(this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, "")}/.well-known/jwks.json`;
   }
 
   close(): Promise<void> {

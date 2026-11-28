@@ -127,7 +127,7 @@ export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
 export const DEFAULT_RUNTIMES: RuntimeInfo[] = [
   { name: "echo", version: "0.1.0", kind: "ws", hidden: true },
   { name: "agents", version: "0.1.0", kind: "none", hidden: false },
-  { name: "t3-server", version: "0.0.40", kind: "ws", hidden: false },
+  { name: "t3-server", version: "0.1.13", kind: "ws", hidden: false },
   { name: "sshd", version: "0.1.0", kind: "ssh", hidden: false },
 ];
 
