@@ -1,5 +1,5 @@
 import pg from "pg";
-import { SpanKind, withSpan } from "@hangar/telemetry";
+import { SpanKind, SpanStatusCode, withSpan } from "@hangar/telemetry";
 
 export type Row = Record<string, unknown>;
 
@@ -78,12 +78,35 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
   };
 }
 
+/**
+ * A failed query as its span says it: the SQLSTATE and the constraint, never Postgres's message, whose
+ * details carry the row's values (`Key (owner, name)=(ada, thesis)`).
+ */
+export function postgresFailure(error: unknown): { code: string; message: string } {
+  const { code, constraint } = error as { code?: unknown; constraint?: unknown };
+  const sqlstate = typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : "unknown";
+  return { code: `postgres_${sqlstate}`, message: `postgres error ${sqlstate}${typeof constraint === "string" && /^[\w.]{1,63}$/.test(constraint) ? ` on ${constraint}` : ""}` };
+}
+
 /** A span per query and per transaction. The query text has placeholders, never values. */
 export function tracedDb(db: Db): Db {
   const traced = (q: Queryable): Queryable => ({
-    query<R extends Row = Row>(text: string, params?: unknown[]) {
+    async query<R extends Row = Row>(text: string, params?: unknown[]) {
       const operation = /^\s*(\w+)/.exec(text)?.[1]?.toUpperCase() ?? "QUERY";
-      return withSpan(`db ${operation}`, { kind: SpanKind.CLIENT, attributes: { "db.system.name": "postgresql", "db.operation.name": operation, "db.query.text": text.slice(0, 2000) } }, () => q.query<R>(text, params));
+      let failure: { error: unknown } | undefined;
+      const result = await withSpan(`db ${operation}`, { kind: SpanKind.CLIENT, attributes: { "db.system.name": "postgresql", "db.operation.name": operation, "db.query.text": text.slice(0, 2000) } }, async (span) => {
+        try {
+          return await q.query<R>(text, params);
+        } catch (error) {
+          const { code, message } = postgresFailure(error);
+          span.setStatus({ code: SpanStatusCode.ERROR, message });
+          span.setAttribute("error.type", code);
+          failure = { error };
+          return undefined;
+        }
+      });
+      if (failure) throw failure.error;
+      return result!;
     },
   });
   return {

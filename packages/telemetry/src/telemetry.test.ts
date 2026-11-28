@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { addContext, currentContext, withContext } from "./context.ts";
+import { addContext, addPersonal, addSecrets, currentContext, withContext } from "./context.ts";
 import { createLogger } from "./logger.ts";
 import { createMetrics } from "./metrics.ts";
 import { forgetSecrets, pseudonym } from "./redact.ts";
@@ -131,7 +131,7 @@ describe("tracing", () => {
     const tracing = memoryTracing();
     try {
       await withSpan("outer", {}, () => withoutTracing(() => withSpan("inner", {}, () => undefined)));
-      expect(tracing.spans().map((span) => span.name)).toEqual(["outer"]);
+      expect((await tracing.spans()).map((span) => span.name)).toEqual(["outer"]);
     } finally {
       await tracing.shutdown();
     }
@@ -141,7 +141,7 @@ describe("tracing", () => {
     const tracing = memoryTracing();
     try {
       await withSpan("again", { links: linkTo({ traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" }) }, () => undefined);
-      const [span] = tracing.spans();
+      const [span] = (await tracing.spans());
       expect(span!.parentSpanContext).toBeUndefined();
       expect(span!.links[0]!.context.traceId).toBe("0af7651916cd43dd8448eb211c80319c");
     } finally {
@@ -158,7 +158,7 @@ describe("tracing", () => {
       });
       expect(env.TRACEPARENT).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
       await withSpan("child", { parent: contextFromCarrier(carrierFromEnv(env)) }, () => undefined);
-      const [parent, child] = tracing.spans();
+      const [parent, child] = (await tracing.spans());
       expect(child!.spanContext().traceId).toBe(parent!.spanContext().traceId);
       expect(child!.parentSpanContext?.spanId).toBe(parent!.spanContext().spanId);
       expect(contextFromCarrier({ traceparent: "garbage" })).toBeDefined();
@@ -174,9 +174,61 @@ describe("tracing", () => {
         span.addEvent("progress", { path: LEAK_PERSONAL.homePath, secret: LEAK_SECRETS.secretValue });
         throw new Error(`denied for ${LEAK_PERSONAL.email} (${LEAK_SECRETS.personalToken})`);
       }).catch(() => undefined);
-      expect(findLeaks(tracing.text())).toEqual([]);
-      expect(tracing.spans()[0]!.attributes["hangar.user_id"]).toBe(pseudonym(LEAK_PERSONAL.username));
-      expect(tracing.spans()[0]!.status.code).toBe(2);
+      expect(findLeaks((await tracing.text()))).toEqual([]);
+      expect((await tracing.spans())[0]!.attributes["hangar.user_id"]).toBe(pseudonym(LEAK_PERSONAL.username));
+      expect((await tracing.spans())[0]!.status.code).toBe(2);
+    } finally {
+      await tracing.shutdown();
+    }
+  });
+
+  it("scrubs a call's own secrets and names out of its spans, though the batch is exported after the call", async () => {
+    const tracing = memoryTracing();
+    try {
+      await withContext({}, async () => {
+        addSecrets([LEAK_SECRETS.secretValue]);
+        addPersonal([LEAK_PERSONAL.displayName, LEAK_PERSONAL.environmentName]);
+        await withSpan(`GET ${LEAK_PERSONAL.environmentName}`, {}, () => {
+          throw new Error(`${LEAK_PERSONAL.displayName} saw ${LEAK_SECRETS.secretValue}`);
+        }).catch(() => undefined);
+        // A span that ends outside the call (a socket's close) still uses the call's scope from its start.
+        const later = trace.getTracer("t").startSpan(`later ${LEAK_PERSONAL.environmentName}`);
+        setTimeout(() => withContext({}, () => later.end()), 5);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const text = await tracing.text();
+      expect(findLeaks(text, { secretValue: LEAK_SECRETS.secretValue, displayName: LEAK_PERSONAL.displayName, environmentName: LEAK_PERSONAL.environmentName })).toEqual([]);
+      expect((await tracing.spans()).map((span) => span.name)).toEqual(["GET [name]", "later [name]"]);
+    } finally {
+      await tracing.shutdown();
+    }
+  });
+
+  it("never takes or sends tracestate", async () => {
+    const tracing = memoryTracing();
+    try {
+      const parent = contextFromCarrier({ traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", tracestate: "usr=adalovelace,mail=ada" });
+      let carrier = {};
+      await withSpan("child", { parent }, () => {
+        carrier = { ...currentCarrier(), ...carrierEnv() };
+      });
+      expect(JSON.stringify(carrier)).not.toContain("adalovelace");
+      expect(Object.keys(carrier).sort()).toEqual(["TRACEPARENT", "traceparent"]);
+      expect(await tracing.text()).not.toContain("adalovelace");
+    } finally {
+      await tracing.shutdown();
+    }
+  });
+
+  it("propagates a not-sampled context where tracing is suppressed, and a provider records no root for an untraced call", async () => {
+    const tracing = memoryTracing("hangar-provider-test", { rootSampled: false });
+    try {
+      let carrier: { traceparent?: string } = {};
+      await withSpan("outer", {}, () => withoutTracing(() => (carrier = currentCarrier())));
+      expect(carrier.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-00$/);
+      await withSpan("from a poll", { parent: contextFromCarrier(carrier) }, () => undefined);
+      await withSpan("no context at all", {}, () => undefined);
+      expect((await tracing.spans()).map((span) => span.name)).toEqual([]);
     } finally {
       await tracing.shutdown();
     }

@@ -184,7 +184,7 @@ afterAll(async () => {
 });
 
 describe("leak test: secrets and personal data", () => {
-  it("exercised every path (so a clean result means something)", () => {
+  it("exercised every path (so a clean result means something)", async () => {
     expect(Object.keys(responses).length).toBeGreaterThanOrEqual(16);
     expect(responses["provider-error"]).toMatch(/^503/);
     expect(responses["after-restart-provider-error"]).toMatch(/^503/);
@@ -194,18 +194,18 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).toContain("Recovery skipped an environment");
     expect(readFileSync(providerLog, "utf8")).toContain("Status failed");
     expect(gatewayLines.join("\n")).toContain("Gateway rejected a token");
-    expect(tracing.spans().length).toBeGreaterThan(20);
+    expect((await tracing.spans()).length).toBeGreaterThan(20);
     expect(collector.spans.some((span) => span.service === "hangar-provider-leaky")).toBe(true);
     expect(collector.spans.some((span) => span.service === "hangar-gateway")).toBe(true);
     expect(brokerLogger.text()).toContain(pseudonym(username));
   });
 
-  it("lets no secret or personal data out of any log, span or metric, and no secret out of an API response", () => {
+  it("lets no secret or personal data out of any log, span or metric, and no secret out of an API response", async () => {
     const telemetry = {
       "broker logs": brokerLogger.text(),
       "gateway logs": gatewayLines.join("\n"),
       "provider logs": readFileSync(providerLog, "utf8"),
-      "broker spans": tracing.text(),
+      "broker spans": (await tracing.text()),
       "exported spans (provider, gateway)": collector.bodies.map((entry) => entry.body).join("\n"),
       "broker metrics": metricsText,
     };

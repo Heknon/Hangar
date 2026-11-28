@@ -51,9 +51,9 @@ export function createProviderHandler(provider: Provider, options: HttpProviderO
       return;
     }
     const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
+    // Only the traceparent: a client's tracestate is data it chose, and never travels on.
     const traceparent = header("traceparent");
-    const tracestate = header("tracestate");
-    const caller = contextFromCarrier({ ...(traceparent ? { traceparent } : {}), ...(tracestate ? { tracestate } : {}) });
+    const caller = contextFromCarrier(traceparent ? { traceparent } : undefined);
     const response = await context.with(caller, () => dispatch(provider, match[1]!, body));
     sendJson(res, isErrorResponse(response) ? HangarError.from(response.error).httpStatus : 200, response);
   };
@@ -85,11 +85,28 @@ function streamEvents(provider: Provider, envId: string, req: IncomingMessage, r
   void tick();
 }
 
-/** Serves a provider over HTTP. It exports spans when OTEL_EXPORTER_OTLP_ENDPOINT is set, like the CLI transport. */
+/** How long a served provider spends sending its last spans when it closes or is told to stop. */
+const SERVE_FLUSH_MS = 1000;
+
+/**
+ * Serves a provider over HTTP. It exports spans when OTEL_EXPORTER_OTLP_ENDPOINT is set, like the CLI
+ * transport, and records nothing for a call that arrives without trace context. On SIGTERM it sends
+ * what it has (for at most a second) and closes. Closing shuts down only the tracing it started.
+ */
 export async function serveProvider(provider: Provider, port: number, options: HttpProviderOptions = {}, host = "127.0.0.1"): Promise<Server> {
-  const tracing = await initTracing({ service: `hangar-provider-${provider.name}` });
+  const tracing = await initTracing({ service: `hangar-provider-${provider.name}`, rootSampled: false });
   const handler = createProviderHandler(provider, options);
   const server = createServer((req, res) => void handler(req, res));
-  server.once("close", () => void tracing.shutdown(1000));
+  const onTerm = () => {
+    void tracing.flush(SERVE_FLUSH_MS).finally(() => {
+      server.close();
+      process.exit(0);
+    });
+  };
+  if (tracing.enabled) process.once("SIGTERM", onTerm);
+  server.once("close", () => {
+    process.off("SIGTERM", onTerm);
+    void tracing.shutdown(SERVE_FLUSH_MS);
+  });
   return new Promise((resolve) => server.listen(port, host, () => resolve(server)));
 }

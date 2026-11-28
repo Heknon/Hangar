@@ -210,9 +210,9 @@ export function createGateway(options: GatewayOptions): Gateway {
    */
   const traced = (req: IncomingMessage, kind: "http" | "websocket", fn: (call: Call) => Promise<void>) => {
     const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
+    // Only the traceparent: a client's tracestate is data it chose, and never travels on.
     const traceparent = header("traceparent");
-    const tracestate = header("tracestate");
-    const caller = contextFromCarrier({ ...(traceparent ? { traceparent } : {}), ...(tracestate ? { tracestate } : {}) });
+    const caller = contextFromCarrier(traceparent ? { traceparent } : undefined);
     const started = performance.now();
     return context.with(caller, () =>
       withContext({}, () =>

@@ -37,7 +37,9 @@ export function readyStatus(report: BootstrapReport): { state: "ready"; phase?: 
  */
 export function inputsTelemetry(requested: EnvironmentTelemetry | undefined): EnvironmentTelemetry | undefined {
   const own = currentCarrier();
-  const merged = { ...requested, ...(own.traceparent ? { traceparent: own.traceparent, ...(own.tracestate ? { tracestate: own.tracestate } : {}) } : {}) };
+  // Never a tracestate: the bootstrap gets only the trace to continue and where to send it.
+  const { tracestate: _ignored, ...kept } = requested ?? {};
+  const merged = { ...kept, ...(own.traceparent ? { traceparent: own.traceparent } : {}) };
   return Object.keys(merged).length ? merged : undefined;
 }
 

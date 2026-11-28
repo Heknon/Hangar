@@ -472,9 +472,9 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       res.setHeader("x-request-id", requestId);
       const chosen = [...pathNames(requestUrl(req).pathname), typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined];
       const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
+      // Only the traceparent: a client's tracestate is data it chose, and never travels on.
       const traceparent = header("traceparent");
-      const tracestate = header("tracestate");
-      const caller = contextFromCarrier({ ...(traceparent ? { traceparent } : {}), ...(tracestate ? { tracestate } : {}) });
+      const caller = contextFromCarrier(traceparent ? { traceparent } : undefined);
       const started = performance.now();
       // "close" fires for every response, including event streams the client hangs up on.
       res.once("close", () => {

@@ -304,7 +304,7 @@ describe("gateway", () => {
       const { socket } = await wsOpen(`${gateway.url.replace("http", "ws")}/e/env-abc/echo/?hangar_token=${await mint()}`, { traceparent });
       socket.close();
       expect((await get("/e/env-abc/echo/x", { traceparent })).status).toBe(401);
-      const spans = tracing.spans();
+      const spans = (await tracing.spans());
       const [http, rejected] = spans.filter((span) => span.name === "gateway http") as [ReadableSpan, ReadableSpan];
       const ws = spans.find((span) => span.name === "gateway websocket")!;
       for (const span of [http, ws, rejected]) expect(span.parentSpanContext?.spanId).toBe("00f067aa0ba902b7");

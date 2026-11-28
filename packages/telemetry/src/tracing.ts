@@ -1,10 +1,11 @@
 import { context, propagation, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Link, type Span } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { suppressTracing, W3CTraceContextPropagator } from "@opentelemetry/core";
+import { randomBytes } from "node:crypto";
+import { isTracingSuppressed, suppressTracing, W3CTraceContextPropagator } from "@opentelemetry/core";
 import { withContext } from "./context.ts";
-import { redactSecrets } from "./redact.ts";
+import { redactSecrets, scrubText } from "./redact.ts";
 
-export { SpanKind, type Span, type Attributes, type Link };
+export { SpanKind, SpanStatusCode, type Span, type Attributes, type Link };
 
 /** Hangar's version, reported as `service.version` and in every log line. */
 export const HANGAR_VERSION = "0.1.0";
@@ -32,6 +33,11 @@ export interface TracingOptions {
   exportTimeoutMs?: number;
   /** Headers for the exporter; only these when given (the bundle never sends what the image's env holds). */
   headers?: Record<string, string>;
+  /**
+   * Whether a span with no parent is recorded (default true). Providers pass false: a call that arrives
+   * without trace context is one the broker chose not to trace (an event-stream poll), so it starts no trace.
+   */
+  rootSampled?: boolean;
 }
 
 export interface Tracing {
@@ -153,38 +159,48 @@ export function traceMethods<T extends object>(target: T, prefix: string, method
   return target;
 }
 
-/** Marks a span failed, with the error's code when it has one. */
+/** Marks a span failed, with the error's code when it has one. The message is scrubbed now, in the call's context. */
 export function failSpan(span: Span, error: unknown): void {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = scrubText(error instanceof Error ? error.message : String(error));
   const code = (error as { code?: unknown } | undefined)?.code;
   span.setStatus({ code: SpanStatusCode.ERROR, message });
   span.setAttribute("error.type", typeof code === "string" ? code : error instanceof Error ? error.name : "error");
 }
 
+/**
+ * W3C trace context. `tracestate` is never sent or taken: it is vendor data a client chose, and could
+ * carry anything (`usr=ada`) into every process the trace reaches.
+ */
 export interface TraceCarrier {
   traceparent?: string;
   tracestate?: string;
 }
 
-/** The active trace context as W3C headers; empty when there is no valid span (tracing off, no incoming parent). */
+/**
+ * The active trace context as W3C headers; empty when there is no valid span (tracing off, no incoming
+ * parent). Where tracing is suppressed (an event-stream poll) it is a not-sampled traceparent, so the
+ * process called records nothing instead of starting a trace of its own.
+ */
 export function currentCarrier(ctx: Context = context.active()): TraceCarrier {
+  if (isTracingSuppressed(ctx)) {
+    const span = trace.getSpanContext(ctx);
+    const traceId = span && trace.isSpanContextValid(span) ? span.traceId : randomBytes(16).toString("hex");
+    return { traceparent: `00-${traceId}-${randomBytes(8).toString("hex")}-00` };
+  }
   const carrier: Record<string, string> = {};
   propagation.inject(ctx, carrier);
-  return {
-    ...(carrier.traceparent ? { traceparent: carrier.traceparent } : {}),
-    ...(carrier.tracestate ? { tracestate: carrier.tracestate } : {}),
-  };
+  return carrier.traceparent ? { traceparent: carrier.traceparent } : {};
 }
 
-/** `headers` plus the active trace context's `traceparent` and `tracestate`, for an outgoing HTTP request. */
+/** `headers` plus the active trace context's `traceparent`, for an outgoing HTTP request. */
 export function injectHeaders(headers: Record<string, string>): Record<string, string> {
   return { ...headers, ...currentCarrier() };
 }
 
-/** The context a W3C carrier describes (HTTP headers, the TRACEPARENT env var, inputs.json). Invalid values are ignored. */
+/** The context a W3C carrier describes (HTTP headers, the TRACEPARENT env var, inputs.json). Invalid values, and any tracestate, are ignored. */
 export function contextFromCarrier(carrier: TraceCarrier | undefined, base: Context = ROOT_CONTEXT): Context {
   if (typeof carrier?.traceparent !== "string" || carrier.traceparent.length > 128) return base;
-  return propagation.extract(base, { traceparent: carrier.traceparent, ...(typeof carrier.tracestate === "string" && carrier.tracestate.length <= 512 ? { tracestate: carrier.tracestate } : {}) });
+  return propagation.extract(base, { traceparent: carrier.traceparent });
 }
 
 /** A link to the span a carrier names (a previous boot's trace), or none. */
@@ -193,16 +209,13 @@ export function linkTo(carrier: TraceCarrier | undefined): Link[] {
   return span && trace.isSpanContextValid(span) ? [{ context: span }] : [];
 }
 
-/** The W3C env vars (`TRACEPARENT`, `TRACESTATE`) a child process reads its parent from. */
+/** The W3C env var (`TRACEPARENT`) a child process reads its parent from. */
 export function carrierEnv(carrier: TraceCarrier = currentCarrier()): Record<string, string> {
-  return {
-    ...(carrier.traceparent ? { TRACEPARENT: carrier.traceparent } : {}),
-    ...(carrier.tracestate ? { TRACESTATE: carrier.tracestate } : {}),
-  };
+  return carrier.traceparent ? { TRACEPARENT: carrier.traceparent } : {};
 }
 
 export function carrierFromEnv(env: NodeJS.ProcessEnv = process.env): TraceCarrier {
-  return { ...(env.TRACEPARENT ? { traceparent: env.TRACEPARENT } : {}), ...(env.TRACESTATE ? { tracestate: env.TRACESTATE } : {}) };
+  return env.TRACEPARENT ? { traceparent: env.TRACEPARENT } : {};
 }
 
 /** The ids of the active span, for log lines. */

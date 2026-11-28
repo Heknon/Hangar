@@ -329,7 +329,7 @@ describe("docker provider with a fake runner", () => {
       const { envId } = await client.call("create", { ...createRequest, telemetry });
       const written = inputs().telemetry;
       expect(written.otlpEndpoint).toBe(telemetry.otlpEndpoint);
-      const create = tracing.spans().find((span) => span.name === "docker create")!;
+      const create = (await tracing.spans()).find((span) => span.name === "serve create")!;
       expect(written.traceparent).toBe(`00-${create.spanContext().traceId}-${create.spanContext().spanId}-01`);
       await client.call("stop", { envId });
       await tracing.shutdown();

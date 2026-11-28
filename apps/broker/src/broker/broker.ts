@@ -1209,7 +1209,7 @@ export class Broker {
   }
 
   /** The trace an environment's bootstrap continues, and where it reports (`telemetry.environmentEndpoint`). */
-  #telemetry(): { telemetry?: { traceparent?: string; tracestate?: string; otlpEndpoint?: string } } {
+  #telemetry(): { telemetry?: { traceparent?: string; otlpEndpoint?: string } } {
     const endpoint = this.config.telemetry.environmentEndpoint;
     const telemetry = { ...currentCarrier(), ...(endpoint ? { otlpEndpoint: endpoint } : {}) };
     return Object.keys(telemetry).length ? { telemetry } : {};

@@ -92,24 +92,31 @@ export function capturingLogger(service = "hangar-test"): Logger & { lines: stri
 
 export interface MemoryTracing extends Tracing {
   exporter: InMemorySpanExporter;
-  /** Finished spans, as exported (so after scrubbing). */
-  spans(): ReadableSpan[];
+  /** Finished spans, as exported (so after scrubbing), once the batch has been flushed. */
+  spans(): Promise<ReadableSpan[]>;
   /** Every exported span as JSON, for leak checks. */
-  text(): string;
+  text(): Promise<string>;
 }
 
-/** Tracing into memory, through the same scrubbing exporter as production. Shut it down after the test. */
-export function memoryTracing(service = "hangar-test"): MemoryTracing {
+/**
+ * Tracing into memory on the production path: spans are scrubbed when they end and exported in
+ * batches on a timer, outside the call that made them. Read them with `await spans()`, which flushes.
+ * Shut it down after the test.
+ */
+export function memoryTracing(service = "hangar-test", options: { rootSampled?: boolean } = {}): MemoryTracing {
   const exporter = new InMemorySpanExporter();
-  const tracing = registerTracing({ service }, undefined, exporter);
-  const spans = () => exporter.getFinishedSpans();
+  const tracing = registerTracing({ service, ...options }, undefined, exporter, { scheduledDelayMillis: 20 });
+  const spans = async () => {
+    await tracing.flush(5000);
+    return exporter.getFinishedSpans();
+  };
   return {
     ...tracing,
     exporter,
     spans,
-    text: () =>
+    text: async () =>
       JSON.stringify(
-        spans().map((span) => ({ name: span.name, attributes: span.attributes, events: span.events, status: span.status, resource: span.resource.attributes })),
+        (await spans()).map((span) => ({ name: span.name, attributes: span.attributes, events: span.events, status: span.status, links: span.links, resource: span.resource.attributes })),
       ),
   };
 }

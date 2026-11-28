@@ -151,7 +151,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     const { envId, spans, one, descends } = await traced("docker", "5bf92f3577b34da6a3ce929d0e0e4736", "10f067aa0ba902b7");
     const api = one("hangar-broker", "POST /v1/environments");
     const call = one("hangar-broker", "provider create");
-    const provider = one("hangar-provider-docker", "docker create");
+    const provider = one("hangar-provider-docker", "serve create");
     const bootstrap = one("hangar-bundle", "bootstrap");
     expect(api.parentSpanId).toBe("10f067aa0ba902b7");
     expect(descends(call, api)).toBe(true);
@@ -169,7 +169,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     const { one, descends } = await traced("docker-http", "6cf92f3577b34da6a3ce929d0e0e4736", "20f067aa0ba902b7");
     const api = one("hangar-broker", "POST /v1/environments");
     const call = one("hangar-broker", "provider create");
-    const provider = one("hangar-provider-docker", "docker create");
+    const provider = one("hangar-provider-docker", "serve create");
     const bootstrap = one("hangar-bundle", "bootstrap");
     expect(descends(call, api)).toBe(true);
     expect(call.attributes["hangar.provider.transport"]).toBe("http");

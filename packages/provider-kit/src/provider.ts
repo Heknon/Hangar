@@ -52,7 +52,8 @@ export function dispatch(provider: ProviderHandlers & { name?: string }, verb: s
     // Its owner and labels are names people chose: they stay out of this call's telemetry, even inside an error.
     const labels = raw.labels && typeof raw.labels === "object" ? Object.values(raw.labels as Record<string, unknown>) : [];
     addPersonal([raw.owner, ...labels].filter((value): value is string => typeof value === "string"));
-    return withSpan(`${provider.name ?? "provider"} ${verb}`, { attributes: { "hangar.verb": verb, ...(envId ? { "hangar.env_id": envId } : {}), ...(zoneId ? { "hangar.zone_id": zoneId } : {}) } }, (span) =>
+    // The span's name is fixed text: never a name a user chose, nor a verb a caller made up.
+    return withSpan(`serve ${isVerb(verb) ? verb : "unknown"}`, { attributes: { "hangar.verb": verb, ...(envId ? { "hangar.env_id": envId } : {}), ...(zoneId ? { "hangar.zone_id": zoneId } : {}) } }, (span) =>
       handle(provider, verb, raw).then((response) => {
         if (isErrorResponse(response)) span.setAttribute("error.type", response.error.code);
         return response;

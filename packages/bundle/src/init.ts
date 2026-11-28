@@ -114,7 +114,7 @@ async function stepMetrics(endpoint: string | undefined) {
 
 /** The trace this boot continues: the inputs' on the first boot; a later boot (a restarted container) starts its own, linked to it. */
 function traceOf(inputs: Inputs) {
-  const carrier = inputs.telemetry?.traceparent ? { traceparent: inputs.telemetry.traceparent, ...(inputs.telemetry.tracestate ? { tracestate: inputs.telemetry.tracestate } : {}) } : undefined;
+  const carrier = inputs.telemetry?.traceparent ? { traceparent: inputs.telemetry.traceparent } : undefined;
   if (!carrier) return {};
   let used: string | undefined;
   try {

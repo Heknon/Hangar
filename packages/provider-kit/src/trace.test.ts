@@ -36,7 +36,7 @@ describe("trace context across provider transports", () => {
     const script = 'process.stdout.write(JSON.stringify({ error: { code: "internal", message: "tp=" + (process.env.TRACEPARENT ?? "none"), retryable: false } }))';
     const client = cliClient([process.execPath, "-e", script], { env: { ...process.env, TRACEPARENT: "00-11111111111111111111111111111111-2222222222222222-01" } });
     const message = await withSpan("api", {}, () => client.call("status", { envId: "env-1" }).catch((error: Error) => error.message));
-    const [call, api] = tracing.spans();
+    const [call, api] = (await tracing.spans());
     expect(call!.name).toBe("provider status");
     expect(message).toBe(`tp=00-${api!.spanContext().traceId}-${call!.spanContext().spanId}-01`);
   });
@@ -49,8 +49,8 @@ describe("trace context across provider transports", () => {
     } finally {
       server.close();
     }
-    const byName = Object.fromEntries(tracing.spans().map((span) => [span.name, span]));
-    const [api, call, handler] = [byName.api!, byName["provider status"]!, byName["stub status"]!];
+    const byName = Object.fromEntries((await tracing.spans()).map((span) => [span.name, span]));
+    const [api, call, handler] = [byName.api!, byName["provider status"]!, byName["serve status"]!];
     expect(new Set([api, call, handler].map((span) => span.spanContext().traceId)).size).toBe(1);
     expect(call.parentSpanContext?.spanId).toBe(api.spanContext().spanId);
     expect(handler.parentSpanContext?.spanId).toBe(call.spanContext().spanId);
@@ -59,8 +59,8 @@ describe("trace context across provider transports", () => {
 
   it("nests an in-process provider's span under the call", async () => {
     await inProcessClient(provider).call("status", { envId: "env-2" });
-    const [handler, call] = tracing.spans();
-    expect(handler!.name).toBe("stub status");
+    const [handler, call] = (await tracing.spans());
+    expect(handler!.name).toBe("serve status");
     expect(handler!.parentSpanContext?.spanId).toBe(call!.spanContext().spanId);
   });
 
