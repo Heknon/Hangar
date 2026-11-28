@@ -19,6 +19,7 @@ import { parseSize } from "@hangar/core";
 import { bootstrapProblem, boundDiagnostics, defineProvider, latest, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
+import { composeZoneHandlers } from "./zones.ts";
 
 export * from "./config.ts";
 export * from "./runner.ts";
@@ -520,7 +521,10 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       connectKinds: ["ws"],
       maxResources: {},
       persistentDisk: true,
+      ...(config.zones ? { zoneKinds: ["compose" as const], zoneTargets: ["dynamic" as const] } : {}),
     }),
+
+    ...(config.zones ? composeZoneHandlers({ run, prefix: config.namePrefix, containerName: (envId) => containerName(config.namePrefix, envId), now: Date.now }) : {}),
 
     create: async (request) => {
       const { requestId, owner, spec } = request;

@@ -19,6 +19,17 @@ interface ZoneRecord {
   handle: string;
   size: ZoneSize;
   deleted?: boolean;
+  apps?: Record<string, { objects: { kind: string; name: string }[]; deployedAt: string }>;
+}
+
+/** Just enough of a manifest to list what it holds: each document's kind and name (or each compose service). */
+function manifestObjects(manifest: string): { kind: string; name: string }[] {
+  const services = /^services:\s*$/m.test(manifest) ? [...manifest.matchAll(/^ {2}([A-Za-z0-9_-]+):/gm)].map((m) => ({ kind: "Service", name: m[1]! })) : [];
+  if (services.length) return services;
+  return manifest
+    .split(/^---\s*$/m)
+    .map((doc) => ({ kind: /^kind:\s*(\S+)/m.exec(doc)?.[1], name: /^\s+name:\s*(\S+)/m.exec(doc)?.[1] ?? /name:\s*([\w.-]+)/.exec(doc)?.[1] }))
+    .filter((o): o is { kind: string; name: string } => !!o.kind && !!o.name);
 }
 
 interface Store {
@@ -123,14 +134,49 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     zoneDelete: ({ zoneId }) => {
       const store = load();
       const zone = store.zones?.[zoneId];
-      if (zone) zone.deleted = true;
+      const removed = Object.keys(zone?.apps ?? {}).sort();
+      if (zone) {
+        zone.deleted = true;
+        zone.apps = {};
+      }
       save(store);
-      return { state: "deleted" as const };
+      return { state: "deleted" as const, removed };
     },
     zoneStatus: ({ zoneId }) => {
       const zone = load().zones?.[zoneId];
       if (!zone || zone.deleted) return { zoneId, state: "deleted" as const };
       return { zoneId, state: "ready" as const, handle: zone.handle };
+    },
+    zoneDeploy: ({ zoneId, app, manifest }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      const objects = manifestObjects(manifest);
+      if (!objects.length) throw new HangarError("invalid_spec", "the manifest has no objects", { path: "manifest" });
+      (zone.apps ??= {})[app] = { objects, deployedAt: new Date(now()).toISOString() };
+      save(store);
+      return { name: app, state: "ready" as const, objects: objects.map((o) => ({ ...o, ready: true, status: "ready" })), deployedAt: zone.apps[app]!.deployedAt };
+    },
+    zoneApps: ({ zoneId }) => {
+      const zone = load().zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      return {
+        items: Object.entries(zone.apps ?? {})
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, app]) => ({ name, state: "ready" as const, objects: app.objects.map((o) => ({ ...o, ready: true, status: "ready" })), deployedAt: app.deployedAt })),
+      };
+    },
+    zoneRemoveApp: ({ zoneId, app }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      const removed = (zone?.apps?.[app]?.objects ?? []).map((o) => `${o.kind}/${o.name}`);
+      if (zone?.apps) delete zone.apps[app];
+      save(store);
+      return { removed };
+    },
+    zoneLogs: ({ zoneId, app }) => {
+      const zone = load().zones?.[zoneId];
+      return { sources: (zone?.apps?.[app]?.objects ?? []).map((o) => ({ source: `${o.kind}/${o.name}`, lines: [`${o.name} started`, `${o.name} listening`] })) };
     },
     zoneCredentials: ({ zoneId }) => {
       const zone = load().zones?.[zoneId];

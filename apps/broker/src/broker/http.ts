@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
+import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
@@ -53,6 +54,8 @@ const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|resume)|
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
+/** A zone's apps, the same for an environment's credential and for its owner. */
+const APP_ROUTE = /^\/v1\/(?:environment|environments\/([^/:]+))\/zones\/(z-[a-z0-9]+)\/apps(?:\/([a-z0-9-]+)(\/logs)?)?$/;
 const USER_ZONE_ROUTE = /^\/v1\/environments\/([^/:]+)\/zones(?:\/(z-[a-z0-9]+))?$/;
 const ZONE_REQUEST_ROUTE = /^\/v1\/zone-requests(?:\/([^/:]+):(approve|deny))?$/;
 const CREDENTIAL_ROUTE = /^\/v1\/me\/credentials\/([^/]+)$/;
@@ -76,6 +79,14 @@ const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") ||
 /** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
 export function createBrokerHandler(broker: Broker, options: HttpOptions) {
   const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const appRoutes = async (zones: Broker["zones"], env: EnvRow, zoneId: string, app: string | undefined, logs: string | undefined, actor: string) => {
+      const method = req.method ?? "GET";
+      if (!app && method === "GET") return sendJson(res, 200, { items: await zones.apps(env, zoneId) });
+      if (!app && method === "POST") return sendJson(res, 200, await zones.deploy(env, zoneId, await readJson(req), actor));
+      if (app && logs && method === "GET") return sendJson(res, 200, await zones.logs(env, zoneId, app, Number(new URL(req.url ?? "/", "http://x").searchParams.get("tail") ?? 200)));
+      if (app && !logs && method === "DELETE") return sendJson(res, 200, await zones.removeApp(env, zoneId, app, actor));
+      throw new HangarError("not_found", `no route ${method} ${req.url}`);
+    };
     const url = new URL(req.url ?? "/", "http://broker");
     const path = url.pathname;
     const method = req.method ?? "GET";
@@ -106,6 +117,11 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         res.writeHead(200, { "content-type": "application/gzip", "content-length": String(archive.length), "cache-control": "no-store" });
         return void res.end(archive);
       }
+    }
+    const appRoute = APP_ROUTE.exec(path);
+    if (appRoute && !appRoute[1]) {
+      const { env, zones } = await broker.environmentZones(req.headers.authorization);
+      return appRoutes(zones, env, appRoute[2]!, appRoute[3], appRoute[4], `env:${env.envId}`);
     }
     const envZone = ENV_ZONE_ROUTE.exec(path);
     if (envZone) {
@@ -237,6 +253,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
         return sendJson(res, 200, await broker.delete(user, envId, keepDisk));
       }
+    }
+    if (appRoute && appRoute[1]) {
+      const env = await broker.zoneEnvForUser(user, decodeURIComponent(appRoute[1]));
+      return appRoutes(broker.zones, env, appRoute[2]!, appRoute[3], appRoute[4], user.id);
     }
     const userZone = USER_ZONE_ROUTE.exec(path);
     if (userZone) {

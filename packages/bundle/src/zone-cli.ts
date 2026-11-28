@@ -11,14 +11,24 @@ import { parseArgs } from "node:util";
 
 const USAGE = `usage: hangar-zone <command> [options]
 
+Deploy into a zone through Hangar, and Hangar removes everything you deployed when you remove the app or the
+zone goes: it is the only writer there, so it knows every object. Your zone credentials can read, follow logs,
+exec and port-forward, but not write.
+
   list                                   this environment's zones
   request --cpus N --memory SIZE --reason TEXT [--pods N] [--namespace NS] [--duration 30h]
                                          ask for a zone (a namespace of its own, or a fixed NS policy allows);
                                          --duration declares long work up front, so it is approved before it starts
   get ID                                 one zone: state, checkpoint, pending approvals
   wait ID [--timeout 15m]                until the zone is ready, denied or released
-  kubeconfig ID [--out PATH]             write a kubeconfig for the zone (its token expires: run again)
-  labels ID                              the labels to put on everything you create in the zone
+  deploy ID APP -f FILE                  deploy (create or update) an app: Kubernetes manifests for a namespace zone,
+                                         a compose file for a compose zone; -f - reads stdin (e.g. helm template … |)
+                                         objects a redeploy no longer lists are removed
+  apps ID                                the zone's apps and the state of each object
+  logs ID APP [--tail 200]               the app's logs
+  remove ID APP                          remove the app: exactly what Hangar deployed for it
+  kubeconfig ID [--out PATH]             how to look inside: a read-and-debug kubeconfig (namespace zones; its token
+                                         expires, run again), or the zone's network name (compose zones)
   resize ID --cpus N --memory SIZE --reason TEXT
   extend ID --by 4h --reason TEXT        answer the lifetime checkpoint (or move it ahead)
   touch ID [--for 2h]                    keep the zone after this environment goes idle (unattended jobs)
@@ -70,10 +80,12 @@ export async function main(argv: string[]): Promise<number> {
       for: { type: "string" },
       timeout: { type: "string" },
       out: { type: "string" },
+      file: { type: "string", short: "f" },
+      tail: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
-  const [command, id] = positionals;
+  const [command, id, app] = positionals;
   const out = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
   const size = () => {
     if (!values.cpus || !values.memory) throw new Error("--cpus and --memory are required");
@@ -115,17 +127,30 @@ export async function main(argv: string[]): Promise<number> {
       }
     }
     case "kubeconfig": {
-      const credentials = await call<{ kubeconfig: string; namespace: string; expiresAt: string }>("GET", `/${needId()}/credentials`);
+      const credentials = await call<{ kind: string; kubeconfig?: string; namespace?: string; expiresAt?: string; network?: string; message?: string }>("GET", `/${needId()}/credentials`);
+      if (credentials.kind !== "kubeconfig" || !credentials.kubeconfig) return out(credentials), 0;
       const path = values.out ?? join(homedir(), ".kube", `hangar-${id}.yaml`);
       mkdirSync(join(path, ".."), { recursive: true });
       writeFileSync(path, credentials.kubeconfig, { mode: 0o600 });
       chmodSync(path, 0o600);
       return out({ path, namespace: credentials.namespace, expiresAt: credentials.expiresAt, use: `export KUBECONFIG=${path}` }), 0;
     }
-    case "labels": {
-      const zone = await call<{ labels: Record<string, string> }>("GET", `/${needId()}`);
-      return out({ labels: zone.labels, kubectl: `--labels=${Object.entries(zone.labels).map(([k, v]) => `${k}=${v}`).join(",")}` }), 0;
+    case "deploy": {
+      if (!app || !values.file) throw new Error("deploy needs a zone id, an app name and -f FILE (or -f - for stdin)");
+      const manifest = values.file === "-" ? readFileSync(0, "utf8") : readFileSync(values.file, "utf8");
+      return out(await call("POST", `/${needId()}/apps`, { app, manifest })), 0;
     }
+    case "apps":
+      return out((await call<{ items: unknown[] }>("GET", `/${needId()}/apps`)).items), 0;
+    case "logs": {
+      if (!app) throw new Error("logs needs a zone id and an app name");
+      const { sources } = await call<{ sources: { source: string; lines: string[] }[] }>("GET", `/${needId()}/apps/${app}/logs?tail=${Number(values.tail ?? 200)}`);
+      for (const source of sources) process.stdout.write(`==> ${source.source} <==\n${source.lines.join("\n")}\n`);
+      return 0;
+    }
+    case "remove":
+      if (!app) throw new Error("remove needs a zone id and an app name");
+      return out(await call("DELETE", `/${needId()}/apps/${app}`)), 0;
     case "resize":
       if (!values.reason) throw new Error("--reason is required");
       return out(await call("POST", `/${needId()}:resize`, { size: size(), reason: values.reason })), 0;

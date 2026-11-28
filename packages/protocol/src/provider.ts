@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Spec } from "./spec.ts";
-import { ZoneCredentials, ZoneKind, ZoneSize, ZoneTarget } from "./zones.ts";
+import { ZoneApp, ZoneAppName, ZoneCredentials, ZoneKind, ZoneSize, ZoneTarget } from "./zones.ts";
 
 export const PROTOCOL = "hangar/1";
 export const PROTOCOL_MAJOR = 1;
@@ -313,8 +313,24 @@ export const Verbs = {
   },
   zoneDelete: {
     request: Req({ zoneId: z.string() }),
-    /** `untracked`: objects in a fixed namespace Hangar could not tell were the zone's, left in place. */
-    response: z.object({ state: z.literal("deleted"), untracked: z.array(z.string()).default([]) }),
+    /** Removes every app first, then the zone itself. `removed`: the apps that went. */
+    response: z.object({ state: z.literal("deleted"), removed: z.array(z.string()).default([]) }),
+  },
+  zoneDeploy: {
+    request: Req({ zoneId: z.string(), app: ZoneAppName, manifest: z.string().min(1) }),
+    response: ZoneApp,
+  },
+  zoneApps: {
+    request: Req({ zoneId: z.string() }),
+    response: z.object({ items: z.array(ZoneApp) }),
+  },
+  zoneRemoveApp: {
+    request: Req({ zoneId: z.string(), app: ZoneAppName }),
+    response: z.object({ removed: z.array(z.string()) }),
+  },
+  zoneLogs: {
+    request: Req({ zoneId: z.string(), app: ZoneAppName, tail: z.number().int().min(1).max(2000).default(200) }),
+    response: z.object({ sources: z.array(z.object({ source: z.string(), lines: z.array(z.string()) })) }),
   },
   zoneStatus: {
     request: Req({ zoneId: z.string() }),
@@ -334,7 +350,7 @@ export const Verbs = {
 
 /** Verbs every provider implements; the zone verbs are optional (`capabilities.zoneKinds` says which a provider has). */
 export const CORE_VERBS = ["capabilities", "create", "start", "stop", "delete", "status", "connect", "list"] as const;
-export const ZONE_VERBS = ["zoneCreate", "zoneResize", "zoneDelete", "zoneStatus", "zoneCredentials"] as const;
+export const ZONE_VERBS = ["zoneCreate", "zoneResize", "zoneDelete", "zoneStatus", "zoneCredentials", "zoneDeploy", "zoneApps", "zoneRemoveApp", "zoneLogs"] as const;
 export type ZoneVerb = (typeof ZONE_VERBS)[number];
 
 export type Verb = keyof typeof Verbs;

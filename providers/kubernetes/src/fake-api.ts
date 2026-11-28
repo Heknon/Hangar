@@ -37,6 +37,24 @@ function matches(labels: Record<string, string> = {}, selector: string | null): 
   });
 }
 
+/** The discovery documents a real API server serves, for the kinds the tests use. */
+const DISCOVERY: Record<string, { name: string; kind: string; namespaced: boolean }[]> = {
+  "/api/v1": [
+    { name: "pods", kind: "Pod", namespaced: true },
+    { name: "services", kind: "Service", namespaced: true },
+    { name: "configmaps", kind: "ConfigMap", namespaced: true },
+    { name: "secrets", kind: "Secret", namespaced: true },
+    { name: "persistentvolumeclaims", kind: "PersistentVolumeClaim", namespaced: true },
+    { name: "namespaces", kind: "Namespace", namespaced: false },
+    { name: "persistentvolumes", kind: "PersistentVolume", namespaced: false },
+  ],
+  "/apis/apps/v1": [
+    { name: "deployments", kind: "Deployment", namespaced: true },
+    { name: "statefulsets", kind: "StatefulSet", namespaced: true },
+  ],
+  "/apis/batch/v1": [{ name: "jobs", kind: "Job", namespaced: true }],
+};
+
 /** A tiny in-memory kube-apiserver: CRUD by path, merge patch, label selectors and WebSocket exec. */
 export class FakeKubeApi {
   readonly objects = new Map<string, KubeObject>();
@@ -90,6 +108,8 @@ export class FakeKubeApi {
     this.onRequest();
     const raw = await text(req);
     const body = raw ? (JSON.parse(raw) as KubeObject) : undefined;
+    const discovered = DISCOVERY[path];
+    if (req.method === "GET" && discovered) return { status: 200, body: { resources: discovered } };
     for (const route of this.routes) {
       const answer = route({ method: req.method ?? "GET", path, body });
       if (answer) return answer;
@@ -111,7 +131,7 @@ export class FakeKubeApi {
         const items = this.list(path)
           .filter((o) => matches(o.metadata.labels, url.searchParams.get("labelSelector")))
           .filter((o) => !field || (o.involvedObject as { name?: string } | undefined)?.name === field);
-        if (items.length || /\/(secrets|pods|services|events|persistentvolumeclaims|networkpolicies)$/.test(path)) return { status: 200, body: { items } };
+        if (items.length || /\/(secrets|pods|services|events|persistentvolumeclaims|networkpolicies|configmaps|deployments)$/.test(path)) return { status: 200, body: { items } };
         return notFound;
       }
       case "POST": {
@@ -124,6 +144,11 @@ export class FakeKubeApi {
         if (!existing) return notFound;
         return { status: 200, body: this.put(path, { ...body!, metadata: { ...body!.metadata, uid: existing.metadata.uid!, creationTimestamp: existing.metadata.creationTimestamp! } }) };
       case "PATCH": {
+        // Server-side apply creates what is not there yet (and, unlike a merge patch, replaces our fields).
+        if (req.headers["content-type"] === "application/apply-patch+yaml") {
+          const applied = { ...body!, metadata: { ...body!.metadata, uid: existing?.metadata.uid ?? randomUUID(), creationTimestamp: existing?.metadata.creationTimestamp ?? new Date().toISOString() } };
+          return { status: existing ? 200 : 201, body: this.put(path, { ...applied, ...(existing?.status ? { status: existing.status } : {}) } as KubeObject) };
+        }
         if (!existing) return notFound;
         // A resourceVersion in the patch is a precondition: someone else wrote first.
         const expected = body?.metadata?.resourceVersion;

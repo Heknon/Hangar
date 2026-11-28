@@ -81,9 +81,8 @@ export const KubernetesConfig = z.strictObject({
       namespacePrefix: z.string().regex(/^[a-z0-9-]*$/).default("hangar-z-"),
       /** Pre-existing namespaces zones may use (policy picks among them); the provider must be admin there. */
       fixedNamespaces: z.array(z.string()).default([]),
-      /** The ClusterRole a zone's ServiceAccount gets in its own namespace, and in a shared fixed one. */
-      dynamicRole: z.string().default("admin"),
-      fixedRole: z.string().default("edit"),
+      /** Pod Security level for namespaces made for zones; `off` leaves it to the cluster. */
+      podSecurity: z.enum(["off", "baseline", "restricted"]).default("baseline"),
       /** The API server as environments reach it, and its CA (PEM or a path; defaults to the in-cluster CA). */
       apiServer: z.string().default("https://kubernetes.default.svc"),
       apiServerCa: z.string().optional(),
@@ -94,7 +93,7 @@ export const KubernetesConfig = z.strictObject({
       containerDefaults: z.strictObject({ cpu: z.string(), memory: z.string() }).default({ cpu: "250m", memory: "256Mi" }),
       tokenTtlSeconds: z.number().int().min(600).max(86_400).default(3600),
     })
-    .default({ dynamic: "off", namespacePrefix: "hangar-z-", fixedNamespaces: [], dynamicRole: "admin", fixedRole: "edit", apiServer: "https://kubernetes.default.svc", apiServerEgress: [], egress: [], containerDefaults: { cpu: "250m", memory: "256Mi" }, tokenTtlSeconds: 3600 }),
+    .default({ dynamic: "off", namespacePrefix: "hangar-z-", fixedNamespaces: [], podSecurity: "baseline", apiServer: "https://kubernetes.default.svc", apiServerEgress: [], egress: [], containerDefaults: { cpu: "250m", memory: "256Mi" }, tokenTtlSeconds: 3600 }),
   /** Fallback ws ports by runtime name, used when bootstrap.json cannot be read. */
   runtimePorts: z.record(z.string(), z.number().int()).default({}),
 });

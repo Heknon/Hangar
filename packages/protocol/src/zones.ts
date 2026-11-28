@@ -7,8 +7,11 @@ import { Duration } from "./duration.ts";
  * much without asking, and who approves the rest. A zone follows its environment and is released with it.
  */
 
-/** What a zone is on its backend. Providers advertise the kinds they build in `capabilities.zoneKinds`. */
-export const ZoneKind = z.enum(["namespace"]);
+/**
+ * What a zone is on its backend. Providers advertise the kinds they build in `capabilities.zoneKinds`.
+ * `namespace` (Kubernetes) takes Kubernetes manifests; `compose` (Docker, Podman) takes compose files.
+ */
+export const ZoneKind = z.enum(["namespace", "compose"]);
 export type ZoneKind = z.infer<typeof ZoneKind>;
 
 const Size = z.string().regex(/^\d+(\.\d+)?\s*(kb|mb|gb|tb)$/i, "expected a size like 8gb");
@@ -30,7 +33,7 @@ export type ZoneTarget = z.infer<typeof ZoneTarget>;
 
 /** In a template (customizations.hangar.zones): the most this kind of environment may ask for. Later layers can only narrow it. */
 export const ZoneCeiling = z.strictObject({
-  kinds: z.array(ZoneKind).min(1).default(["namespace"]),
+  kinds: z.array(ZoneKind).min(1).default(["namespace", "compose"]),
   /** Totals across the environment's live zones. */
   max: z.strictObject({ cpus: z.number().positive(), memory: Size, count: z.number().int().positive().default(1) }),
 });
@@ -135,9 +138,9 @@ export const Zone = z.object({
 });
 export type Zone = z.infer<typeof Zone>;
 
-/** What an agent asks for. `duration` declares long work up front, so it is approved before it starts. */
+/** What an agent asks for. `duration` declares long work up front, so it is approved before it starts. Omitted `kind`: the provider's. */
 export const ZoneRequest = z.strictObject({
-  kind: ZoneKind.default("namespace"),
+  kind: ZoneKind.optional(),
   target: ZoneTarget.default({ mode: "dynamic" }),
   size: ZoneSize,
   duration: Duration.optional(),
@@ -145,13 +148,15 @@ export const ZoneRequest = z.strictObject({
 });
 export type ZoneRequest = z.input<typeof ZoneRequest>;
 
-/** How to reach a zone: for `namespace`, a kubeconfig whose token expires; fetch a new one when it does. */
-export const ZoneCredentials = z.object({
-  kind: z.literal("kubeconfig"),
-  kubeconfig: z.string(),
-  namespace: z.string(),
-  expiresAt: z.string(),
-});
+/**
+ * How to look inside a zone. `namespace`: a kubeconfig that can read, follow logs, exec and port-forward,
+ * but not write (deploys go through Hangar); its token expires, fetch another. `compose`: nothing to hold,
+ * the zone's services answer by name on its network.
+ */
+export const ZoneCredentials = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("kubeconfig"), kubeconfig: z.string(), namespace: z.string(), expiresAt: z.string() }),
+  z.object({ kind: z.literal("network"), network: z.string(), message: z.string() }),
+]);
 export type ZoneCredentials = z.infer<typeof ZoneCredentials>;
 
 /** The labels every object in a zone should carry: they group it as one app, and they are how a fixed zone is cleaned up. */
@@ -164,3 +169,38 @@ export function zoneLabels(zoneId: string, envId: string): Record<string, string
     "hangar.dev/zone-env": envId,
   };
 }
+
+/** An app's name in a zone: the handle Hangar deploys, lists and removes it by. */
+export const ZoneAppName = z.string().regex(/^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$/, "app names are lowercase letters, digits and dashes, at most 32");
+
+/** One thing an app deployed: a Kubernetes object, or a compose service. */
+export const ZoneAppObject = z.object({
+  kind: z.string(),
+  name: z.string(),
+  ready: z.boolean().optional(),
+  /** One line, e.g. "2/2 ready" or "CrashLoopBackOff". */
+  status: z.string().optional(),
+});
+
+/**
+ * An app in a zone: what Hangar deployed under one name, and nothing else. Hangar is the only writer in a
+ * zone, so this inventory is complete, and removing the app (or the zone) removes exactly it.
+ */
+export const ZoneApp = z.object({
+  name: ZoneAppName,
+  state: z.enum(["deploying", "ready", "degraded", "failed"]),
+  objects: z.array(ZoneAppObject).default([]),
+  deployedAt: z.string(),
+  message: z.string().optional(),
+});
+export type ZoneApp = z.infer<typeof ZoneApp>;
+
+/** Deploy (create or update) an app from a manifest in the zone kind's format; objects it no longer lists are removed. */
+export const ZoneDeploy = z.strictObject({
+  app: ZoneAppName,
+  manifest: z.string().min(1).max(1_000_000),
+});
+export type ZoneDeploy = z.input<typeof ZoneDeploy>;
+
+/** What each kind deploys from, for messages and the console. */
+export const ZONE_FORMATS: Record<ZoneKind, string> = { namespace: "Kubernetes manifests (YAML)", compose: "a compose file (YAML)" };

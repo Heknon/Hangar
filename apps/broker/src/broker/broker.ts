@@ -645,6 +645,11 @@ export class Broker {
     return this.zones.list(await this.#access(user, envId, { includeDeleted: true }));
   }
 
+  /** The environment whose zone's apps the owner (or an admin) is looking at. */
+  zoneEnvForUser(user: Principal, envId: string): Promise<EnvRow> {
+    return this.#access(user, envId);
+  }
+
   /** DELETE /v1/environments/{id}/zones/{zoneId}: the owner releases a zone. */
   async releaseZone(user: Principal, envId: string, zoneId: string) {
     return this.zones.release(await this.#access(user, envId), zoneId, user.id, `released by ${user.id}`);

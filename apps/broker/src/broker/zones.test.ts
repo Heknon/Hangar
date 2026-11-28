@@ -224,7 +224,11 @@ describe("zones", () => {
       const kubeconfig = await run("kubeconfig", zoneId, "--out", join(dir, "kube.yaml"));
       expect(kubeconfig.out).toMatchObject({ path: join(dir, "kube.yaml"), use: `export KUBECONFIG=${join(dir, "kube.yaml")}` });
       expect(readFileSync(join(dir, "kube.yaml"), "utf8")).toContain("kind: Config");
-      expect((await run("labels", zoneId)).out.kubectl).toContain(`hangar.dev/zone=${zoneId}`);
+      const manifest = join(dir, "app.yaml");
+      writeFileSync(manifest, "apiVersion: apps/v1\nkind: Deployment\nmetadata: { name: api }\n---\napiVersion: v1\nkind: Service\nmetadata: { name: api }\n");
+      expect((await run("deploy", zoneId, "api", "-f", manifest)).out).toMatchObject({ name: "api", state: "ready", objects: [{ kind: "Deployment", name: "api" }, { kind: "Service", name: "api" }] });
+      expect(((await run("apps", zoneId)).out as unknown as { name: string }[]).map((a) => a.name)).toEqual(["api"]);
+      expect((await run("remove", zoneId, "api")).out).toEqual({ removed: ["Deployment/api", "Service/api"] });
       expect((await run("touch", zoneId, "--for", "2h")).out.keepUntil).toBeDefined();
       expect((await run("release", zoneId)).out).toMatchObject({ state: "released" });
       expect(((await run("list")).out as unknown as unknown[]).length).toBe(1);

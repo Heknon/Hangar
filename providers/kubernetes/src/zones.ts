@@ -4,6 +4,26 @@ import { parseSize } from "@hangar/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
 import { LABEL, objectName, ownerHash, paths } from "./manifests.ts";
+import { appsFor } from "./zone-apps.ts";
+
+/**
+ * What a zone's own credentials may do in its namespace: look, follow logs, exec and port-forward. Writing
+ * goes through Hangar (zoneDeploy), so Hangar's inventory is everything there is to remove.
+ */
+export const DEBUG_RULES = [
+  {
+    apiGroups: [""],
+    resources: ["pods", "services", "endpoints", "configmaps", "secrets", "persistentvolumeclaims", "events", "serviceaccounts", "replicationcontrollers"],
+    verbs: ["get", "list", "watch"],
+  },
+  { apiGroups: ["apps"], resources: ["deployments", "replicasets", "statefulsets", "daemonsets"], verbs: ["get", "list", "watch"] },
+  { apiGroups: ["batch"], resources: ["jobs", "cronjobs"], verbs: ["get", "list", "watch"] },
+  { apiGroups: ["networking.k8s.io"], resources: ["ingresses"], verbs: ["get", "list", "watch"] },
+  { apiGroups: ["autoscaling"], resources: ["horizontalpodautoscalers"], verbs: ["get", "list", "watch"] },
+  { apiGroups: ["discovery.k8s.io"], resources: ["endpointslices"], verbs: ["get", "list", "watch"] },
+  { apiGroups: [""], resources: ["pods/log"], verbs: ["get"] },
+  { apiGroups: [""], resources: ["pods/exec", "pods/portforward"], verbs: ["create", "get"] },
+];
 
 /**
  * `namespace` zones. Dynamic: a namespace (or, on OpenShift, a project) made for the zone and deleted with
@@ -71,12 +91,14 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
   };
 
   /** The zone's record lives on its ServiceAccount: target, environment and namespace, so every later verb can find it. */
-  const findZone = async (zoneId: string): Promise<{ namespace: string; target: ZoneTarget; envId: string } | undefined> => {
+  const findZone = async (zoneId: string): Promise<{ namespace: string; target: ZoneTarget; envId: string; size: ZoneSize } | undefined> => {
     const candidates = [zoneNamespaceName(config, zoneId), ...z.fixedNamespaces];
     for (const namespace of candidates) {
       const sa = await get(`/api/v1/namespaces/${namespace}/serviceaccounts/${zoneObjectName(zoneId)}`).catch(() => undefined);
       const a = sa?.metadata.annotations;
-      if (sa && a?.["hangar.dev/zone-target"]) return { namespace, target: JSON.parse(a["hangar.dev/zone-target"]) as ZoneTarget, envId: a["hangar.dev/zone-env"] ?? "" };
+      if (sa && a?.["hangar.dev/zone-target"]) {
+        return { namespace, target: JSON.parse(a["hangar.dev/zone-target"]) as ZoneTarget, envId: a["hangar.dev/zone-env"] ?? "", size: JSON.parse(a["hangar.dev/zone-size"] ?? '{"cpus":1,"memory":"1gb"}') as ZoneSize };
+      }
     }
     return undefined;
   };
@@ -92,6 +114,8 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
     throw new HangarError("backend_unavailable", "zones need the API server's CA for environments: set zones.apiServerCa in the kubernetes provider config");
   };
 
+  const apps = appsFor(kube, config);
+
   const dnsRule = {
     to: [{ ...(config.dns.namespaceSelector ? { namespaceSelector: { matchLabels: config.dns.namespaceSelector } } : {}), ...(config.dns.podSelector ? { podSelector: { matchLabels: config.dns.podSelector } } : {}) }],
     ports: config.dns.ports.flatMap((port) => [
@@ -103,6 +127,8 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
   return {
     async zoneCreate({ zoneId, envId, owner, target, size }: ParsedRequest<"zoneCreate">): Promise<VerbResponseInput<"zoneCreate">> {
       const labels = { ...zoneLabels(zoneId, envId), [LABEL.managed]: "true", [LABEL.ownerHash]: ownerHash(owner) };
+      // A namespace made for the zone: no privileged pods, host paths or host networking in it.
+      const podSecurity: Record<string, string> = z.podSecurity === "off" ? {} : { "pod-security.kubernetes.io/enforce": z.podSecurity };
       const warnings: string[] = [];
       let namespace: string;
       if (target.mode === "dynamic") {
@@ -117,16 +143,15 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
             displayName: `Hangar zone ${zoneId}`,
             description: `Zone for environment ${envId}`,
           } as KubeObject);
-          await kube.request("PATCH", `/api/v1/namespaces/${namespace}`, { metadata: { labels } }, MERGE).catch(() => warnings.push("could not label the project's namespace; it is tracked by name"));
+          await kube.request("PATCH", `/api/v1/namespaces/${namespace}`, { metadata: { labels: { ...labels, ...podSecurity } } }, MERGE).catch(() => warnings.push("could not label the project's namespace; it is tracked by name"));
         } else {
-          await createOrKeep("/api/v1/namespaces", { apiVersion: "v1", kind: "Namespace", metadata: { name: namespace, labels } });
+          await createOrKeep("/api/v1/namespaces", { apiVersion: "v1", kind: "Namespace", metadata: { name: namespace, labels: { ...labels, ...podSecurity } } });
         }
       } else {
         if (!z.fixedNamespaces.includes(target.namespace)) {
           throw new HangarError("policy_denied", `namespace ${target.namespace} is not one this provider may put zones in (zones.fixedNamespaces)`, { path: "zones" });
         }
         namespace = target.namespace;
-        warnings.push(`namespace ${namespace} is shared: only objects labelled hangar.dev/zone=${zoneId} are cleaned up when the zone goes`);
       }
 
       const name = zoneObjectName(zoneId);
@@ -134,17 +159,22 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       await createOrKeep(`${at}/serviceaccounts`, {
         apiVersion: "v1",
         kind: "ServiceAccount",
-        metadata: { name, labels, annotations: { "hangar.dev/zone-target": JSON.stringify(target), "hangar.dev/zone-env": envId } },
+        metadata: { name, labels, annotations: { "hangar.dev/zone-target": JSON.stringify(target), "hangar.dev/zone-env": envId, "hangar.dev/zone-size": JSON.stringify(size) } },
         automountServiceAccountToken: false,
       } as KubeObject);
+      await createOrKeep(`/apis/rbac.authorization.k8s.io/v1/namespaces/${namespace}/roles`, { apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata: { name, labels }, rules: DEBUG_RULES } as KubeObject);
       await createOrKeep(`/apis/rbac.authorization.k8s.io/v1/namespaces/${namespace}/rolebindings`, {
         apiVersion: "rbac.authorization.k8s.io/v1",
         kind: "RoleBinding",
         metadata: { name, labels },
-        roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: target.mode === "dynamic" ? z.dynamicRole : z.fixedRole },
+        roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name },
         subjects: [{ kind: "ServiceAccount", name, namespace }],
       } as KubeObject);
-      await createOrKeep(`${at}/resourcequotas`, { apiVersion: "v1", kind: "ResourceQuota", metadata: { name, labels }, spec: quotaSpec(size) });
+      // A backstop only: Hangar checks every deploy against the zone's size itself. Namespace admins may not set
+      // their own quota (Kubernetes' admin role has no resourcequotas create), so a fixed zone often has none.
+      await createOrKeep(`${at}/resourcequotas`, { apiVersion: "v1", kind: "ResourceQuota", metadata: { name, labels }, spec: quotaSpec(size) }).catch((error: unknown) => {
+        if (!(error instanceof HangarError && error.code === "forbidden")) throw error;
+      });
       if (target.mode === "dynamic") {
         // A quota on cpu and memory refuses pods that set no resources; give them modest defaults.
         await createOrKeep(`${at}/limitranges`, {
@@ -185,9 +215,34 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       return { zoneId, handle: namespace, state: "ready", warnings };
     },
 
+    async zoneDeploy({ zoneId, app, manifest }: ParsedRequest<"zoneDeploy">): Promise<VerbResponseInput<"zoneDeploy">> {
+      const { namespace, envId, size } = await mustFind(zoneId);
+      return apps.deploy(zoneId, envId, app, manifest, namespace, new Date(now()).toISOString(), size);
+    },
+
+    async zoneApps({ zoneId }: ParsedRequest<"zoneApps">): Promise<VerbResponseInput<"zoneApps">> {
+      const { namespace } = await mustFind(zoneId);
+      return { items: await apps.list(zoneId, namespace) };
+    },
+
+    async zoneRemoveApp({ zoneId, app }: ParsedRequest<"zoneRemoveApp">): Promise<VerbResponseInput<"zoneRemoveApp">> {
+      const { namespace } = await mustFind(zoneId);
+      return { removed: await apps.remove(zoneId, app, namespace) };
+    },
+
+    async zoneLogs({ zoneId, app, tail }: ParsedRequest<"zoneLogs">): Promise<VerbResponseInput<"zoneLogs">> {
+      const { namespace } = await mustFind(zoneId);
+      return apps.logs(zoneId, app, namespace, tail);
+    },
+
     async zoneResize({ zoneId, size }: ParsedRequest<"zoneResize">): Promise<VerbResponseInput<"zoneResize">> {
       const { namespace } = await mustFind(zoneId);
-      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/resourcequotas/${zoneObjectName(zoneId)}`, { spec: quotaSpec(size) }, MERGE);
+      const used = await apps.footprint(zoneId, namespace);
+      if (used.cpus > size.cpus || used.memory > parseSize(size.memory)) {
+        throw new HangarError("conflict", `the zone's apps already use ${used.cpus} CPUs and ${Math.ceil(used.memory / 1e6)}MB; remove or shrink apps before making it smaller`, { path: "size" });
+      }
+      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/serviceaccounts/${zoneObjectName(zoneId)}`, { metadata: { annotations: { "hangar.dev/zone-size": JSON.stringify(size) } } }, MERGE);
+      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/resourcequotas/${zoneObjectName(zoneId)}`, { spec: quotaSpec(size) }, MERGE).catch(() => undefined);
       return { state: "ready" };
     },
 
@@ -195,13 +250,19 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       const found = await findZone(zoneId);
       if (!found) return { state: "deleted" };
       const { namespace, target, envId } = found;
+      // Every app first, by its inventory: that is the promise, in a shared namespace as in its own.
+      const removed: string[] = [];
+      for (const app of await apps.list(zoneId, namespace)) {
+        await apps.remove(zoneId, app.name, namespace);
+        removed.push(app.name);
+      }
       await remove(`${paths.networkPolicies(ns)}/${envZonePolicyName(envId, zoneId)}`);
       if (target.mode === "dynamic") {
         if (z.dynamic === "projectrequest") await remove(`/apis/project.openshift.io/v1/projects/${namespace}`);
         else await remove(`/api/v1/namespaces/${namespace}`);
-        return { state: "deleted" };
+        return { state: "deleted", removed };
       }
-      // A shared namespace: only what carries the zone's label goes.
+      // A backstop after the inventory: anything still carrying the zone's label (only Hangar writes it).
       const selector = encodeURIComponent(`hangar.dev/zone=${zoneId}`);
       for (const kind of SWEPT) {
         const list = await kube.request<{ items?: KubeObject[] } | undefined>("GET", `${kind.path(namespace)}?labelSelector=${selector}`, undefined, { allow404: true }).catch(() => undefined);
@@ -210,11 +271,15 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       const name = zoneObjectName(zoneId);
       await Promise.all([
         remove(`/apis/networking.k8s.io/v1/namespaces/${namespace}/networkpolicies/${name}`),
-        remove(`/api/v1/namespaces/${namespace}/resourcequotas/${name}`),
+        // Forbidden here means the provider could not have made one (namespace admins cannot set quotas).
+        remove(`/api/v1/namespaces/${namespace}/resourcequotas/${name}`).catch((error: unknown) => {
+          if (!(error instanceof HangarError && error.code === "forbidden")) throw error;
+        }),
         remove(`/apis/rbac.authorization.k8s.io/v1/namespaces/${namespace}/rolebindings/${name}`),
+        remove(`/apis/rbac.authorization.k8s.io/v1/namespaces/${namespace}/roles/${name}`),
       ]);
       await remove(`/api/v1/namespaces/${namespace}/serviceaccounts/${name}`);
-      return { state: "deleted" };
+      return { state: "deleted", removed };
     },
 
     async zoneStatus({ zoneId }: ParsedRequest<"zoneStatus">): Promise<VerbResponseInput<"zoneStatus">> {

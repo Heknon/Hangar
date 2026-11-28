@@ -281,8 +281,9 @@ kept at `~/.local/state/hangar/unrestored-wip.bundle` instead.
 
 ## Zones
 
-A zone is capacity an environment requests beyond its own pod: today a Kubernetes namespace to deploy
-into, load-test and debug in. Three layers decide, and none can grant itself more:
+A zone is capacity an environment requests beyond its own pod, to deploy into, load-test and debug in:
+a Kubernetes namespace, or a Docker network for compose apps. Three layers decide, and none can grant
+itself more:
 
 | Layer | Says |
 | --- | --- |
@@ -304,18 +305,41 @@ within `maxLifetime` from creation, otherwise sent to an approver on the approve
 `approvalResponse`) or release it. Silence from the agent at the deadline, or from the approver past
 theirs, releases the zone: nobody is watching it. The broker's reaper runs all of this.
 
-**On Kubernetes** (`zones` in the provider config): a dynamic zone is a namespace `hangar-z-<id>`
-(`zones.dynamic: namespace`, which needs a ClusterRole that creates namespaces and binds `admin` in
-them, or `projectrequest`, OpenShift's self-provisioning, which needs none). A fixed zone uses one of
-`zones.fixedNamespaces`. Either way the zone gets a ServiceAccount bound to `dynamicRole` (`admin`) or
-`fixedRole` (`edit`) in that namespace only, a ResourceQuota of its size (and, when dynamic, a
-LimitRange so pods without resources still fit), a default-deny NetworkPolicy that lets in the zone's
-own pods and the environment's pod, and, in the environment's namespace, an extra NetworkPolicy giving
-the environment's pod egress to the zone and `zones.apiServerEgress`. Credentials are a kubeconfig with
-a TokenRequest token (`tokenTtlSeconds`), fetched again when it expires. Every object carries
-`app.kubernetes.io/part-of: zone-<id>`, so the OpenShift console groups a zone as one application.
-Releasing deletes a dynamic namespace; in a fixed (shared) namespace it deletes only objects labelled
-`hangar.dev/zone=<id>`, which is why the zone warns its agent to label everything it creates.
+**Apps, and the promise.** A zone holds apps, and the interface is the same on every provider:
+`deploy <app>` (create or update), `apps`, `logs <app>`, `remove <app>`, through `hangar-zone`, the
+environment's `/v1/environment/zones/{id}/apps` or the owner's `/v1/environments/{env}/zones/{id}/apps`.
+Hangar is the only writer in a zone: it applies everything an app deploys and records it, and the
+zone's own credentials can read, follow logs, exec and port-forward, but not write. So Hangar knows
+every object there is, and removing an app, or releasing the zone, removes exactly those, and nothing
+else, in a shared namespace as in one of the zone's own. A redeploy removes what the new manifest no
+longer lists. Hangar also holds the zone to its size: before applying an app it adds up every app's
+container limits times replicas and refuses one that does not fit (kinds whose size a manifest cannot
+state, DaemonSets and autoscalers, are refused). Apps may not bring the zone's access, limits or network
+policy (RBAC, quotas, limit ranges, NetworkPolicies), cluster-scoped objects, or another namespace.
+
+**On Kubernetes** (`zones` in the provider config), a zone is a `namespace` and an app is Kubernetes
+manifests (YAML; `helm template … | hangar-zone deploy` works). A dynamic zone is a namespace
+`hangar-z-<id>` with Pod Security `baseline` (`zones.dynamic: namespace`, which needs a ClusterRole that
+creates namespaces and works in them, or `projectrequest`, OpenShift's self-provisioning, which needs
+none); a fixed zone uses one of `zones.fixedNamespaces`, where the provider is admin. The zone gets a
+ServiceAccount with a read-and-debug Role, a default-deny NetworkPolicy that lets in the zone's own pods
+and the environment's pod, and, in the environment's namespace, an extra NetworkPolicy giving the
+environment's pod egress to the zone and `zones.apiServerEgress`. Hangar applies objects with
+server-side apply (field manager `hangar`), into the zone's namespace, labelled with the zone and app
+(pod templates too, so the zone's NetworkPolicy always selects them, and
+`app.kubernetes.io/part-of: zone-<id>`, so the OpenShift console groups the zone as one application);
+containers without resources get `zones.containerDefaults`. Each app's inventory is a ConfigMap in the
+zone, written before anything is applied. A ResourceQuota of the zone's size is a backstop where the
+provider may create one; namespace admins may not, so in a fixed namespace the size is Hangar's check
+alone. Credentials are a kubeconfig with a TokenRequest token (`tokenTtlSeconds`).
+
+**On Docker and Podman**, a zone is `compose`: a network of its own that the environment's container
+joins, and an app is a compose file, brought up as the compose project `<prefix>-z-<id>-<app>` and
+brought down with `compose down -v`. Services reach each other, and the environment reaches them, by
+name. Compose files are checked first: no published ports, host paths, privileged mode, host
+namespaces, capabilities, devices or builds; named volumes only. Each service is capped (default
+0.25 CPU and 256 MB), and the sum is held to the zone's size.
+
 Providers without zones say so in `capabilities` (`zoneKinds: []`) and refuse the zone verbs.
 
 ## Broker state, accounts and tokens

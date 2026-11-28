@@ -2,8 +2,11 @@ import { randomBytes } from "node:crypto";
 import {
   durationMs,
   HangarError,
+  ZoneDeploy,
   ZoneRequest,
   ZoneSize,
+  type ZoneApp,
+  type ZoneKind,
   zoneLabels,
   type Policy,
   type Zone,
@@ -115,14 +118,19 @@ export class Zones {
     return this.view(await this.#mustGet(env, zoneId));
   }
 
-  /** Check the provider builds this kind of zone and target before asking anyone to approve it. */
-  async #assertProviderCan(env: EnvRow, kind: string, mode: string): Promise<ProviderClient> {
+  /**
+   * The zone kind this environment gets (the asked one, or the first its provider builds that the template
+   * allows), checked against the provider before anyone is asked to approve it.
+   */
+  async #providerKind(env: EnvRow, asked: ZoneKind | undefined, mode: string): Promise<{ provider: ProviderClient; kind: ZoneKind }> {
     const provider = await this.#o.providerFor(env);
     const caps = await provider.call("capabilities", {});
-    if (!caps.zoneKinds.includes(kind as never) || !caps.zoneTargets.includes(mode as never)) {
-      throw new HangarError("unsupported_field", `provider ${caps.provider.name} cannot build ${mode} ${kind} zones (it supports ${caps.zoneKinds.join(", ") || "no zones"})`, { path: "zones" });
+    const allowed = env.spec.customizations.hangar.zones?.kinds ?? [];
+    const kind = asked ?? caps.zoneKinds.find((k) => allowed.includes(k)) ?? caps.zoneKinds[0];
+    if (!kind || !caps.zoneKinds.includes(kind) || !caps.zoneTargets.includes(mode as never)) {
+      throw new HangarError("unsupported_field", `provider ${caps.provider.name} cannot build ${mode} ${asked ?? ""} zones (it builds ${caps.zoneKinds.join(", ") || "no zones"}${caps.zoneTargets.length ? `, ${caps.zoneTargets.join(" or ")}` : ""})`.replace("  ", " "), { path: "zones" });
     }
-    return provider;
+    return { provider, kind };
   }
 
   /** Make the zone on the backend: from granted (or approved) to ready. */
@@ -177,10 +185,10 @@ export class Zones {
       const issue = parsed.error.issues[0]!;
       throw new HangarError("invalid_spec", `zone request: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
     }
-    const ask = parsed.data;
+    const { provider, kind } = await this.#providerKind(env, parsed.data.kind, parsed.data.target.mode);
+    const ask = { ...parsed.data, kind };
     const decision = decideZone(this.#o.policy, await this.#context(env), ask);
     if (decision.decision === "deny") this.#deny(decision);
-    const provider = await this.#assertProviderCan(env, ask.kind, ask.target.mode);
     const zone: ZoneRow = {
       zoneId: id("z-"),
       envId: env.envId,
@@ -197,7 +205,7 @@ export class Zones {
       expiresAt: undefined,
       keepUntil: undefined,
       checkpoint: undefined,
-      warnings: ask.target.mode === "fixed" ? [`namespace ${ask.target.namespace} is shared: Hangar only cleans up objects labelled hangar.dev/zone=<id>; label everything you create`] : [],
+      warnings: [],
       message: undefined,
     };
     await this.#o.store.insertZone(zone);
@@ -259,6 +267,49 @@ export class Zones {
     return this.view((await this.#o.store.getZone(zoneId))!);
   }
 
+  async #ready(env: EnvRow, zoneId: string): Promise<ZoneRow> {
+    const zone = await this.#mustGet(env, zoneId);
+    if (zone.state !== "ready" && zone.state !== "checkpoint") throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}, not ready`);
+    return zone;
+  }
+
+  /** Deploy (create or update) an app: Hangar is the only writer in a zone, so it knows everything to remove. */
+  async deploy(env: EnvRow, zoneId: string, body: unknown, actor: string): Promise<ZoneApp> {
+    await this.#ready(env, zoneId);
+    const parsed = ZoneDeploy.safeParse(body);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0]!;
+      throw new HangarError("invalid_spec", `deploy: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
+    }
+    const provider = await this.#o.providerFor(env);
+    try {
+      const app = await provider.call("zoneDeploy", { zoneId, app: parsed.data.app, manifest: parsed.data.manifest });
+      this.#o.audit(actor, `zones.deploy:${zoneId}:${parsed.data.app}`, env.envId, "ok");
+      return app;
+    } catch (error) {
+      this.#o.audit(actor, `zones.deploy:${zoneId}:${parsed.data.app}`, env.envId, HangarError.wrap(error).code);
+      throw error;
+    }
+  }
+
+  async apps(env: EnvRow, zoneId: string): Promise<ZoneApp[]> {
+    const zone = await this.#mustGet(env, zoneId);
+    if (zone.state !== "ready" && zone.state !== "checkpoint") return [];
+    return (await (await this.#o.providerFor(env)).call("zoneApps", { zoneId })).items;
+  }
+
+  async removeApp(env: EnvRow, zoneId: string, app: string, actor: string): Promise<{ removed: string[] }> {
+    await this.#ready(env, zoneId);
+    const result = await (await this.#o.providerFor(env)).call("zoneRemoveApp", { zoneId, app });
+    this.#o.audit(actor, `zones.remove-app:${zoneId}:${app}`, env.envId, "ok");
+    return result;
+  }
+
+  async logs(env: EnvRow, zoneId: string, app: string, tail: number): Promise<{ sources: { source: string; lines: string[] }[] }> {
+    await this.#ready(env, zoneId);
+    return (await this.#o.providerFor(env)).call("zoneLogs", { zoneId, app, tail });
+  }
+
   async credentials(env: EnvRow, zoneId: string): Promise<ZoneCredentials> {
     const zone = await this.#mustGet(env, zoneId);
     if (zone.state !== "ready" && zone.state !== "checkpoint") throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}, not ready`);
@@ -280,7 +331,7 @@ export class Zones {
       state: "released",
       checkpoint: null,
       message: why,
-      ...(result.untracked.length ? { warnings: [...zone.warnings, `left in place (not labelled as the zone's): ${result.untracked.join(", ")}`] } : {}),
+      ...(result.removed.length ? { message: `${why}; removed ${result.removed.join(", ")}` } : {}),
     });
     this.#o.audit(actor, `zones.release:${zoneId}`, env.envId, "ok");
     return this.view((await this.#o.store.getZone(zoneId))!);

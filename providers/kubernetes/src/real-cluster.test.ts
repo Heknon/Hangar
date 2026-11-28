@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveSpec } from "@hangar/core";
 import { inProcessClient, runConformance } from "@hangar/provider-kit";
@@ -62,5 +66,74 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
       for (const item of (await kube.request("GET", `${kind}?labelSelector=hangar.dev%2Frole%3Dpool`)).items ?? []) await kube.request("DELETE", `${kind}/${item.metadata.name}`);
     }
     for (const item of (await kube.request("GET", `${paths.pvcs(namespace)}?labelSelector=hangar.dev%2Fpool`)).items ?? []) await kube.request("DELETE", `${paths.pvcs(namespace)}/${item.metadata.name}`);
+  });
+
+  /** A namespace the provider is admin of (and nothing else), shared with a team's own objects. */
+  const fixed = process.env.HANGAR_K8S_REAL_FIXED_NAMESPACE;
+  it.runIf(!!fixed)("zones: apps deployed through Hangar, read-and-debug credentials, and release removes exactly the apps", { timeout: 300_000 }, async () => {
+    const zoneConfig = {
+      ...config,
+      zones: { fixedNamespaces: [fixed!], apiServer: "https://127.0.0.1:6443", apiServerCa: process.env.HANGAR_K8S_REAL_CA!, apiServerEgress: [{ cidr: "10.0.0.0/8", ports: [6443] }] },
+    };
+    const zones = inProcessClient(kubernetesProvider({ config: zoneConfig, client: kube }));
+    const size = { cpus: 1, memory: "512mb" };
+    // The provider may create the debug Role at all: Kubernetes refuses a Role granting more than its creator holds.
+    await zones.call("zoneCreate", { zoneId: "z-real01", envId: "env-real", owner: "e2e", kind: "namespace", target: { mode: "fixed", namespace: fixed! }, size });
+    const app = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: mirror.gcr.io/library/busybox:1.37
+          command: ["sh", "-c", "mkdir -p /w && echo zone-ok > /w/index.html && httpd -f -p 8080 -h /w"]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web }
+spec: { selector: { app: web }, ports: [{ port: 8080 }] }
+`;
+    await zones.call("zoneDeploy", { zoneId: "z-real01", app: "site", manifest: app });
+    let state = "";
+    for (let i = 0; i < 60 && state !== "ready"; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      state = (await zones.call("zoneApps", { zoneId: "z-real01" })).items[0]!.state;
+    }
+    expect(state).toBe("ready");
+    const logs = await zones.call("zoneLogs", { zoneId: "z-real01", app: "site", tail: 20 });
+    expect(logs.sources.length).toBeGreaterThanOrEqual(1);
+
+    // The zone's own kubeconfig: it can look and exec, not write.
+    const credentials = await zones.call("zoneCredentials", { zoneId: "z-real01" });
+    if (credentials.kind !== "kubeconfig") throw new Error("expected a kubeconfig");
+    const dir = mkdtempSync(join(tmpdir(), "hangar-zone-kube-"));
+    writeFileSync(join(dir, "config"), credentials.kubeconfig);
+    const can = (...args: string[]) => {
+      try {
+        return execFileSync("kubectl", ["--kubeconfig", join(dir, "config"), "auth", "can-i", ...args], { encoding: "utf8" }).trim();
+      } catch (error) {
+        return String((error as { stdout?: string }).stdout ?? "").trim();
+      }
+    };
+    expect(can("list", "pods")).toBe("yes");
+    expect(can("create", "pods", "--subresource=exec")).toBe("yes");
+    expect(can("create", "deployments")).toBe("no");
+    expect(can("delete", "configmaps")).toBe("no");
+    expect(can("list", "pods", "-n", "kube-system")).toBe("no");
+    const pod = execFileSync("kubectl", ["--kubeconfig", join(dir, "config"), "get", "pods", "-l", "hangar.dev/app=site", "-o", "jsonpath={.items[0].metadata.name}"], { encoding: "utf8" });
+    expect(execFileSync("kubectl", ["--kubeconfig", join(dir, "config"), "exec", pod, "--", "cat", "/w/index.html"], { encoding: "utf8" }).trim()).toBe("zone-ok");
+
+    // Released: the app's objects are gone, the team's own objects are not.
+    expect(await zones.call("zoneDelete", { zoneId: "z-real01" })).toEqual({ state: "deleted", removed: ["site"] });
+    expect(await kube.request("GET", `/apis/apps/v1/namespaces/${fixed}/deployments/web`, undefined, { allow404: true })).toBeUndefined();
+    expect(await kube.request("GET", `/api/v1/namespaces/${fixed}/services/web`, undefined, { allow404: true })).toBeUndefined();
+    expect(await kube.request("GET", `/api/v1/namespaces/${fixed}/configmaps/teams-own`, undefined, { allow404: true })).toBeDefined();
+    expect(await kube.request("GET", `/apis/rbac.authorization.k8s.io/v1/namespaces/${fixed}/roles/hangar-zone-z-real01`, undefined, { allow404: true })).toBeUndefined();
   });
 });

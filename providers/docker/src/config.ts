@@ -23,6 +23,8 @@ export const DockerConfig = z.strictObject({
   /** runArgs flags a spec may use, e.g. ["--shm-size"]. Empty refuses runArgs. */
   allowRunArgs: z.array(z.string()).default([]),
   stopTimeoutSec: z.number().int().nonnegative().default(10),
+  /** Compose zones: a network per zone, apps as compose projects. Policy still decides who gets one. */
+  zones: z.boolean().default(true),
   pullTimeoutMs: z.number().int().positive().default(15 * 60_000),
   /** Long-lived (HTTP) providers provision in the background so create returns at once. */
   background: z.boolean().default(false),

@@ -178,7 +178,9 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
 function zonesInstructions(ceiling: NonNullable<ResolvedSpec["customizations"]["hangar"]["zones"]>): string {
   return `## Zones
 
-This environment can request zones: Kubernetes namespaces of their own to deploy into, load-test and debug in, up to ${ceiling.max.count} zone(s), ${ceiling.max.cpus} CPUs and ${ceiling.max.memory} in total. Run \`hangar-zone --help\`. Small requests are granted at once; larger ones wait for a human approver, so give a real reason. Get a kubeconfig with \`hangar-zone kubeconfig <id>\`, and label everything you create with \`hangar-zone labels <id>\`. A zone in state \`checkpoint\` must be extended (\`hangar-zone extend <id> --by 4h --reason …\`) or released before its deadline, or it is released for you. Release zones when you are done.`;
+This environment can request zones: a place of its own to deploy into, load-test and debug in (a Kubernetes namespace, or a Docker network with compose apps), up to ${ceiling.max.count} zone(s), ${ceiling.max.cpus} CPUs and ${ceiling.max.memory} in total. Run \`hangar-zone --help\`. Small requests are granted at once; larger ones wait for a human approver, so give a real reason.
+
+Deploy with \`hangar-zone deploy <zone> <app> -f <file>\` (Kubernetes manifests, or a compose file; \`-f -\` for stdin, e.g. \`helm template … | hangar-zone deploy <zone> <app> -f -\`). Hangar is the only writer in a zone, so it knows everything you deployed and removes exactly that when you remove the app or the zone goes; nothing else in a shared namespace is touched. Your kubeconfig (\`hangar-zone kubeconfig <zone>\`) can read, follow logs, exec and port-forward, but not write. A zone in state \`checkpoint\` must be extended (\`hangar-zone extend <zone> --by 4h --reason …\`) or released before its deadline, or it is released for you. Release zones when you are done.`;
 }
 
 /** The volume a spec's `storage` names, keyed for its scope. */

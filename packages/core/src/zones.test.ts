@@ -107,8 +107,8 @@ describe("zones in resolution", () => {
     } as Parameters<typeof resolveSpec>[0]).spec.customizations.hangar.zones;
 
   it("come from the template; later layers can only narrow them", () => {
-    expect(resolve({ max: { cpus: 16, memory: "32gb", count: 2 } })).toEqual({ kinds: ["namespace"], max: { cpus: 16, memory: "32gb", count: 2 } });
-    expect(resolve({ max: { cpus: 16, memory: "32gb", count: 2 } }, { max: { cpus: 4, memory: "8gb", count: 1 } })).toEqual({ kinds: ["namespace"], max: { cpus: 4, memory: "8gb", count: 1 } });
+    expect(resolve({ max: { cpus: 16, memory: "32gb", count: 2 } })).toEqual({ kinds: ["namespace", "compose"], max: { cpus: 16, memory: "32gb", count: 2 } });
+    expect(resolve({ max: { cpus: 16, memory: "32gb", count: 2 } }, { max: { cpus: 4, memory: "8gb", count: 1 } })).toEqual({ kinds: ["namespace", "compose"], max: { cpus: 4, memory: "8gb", count: 1 } });
     expect(() => resolve({ max: { cpus: 16, memory: "32gb", count: 2 } }, { max: { cpus: 64, memory: "32gb", count: 2 } })).toThrow(/can only narrow its zones/);
     expect(() => resolve(undefined, { max: { cpus: 1, memory: "1gb" } })).toThrow(/zones come from the template/);
     expect(resolve(undefined)).toBeUndefined();
