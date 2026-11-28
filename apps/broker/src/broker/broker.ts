@@ -534,6 +534,7 @@ export class Broker {
       }
 
       const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
+      if (request.repo && request.useRepoConfig === false) await this.store.setUseRepoConfig(row.envId, false);
       // Before the environment reaches its restore step, which asks for this.
       if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
       await this.templates.countUse(layers);
@@ -1374,11 +1375,16 @@ export class Broker {
     const repo = row.spec.customizations.hangar.repo;
     // Its old name, unless a live environment has it now (then resume by name found that one instead).
     const name = row.owner === user.id && !(await this.store.nameTaken(user.id, row.name)) ? row.name : undefined;
+    // The same request resumes once (a retry gets the same environment back); once that one is deleted
+    // too, the snapshot can bring it back again, under the next free request id.
+    let requestId = `resume:${row.envId}:${chosen.id}`;
+    for (let n = 2; (await this.store.findByRequest(user.id, requestId))?.state === "deleted"; n++) requestId = `resume:${row.envId}:${chosen.id}:${n}`;
     return this.create(user, {
-      requestId: `resume:${row.envId}:${chosen.id}`,
+      requestId,
       ...(name ? { name } : {}),
       ...(row.template ? { template: row.template } : {}),
-      ...(repo ? { repo } : {}),
+      // As the deleted one was made: without the repo's own config when it was made without.
+      ...(repo ? { repo, ...(row.useRepoConfig === false ? { useRepoConfig: false } : {}) } : {}),
       runtimes: row.runtimes,
       labels: row.labels,
       provider: row.provider,

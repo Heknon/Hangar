@@ -33,8 +33,7 @@ export function gitRepoReader(): RepoReader {
         try {
           await run("git", args, { env, timeout: 120_000 });
         } catch (error) {
-          const stderr = (error as { stderr?: string }).stderr?.trim().split("\n").at(-1) ?? String(error);
-          throw new HangarError("backend_unavailable", `could not clone ${url}${ref ? `@${ref}` : ""}: ${stderr}`);
+          throw cloneError(url, ref, (error as { stderr?: string }).stderr ?? String(error));
         }
         for (const path of REPO_SPEC_PATHS) {
           try {
@@ -50,6 +49,27 @@ export function gitRepoReader(): RepoReader {
       }
     },
   };
+}
+
+/**
+ * Why a clone failed, as one sentence with what to do next, by what git said: never its own output,
+ * which is for git's users, not the console's. The path points the form at the field to fix.
+ */
+export function cloneError(url: string, ref: string | undefined, stderr: string): HangarError {
+  const what = `Hangar could not read ${url}`;
+  if (ref && /Remote branch .* not found|couldn't find remote ref/i.test(stderr)) {
+    return new HangarError("not_found", `${what}: it has no branch or tag ${ref}. Check the ref, or leave it empty for the default branch.`, { path: "repo.ref" });
+  }
+  if (/could not read Username|Authentication failed|terminal prompts disabled|returned error: 40[13]|Permission denied/i.test(stderr)) {
+    return new HangarError("forbidden", `${what}: it needs a sign-in Hangar does not have for that host. Connect your account for it under Account, or check that you can open the repository.`, { path: "repo.url" });
+  }
+  if (/not found|does not exist|does not appear to be a git repository|returned error: 404/i.test(stderr)) {
+    return new HangarError("not_found", `${what}: there is no repository there. Check the URL, and that your account can see it.`, { path: "repo.url" });
+  }
+  if (/Could not resolve host|unable to access|Connection refused|timed out|Failed to connect/i.test(stderr)) {
+    return new HangarError("backend_unavailable", `${what}: its Git server did not answer. Check the URL, or try again in a moment.`, { path: "repo.url" });
+  }
+  return new HangarError("backend_unavailable", `${what}: Git refused the clone. Check the URL and ref, or create it without the repo's own config.`, { path: "repo.url" });
 }
 
 /** The credential name a repo URL's host is looked up under, e.g. `gitlab.internal`. */

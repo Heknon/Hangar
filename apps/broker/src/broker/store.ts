@@ -22,6 +22,8 @@ export interface EnvRow {
   name: string;
   /** Names it had before a rename. */
   formerNames?: string[] | undefined;
+  /** False when the create asked not to read the repo's own devcontainer file; a resume asks the same. */
+  useRepoConfig?: boolean | undefined;
   providerScope: ProviderScope;
   /** The user-defined provider's owner; empty for shared providers. */
   providerOwner: string;
@@ -265,6 +267,7 @@ const envFrom = (r: Raw): EnvRow => ({
   envId: String(r.env_id),
   name: String(r.name),
   formerNames: (r.former_names ?? []) as string[],
+  useRepoConfig: r.use_repo_config === undefined || r.use_repo_config === null ? true : Boolean(r.use_repo_config),
   providerScope: r.provider_scope as ProviderScope,
   providerOwner: String(r.provider_owner),
   provider: String(r.provider),
@@ -625,6 +628,10 @@ export class Store {
   }
 
   /** The level an environment paused at, and when the reaper next looks at it; undefined clears both (a resume). */
+  async setUseRepoConfig(envId: string, use: boolean): Promise<void> {
+    await this.db.query("update environments set use_repo_config = $2 where env_id = $1", [envId, use]);
+  }
+
   async setPause(envId: string, pause: PauseRecord | undefined, escalateAt: string | undefined): Promise<void> {
     await this.db.query("update environments set pause = $2, escalate_at = $3 where env_id = $1", [envId, pause === undefined ? null : jsonb(pause), escalateAt ?? null]);
   }

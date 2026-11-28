@@ -269,6 +269,8 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `create unique index environments_owner_name on environments (owner, name) where state <> 'deleted'`,
     `create index environments_owner_name_deleted on environments (owner, name, deleted_at desc) where state = 'deleted'`,
   ],
+  // 13: whether a create read the repo's own devcontainer file, so a resume from a snapshot does the same.
+  [`alter table environments add column use_repo_config boolean not null default true`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"
