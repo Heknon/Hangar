@@ -1,7 +1,7 @@
 import { chownSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HangarError } from "@hangar/protocol";
-import { appendLog } from "./log.ts";
+import { appendLog } from "./step-log.ts";
 import { run, type Identity } from "./proc.ts";
 
 export interface CloneOptions extends Identity {

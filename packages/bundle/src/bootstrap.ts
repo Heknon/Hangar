@@ -7,8 +7,9 @@ import { componentDirs, componentPath, componentStatus, detectImage, loadCompone
 import { userEnv } from "./env.ts";
 import { credentialAgent, forgeEnv, forgePaths, includeInSystemGitconfig, writeForgeFiles } from "./forge.ts";
 import { hookCommands } from "./hooks.ts";
+import type { Logger } from "@hangar/telemetry";
 import type { Inputs } from "./inputs.ts";
-import { appendLog, tailLines } from "./log.ts";
+import { appendLog, tailLines } from "./step-log.ts";
 import { fillPlaceholders, INSTRUCTIONS_TITLE, joinInstructions, neededComponents } from "@hangar/core";
 import { materialize } from "./materialize/index.ts";
 import { pkgPaths } from "./pkg/config.ts";
@@ -32,7 +33,8 @@ export interface BootstrapOptions {
   inputs: Inputs;
   paths: BundlePaths;
   reporter: Reporter;
-  print: (line: string) => void;
+  /** Hangar's own process log (stdout); what steps print goes to their step logs. */
+  logger: Logger;
   readyTimeoutMs: number;
   /** Supervised runtimes are pushed here as they start, so a shutdown can stop them mid-bootstrap. */
   supervised: Supervised[];
@@ -81,14 +83,14 @@ export HANGAR_ACCESS_FILE=${JSON.stringify(paths.access)}
 }
 
 export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter | undefined> {
-  const { inputs, paths, reporter, print } = options;
+  const { inputs, paths, reporter, logger } = options;
   const spec = inputs.spec;
   const hangar = spec.customizations?.hangar ?? {};
   const isRoot = process.getuid?.() === 0;
 
   const step = async <T>(name: string, body: (log: (line: string) => void, logPath: string) => Promise<T> | T): Promise<T> => {
     reporter.step(name);
-    print(`hangar: ${name}`);
+    logger.info("Bootstrap step started", { step: name });
     const logPath = join(paths.logs, `${name}.log`);
     const log = (line: string) => appendLog(logPath, line);
     try {
@@ -97,7 +99,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       const error = HangarError.wrap(cause);
       log(`hangar: ${error.message}`);
       reporter.fail(name, error.message, tailLines(logPath, 200));
-      print(`hangar: ${name} failed: ${error.message}`);
+      logger.error("Bootstrap step failed; its log is in /run/hangar/logs", { step: name, error });
       throw new StepFailed(error.message);
     }
   };
@@ -356,7 +358,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   });
   ready = true;
   reporter.ready(statuses(), notes.length ? notes.join("; ") : undefined);
-  print("hangar: ready");
+  logger.info("Environment is ready", { runtimes: started.map((runtime) => runtime.name) });
 
   const access = inputs.hangar;
   if (!snapshots || !access) return undefined;

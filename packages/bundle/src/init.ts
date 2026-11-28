@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { durationMs, HangarError } from "@hangar/protocol";
+import { addContext, createLogger, withContext } from "@hangar/telemetry";
 import { ACTIVITY_POLL_MS, pollActivity } from "./activity.ts";
 import { bootstrap, StepFailed, type Snapshotter } from "./bootstrap.ts";
 import { parseInputs, type Inputs } from "./inputs.ts";
@@ -11,7 +12,8 @@ import type { Supervised } from "./runtimes/supervisor.ts";
 
 const GRACE_MS = 3000;
 const paths = bundlePaths();
-const print = (line: string) => process.stdout.write(`${line}\n`);
+/** The bundle's process log: JSON lines on stdout, which the platform collects (docker logs, kubectl logs). */
+const logger = createLogger({ service: "hangar-bundle", write: (line) => process.stdout.write(`${line}\n`) });
 let secretValues: string[] = [];
 let lastActive: string | undefined;
 const reporter = createReporter(paths.report, () => secretValues);
@@ -28,8 +30,8 @@ const snapshot = (reason: "stop" | "periodic") => {
     .catch(() => undefined)
     .then(() => snapshotter!(reason))
     .then(
-      ({ size }) => print(`hangar: ${reason} snapshot uploaded (${Math.ceil(size / 1024)} KiB)`),
-      (error: unknown) => print(`hangar: ${reason} snapshot failed: ${HangarError.wrap(error).message}`),
+      ({ size }) => logger.info("Snapshot uploaded", { reason, bytes: size }),
+      (error: unknown) => logger.warn("Snapshot failed; the next one tries again", { reason, error: HangarError.wrap(error) }),
     );
   inFlight = run;
   return run;
@@ -38,10 +40,15 @@ const snapshot = (reason: "stop" | "periodic") => {
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
-  print(`hangar: ${signal}; stopping`);
+  logger.info("Stopping", { signal });
   await Promise.all(supervised.map((runtime) => runtime.stop(GRACE_MS)));
   // Runtimes are down, so their state is at rest: the snapshot a resume restores.
-  if (snapshotter) await Promise.race([snapshot("stop"), sleep(SNAPSHOT_ON_STOP_MS).then(() => print("hangar: stop snapshot timed out"))]);
+  if (snapshotter) {
+    await Promise.race([
+      snapshot("stop"),
+      sleep(SNAPSHOT_ON_STOP_MS).then(() => logger.warn("Stop snapshot timed out, so the environment stops without it", { timeout_ms: SNAPSHOT_ON_STOP_MS })),
+    ]);
+  }
   await terminateAll(GRACE_MS);
   process.exit(0);
 }
@@ -51,7 +58,7 @@ process.on("SIGHUP", () => {});
 
 /** Poll for inputs.json; a SyntaxError means the provider is still writing it. */
 async function waitForInputs(path: string): Promise<Inputs> {
-  print(`hangar: waiting for ${path}`);
+  logger.info("Waiting for inputs", { path });
   for (;;) {
     let text: string | undefined;
     try {
@@ -80,21 +87,22 @@ async function main(): Promise<void> {
   } catch (cause) {
     const error = HangarError.wrap(cause);
     reporter.fail("inputs", error.message, []);
-    print(`hangar: inputs failed: ${error.message}`);
+    logger.error("Reading inputs failed: the provider wrote an invalid inputs.json", { error });
     return;
   }
   secretValues = Object.values(inputs.secrets);
+  addContext({ env_id: inputs.envId });
   const { secrets: _, ...withoutSecrets } = JSON.parse(readFileSync(paths.inputs, "utf8")) as Record<string, unknown>;
   try {
     writeJsonAtomic(paths.inputs, withoutSecrets, 0o600);
   } catch {
     // Kubernetes mounts inputs from a read-only Secret; the platform owns that copy.
-    print("hangar: inputs file is read-only; leaving it in place");
+    logger.info("Inputs file is read-only, so it stays in place");
   }
 
   const readyTimeoutMs = Number(process.env.HANGAR_READY_TIMEOUT ?? 300) * 1000;
   try {
-    snapshotter = await bootstrap({ inputs, paths, reporter, print, readyTimeoutMs, supervised });
+    snapshotter = await bootstrap({ inputs, paths, reporter, logger, readyTimeoutMs, supervised });
     const interval = inputs.spec.customizations?.hangar?.snapshots?.interval;
     if (snapshotter && interval) {
       // Periodic snapshots only while something happened since the last one, so idle environments cost nothing.
@@ -110,11 +118,11 @@ async function main(): Promise<void> {
     if (!(error instanceof StepFailed)) {
       const wrapped = HangarError.wrap(error);
       reporter.fail(reporter.current.step ?? "bootstrap", wrapped.message, []);
-      print(`hangar: ${wrapped.message}`);
+      logger.error("Bootstrap failed", { step: reporter.current.step, error: wrapped });
     }
   }
 }
 
 // Stay up after a failure so the provider can read bootstrap.json and the logs.
 setInterval(() => {}, 1 << 30);
-void main();
+void withContext({}, main);

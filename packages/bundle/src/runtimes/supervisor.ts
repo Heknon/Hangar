@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HangarError } from "@hangar/protocol";
 import { substitute } from "../env.ts";
-import { appendLog, tailLines } from "../log.ts";
+import { appendLog, tailLines } from "../step-log.ts";
 import { exitCode, run, spawnLogged, stopChild, type Identity } from "../proc.ts";
 import { checkHealth } from "./health.ts";
 import type { RuntimeEntry } from "./manifest.ts";

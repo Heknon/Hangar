@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { constants } from "node:os";
-import { appendLog } from "./log.ts";
+import { appendLog } from "./step-log.ts";
 
 export interface Identity {
   uid?: number;
