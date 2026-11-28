@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { addEnvironmentNames, addPersonal, addSecrets, withContext } from "./context.ts";
+import { createLogger } from "./logger.ts";
 import {
   deriveTelemetryKey,
   ERROR_LIMIT,
@@ -150,6 +151,45 @@ describe("scrubText", () => {
     });
     // Forgotten outside the call.
     expect(scrubText("ml failed")).toBe("ml failed");
+  });
+
+  it("matches names in their own case only, finds them after an encoded slash, and leaves a log line's fixed sentence alone", () => {
+    const lines: string[] = [];
+    const logger = createLogger({ service: "hangar-test", write: (line) => lines.push(line) });
+    // Names are lowercase as they are: "API error" is not the environment api, "Name" not the environment name.
+    withContext({}, () => {
+      addEnvironmentNames(["api"]);
+      expect(scrubText("API error: the api is down")).toBe("API error: the [name] is down");
+    });
+    withContext({}, () => {
+      addEnvironmentNames(["name"]);
+      expect(scrubText("Name too long: name has 3 replicas")).toBe("Name too long: [name] has 3 replicas");
+    });
+    withContext({}, () => {
+      addEnvironmentNames(["error", "ml"]);
+      expect(scrubText("Error: error is paused")).toBe("Error: [name] is paused");
+      // owner/name percent-encoded, as in a path: the name still ends the token.
+      expect(scrubText("GET /v1/environments/alice%2Fml failed")).toBe("GET /v1/environments/alice%2F[name] failed");
+      // A log line's msg is a fixed sentence: its words are never names; its fields are scrubbed.
+      logger.warn("Provider call failed with an error", { error: "error: ml is gone" });
+    });
+    const line = JSON.parse(lines[0]!) as { msg: string; error: string };
+    expect(line.msg).toBe("Provider call failed with an error");
+    expect(line.error).toBe("[name]: [name] is gone");
+  });
+
+  it("builds its matchers once per change, not once per name added: a call with thousands of names stays fast", () => {
+    withContext({}, () => {
+      const started = performance.now();
+      for (let i = 0; i < 3000; i++) {
+        addEnvironmentNames([`name-${i}`]);
+        addPersonal([`owner-number-${i}`]);
+      }
+      const added = performance.now() - started;
+      expect(scrubText("name-2999 and owner-number-17 and name-1")).toBe("[name] and [name] and [name]");
+      // Loose: rebuilding per name took seconds here; building once takes milliseconds.
+      expect(added).toBeLessThan(500);
+    });
   });
 
   it("removes every personal-data shape that can appear in an error message", () => {

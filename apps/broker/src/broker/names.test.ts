@@ -164,4 +164,20 @@ describe("environment names", () => {
     expect(t.provider.calls.filter((c) => c.verb === "delete").map((c) => (c.request as { envId: string }).envId)).toEqual(["my-app"]);
     expect((await t.alice<{ items: Environment[] }>("GET", "/v1/environments")).body.items).toEqual([]);
   });
+
+  it("lists with one provider lookup and one capabilities ask per provider, however many environments", async () => {
+    const t = await setup();
+    for (let i = 0; i < 8; i++) await t.create({ name: `app-${i}` });
+    const providers = t.broker.providers;
+    const forEnv = providers.forEnv.bind(providers);
+    let lookups = 0;
+    providers.forEnv = async (row) => (lookups++, forEnv(row));
+    const before = t.provider.calls.length;
+    const listed = (await t.alice<{ items: Environment[] }>("GET", "/v1/environments")).body.items;
+    expect(listed).toHaveLength(8);
+    expect(listed.every((e) => e.pauseLevels.length > 0)).toBe(true);
+    // One provider, one lookup and one list; capabilities are cached across calls.
+    expect(lookups).toBe(1);
+    expect(t.provider.calls.slice(before).map((c) => c.verb)).toEqual(["list"]);
+  });
 });

@@ -765,18 +765,18 @@ export class Broker {
       byProvider.set(key, [...(byProvider.get(key) ?? []), row]);
     }
     const statuses = new Map<string, Environment>();
+    // Every row's names at once; then one client, one list and one set of levels per provider.
+    this.providers.scope(rows);
     await Promise.all(
       [...byProvider.values()].map(async (group) => {
-        const items = await this.providers
-          .forEnv(group[0]!)
-          .then((client) => client.call("list", {}))
-          .then((r) => r.items)
-          .catch(() => undefined);
+        const client = await this.providers.forEnv(group[0]!).catch(() => undefined);
+        const items = client ? await client.call("list", {}).then((r) => r.items, () => undefined) : undefined;
+        const offered = await this.#providerLevels(client);
         const reported = new Map(items?.map((s) => [s.envId, s]));
         await Promise.all(
           group.map(async (row) => {
-            // Per row: the notes depend on the environment's own spec (a disk wiped on pause).
-            const levels = await this.#pauseLevels(row);
+            // Per row only the notes: they depend on the environment's own spec (a disk wiped on pause).
+            const levels = row.state === "deleted" ? [] : this.#rowLevels(row, offered);
             // An archived environment is not on its provider any more; what the broker knows is all there is.
             if (row.pause?.archived) return statuses.set(row.envId, this.#toEnvironment(row, { state: "paused" }, levels));
             const status = this.#archiving(row, reported.get(row.envId) ?? (items ? { state: "deleted" as const } : undefined));
@@ -906,9 +906,17 @@ export class Broker {
   /** The levels an environment can pause at: its provider's, then `archive` when snapshots are on. */
   async #pauseLevels(row: EnvRow): Promise<PauseDescriptor[]> {
     if (row.state === "deleted") return [];
-    const client = await this.providers.forEnv(row).catch(() => undefined);
+    return this.#rowLevels(row, await this.#providerLevels(await this.providers.forEnv(row).catch(() => undefined)));
+  }
+
+  /** The levels a provider offers, plus archive when snapshots are on. */
+  async #providerLevels(client: ProviderClient | undefined): Promise<PauseDescriptor[]> {
     const capabilities = client && (await this.providers.capabilities(client).catch(() => undefined));
-    const levels = [...(capabilities?.pause ?? []), ...(this.snapshots.enabled ? [ARCHIVE] : [])];
+    return [...(capabilities?.pause ?? []), ...(this.snapshots.enabled ? [ARCHIVE] : [])];
+  }
+
+  /** A provider's levels for one environment: a warning on those that keep a disk its spec wipes. */
+  #rowLevels(row: EnvRow, levels: PauseDescriptor[]): PauseDescriptor[] {
     if (row.spec.customizations.hangar.lifecycle?.persistent !== false) return levels;
     const wiped = { severity: "warning" as const, text: "This environment's disk is wiped when it pauses (lifecycle.persistent: false)." };
     return levels.map((level) => (level.survives === "disk" ? { ...level, notes: [...level.notes, wiped] } : level));

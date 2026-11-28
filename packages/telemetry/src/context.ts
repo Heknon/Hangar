@@ -25,7 +25,18 @@ interface Store extends TelemetryContext {
   personal?: Set<string>;
   /** Names of environments in this call: matched as exact tokens of any length, so `dev` or `web` count too. */
   names?: Set<string>;
-  personalMatcher?: RegExp | undefined;
+  /**
+   * The matchers for `personal` and `names`, built when something is first scrubbed after a value was
+   * added: a call that adds a name per row (a list of hundreds) builds them once, not once per row.
+   */
+  matchers?: PersonalMatchers | undefined;
+}
+
+interface PersonalMatchers {
+  /** People's names, emails and the like: any case, any separator between words. */
+  personal?: RegExp | undefined;
+  /** Environment names: lowercase as they are, so the name `api` leaves "API error" alone. */
+  names?: RegExp | undefined;
 }
 
 const storage = new AsyncLocalStorage<Store>();
@@ -43,7 +54,7 @@ export function withContext<T>(fields: TelemetryContext, fn: () => T): T {
       ...outer,
       ...defined(fields),
       ...(outer?.secrets ? { secrets: new Set(outer.secrets), matcher: outer.matcher } : {}),
-      ...(outer?.personal || outer?.names ? { personal: new Set(outer.personal), names: new Set(outer.names), personalMatcher: outer.personalMatcher } : {}),
+      ...(outer?.personal || outer?.names ? { personal: new Set(outer.personal), names: new Set(outer.names), matchers: outer.matchers } : {}),
     },
     fn,
   );
@@ -101,8 +112,13 @@ export function addPersonal(values: Iterable<string | undefined>): void {
   const store = storage.getStore();
   if (!store) return;
   store.personal ??= new Set();
-  for (const value of values) if (value && value.length >= 4 && !/^(env|z|snap)-[a-z0-9]+$/.test(value)) store.personal.add(value.slice(0, 256));
-  store.personalMatcher = personalMatcher(store.personal, store.names);
+  for (const value of values) {
+    if (!value || value.length < 4 || /^(env|z|snap)-[a-z0-9]+$/.test(value)) continue;
+    const kept = value.slice(0, 256);
+    if (store.personal.has(kept)) continue;
+    store.personal.add(kept);
+    store.matchers = undefined;
+  }
 }
 
 /**
@@ -114,18 +130,29 @@ export function addEnvironmentNames(values: Iterable<string | undefined>): void 
   const store = storage.getStore();
   if (!store) return;
   store.names ??= new Set();
-  for (const value of values) if (value && /^[a-z0-9][a-z0-9-]{0,38}$/.test(value)) store.names.add(value);
-  store.personalMatcher = personalMatcher(store.personal ?? new Set(), store.names);
+  for (const value of values) {
+    if (!value || !/^[a-z0-9][a-z0-9-]{0,38}$/.test(value) || /^(env|snap|z)-/.test(value) || store.names.has(value)) continue;
+    store.names.add(value);
+    store.matchers = undefined;
+  }
 }
 
-function personalMatcher(values: Set<string>, names: Set<string> = new Set()): RegExp | undefined {
+function buildMatchers(values: Set<string>, names: Set<string> = new Set()): PersonalMatchers {
   const patterns = [...new Set([...values].flatMap((value) => [namePattern(value), escapeRegExp(encodeURIComponent(value))]).filter(Boolean))].sort((a, b) => b.length - a.length);
   const exact = [...names].map(escapeRegExp).sort((a, b) => b.length - a.length);
-  const parts = [
-    ...(patterns.length ? [`(?<![A-Za-z0-9])(?:${patterns.join("|")})(?![A-Za-z0-9])`] : []),
-    ...(exact.length ? [`(?<![A-Za-z0-9-])(?:${exact.join("|")})(?![A-Za-z0-9-])`] : []),
-  ];
-  return parts.length ? new RegExp(parts.join("|"), "gi") : undefined;
+  return {
+    ...(patterns.length ? { personal: new RegExp(`(?<![A-Za-z0-9])(?:${patterns.join("|")})(?![A-Za-z0-9])`, "gi") } : {}),
+    // A whole token: not part of a longer name (`dev` in `dev-server`), but `alice%2Fml` (owner/name, encoded)
+    // still ends in the name `ml`.
+    ...(exact.length ? { names: new RegExp(`(?:(?<=%2[Ff])|(?<![A-Za-z0-9-]))(?:${exact.join("|")})(?![A-Za-z0-9-])`, "g") } : {}),
+  };
+}
+
+/** The current call's matchers, built now if a value was added since they last were. */
+function matchers(store: Store | undefined): PersonalMatchers | undefined {
+  if (!store || (!store.personal?.size && !store.names?.size)) return undefined;
+  store.matchers ??= buildMatchers(store.personal ?? new Set(), store.names);
+  return store.matchers;
 }
 
 /** The current call's scope (its secrets and names), to scrub later what it started: a span ends after its call. */
@@ -141,9 +168,15 @@ export function withScopes<T>(scopes: readonly (Scope | undefined)[], fn: () => 
   const secrets = new Set(stores.flatMap((store) => [...(store.secrets ?? [])]));
   const personal = new Set(stores.flatMap((store) => [...(store.personal ?? [])]));
   const names = new Set(stores.flatMap((store) => [...(store.names ?? [])]));
-  return storage.run({ ...stores[0], secrets, matcher: secretMatcher(secrets, MIN_PASSED_SECRET_LENGTH), personal, names, personalMatcher: personalMatcher(personal, names) }, fn);
+  return storage.run({ ...stores[0], secrets, matcher: secretMatcher(secrets, MIN_PASSED_SECRET_LENGTH), personal, names, matchers: undefined }, fn);
 }
 
-export function scopedPersonal(): RegExp | undefined {
-  return storage.getStore()?.personalMatcher;
+/** `text` with the current call's personal values and environment names replaced by `[name]`. */
+export function scrubPersonal(text: string): string {
+  const found = matchers(storage.getStore());
+  if (!found) return text;
+  let out = text;
+  if (found.personal) out = out.replace(found.personal, "[name]");
+  if (found.names) out = out.replace(found.names, "[name]");
+  return out;
 }

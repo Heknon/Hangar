@@ -156,12 +156,19 @@ export function routeTemplate(path: string): string {
 /** Words that are part of routes, never something a user named. */
 const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
 
-/** The names a user chose in a path (a template, a provider, a credential), decoded; they stay out of this request's telemetry. */
-function pathNames(path: string): string[] {
+/** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
+const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
+
+/**
+ * The names a user chose in a path (a template, a provider, a credential, an environment), decoded; they
+ * stay out of this request's telemetry. Route words and Hangar's own ids are not names, so "environment
+ * env-abc123 not found" keeps its envId.
+ */
+export function pathNames(path: string): string[] {
   return path
     .split("/")
-    .filter((segment) => segment && !ROUTE_WORDS.has(segment))
     .map((segment) => (segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment))
+    .filter((segment) => segment && !ROUTE_WORDS.has(segment) && !HANGAR_ID.test(segment))
     .flatMap((segment) => {
       try {
         const decoded = decodeURIComponent(segment);
@@ -170,7 +177,8 @@ function pathNames(path: string): string[] {
       } catch {
         return [segment];
       }
-    });
+    })
+    .filter((value) => !HANGAR_ID.test(value) && !ROUTE_WORDS.has(value));
 }
 
 /** Where a failed request's error code is kept for its log line, span and metric. */

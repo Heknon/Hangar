@@ -163,11 +163,18 @@ export class Providers {
   }
 
   /** The provider an environment was created on, whoever is asking. */
+  /**
+   * Whatever a provider says about these environments stays clear of their owners' names in telemetry: the
+   * owner, the name and the names it had, labels, and a user-defined provider's name (the user's choice; a
+   * shared one's is the operator's). One call for many rows (a list) registers them all at once.
+   */
+  scope(rows: readonly EnvRow[]): void {
+    addPersonal(rows.flatMap((row) => [row.owner, row.name, ...(row.formerNames ?? []), row.providerOwner, ...(row.providerScope === "user" ? [row.provider] : []), ...Object.values(row.labels)]));
+    addEnvironmentNames(rows.flatMap((row) => [row.name, ...(row.formerNames ?? [])]));
+  }
+
   async forEnv(row: EnvRow): Promise<ProviderClient> {
-    // Whatever the provider says about this environment stays clear of its owner's names in telemetry.
-    // A user-defined provider's name is the user's choice too; a shared one's is the operator's.
-    addPersonal([row.owner, row.name, ...(row.formerNames ?? []), row.providerOwner, ...(row.providerScope === "user" ? [row.provider] : []), ...Object.values(row.labels)]);
-    addEnvironmentNames([row.name, ...(row.formerNames ?? [])]);
+    this.scope([row]);
     if (row.providerScope === "shared") {
       const client = this.shared[row.provider];
       if (!client) throw new HangarError("backend_unavailable", `provider ${row.provider} is no longer configured`);
