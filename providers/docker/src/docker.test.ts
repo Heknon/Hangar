@@ -1,6 +1,9 @@
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { inProcessClient } from "@hangar/provider-kit";
-import { configFromArgs, createArgs, dockerProvider, inspectEvents, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
+import { ARCH_RETRY_MS, configFromArgs, createArgs, dockerProvider, inspectEvents, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
 import { silentLogger } from "@hangar/telemetry";
 import { memoryTracing } from "@hangar/telemetry/testing";
 
@@ -477,5 +480,47 @@ describe("config", () => {
     expect(serve).toBeUndefined();
     expect(configFromArgs(["--serve", "7000", "--token", "t"], {}).config.background).toBe(true);
     expect(() => parseConfig({ bundleDir: "/a", bundleImage: "b" })).toThrow(/not both/);
+  });
+});
+
+describe("the host's architecture", () => {
+  /** A CLI named `name` that logs its argv and answers `info --format <its field>` with what `answer` holds. */
+  const fakeBin = (name: string, field: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "hangar-test-bin-"));
+    const bin = join(dir, name);
+    writeFileSync(join(dir, "answer"), "");
+    writeFileSync(
+      bin,
+      `#!/bin/sh\necho "$*" >> '${dir}/calls'\n[ "$1 $2 $3" = "info --format ${field}" ] || exit 2\nread -r answer < '${dir}/answer' || true\n[ -n "$answer" ] || { echo "cannot connect" >&2; exit 1; }\necho "$answer"\n`,
+    );
+    chmodSync(bin, 0o755);
+    return { bin, answer: (text: string) => writeFileSync(join(dir, "answer"), `${text}\n`), calls: () => readFileSync(join(dir, "calls"), "utf8").trim().split("\n") };
+  };
+  const arch = async (provider: ReturnType<typeof dockerProvider>) => (await inProcessClient(provider).call("capabilities", {})).placement.arch;
+
+  it("asks podman for Host.Arch and docker for Architecture, as the contract's names", async () => {
+    const podman = fakeBin("podman", "{{.Host.Arch}}");
+    podman.answer("arm64");
+    expect(await arch(dockerProvider({ bin: podman.bin }, { logger: silentLogger }))).toEqual(["arm64"]);
+    const docker = fakeBin("docker", "{{.Architecture}}");
+    docker.answer("x86_64");
+    expect(await arch(dockerProvider({ bin: docker.bin }, { logger: silentLogger }))).toEqual(["amd64"]);
+    docker.answer("aarch64");
+    expect(await arch(dockerProvider({ bin: docker.bin }, { logger: silentLogger }))).toEqual(["arm64"]);
+  });
+
+  it("asks once, and again only a while after the daemon could not say", async () => {
+    const podman = fakeBin("podman", "{{.Host.Arch}}");
+    let now = 1_000_000;
+    const provider = dockerProvider({ bin: podman.bin }, { logger: silentLogger, now: () => now });
+    expect(await arch(provider)).toEqual([]);
+    podman.answer("amd64");
+    expect(await arch(provider)).toEqual([]);
+    expect(podman.calls()).toHaveLength(1);
+    now += ARCH_RETRY_MS + 1;
+    expect(await arch(provider)).toEqual(["amd64"]);
+    now += 10 * ARCH_RETRY_MS;
+    expect(await arch(provider)).toEqual(["amd64"]);
+    expect(podman.calls()).toHaveLength(2);
   });
 });

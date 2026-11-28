@@ -100,7 +100,21 @@ export interface DockerProviderOptions {
    * in its ids): what HANGAR_ENV_ID and inputs.json say, so the environment sees the id its gateway tokens name.
    */
   publicId?: (envId: string) => string;
+  /** The clock for caching what the daemon could not say (tests). */
+  now?: () => number;
 }
+
+/** How long an architecture the daemon could not report stays unknown before it is asked again. */
+export const ARCH_RETRY_MS = 30_000;
+
+/** The machine names daemons report, as the contract's architectures. */
+const ARCH_NAMES: Record<string, Arch> = { amd64: "amd64", x86_64: "amd64", arm64: "arm64", aarch64: "arm64" };
+
+/**
+ * How to ask the CLI for its host's architecture: `info`, whose field differs. Podman's `version` has no
+ * Server.Arch, and docker's `info` reports the kernel's machine name (x86_64, aarch64).
+ */
+export const archQuery = (bin: string): string[] => ["info", "--format", /podman/.test(posix.basename(bin)) ? "{{.Host.Arch}}" : "{{.Architecture}}"];
 
 export const containerName = (prefix: string, envId: string) => `${prefix}-${envId}`;
 export const volumeNames = (prefix: string, envId: string) => ({ workspace: `${prefix}-${envId}-workspace`, home: `${prefix}-${envId}-home` });
@@ -598,16 +612,25 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     await writeInputs(envId, { ...request, placement }, request.secrets, request.assertion, request.git, request.hangar, request.telemetry, request.context);
   };
 
-  /** The daemon's architecture, asked once; unknown when the daemon cannot say. */
-  let hostArch: Promise<Arch | undefined> | undefined;
+  /**
+   * The daemon's architecture, asked once. When it cannot say (down, an answer that is no architecture),
+   * it is unknown for ARCH_RETRY_MS and then asked again, so a capabilities call does not wait on it each time.
+   */
+  const clock = options.now ?? Date.now;
+  let hostArch: { value: Promise<Arch | undefined>; until: number } | undefined;
   const archOf = (): Promise<Arch | undefined> => {
     if (config.arch) return Promise.resolve(config.arch);
-    hostArch ??= run(["version", "--format", "{{.Server.Arch}}"], { timeoutMs: 15_000 }).then((r) => {
-      const arch = r.stdout.trim();
-      if (r.code !== 0) hostArch = undefined;
-      return arch === "amd64" || arch === "arm64" ? arch : undefined;
-    });
-    return hostArch;
+    if (hostArch && clock() < hostArch.until) return hostArch.value;
+    const asked: { value: Promise<Arch | undefined>; until: number } = { value: Promise.resolve(undefined), until: Infinity };
+    asked.value = run(archQuery(config.bin), { timeoutMs: 15_000 })
+      .catch(() => ({ code: 1, stdout: "", stderr: "" }))
+      .then((r) => {
+        const arch = r.code === 0 ? ARCH_NAMES[r.stdout.trim().toLowerCase()] : undefined;
+        if (!arch) asked.until = clock() + ARCH_RETRY_MS;
+        return arch;
+      });
+    hostArch = asked;
+    return asked.value;
   };
 
   const supportedFields = [
