@@ -110,6 +110,15 @@ describe("snapshots", () => {
     expect([none.status, (none.body as { error?: { code: string } }).error?.code]).toEqual([404, "not_found"]);
   });
 
+  it("takes the legacy reason stop from bundles older than the broker, as pause", async () => {
+    const t = await setup();
+    await t.alice<Environment>("POST", "/v1/environments", { template: "default" });
+    const token = creates(t).at(-1)!.hangar!.token;
+    const legacy = await t.env(token)("PUT", "/v1/environment/snapshot?reason=stop", Buffer.from("legacy"));
+    expect([legacy.status, legacy.json().reason]).toEqual([201, "pause"]);
+    expect((await t.env(token)("PUT", "/v1/environment/snapshot?reason=bogus", Buffer.from("x"))).status).toBe(400);
+  });
+
   it("keeps the newest `keep` per environment, expires a deleted environment's after retention, and caps size", async () => {
     const t = await setup();
     const env = (await t.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
