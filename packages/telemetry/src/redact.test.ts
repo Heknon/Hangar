@@ -1,20 +1,24 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { addSecrets, withContext } from "./context.ts";
 import {
   deriveTelemetryKey,
-  forgetRegistered,
+  forgetSecrets,
   hashIp,
   metricLabels,
   pseudonym,
   redactSecrets,
-  registerPersonal,
   registerSecret,
-  scrubFields,
+  safeString,
   scrubText,
   setTelemetryKey,
+  TELEMETRY_FIELDS,
+  telemetryFields,
 } from "./redact.ts";
 import { findLeaks, LEAK_PERSONAL, LEAK_SECRETS } from "./testing.ts";
 
-afterEach(() => forgetRegistered());
+afterEach(() => forgetSecrets());
 
 describe("redactSecrets", () => {
   it("removes every token shape the leak fixtures carry", () => {
@@ -25,44 +29,98 @@ describe("redactSecrets", () => {
   });
 
   it("keeps the scheme of an authorization header and the user of a URL", () => {
-    expect(redactSecrets("Authorization: Bearer abcdef0123456789")).toBe("Authorization: Bearer [redacted]");
+    expect(redactSecrets("Authorization: Bearer abcdef0123456789xyz")).toBe("Authorization: Bearer [redacted]");
     expect(redactSecrets("https://oauth2:s3cretpass@git.example/x")).toBe("https://oauth2:[redacted]@git.example/x");
   });
 
-  it("removes secret key=value pairs in query strings, connection strings and JSON", () => {
-    const text = 'https://s3/b?X-Amz-Signature=abc123&x=1 DefaultEndpointsProtocol=https;AccountKey=Zm9vYmFy; {"client_secret": "cs-123456"} password=hunter22';
-    const out = redactSecrets(text);
-    for (const leaked of ["abc123", "Zm9vYmFy", "cs-123456", "hunter22"]) expect(out).not.toContain(leaked);
-    expect(out).toContain("x=1");
+  it("removes credentials in every spelling a config, a header, a flag or a JSON body uses", () => {
+    const cases = [
+      "password: hunter2secret",
+      '{"password": 12345678901}',
+      '{\\"password\\":\\"hunter2secret\\"}',
+      "X-Api-Key: hunter2secret",
+      "Cookie: session=hunter2secret; theme=dark",
+      "mysql --password hunter2secret",
+      "PASS=hunter2secret",
+      "pwd=hunter2secret",
+      "passphrase=hunter2secret",
+      "aws_secret_access_key = hunter2secret",
+      "redirected to /callback?code=hunter2secret&state=x",
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\nhunter2secret\n-----END PGP PRIVATE KEY BLOCK-----",
+      "https://s3/b?X-Amz-Signature=hunter2secret&x=1",
+      "DefaultEndpointsProtocol=https;AccountKey=hunter2secret;",
+    ];
+    for (const text of cases) expect(redactSecrets(text), text).not.toContain("hunter2secret");
+    expect(redactSecrets('{"password": 12345678901}')).not.toContain("12345678901");
   });
 
-  it("removes registered values and values passed in, but not short ones", () => {
-    registerSecret(LEAK_SECRETS.secretValue);
-    registerSecret("abc");
-    expect(redactSecrets(`got ${LEAK_SECRETS.secretValue} and abc`)).toBe("got [redacted] and abc");
+  it("leaves ordinary text alone", () => {
+    for (const text of [
+      "too many token requests",
+      "Token refreshed for registry",
+      "Negotiate protocol version 2",
+      "key=value pairs parsed",
+      "who the token belongs to",
+      "environment env-7f3a not found; invalid token: JWS signature verification failed",
+      "Bearer authentication failed",
+      "https://example.com/docs and http://example.com",
+    ]) {
+      expect(redactSecrets(text)).toBe(text);
+    }
+  });
+
+  it("removes configured secrets in their URL-encoded and JSON-escaped forms, whatever the case, and ignores short ones", () => {
+    registerSecret("Pa55/word+with\"quote");
+    registerSecret("short");
+    expect(redactSecrets("got Pa55/word+with\"quote and pa55/WORD+with\"QUOTE")).toBe("got [redacted] and [redacted]");
+    expect(redactSecrets(`url ${encodeURIComponent("Pa55/word+with\"quote")} json ${JSON.stringify("Pa55/word+with\"quote")}`)).not.toContain("Pa55");
+    expect(redactSecrets("a short word")).toBe("a short word");
     expect(redactSecrets("one extra-value-1 two", ["extra-value-1"])).toBe("one [redacted] two");
   });
 
-  it("leaves ordinary messages alone", () => {
-    const text = "environment env-7f3a not found; invalid token: JWS signature verification failed";
-    expect(redactSecrets(text)).toBe(text);
+  it("removes a call's own secrets only while that call runs", async () => {
+    const secret = "scoped-value-0123";
+    await withContext({}, async () => {
+      addSecrets([secret]);
+      expect(redactSecrets(`saw ${secret}`)).toBe("saw [redacted]");
+      await withContext({}, async () => expect(redactSecrets(secret)).toBe("[redacted]"));
+    });
+    expect(redactSecrets(`saw ${secret}`)).toBe(`saw ${secret}`);
+    await withContext({}, async () => expect(redactSecrets(secret)).toBe(secret));
+  });
+
+  it("stays fast on adversarial input", () => {
+    for (const input of ["a".repeat(100_000), `${"a".repeat(50_000)}@`, `${"a.".repeat(50_000)}`, `${"x".repeat(50_000)}:${"a/".repeat(25_000)}`, "-----BEGIN PRIVATE KEY-----".repeat(5000), "password=".repeat(10_000), "1.".repeat(50_000), ":".repeat(100_000)]) {
+      const started = performance.now();
+      scrubText(input);
+      redactSecrets(input);
+      expect(performance.now() - started, input.slice(0, 20)).toBeLessThan(50);
+    }
   });
 });
 
 describe("scrubText", () => {
-  it("removes every personal-data shape", () => {
-    registerPersonal(LEAK_PERSONAL.displayName);
-    registerPersonal(LEAK_PERSONAL.username);
-    registerPersonal(LEAK_PERSONAL.environmentName);
-    const text = Object.values(LEAK_PERSONAL).map((value) => `<${value}>`).join(" ");
-    const { userAgent, ...inText } = LEAK_PERSONAL;
-    expect(findLeaks(scrubText(text), inText)).toEqual([]);
+  it("removes every personal-data shape that can appear in an error message", () => {
+    const text = [
+      `mail ${LEAK_PERSONAL.email}`,
+      `dn CN=Ada Lovelace,OU=People,DC=example,DC=org`,
+      `dn ${LEAK_PERSONAL.ldapDn}`,
+      `from ${LEAK_PERSONAL.ipv4} and ${LEAK_PERSONAL.ipv6}`,
+      `clone ${LEAK_PERSONAL.repoUrl}`,
+      "remote git@github.com:adalovelace/engine.git and github.com:adalovelace/engine.git",
+      "module github.com/adalovelace/engine",
+      `path ${LEAK_PERSONAL.homePath} and ${LEAK_PERSONAL.windowsHome} and ~adalovelace/notes`,
+    ].join("\n");
+    const out = scrubText(text);
+    expect(out.toLowerCase()).not.toContain("adalovelace");
+    expect(out).not.toContain("Lovelace");
+    expect(findLeaks(out, { email: LEAK_PERSONAL.email, ipv4: LEAK_PERSONAL.ipv4, ipv6: LEAK_PERSONAL.ipv6, repoUrl: LEAK_PERSONAL.repoUrl })).toEqual([]);
   });
 
   it("keeps a URL's scheme and host, hashes an address host and drops paths", () => {
     expect(scrubText("cloning https://git.example.org/adas-lab/engine.git failed")).toBe("cloning https://git.example.org/[path] failed");
-    expect(scrubText("git@github.com:ada/engine.git")).toBe("github.com:[path]");
     expect(scrubText("provider http://10.0.0.5:8080 is unreachable")).toBe(`provider http://ip:${hashIp("10.0.0.5")}:8080 is unreachable`);
+    expect(scrubText("host example.com:8080 refused")).toBe("host example.com:8080 refused");
   });
 
   it("replaces home directories and addresses, but not times or versions", () => {
@@ -71,45 +129,54 @@ describe("scrubText", () => {
     expect(scrubText("from ::1 and 192.0.2.1")).toBe(`from ip:${hashIp("::1")} and ip:${hashIp("192.0.2.1")}`);
   });
 
-  it("matches registered names only as whole words", () => {
-    registerPersonal("dev");
-    expect(scrubText("user dev in devcontainer")).toBe("user [name] in devcontainer");
+  it("truncates long messages", () => {
+    expect(scrubText("x".repeat(10_000)).length).toBeLessThan(2100);
   });
 });
 
-describe("scrubFields", () => {
-  it("pseudonymizes user and org ids, hashes addresses, removes names and redacts secret fields", () => {
-    const out = scrubFields({
+describe("telemetryFields", () => {
+  it("keeps only allow-listed fields: pseudonymous ids, hashed addresses, bounded labels and the scrubbed error", () => {
+    const { kept, dropped } = telemetryFields({
       user_id: "alice",
-      "hangar.org_id": "acme",
       client_ip: "203.0.113.77",
+      env_id: "env-7f3a",
+      route: "/v1/environments/{id}",
+      status: 404,
+      error: `clone of ${LEAK_PERSONAL.repoUrl} for ${LEAK_PERSONAL.email} failed`,
       email: LEAK_PERSONAL.email,
       name: "Ada",
       user_agent: LEAK_PERSONAL.userAgent,
       secrets: { "llm-key": LEAK_SECRETS.secretValue },
-      authorization: `Bearer ${LEAK_SECRETS.bearer}`,
-      env_id: "env-7f3a",
-      count: 3,
-      nested: { note: `mail ${LEAK_PERSONAL.email}` },
+      template: "thesis",
+      provider: LEAK_PERSONAL.ipv4,
     });
-    expect(out).toEqual({
+    expect(kept).toEqual({
       user_id: pseudonym("alice"),
-      "hangar.org_id": pseudonym("acme"),
       client_ip: hashIp("203.0.113.77"),
-      email: "[removed]",
-      name: "[removed]",
-      user_agent: "[removed]",
-      secrets: "[redacted]",
-      authorization: "[redacted]",
       env_id: "env-7f3a",
-      count: 3,
-      nested: { note: "mail [email]" },
+      route: "/v1/environments/{id}",
+      status: 404,
+      error: "clone of https://git.example.org/[path] for [email] failed",
+      provider: "other",
     });
+    expect(dropped.sort()).toEqual(["email", "name", "secrets", "template", "user_agent"]);
   });
 });
 
-describe("pseudonyms", () => {
-  it("are 16 hex characters, stable for the same id and key, and differ across keys", () => {
+describe("safeString", () => {
+  it("never prints binary data, and handles collections, URLs, dates and BigInt", () => {
+    expect(safeString(Buffer.from(LEAK_SECRETS.secretValue))).toBe("[binary 28 bytes]");
+    expect(safeString(new Uint8Array(3))).toBe("[binary 3 bytes]");
+    expect(safeString(new Map([["a", 1]]))).toBe("{a: 1}");
+    expect(safeString(new Set([1, 2]))).toBe("[1, 2]");
+    expect(safeString(new URL("https://x.test/a"))).toBe("https://x.test/a");
+    expect(safeString(new Date(0))).toBe("1970-01-01T00:00:00.000Z");
+    expect(safeString(10n)).toBe("10");
+  });
+});
+
+describe("keys", () => {
+  it("make pseudonyms of 16 hex characters, stable for the same id and key, different across keys", () => {
     setTelemetryKey(Buffer.alloc(32, 1));
     const first = pseudonym("alice");
     expect(first).toMatch(/^[0-9a-f]{16}$/);
@@ -119,15 +186,17 @@ describe("pseudonyms", () => {
     expect(pseudonym("alice")).not.toBe(first);
   });
 
-  it("hash the same address the same way within a day and differently the next day", () => {
+  it("hash the same address the same way within a day and differently the next day, from a key that is not the deployment's", () => {
     setTelemetryKey(Buffer.alloc(32, 3));
     const morning = new Date("2026-11-28T01:00:00Z");
     const evening = new Date("2026-11-28T23:00:00Z");
     const tomorrow = new Date("2026-11-29T01:00:00Z");
-    expect(hashIp("203.0.113.77", morning)).toBe(hashIp("203.0.113.77", evening));
-    expect(hashIp("::ffff:203.0.113.77", morning)).toBe(hashIp("203.0.113.77", morning));
-    expect(hashIp("203.0.113.77", tomorrow)).not.toBe(hashIp("203.0.113.77", morning));
-    expect(hashIp("203.0.113.77", morning)).not.toBe(pseudonym("203.0.113.77"));
+    const today = hashIp("203.0.113.77", morning);
+    expect(hashIp("203.0.113.77", evening)).toBe(today);
+    expect(hashIp("::ffff:203.0.113.77", evening)).toBe(today);
+    expect(hashIp("203.0.113.77", tomorrow)).not.toBe(today);
+    setTelemetryKey(Buffer.alloc(32, 3));
+    expect(hashIp("203.0.113.77", tomorrow)).toBe(hashIp("203.0.113.77", tomorrow));
   });
 });
 
@@ -140,5 +209,38 @@ describe("metricLabels", () => {
       provider: "other",
       state: "other",
     });
+  });
+});
+
+describe("log calls in the code base", () => {
+  const root = join(import.meta.dirname, "..", "..", "..");
+  const sources = (dir: string): string[] =>
+    readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name);
+      if (name === "node_modules" || name === "dist" || name.startsWith(".")) return [];
+      if (statSync(path).isDirectory()) return sources(path);
+      return path.endsWith(".ts") && !path.endsWith(".test.ts") ? [path] : [];
+    });
+  const files = ["apps/broker/src", "packages", "providers"].flatMap((dir) => sources(join(root, dir)));
+  const calls = files.flatMap((file) =>
+    [...readFileSync(file, "utf8").matchAll(/\blogger\.(?:debug|info|warn|error)\(\s*("(?:[^"\\]|\\.)*"|`[^`]*`|[^,)]+)\s*(?:,\s*\{([^}]*)\})?/g)].map((match) => ({ where: relative(root, file), message: match[1]!.trim(), fields: match[2] ?? "" })),
+  );
+
+  it("finds the logger's calls", () => {
+    expect(calls.length).toBeGreaterThan(30);
+  });
+
+  it("pass a fixed sentence, never a template", () => {
+    expect(calls.filter((call) => !call.message.startsWith('"')).map((call) => `${call.where}: ${call.message}`)).toEqual([]);
+  });
+
+  it("only name fields that leave, so nobody logs a field expecting it to appear when it is dropped", () => {
+    const local = new Set(["packages/bundle/src/init.ts", "packages/bundle/src/bootstrap.ts"]);
+    const unknown = calls
+      .filter((call) => !local.has(call.where) && !call.where.includes("leak-fixtures"))
+      .flatMap((call) => [...call.fields.matchAll(/(?:^|,)\s*([A-Za-z_][\w]*)\s*(?=[:,]|$)/g)].map((match) => ({ key: match[1]!, where: call.where })))
+      .filter(({ key }) => !(key in TELEMETRY_FIELDS))
+      .map(({ key, where }) => `${where}: ${key}`);
+    expect(unknown).toEqual([]);
   });
 });

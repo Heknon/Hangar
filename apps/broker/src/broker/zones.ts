@@ -179,7 +179,7 @@ export class Zones {
     const all: { name: string | undefined; envProvider?: string; client: ProviderClient }[] = [...(own ? [{ name: undefined, envProvider: env.provider, client: own }] : []), ...named.map(([name, client]) => ({ name, client }))];
     const out: Candidate[] = [];
     for (const c of all) {
-      const caps = await this.#capabilities(c.client).catch((error: unknown) => (this.#o.logger.warn("A zone provider did not answer capabilities, so it is skipped", { provider: c.name ?? env.provider, error }), undefined));
+      const caps = await this.#capabilities(c.client).catch((error: unknown) => (this.#o.logger.warn("A zone provider did not answer capabilities, so it is skipped", { provider: c.name ?? (env.providerScope === "shared" ? env.provider : "user"), error }), undefined));
       if (caps?.zoneKinds.length) out.push({ ...c, caps });
     }
     return out;

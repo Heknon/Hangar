@@ -4,11 +4,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { addContext, currentContext, withContext } from "./context.ts";
 import { createLogger } from "./logger.ts";
 import { createMetrics } from "./metrics.ts";
-import { forgetRegistered, pseudonym, registerPersonal } from "./redact.ts";
+import { forgetSecrets, pseudonym } from "./redact.ts";
 import { findLeaks, LEAK_PERSONAL, LEAK_SECRETS, memoryTracing } from "./testing.ts";
 import { carrierEnv, carrierFromEnv, contextFromCarrier, currentCarrier, initTracing, linkTo, trace, withoutTracing, withSpan } from "./tracing.ts";
 
-afterEach(() => forgetRegistered());
+afterEach(() => forgetSecrets());
 
 describe("context", () => {
   it("flows through awaits and timers, and nested calls add to it without changing the outer one", async () => {
@@ -52,15 +52,32 @@ describe("logger", () => {
     const lines: string[] = [];
     const logger = createLogger({ service: "hangar-test", level: "info", write: (line) => lines.push(line) });
     logger.debug("hidden");
-    registerPersonal(LEAK_PERSONAL.displayName);
-    logger.warn(`failed for ${LEAK_PERSONAL.email} from ${LEAK_PERSONAL.ipv4} with Bearer ${LEAK_SECRETS.bearer}`, {
-      error: new Error(`clone of ${LEAK_PERSONAL.repoUrl} into ${LEAK_PERSONAL.homePath} failed for ${LEAK_PERSONAL.displayName}`),
+    logger.warn("Cloning failed", {
+      error: new Error(`clone of ${LEAK_PERSONAL.repoUrl} into ${LEAK_PERSONAL.homePath} failed for ${LEAK_PERSONAL.email} with Bearer ${LEAK_SECRETS.bearer}`),
+      name: LEAK_PERSONAL.displayName,
       secrets: { key: LEAK_SECRETS.secretValue },
       client_ip: LEAK_PERSONAL.ipv6,
       user_agent: LEAK_PERSONAL.userAgent,
+      buffer: Buffer.from(LEAK_SECRETS.secretValue),
+      big: 10n,
     });
     expect(lines).toHaveLength(1);
     expect(findLeaks(lines.join("\n"))).toEqual([]);
+    expect(Object.keys(JSON.parse(lines[0]!))).not.toContain("name");
+  });
+
+  it("names dropped fields at debug level only", () => {
+    const lines: string[] = [];
+    createLogger({ service: "hangar-test", level: "debug", write: (line) => lines.push(line) }).info("Done", { template: "x", count: 2 });
+    createLogger({ service: "hangar-test", level: "info", write: (line) => lines.push(line) }).info("Done", { template: "x", count: 2 });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ count: 2, dropped: ["template"] });
+    expect(JSON.parse(lines[1]!)).not.toHaveProperty("dropped");
+  });
+
+  it("writes readable lines for a person in local mode, with secrets removed and every field kept", () => {
+    const lines: string[] = [];
+    createLogger({ service: "hangar-bundle", mode: "local", write: (line) => lines.push(line) }).info("Bootstrap step started", { step: "clone", repo: LEAK_PERSONAL.repoUrl, token: LEAK_SECRETS.githubToken });
+    expect(lines[0]).toBe(`hangar: Bootstrap step started (step="clone", repo="${LEAK_PERSONAL.repoUrl}", token="[redacted]")`);
   });
 });
 

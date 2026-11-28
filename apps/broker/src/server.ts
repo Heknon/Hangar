@@ -5,7 +5,7 @@ import { createBroker, type Broker, type BrokerOptions } from "./broker/broker.t
 import { createBrokerServer, listen } from "./broker/http.ts";
 import { defaultUiDir, staticHandler } from "./broker/static.ts";
 import { createGateway, type Gateway } from "./gateway/gateway.ts";
-import { createLogger, deriveTelemetryKey, registerSecret, setTelemetryKey, type Logger } from "@hangar/telemetry";
+import { createLogger, registerSecret, setTelemetryKey, telemetryKeyConfigured, type Logger } from "@hangar/telemetry";
 
 export interface RunningBroker {
   broker: Broker;
@@ -78,8 +78,11 @@ export interface RunningGateway {
 
 export async function startGateway(config: GatewayFileConfig, overrides: { fetch?: typeof fetch; logger?: Logger } = {}): Promise<RunningGateway> {
   const section = config.gateway;
-  // The gateway has no encryption key; without telemetry.hashKey its pseudonyms come from the gateway secret.
-  setTelemetryKey(config.telemetry.hashKey ?? deriveTelemetryKey(Buffer.from(config.gatewaySecret)));
+  const logger = overrides.logger ?? createLogger({ service: "hangar-gateway" });
+  // A gateway in the broker's process uses the broker's key. A gateway of its own needs telemetry.hashKey for
+  // its pseudonyms to match the broker's; without one it uses a key of its own and says so.
+  if (config.telemetry.hashKey && !telemetryKeyConfigured()) setTelemetryKey(config.telemetry.hashKey);
+  else if (!telemetryKeyConfigured()) logger.warn("telemetry.hashKey is not set, so the gateway's user pseudonyms do not match the broker's; set the broker's hashKey here too");
   registerSecret(config.gatewaySecret);
   const gateway = createGateway({
     brokerUrl: section.brokerUrl ?? config.publicUrl,
@@ -90,6 +93,7 @@ export async function startGateway(config: GatewayFileConfig, overrides: { fetch
     activityIntervalMs: section.activityIntervalSeconds * 1000,
     metricsToken: config.telemetry.metricsTokenEnv ? process.env[config.telemetry.metricsTokenEnv] : undefined,
     ...overrides,
+    logger,
   });
   await listen(gateway.server, section.listen.port, section.listen.host);
   return { gateway, url: urlOf(gateway.server, section.listen.host), close: () => gateway.close() };

@@ -2,7 +2,7 @@ import { isIP } from "node:net";
 import { HangarError, ProviderInput, ProviderUpdate, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { withContext } from "@hangar/telemetry";
+import { addPersonal, withContext } from "@hangar/telemetry";
 import { kubeAuthFromValues, kubeClient, kubernetesProvider, OPENSHIFT_DEFAULTS, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
@@ -105,6 +105,8 @@ export class Providers {
 
   /** The provider an environment was created on, whoever is asking. */
   async forEnv(row: EnvRow): Promise<ProviderClient> {
+    // Whatever the provider says about this environment stays clear of its owner's names in telemetry.
+    addPersonal([row.owner, row.providerOwner, ...Object.values(row.labels)]);
     if (row.providerScope === "shared") {
       const client = this.shared[row.provider];
       if (!client) throw new HangarError("backend_unavailable", `provider ${row.provider} is no longer configured`);

@@ -11,7 +11,7 @@ import {
   type ReadableSpan,
   type SpanExporter,
 } from "@opentelemetry/sdk-trace-base";
-import { scrubFields, scrubText } from "./redact.ts";
+import { scrubText, telemetryFields } from "./redact.ts";
 import { capped, HANGAR_VERSION, type Tracing, type TracingOptions } from "./tracing.ts";
 
 /**
@@ -37,14 +37,14 @@ export class ScrubbingSpanExporter implements SpanExporter {
   }
 }
 
-const scrubAttributes = (attributes: Attributes): Attributes => scrubFields(attributes) as Attributes;
+const scrubAttributes = (attributes: Attributes): Attributes => telemetryFields(attributes).kept as Attributes;
 
 function scrubSpan(span: ReadableSpan): ReadableSpan {
   const scrubbed = Object.create(span) as ReadableSpan & Record<string, unknown>;
   Object.defineProperties(scrubbed, {
-    name: { value: scrubText(span.name) },
+    name: { value: scrubText(span.name, 256) },
     attributes: { value: scrubAttributes(span.attributes) },
-    events: { value: span.events.map((event) => ({ ...event, name: scrubText(event.name), ...(event.attributes ? { attributes: scrubAttributes(event.attributes) } : {}) })) },
+    events: { value: span.events.map((event) => ({ ...event, name: scrubText(event.name, 256), ...(event.attributes ? { attributes: scrubAttributes(event.attributes) } : {}) })) },
     status: { value: { ...span.status, ...(span.status.message ? { message: scrubText(span.status.message) } : {}) } },
     links: { value: span.links.map((link) => ({ ...link, ...(link.attributes ? { attributes: scrubAttributes(link.attributes) } : {}) })) },
   });

@@ -8,7 +8,7 @@ import {
   type VerbResponseInput,
   type ZoneVerb,
 } from "@hangar/protocol";
-import { withContext, withSpan } from "@hangar/telemetry";
+import { addPersonal, addSecrets, withContext, withSpan } from "@hangar/telemetry";
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -45,14 +45,20 @@ export function dispatch(provider: ProviderHandlers & { name?: string }, verb: s
   const raw = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
   const envId = typeof raw.envId === "string" ? raw.envId : undefined;
   const zoneId = typeof raw.zoneId === "string" ? raw.zoneId : undefined;
-  return withContext({ provider: provider.name, env_id: envId, zone_id: zoneId }, () =>
-    withSpan(`${provider.name ?? "provider"} ${verb}`, { attributes: { "hangar.verb": verb, ...(envId ? { "hangar.env_id": envId } : {}), ...(zoneId ? { "hangar.zone_id": zoneId } : {}) } }, (span) =>
+  return withContext({ provider: provider.name, env_id: envId, zone_id: zoneId }, () => {
+    // The environment's secrets and credential are secrets of this call: nothing it logs or returns carries them.
+    const secrets = raw.secrets && typeof raw.secrets === "object" ? Object.values(raw.secrets as Record<string, unknown>) : [];
+    addSecrets([...secrets, (raw.hangar as { token?: unknown } | undefined)?.token].filter((value): value is string => typeof value === "string"));
+    // Its owner and labels are names people chose: they stay out of this call's telemetry, even inside an error.
+    const labels = raw.labels && typeof raw.labels === "object" ? Object.values(raw.labels as Record<string, unknown>) : [];
+    addPersonal([raw.owner, ...labels].filter((value): value is string => typeof value === "string"));
+    return withSpan(`${provider.name ?? "provider"} ${verb}`, { attributes: { "hangar.verb": verb, ...(envId ? { "hangar.env_id": envId } : {}), ...(zoneId ? { "hangar.zone_id": zoneId } : {}) } }, (span) =>
       handle(provider, verb, raw).then((response) => {
         if (isErrorResponse(response)) span.setAttribute("error.type", response.error.code);
         return response;
       }),
-    ),
-  );
+    );
+  });
 }
 
 async function handle(provider: ProviderHandlers, verb: string, raw: Record<string, unknown>): Promise<unknown | ErrorResponse> {

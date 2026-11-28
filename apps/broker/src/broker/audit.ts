@@ -28,9 +28,11 @@ export function fileAuditLog(path: string): AuditLog {
   return (entry) => appendFileSync(path, `${JSON.stringify(entry)}\n`);
 }
 
-/** Secrets never reach the audit trail, whatever an action name or result carries. Real user ids do: it is the operator's record. */
-const withoutSecrets = (entry: AuditEntry): AuditEntry =>
-  Object.fromEntries(Object.entries(entry).map(([key, value]) => [key, typeof value === "string" ? redactSecrets(value) : value])) as AuditEntry;
+/**
+ * Secrets never reach the audit trail, whatever an action name or result carries. The ids (user,
+ * environment, spec hash) are the operator's record and pass as they are.
+ */
+const withoutSecrets = (entry: AuditEntry): AuditEntry => ({ ...entry, action: redactSecrets(entry.action), result: redactSecrets(entry.result) });
 
 export interface AuditSinks {
   log: AuditLog;

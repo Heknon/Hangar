@@ -1,0 +1,34 @@
+import { describe, expect, it } from "vitest";
+import { pseudonym, telemetryKeyConfigured } from "@hangar/telemetry";
+import { capturingLogger } from "@hangar/telemetry/testing";
+import { GatewayFileConfig } from "./config.ts";
+import { startGateway } from "./server.ts";
+import { GATEWAY_SECRET, testBroker } from "./testkit.ts";
+
+const gatewayConfig = (hashKey?: string) =>
+  GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: 0 } }, ...(hashKey ? { telemetry: { hashKey } } : {}) });
+
+// One process, in order: the module-wide key is what these tests are about.
+describe("telemetry keys", () => {
+  it("a gateway without telemetry.hashKey says its pseudonyms will not match the broker's", async () => {
+    expect(telemetryKeyConfigured()).toBe(false);
+    const logger = capturingLogger("hangar-gateway");
+    const gateway = await startGateway(gatewayConfig(), { logger });
+    await gateway.close();
+    expect(logger.text()).toContain("telemetry.hashKey is not set");
+  });
+
+  it("a gateway takes telemetry.hashKey, and a broker in the same process keeps its own key", async () => {
+    const gateway = await startGateway(gatewayConfig("gateway-hash-key-0123456789"));
+    const gatewayPseudonym = pseudonym("alice");
+    await gateway.close();
+    const t = await testBroker({ config: { telemetry: { hashKey: "broker-hash-key-0123456789" } } });
+    const brokerPseudonym = pseudonym("alice");
+    expect(brokerPseudonym).not.toBe(gatewayPseudonym);
+    // A gateway started inside the broker's process uses the broker's key, whatever its own file says.
+    const inProcess = await startGateway(gatewayConfig("gateway-hash-key-0123456789"));
+    expect(pseudonym("alice")).toBe(brokerPseudonym);
+    await inProcess.close();
+    await t.close();
+  });
+});

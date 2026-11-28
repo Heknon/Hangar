@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
-import { addContext, context, contextFromCarrier, redactSecrets, registerPersonal, registerSecret, SpanKind, withContext, withSpan, type Logger } from "@hangar/telemetry";
+import { addContext, addPersonal, addSecrets, context, contextFromCarrier, redactSecrets, SpanKind, withContext, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
@@ -33,20 +33,13 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   } catch {
     throw new HangarError("invalid_spec", "request body is not JSON");
   }
-  registerChosenNames(body);
+  // Names chosen in the body may come back in an error message: they stay out of this request's telemetry.
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    const record = body as Record<string, unknown>;
+    const labels = record.labels && typeof record.labels === "object" ? Object.values(record.labels as Record<string, unknown>) : [];
+    addPersonal([record.name, record.template, record.provider, record.username, record.author, ...labels].filter((value): value is string => typeof value === "string"));
+  }
   return body;
-}
-
-/**
- * Names users choose in a request (a template, a provider, a token's name, label values) may come back in
- * an error message; registering them keeps them out of telemetry while the API response still shows them.
- */
-function registerChosenNames(body: unknown): void {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return;
-  const record = body as Record<string, unknown>;
-  for (const key of ["name", "template", "provider", "displayName", "title", "author"]) if (typeof record[key] === "string") registerPersonal(record[key] as string);
-  const labels = record.labels;
-  if (typeof labels === "object" && labels !== null) for (const value of Object.values(labels)) if (typeof value === "string") registerPersonal(value);
 }
 
 /** Path segments that are part of a route, not something a user named. */
@@ -74,13 +67,19 @@ export function routeTemplate(path: string): string {
     .join("/")}`;
 }
 
-/** Path segments a user chose (template, provider, credential names), registered so error messages echoing them stay out of telemetry. */
-function registerPathNames(path: string): void {
-  for (const segment of path.split("/")) {
-    if (!segment || STATIC_SEGMENTS.has(segment)) continue;
-    const name = decodeURIComponent(segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment);
-    registerPersonal(name);
-  }
+/** The names a user chose in a path (a template, a provider, a credential), decoded; they stay out of this request's telemetry. */
+function pathNames(path: string): string[] {
+  return path
+    .split("/")
+    .filter((segment) => segment && !STATIC_SEGMENTS.has(segment))
+    .map((segment) => (segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment))
+    .flatMap((segment) => {
+      try {
+        return [segment, decodeURIComponent(segment)];
+      } catch {
+        return [segment];
+      }
+    });
 }
 
 const QUIET_ROUTES = new Set(["/healthz", "/readyz", "/metrics", "ui"]);
@@ -228,18 +227,17 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       return;
     }
     if (method === "POST" && path === "/v1/auth/login") {
-      return sendJson(res, 200, await broker.accounts.login(await readJson(req), req.socket.remoteAddress ?? ""));
+      const body = await readJson(req);
+      addSecrets([(body as { password?: unknown } | null)?.password as string | undefined]);
+      return sendJson(res, 200, await broker.accounts.login(body, req.socket.remoteAddress ?? ""));
     }
 
+    // The caller's own token is a secret of this request: redacted from everything it causes, its own error response included.
+    addSecrets([/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1]]);
     const user: Principal = await broker.accounts.authenticate(req.headers.authorization);
-    // Registered only once signed in, so unauthenticated requests cannot crowd real values out of the registries.
-    registerSecret(/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1]);
-    // A User-Agent identifies people as much as a name; it is never logged, and kept out of echoed messages.
-    if (typeof req.headers["user-agent"] === "string") registerPersonal(req.headers["user-agent"]);
-    // Telemetry carries a pseudonym of the id; the name and email it never carries.
-    for (const value of [user.id, user.name, user.email]) registerPersonal(value);
-    registerPathNames(path);
+    // Telemetry carries a pseudonym of the id, never the id, name, email or User-Agent, not even inside an error message.
     addContext({ user_id: user.id });
+    addPersonal([user.id, user.name, user.email]);
     const { accounts, providers, templates, images } = broker;
     if (method === "POST" && path === "/v1/auth/logout") return (await accounts.logout(user, req.headers.authorization), sendJson(res, 200, {}));
     if (method === "GET" && path === "/v1/me") return sendJson(res, 200, accounts.me(user));
@@ -421,14 +419,16 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const route = routeTemplate(path);
     const requestId = randomUUID();
     res.setHeader("x-request-id", requestId);
+    const chosen = [...pathNames(path), typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined];
     const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
     const traceparent = header("traceparent");
     const tracestate = header("tracestate");
     const caller = contextFromCarrier({ ...(traceparent ? { traceparent } : {}), ...(tracestate ? { tracestate } : {}) });
     const started = performance.now();
     return context.with(caller, () =>
-      withContext({ request_id: requestId }, () =>
-        withSpan(`${method} ${route}`, { kind: SpanKind.SERVER, attributes: { "http.request.method": method, "http.route": route, "hangar.request_id": requestId } }, async (span) => {
+      withContext({ request_id: requestId }, () => {
+        addPersonal(chosen);
+        return withSpan(`${method} ${route}`, { kind: SpanKind.SERVER, attributes: { "http.request.method": method, "http.route": route, "hangar.request_id": requestId } }, async (span) => {
           const errorCode = () => {
             const code = res.getHeader("x-hangar-error-code");
             return typeof code === "string" ? code : undefined;
@@ -445,8 +445,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
           span.setAttribute("http.response.status_code", res.statusCode);
           const code = errorCode();
           if (code) span.setAttribute("error.type", code);
-        }),
-      ),
+        });
+      }),
     );
   };
 }

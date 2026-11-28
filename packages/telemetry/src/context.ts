@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { trace } from "@opentelemetry/api";
+// redact.ts and this module import each other; both only use the other inside functions.
+import { secretMatcher } from "./redact.ts";
 
 /**
  * What every log line and span in the current call carries. Values are raw here (a user id, not its
@@ -15,14 +17,34 @@ export interface TelemetryContext {
   zone_id?: string;
 }
 
-const storage = new AsyncLocalStorage<TelemetryContext>();
+interface Store extends TelemetryContext {
+  /** Secrets of this call only (a user's own credentials, an environment's resolved values): redacted while it runs, forgotten after. */
+  secrets?: Set<string>;
+  matcher?: RegExp | undefined;
+  /** Names this call knows belong to a person (the caller's, the ones in its request): kept out of its telemetry's free text. */
+  personal?: Set<string>;
+  personalMatcher?: RegExp | undefined;
+}
+
+const storage = new AsyncLocalStorage<Store>();
+
+const IDS = ["request_id", "env_id", "user_id", "org_id", "provider", "zone_id"] as const;
 
 const defined = (fields: TelemetryContext): TelemetryContext =>
-  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== "")) as TelemetryContext;
+  Object.fromEntries(Object.entries(fields).filter(([key, value]) => (IDS as readonly string[]).includes(key) && value !== undefined && value !== "")) as TelemetryContext;
 
-/** Run `fn` with `fields` added to the current context; the outer context is unchanged afterwards. */
+/** Run `fn` with `fields` added to the current context; the outer context is unchanged afterwards. Scoped secrets carry over. */
 export function withContext<T>(fields: TelemetryContext, fn: () => T): T {
-  return storage.run({ ...storage.getStore(), ...defined(fields) }, fn);
+  const outer = storage.getStore();
+  return storage.run(
+    {
+      ...outer,
+      ...defined(fields),
+      ...(outer?.secrets ? { secrets: new Set(outer.secrets), matcher: outer.matcher } : {}),
+      ...(outer?.personal ? { personal: new Set(outer.personal), personalMatcher: outer.personalMatcher } : {}),
+    },
+    fn,
+  );
 }
 
 /** Add fields to the current context for the rest of this call (an id learnt partway, such as the user after sign-in). */
@@ -35,5 +57,44 @@ export function addContext(fields: TelemetryContext): void {
 }
 
 export function currentContext(): TelemetryContext {
-  return { ...storage.getStore() };
+  const store = storage.getStore();
+  if (!store) return {};
+  return Object.fromEntries(IDS.filter((key) => store[key] !== undefined).map((key) => [key, store[key]])) as TelemetryContext;
+}
+
+/**
+ * Secrets that belong to the current call: redacted from everything it writes, error responses included,
+ * and never kept past it. Values shorter than eight characters are ignored. Without a context, nothing is kept.
+ */
+export function addSecrets(values: Iterable<string | undefined>): void {
+  const store = storage.getStore();
+  if (!store) return;
+  store.secrets ??= new Set();
+  for (const value of values) if (value) store.secrets.add(value);
+  store.matcher = secretMatcher(store.secrets);
+}
+
+/** The matcher for the current call's secrets, if it has any. */
+export function scopedSecrets(): RegExp | undefined {
+  return storage.getStore()?.matcher;
+}
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Names that belong to a person in the current call: the caller's id, name and email, the names in
+ * its request, an environment's owner. They are scrubbed from the free text this call's telemetry
+ * carries (an error that echoes them), as whole words in any case, and forgotten when the call ends.
+ */
+export function addPersonal(values: Iterable<string | undefined>): void {
+  const store = storage.getStore();
+  if (!store) return;
+  store.personal ??= new Set();
+  for (const value of values) if (value && value.length >= 4 && !/^(env|z|snap)-[a-z0-9]+$/.test(value)) store.personal.add(value.slice(0, 256));
+  const forms = [...new Set([...store.personal].flatMap((value) => [value, encodeURIComponent(value)]))].sort((a, b) => b.length - a.length);
+  store.personalMatcher = forms.length ? new RegExp(`(?<![A-Za-z0-9])(?:${forms.map(escapeRegExp).join("|")})(?![A-Za-z0-9])`, "gi") : undefined;
+}
+
+export function scopedPersonal(): RegExp | undefined {
+  return storage.getStore()?.personalMatcher;
 }

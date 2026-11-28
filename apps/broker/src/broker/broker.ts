@@ -53,7 +53,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
-import { createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
+import { addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -344,7 +344,7 @@ export class Broker {
     ]);
     const checks = { postgres, encryptionKey, snapshotStore };
     const ok = Object.values(checks).every((check) => check.ok);
-    if (!ok) this.logger.warn("Not ready: a readiness check failed", { failed: Object.entries(checks).filter(([, check]) => !check.ok).map(([name, check]) => `${name}: ${check.error}`) });
+    if (!ok) this.logger.warn("Not ready: a readiness check failed", { failed_checks: Object.entries(checks).filter(([, check]) => !check.ok).map(([name]) => name), error: Object.entries(checks).filter(([, check]) => !check.ok).map(([name, check]) => `${name}: ${check.error}`).join("; ") });
     return { ok, checks };
   }
 
@@ -1156,7 +1156,7 @@ export class Broker {
   #envAccess(): { hangar: HangarAccess; hash: string } | undefined {
     if (!this.config.forges.length && !this.policy.artifactory && !this.snapshots.enabled && !this.zones.possible) return undefined;
     const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
-    registerSecret(token);
+    addSecrets([token]);
     return { hangar: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
   }
 
@@ -1216,10 +1216,11 @@ export class Broker {
       userCredential: async (owner, name) => this.store.getCredential(owner, name),
     });
     // The user's credential for the repo's host clones it, under a reserved name specs cannot declare.
-    for (const value of Object.values(secrets)) registerSecret(value);
+    // The owner's values are secrets of this call only: redacted from whatever it writes, never kept.
+    addSecrets(Object.values(secrets));
     const repo = spec.customizations.hangar.repo;
     const credential = repo ? await this.#repoCredential(user, repo.url) : undefined;
-    registerSecret(credential?.token);
+    addSecrets([credential?.token]);
     if (!credential) return { secrets };
     return { secrets: { ...secrets, [GIT_SECRET]: credential.token }, git: { username: credential.username, secret: GIT_SECRET } };
   }

@@ -424,7 +424,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   const ensureImage = async (ref: string, path: string) => {
     if (config.pullPolicy !== "always" && (await imageExists(ref))) return;
     if (config.pullPolicy === "never") throw new HangarError("invalid_spec", `image ${ref} is not present and pullPolicy is never`, { path });
-    logger.info("Pulling the environment's image");
+    logger.info("Pulling the environment's image", { image: ref });
     const r = await run(["pull", ref], { timeoutMs: config.pullTimeoutMs });
     if (r.code === 0) return;
     if (/not found|manifest unknown|denied|invalid reference|repository does not exist/i.test(tail(r))) {

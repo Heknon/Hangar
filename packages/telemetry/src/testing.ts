@@ -2,7 +2,6 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace-base";
 import { createLogger, type Logger } from "./logger.ts";
-
 import { registerTracing } from "./tracing-sdk.ts";
 import type { Tracing } from "./tracing.ts";
 
@@ -40,19 +39,29 @@ export const LEAK_PERSONAL = {
   repoUrl: "https://git.example.org/adas-lab/difference-engine.git",
   environmentName: "adas-thesis-workspace",
   homePath: "/home/adalovelace/projects/engine",
+  windowsHome: "C:\\Users\\adalovelace\\engine",
   userAgent: "Mozilla/5.0 (AdaBook; leak-test) Browser/1.0",
+  /** Part of a value: a leak of "Lovelace" alone is still a leak. */
+  surname: "Lovelace",
 } as const;
 
-/** The parts of a secret that must not appear: the token itself, not the word "Bearer". */
+/** The parts of a value that must not appear: the token itself, not the word "Bearer" or the PEM armour. */
 function needles(value: string): string[] {
   if (value.startsWith("-----BEGIN")) return ["LEAK0PRIVATE0KEY0BODY"];
+  if (value.startsWith("C:\\")) return ["adalovelace\\engine"];
   return [value];
 }
 
-/** The names of the fixtures that appear raw in `output`. */
+/** Every form a value may leak in: as written, lower and upper case, URL-encoded and JSON-escaped. */
+export function leakForms(value: string): string[] {
+  return [...new Set(needles(value).flatMap((needle) => [needle, needle.toLowerCase(), needle.toUpperCase(), encodeURIComponent(needle), JSON.stringify(needle).slice(1, -1)]))];
+}
+
+/** The names of the fixtures that appear in `output`, in any of their forms. */
 export function findLeaks(output: string, fixtures: Record<string, string> = { ...LEAK_SECRETS, ...LEAK_PERSONAL }): string[] {
+  const lower = output.toLowerCase();
   return Object.entries(fixtures)
-    .filter(([, value]) => needles(value).some((needle) => output.includes(needle)))
+    .filter(([, value]) => leakForms(value).some((form) => output.includes(form) || lower.includes(form.toLowerCase())))
     .map(([name]) => name);
 }
 
@@ -122,14 +131,16 @@ type OtlpTraces = { resourceSpans?: { resource?: { attributes?: OtlpAttribute[] 
 const otlpValue = (v: OtlpValue | undefined) => v?.stringValue ?? v?.intValue ?? v?.boolValue ?? v?.doubleValue;
 
 /** A fake OTLP/HTTP collector (JSON encoding), for asserting on what processes and environments actually send. */
-export async function otlpCollector(host = "127.0.0.1"): Promise<{ url: string; port: number; spans: CollectedSpan[]; bodies: { path: string; body: string }[]; close(): Promise<void> }> {
+export async function otlpCollector(host = "127.0.0.1"): Promise<{ url: string; port: number; spans: CollectedSpan[]; bodies: { path: string; body: string }[]; headers: Record<string, string | string[] | undefined>[]; close(): Promise<void> }> {
   const spans: CollectedSpan[] = [];
   const bodies: { path: string; body: string }[] = [];
+  const headers: Record<string, string | string[] | undefined>[] = [];
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
       bodies.push({ path: req.url ?? "", body });
+      headers.push(req.headers);
       if (req.url === "/v1/traces") {
         const parsed = JSON.parse(body || "{}") as OtlpTraces;
         for (const resource of parsed.resourceSpans ?? []) {
@@ -156,5 +167,5 @@ export async function otlpCollector(host = "127.0.0.1"): Promise<{ url: string; 
   });
   await new Promise<void>((resolve) => server.listen(0, host, resolve));
   const { port } = server.address() as AddressInfo;
-  return { url: `http://${host}:${port}`, port, spans, bodies, close: () => new Promise((resolve) => server.close(() => resolve())) };
+  return { url: `http://${host}:${port}`, port, spans, bodies, headers, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }
