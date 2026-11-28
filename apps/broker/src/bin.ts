@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { loadBrokerConfig, loadGatewayConfig } from "./config.ts";
+import { createLogger } from "@hangar/telemetry";
 import { startBroker, startGateway } from "./server.ts";
 
 const usage = "usage: hangar-broker <serve|gateway> --config <file.yaml>\n";
@@ -15,7 +16,7 @@ if ((command !== "serve" && command !== "gateway") || !configPath) {
 
 const running =
   command === "serve" ? await startBroker(loadBrokerConfig(configPath)) : await startGateway(loadGatewayConfig(configPath));
-process.stderr.write(`hangar-broker ${command} listening on ${running.url}\n`);
+createLogger({ service: command === "serve" ? "hangar-broker" : "hangar-gateway" }).info("Listening", { url: running.url });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => void running.close().then(() => process.exit(0)));

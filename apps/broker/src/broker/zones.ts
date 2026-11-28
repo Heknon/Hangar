@@ -17,6 +17,7 @@ import {
 } from "@hangar/protocol";
 import { canApprove, decideExtend, decideZone, matchZoneRule, mayDecide, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@hangar/core";
 import type { ProviderClient } from "@hangar/provider-kit";
+import type { Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { EnvRow, Store, ZoneRequestRow, ZoneRow } from "./store.ts";
 
@@ -45,7 +46,7 @@ export interface ZonesOptions {
   /** Whether an environment counts as in use: zones follow it. */
   envActive: (env: EnvRow) => boolean;
   audit: (actor: string, action: string, envId: string, result: string) => void;
-  log: (line: string) => void;
+  logger: Logger;
 }
 
 /**
@@ -155,7 +156,7 @@ export class Zones {
       this.#o.audit("system", `zones.${fields.state}:${zone.zoneId}`, zone.envId, "ok");
       return (await this.#o.store.getZone(zone.zoneId))!;
     } catch (error) {
-      this.#o.log(`zones: status of ${zone.zoneId} failed: ${HangarError.wrap(error).message}`);
+      this.#o.logger.warn("Reading a zone's status failed; the next look tries again", { zone_id: zone.zoneId, error });
       return zone;
     }
   }
@@ -176,7 +177,7 @@ export class Zones {
     const all: { name: string | undefined; envProvider?: string; client: ProviderClient }[] = [...(own ? [{ name: undefined, envProvider: env.provider, client: own }] : []), ...named.map(([name, client]) => ({ name, client }))];
     const out: Candidate[] = [];
     for (const c of all) {
-      const caps = await this.#capabilities(c.client).catch((error: unknown) => (this.#o.log(`zones: provider ${c.name ?? env.provider} did not answer capabilities: ${HangarError.wrap(error).message}`), undefined));
+      const caps = await this.#capabilities(c.client).catch((error: unknown) => (this.#o.logger.warn("A zone provider did not answer capabilities, so it is skipped", { provider: c.name ?? env.provider, error }), undefined));
       if (caps?.zoneKinds.length) out.push({ ...c, caps });
     }
     return out;
@@ -467,7 +468,7 @@ export class Zones {
   /** Every live zone of an environment, e.g. when it is deleted. */
   async releaseAll(env: EnvRow, actor: string, why: string): Promise<void> {
     for (const zone of await this.#o.store.zonesOfEnv(env.envId)) {
-      if (LIVE.has(zone.state)) await this.release(env, zone.zoneId, actor, why).catch((error: unknown) => this.#o.log(`zones: releasing ${zone.zoneId} failed: ${HangarError.wrap(error).message}`));
+      if (LIVE.has(zone.state)) await this.release(env, zone.zoneId, actor, why).catch((error: unknown) => this.#o.logger.warn("Releasing a zone failed; the reaper tries again", { zone_id: zone.zoneId, error }));
     }
   }
 
@@ -540,7 +541,7 @@ export class Zones {
     const release = async (env: EnvRow, zone: ZoneRow, why: string) => {
       await this.release(env, zone.zoneId, "system", why).then(
         () => released.push(zone.zoneId),
-        (error: unknown) => this.#o.log(`zones: releasing ${zone.zoneId} failed: ${HangarError.wrap(error).message}`),
+        (error: unknown) => this.#o.logger.warn("Releasing a zone failed; the reaper tries again", { zone_id: zone.zoneId, error }),
       );
     };
 

@@ -5,6 +5,7 @@ import { inProcessClient, problem, type ProviderClient } from "@hangar/provider-
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { principal, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 let running: RunningBroker[] = [];
 afterEach(async () => {
@@ -32,7 +33,7 @@ async function setup() {
     templates: testTemplates(),
     reaper: false,
     now: () => clock.now,
-    log: () => {},
+    logger: silentLogger,
   });
   running.push(running_);
   const broker = running_.broker;

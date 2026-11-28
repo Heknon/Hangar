@@ -38,6 +38,9 @@ importers:
       '@hangar/provider-kubernetes':
         specifier: workspace:*
         version: link:../../providers/kubernetes
+      '@hangar/telemetry':
+        specifier: workspace:*
+        version: link:../../packages/telemetry
       jose:
         specifier: ^6.1.0
         version: 6.2.18

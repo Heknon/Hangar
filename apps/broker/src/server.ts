@@ -5,6 +5,7 @@ import { createBroker, type Broker, type BrokerOptions } from "./broker/broker.t
 import { createBrokerServer, listen } from "./broker/http.ts";
 import { defaultUiDir, staticHandler } from "./broker/static.ts";
 import { createGateway, type Gateway } from "./gateway/gateway.ts";
+import { createLogger } from "@hangar/telemetry";
 
 export interface RunningBroker {
   broker: Broker;
@@ -26,7 +27,8 @@ const urlOf = (server: Server, host: string) => {
 
 export async function startBroker(config: BrokerConfig, options: StartBrokerOptions = {}): Promise<RunningBroker> {
   const { eventPollMs, reaper, ...brokerOptions } = options;
-  const broker = await createBroker({ ...brokerOptions, config });
+  const logger = brokerOptions.logger ?? createLogger({ service: "hangar-broker" });
+  const broker = await createBroker({ ...brokerOptions, logger, config });
   const uiDir = config.ui.dir ?? defaultUiDir();
   const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir) : undefined };
   const server = createBrokerServer(broker, httpOptions);
@@ -42,7 +44,7 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
     try {
       extra.push(await listen(createBrokerServer(broker, httpOptions), port, address.host));
     } catch (error) {
-      console.warn(`hangar-broker: not listening on ${address.host}:${port}: ${error instanceof Error ? error.message : String(error)}`);
+      logger.warn("Not listening on an extra address (alsoListen) because it is not available here", { address: `${address.host}:${port}`, error });
     }
   }
   const timer = reaper === false ? undefined : setInterval(() => void broker.reap().catch(() => undefined), config.reaper.intervalSeconds * 1000);
