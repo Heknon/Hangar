@@ -223,6 +223,19 @@ export function createGateway(options: GatewayOptions): Gateway {
       } else errorResponse(req, res, new HangarError("not_found", "no such route"));
       return;
     }
+    // Browsers send preflights without credentials, so the gateway answers them; the real request still needs a token.
+    if (req.method === "OPTIONS" && req.headers.origin && req.headers["access-control-request-method"]) {
+      res.writeHead(204, {
+        "access-control-allow-origin": req.headers.origin,
+        "access-control-allow-credentials": "true",
+        "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "access-control-allow-headers": req.headers["access-control-request-headers"] ?? "",
+        "access-control-max-age": "600",
+        vary: "Origin",
+      });
+      res.end();
+      return;
+    }
     let verified: Verified;
     try {
       verified = await verify(req, route);

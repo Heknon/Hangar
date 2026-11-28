@@ -3,6 +3,9 @@
 instanceName: local
 publicUrl: http://127.0.0.1:8080
 gatewayUrl: ws://127.0.0.1:8081
+# Route <envId>--<runtime>.localhost to environments (browsers resolve *.localhost to loopback). T3 Code needs host
+# routing: it serves from the root of its origin, so the /e/<envId>/<runtime>/ path form does not work for it.
+gatewayHostSuffix: localhost
 listen: { host: 127.0.0.1, port: 8080 }
 dataDir: ./.hangar-dev/data
 # Postgres holds all broker state. HANGAR_DATABASE_URL overrides this.
