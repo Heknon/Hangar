@@ -140,11 +140,12 @@ const STATE_TONE: Record<State, string> = {
   deleted: "muted",
 };
 
-export function StateBadge({ state, phase }: { state: State; phase?: string | undefined }) {
+export function StateBadge({ state, phase, pause }: { state: State; phase?: string | undefined; pause?: { label: string } | undefined }) {
   return (
     <span className={cx("state", `tone-${STATE_TONE[state]}`)}>
       <span className="dot" aria-hidden="true" />
       <span className="state-name">{state}</span>
+      {pause && (state === "paused" || state === "pausing") && <span className="state-detail">({phase === "archiving" ? "archiving" : pause.label})</span>}
       {phase && (state === "bootstrapping" || state === "provisioning") && <span className="badge-phase">· {phase}</span>}
     </span>
   );
@@ -372,6 +373,8 @@ export function useConfirm() {
 
 export interface MenuAction {
   label: string;
+  /** A second, quieter line under the label. */
+  hint?: string;
   onSelect: () => void;
   danger?: boolean;
   disabled?: boolean;
@@ -381,7 +384,7 @@ export interface MenuAction {
  * A "…" button with a short menu of row actions. Fixed-positioned from the button so a scrolling
  * table can't clip it; arrow keys move, Escape and outside clicks close and return focus.
  */
-export function OverflowMenu({ label, actions }: { label: string; actions: MenuAction[] }) {
+export function OverflowMenu({ label, actions, trigger }: { label: string; actions: MenuAction[]; trigger?: { label: string; icon?: IconName; busy?: boolean } }) {
   const [at, setAt] = useState<{ top: number; right: number; up: boolean } | undefined>();
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -433,9 +436,10 @@ export function OverflowMenu({ label, actions }: { label: string; actions: MenuA
         ref={button}
         size="sm"
         variant="ghost"
-        icon="dots"
+        icon={trigger?.icon ?? "dots"}
+        busy={trigger?.busy}
         aria-label={label}
-        title="More actions"
+        title={trigger ? undefined : "More actions"}
         aria-haspopup="menu"
         aria-expanded={!!at}
         onClick={() => (at ? close() : open())}
@@ -445,7 +449,10 @@ export function OverflowMenu({ label, actions }: { label: string; actions: MenuA
             open(event.key === "ArrowDown" ? "first" : "last");
           }
         }}
-      />
+      >
+        {trigger?.label}
+        {trigger && <Icon name="chevronDown" size={14} />}
+      </Button>
       {at && (
         <div
           ref={menu}
@@ -468,7 +475,14 @@ export function OverflowMenu({ label, actions }: { label: string; actions: MenuA
                 action.onSelect();
               }}
             >
-              {action.label}
+              {action.hint ? (
+                <span className="menu-item-text">
+                  <span>{action.label}</span>
+                  <span className="menu-item-hint">{action.hint}</span>
+                </span>
+              ) : (
+                action.label
+              )}
             </button>
           ))}
         </div>

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
-import type { Environment } from "@hangar/protocol";
+import { EnvironmentName, type Environment, type SpecCheckResponse } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { getHello } from "../lib/shared.ts";
 import { useResource } from "../lib/hooks.ts";
@@ -34,7 +34,7 @@ export function NewEnvironmentDialog({
       open={open}
       onClose={close}
       title={created ? "Starting your environment" : "New environment"}
-      description={created ? undefined : "A template, a provider to run it on, and optionally a repo to clone."}
+      description={created ? undefined : "A name, a template, a provider to run it on, and optionally a repo to clone."}
       size="md"
     >
       {open && !created && (
@@ -59,6 +59,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const providers = useResource(() => api.providers.list(), []);
   const hello = useResource(() => getHello(), []);
 
+  const [name, setName] = useState("");
   const [template, setTemplate] = useState(initialTemplate ?? "");
   const [provider, setProvider] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
@@ -100,6 +101,29 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const noConnection = !!hello.data && connectable.length > 0 && !connectable.some((r) => runtimes?.includes(r.name));
   const KIND: Record<string, string> = { ws: "WebSocket", ssh: "SSH", none: "background" };
   const fieldError = (path: string) => (error && isApiError(error) && error.path === path ? error.message : undefined);
+  const nameCheck = name ? EnvironmentName.safeParse(name) : undefined;
+  const issue = nameCheck && !nameCheck.success ? nameCheck.error.issues[0]?.message : undefined;
+  const nameProblem = issue ? `${issue[0]!.toUpperCase()}${issue.slice(1)}.` : undefined;
+
+  // Whether the provider can run what this would create, before anything is created (the environment contract).
+  // The repo's own config is read only at create, so the check covers the template and the request.
+  const [check, setCheck] = useState<SpecCheckResponse>();
+  // Every provider at once, so a refusal can point at one that would run it.
+  const checkKey = JSON.stringify([template, runtimes]);
+  useEffect(() => {
+    if (!template || runtimes === undefined) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      api.specs
+        .check({ template, runtimes }, controller.signal)
+        .then(setCheck, () => setCheck(undefined));
+    }, 250);
+    return () => (clearTimeout(timer), controller.abort());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkKey]);
+  const verdict = check?.providers.find((p) => p.provider === provider);
+  const cannot = verdict && !verdict.ok && verdict.unsupported.length ? verdict.unsupported : undefined;
+  const elsewhere = cannot ? check?.providers.filter((p) => p.ok && p.provider !== provider).map((p) => p.provider) : undefined;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -108,6 +132,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
     try {
       const env = await api.environments.create({
         requestId: crypto.randomUUID(),
+        ...(name ? { name } : {}),
         ...(template ? { template } : {}),
         ...(provider ? { provider } : {}),
         ...(repoUrl.trim() ? { repo: { url: repoUrl.trim(), ...(repoRef.trim() ? { ref: repoRef.trim() } : {}) }, useRepoConfig } : {}),
@@ -124,6 +149,9 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
 
   return (
     <form onSubmit={submit} className="stack">
+      <Field label="Name" htmlFor={`${id}-name`} optional error={nameProblem ?? fieldError("name")} hint="How you and the CLI refer to it. Leave it empty for one like brisk-otter; you can rename it later.">
+        <TextInput id={`${id}-name`} value={name} onChange={(e) => setName(e.target.value.toLowerCase())} placeholder="my-app" maxLength={39} spellCheck={false} autoComplete="off" invalid={!!(nameProblem ?? fieldError("name"))} />
+      </Field>
       <Field label="Template" htmlFor={`${id}-tpl`} error={fieldError("template")} hint={
           customRef ? (
             "A catalog ref you typed in"
@@ -180,6 +208,8 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
             </>
           ) : chosenProvider?.lastTest && !chosenProvider.lastTest.ok ? (
             <span className="text-warn">This provider's last connection test failed.</span>
+          ) : verdict?.ok && verdict.placement?.region ? (
+            <>Runs in {[verdict.placement.region, verdict.placement.arch].filter(Boolean).join(", ")}.</>
           ) : undefined
         }
       >
@@ -193,6 +223,32 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         </Select>
       </Field>
 
+      {cannot && (
+        <Callout tone="warn" title={`${provider} can't run this template as it is`}>
+          <ul className="check-list small">
+            {cannot.map((u) => (
+              <li key={u.field}>
+                <code>{u.field.replace(/^customizations\.hangar\./, "")}</code>: {u.reason}
+              </li>
+            ))}
+          </ul>
+          {elsewhere?.length ? (
+            <p className="small">
+              {elsewhere.length === 1 ? `${elsewhere[0]} can run it.` : `These can run it: ${elsewhere.join(", ")}.`}{" "}
+              <Button size="sm" variant="ghost" onClick={() => setProvider(elsewhere[0]!)}>
+                Use {elsewhere[0]}
+              </Button>
+            </p>
+          ) : (
+            <p className="small">No provider you can use runs it as it is. Pick a template that asks for less.</p>
+          )}
+        </Callout>
+      )}
+      {check?.notes.map((note) => (
+        <p key={note.text} className={note.severity === "warning" ? "small text-warn" : "small muted"}>
+          {note.text}
+        </p>
+      ))}
       <fieldset className="fieldset">
         <legend>Repository</legend>
         <div className="grid-2">
@@ -259,7 +315,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
       )}
       <div className="form-actions">
         <Button onClick={onCancel}>Cancel</Button>
-        <Button type="submit" variant="primary" busy={busy} disabled={!template || !provider}>
+        <Button type="submit" variant="primary" busy={busy} disabled={!template || !provider || !!nameProblem || !!cannot}>
           {noConnection ? "Create without a connection" : "Create environment"}
         </Button>
       </div>
@@ -289,7 +345,8 @@ function CreateProgress({ initial, onDone, onConnect, onUpdate }: { initial: Env
   return (
     <div className="stack">
       <div className="drawer-status">
-        <span className="mono">{env.envId}</span>
+        <strong>{env.name}</strong>
+        <span className="env-id">{env.envId}</span>
         <StateBadge state={env.state} phase={env.phase} />
       </div>
       <div aria-live="polite">

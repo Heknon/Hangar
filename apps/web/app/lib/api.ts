@@ -31,6 +31,9 @@ import {
   type ProviderInput,
   type ProviderUpdate,
   type TemplateInput,
+  SpecCheckResponse,
+  type SpecCheckRequest,
+  type PauseLevel,
 } from "@hangar/protocol";
 import { loadSession } from "./session.ts";
 
@@ -234,7 +237,8 @@ export function createClient(options: ClientOptions = {}) {
       recreate: (envId: string) => call("POST", `/v1/environments/${seg(envId)}:recreate`, { schema: Environment }),
       get: (envId: string) => call("GET", `/v1/environments/${seg(envId)}`, { schema: EnvironmentDetail }),
       create: (request: CreateEnvironmentRequest) => call("POST", "/v1/environments", { body: request, schema: Environment }),
-      pause: (envId: string) => call("POST", `/v1/environments/${seg(envId)}:pause`, { schema: Environment }),
+      pause: (envId: string, level?: PauseLevel) => call("POST", `/v1/environments/${seg(envId)}:pause`, { body: level ? { level } : {}, schema: Environment }),
+      rename: (envId: string, name: string) => call("PATCH", `/v1/environments/${seg(envId)}`, { body: { name }, schema: Environment }),
       connect: (envId: string) => call("POST", `/v1/environments/${seg(envId)}:connect`, { schema: ConnectResponse }),
       remove: (envId: string) => call("DELETE", `/v1/environments/${seg(envId)}`),
       resumable: () => call("GET", "/v1/environments:resumable", { schema: list(Resumable) }).then((r) => r.items),
@@ -296,6 +300,7 @@ export function createClient(options: ClientOptions = {}) {
         call("POST", "/v1/providers:test", { body: input, schema: ProviderTestResult }),
     },
     specs: {
+      check: (request: SpecCheckRequest, signal?: AbortSignal) => call("POST", "/v1/specs:check", { body: request, schema: SpecCheckResponse, ...(signal ? { signal } : {}) }),
       preview: (source: string, provider?: string, signal?: AbortSignal) =>
         call("POST", "/v1/specs:preview", { body: { source, ...(provider ? { provider } : {}) }, schema: SpecPreviewResponse, ...(signal ? { signal } : {}) }),
     },

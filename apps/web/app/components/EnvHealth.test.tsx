@@ -58,7 +58,7 @@ describe("environment health", () => {
   it("says when an environment stops and is deleted, from its last activity", () => {
     const spec = { customizations: { hangar: { lifecycle: { idleTimeout: "2h", ttl: "14d" } } } };
     const deadlines = lifecycleDeadlines({ ...env, spec }, NOW);
-    expect(deadlines.stops).toMatch(/^Stops in 1 hour if idle$/);
+    expect(deadlines.stops).toMatch(/^Pauses in 1 hour if idle$/);
     expect(deadlines.deleted).toMatch(/^Deleted in (2 weeks|14 days) if unused$/);
     expect(lifecycleDeadlines({ ...env, state: "paused", spec }, NOW).stops).toBeUndefined();
   });

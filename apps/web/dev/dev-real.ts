@@ -25,7 +25,11 @@ const capture = (inner: ProviderClient): ProviderClient => ({
   },
 });
 
-const providers: Record<string, ProviderClient> = { local: capture(inProcessClient(memoryProvider({ readyAfterMs: 1500 }))) };
+// Two record-only providers in different places, so the spec check has a yes and a no to show.
+const providers: Record<string, ProviderClient> = {
+  local: capture(inProcessClient(memoryProvider({ readyAfterMs: 1500, regions: ["eu-de"], arch: ["amd64"] }))),
+  "us-arm": capture(inProcessClient(memoryProvider({ readyAfterMs: 1500, regions: ["us-east"], arch: ["arm64"] }))),
+};
 if (process.env.HANGAR_DEV_KUBECONFIG) {
   providers.k3s = capture(
     inProcessClient(
@@ -67,6 +71,7 @@ const policy = Policy.parse({
   },
 });
 const templates = new Map<string, Template>([
+  ["arm-build", { name: "arm-build", description: "Builds arm64 images natively", spec: { image: "registry.internal/base:1", customizations: { hangar: { arch: "arm64", region: "us" } } } }],
   ["default", { name: "default", description: "Debian with git", spec: { image: "registry.internal/base:1", customizations: { hangar: { lifecycle: { idleTimeout: "2h" } } } } }],
   [
     "perf",
@@ -101,9 +106,9 @@ const ready = async (envId: string) => {
   }
 };
 const archive = Buffer.from("seeded snapshot");
-const perf = await b.create(alice, { requestId: "seed-perf", template: "perf", repo: { url: "https://gitlab.internal/acme/checkout.git", ref: "main" }, useRepoConfig: false, runtimes: ["t3-server"], labels: { task: "cache-rewrite" } });
-const docs = await b.create(alice, { requestId: "seed-docs", template: "default", repo: { url: "https://gitlab.internal/acme/docs.git" }, useRepoConfig: false, runtimes: ["t3-server"] });
-const old = await b.create(alice, { requestId: "seed-old", template: "default", repo: { url: "https://gitlab.internal/acme/billing.git" }, useRepoConfig: false, runtimes: ["t3-server"] });
+const perf = await b.create(alice, { requestId: "seed-perf", name: "checkout-cache", template: "perf", repo: { url: "https://gitlab.internal/acme/checkout.git", ref: "main" }, useRepoConfig: false, runtimes: ["t3-server"], labels: { task: "cache-rewrite" } });
+const docs = await b.create(alice, { requestId: "seed-docs", name: "docs-site", template: "default", repo: { url: "https://gitlab.internal/acme/docs.git" }, useRepoConfig: false, runtimes: ["t3-server"] });
+const old = await b.create(alice, { requestId: "seed-old", name: "billing", template: "default", repo: { url: "https://gitlab.internal/acme/billing.git" }, useRepoConfig: false, runtimes: ["t3-server"] });
 await Promise.all([ready(perf.envId), ready(docs.envId), ready(old.envId)]);
 const row = (envId: string) => b.store.getEnv(envId).then((r) => r!);
 const zone1 = await b.zones.request(await row(perf.envId), { size: { cpus: 4, memory: "8gb" }, reason: "Load-test the new cache at 200 rps", kind: "namespace" });
@@ -134,6 +139,16 @@ if (providers.docker) {
 }
 await b.pause(alice, docs.envId);
 await b.delete(alice, old.envId);
+// An archived one: paused at archive, its snapshot in, compute and disk gone.
+const notes = await b.create(alice, { requestId: "seed-notes", name: "research-notes", template: "default", runtimes: ["t3-server"] });
+await ready(notes.envId);
+await b.pause(alice, notes.envId, { level: "archive" });
+await b.snapshots.upload(`Bearer ${tokens.get(notes.envId)}`, "pause", archive);
+// The record takes a moment to report paused; the reaper finishes the archive on its next pass.
+await new Promise((r) => setTimeout(r, 1000));
+await b.reap();
+// One with a generated name, as a create without one gets.
+await b.create(alice, { requestId: "seed-plain", template: "default", runtimes: ["t3-server"] });
 now = Date.now();
 
 process.env.HANGAR_BROKER_URL = `http://127.0.0.1:${port}`;

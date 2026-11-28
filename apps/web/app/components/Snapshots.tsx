@@ -37,7 +37,7 @@ export function SnapshotsSection({ envId }: { envId: string }) {
       {!snapshots.data ? (
         <Loading label="Loading snapshots" />
       ) : snapshots.data.length === 0 ? (
-        <p className="muted small">None yet. One is taken whenever the environment stops.</p>
+        <p className="muted small">None yet. One is taken whenever the environment pauses.</p>
       ) : (
         <ul className="snapshot-list">
           {snapshots.data.map((s, i) => (
