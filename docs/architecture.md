@@ -132,10 +132,20 @@ etcd) remains the platform's copy; protect it with RBAC and etcd encryption like
 11. Report `ready` once every runtime's health check passes; keep supervising them.
 
 Each step's own output (and the commands it runs) goes to its step log, plain text for a person to read
-through bootstrap.json and status; init's process log on stdout is JSON lines from the shared logger. With
-`telemetry` in inputs, every step is a `bootstrap <step>` span under the inputs' traceparent, and its duration
-goes to `hangar_bootstrap_step_duration_seconds`, both sent only to `telemetry.otlpEndpoint` (OTEL_* variables
-in the image are ignored), and flushed once the environment is ready or bootstrap fails.
+through bootstrap.json and status. init's own lines on stdout are `hangar: …` sentences for the person whose
+environment it is (docker logs, kubectl logs, provider diagnostics): every value the environment was given
+is redacted from them, and nothing else is scrubbed, since they never leave the environment. A failing
+runtime's or command's output stays in the step log and the report; it is never part of init's lines or spans.
+
+With `telemetry` in inputs, init loads the OpenTelemetry SDK and runs every step as a `bootstrap <step>` span
+under the inputs' traceparent (on a later boot of the same container, a new trace linked to it), and records
+`hangar_bootstrap_step_duration_seconds` once. Both go only to `telemetry.otlpEndpoint`: OTEL_* variables in
+the image are the user's, removed from init's own process before the SDK starts (hooks and runtimes still get
+them), and the sampler, headers and timeouts are Hangar's. Spans are flushed once bootstrap ends and at stop,
+each time for at most a second, so an unreachable collector never delays a boot or a stop. Without the field
+nothing is loaded and nothing is sent. The endpoint must be reachable from inside environments: on
+Kubernetes, add it to the provider's `brokerEgress` (the broker adds an IP-literal endpoint itself for user
+clusters); on Docker, an environment on a `none` network cannot reach it.
 
 User steps run as `remoteUser`. When init is not root (restricted platforms), everything runs as the
 current user and root-only runtimes such as `sshd` are skipped with a message.
@@ -581,87 +591,109 @@ editing, unpublishing or deleting a template never changes existing environments
 Every process (`hangar-broker`, `hangar-gateway`, `hangar-provider-<name>`, `hangar-bundle`) logs,
 traces and counts through [`packages/telemetry`](../packages/telemetry/src). Nothing leaves a process
 unless the operator configured somewhere for it to go, so the air-gapped setup needs nothing turned off.
+Telemetry never fails its caller: a bad endpoint turns tracing off with one line on stderr, and a
+malformed trace context in a request or in inputs is dropped, not refused.
 
-**Logs** are JSON lines on stderr (the bundle: stdout, which the platform collects): `time`, `level`,
-`service`, `version`, `msg`, the context ids, the active `trace_id` and `span_id`, and the caller's fields.
+**Logs** are JSON lines on stderr: `time`, `level`, `service`, `version`, `msg`, the context ids, the active
+`trace_id` and `span_id`, and the caller's fields. `msg` is a fixed sentence; anything that varies is a field.
 The context comes from `AsyncLocalStorage`: `request_id`, `env_id`, `user_id`, `org_id`, `provider` and
-`zone_id`, set where each becomes known (an API request, sign-in, a provider call, a gateway token). The
-level is `HANGAR_LOG_LEVEL` (default `info`). What the CLI prints, `hangar-pkg` and `hangar-zone` output, and
-bootstrap's step logs are for people and stay plain text. Each API request is logged once, when it closes,
-by route template.
+`zone_id`, set where each becomes known (an API request, sign-in, a provider call, a gateway token). The level
+is `HANGAR_LOG_LEVEL` (default `info`). What the CLI prints, `hangar-pkg` and `hangar-zone` output, bootstrap's
+step logs and init's lines inside the environment are for people and stay plain text. Each API request is
+logged once, when it closes, by route template.
 
-**What may leave.** One module decides, and every log line, span attribute, span name, event and status
-message goes through it on the way out:
+**What may leave**, decided in one module, by construction rather than by recognising names:
 
-- *Secrets* never leave anywhere: bearer and `hgv_`/`hgs_`/`hgr_` tokens, forge, cloud (AWS, Google, Azure
-  SAS, DigitalOcean, Fly), payment-provider (Stripe, Paddle), OAuth and LLM keys, private keys,
-  credentials in URLs and `key=value` pairs, any field named like a secret (`secrets`, `token`,
-  `authorization`, `password`, …), and every value registered as one. The broker registers what broker.yaml
-  holds or names (static tokens, the gateway secret, LDAP, OAuth and S3 credentials, sink tokens, the
-  database password), every resolved environment secret and minted environment credential, and a signed-in
-  caller's own token. API error responses and `/readyz` go through this level only: callers still see the
-  names they chose in an error.
-- *Personal data* never reaches telemetry: emails, display names and usernames, LDAP DNs, OIDC subjects,
-  User-Agents, repository URLs (a URL keeps its scheme and host; the path, which names users, orgs and
-  repositories, goes), git authors, environment, template and other names users choose, home directories
-  (`/home/<user>` becomes `/home/~`), and the argv, env and output of commands. Fields with those names are
-  removed. Names that appear in free text, such as an error message echoing an invalid name, are caught by
-  registration: the broker registers the caller's id, name and email at sign-in, the names in the request
-  path and body, and the User-Agent (only once signed in, so unauthenticated requests cannot crowd the
-  bounded registries).
+- *Only listed fields leave.* `TELEMETRY_FIELDS` names every field a log line or span attribute may carry and
+  how: opaque ids (`env_id`, `request_id`, …), pseudonyms (`user_id`, `org_id`), the client address as a hash,
+  bounded labels (`provider`, `route`, `method`, `code`, `state`, `step`, …), quantities, and a few operational
+  values from the operator's own configuration (`url`, `host`, `image`, `forge`). Any other field is dropped
+  (and named under `dropped` at debug level); a test fails when code logs a field that is not listed.
+- *One free-text field*, `error`, is cut to 2 KB and scrubbed of secrets and of every personal-data shape:
+  emails, LDAP DNs (spaces included), IP addresses (hashed), URL, repository and module paths (a URL keeps its
+  scheme and host), scp remotes, and home directories (`/home/<user>` becomes `/home/~`; Windows and `~user`
+  forms too). Names that have no shape (a display name, a username, a name a user chose) are scrubbed when
+  the call knows them: a request carries its caller's id, name and email, its User-Agent, and the names in its
+  path and body; a provider call carries the environment's owner and labels. They live in the call's context
+  only and are forgotten when it ends; nothing is registered process-wide.
+- *Secrets* never leave anywhere: token shapes (bearer and `hgv_`/`hgs_`/`hgr_` tokens, forge, cloud,
+  Stripe/Paddle, OAuth and LLM keys, PEM and PGP private keys), credentials in URLs, query strings,
+  `key=value` and JSON pairs, headers (`Cookie`, `X-Api-Key`, …) and flags (`--password x`), and known values
+  in their URL-encoded and JSON-escaped forms. Known values are of two kinds: the deployment's configured
+  secrets (static tokens, the gateway secret, the encryption and telemetry keys, LDAP, OAuth and S3
+  credentials, sink tokens, the database password), kept for the life of the process; and a call's own (a
+  user's resolved secrets and credentials, an environment's token, the caller's bearer token), scoped to that
+  call. Values shorter than eight characters are ignored. API error responses and `/readyz` go through this
+  level only, with the deployment's secrets and the caller's own: callers still see the names they chose.
+  Every pattern runs on input cut to 4 KB with bounded quantifiers, so no input can make scrubbing slow.
 - *User and org ids* are pseudonyms: HMAC-SHA256 with the deployment's telemetry key, cut to 16 hex
-  characters, so one user's requests still correlate. The key is `telemetry.hashKey`, or derived from the
-  encryption key with a fixed label; it is never logged. The gateway has no encryption key, so it derives
-  one from the gateway secret unless it is given the same `telemetry.hashKey`, which it needs for its
-  pseudonyms to match the broker's.
-- *IP addresses* are only ever hashed, with a key derived from the telemetry key and the UTC date, so an
-  address cannot be followed from one day to the next. A raw address is never logged, at any level.
-- *Paths* are logged and traced as route templates (`/v1/templates/{id}`), never raw.
-- *Metric labels* pass an allowlist of keys with short, bounded values (route template, method, status
-  class, error code, provider, state, verb, step, result, kind); a user, org, environment id, address or
-  name can never become a label. A user-defined provider is `user:<kind>` in logs and spans and `user` in
+  characters, so one user's requests correlate. The key is `telemetry.hashKey`, or derived from the
+  encryption key with a fixed label; it is never logged. A gateway in the broker's process uses the broker's
+  key; a gateway of its own takes `telemetry.hashKey`, and warns at startup without one, since its pseudonyms
+  then match nobody's.
+- *IP addresses* are hashed with a random key that each process generates for one UTC day and discards at
+  midnight: a hash correlates requests within one process and one day, and nobody, the operator included, can
+  recompute an earlier day's.
+- *Paths* are named by the template of the route they matched (`/v1/templates/{id}`), never raw; a path no
+  route matches is `unmatched`, so junk requests cannot create metric series.
+- *Metric labels* pass an allowlist of keys with short, bounded values; a user, org, environment id, address
+  or name can never become a label. A user-defined provider is `user:<kind>` in logs and spans and `user` in
   metrics, since users name those.
 
-The leak test (`apps/broker/src/leak.test.ts`) pushes known secrets and personal data through every path
-and asserts none comes out; each phase adds its own paths to it.
+The leak test (`apps/broker/src/leak.test.ts`) pushes known secrets and personal data through every path,
+with the gateway and a provider as processes of their own and a broker restart, and checks every form of
+every value (as written, in another case, URL-encoded, JSON-escaped, in part); each phase adds its paths.
 
 **Traces** are OpenTelemetry spans, exported over OTLP/HTTP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set;
-otherwise no tracer is registered and spans cost nothing. W3C context is always propagated, so a caller's
+otherwise the SDK is not even loaded and spans cost nothing. W3C context is always propagated, so a caller's
 `traceparent` passes through a process that does not export:
 
 | Hop | Carrier |
 | --- | --- |
 | Client to broker, client to gateway | `traceparent` / `tracestate` headers |
 | Broker to a CLI provider | `TRACEPARENT` / `TRACESTATE` env vars (never inherited from the broker's own env) |
-| Broker to an HTTP provider | headers |
+| Broker to an HTTP provider (`--serve`) | headers |
 | Provider to the environment | `telemetry` in create and start, written to inputs.json with the provider's own span as the parent |
 | Gateway to the app | `traceparent` header (the gateway's span) |
 
 Spans: every API request (with a request id, also returned as `x-request-id`), each Postgres query and
 transaction (placeholders only, never values), each provider call on both sides, resolving a spec and checking
-policy (`resolve spec`, `check policy`), each bootstrap step, each gateway request and WebSocket upgrade (until the tunnel
-is up or refused, with the verdict), snapshot uploads, restores and store operations, every zone verb, and
-each reaper, recovery, retention and forge-refresh pass. Environments send their spans to
-`telemetry.environmentEndpoint`, which must be reachable from inside them; unset, bootstrap exports nothing.
+policy (`resolve spec`, `check policy`), each bootstrap step, each gateway request (until the upstream
+answers) and WebSocket upgrade (until the tunnel is up, refused, the client leaves or 30 s pass), snapshot
+uploads, restores and store operations, every zone verb, and each reaper, recovery, retention and
+forge-refresh pass. Event streams and their polls are not traced: one open console tab would be a span of
+hours. A CLI provider sends its spans after it has answered, for at most a second.
 
-**Metrics** are served as Prometheus text at `GET /metrics` on the broker and on the gateway, and pushed
-over OTLP when the endpoint is set. `telemetry.metricsTokenEnv` names a bearer token /metrics then
-requires. The broker: `hangar_http_request_duration_seconds` (route, method, status class, code),
+**Metrics** are served as Prometheus text on a listener of their own (`telemetry.metrics.listen`, off by
+default; never the API or gateway port), and pushed over OTLP when the endpoint is set.
+`telemetry.metrics.tokenEnv` names a bearer token /metrics then requires; a name whose variable is empty
+fails at startup. The broker: `hangar_http_request_duration_seconds` (route, method, status class, code),
 `hangar_provider_request_duration_seconds` (provider, verb, code), `hangar_environments` and `hangar_zones`
-(read from Postgres at each scrape, so every replica reports the same totals; take the max),
-`hangar_environment_ready_seconds` (create or start until first seen ready), `hangar_recovery_attempts_total`
-(problem, result), `hangar_reaper_actions_total`, `hangar_snapshot_size_bytes`,
-`hangar_snapshot_store_duration_seconds` and `hangar_zone_approval_wait_seconds`. The gateway:
+(counted in Postgres every 30 s, untraced and with a timeout, so a scrape never waits on the database; every
+replica reports the same totals, so take the max), `hangar_environment_ready_seconds` (from the create or start
+recorded in the environment's row until first seen ready, by whichever replica sees it),
+`hangar_recovery_attempts_total` (problem, result), `hangar_reaper_actions_total`, `hangar_snapshot_size_bytes`,
+`hangar_snapshot_store_duration_seconds`, `hangar_zone_approval_wait_seconds` and
+`hangar_audit_dropped_total`. Recovery and reaper counters count each replica's own actions; until background
+work takes advisory locks (phase 4), replicas acting on the same environment both count. The gateway:
 `hangar_gateway_request_duration_seconds` (kind, outcome), `hangar_gateway_websockets` and
-`hangar_gateway_proxied_bytes_total` (direction). Environments: `hangar_bootstrap_step_duration_seconds`
-(step, result), over OTLP. [`deploy/observability`](../deploy/observability) has a Grafana dashboard and
-Prometheus alert rules for these.
+`hangar_gateway_proxied_bytes_total` (direction). Environments: `hangar_bootstrap_step_duration_seconds` (step,
+result), over OTLP. [`deploy/observability`](../deploy/observability) has a Grafana dashboard and Prometheus
+alert rules for these.
 
-**Health.** `/healthz` says the process is up. `/readyz` says this replica can serve: Postgres answers, its
-encryption key still decrypts the database's key check, and the snapshot store takes a write when policy
-enables snapshots. It answers 503 with each check's result and error otherwise.
+**Health.** `/healthz` says the process is up. `/readyz` says this replica can serve: Postgres answers and its
+encryption key still decrypts the database's key check. When policy enables snapshots, the snapshot store is
+checked with a read of a probe object written once at startup; it makes the broker unready only with
+`readiness.snapshotStore: require` (default `report`). Each check has a second and is abandoned after it (a
+timed-out Postgres connection is dropped), and one answer serves all callers for five seconds. Everyone gets
+`{ ready, checks }` with `ok`, `failed` or `skipped` per check; times and errors only with the metrics token.
 
 **Audit** is not telemetry. It is the operator's record of who did what, so its entries keep real user ids,
-and it is written only to the sinks `audit.sinks` lists (a JSONL file, an HTTP receiver, OTLP log records),
-none by default. It never passes through the logger or the trace pipeline, and telemetry never carries its
-entries. Secrets are removed from it all the same.
+environment ids and spec hashes as they are, and it is written only to the sinks `audit.sinks` lists (a JSONL
+file, an HTTP receiver, OTLP log records to an endpoint of its own), none by default; the broker warns at
+startup when there is none. It never passes through the logger or the trace pipeline, and telemetry never
+carries its entries; secrets are removed from its action and result. The HTTP sink sends in order, retries
+with backoff, and holds at most 1000 entries, dropping the oldest (counted in `hangar_audit_dropped_total`).
+
+*Upgrading:* brokers before this always wrote `<dataDir>/audit.jsonl`. To keep that file, add
+`audit: { sinks: [{ kind: file }] }`.
