@@ -39,6 +39,11 @@ export class Snapshots {
     return this.#o.objects.kind;
   }
 
+  /** Throws unless the store can be written right now (GET /readyz). */
+  check(): Promise<void> {
+    return this.#o.objects.check();
+  }
+
   /** The largest archive accepted, in bytes. */
   get maxBytes(): number {
     return parseSize(this.#o.policy.snapshots.maxSize) + GZIP_SLACK;

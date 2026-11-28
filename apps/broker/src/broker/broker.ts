@@ -21,6 +21,8 @@ import {
   type Policy,
   type Problem,
   type ProblemCode,
+  type Readiness,
+  type ReadinessCheck,
   type Recovery,
   type ResolvedSpec,
   type RuntimeRequest,
@@ -51,7 +53,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
-import { createLogger, currentCarrier, deriveTelemetryKey, registerSecret, setTelemetryKey, traceMethods, type Attributes, type Logger } from "@hangar/telemetry";
+import { createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, type Attributes, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -223,7 +225,7 @@ export class Broker {
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
     this.snapshots = new Snapshots({
       store,
-      objects: traceMethods(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch), "snapshot-store", ["put", "get", "delete"]),
+      objects: traceMethods(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch), "snapshot-store", ["put", "get", "delete", "check"]),
       policy: this.policy,
       now: this.#now,
       envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
@@ -289,6 +291,36 @@ export class Broker {
   async close(): Promise<void> {
     await this.metrics.metrics.shutdown().catch(() => undefined);
     await this.store.close();
+  }
+
+  /**
+   * GET /readyz: Postgres answers, this replica's encryption key matches the database, and the snapshot
+   * store (when policy enables snapshots) can be written. Each check has a few seconds; errors say which
+   * setting to look at, without secrets.
+   */
+  async readiness(timeoutMs = 3000): Promise<Readiness> {
+    const run = async (check: () => Promise<unknown>, skip = false): Promise<ReadinessCheck> => {
+      if (skip) return { ok: true, ms: 0, skipped: true };
+      const started = performance.now();
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([check(), new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs)))]);
+        return { ok: true, ms: Math.round(performance.now() - started) };
+      } catch (error) {
+        return { ok: false, ms: Math.round(performance.now() - started), error: redactSecrets(error instanceof Error ? error.message : String(error)) };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const [postgres, encryptionKey, snapshotStore] = await Promise.all([
+      run(() => this.store.db.query("select 1")),
+      run(() => this.store.checkKey()),
+      run(() => this.snapshots.check(), !this.snapshots.enabled),
+    ]);
+    const checks = { postgres, encryptionKey, snapshotStore };
+    const ok = Object.values(checks).every((check) => check.ok);
+    if (!ok) this.logger.warn("Not ready: a readiness check failed", { failed: Object.entries(checks).filter(([, check]) => !check.ok).map(([name, check]) => `${name}: ${check.error}`) });
+    return { ok, checks };
   }
 
   /** Remember a create or start until the environment is seen ready. */

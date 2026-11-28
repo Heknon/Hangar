@@ -388,6 +388,16 @@ export class Store {
     return this.db.close();
   }
 
+  /** Throws unless this replica's encryption key still decrypts the database's key check (GET /readyz). */
+  async checkKey(): Promise<void> {
+    const { rows } = await this.db.query<{ value: string }>("select value from meta where key = 'key_check'");
+    let ok = false;
+    try {
+      ok = !!rows[0] && this.#box.decrypt(rows[0].value) === KEY_CHECK;
+    } catch {}
+    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / HANGAR_ENCRYPTION_KEY)");
+  }
+
   async #one(sql: string, params: unknown[], q: Queryable = this.db): Promise<Raw | undefined> {
     return (await q.query(sql, params)).rows[0];
   }

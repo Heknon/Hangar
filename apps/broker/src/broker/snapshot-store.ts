@@ -10,7 +10,12 @@ export interface SnapshotStore {
   /** Undefined when the object is gone. */
   get(key: string): Promise<Buffer | undefined>;
   delete(key: string): Promise<void>;
+  /** Throws unless the store can be written and read right now (GET /readyz). */
+  check(): Promise<void>;
 }
+
+/** The object /readyz writes and removes again to prove the store works. */
+const PROBE_KEY = ".readyz";
 
 const checkKey = (key: string) => {
   if (!/^[A-Za-z0-9._/-]+$/.test(key) || normalize(key) !== key || key.startsWith("/") || key.split("/").includes("..")) {
@@ -39,6 +44,12 @@ export function filesystemStore(dir: string): SnapshotStore {
     },
     async delete(key) {
       rmSync(path(key), { force: true });
+    },
+    async check() {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const probe = join(dir, `${PROBE_KEY}-${process.pid}`);
+      writeFileSync(probe, "ok", { mode: 0o600 });
+      rmSync(probe, { force: true });
     },
   };
 }
@@ -161,6 +172,10 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
       const response = await send("DELETE", key);
       if (!response.ok && response.status !== 404) throw await fail(`DELETE ${key}`, response);
       await response.arrayBuffer();
+    },
+    async check() {
+      await this.put(PROBE_KEY, Buffer.from("ok"));
+      await this.delete(PROBE_KEY);
     },
   };
 }

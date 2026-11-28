@@ -153,6 +153,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/.well-known/hangar") return sendJson(res, 200, broker.wellKnown());
     if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
+    if (method === "GET" && path === "/readyz") {
+      const readiness = await broker.readiness();
+      return sendJson(res, readiness.ok ? 200 : 503, readiness);
+    }
     if (method === "GET" && path === "/metrics") {
       const token = broker.config.telemetry.metricsTokenEnv ? broker.env[broker.config.telemetry.metricsTokenEnv] : undefined;
       if (token && !secretMatches(req.headers.authorization, token)) throw new HangarError("unauthorized", "GET /metrics needs the bearer token in telemetry.metricsTokenEnv");
