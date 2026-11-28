@@ -6,7 +6,7 @@ import type { SnapshotStore } from "./snapshot-store.ts";
 
 /** gzip of incompressible data is slightly larger than its input. */
 const GZIP_SLACK = 1024 * 1024;
-const REASONS = new Set(["stop", "periodic", "manual"]);
+export const SNAPSHOT_REASONS: ReadonlySet<string> = new Set(["stop", "periodic", "manual"]);
 
 export interface SnapshotsOptions {
   store: Store;
@@ -62,7 +62,7 @@ export class Snapshots {
   async upload(authorization: string | undefined, reason: string, body: Buffer): Promise<Snapshot> {
     this.#mustBeEnabled();
     const env = await this.#o.envFromToken(authorization, { includeDeleted: true });
-    if (!REASONS.has(reason)) throw new HangarError("invalid_spec", `snapshot reason must be stop, periodic or manual, not ${reason}`);
+    if (!SNAPSHOT_REASONS.has(reason)) throw new HangarError("invalid_spec", "the snapshot reason must be stop, periodic or manual");
     if (body.length === 0) throw new HangarError("invalid_spec", "the snapshot is empty");
     if (body.length > this.maxBytes) throw new HangarError("quota_exceeded", `the snapshot is larger than ${this.#o.policy.snapshots.maxSize} (policy snapshots.maxSize)`);
     const id = `snap-${randomBytes(9).toString("base64url").replace(/[-_]/g, "x")}`;

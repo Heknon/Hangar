@@ -70,7 +70,7 @@ import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type RecoveryRecord } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
-import { snapshotView, Snapshots } from "./snapshots.ts";
+import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
@@ -301,7 +301,10 @@ export class Broker {
       };
     };
     traceMethods(this.zones, "zone", ["request", "resize", "extend", "touch", "deploy", "removeApp", "release", "decide", "tick"], zoneAttributes);
-    traceMethods(this.snapshots, "snapshot", ["upload", "restoreFor", "prune"], (method, args) => (method === "upload" ? { "hangar.snapshot.reason": String(args[1]), "hangar.snapshot.bytes": (args[2] as Buffer).length } : {}));
+    // The reason is set as an attribute only once it is known to be one of the reasons: before validation it is whatever the caller sent.
+    traceMethods(this.snapshots, "snapshot", ["upload", "restoreFor", "prune"], (method, args) =>
+      method === "upload" ? { "hangar.snapshot.reason": SNAPSHOT_REASONS.has(String(args[1])) ? String(args[1]) : "invalid", "hangar.snapshot.bytes": (args[2] as Buffer).length } : {},
+    );
     traceMethods(this.forges, "forges", ["refreshDue"]);
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune"]);
 
@@ -315,7 +318,7 @@ export class Broker {
     const upload = this.snapshots.upload.bind(this.snapshots);
     this.snapshots.upload = async (authorization, reason, body) => {
       const started = performance.now();
-      const labels = { reason: ["stop", "periodic", "manual"].includes(reason) ? reason : "other" };
+      const labels = { reason: SNAPSHOT_REASONS.has(reason) ? reason : "other" };
       try {
         const stored = await upload(authorization, reason, body);
         this.metrics.snapshotBytes.record(body.length, labels);
