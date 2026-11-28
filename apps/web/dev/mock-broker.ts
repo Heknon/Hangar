@@ -253,8 +253,7 @@ const passingChecks = (kind: string) => [
   { name: "API server reachable", ok: true, message: "TLS verified, Kubernetes v1.31.4" },
   { name: "Credentials accepted", ok: true, message: "authenticated as system:serviceaccount:hangar-envs:hangar" },
   { name: "Namespace", ok: true, message: "hangar-envs exists" },
-  { name: "Agent Sandbox CRDs", ok: true, message: "sandboxes.agents.x-k8s.io/v1beta1, sandboxclaims.extensions.agents.x-k8s.io/v1beta1" },
-  { name: "RBAC", ok: true, message: "can create sandboxes, sandboxclaims, secrets, services, networkpolicies, persistentvolumeclaims, pods/exec" },
+  { name: "RBAC", ok: true, message: "can manage pods, persistentvolumeclaims, secrets, services, networkpolicies and pods/exec" },
   ...(kind === "openshift" ? [{ name: "Security context", ok: true, message: "restricted-v2 SCC: environments run as a random non-root UID" }] : []),
 ];
 
@@ -307,7 +306,6 @@ const providers: StoredProvider[] = [
         { name: "API server reachable", ok: true, message: "TLS verified, OpenShift 4.16 (Kubernetes v1.29.8)" },
         { name: "Credentials accepted", ok: true, message: "authenticated as alice (context lab-admin)" },
         { name: "Namespace", ok: true, message: "alice-sandboxes exists" },
-        { name: "Agent Sandbox CRDs", ok: false, message: "sandboxes.agents.x-k8s.io not found. Install Agent Sandbox v1beta1 on the cluster (cluster-admin) and test again." },
         { name: "RBAC", ok: false, message: "skipped: needs the CRDs" },
         { name: "Security context", ok: true, message: "restricted-v2 SCC: environments run as a random non-root UID" },
       ],
@@ -557,29 +555,23 @@ function testProvider(input: Record<string, unknown>): ProviderTestResult {
   const skip = (...names: string[]) => names.forEach((n) => add(n, false, "skipped: an earlier check failed"));
   if (!server || /unreachable|invalid/.test(server)) {
     add("API server reachable", false, `dial tcp ${server || "(no server)"}: connect: connection timed out after 5s`);
-    skip("Credentials accepted", "Namespace", "Agent Sandbox CRDs", "RBAC");
+    skip("Credentials accepted", "Namespace", "RBAC");
   } else if (!input.insecureSkipTlsVerify && /self-signed/.test(server)) {
     add("API server reachable", false, "x509: certificate signed by unknown authority. Paste the cluster's CA certificate, or (not recommended) skip TLS verification.");
-    skip("Credentials accepted", "Namespace", "Agent Sandbox CRDs", "RBAC");
+    skip("Credentials accepted", "Namespace", "RBAC");
   } else {
     add("API server reachable", true, `${input.insecureSkipTlsVerify ? "TLS NOT verified" : "TLS verified"}, ${kind === "openshift" ? "OpenShift 4.16 (Kubernetes v1.29.8)" : "Kubernetes v1.31.4"}`);
     if (auth.token === "bad" || auth.key === "bad") {
       add("Credentials accepted", false, "401 Unauthorized: the token was rejected (expired, or for another cluster)");
-      skip("Namespace", "Agent Sandbox CRDs", "RBAC");
+      skip("Namespace", "RBAC");
     } else {
       add("Credentials accepted", true, auth.method === "kubeconfig" ? `authenticated via context ${auth.context ?? "(current)"}` : "authenticated as system:serviceaccount:" + namespace + ":hangar");
       if (namespace.includes("missing")) {
         add("Namespace", false, `namespaces "${namespace}" not found`);
-        skip("Agent Sandbox CRDs", "RBAC");
+        skip("RBAC");
       } else {
         add("Namespace", true, `${namespace} exists`);
-        if (/lab/.test(server)) {
-          add("Agent Sandbox CRDs", false, "sandboxes.agents.x-k8s.io not found. Install Agent Sandbox v1beta1 on the cluster (cluster-admin) and test again.");
-          skip("RBAC");
-        } else {
-          add("Agent Sandbox CRDs", true, "sandboxes.agents.x-k8s.io/v1beta1, sandboxclaims.extensions.agents.x-k8s.io/v1beta1");
-          add("RBAC", !namespace.includes("readonly"), namespace.includes("readonly") ? `cannot create sandboxes.agents.x-k8s.io in ${namespace} (forbidden)` : "can create sandboxes, sandboxclaims, secrets, services, networkpolicies, persistentvolumeclaims, pods/exec");
-        }
+        add("RBAC", !namespace.includes("readonly"), namespace.includes("readonly") ? `cannot create pods in ${namespace} (forbidden)` : "can manage pods, persistentvolumeclaims, secrets, services, networkpolicies and pods/exec");
       }
     }
   }

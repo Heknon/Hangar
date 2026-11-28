@@ -75,7 +75,7 @@ export function Why({ diagnostics, now }: { diagnostics: Diagnostics; now: numbe
               Pod <span className="mono">{pod.name}</span>: {pod.phase}
               {pod.reason ? ` (${pod.reason})` : ""}
               {pod.node ? ` on ${pod.node}` : ""}
-              {pod.message ? ` — ${pod.message}` : ""}
+              {pod.message ? `: ${pod.message}` : ""}
             </caption>
             <thead>
               <tr>
@@ -112,7 +112,7 @@ export function Why({ diagnostics, now }: { diagnostics: Diagnostics; now: numbe
                     <td colSpan={3} className="small">
                       {c.status}
                       {c.reason ? ` · ${c.reason}` : ""}
-                      {c.message ? ` — ${c.message}` : ""}
+                      {c.message ? `: ${c.message}` : ""}
                     </td>
                   </tr>
                 ))}

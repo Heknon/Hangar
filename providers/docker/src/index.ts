@@ -17,9 +17,10 @@ import {
   type Status,
 } from "@hangar/protocol";
 import { neededComponents, parseSize } from "@hangar/core";
-import { bootstrapProblem, boundDiagnostics, defineProvider, latest, problem, readyStatus, type Provider } from "@hangar/provider-kit";
+import { bootstrapProblem, boundDiagnostics, defineProvider, latest, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
+import { composeZoneHandlers } from "./zones.ts";
 
 export * from "./config.ts";
 export * from "./runner.ts";
@@ -570,10 +571,14 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       connectKinds: ["ws"],
       maxResources: {},
       persistentDisk: true,
+      ...(config.zones ? { zoneKinds: ["compose"], zoneTargets: ["dynamic" as const], zoneKindInfo: { compose: { description: "A Docker network with compose projects on it", apps: true, format: "a compose file (YAML)", units: [], options: {} } } } : {}),
     }),
+
+    ...(config.zones ? composeZoneHandlers({ run, prefix: config.namePrefix, containerName: (envId) => containerName(config.namePrefix, envId), now: Date.now }) : {}),
 
     create: async (request) => {
       const { requestId, owner, spec } = request;
+      refuseSharedVolume(spec, "docker");
       const envId = `env-${sha256(`${owner}\0${requestId}`).slice(0, 12)}`;
       const inFlight = pending.get(envId);
       if (inFlight && !inFlight.cancelled) return { envId, state: pendingStatus(inFlight).state };
@@ -626,8 +631,11 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
     stop: async ({ envId }) => {
       if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
-      await get(envId);
-      await must("docker stop", ["stop", "-t", String(config.stopTimeoutSec), containerName(config.namePrefix, envId)], { timeoutMs: (config.stopTimeoutSec + 30) * 1000 });
+      const inspect = await get(envId);
+      // With snapshots, stopping runs one before init exits: give it the time.
+      const spec = (parseJson(inspect.Config.Labels?.[LABEL.spec] ?? "") ?? {}) as Spec;
+      const timeout = spec.customizations?.hangar?.snapshots ? Math.max(config.stopTimeoutSec, 40) : config.stopTimeoutSec;
+      await must("docker stop", ["stop", "-t", String(timeout), containerName(config.namePrefix, envId)], { timeoutMs: (timeout + 30) * 1000 });
       return { state: "stopped" as const };
     },
 

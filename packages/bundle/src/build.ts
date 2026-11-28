@@ -69,6 +69,11 @@ const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
   python: ">=3.10",
   uv: "*",
 };
+/** The agent's zone client; the broker credential file is written by bootstrap. */
+const HANGAR_ZONE = `#!/bin/sh
+HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
+exec "$HANGAR_HOME/bin/node" "$HANGAR_HOME/lib/zone.mjs" "$@"
+`;
 
 const HANGAR_INIT = `#!/bin/sh
 HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -335,6 +340,7 @@ export async function buildBundle(options: BuildOptions = {}) {
   writeFileSync(join(root, "bin", "git-credential-hangar"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
   writeFileSync(join(root, "bin", "hangar-pkg"), HANGAR_PKG, { mode: 0o755 });
   writeFileSync(join(root, "lib", "components.sh"), componentsScript(), { mode: 0o644 });
+  writeFileSync(join(root, "bin", "hangar-zone"), HANGAR_ZONE, { mode: 0o755 });
 
   const { build } = await import("esbuild");
   const common: import("esbuild").BuildOptions = {
@@ -348,6 +354,7 @@ export async function buildBundle(options: BuildOptions = {}) {
   };
   await build({ ...common, entryPoints: [join(packageRoot, "src", "init.ts")], outfile: join(root, "lib", "init.mjs") });
   await build({ ...common, entryPoints: [join(packageRoot, "src", "pkg", "bin.ts")], outfile: join(root, "lib", "pkg.mjs") });
+  await build({ ...common, entryPoints: [join(packageRoot, "src", "zone-cli.ts")], outfile: join(root, "lib", "zone.mjs") });
 
   for (const name of ["agents", "echo", "sshd", ...(t3 ? ["t3-server"] : [])]) {
     cpSync(join(packageRoot, "runtimes", name), join(root, "runtimes", name), { recursive: true });

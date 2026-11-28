@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { HangarError, OS_ECOSYSTEMS, Policy, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
+import { HangarError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
 import { joinInstructions, operatorInstructions } from "./instructions.ts";
 import { parseOrThrow } from "./parse.ts";
 import { globAny, parseDuration, parseSize } from "./util.ts";
@@ -145,11 +145,21 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
     if (!globAny(policy.forges.allow, host)) deny("customizations.hangar.forges", `forge ${host} is not allowed by policy`);
   }
 
+  // The volume and snapshot settings are policy's to describe: whatever a layer wrote there is replaced.
+  delete hangar.volume;
+  delete hangar.snapshots;
+  if (policy.snapshots.enabled) {
+    parseSize(policy.snapshots.maxSize);
+    hangar.snapshots = { interval: policy.snapshots.interval, maxSize: policy.snapshots.maxSize };
+  }
+  if (hangar.storage !== undefined) hangar.volume = resolveVolume(hangar.storage, hangar.template, policy, context.user);
+
   const operator = operatorEnvironment(policy, hangar.packages);
   delete hangar.packages;
   if (operator) hangar.operator = operator;
   else delete hangar.operator;
-  const instructions = joinInstructions(operatorInstructions(policy), hangar.instructions);
+  const joined = joinInstructions(operatorInstructions(policy), hangar.instructions);
+  const instructions = hangar.zones ? [joined, zonesInstructions(hangar.zones)].filter(Boolean).join("\n\n") : joined;
   if (instructions) hangar.instructions = instructions;
   else delete hangar.instructions;
 
@@ -161,6 +171,41 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
     ...spec,
     ...(Object.keys(hostRequirements).length ? { hostRequirements } : {}),
     customizations: { ...spec.customizations, hangar },
+  };
+}
+
+/** What agents read about zones when their template allows them. */
+function zonesInstructions(ceiling: NonNullable<ResolvedSpec["customizations"]["hangar"]["zones"]>): string {
+  const caps = [
+    `${ceiling.max.count} zone(s)`,
+    ...(ceiling.max.cpus !== undefined ? [`${ceiling.max.cpus} CPUs`] : []),
+    ...(ceiling.max.memory !== undefined ? [ceiling.max.memory] : []),
+    ...Object.entries(ceiling.max.units ?? {}).map(([unit, n]) => `${n} ${unit}`),
+  ].join(", ");
+  const kinds = ceiling.kinds ? ` (kinds: ${ceiling.kinds.join(", ")})` : "";
+  return `## Zones
+
+This environment can request zones${kinds}: a place of its own to deploy into, test against or debug in, such as a Kubernetes namespace, a Docker network for compose apps, or VMs and devices from a lab. Up to ${caps} in total. Run \`hangar-zone kinds\` to see what you may ask for here, then \`hangar-zone --help\`. Small requests are granted at once; larger ones wait for a human approver, so give a real reason.
+
+\`hangar-zone connect <zone>\` writes what reaches the zone (a kubeconfig, SSH keys, a device address) and prints the variables to export. For kinds that hold apps, deploy with \`hangar-zone deploy <zone> <app> -f <file>\` (Kubernetes manifests, or a compose file; \`-f -\` for stdin, e.g. \`helm template … | hangar-zone deploy <zone> <app> -f -\`). Hangar is the only writer there, so it removes exactly what you deployed when you remove the app or the zone goes; your own credentials can read, follow logs, exec and port-forward, but not write. A zone in state \`checkpoint\` must be extended (\`hangar-zone extend <zone> --by 4h --reason …\`) or released before its deadline, or it is released for you. Release zones when you are done.`;
+}
+
+/** The volume a spec's `storage` names, keyed for its scope. */
+function resolveVolume(name: string, template: string | undefined, policy: Policy, user: string): ResolvedVolume {
+  const path = "customizations.hangar.storage";
+  const volume = policy.storage[name];
+  if (!volume) return deny(path, `storage volume ${name} is not defined by policy`);
+  if (!volume.allow.includes("*") && !volume.allow.includes(user)) deny(path, `user ${user} may not use storage volume ${name}`);
+  if (volume.scope === "template" && template === undefined) deny(path, `storage volume ${name} is shared per template, and this environment has none`);
+  if (volume.size !== undefined) parseSize(volume.size);
+  const key = volume.scope === "template" ? template : volume.scope === "user" ? user : undefined;
+  return {
+    name,
+    scope: volume.scope,
+    ...(key ? { key } : {}),
+    ...(volume.size ? { size: volume.size } : {}),
+    access: volume.access,
+    ...(volume.class ? { class: volume.class } : {}),
   };
 }
 

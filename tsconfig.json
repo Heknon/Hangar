@@ -14,5 +14,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["packages/*/src", "providers/*/src", "apps/*/src", "test", "vitest.config.ts"]
+  "include": ["packages/*/src", "providers/*/src", "apps/*/src", "apps/web/dev/dev-real.ts", "test", "vitest.config.ts"]
 }

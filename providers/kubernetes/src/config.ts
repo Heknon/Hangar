@@ -54,7 +54,7 @@ export const KubernetesConfig = z.strictObject({
   isolation: z.enum(["standard", "sandboxed"]).default("standard"),
   runtimeClassName: z.string().default("gvisor"),
   gpuResource: z.string().default("nvidia.com/gpu"),
-  /** Hangar template name → warm pool size. Environments of those templates are SandboxClaims. */
+  /** Hangar template name → warm pool size. Environments of those templates claim an idle pod (and its disk) when one is ready. */
   warmPools: z.record(z.string(), z.strictObject({ replicas: z.number().int().min(0) })).default({}),
   /** Network profile name → egress allowlist. DNS is always allowed. */
   networkProfiles: z.record(z.string(), z.strictObject({ egress: z.array(EgressRule).default([]) })).default({}),
@@ -71,11 +71,32 @@ export const KubernetesConfig = z.strictObject({
     podSelector: { "k8s-app": "kube-dns" },
     ports: [53],
   }),
-  /** How long start waits for a suspending Sandbox's pod to go before setting it Running again. */
+  /** How long start waits for a stopped environment's old pod to go before creating the new one. */
   suspendTimeoutSeconds: z.number().positive().default(120),
   suspendPollMs: z.number().int().positive().default(1000),
   /** Egress every environment gets regardless of network profile, e.g. the broker for forge tokens. */
   brokerEgress: z.array(z.strictObject({ cidr: z.string().regex(CIDR, "expected a CIDR like 10.0.0.0/8"), ports: z.array(z.number().int().min(1).max(65535)).default([]) })).default([]),
+  /** Zones (`namespace` kind): extra namespaces environments may request, within broker policy. Off unless configured. */
+  zones: z
+    .strictObject({
+      /** `namespace` needs a ClusterRole that creates namespaces and binds `dynamicRole` in them; `projectrequest` is OpenShift self-provisioning. */
+      dynamic: z.enum(["off", "namespace", "projectrequest"]).default("off"),
+      namespacePrefix: z.string().regex(/^[a-z0-9-]*$/).default("hangar-z-"),
+      /** Pre-existing namespaces zones may use (policy picks among them); the provider must be admin there. */
+      fixedNamespaces: z.array(z.string()).default([]),
+      /** Pod Security level for namespaces made for zones; `off` leaves it to the cluster. */
+      podSecurity: z.enum(["off", "baseline", "restricted"]).default("baseline"),
+      /** The API server as environments reach it, and its CA (PEM or a path; defaults to the in-cluster CA). */
+      apiServer: z.string().default("https://kubernetes.default.svc"),
+      apiServerCa: z.string().optional(),
+      /** Environments with a zone may reach the API server here (NetworkPolicy matches IPs only). */
+      apiServerEgress: z.array(z.strictObject({ cidr: z.string().regex(CIDR), ports: z.array(z.number().int()).default([443, 6443]) })).default([]),
+      /** Where zone pods may connect besides DNS and their own zone. */
+      egress: z.array(z.strictObject({ cidr: z.string().regex(CIDR), ports: z.array(z.number().int()).default([]) })).default([]),
+      containerDefaults: z.strictObject({ cpu: z.string(), memory: z.string() }).default({ cpu: "250m", memory: "256Mi" }),
+      tokenTtlSeconds: z.number().int().min(600).max(86_400).default(3600),
+    })
+    .default({ dynamic: "off", namespacePrefix: "hangar-z-", fixedNamespaces: [], podSecurity: "baseline", apiServer: "https://kubernetes.default.svc", apiServerEgress: [], egress: [], containerDefaults: { cpu: "250m", memory: "256Mi" }, tokenTtlSeconds: 3600 }),
   /** Fallback ws ports by runtime name, used when bootstrap.json cannot be read. */
   runtimePorts: z.record(z.string(), z.number().int()).default({}),
 });

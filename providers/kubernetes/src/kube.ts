@@ -39,6 +39,7 @@ export interface KubeObject {
     labels?: Record<string, string>;
     annotations?: Record<string, string>;
     creationTimestamp?: string;
+    resourceVersion?: string;
     deletionTimestamp?: string;
     ownerReferences?: unknown[];
   };
@@ -276,6 +277,8 @@ function execOverWebSocket(auth: KubeAuth, path: string, stdin: string | undefin
     "sec-websocket-version": "13",
     "sec-websocket-key": key,
     "sec-websocket-protocol": "v4.channel.k8s.io",
+    // A real API server answers an upgrade that only accepts application/json with 406 Not Acceptable.
+    accept: "*/*",
   });
   return new Promise((resolve, reject) => {
     const req = send(url, options);

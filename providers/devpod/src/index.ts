@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { join, resolve } from "node:path";
 import { BootstrapReport, HangarError, REQUIRED_FIELDS, type HangarAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
 import { sha256 } from "@hangar/core";
-import { bootstrapProblem, defineProvider, latest, problem, readyStatus, type Provider } from "@hangar/provider-kit";
+import { bootstrapProblem, defineProvider, latest, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DevpodConfig, type DevpodConfigInput } from "./config.ts";
 import { devcontainerFor, FEATURE_DIR, isLocalFeature } from "./devcontainer.ts";
 import { invocation, lastLines, READ_BOOTSTRAP, runDevpod, sshArgs } from "./devpod.ts";
@@ -153,6 +153,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
     async create({ requestId, owner, spec, specHash, labels, runtimes, secrets, hangar }) {
       const resolved = spec as ResolvedSpec;
       if (!resolved.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
+      refuseSharedVolume(resolved, "devpod");
       const devcontainer = devcontainerFor(resolved, config);
       const envId = `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
       const existing = sidecarOf(envId);

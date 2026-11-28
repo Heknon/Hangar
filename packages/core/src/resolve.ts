@@ -1,5 +1,6 @@
-import { HangarError, type ResolvedSpec, type Spec } from "@hangar/protocol";
+import { HangarError, ZoneCeiling, type ResolvedSpec, type Spec } from "@hangar/protocol";
 import { canonicalJson, getPath, isPlainObject, specHash } from "./util.ts";
+import { checkZoneNarrowing } from "./zones.ts";
 
 export type LayerName = "defaults" | "template" | "repo" | "user" | "request";
 
@@ -27,6 +28,7 @@ const UNION_LISTS = new Set([
   "customizations.hangar.skills",
   "customizations.hangar.agents",
   "customizations.hangar.runtimes",
+  "customizations.hangar.state",
 ]);
 
 const HOOKS = new Set(["onCreateCommand", "postCreateCommand", "postStartCommand"]);
@@ -39,7 +41,7 @@ export const DEFAULT_LOCKED = ["secrets", "network"] as const;
 /** Per-user overrides may only touch these paths. */
 const USER_ALLOWED = ["customizations.hangar.mcp", "customizations.hangar.skills", INSTRUCTIONS, "remoteEnv"];
 
-const HANGAR_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "lifecycle", "mcp", "skills", "forges", "packages", "instructions", "tools"]);
+const HANGAR_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "lifecycle", "mcp", "skills", "forges", "packages", "instructions", "storage", "state", "tools"]);
 
 /** `network` → `customizations.hangar.network`; `hostRequirements` stays top-level. */
 export function expandLockPath(path: string): string {
@@ -168,6 +170,11 @@ export function resolveSpec(input: ResolveInput): Resolved {
   const merged = mergeLayers(layers);
   const customizations = isPlainObject(merged.customizations) ? merged.customizations : {};
   const hangar = isPlainObject(customizations.hangar) ? { ...customizations.hangar } : {};
+  // Zones are the template's to grant (with the operator defaults): later layers may only narrow them.
+  const ceiling = getPath(mergeLayers(layers.slice(0, lockedAfter)), "customizations.hangar.zones") as ZoneCeiling | undefined;
+  const zones = checkZoneNarrowing(ceiling && ZoneCeiling.parse(ceiling), hangar.zones === undefined ? undefined : ZoneCeiling.parse(hangar.zones));
+  if (zones) hangar.zones = zones;
+  else delete hangar.zones;
   delete hangar.locked;
   delete hangar.template;
   hangar.schemaVersion = 1;

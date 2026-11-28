@@ -162,6 +162,11 @@ export const BrokerConfig = z.strictObject({
   auth: Auth,
   providers: z.record(z.string(), ProviderConfig).refine((p) => Object.keys(p).length > 0, "at least one provider is required"),
   defaultProvider: z.string().optional(),
+  /**
+   * Zone providers: plugins that build zones (VMs, devices, clusters) for any environment, whatever runs it.
+   * They speak the zone verbs of the provider protocol. Environment providers that build zones count too.
+   */
+  zoneProviders: z.record(z.string(), ProviderConfig).default({}),
   templates: z.string().optional(),
   defaultTemplate: z.string().default("default"),
   policy: z.string().optional(),
@@ -188,6 +193,30 @@ export const BrokerConfig = z.strictObject({
     networkProfiles: {},
     brokerEgress: [],
   }),
+  /**
+   * Where environment snapshots are stored when policy enables them (policy `snapshots`). The default is
+   * `<dataDir>/snapshots`; S3 (or MinIO, Ceph RGW) suits several broker replicas. Credentials come from env vars.
+   */
+  snapshots: z
+    .strictObject({
+      store: z
+        .discriminatedUnion("kind", [
+          z.strictObject({ kind: z.literal("filesystem"), dir: z.string().optional() }),
+          z.strictObject({
+            kind: z.literal("s3"),
+            endpoint: z.url(),
+            region: z.string().default("us-east-1"),
+            bucket: z.string().min(1),
+            prefix: z.string().default("hangar/snapshots/"),
+            forcePathStyle: z.boolean().default(true),
+            accessKeyIdEnv: z.string().default("AWS_ACCESS_KEY_ID"),
+            secretAccessKeyEnv: z.string().default("AWS_SECRET_ACCESS_KEY"),
+            sessionTokenEnv: z.string().default("AWS_SESSION_TOKEN"),
+          }),
+        ])
+        .default({ kind: "filesystem" }),
+    })
+    .default({ store: { kind: "filesystem" } }),
   /** Forges users connect accounts to; environments then get fresh tokens for them. */
   forges: z.array(ForgeConfig).default([]).refine((f) => new Set(f.map((x) => x.host)).size === f.length, "forge hosts must be unique"),
   /** The broker URL environments reach for their forge tokens; defaults to publicUrl. */
@@ -227,6 +256,7 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
     database: { url: env.HANGAR_DATABASE_URL || config.database.url },
     ...(encryptionKey ? { encryptionKey } : {}),
     ui: { ...(config.ui.dir ? { dir: resolve(base, config.ui.dir) } : {}) },
+    snapshots: config.snapshots.store.kind === "filesystem" && config.snapshots.store.dir ? { store: { kind: "filesystem", dir: resolve(base, config.snapshots.store.dir) } } : config.snapshots,
   };
 }
 

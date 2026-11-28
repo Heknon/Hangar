@@ -3,15 +3,11 @@ import { COMPONENT_COMMANDS, canonicalJson, componentsScript, neededComponents, 
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeObject } from "./kube.ts";
 
-/** kubernetes-sigs/agent-sandbox v1.0.12. */
-export const SANDBOX_API = "agents.x-k8s.io/v1beta1";
-export const EXTENSIONS_API = "extensions.agents.x-k8s.io/v1beta1";
-
+/**
+ * Plain, namespaced Kubernetes objects only: Pods, PersistentVolumeClaims, Secrets, Services and
+ * NetworkPolicies. No CRDs and no cluster-scoped rights, so a namespace admin can run Hangar.
+ */
 export const paths = {
-  sandboxes: (ns: string) => `/apis/${SANDBOX_API}/namespaces/${ns}/sandboxes`,
-  claims: (ns: string) => `/apis/${EXTENSIONS_API}/namespaces/${ns}/sandboxclaims`,
-  templates: (ns: string) => `/apis/${EXTENSIONS_API}/namespaces/${ns}/sandboxtemplates`,
-  warmPools: (ns: string) => `/apis/${EXTENSIONS_API}/namespaces/${ns}/sandboxwarmpools`,
   secrets: (ns: string) => `/api/v1/namespaces/${ns}/secrets`,
   services: (ns: string) => `/api/v1/namespaces/${ns}/services`,
   pods: (ns: string) => `/api/v1/namespaces/${ns}/pods`,
@@ -24,16 +20,35 @@ export const LABEL = {
   envId: "hangar.dev/env-id",
   ownerHash: "hangar.dev/owner-hash",
   shape: "hangar.dev/shape",
+  /** On warm pods and their disks until an environment claims them. */
+  pool: "hangar.dev/pool",
+  /** `environment`, `disk`, `volume`, `pool` or `cleanup`: what a managed object is for. */
+  role: "hangar.dev/role",
+  /** On an environment's pod: the claim it mounts, so exclusive volumes can tell they are busy. */
+  volume: "hangar.dev/volume",
+  /** On a cleanup pod: the environment whose directory it removes from a shared volume. */
+  cleanupOf: "hangar.dev/cleanup-of",
 } as const;
+
 export const ANNOTATION = {
   owner: "hangar.dev/owner",
   requestId: "hangar.dev/request-id",
   specHash: "hangar.dev/spec-hash",
   labels: "hangar.dev/labels",
   runtimes: "hangar.dev/runtimes",
+  /** The environment's pod, when it has one (a claimed warm pod keeps its pool name). */
+  pod: "hangar.dev/pod",
+  /** The environment's PersistentVolumeClaim, when it is persistent. */
+  disk: "hangar.dev/disk",
+  /** The environment's directory on a shared volume, e.g. `envs/env-abc/`. */
+  diskPrefix: "hangar.dev/disk-prefix",
+  /** `running` or `stopped`: what the last start or stop asked for. */
+  desired: "hangar.dev/desired",
+  /** `exec` when the current pod receives inputs.json through exec (a claimed warm pod). */
+  delivery: "hangar.dev/delivery",
+  /** Why the API server refused the environment's last pod (quota, SCC, PodSecurity), until the next start. */
+  podError: "hangar.dev/pod-error",
 } as const;
-/** Set by agent-sandbox on pods of claimed sandboxes. */
-export const CLAIM_UID_LABEL = "agents.x-k8s.io/claim-uid";
 
 export const MAIN = "workspace";
 export const PROBE = "hangar-probe";
@@ -45,6 +60,7 @@ export const DELIVERED = `${RUN_DIR}/.inputs-delivered`;
 
 export const objectName = (envId: string) => `hangar-${envId}`;
 export const inputsSecretName = (envId: string) => `hangar-${envId}-inputs`;
+export const diskName = (podName: string) => `${podName}-disk`;
 export const ownerHash = (owner: string) => sha256(owner).slice(0, 16);
 
 export interface EnvIdentity {
@@ -56,9 +72,11 @@ export interface EnvIdentity {
   runtimes: RuntimeRequest[];
 }
 
+export const envLabels = (envId: string, owner: string) => ({ [LABEL.managed]: "true", [LABEL.envId]: envId, [LABEL.ownerHash]: ownerHash(owner) });
+
 export function identityMetadata(id: EnvIdentity) {
   return {
-    labels: { [LABEL.managed]: "true", [LABEL.envId]: id.envId, [LABEL.ownerHash]: ownerHash(id.owner) },
+    labels: { ...envLabels(id.envId, id.owner), [LABEL.role]: "environment" },
     annotations: {
       [ANNOTATION.owner]: id.owner,
       [ANNOTATION.requestId]: id.requestId,
@@ -72,7 +90,7 @@ export function identityMetadata(id: EnvIdentity) {
 const quantity = (size: string) => `${Math.ceil(parseSize(size) / 1e6)}M`;
 
 /** Fields the pod is built from; anything else in the spec is handled by bootstrap. */
-function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
+export function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
   if (!spec.image) throw new HangarError("unsupported_field", "the kubernetes provider runs prebuilt images; build an image and set `image`", { path: "build" });
   if (spec.features && Object.keys(spec.features).length > 0) {
     throw new HangarError("unsupported_field", "the kubernetes provider cannot install features at start; bake them into the image", { path: "features" });
@@ -89,8 +107,9 @@ function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
     workspaceFolder: spec.workspaceFolder ?? "/workspace",
     remoteUser: spec.remoteUser,
     // Persistent unless the spec opts out: an idle stop must not wipe the workspace and the harness's state.
-    persistent: hangar.lifecycle?.persistent !== false,
+    persistent: hangar.lifecycle?.persistent !== false || hangar.volume !== undefined,
     network: profileName,
+    volume: hangar.volume,
     // create puts the requested runtimes here, so a pod template (and warm pool) is per runtime set.
     components: neededComponents(hangar, hangar.runtimes ?? []).map((name) => (hangar.tools?.[name] ? `${name}=${hangar.tools[name]}` : name)),
   };
@@ -114,20 +133,46 @@ export function bundleCopyCommand(spec: ResolvedSpec, config: KubernetesConfig):
   return config.bundleCopyCommand ?? ["/bin/sh", "-c", componentsScript(), "hangar-components", "copy", "/opt/hangar", BUNDLE_MOUNT, ...podInputs(spec, config).components];
 }
 
-/** The pod shape hash: one SandboxTemplate (and warm pool) per Hangar template × shape. */
+/** A shared volume's claim: one per volume name and scope key. */
+export const volumeClaimName = (name: string, key: string) => `hangar-vol-${name}-${sha256(key).slice(0, 10)}`;
+export const envPrefix = (envId: string) => `envs/${envId}/`;
+
+/** Where an environment's disk lives: a claim of its own, or its directory on a shared volume. */
+export function diskPlan(spec: ResolvedSpec, podName: string, envId: string): { claim: string; prefix?: string; shared: boolean; exclusive: boolean } | undefined {
+  const hangar = spec.customizations.hangar;
+  if (hangar.lifecycle?.persistent === false && hangar.volume) {
+    throw new HangarError("invalid_spec", "a storage volume keeps the workspace across stops; it cannot be combined with lifecycle.persistent: false", { path: "customizations.hangar.storage" });
+  }
+  const volume = hangar.volume;
+  if (volume && volume.scope !== "environment") {
+    return { claim: volumeClaimName(volume.name, volume.key ?? ""), prefix: envPrefix(envId), shared: true, exclusive: volume.access === "exclusive" };
+  }
+  if (hangar.lifecycle?.persistent === false) return undefined;
+  return { claim: diskName(podName), shared: false, exclusive: false };
+}
+
+/** The pod shape hash: one warm pool per Hangar template × shape. */
 export function shapeHash(spec: ResolvedSpec, config: KubernetesConfig): string {
   const { bundleImage, restricted, runAsUser, isolation, runtimeClassName, storageClass, defaultStorage } = config;
   // The script is in the hash so a change to how components are chosen rolls new pod templates.
   return sha256(canonicalJson({ pod: podInputs(spec, config), bundleImage, bundleCopyCommand: bundleCopyCommand(spec, config), components: sha256(componentsScript()), restricted, runAsUser, isolation, runtimeClassName, storageClass, defaultStorage })).slice(0, 10);
 }
 
+/** Where the workspace and home directory live: a PersistentVolumeClaim (optionally a sub-directory of it), or an emptyDir. */
+export interface DiskMount {
+  claimName: string;
+  /** Prefix for the `workspace` and `home` sub-paths, e.g. `envs/env-abc/` on a shared volume. */
+  subPathPrefix?: string;
+}
+
 export interface PodOptions {
   /** Mount this Secret as the inputs; without it the provider delivers inputs.json through exec (warm pools). */
   inputsSecret?: string;
-  podLabels: Record<string, string>;
+  /** Omitted: an emptyDir, wiped with the pod. */
+  disk?: DiskMount;
 }
 
-export function sandboxBlueprint(spec: ResolvedSpec, config: KubernetesConfig, options: PodOptions) {
+export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: PodOptions) {
   const pod = podInputs(spec, config);
   const resources: { requests: Record<string, string>; limits: Record<string, string> } = { requests: {}, limits: {} };
   const host = pod.hostRequirements;
@@ -159,19 +204,21 @@ export function sandboxBlueprint(spec: ResolvedSpec, config: KubernetesConfig, o
         ...(config.runAsUser === undefined ? {} : { runAsUser: config.runAsUser, fsGroup: config.runAsUser }),
       };
 
+  const prefix = options.disk?.subPathPrefix ?? "";
   const volumes: Record<string, unknown>[] = [
     { name: "hangar-bundle", emptyDir: {} },
     { name: "hangar-run", emptyDir: { medium: "Memory" } },
     ...(options.inputsSecret ? [{ name: "hangar-inputs", secret: { secretName: options.inputsSecret, defaultMode: 0o400 } }] : []),
-    // With persistence, agent-sandbox adds the volume for the claim template of the same name.
-    ...(pod.persistent ? [] : [{ name: DISK, emptyDir: {} }]),
+    options.disk ? { name: DISK, persistentVolumeClaim: { claimName: options.disk.claimName } } : { name: DISK, emptyDir: {} },
   ];
 
-  const podSpec = {
+  return {
     ...(config.isolation === "sandboxed" ? { runtimeClassName: config.runtimeClassName } : {}),
     automountServiceAccountToken: false,
     enableServiceLinks: false,
-    terminationGracePeriodSeconds: 10,
+    restartPolicy: "Always",
+    // With snapshots, stopping runs one before the pod exits (runtimes down, then up to 20 s to upload).
+    terminationGracePeriodSeconds: spec.customizations.hangar.snapshots ? 40 : 10,
     securityContext: podSecurity,
     ...(config.imagePullSecrets.length ? { imagePullSecrets: config.imagePullSecrets.map((name) => ({ name })) } : {}),
     initContainers: [
@@ -203,8 +250,8 @@ export function sandboxBlueprint(spec: ResolvedSpec, config: KubernetesConfig, o
         env,
         resources,
         securityContext: containerSecurity,
-        // Readiness mirrors bootstrap, so the Sandbox Ready condition and Service endpoints follow it.
-        // A warm pod waiting for its inputs counts as ready, or the pool would replace it as stuck.
+        // Readiness mirrors bootstrap, so the pod's Ready condition and Service endpoints follow it.
+        // A warm pod waiting for its inputs counts as ready: it is ready to be claimed.
         readinessProbe: {
           exec: {
             command: [
@@ -220,32 +267,78 @@ export function sandboxBlueprint(spec: ResolvedSpec, config: KubernetesConfig, o
           { name: "hangar-bundle", mountPath: "/opt/hangar", readOnly: true },
           { name: "hangar-run", mountPath: RUN_DIR },
           ...(options.inputsSecret ? [{ name: "hangar-inputs", mountPath: INPUTS_MOUNT, readOnly: true }] : []),
-          { name: DISK, mountPath: pod.workspaceFolder, subPath: "workspace" },
-          { name: DISK, mountPath: home, subPath: "home" },
+          { name: DISK, mountPath: pod.workspaceFolder, subPath: `${prefix}workspace` },
+          { name: DISK, mountPath: home, subPath: `${prefix}home` },
         ],
       },
     ],
     volumes,
   };
+}
 
-  const storage = host.storage ?? config.defaultStorage;
-  const volumeClaimTemplates = pod.persistent
-    ? [
-        {
-          metadata: { name: DISK },
-          spec: {
-            accessModes: ["ReadWriteOnce"],
-            ...(config.storageClass ? { storageClassName: config.storageClass } : {}),
-            resources: { requests: { storage: quantity(storage) } },
-          },
-        },
-      ]
-    : undefined;
+/** An environment's pod (cold path, and every start after a stop). */
+export function pod(name: string, labels: Record<string, string>, spec: ResolvedSpec, config: KubernetesConfig, options: PodOptions): KubeObject {
+  return { apiVersion: "v1", kind: "Pod", metadata: { name, namespace: config.namespace, labels }, spec: podSpec(spec, config, options) };
+}
 
+export function diskClaim(name: string, spec: ResolvedSpec, config: KubernetesConfig, labels: Record<string, string>): KubeObject {
+  const volume = spec.customizations.hangar.volume;
+  const storage = volume?.size ?? spec.hostRequirements?.storage ?? config.defaultStorage;
+  const storageClass = volume?.class ?? config.storageClass;
   return {
-    podTemplate: { metadata: { labels: options.podLabels }, spec: podSpec },
-    ...(volumeClaimTemplates ? { volumeClaimTemplates } : {}),
-    service: false,
+    apiVersion: "v1",
+    kind: "PersistentVolumeClaim",
+    metadata: { name, namespace: config.namespace, labels: { ...labels, [LABEL.role]: "disk" } },
+    spec: {
+      accessModes: [volume?.access === "shared" ? "ReadWriteMany" : "ReadWriteOnce"],
+      ...(storageClass ? { storageClassName: storageClass } : {}),
+      resources: { requests: { storage: quantity(storage) } },
+    },
+  };
+}
+
+/** A volume shared by every environment of a template or a user. It outlives them: operators remove it. */
+export function volumeClaim(name: string, spec: ResolvedSpec, config: KubernetesConfig): KubeObject {
+  const volume = spec.customizations.hangar.volume!;
+  const claim = diskClaim(name, spec, config, { [LABEL.managed]: "true" });
+  return {
+    ...claim,
+    metadata: {
+      ...claim.metadata,
+      labels: { [LABEL.managed]: "true", [LABEL.role]: "volume", [LABEL.volume]: volume.name, "hangar.dev/scope": volume.scope },
+      annotations: { "hangar.dev/scope-key": volume.key ?? "" },
+    },
+  };
+}
+
+/** Removes one environment's directory from a shared volume, then exits. Uses the bundle image, which has a shell. */
+export function cleanupPod(envId: string, claim: string, config: KubernetesConfig): KubeObject {
+  const restricted = config.restricted;
+  const security = restricted
+    ? { runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, seccompProfile: { type: "RuntimeDefault" } }
+    : { runAsUser: 0, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"], add: ["DAC_OVERRIDE", "FOWNER"] } };
+  return {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name: `${objectName(envId)}-cleanup`, namespace: config.namespace, labels: { [LABEL.managed]: "true", [LABEL.role]: "cleanup", [LABEL.cleanupOf]: envId } },
+    spec: {
+      automountServiceAccountToken: false,
+      enableServiceLinks: false,
+      restartPolicy: "OnFailure",
+      securityContext: { seccompProfile: { type: "RuntimeDefault" }, ...(restricted && config.runAsUser !== undefined ? { runAsUser: config.runAsUser } : {}) },
+      ...(config.imagePullSecrets.length ? { imagePullSecrets: config.imagePullSecrets.map((n) => ({ name: n })) } : {}),
+      containers: [
+        {
+          name: "cleanup",
+          image: config.bundleImage,
+          imagePullPolicy: config.bundleImagePullPolicy,
+          command: ["/bin/sh", "-c", `rm -rf /volume/${envPrefix(envId)}`],
+          securityContext: security,
+          volumeMounts: [{ name: "volume", mountPath: "/volume" }],
+        },
+      ],
+      volumes: [{ name: "volume", persistentVolumeClaim: { claimName: claim } }],
+    },
   };
 }
 
@@ -273,12 +366,23 @@ function networkRules(spec: ResolvedSpec, config: KubernetesConfig) {
   return { ingress: [{ from: [peer(config.gateway)] }], egress: [dns, ...broker, ...allow] };
 }
 
+/** Default deny for one environment's pod: DNS, the broker, its network profile, and the gateway in. */
 export function networkPolicy(envId: string, spec: ResolvedSpec, config: KubernetesConfig, metadata: { labels: Record<string, string> }): KubeObject {
   return {
     apiVersion: "networking.k8s.io/v1",
     kind: "NetworkPolicy",
     metadata: { name: objectName(envId), namespace: config.namespace, labels: metadata.labels },
     spec: { podSelector: { matchLabels: { [LABEL.envId]: envId } }, policyTypes: ["Ingress", "Egress"], ...networkRules(spec, config) },
+  };
+}
+
+/** The same rules for a warm pool's unclaimed pods. */
+export function poolNetworkPolicy(pool: string, spec: ResolvedSpec, config: KubernetesConfig): KubeObject {
+  return {
+    apiVersion: "networking.k8s.io/v1",
+    kind: "NetworkPolicy",
+    metadata: { name: pool, namespace: config.namespace, labels: { [LABEL.managed]: "true", [LABEL.role]: "pool" } },
+    spec: { podSelector: { matchLabels: { [LABEL.pool]: pool } }, policyTypes: ["Ingress", "Egress"], ...networkRules(spec, config) },
   };
 }
 
@@ -293,64 +397,29 @@ export interface InputsFile {
   hangar?: HangarAccess;
 }
 
-export function inputsSecret(envId: string, inputs: InputsFile, config: KubernetesConfig, labels: Record<string, string>): KubeObject {
+/** The inputs Secret is also the environment's anchor: it carries the identity, and outlives every pod. */
+export function inputsSecret(id: EnvIdentity, inputs: InputsFile, config: KubernetesConfig, annotations: Record<string, string>): KubeObject {
+  const metadata = identityMetadata(id);
   return {
     apiVersion: "v1",
     kind: "Secret",
     type: "Opaque",
-    metadata: { name: inputsSecretName(envId), namespace: config.namespace, labels },
+    metadata: { name: inputsSecretName(id.envId), namespace: config.namespace, labels: metadata.labels, annotations: { ...metadata.annotations, ...annotations } },
     data: { "inputs.json": Buffer.from(JSON.stringify(inputs)).toString("base64") },
   };
 }
 
-/** Cold path: one Sandbox per environment with the pod template inline. */
-export function sandbox(id: EnvIdentity, spec: ResolvedSpec, config: KubernetesConfig): KubeObject {
-  const metadata = identityMetadata(id);
-  return {
-    apiVersion: SANDBOX_API,
-    kind: "Sandbox",
-    metadata: { name: objectName(id.envId), namespace: config.namespace, ...metadata },
-    spec: {
-      ...sandboxBlueprint(spec, config, { inputsSecret: inputsSecretName(id.envId), podLabels: { [LABEL.managed]: "true", [LABEL.envId]: id.envId } }),
-      operatingMode: "Running",
-    },
-  };
-}
+export const poolName = (template: string, shape: string) =>
+  `hangar-pool-${template.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36)}-${shape}`;
 
-export const templateObjectName = (template: string, shape: string) =>
-  `hangar-${template.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40)}-${shape}`;
-
-/** Warm path: a SandboxTemplate per Hangar template × pod shape. Inputs arrive through exec. */
-export function sandboxTemplate(name: string, shape: string, spec: ResolvedSpec, config: KubernetesConfig): KubeObject {
-  const labels = { [LABEL.managed]: "true", [LABEL.shape]: shape };
+/** A warm pod: bundle copied, image pulled, waiting for inputs through exec. */
+export function warmPod(name: string, pool: string, shape: string, template: string, spec: ResolvedSpec, config: KubernetesConfig, persistent: boolean): KubeObject {
+  const labels = { [LABEL.managed]: "true", [LABEL.pool]: pool, [LABEL.shape]: shape, [LABEL.role]: "pool" };
   return {
-    apiVersion: EXTENSIONS_API,
-    kind: "SandboxTemplate",
-    metadata: { name, namespace: config.namespace, labels },
-    spec: {
-      ...sandboxBlueprint(spec, config, { podLabels: labels }),
-      // agent-sandbox applies this policy to every pod of the template, warm ones included.
-      networkPolicyManagement: "Managed",
-      networkPolicy: networkRules(spec, config),
-    },
-  };
-}
-
-export function warmPool(name: string, replicas: number, config: KubernetesConfig): KubeObject {
-  return {
-    apiVersion: EXTENSIONS_API,
-    kind: "SandboxWarmPool",
-    metadata: { name, namespace: config.namespace, labels: { [LABEL.managed]: "true" } },
-    spec: { replicas, sandboxTemplateRef: { name } },
-  };
-}
-
-export function sandboxClaim(id: EnvIdentity, pool: string, config: KubernetesConfig): KubeObject {
-  return {
-    apiVersion: EXTENSIONS_API,
-    kind: "SandboxClaim",
-    metadata: { name: objectName(id.envId), namespace: config.namespace, ...identityMetadata(id) },
-    spec: { warmPoolRef: { name: pool } },
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name, namespace: config.namespace, labels, annotations: { "hangar.dev/template": template } },
+    spec: podSpec(spec, config, persistent ? { disk: { claimName: diskName(name) } } : {}),
   };
 }
 

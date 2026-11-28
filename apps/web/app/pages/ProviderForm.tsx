@@ -204,7 +204,7 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
   };
 
   const err = (path: string) => (error && (error.path === path || error.path?.startsWith(`${path}.`)) ? error.message : undefined);
-  const stored = (method: Method) => (existing && storedMethod === method ? "Stored — leave empty to keep" : undefined);
+  const stored = (method: Method) => (existing && storedMethod === method ? "Stored. Leave empty to keep it." : undefined);
   const cli = form.kind === "openshift" ? "oc" : "kubectl";
   const namespace = form.namespace.trim() || (context?.namespace ?? "hangar-envs");
 
@@ -509,21 +509,22 @@ metadata:
   name: hangar
   namespace: ${namespace}
 rules:
-  - apiGroups: ["agents.x-k8s.io", "extensions.agents.x-k8s.io"]
-    resources: ["sandboxes", "sandboxclaims"]
-    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  # Everything here is namespaced: no CRDs and no cluster-scoped rights.
   - apiGroups: [""]
-    resources: ["secrets", "services", "persistentvolumeclaims"]
-    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["networkpolicies"]
-    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list"]
+    resources: ["pods", "persistentvolumeclaims"]
+    verbs: ["create", "get", "list", "patch", "delete"]
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "get", "list", "patch", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["create", "get", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "get", "delete"]
   # Optional: lets Hangar explain failures with events and container logs.
   - apiGroups: [""]
     resources: ["events"]
@@ -553,13 +554,13 @@ ${cli} create token hangar -n ${namespace} --duration=8760h`;
     <div className="stack-sm">
       <h2 className="section-title">Create a service account</h2>
       <p className="small">
-        Hangar needs a namespace-scoped identity, not your own. Save this as <code>hangar-rbac.yaml</code>: a ServiceAccount, and a Role that can manage Agent Sandbox resources, secrets, services, network policies and disks, and exec into pods, only in <code>{namespace}</code>.
+        Hangar needs a namespace-scoped identity, not your own. Save this as <code>hangar-rbac.yaml</code>: a ServiceAccount, and a Role that can manage pods, disks, secrets, services and network policies, and exec into pods, only in <code>{namespace}</code>. If you are already admin of the namespace (on OpenShift, anyone who created the project is), you can grant exactly this.
       </p>
       <CodeBlock code={yaml} label="Copy YAML" />
       <p className="small">Then create the namespace, apply it, and mint a token to paste here:</p>
       <CodeBlock code={commands} label="Copy commands" />
       <p className="muted small">
-        The cluster needs the <a href="https://github.com/kubernetes-sigs/agent-sandbox" target="_blank" rel="noreferrer">Agent Sandbox</a> v1beta1 CRDs installed once by a cluster admin.{" "}
+        Nothing needs installing on the cluster and no cluster admin is involved.{" "}
         {kind === "openshift" ? "On OpenShift the default restricted-v2 SCC is enough; no extra SCC is needed." : ""} Token lifetimes may be capped by the cluster; renew it here when it expires.
       </p>
       <p className="muted small">{KIND_LABEL[kind]} · namespace {namespace}</p>

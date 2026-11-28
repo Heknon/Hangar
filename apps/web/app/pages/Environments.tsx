@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
-import type { Endpoint, Environment, State } from "@hangar/protocol";
+import type { Endpoint, Environment, Resumable, State, ZoneCeiling } from "@hangar/protocol";
 import { api, describeError, type EnvironmentDetail } from "../lib/api.ts";
 import { applyEvent, filtersFrom, hasFilters, listQuery, STATE_FILTERS, type EnvFilters, type EnvPage, type StateFilter } from "../lib/envlist.ts";
 import { watchEnvironment, watchEnvironments } from "../lib/sse.ts";
@@ -33,6 +33,11 @@ import {
 } from "../components/ui.tsx";
 import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "../components/EnvHealth.tsx";
 import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
+import { ZonesSection } from "../components/Zones.tsx";
+import { SnapshotsSection } from "../components/Snapshots.tsx";
+
+/** The repository's name, which is what people recognize an environment by. */
+export const repoName = (env: Pick<Environment, "repo">) => env.repo?.url.replace(/\/+$/, "").split("/").at(-1)?.replace(/\.git$/, "");
 
 const PROGRESS_STEPS: State[] = ["pending", "provisioning", "bootstrapping", "ready"];
 
@@ -143,7 +148,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
       const ok = await confirm(
         `Delete ${env.envId}?`,
         <p>
-          The environment and its disk are removed. Anything not pushed from <code>{"/workspace"}</code> is lost. It stays under Recently deleted, where you can recreate it from the same spec.
+          The environment and its disk are removed{env.zones?.live ? `, with its ${env.zones.live} zone${env.zones.live === 1 ? "" : "s"} and everything deployed in them` : ""}. Anything not pushed from <code>{"/workspace"}</code> is lost unless snapshots are on. It stays under Recently deleted, where you can recreate it from the same spec, or resume it from its newest snapshot.
         </p>,
       );
       if (!ok) return;
@@ -233,8 +238,15 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
                       <Link href={`/environments/${encodeURIComponent(env.envId)}${search}`} className="env-name">
                         {env.envId}
                       </Link>
-                      {Object.keys(env.labels).length > 0 && (
+                      {(Object.keys(env.labels).length > 0 || env.zones) && (
                         <div className="env-sub">
+                          {env.zones && env.zones.live > 0 && (
+                            <span className="zone-chip">
+                              <Icon name="zone" size={12} />
+                              {env.zones.live} zone{env.zones.live === 1 ? "" : "s"}
+                            </span>
+                          )}
+                          {env.zones && env.zones.pending > 0 && <span className="zone-chip zone-chip-wait">{env.zones.pending} waiting for approval</span>}
                           {Object.entries(env.labels)
                             .slice(0, 2)
                             .map(([k, v]) => (
@@ -486,6 +498,22 @@ function DeletedEnvironments() {
   const now = useNow(60_000);
   const me = loadSession()?.user.id;
   const items = list.data?.items ?? [];
+  // Deleted environments with snapshots can come back with their state, not only their spec.
+  const resumable = useResource(() => api.environments.resumable(), []);
+  const resumableById = new Map((resumable.data ?? []).map((item) => [item.environment.envId, item]));
+  const [resuming, setResuming] = useState<string>();
+  const resume = async (item: Resumable) => {
+    setResuming(item.environment.envId);
+    try {
+      const env = await api.environments.resume(item.environment.envId);
+      toast.ok(`Resuming ${item.environment.envId} from its snapshot of ${relativeTime(item.latest.createdAt, now)}`);
+      navigate(`/environments/${encodeURIComponent(env.envId)}`);
+    } catch (error) {
+      toast.error(error);
+    } finally {
+      setResuming(undefined);
+    }
+  };
 
   const loadMore = async () => {
     const cursor = list.data?.nextCursor;
@@ -517,7 +545,7 @@ function DeletedEnvironments() {
 
   return (
     <>
-      <p className="muted small">Deleted environments stay here for a while so you can recreate them from the same spec. Their disks are gone.</p>
+      <p className="muted small">Deleted environments stay here for a while so you can recreate them from the same spec. Their disks are gone; where snapshots were taken, Resume brings back their threads, agent sessions and uncommitted work too.</p>
       {list.error !== undefined && !list.data ? (
         <ErrorState error={list.error} onRetry={list.reload} />
       ) : !list.data ? (
@@ -574,6 +602,19 @@ function DeletedEnvironments() {
                     </td>
                     <td className="row-actions">
                       <div className="actions">
+                        {(() => {
+                          const item = resumableById.get(env.envId);
+                          if (!item || env.owner !== me) return null;
+                          return item.resumedAs ? (
+                            <Link href={`/environments/${encodeURIComponent(item.resumedAs)}`} className="small">
+                              Resumed as {item.resumedAs}
+                            </Link>
+                          ) : (
+                            <Button size="sm" variant="primary" icon="history" busy={resuming === env.envId} disabled={resuming !== undefined} onClick={() => resume(item)} title={`From its snapshot of ${relativeTime(item.latest.createdAt, now)}`}>
+                              Resume
+                            </Button>
+                          );
+                        })()}
                         <Button size="sm" busy={recreating === env.envId} disabled={recreating !== undefined || env.owner !== me} onClick={() => recreate(env)}>
                           Recreate
                         </Button>
@@ -730,6 +771,11 @@ function EnvironmentDrawer({
               <CopyButton value={env.specHash} label="Copy" />
             </dd>
           </dl>
+          {(() => {
+            const ceiling = (env.spec?.customizations as { hangar?: { zones?: ZoneCeiling } } | undefined)?.hangar?.zones;
+            return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "stopped" && env.state !== "stopping"} />;
+          })()}
+          <SnapshotsSection envId={env.envId} />
           <section>
             <h3 className="section-title">Resolved spec</h3>
             {specText ? (

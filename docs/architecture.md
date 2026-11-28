@@ -244,9 +244,172 @@ after the last attempt the environment shows `failed` with "gave up". `recovery`
 shows the attempt, and `problem` the cause, while it comes back. Restarts are not user activity, the
 reaper leaves an environment alone mid-recovery, and an environment the user stopped is never
 recovered. Recovery lives in the broker rather than in providers because only the broker knows intent. A restart
-is a provider `stop` then `start`; the kubernetes provider's `start` waits for a suspending Sandbox's pod
-to be gone before setting it Running again, since flipping the mode back first would leave the old pod
-(and its old inputs) running.
+is a provider `stop` then `start`; the kubernetes provider's `start` waits for the old pod to be gone
+before creating the new one, so the new pod mounts the disk alone and reads fresh inputs.
+
+## The kubernetes provider
+
+The provider uses plain, namespaced objects only, so anyone who is admin of one namespace (on
+OpenShift, anyone who created the project) can run it. There are no CRDs, no controller to install
+and no cluster-scoped rights; [`access.ts`](../providers/kubernetes/src/access.ts) lists every verb
+it needs, and the broker's provider test checks each one with an access review.
+
+| Object | Name | Lives |
+| --- | --- | --- |
+| Secret (the **anchor**) | `hangar-<envId>-inputs` | create → delete. Holds inputs.json, the identity, and annotations naming the environment's pod and disk and its desired state (`running`/`stopped`). |
+| Pod | `hangar-<envId>`, or a claimed warm pod's own name | start → stop. A bare pod: stop deletes it, start creates a new one. |
+| PersistentVolumeClaim | `<pod>-disk` | create → delete, unless `persistent: false` (then an emptyDir). `keepDisk` detaches it instead of deleting it. |
+| NetworkPolicy | `hangar-<envId>` | create → delete. Default deny: DNS, the broker, the network profile, and the gateway in. |
+| Service | `hangar-<envId>` | first connect → delete. |
+
+**Bare pods, not a controller.** Nothing in the cluster recreates an environment's pod: a pod that is
+evicted, finishes or disappears reports `failed` with a retryable problem, and the broker's recovery
+(above) starts it again. That is the same path every provider uses, so Kubernetes needs no operator
+of its own. Admission rejections (quota, SCC, PodSecurity) are kept on the anchor and explained by
+status; an RBAC denial fails the call, since it is the operator's to fix.
+
+**Warm pools.** `warmPools` names templates and a pool size. The provider keeps that many idle pods
+per template and pod shape, each with its own disk when the template is persistent, under a pool
+NetworkPolicy. A create claims the oldest ready one by relabelling the pod and its disk, a patch that
+carries the pod's `resourceVersion` so two creates cannot win the same pod; the environment's own
+NetworkPolicy is written first, so the pod is never unselected. Inputs reach a claimed pod through
+`exec`. A miss (no ready pod) falls back to a cold pod, and every create tops the pool up. A stopped
+warm environment restarts as an ordinary pod on the same disk.
+
+## Storage volumes
+
+`policy.storage` names volumes; a spec picks one with `customizations.hangar.storage` (lockable, like
+any template field). Policy resolves the name into `customizations.hangar.volume`, which no layer can
+write (policy replaces it): the volume's `scope`, its `key` (the template name for `template`, the
+user for `user`), `size`, `access` (`exclusive` = ReadWriteOnce, `shared` = ReadWriteMany) and storage
+`class`. Providers only ever see the resolved volume.
+
+On Kubernetes, a `template` or `user` volume is one PersistentVolumeClaim per volume and key
+(`hangar-vol-<name>-<hash(key)>`, labelled `hangar.dev/role=volume`); each environment mounts
+`envs/<envId>/workspace` and `envs/<envId>/home` from it. Before starting an environment on an
+exclusive volume the provider looks for another environment's live pod carrying the claim in
+`hangar.dev/volume`, and refuses with `conflict` naming it. Templates on a shared volume never use warm
+pools, whose pods bring a disk of their own. Deleting an environment runs a short cleanup pod (the
+bundle image, `rm -rf envs/<envId>/`) and keeps the claim: shared volumes outlive their environments,
+and operators remove them. `scope: environment` is an ordinary per-environment disk with the volume's
+size, class and access. A volume implies persistence, so `lifecycle.persistent: false` with a volume is
+`invalid_spec`. Providers whose disks are per environment (docker, ssh, devpod) refuse shared scopes
+with `unsupported_field` rather than quietly giving each environment its own disk.
+
+## Snapshots and resume
+
+When policy sets `snapshots.enabled`, every environment keeps a small snapshot of what a fresh disk
+cannot rebuild, and a deleted environment can be resumed from it. Policy resolves
+`customizations.hangar.snapshots` (`interval`, `maxSize`) into the spec; no layer can set it.
+
+**What a snapshot holds** (a tar.gz, built by the bundle): the paths runtimes declare in their
+manifest's `state` (t3-server: `~/.t3`), the session directories of the spec's agent CLIs
+(`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.local/share/opencode`), any extra
+`customizations.hangar.state` paths, and the repo's uncommitted work as a git bundle: the working tree
+committed onto HEAD through a temporary index (the user's index, branches and refs are untouched), plus
+every commit not on a remote. Links and devices are skipped; an archive over `maxSize` is not taken.
+
+**When.** On every stop: init stops the runtimes first, so their state is at rest, then uploads within
+20 s (providers allow 40 s to stop when snapshots are on). And every `interval` while the environment
+saw activity since the last one, so a crash loses little and idle environments cost nothing.
+
+**Where.** The bundle uploads with the environment's own credential (`PUT /v1/environment/snapshot`),
+the same one it uses for forge tokens; with snapshots on, every environment gets one. The broker keeps
+metadata in its database and archives in `snapshots.store` in broker.yaml: a directory (default
+`<dataDir>/snapshots`) or S3 and S3-compatible stores (MinIO, Ceph RGW), signed with SigV4 and keyed
+`<prefix><owner-hash>/<envId>/<id>.tar.gz`. Each upload trims the environment to its newest `keep`.
+The reaper deletes snapshots older than `retention` of environments that no longer exist. Deleting an
+environment leaves its credential able to do one thing, upload the snapshot taken as it shuts down; it
+reads no forge tokens.
+
+**Resume.** `POST /v1/environments/{id}:resume` starts a stopped environment. For a deleted one it
+creates a new environment with the same template, repo, runtimes, labels and provider, restoring the
+newest snapshot (or `{ "snapshot": "<id>" }`); the request is idempotent. `restoreFrom` on create does
+the same for any of the user's snapshots. Bootstrap's `restore` step runs on a fresh disk only, after
+the clone and before hooks, the materializer and runtimes: state paths still declared are put back,
+then the branch is set to the snapshot's commit and the working tree restored, changes left
+uncommitted. If the snapshot's base commit is gone from the remote (a force-push), the git bundle is
+kept at `~/.local/state/hangar/unrestored-wip.bundle` instead.
+
+## Zones
+
+A zone is capacity an environment requests beyond its own pod, to deploy into, load-test and debug in:
+a Kubernetes namespace, a Docker network for compose apps, or whatever a zone plugin builds (VMs, Android
+devices). Three layers decide, and none can grant itself more:
+
+| Layer | Says |
+| --- | --- |
+| Template (`customizations.hangar.zones`) | The ceiling: which kinds, and the most CPU, memory, units (`devices`, `vms`) and zones an environment of this kind may hold. Later layers can only narrow it; a template without zones gives none. Past the ceiling a request is denied, not approved. |
+| Policy (`zones`) | Default deny (or `default: allow`, one allow-all rule). Rules match users and templates (globs) and list targets: `dynamic` (a namespace made for the zone), `fixed` (a named, existing namespace, optionally `exclusive`) or `any`. A target may list the `kinds` it covers and the `provider` that builds them. Each target has a quota and a count per environment; each rule a budget across its live zones, `approval` (`none`, `above-quota`, `always`), `approvers`, and an optional `maxLifetime`. |
+| The agent | Asks, with a reason, through `hangar-zone` in the environment (the environment credential, `/v1/environment/zones`). |
+
+**Grant or ask.** Within the target's quota, the count, the rule's budget and its lifetime, a request
+is granted at once and provisioned. Past them it waits for an approver (the rule's, policy's, or an
+admin; not the environment's owner, unless the rule sets `ownerMayApprove`, for agents that should ask
+their own human before they grow) for `approvalTimeout`, then expires. Resizes and extensions follow the
+same rules: within limits immediately, beyond them for an approver, for exactly that growth. Declaring
+`duration` up front gets long work approved before it starts.
+
+**Lifetime.** A zone follows its environment: deleting the environment releases its zones first, and an
+environment that is no longer meant to run (stopped by the user or the idle reaper) releases them,
+except zones `touch`ed to outlive it for an unattended job. `maxLifetime` is a checkpoint, not a
+kill: `agentResponse` before it the zone enters `checkpoint` and the agent must `extend` (granted
+within `maxLifetime` from creation, otherwise sent to an approver on the approver's clock,
+`approvalResponse`) or release it. Silence from the agent at the deadline, or from the approver past
+theirs, releases the zone: nobody is watching it. The broker's reaper runs all of this.
+
+**Apps, and the promise.** A zone holds apps, and the interface is the same on every provider:
+`deploy <app>` (create or update), `apps`, `logs <app>`, `remove <app>`, through `hangar-zone`, the
+environment's `/v1/environment/zones/{id}/apps` or the owner's `/v1/environments/{env}/zones/{id}/apps`.
+Hangar is the only writer in a zone: it applies everything an app deploys and records it, and the
+zone's own credentials can read, follow logs, exec and port-forward, but not write. So Hangar knows
+every object there is, and removing an app, or releasing the zone, removes exactly those, and nothing
+else, in a shared namespace as in one of the zone's own. A redeploy removes what the new manifest no
+longer lists. Hangar also holds the zone to its size: before applying an app it adds up every app's
+container limits times replicas and refuses one that does not fit (kinds whose size a manifest cannot
+state, DaemonSets and autoscalers, are refused). Apps may not bring the zone's access, limits or network
+policy (RBAC, quotas, limit ranges, NetworkPolicies), cluster-scoped objects, or another namespace.
+
+**On Kubernetes** (`zones` in the provider config), a zone is a `namespace` and an app is Kubernetes
+manifests (YAML; `helm template … | hangar-zone deploy` works). A dynamic zone is a namespace
+`hangar-z-<id>` with Pod Security `baseline` (`zones.dynamic: namespace`, which needs a ClusterRole that
+creates namespaces and works in them, or `projectrequest`, OpenShift's self-provisioning, which needs
+none); a fixed zone uses one of `zones.fixedNamespaces`, where the provider is admin. The zone gets a
+ServiceAccount with a read-and-debug Role, a default-deny NetworkPolicy that lets in the zone's own pods
+and the environment's pod, and, in the environment's namespace, an extra NetworkPolicy giving the
+environment's pod egress to the zone and `zones.apiServerEgress`. Hangar applies objects with
+server-side apply (field manager `hangar`), into the zone's namespace, labelled with the zone and app
+(pod templates too, so the zone's NetworkPolicy always selects them, and
+`app.kubernetes.io/part-of: zone-<id>`, so the OpenShift console groups the zone as one application);
+containers without resources get `zones.containerDefaults`. Each app's inventory is a ConfigMap in the
+zone, written before anything is applied. A ResourceQuota of the zone's size is a backstop where the
+provider may create one; namespace admins may not, so in a fixed namespace the size is Hangar's check
+alone. Credentials are a kubeconfig with a TokenRequest token (`tokenTtlSeconds`).
+
+**On Docker and Podman**, a zone is `compose`: a network of its own that the environment's container
+joins, and an app is a compose file, brought up as the compose project `<prefix>-z-<id>-<app>` and
+brought down with `compose down -v`. Services reach each other, and the environment reaches them, by
+name. Compose files are checked first: no published ports, host paths, privileged mode, host
+namespaces, capabilities, devices or builds; named volumes only. Each service is capped (default
+0.25 CPU and 256 MB), and the sum is held to the zone's size.
+
+Providers without zones say so in `capabilities` (`zoneKinds: []`) and refuse the zone verbs.
+
+**Zone providers, and any environment.** Zones are not tied to the provider that runs the environment.
+The broker's candidates for a zone are the environment's own provider, then `zoneProviders` from
+`broker.yaml` (plugins that speak only the zone verbs), then the other shared providers that build zones;
+the policy target's `provider` picks one by name. So an SSH or Docker environment can have a Kubernetes
+namespace, and any environment a VM or a device from a lab. The zone row records which provider built it,
+and every later verb (deploy, credentials, release) goes there. `zoneCreate` tells the provider whether
+the environment is its own (`env.local`): the Kubernetes provider opens the environment pod's egress to
+the zone only then; an environment elsewhere reaches the zone through `zones.apiServer` with its
+kubeconfig (`kubectl port-forward` for services). Kinds are open names a provider advertises with
+`zoneKindInfo` (whether they hold apps, their units and options); sizes count CPU, memory, pods and named
+units, and the template ceiling, target quota and rule budget hold each one. A provider that answers
+`zoneCreate` with `provisioning` is followed with `zoneStatus` (on each look and each reaper pass) until
+it is ready, failed or gone. Plugin credentials are `{ kind: "env", env, files }`, which `hangar-zone
+connect` writes under `~/.hangar/zones/<id>/`. Kinds without apps have no app verbs; releasing gives the
+zone back, and that is the promise. Writing one: [zone-plugins.md](zone-plugins.md).
 
 ## Broker state, accounts and tokens
 

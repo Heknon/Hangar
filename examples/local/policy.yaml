@@ -9,6 +9,22 @@ mcp:
   allowStdio: ["/opt/**"]
 skills:
   allow: ["oci://**", "git+https://**"]
+# Named volumes templates can pick with customizations.hangar.storage. Shared scopes need kubernetes.
+storage:
+  scratch: { scope: environment, size: 20gb }
+# Snapshots of harness and agent state and uncommitted work, so deleted environments can be resumed.
+snapshots: { enabled: true, interval: 30m, retention: 30d, keep: 3, maxSize: 256mb }
+# Zones: who may request extra namespaces, where, and how much without approval. Default deny.
+zones:
+  default: deny
+  rules:
+    - name: everyone
+      match: { templates: [perf] }
+      targets:
+        - { mode: dynamic, kinds: [namespace, compose], maxPerEnv: 2, quota: { cpus: 8, memory: 16gb } }
+      approval: above-quota      # beyond the quota: an approver (admins, or `approvers`) decides
+      # ownerMayApprove: true    # let the environment's owner confirm their own agent's requests
+      maxLifetime: 24h           # a checkpoint, not a kill: extend with a reason, or the zone is released
 limits:
   # Longer idleTimeout/ttl in specs are clamped to maxIdleTimeout/maxTtl, like resources.
   perEnv: { cpus: 4, memory: "8gb", maxIdleTimeout: 8h, maxTtl: 30d }

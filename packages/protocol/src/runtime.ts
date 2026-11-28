@@ -42,6 +42,8 @@ export const RuntimeManifest = z.object({
     .optional(),
   /** Other runtimes this one needs, e.g. t3-server needs agents. */
   requires: z.array(z.string()).default([]),
+  /** Paths (`~/…` or absolute) holding this runtime's state, kept by snapshots, e.g. a thread database. */
+  state: z.array(z.string()).default([]),
 });
 export type RuntimeManifest = z.infer<typeof RuntimeManifest>;
 

@@ -1,4 +1,4 @@
-import { PROBLEM_RETRYABLE, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode } from "@hangar/protocol";
+import { HangarError, PROBLEM_RETRYABLE, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode } from "@hangar/protocol";
 
 export const MAX_EVENTS = 20;
 export const MAX_LOG_LINES = 100;
@@ -64,4 +64,17 @@ export function problem(code: ProblemCode, message: string, extra: { phase?: str
 export function bootstrapProblem(report: BootstrapReport): Problem {
   const step = report.step ?? "bootstrap";
   return problem("bootstrap_failed", `${step} failed: ${report.message ?? "see the bootstrap log"}`, { phase: `bootstrap:${step}`, since: report.updatedAt, detail: report.log.at(-1) });
+}
+
+/**
+ * Providers whose disks are per environment refuse a storage volume shared per template or user,
+ * rather than quietly giving each environment a disk of its own.
+ */
+export function refuseSharedVolume(spec: { customizations?: { hangar?: { volume?: { name: string; scope: string } } } }, provider: string): void {
+  const volume = spec.customizations?.hangar?.volume;
+  if (volume && volume.scope !== "environment") {
+    throw new HangarError("unsupported_field", `the ${provider} provider cannot share storage volume ${volume.name} across environments (scope ${volume.scope}); use the kubernetes provider, or a volume with scope environment`, {
+      path: "customizations.hangar.storage",
+    });
+  }
 }

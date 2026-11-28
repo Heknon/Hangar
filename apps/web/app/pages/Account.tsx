@@ -59,7 +59,7 @@ function Tokens() {
     }
   };
   return (
-    <section className="card stack-sm" aria-labelledby="tokens-title">
+    <section className="settings-section stack-sm" aria-labelledby="tokens-title">
       <header className="card-head">
         <div>
           <h2 id="tokens-title" className="section-title">
@@ -232,7 +232,7 @@ function Credentials() {
     }
   };
   return (
-    <section className="card stack-sm" aria-labelledby="creds-title">
+    <section className="settings-section stack-sm" aria-labelledby="creds-title">
       <header className="card-head">
         <div>
           <h2 id="creds-title" className="section-title">
@@ -371,7 +371,7 @@ function Overrides() {
   };
 
   return (
-    <section className="card stack-sm" aria-labelledby="overrides-title">
+    <section className="settings-section stack-sm" aria-labelledby="overrides-title">
       <header className="card-head">
         <div>
           <h2 id="overrides-title" className="section-title">

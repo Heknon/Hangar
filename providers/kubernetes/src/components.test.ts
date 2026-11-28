@@ -6,10 +6,9 @@ import { describe, expect, it } from "vitest";
 import { resolveSpec } from "@hangar/core";
 import type { ResolvedSpec } from "@hangar/protocol";
 import { parseConfig } from "./config.ts";
-import { sandbox, shapeHash } from "./manifests.ts";
+import { podSpec, shapeHash } from "./manifests.ts";
 
 const config = parseConfig({ namespace: "hangar-envs", bundleImage: "registry.internal/hangar-bundle:0.1.0" });
-const id = { envId: "env-abc", owner: "alice", requestId: "req-1", specHash: "sha256:x", labels: {}, runtimes: [{ name: "t3-server" }] };
 // create puts the requested runtimes in the spec; these pods run T3 Code unless a test says otherwise.
 const spec = (hangar: Record<string, unknown> = {}): ResolvedSpec =>
   resolveSpec({ defaults: { image: "registry.internal/app:1", customizations: { hangar: { runtimes: ["t3-server"], ...hangar } } } }).spec;
@@ -19,7 +18,7 @@ interface Container {
   command: string[];
   securityContext: unknown;
 }
-const pod = (s: ResolvedSpec, c = config) => (sandbox(id, s, c).spec as { podTemplate: { spec: { initContainers: Container[]; containers: Container[] } } }).podTemplate.spec;
+const pod = (s: ResolvedSpec, c = config) => podSpec(s, c, {}) as unknown as { initContainers: Container[]; containers: Container[] };
 
 const VERSIONS = { node: "v22.20.0", t3: "t3 v0.1.13", claude: "2.1.332 (Claude Code)", codex: "codex-cli 0.172.0", opencode: "1.19.6", python3: "Python 3.12.3", uv: "uv 0.13.10 (abc 2026-11-20)" };
 const BUNDLE_RANGES = "node >=22.18\nt3 =0.1.13-dev.e68da83c\nclaude-code *\ncodex *\nopencode *\npython >=3.10\nuv *\n";

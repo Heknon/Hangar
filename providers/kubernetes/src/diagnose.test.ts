@@ -36,7 +36,8 @@ function event(object: string, reason: string, message: string, minutes = 0, typ
 interface Scenario {
   pod?: Record<string, unknown> | undefined;
   podSpec?: Record<string, unknown>;
-  sandboxConditions?: object[];
+  /** What the API server said when it refused the pod (admission). */
+  podError?: string;
   pvc?: Record<string, unknown>;
   events?: KubeObject[];
   logs?: Record<string, string>;
@@ -44,16 +45,25 @@ interface Scenario {
 }
 
 async function statusOf(scenario: Scenario, minutesLater = 1): Promise<Status> {
-  fake.put(`${paths.sandboxes(NS)}/${NAME}`, {
-    metadata: { name: NAME, creationTimestamp: at(0), labels: { "hangar.dev/env-id": ENV }, annotations: { "hangar.dev/owner": "alice" } },
-    spec: { operatingMode: "Running" },
-    status: { conditions: scenario.sandboxConditions ?? [cond("Ready", "False")] },
-  });
   const inputs = { envId: ENV, owner: "alice", spec: {}, runtimes: [], secrets: scenario.secrets ?? {} };
-  fake.put(`${paths.secrets(NS)}/${inputsSecretName(ENV)}`, { metadata: { name: inputsSecretName(ENV) }, data: { "inputs.json": Buffer.from(JSON.stringify(inputs)).toString("base64") } });
+  fake.put(`${paths.secrets(NS)}/${inputsSecretName(ENV)}`, {
+    metadata: {
+      name: inputsSecretName(ENV),
+      creationTimestamp: at(0),
+      labels: { "hangar.dev/env-id": ENV },
+      annotations: {
+        "hangar.dev/owner": "alice",
+        "hangar.dev/pod": NAME,
+        "hangar.dev/desired": "running",
+        ...(scenario.pvc ? { "hangar.dev/disk": `${DISK}-${NAME}` } : {}),
+        ...(scenario.podError ? { "hangar.dev/pod-error": scenario.podError } : {}),
+      },
+    },
+    data: { "inputs.json": Buffer.from(JSON.stringify(inputs)).toString("base64") },
+  });
   if (scenario.pod) {
     fake.put(`${paths.pods(NS)}/${NAME}`, {
-      metadata: { name: NAME, creationTimestamp: at(0) },
+      metadata: { name: NAME, creationTimestamp: at(0), labels: { "hangar.dev/env-id": ENV } },
       spec: { containers: [{ name: MAIN, image: "registry.internal/python:3.12", resources: { limits: { memory: "4000M" } } }], initContainers: [{ name: "hangar-bundle", image: "b" }], ...scenario.podSpec },
       status: scenario.pod,
     });
@@ -134,21 +144,19 @@ describe("kubernetes diagnostics", () => {
     ]);
   });
 
-  it("explains admission and quota rejections from the Sandbox controller's events", async () => {
-    const scc = await statusOf({ events: [event(`Sandbox/${NAME}`, "FailedCreate", `pods "${NAME}" is forbidden: unable to validate against any security context constraint`)] });
+  it("explains admission and quota rejections of the pod", async () => {
+    const scc = await statusOf({ podError: `pods "${NAME}" is forbidden: unable to validate against any security context constraint` });
     expect(scc).toMatchObject({ state: "failed", phase: "admission", problem: { code: "admission_denied", retryable: false } });
-    const quota = await statusOf({ events: [event(`Sandbox/${NAME}`, "FailedCreate", `pods "${NAME}" is forbidden: exceeded quota: team, requested: limits.memory=8Gi, used: limits.memory=30Gi, limited: limits.memory=32Gi`)] });
+    const quota = await statusOf({ podError: `pods "${NAME}" is forbidden: exceeded quota: team, requested: limits.memory=8Gi, used: limits.memory=30Gi, limited: limits.memory=32Gi` });
     expect(quota).toMatchObject({ state: "failed", phase: "admission", problem: { code: "quota_exceeded", retryable: false } });
   });
 
-  it("explains an eviction for ephemeral storage, failing only when the pod will not be recreated", async () => {
+  it("explains an eviction for ephemeral storage: final, since nothing recreates a bare pod until the next start", async () => {
     const pod = { phase: "Failed", reason: "Evicted", message: "The node was low on resource: ephemeral-storage. Container workspace was using 12Gi, request is 0.", conditions: [scheduled] };
-    const recreating = await statusOf({ pod });
-    expect(recreating).toMatchObject({ state: "provisioning", phase: "evicted", problem: { code: "out_of_disk", retryable: false } });
-    expect(recreating.message).toContain("set hostRequirements.storage");
-    expect(recreating.diagnostics!.pod).toMatchObject({ phase: "Failed", reason: "Evicted" });
-    const final = await statusOf({ pod, sandboxConditions: [cond("Finished", "True", { message: "pod failed" })] });
-    expect(final).toMatchObject({ state: "failed", phase: "evicted", problem: { code: "out_of_disk" } });
+    const evicted = await statusOf({ pod });
+    expect(evicted).toMatchObject({ state: "failed", phase: "evicted", problem: { code: "out_of_disk", retryable: false } });
+    expect(evicted.message).toContain("Set hostRequirements.storage");
+    expect(evicted.diagnostics!.pod).toMatchObject({ phase: "Failed", reason: "Evicted" });
   });
 
   it("explains OOMKilled with restarts, naming the memory limit", async () => {
@@ -163,7 +171,7 @@ describe("kubernetes diagnostics", () => {
       podSpec: { nodeName: "node-1" },
     });
     expect(status).toMatchObject({ phase: "out-of-memory", problem: { code: "out_of_memory", retryable: false, detail: "OOMKilled" } });
-    expect(status.message).toBe("workspace was OOMKilled (exit 137) (2 restarts) at its 4000M memory limit — raise hostRequirements.memory");
+    expect(status.message).toBe("workspace was OOMKilled (exit 137) (2 restarts) at its 4000M memory limit. Raise hostRequirements.memory");
     expect(status.diagnostics!.pod).toMatchObject({ node: "node-1", qosClass: "Guaranteed" });
   });
 
@@ -171,7 +179,8 @@ describe("kubernetes diagnostics", () => {
     const preempted = await statusOf({ pod: { phase: "Running", conditions: [scheduled, cond("DisruptionTarget", "True", { reason: "PreemptionByScheduler", message: "high-priority pod" })], containerStatuses: [{ name: MAIN, state: { running: {} } }] } });
     expect(preempted).toMatchObject({ phase: "preempted", problem: { code: "evicted", retryable: true, detail: "PreemptionByScheduler" } });
     const lost = await statusOf({ pod: { phase: "Failed", reason: "NodeLost", message: "Node node-3 which was running pod is unresponsive", conditions: [scheduled] } });
-    expect(lost).toMatchObject({ state: "provisioning", phase: "node-lost", problem: { code: "node_lost", retryable: true } });
+    // Final for a bare pod, but retryable: the broker's recovery starts it again on another node.
+    expect(lost).toMatchObject({ state: "failed", phase: "node-lost", problem: { code: "node_lost", retryable: true } });
   });
 
   it("explains ContainerCreating stuck on a volume mount", async () => {
@@ -224,8 +233,7 @@ describe("kubernetes diagnostics", () => {
       stdout: JSON.stringify({ state: "ready", activeAt: at(30), runtimes: [{ name: "t3-server", version: "1", kind: "ws", port: 3773, healthy: false, error: "EADDRINUSE" }], updatedAt: at(1) }),
     });
     const status = await statusOf({
-      sandboxConditions: [cond("Ready", "True")],
-      pod: { phase: "Running", conditions: [scheduled], containerStatuses: [{ name: MAIN, state: { running: {} }, ready: true, restartCount: 0 }] },
+      pod: { phase: "Running", conditions: [scheduled, cond("Ready", "True")], containerStatuses: [{ name: MAIN, state: { running: {} }, ready: true, restartCount: 0 }] },
     });
     expect(status).toMatchObject({ state: "ready", phase: "degraded", message: "unhealthy runtime: t3-server (EADDRINUSE)", problem: { code: "runtime_crashed", phase: "runtime:t3-server" } });
     expect(status.lastActiveAt).toBe(at(30));

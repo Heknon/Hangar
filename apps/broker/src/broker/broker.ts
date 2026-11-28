@@ -17,6 +17,7 @@ import {
   type Environment,
   type EnvironmentPage,
   type HelloResponse,
+  type Resumable,
   type Policy,
   type Problem,
   type ProblemCode,
@@ -65,6 +66,9 @@ import { gitRepoReader, repoHost, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type RecoveryRecord } from "./store.ts";
+import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
+import { snapshotView, Snapshots } from "./snapshots.ts";
+import { Zones } from "./zones.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
 export { SHARE_LABEL };
@@ -92,6 +96,8 @@ export interface BrokerOptions {
   db?: Db;
   /** Shared provider clients by name; defaults to clients built from `config.providers`. */
   providers?: Record<string, ProviderClient>;
+  /** Zone provider clients by name; defaults to clients built from `config.zoneProviders`. */
+  zoneProviders?: Record<string, ProviderClient>;
   repoReader?: RepoReader;
   policy?: Policy;
   templates?: Map<string, SharedTemplate>;
@@ -106,11 +112,32 @@ export interface BrokerOptions {
   kubeClient?: (auth: KubeAuth) => KubeClient;
   fetch?: typeof fetch;
   log?: (line: string) => void;
+  /** Overrides broker.yaml's `snapshots.store` (tests). */
+  snapshotStore?: SnapshotStore;
 }
 
-function providerClients(config: BrokerConfig): Record<string, ProviderClient> {
+function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined): SnapshotStore {
+  const store = config.snapshots.store;
+  if (store.kind === "filesystem") return filesystemStore(store.dir ?? join(config.dataDir, "snapshots"));
+  const credential = (name: string) => {
+    const value = env[name];
+    if (!value) throw new HangarError("backend_unavailable", `the snapshot store needs ${name} in the broker's environment`);
+    return value;
+  };
+  return s3Store({
+    endpoint: store.endpoint,
+    region: store.region,
+    bucket: store.bucket,
+    prefix: store.prefix,
+    forcePathStyle: store.forcePathStyle,
+    credentials: () => ({ accessKeyId: credential(store.accessKeyIdEnv), secretAccessKey: credential(store.secretAccessKeyEnv), sessionToken: env[store.sessionTokenEnv] }),
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  });
+}
+
+function providerClients(providers: BrokerConfig["providers"]): Record<string, ProviderClient> {
   return Object.fromEntries(
-    Object.entries(config.providers).map(([name, p]) => [
+    Object.entries(providers).map(([name, p]) => [
       name,
       "cli" in p ? cliClient(p.cli, { env: { ...process.env, ...p.env } }) : httpClient(p.http, p.token),
     ]),
@@ -148,6 +175,8 @@ export class Broker {
   readonly templates: Templates;
   readonly images: Images;
   readonly forges: Forges;
+  readonly snapshots: Snapshots;
+  readonly zones: Zones;
   readonly artifactory: Artifactory;
   readonly #repoReader: RepoReader;
   readonly #envLimiter: EnvRateLimiter;
@@ -176,12 +205,32 @@ export class Broker {
       ...(options.failureFloorMs === undefined ? {} : { failureFloorMs: options.failureFloorMs }),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
-    this.providers = new Providers({ ...common, shared: options.providers ?? providerClients(config), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
+    this.providers = new Providers({ ...common, shared: options.providers ?? providerClients(config.providers), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, log: this.#log, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
+    this.snapshots = new Snapshots({
+      store,
+      objects: options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch),
+      policy: this.policy,
+      now: this.#now,
+      envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
+      audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
+    });
+    this.zones = new Zones({
+      store,
+      policy: this.policy,
+      now: this.#now,
+      providerFor: (env) => this.providers.forEnv(env),
+      // Plugins first by name; the operator's shared environment providers build zones for any environment too.
+      zoneProviders: { ...this.providers.shared, ...(options.zoneProviders ?? providerClients(config.zoneProviders)) },
+      // Zones follow their environment: in use while it is meant to run (a crash being recovered included).
+      envActive: (env) => env.desiredState === "running",
+      audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
+      log: this.#log,
+    });
   }
 
   get issuer(): string {
@@ -253,7 +302,17 @@ export class Broker {
       const spec = checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes });
       specHashForAudit = specHash(spec);
 
+      let restoreFrom: string | undefined;
+      if (request.restoreFrom !== undefined) {
+        if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
+        const snapshot = await this.snapshots.get(request.restoreFrom);
+        if (!snapshot || !(user.admin || snapshot.owner === user.id)) throw new HangarError("not_found", `snapshot ${request.restoreFrom} not found`, { path: "restoreFrom" });
+        restoreFrom = snapshot.id;
+      }
+
       const row = await this.#provision(user, { provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
+      // Before the environment reaches its restore step, which asks for this.
+      if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
       await this.templates.countUse(layers);
       return { result: this.#toEnvironment(row, { state: row.state }), envId: row.envId };
     });
@@ -349,7 +408,10 @@ export class Broker {
       limit: query.limit,
       cursor: query.cursor,
     });
-    const items = query.deleted ? rows.map((row) => this.#toEnvironment(row, { state: "deleted" })) : await this.#live(rows);
+    const zones = query.deleted ? undefined : await this.zones.summary();
+    const items = query.deleted
+      ? rows.map((row) => this.#toEnvironment(row, { state: "deleted" }))
+      : (await this.#live(rows)).map((env) => (zones?.has(env.envId) ? { ...env, zones: zones.get(env.envId)! } : env));
     return { items, ...(nextCursor ? { nextCursor } : {}) };
   }
 
@@ -393,6 +455,24 @@ export class Broker {
     return out;
   }
 
+  /** GET /v1/environments:resumable: the caller's deleted environments that have snapshots. */
+  async resumable(user: Principal): Promise<Resumable[]> {
+    const rows = await this.store.resumableEnvsOf(user.id);
+    const live = await this.store.liveEnvsOf(user.id);
+    return Promise.all(
+      rows.map(async (row) => {
+        const snapshots = await this.snapshots.list(row.envId);
+        const resumedAs = live.find((e) => e.requestId.startsWith(`resume:${row.envId}:`))?.envId;
+        return {
+          environment: this.#toEnvironment(row, { state: "deleted" }),
+          latest: snapshotView(snapshots[0]!),
+          snapshots: snapshots.length,
+          ...(resumedAs ? { resumedAs } : {}),
+        };
+      }),
+    );
+  }
+
   async get(user: Principal, envId: string): Promise<Environment> {
     return this.#view(await this.#access(user, envId));
   }
@@ -429,8 +509,10 @@ export class Broker {
 
   async delete(user: Principal, envId: string, keepDisk = false): Promise<Environment> {
     return this.#verb(user, "delete", envId, async (row) => {
+      // Zones go with their environment, before it: nothing of theirs outlives it.
+      await this.zones.releaseAll(row, user.id, "its environment was deleted");
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
-      await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString());
+      await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
       return this.#toEnvironment(row, { state: "deleted" });
     });
   }
@@ -457,8 +539,13 @@ export class Broker {
    * Calls `onChange` with the environment whenever it changes, polling the provider, until it is
    * deleted or `signal` aborts. Access is checked by the caller's preceding `get`.
    */
-  async watch(user: Principal, envId: string, onChange: (env: Environment) => void, signal: AbortSignal, pollMs = 1000): Promise<void> {
+  /**
+   * Emits the environment each time it changes, and (with `onZones`) its zones each time they or their
+   * pending approvals change, until it is deleted or `signal` aborts.
+   */
+  async watch(user: Principal, envId: string, onChange: (env: Environment) => void, signal: AbortSignal, pollMs = 1000, onZones?: (zones: Awaited<ReturnType<Broker["listZones"]>>) => void): Promise<void> {
     let last = "";
+    let lastZones = "";
     while (!signal.aborted) {
       let env: Environment;
       try {
@@ -470,6 +557,14 @@ export class Broker {
       if (json !== last) {
         last = json;
         onChange(env);
+      }
+      if (onZones) {
+        const zones = await this.listZones(user, envId).catch(() => undefined);
+        const zonesJson = zones && JSON.stringify(zones);
+        if (zones && zonesJson !== lastZones) {
+          lastZones = zonesJson!;
+          onZones(zones);
+        }
       }
       if (env.state === "deleted") return;
       await new Promise<void>((resolve) => {
@@ -513,6 +608,13 @@ export class Broker {
     return Object.entries(this.policy.secrets)
       .filter(([, secret]) => secret.allow.includes("*") || secret.allow.includes(user.id))
       .map(([name, secret]) => ({ name, from: secret.from.split(":")[0]! }));
+  }
+
+  /** Storage volumes this user may name in `customizations.hangar.storage`. */
+  storageVolumes(user: Principal): { name: string; scope: string; access: string; size?: string }[] {
+    return Object.entries(this.policy.storage)
+      .filter(([, v]) => v.allow.includes("*") || v.allow.includes(user.id))
+      .map(([name, v]) => ({ name, scope: v.scope, access: v.access, ...(v.size ? { size: v.size } : {}) }));
   }
 
   networkProfiles(): { name: string; default: boolean }[] {
@@ -652,6 +754,113 @@ export class Broker {
     return row;
   }
 
+  async #envFromToken(authorization: string | undefined, options: { includeDeleted?: boolean }): Promise<EnvRow> {
+    const token = /^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1];
+    if (!token?.startsWith(ENV_TOKEN_PREFIX)) throw new HangarError("unauthorized", "this endpoint takes an environment credential");
+    const row = await this.store.envByToken(sha256Hex(token), options);
+    if (!row) throw new HangarError("unauthorized", "invalid or revoked environment credential");
+    return row;
+  }
+
+  /** GET /v1/environments/{id}/snapshots: newest first. Deleted environments too: that is what resume is for. */
+  async listSnapshots(user: Principal, envId: string) {
+    const row = await this.#access(user, envId, { includeDeleted: true });
+    return (await this.snapshots.list(row.envId)).map(snapshotView);
+  }
+
+  async deleteSnapshot(user: Principal, id: string): Promise<void> {
+    const snapshot = await this.snapshots.get(id);
+    if (!snapshot || !(user.admin || snapshot.owner === user.id)) throw new HangarError("not_found", `snapshot ${id} not found`);
+    await this.#audited(user.id, `snapshots.delete:${id}`, () => this.snapshots.remove(snapshot));
+  }
+
+  /**
+   * POST /v1/environments/{id}:resume. A stopped environment is started. A deleted one comes back as a new
+   * environment with the same template, repo, runtimes, labels and provider, restoring its newest snapshot
+   * (or `snapshot`) onto the fresh disk. Returns the environment to connect to.
+   */
+  async resume(user: Principal, envId: string, body: unknown): Promise<Environment> {
+    const row = await this.#access(user, envId, { includeDeleted: true });
+    if (row.state !== "deleted") return this.start(user, envId);
+    const options = (body ?? {}) as { snapshot?: unknown };
+    const snapshots = await this.snapshots.list(row.envId);
+    const chosen = typeof options.snapshot === "string" ? snapshots.find((s) => s.id === options.snapshot) : snapshots[0];
+    if (!chosen) throw new HangarError("not_found", typeof options.snapshot === "string" ? `snapshot ${options.snapshot} is not one of ${envId}'s` : `environment ${envId} has no snapshot to resume from`);
+    const repo = row.spec.customizations.hangar.repo;
+    return this.create(user, {
+      requestId: `resume:${row.envId}:${chosen.id}`,
+      ...(row.template ? { template: row.template } : {}),
+      ...(repo ? { repo } : {}),
+      runtimes: row.runtimes,
+      labels: row.labels,
+      provider: row.provider,
+      restoreFrom: chosen.id,
+    });
+  }
+
+  /** /v1/environment/zones…: an environment's agent manages its own zones with the environment credential. */
+  async environmentZones(authorization: string | undefined): Promise<{ env: EnvRow; zones: Zones }> {
+    return { env: await this.#envFromToken(authorization, {}), zones: this.zones };
+  }
+
+  /** The requests this user may decide, each time the list changes, until `signal` aborts. */
+  async watchApprovals(user: Principal, onChange: (approvals: Awaited<ReturnType<Broker["zoneApprovals"]>>) => void, signal: AbortSignal, pollMs = 1000): Promise<void> {
+    let last = "";
+    while (!signal.aborted) {
+      const approvals = await this.zoneApprovals(user).catch(() => undefined);
+      const json = approvals && JSON.stringify(approvals);
+      if (approvals && json !== last) {
+        last = json!;
+        onChange(approvals);
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, pollMs);
+        signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+      });
+    }
+  }
+
+  /** GET /v1/environments/{id}/zones: what an environment holds, for its owner (and admins). */
+  async listZones(user: Principal, envId: string) {
+    return this.zones.list(await this.#access(user, envId, { includeDeleted: true }));
+  }
+
+  /** The environment whose zone's apps the owner (or an admin) is looking at. */
+  zoneEnvForUser(user: Principal, envId: string): Promise<EnvRow> {
+    return this.#access(user, envId);
+  }
+
+  /** The owner answers a zone's checkpoint, or keeps it past the environment going idle, as its agent can. */
+  async zoneAction(user: Principal, envId: string, zoneId: string, action: "extend" | "touch", body: unknown) {
+    const row = await this.#access(user, envId);
+    return action === "extend" ? this.zones.extend(row, zoneId, body) : this.zones.touch(row, zoneId, body);
+  }
+
+  /** DELETE /v1/environments/{id}/zones/{zoneId}: the owner releases a zone. */
+  async releaseZone(user: Principal, envId: string, zoneId: string) {
+    return this.zones.release(await this.#access(user, envId), zoneId, user.id, `released by ${user.id}`);
+  }
+
+  async zoneApprovals(user: Principal) {
+    const items = await Promise.all(
+      (await this.zones.approvals(user)).map(async (a) => {
+        const repo = (await this.store.getEnv(a.envId))?.spec.customizations.hangar.repo?.url;
+        const zone = await this.store.getZone(a.zoneId);
+        const view = zone && (await this.zones.view(zone));
+        return {
+          ...a,
+          ...(repo ? { repo } : {}),
+          ...(view ? { kind: view.kind, options: view.options, ...(view.kindInfo?.description ? { kindDescription: view.kindInfo.description } : {}) } : {}),
+        };
+      }),
+    );
+    return { items, approver: this.zones.isApprover(user) };
+  }
+
+  decideZoneRequest(user: Principal, requestId: string, approve: boolean, body: unknown) {
+    return this.zones.decide(user, requestId, approve, body, (id) => this.store.getEnv(id));
+  }
+
   /** From the gateway: these environments had traffic. */
   recordActivity(envIds: readonly string[]): Promise<void> {
     return this.store.touch(envIds, new Date(this.#now()).toISOString());
@@ -693,7 +902,7 @@ export class Broker {
       if (over(lastActiveAt, ttlMs)) {
         await this.#verb("system", "reap.ttl", row.envId, async () => {
           await (await this.providers.forEnv(row)).call("delete", { envId: row.envId });
-          await this.store.markDeleted(row.envId, "system", "ttl", new Date(this.#now()).toISOString());
+          await this.store.markDeleted(row.envId, "system", "ttl", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
         }).then(
           () => acted.push(row.envId),
           (error: unknown) => this.#log(`reaper: deleting ${row.envId} failed: ${HangarError.wrap(error).message}`),
@@ -704,6 +913,12 @@ export class Broker {
           (error: unknown) => this.#log(`reaper: stopping ${row.envId} failed: ${HangarError.wrap(error).message}`),
         );
       }
+    }
+    const releasedZones = await this.zones.tick((id) => this.store.getEnv(id)).catch((error: unknown) => (this.#log(`reaper: zones failed: ${HangarError.wrap(error).message}`), []));
+    if (releasedZones.length) this.#debug(`reaper: released zones ${releasedZones.join(", ")}`);
+    if (this.snapshots.enabled) {
+      const pruned = await this.snapshots.prune().catch((error: unknown) => (this.#log(`reaper: pruning snapshots failed: ${HangarError.wrap(error).message}`), []));
+      if (pruned.length) this.#debug(`reaper: pruned snapshots ${pruned.join(", ")}`);
     }
     return acted;
   }
@@ -807,7 +1022,7 @@ export class Broker {
     };
     if (!record.gaveUp) return { recovery };
     const n = record.attempts.length;
-    return { recovery, gaveUp: { ...record.lastProblem, message: `${record.lastProblem.message} — gave up after ${n} attempt${n === 1 ? "" : "s"}` } };
+    return { recovery, gaveUp: { ...record.lastProblem, message: `${record.lastProblem.message}. Gave up after ${n} attempt${n === 1 ? "" : "s"}` } };
   }
 
   #gatewayUrl(envId: string, runtime: string): string {
@@ -819,7 +1034,7 @@ export class Broker {
 
   /** A fresh environment credential, when there are forge or Artifactory tokens to fetch. Only its hash is stored. */
   #envAccess(): { hangar: HangarAccess; hash: string } | undefined {
-    if (!this.config.forges.length && !this.policy.artifactory) return undefined;
+    if (!this.config.forges.length && !this.policy.artifactory && !this.snapshots.enabled && !this.zones.possible) return undefined;
     const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     return { hangar: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
   }
@@ -882,9 +1097,9 @@ export class Broker {
     return { secrets: { ...secrets, [GIT_SECRET]: credential.token }, git: { username: credential.username, secret: GIT_SECRET } };
   }
 
-  async #access(user: Principal, envId: string): Promise<EnvRow> {
+  async #access(user: Principal, envId: string, options: { includeDeleted?: boolean } = {}): Promise<EnvRow> {
     const row = await this.store.getEnv(envId);
-    if (!row || row.state === "deleted" || !(user.admin || row.owner === user.id || sharedWith(row, user.id))) {
+    if (!row || (row.state === "deleted" && !options.includeDeleted) || !(user.admin || row.owner === user.id || sharedWith(row, user.id))) {
       throw new HangarError("not_found", `environment ${envId} not found`);
     }
     return row;
@@ -935,6 +1150,7 @@ export class Broker {
       runtimes: row.runtimes,
       provider: row.provider,
       ...(row.template ? { template: row.template } : {}),
+      ...(row.spec.customizations.hangar.repo ? { repo: row.spec.customizations.hangar.repo } : {}),
       ...(row.deletedAt ? { deletedAt: row.deletedAt } : {}),
       ...(row.deletedBy ? { deletedBy: row.deletedBy } : {}),
       ...(row.deletedReason ? { deletedReason: row.deletedReason } : {}),

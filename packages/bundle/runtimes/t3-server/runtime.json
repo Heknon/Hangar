@@ -18,5 +18,6 @@
     }
   },
   "health": { "http": "/.well-known/t3/environment" },
-  "requires": ["agents"]
+  "requires": ["agents"],
+  "state": ["~/.t3"]
 }

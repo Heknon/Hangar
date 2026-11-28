@@ -13,6 +13,7 @@ import { ImagesPage } from "./pages/Images.tsx";
 import { ProvidersPage } from "./pages/Providers.tsx";
 import { ProviderFormPage } from "./pages/ProviderForm.tsx";
 import { AccountPage } from "./pages/Account.tsx";
+import { ApprovalsPage } from "./pages/Approvals.tsx";
 
 export function App() {
   return (
@@ -73,6 +74,7 @@ function routeFor(path: string): ReactNode {
   if (path === "/providers/new") return <ProviderFormPage key="new" />;
   if ((m = match("/providers/:name", path))) return <ProviderFormPage key={m.name} name={m.name!} />;
   if (path === "/account") return <AccountPage />;
+  if (path === "/approvals") return <ApprovalsPage />;
   return (
     <div className="page">
       <h1>Not found</h1>
@@ -90,7 +92,7 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
   useEffect(() => {
     api.wellKnown().then((w) => setInstance(w.instanceName), () => {});
   }, []);
-  const section = NAV.find((n) => path === n.href || path.startsWith(`${n.href}/`))?.href ?? (path === "/" ? "/environments" : undefined);
+  const section = [...NAV, { href: "/approvals" }].find((n) => path === n.href || path.startsWith(`${n.href}/`))?.href ?? (path === "/" ? "/environments" : undefined);
 
   // Close the mobile nav on navigation.
   const lastPath = useRef(path);
@@ -99,8 +101,28 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
     if (navOpen) setNavOpen(false);
   }
 
+  // Approvers see Approvals, with how many requests wait; everyone else never sees an empty page for it.
+  const [approvals, setApprovals] = useState<{ approver: boolean; count: number }>({ approver: false, count: 0 });
   useEffect(() => {
-    const label = NAV.find((n) => n.href === section)?.label;
+    let stop = false;
+    const load = () =>
+      api.approvals
+        .list()
+        .then((r) => !stop && setApprovals({ approver: r.approver, count: r.items.length }))
+        .catch(() => undefined);
+    void load();
+    const timer = setInterval(() => document.visibilityState === "visible" && void load(), 30_000);
+    window.addEventListener("hangar:approvals-changed", load);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+      window.removeEventListener("hangar:approvals-changed", load);
+    };
+  }, [path]);
+  const nav = approvals.approver || approvals.count ? [...NAV.slice(0, 1), { href: "/approvals", label: "Approvals", icon: "approvals" as IconName }, ...NAV.slice(1)] : NAV;
+
+  useEffect(() => {
+    const label = [...NAV, { href: "/approvals", label: "Approvals" }].find((n) => n.href === section)?.label;
     document.title = label ? `${label} · Hangar` : "Hangar";
   }, [section]);
 
@@ -131,11 +153,16 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
         </Link>
         <nav aria-label="Console">
           <ul>
-            {NAV.map((item) => (
+            {nav.map((item) => (
               <li key={item.href}>
                 <Link href={item.href} className={cx("nav-item", section === item.href && "on")} aria-current={section === item.href ? "page" : undefined}>
                   <Icon name={item.icon} size={16} />
                   {item.label}
+                  {item.href === "/approvals" && approvals.count > 0 && (
+                    <span className="nav-count" aria-label={`${approvals.count} waiting`}>
+                      {approvals.count}
+                    </span>
+                  )}
                 </Link>
               </li>
             ))}

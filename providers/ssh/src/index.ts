@@ -1,4 +1,5 @@
-import { HangarError, RuntimeManifest, type RuntimeRequest, type Spec, type Status } from "@hangar/protocol";
+import { HangarError, RuntimeManifest, Status, type RuntimeRequest, type Spec } from "@hangar/protocol";
+import type { z } from "zod";
 import { defineProvider, type Provider } from "@hangar/provider-kit";
 import { containerName, dockerProvider, LABEL, type Inspect, type Runner } from "@hangar/provider-docker";
 import { parseConfig, type SshConfigInput, type SshHost } from "./config.ts";
@@ -69,7 +70,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
     if (!parsed || !member) throw new HangarError("not_found", `environment ${envId} not found`);
     return { member, inner: parsed.inner };
   };
-  const outer = (member: Member, status: Status): Status => ({ ...status, envId: outerId(member.host.name, status.envId) });
+  const outer = (member: Member, status: z.input<typeof Status>): Status => ({ ...Status.parse(status), envId: outerId(member.host.name, status.envId) });
 
   const names = async (member: Member, filters: string[]) => {
     const r = await member.runner(["ps", "-a", ...filters.flatMap((f) => ["--filter", f]), "--format", "{{.Names}}"]);

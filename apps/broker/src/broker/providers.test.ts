@@ -23,7 +23,6 @@ beforeEach(async () => {
   const object = (extra: Record<string, unknown>) => ({ metadata: { name: "x" }, ...extra }) as KubeObject;
   fake.put("/version", object({ gitVersion: "v1.31.2" }));
   fake.put("/api/v1/namespaces/team-a", object({}));
-  fake.put("/apis/agents.x-k8s.io/v1beta1", object({ resources: [{ name: "sandboxes" }, { name: "sandboxes/status" }] }));
   fake.routes.push(({ method, path, body }) => {
     if (method !== "POST") return undefined;
     if (path === "/apis/authentication.k8s.io/v1/selfsubjectreviews") return { status: 201, body: { status: { userInfo: { username: "system:serviceaccount:team-a:hangar" } } } };
@@ -100,7 +99,7 @@ describe("user-defined providers", () => {
     ]);
   });
 
-  it("tests reachability, credentials, namespace, RBAC and CRDs, and keeps the last result", async () => {
+  it("tests reachability, credentials, namespace and namespace-scoped RBAC (no CRDs), and keeps the last result", async () => {
     const t = await setup();
     await t.alice("POST", "/v1/providers", input());
     const result = await t.alice<ProviderTestResult>("POST", "/v1/providers/team-a:test");
@@ -109,14 +108,12 @@ describe("user-defined providers", () => {
       "reachable",
       "credentials",
       "namespace",
-      "crds",
-      "rbac:sandboxes.agents.x-k8s.io",
+      "rbac:pods",
+      "rbac:pods/exec",
+      "rbac:persistentvolumeclaims",
       "rbac:secrets",
       "rbac:services",
       "rbac:networkpolicies",
-      "rbac:persistentvolumeclaims",
-      "rbac:pods",
-      "rbac:pods/exec",
       "rbac:events",
       "rbac:pods/log",
     ]);
@@ -134,13 +131,11 @@ describe("user-defined providers", () => {
     expect(diagnosticsOnly.checks.find((c) => c.name === "rbac:events")).toMatchObject({ ok: false, warning: true });
 
     denied = new Set(["create pods/exec", "delete secrets"]);
-    fake.objects.delete("/apis/agents.x-k8s.io/v1beta1");
     const partial = (await t.alice<ProviderTestResult>("POST", "/v1/providers:test", input({ namespace: "missing" }))).body;
     const failed = Object.fromEntries(partial.checks.filter((c) => !c.ok).map((c) => [c.name, c.message]));
     expect(partial.ok).toBe(false);
     expect(failed).toEqual({
       namespace: "namespace missing does not exist",
-      crds: "agent-sandbox is not installed: the cluster does not serve agents.x-k8s.io/v1beta1 sandboxes",
       "rbac:secrets": "missing delete on secrets in missing",
       "rbac:pods/exec": "missing create on pods/exec in missing",
     });
@@ -165,8 +160,7 @@ describe("user-defined providers", () => {
     const row = (await t.broker.store.getEnv(created.body.envId))!;
     expect([row.providerScope, row.providerOwner, row.provider]).toEqual(["user", "alice", "team-a"]);
 
-    const sandbox = fake.objects.get(`/apis/agents.x-k8s.io/v1beta1/namespaces/team-a/sandboxes/hangar-${created.body.envId}`)!;
-    const pod = (sandbox.spec!.podTemplate as { spec: { containers: { image: string; securityContext: Record<string, unknown> }[]; initContainers: { name: string; image: string }[] } }).spec;
+    const pod = fake.objects.get(`/api/v1/namespaces/team-a/pods/hangar-${created.body.envId}`)!.spec as { containers: { image: string; securityContext: Record<string, unknown> }[]; initContainers: { name: string; image: string }[] };
     expect(pod.initContainers.find((c) => c.name === "hangar-bundle")!.image).toBe("registry.internal/bundle:1");
     expect(pod.containers[0]!.securityContext).toMatchObject({ runAsNonRoot: true });
     const policy = fake.objects.get(`/apis/networking.k8s.io/v1/namespaces/team-a/networkpolicies/hangar-${created.body.envId}`)!;
@@ -181,7 +175,8 @@ describe("user-defined providers", () => {
 
     expect((await t.alice<Environment>("GET", `/v1/environments/${created.body.envId}`)).body.envId).toBe(created.body.envId);
     expect((await t.alice<Environment>("DELETE", `/v1/environments/${created.body.envId}`)).body.state).toBe("deleted");
-    expect(fake.objects.has(`/apis/agents.x-k8s.io/v1beta1/namespaces/team-a/sandboxes/hangar-${created.body.envId}`)).toBe(false);
+    expect(fake.objects.has(`/api/v1/namespaces/team-a/pods/hangar-${created.body.envId}`)).toBe(false);
+    expect(fake.objects.has(`/api/v1/namespaces/team-a/persistentvolumeclaims/hangar-${created.body.envId}-disk`)).toBe(false);
     expect((await t.alice("DELETE", "/v1/providers/team-a")).status).toBe(200);
   });
 

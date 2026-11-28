@@ -70,6 +70,7 @@ export const testPolicy = (limits = { running: 2, total: 3 }): Policy =>
     networkProfiles: { restricted: { egress: [], default: true }, open: { egress: ["**"] } },
     secrets: { "gitlab-token": { from: "user:gitlab" } },
     mcp: { allowHttp: ["https://mcp.internal/**"] },
+    storage: { "user-home": { scope: "user", size: "5gb" }, "bob-only": { allow: ["bob"] } },
     limits: { perUser: limits },
   });
 

@@ -1,33 +1,19 @@
 import { HangarError, type ProviderTestResult } from "@hangar/protocol";
-import { SANDBOX_API, type KubeClient } from "@hangar/provider-kubernetes";
+import { ACCESS, type KubeClient } from "@hangar/provider-kubernetes";
 
 type Check = ProviderTestResult["checks"][number];
-
-/** What the kubernetes provider does in a namespace, as access-review attributes. */
-const ACCESS = [
-  { name: "sandboxes.agents.x-k8s.io", group: "agents.x-k8s.io", resource: "sandboxes", verbs: ["create", "get", "list", "patch", "delete"] },
-  { name: "secrets", group: "", resource: "secrets", verbs: ["create", "get", "delete"] },
-  { name: "services", group: "", resource: "services", verbs: ["create", "get", "delete"] },
-  { name: "networkpolicies", group: "networking.k8s.io", resource: "networkpolicies", verbs: ["create", "get", "delete"] },
-  { name: "persistentvolumeclaims", group: "", resource: "persistentvolumeclaims", verbs: ["create", "get", "delete"] },
-  { name: "pods", group: "", resource: "pods", verbs: ["get"] },
-  { name: "pods/exec", group: "", resource: "pods", subresource: "exec", verbs: ["create"] },
-  // Only for explaining failures (status diagnostics): missing them is a warning.
-  { name: "events", group: "", resource: "events", verbs: ["list"], diagnostics: true },
-  { name: "pods/log", group: "", resource: "pods", subresource: "log", verbs: ["get"], diagnostics: true },
-] as const;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const is = (error: unknown, ...codes: string[]) => error instanceof HangarError && codes.includes(error.code);
 
 /**
  * Checks a cluster connection the way the provider will use it: reachable over TLS, credentials
- * accepted, namespace present, the needed RBAC granted, and the agent-sandbox CRDs served.
+ * accepted, namespace present, and the needed (namespace-scoped) RBAC granted. No CRDs are needed.
  */
 export async function testCluster(kube: KubeClient, namespace: string, now: () => number = Date.now, imagePullSecrets: readonly string[] = []): Promise<ProviderTestResult> {
   const checks: Check[] = [];
   const skip = (names: string[], why: string) => names.forEach((name) => checks.push({ name, ok: false, message: `skipped: ${why}` }));
-  const later = ["credentials", "namespace", "crds", ...ACCESS.map((a) => `rbac:${a.name}`)];
+  const later = ["credentials", "namespace", ...ACCESS.map((a) => `rbac:${a.name}`)];
 
   try {
     const version = await kube.request<{ gitVersion?: string }>("GET", "/version");
@@ -64,7 +50,7 @@ export async function testCluster(kube: KubeClient, namespace: string, now: () =
     return { ok: false, testedAt: new Date(now()).toISOString(), checks };
   }
 
-  const [namespaceCheck, crdCheck, ...accessChecks] = await Promise.all([
+  const [namespaceCheck, ...accessChecks] = await Promise.all([
     kube.request("GET", `/api/v1/namespaces/${namespace}`).then(
       (): Check => ({ name: "namespace", ok: true, message: `namespace ${namespace} exists` }),
       (error): Check =>
@@ -73,13 +59,6 @@ export async function testCluster(kube: KubeClient, namespace: string, now: () =
           : is(error, "forbidden")
             ? { name: "namespace", ok: true, message: `cannot read namespace ${namespace} (forbidden); assuming it exists` }
             : { name: "namespace", ok: false, message: message(error) },
-    ),
-    kube.request<{ resources?: { name: string }[] } | undefined>("GET", `/apis/${SANDBOX_API}`, undefined, { allow404: true }).then(
-      (list): Check =>
-        list?.resources?.some((r) => r.name === "sandboxes")
-          ? { name: "crds", ok: true, message: `agent-sandbox ${SANDBOX_API} is installed` }
-          : { name: "crds", ok: false, message: `agent-sandbox is not installed: the cluster does not serve ${SANDBOX_API} sandboxes` },
-      (error): Check => ({ name: "crds", ok: false, message: message(error) }),
     ),
     ...ACCESS.map(async (access): Promise<Check> => {
       const name = `rbac:${access.name}`;
@@ -107,7 +86,7 @@ export async function testCluster(kube: KubeClient, namespace: string, now: () =
       }
     }),
   ]);
-  checks.push(namespaceCheck!, crdCheck!, ...accessChecks);
+  checks.push(namespaceCheck!, ...accessChecks);
   // Images from a private registry (Artifactory) need these; a missing one fails every pull, but only then.
   for (const name of imagePullSecrets) {
     checks.push(

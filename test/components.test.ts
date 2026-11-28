@@ -7,7 +7,7 @@ import type { BootstrapReport, ComponentStatus } from "../packages/protocol/src/
 import { resolveSpec } from "../packages/core/src/index.ts";
 import { buildBundle } from "../packages/bundle/src/build.ts";
 import { parseConfig } from "../providers/kubernetes/src/config.ts";
-import { sandbox } from "../providers/kubernetes/src/manifests.ts";
+import { podSpec } from "../providers/kubernetes/src/manifests.ts";
 
 /**
  * Image first, bundle as fallback: which tools an environment takes from its image and which from the
@@ -134,9 +134,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
   it("the Kubernetes init containers, run on Docker, copy only what the image lacks, and init runs on the image's node", { timeout: 10 * 60_000 }, async () => {
     const spec = resolveSpec({ defaults: { image: DERIVED, remoteUser: "dev", customizations: { hangar: { agents: ["codex"], runtimes: ["t3-server"] } } } }).spec;
     const config = parseConfig({ namespace: "hangar", bundleImage: "busybox-with-the-bundle" });
-    const { initContainers } = (sandbox({ envId: "env-k8s", owner: "alice", requestId: "r", specHash: "x", labels: {}, runtimes: [] }, spec, config).spec as {
-      podTemplate: { spec: { initContainers: { command: string[] }[] } };
-    }).podTemplate.spec;
+    const { initContainers } = podSpec(spec, config, {}) as unknown as { initContainers: { command: string[] }[] };
     const volume = `${PREFIX}-k8s-bundle`;
     volumes.push(volume);
     docker(["volume", "create", volume]);

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Spec } from "./spec.ts";
+import { ZoneApp, ZoneAppName, ZoneCredentials, ZoneKind, ZoneKindInfo, ZoneSize, ZoneTarget } from "./zones.ts";
 
 export const PROTOCOL = "hangar/1";
 export const PROTOCOL_MAJOR = 1;
@@ -244,6 +245,11 @@ export const Verbs = {
         .object({ cpus: z.number().optional(), memory: z.string().optional(), storage: z.string().optional(), gpu: z.boolean().optional() })
         .default({}),
       persistentDisk: z.boolean().default(false),
+      /** Zone kinds the provider builds; empty means it has no zone verbs. */
+      zoneKinds: z.array(ZoneKind).default([]),
+      zoneTargets: z.array(z.enum(["dynamic", "fixed"])).default([]),
+      /** About each kind in zoneKinds: whether it holds apps, its units and options. */
+      zoneKindInfo: z.record(z.string(), ZoneKindInfo).default({}),
     }),
   },
   create: {
@@ -292,12 +298,72 @@ export const Verbs = {
     request: Req({ owner: z.string().optional(), labels: Labels.optional() }),
     response: z.object({ items: z.array(Status) }),
   },
+  zoneCreate: {
+    request: Req({
+      zoneId: z.string().regex(/^z-[a-z0-9]{6,20}$/),
+      envId: z.string(),
+      owner: z.string(),
+      kind: ZoneKind,
+      target: ZoneTarget,
+      size: ZoneSize,
+      options: z.record(z.string(), z.string()).default({}),
+      /** Whether the environment runs on this provider (so it may open the environment's egress to the zone). */
+      env: z.object({ local: z.boolean() }).optional(),
+    }),
+    response: z.object({ zoneId: z.string(), handle: z.string(), state: z.enum(["provisioning", "ready"]), warnings: z.array(z.string()).default([]) }),
+  },
+  zoneResize: {
+    request: Req({ zoneId: z.string(), size: ZoneSize }),
+    response: z.object({ state: z.enum(["provisioning", "ready"]) }),
+  },
+  zoneDelete: {
+    request: Req({ zoneId: z.string() }),
+    /** Removes every app first, then the zone itself. `removed`: the apps that went. */
+    response: z.object({ state: z.literal("deleted"), removed: z.array(z.string()).default([]) }),
+  },
+  zoneDeploy: {
+    request: Req({ zoneId: z.string(), app: ZoneAppName, manifest: z.string().min(1) }),
+    response: ZoneApp,
+  },
+  zoneApps: {
+    request: Req({ zoneId: z.string() }),
+    response: z.object({ items: z.array(ZoneApp) }),
+  },
+  zoneRemoveApp: {
+    request: Req({ zoneId: z.string(), app: ZoneAppName }),
+    response: z.object({ removed: z.array(z.string()) }),
+  },
+  zoneLogs: {
+    request: Req({ zoneId: z.string(), app: ZoneAppName, tail: z.number().int().min(1).max(2000).default(200) }),
+    response: z.object({ sources: z.array(z.object({ source: z.string(), lines: z.array(z.string()) })) }),
+  },
+  zoneStatus: {
+    request: Req({ zoneId: z.string() }),
+    response: z.object({
+      zoneId: z.string(),
+      state: z.enum(["provisioning", "ready", "failed", "deleted"]),
+      handle: z.string().optional(),
+      used: z.object({ cpus: z.number().optional(), memory: z.string().optional(), pods: z.number().int().optional(), units: z.record(z.string(), z.number()).optional() }).optional(),
+      message: z.string().optional(),
+    }),
+  },
+  zoneCredentials: {
+    request: Req({ zoneId: z.string() }),
+    response: ZoneCredentials,
+  },
 } as const;
+
+/** Verbs every provider implements; the zone verbs are optional (`capabilities.zoneKinds` says which a provider has). */
+export const CORE_VERBS = ["capabilities", "create", "start", "stop", "delete", "status", "connect", "list"] as const;
+export const ZONE_VERBS = ["zoneCreate", "zoneResize", "zoneDelete", "zoneStatus", "zoneCredentials", "zoneDeploy", "zoneApps", "zoneRemoveApp", "zoneLogs"] as const;
+export type ZoneVerb = (typeof ZONE_VERBS)[number];
 
 export type Verb = keyof typeof Verbs;
 export const VERBS = Object.keys(Verbs) as Verb[];
 export type VerbRequest<V extends Verb> = z.input<(typeof Verbs)[V]["request"]>;
 export type ParsedRequest<V extends Verb> = z.output<(typeof Verbs)[V]["request"]>;
 export type VerbResponse<V extends Verb> = z.output<(typeof Verbs)[V]["response"]>;
+/** What a handler may return: fields with defaults can be left out. */
+export type VerbResponseInput<V extends Verb> = z.input<(typeof Verbs)[V]["response"]>;
 
 export type Capabilities = VerbResponse<"capabilities">;

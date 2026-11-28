@@ -52,12 +52,18 @@ export const CreateEnvironmentRequest = z.object({
   runtimes: z.array(z.union([z.string(), RuntimeRequest])).default([]),
   labels: Labels.default({}),
   provider: z.string().optional(),
+  /** A snapshot (from GET /v1/environments/{id}/snapshots) to restore into the new environment's fresh disk. */
+  restoreFrom: z.string().optional(),
 });
 export type CreateEnvironmentRequest = z.input<typeof CreateEnvironmentRequest>;
 
 export const Environment = Status.extend({
   provider: z.string(),
   template: z.string().optional(),
+  /** The repo it works on, when it has one: what people recognize it by. */
+  repo: z.object({ url: z.string(), ref: z.string().optional() }).optional(),
+  /** Its zones at a glance: live ones, and requests waiting for an approver. */
+  zones: z.object({ live: z.number().int(), pending: z.number().int() }).optional(),
   /** Recently deleted environments only (`?deleted=1`). */
   deletedAt: z.string().optional(),
   /** The user who deleted it, or `system` (ttl, or the provider lost it). */
@@ -65,6 +71,28 @@ export const Environment = Status.extend({
   deletedReason: z.enum(["user", "ttl", "gone"]).optional(),
 });
 export type Environment = z.infer<typeof Environment>;
+
+/** A stored snapshot of an environment's state. */
+export const Snapshot = z.object({
+  id: z.string(),
+  envId: z.string(),
+  owner: z.string(),
+  createdAt: z.string(),
+  size: z.number().int(),
+  /** `stop` (taken while stopping), `periodic`, or `manual`. */
+  reason: z.string(),
+});
+export type Snapshot = z.infer<typeof Snapshot>;
+
+/** GET /v1/environments:resumable: deleted environments a snapshot can bring back. */
+export const Resumable = z.object({
+  environment: z.lazy(() => Environment),
+  latest: Snapshot,
+  snapshots: z.number().int(),
+  /** A live environment already resumed from it, if any. */
+  resumedAs: z.string().optional(),
+});
+export type Resumable = z.infer<typeof Resumable>;
 
 const csv = (value: unknown) => (typeof value === "string" ? value.split(",").map((part) => part.trim()).filter(Boolean) : value);
 const flag = z.preprocess((value) => value === "1" || value === "true" || value === true, z.boolean());

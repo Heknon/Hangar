@@ -1,6 +1,6 @@
 import { chownSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { HangarError, MaterializedReport, type EnvironmentArtifactory } from "@hangar/protocol";
 import { cloneRepo } from "./clone.ts";
 import { componentDirs, componentPath, componentStatus, detectImage, loadComponents, selectComponents, type Found } from "./components.ts";
@@ -20,6 +20,10 @@ import { writeJsonAtomic, type Reporter, type RuntimeStatus } from "./report.ts"
 import { loadRuntimes, resolveRuntimes } from "./runtimes/manifest.ts";
 import { supervise, type Supervised } from "./runtimes/supervisor.ts";
 import { ensureOwnedDir, ensureUser, lookupUser, type UserInfo } from "./user.ts";
+import { applySnapshot, downloadSnapshot, statePaths, takeSnapshot, uploadSnapshot } from "./snapshot.ts";
+
+/** Takes a snapshot and uploads it; set once bootstrap is ready when policy enables snapshots. */
+export type Snapshotter = (reason: "stop" | "periodic" | "manual") => Promise<{ size: number }>;
 
 /** Thrown after a step failure has been recorded in bootstrap.json. */
 export class StepFailed extends Error {}
@@ -72,10 +76,11 @@ export PATH
 export HANGAR_HOME=${JSON.stringify(paths.home)}
 ${path}${options.forge ? `export GH_CONFIG_DIR=${JSON.stringify(forge.gh)}
 export GLAB_CONFIG_DIR=${JSON.stringify(forge.glab)}
+export HANGAR_ACCESS_FILE=${JSON.stringify(paths.access)}
 ` : ""}${Object.entries(options.env ?? {}).map(([key, value]) => `export ${key}=${JSON.stringify(value)}\n`).join("")}`;
 }
 
-export async function bootstrap(options: BootstrapOptions): Promise<void> {
+export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter | undefined> {
   const { inputs, paths, reporter, print } = options;
   const spec = inputs.spec;
   const hangar = spec.customizations?.hangar ?? {};
@@ -214,6 +219,12 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
     reconfigure = true;
   });
   if (inputs.hangar) env = { ...env, ...forgeEnv(env, forge, paths.gitHelper, forgeHosts) };
+  if (inputs.hangar) {
+    // For hangar-zone: the agent manages this environment's zones with the environment's own credential.
+    writeFileSync(paths.access, `${JSON.stringify(inputs.hangar)}\n`, { mode: 0o600 });
+    if (isRoot) chownSync(paths.access, user.uid, user.gid);
+    env.HANGAR_ACCESS_FILE = paths.access;
+  }
 
   await step("clone", async (log, logPath) => {
     if (!hangar.repo) return log("no repo to clone");
@@ -235,6 +246,33 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
     });
   });
 
+  const marker = join(user.home, ".local", "state", "hangar", "created");
+  const firstStart = !existsSync(marker);
+  const snapshots = hangar.snapshots;
+  const snapshotPaths = statePaths({ spec, runtimes: runtimes.map((entry) => entry.manifest) });
+  const gitContext = hangar.repo ? { dir: workspace, env, ...identity } : undefined;
+  const scratch = join(user.home, ".local", "state", "hangar", "snapshots");
+  const owner = isRoot ? { uid: user.uid, gid: user.gid } : undefined;
+
+  // A fresh disk of an environment resumed from a snapshot: state comes back before hooks, config and runtimes.
+  // Best effort: an environment that cannot restore still starts, and says so; it never fails over a snapshot.
+  let restoreNote: string | undefined;
+  await step("restore", async (log) => {
+    if (!snapshots || !inputs.hangar) return log("snapshots are not enabled");
+    if (!firstStart) return log("not a fresh disk; nothing to restore");
+    try {
+      const archive = await downloadSnapshot(inputs.hangar);
+      if (!archive) return log("no snapshot to restore");
+      if (isRoot) ensureOwnedDir(dirname(scratch), user);
+      const restored = await applySnapshot(archive, { home: user.home, paths: snapshotPaths, ...(gitContext ? { git: gitContext } : {}), scratch, owner, log });
+      log(`restored ${restored.paths.join(", ") || "no state paths"}${restored.wip ? " and uncommitted work" : ""}`);
+    } catch (error) {
+      const message = HangarError.wrap(error).message;
+      log(`could not restore a snapshot: ${message}; starting without it`);
+      restoreNote = `started without restoring a snapshot (${message})`;
+    }
+  });
+
   const runHook = async (name: "onCreateCommand" | "postCreateCommand" | "postStartCommand", logPath: string) => {
     for (const argv of hookCommands(spec[name])) {
       appendLog(logPath, `$ ${argv.join(" ")}`);
@@ -243,8 +281,6 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
     }
   };
 
-  const marker = join(user.home, ".local", "state", "hangar", "created");
-  const firstStart = !existsSync(marker);
   for (const name of ["onCreateCommand", "postCreateCommand"] as const) {
     await step(name, async (log, logPath) => {
       if (!firstStart) return log(`not the first start (${marker} exists); skipped`);
@@ -274,7 +310,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
 
   await step("postStartCommand", (_, logPath) => runHook("postStartCommand", logPath));
 
-  const notes: string[] = [];
+  const notes: string[] = restoreNote ? [restoreNote] : [];
   const started: Supervised[] = [];
   const statuses = (): RuntimeStatus[] =>
     started.map((runtime) => ({
@@ -321,5 +357,14 @@ export async function bootstrap(options: BootstrapOptions): Promise<void> {
   ready = true;
   reporter.ready(statuses(), notes.length ? notes.join("; ") : undefined);
   print("hangar: ready");
+
+  const access = inputs.hangar;
+  if (!snapshots || !access) return undefined;
+  return async (reason) => {
+    if (isRoot) ensureOwnedDir(dirname(scratch), user);
+    const { archive } = await takeSnapshot({ envId: inputs.envId, home: user.home, paths: snapshotPaths, maxSize: snapshots.maxSize, ...(gitContext ? { git: gitContext } : {}), scratch, owner });
+    await uploadSnapshot(access, archive, reason);
+    return { size: archive.length };
+  };
 }
 

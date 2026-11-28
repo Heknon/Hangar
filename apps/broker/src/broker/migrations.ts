@@ -180,6 +180,69 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `create index environments_ttl_at on environments (ttl_at) where state <> 'deleted' and ttl_at is not null`,
     `create index environments_recover on environments (env_id) where state <> 'deleted' and desired_state = 'running'`,
   ],
+  // Snapshots of environments' state, and which one a new environment restores on its fresh disk.
+  [
+    `create table snapshots (
+      id text primary key,
+      env_id text not null,
+      owner text not null,
+      key text not null,
+      size bigint not null,
+      reason text not null,
+      created_at timestamptz not null
+    )`,
+    `create index snapshots_env on snapshots (env_id, created_at desc)`,
+    `create index snapshots_created on snapshots (created_at)`,
+    `alter table environments add column restore_from text`,
+  ],
+  // Zones environments requested, and the requests waiting for an approver.
+  [
+    `create table zones (
+      zone_id text primary key,
+      env_id text not null,
+      owner text not null,
+      kind text not null,
+      target jsonb not null,
+      size jsonb not null,
+      state text not null,
+      handle text,
+      rule text not null,
+      reason text not null,
+      duration text,
+      created_at timestamptz not null,
+      expires_at timestamptz,
+      keep_until timestamptz,
+      checkpoint jsonb,
+      warnings jsonb not null default '[]',
+      message text
+    )`,
+    `create index zones_env on zones (env_id)`,
+    `create index zones_live on zones (state) where state not in ('released', 'denied', 'failed')`,
+    `create table zone_requests (
+      id text primary key,
+      zone_id text not null,
+      env_id text not null,
+      owner text not null,
+      type text not null check (type in ('create', 'resize', 'extend')),
+      size jsonb,
+      until timestamptz,
+      reason text not null,
+      exceeds text not null,
+      rule text not null,
+      state text not null check (state in ('pending', 'approved', 'denied', 'expired')),
+      created_at timestamptz not null,
+      decide_by timestamptz not null,
+      decided_by text,
+      decided_at timestamptz,
+      note text
+    )`,
+    `create index zone_requests_pending on zone_requests (zone_id) where state = 'pending'`,
+  ],
+  // Zones from plugins: the zone provider that built each zone (null: the environment's own) and its options.
+  [
+    `alter table zones add column zone_provider text`,
+    `alter table zones add column options jsonb not null default '{}'::jsonb`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

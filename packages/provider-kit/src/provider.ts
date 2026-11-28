@@ -5,15 +5,16 @@ import {
   type ErrorResponse,
   type ParsedRequest,
   type Verb,
-  type VerbResponse,
+  type VerbResponseInput,
+  type ZoneVerb,
 } from "@hangar/protocol";
 
 type MaybePromise<T> = T | Promise<T>;
 
-/** A provider: one handler per verb. Handlers receive validated requests and throw `HangarError`. */
-export type ProviderHandlers = {
-  [V in Verb]: (request: ParsedRequest<V>) => MaybePromise<VerbResponse<V>>;
-};
+type Handler<V extends Verb> = (request: ParsedRequest<V>) => MaybePromise<VerbResponseInput<V>>;
+
+/** A provider: one handler per verb. Handlers receive validated requests and throw `HangarError`. Zone verbs are optional. */
+export type ProviderHandlers = { [V in Exclude<Verb, ZoneVerb>]: Handler<V> } & { [V in ZoneVerb]?: Handler<V> };
 
 export interface Provider extends ProviderHandlers {
   readonly name: string;
@@ -45,7 +46,8 @@ export async function dispatch(provider: ProviderHandlers, verb: string, body: u
       const issue = parsed.error.issues[0]!;
       throw new HangarError("invalid_spec", `${verb}: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
     }
-    const handler = provider[verb] as (request: unknown) => MaybePromise<unknown>;
+    const handler = provider[verb] as ((request: unknown) => MaybePromise<unknown>) | undefined;
+    if (!handler) throw new HangarError("unsupported_field", `this provider has no zones (it does not implement ${verb})`, { path: "zones" });
     const response = await handler(parsed.data);
     return Verbs[verb].response.parse(response);
   } catch (error) {

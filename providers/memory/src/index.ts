@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Problem, type State, type Status } from "@hangar/protocol";
+import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
 import { defineProvider, type Provider } from "@hangar/provider-kit";
 
 interface Record_ {
@@ -13,8 +13,28 @@ interface Record_ {
   crash?: { state: State; phase?: string; problem: Problem };
 }
 
+interface ZoneRecord {
+  zoneId: string;
+  envId: string;
+  handle: string;
+  size: ZoneSize;
+  deleted?: boolean;
+  apps?: Record<string, { objects: { kind: string; name: string }[]; deployedAt: string }>;
+}
+
+/** Just enough of a manifest to list what it holds: each document's kind and name (or each compose service). */
+function manifestObjects(manifest: string): { kind: string; name: string }[] {
+  const services = /^services:\s*$/m.test(manifest) ? [...manifest.matchAll(/^ {2}([A-Za-z0-9_-]+):/gm)].map((m) => ({ kind: "Service", name: m[1]! })) : [];
+  if (services.length) return services;
+  return manifest
+    .split(/^---\s*$/m)
+    .map((doc) => ({ kind: /^kind:\s*(\S+)/m.exec(doc)?.[1], name: /^\s+name:\s*(\S+)/m.exec(doc)?.[1] ?? /name:\s*([\w.-]+)/.exec(doc)?.[1] }))
+    .filter((o): o is { kind: string; name: string } => !!o.kind && !!o.name);
+}
+
 interface Store {
   envs: Record<string, Record_>;
+  zones?: Record<string, ZoneRecord>;
 }
 
 export interface MemoryProviderOptions {
@@ -23,6 +43,8 @@ export interface MemoryProviderOptions {
   /** How long an environment takes to become ready. */
   readyAfterMs?: number;
   now?: () => number;
+  /** Whether it builds namespace zones (default true); off, it is like a provider with no zone verbs. */
+  zones?: boolean;
 }
 
 /**
@@ -88,7 +110,83 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       connectKinds: ["ws"],
       maxResources: {},
       persistentDisk: true,
+      zoneKinds: options.zones === false ? [] : ["namespace"],
+      zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
     }),
+    // Zones are records too: a "namespace" named after the zone (or the fixed one), with fake credentials.
+    zoneCreate: ({ zoneId, envId, target, size, env }) => {
+      const store = load();
+      // An environment that runs elsewhere is not in this store; one that runs here must be.
+      if (env?.local !== false) get(store, envId);
+      const zones = (store.zones ??= {});
+      const existing = zones[zoneId];
+      if (existing && !existing.deleted) return { zoneId, handle: existing.handle, state: "ready" as const };
+      const handle = target.mode === "fixed" ? target.namespace : `hangar-z-${zoneId.slice(2)}`;
+      zones[zoneId] = { zoneId, envId, handle, size };
+      save(store);
+      return { zoneId, handle, state: "ready" as const, warnings: target.mode === "fixed" ? [`namespace ${handle} is shared: only objects labelled hangar.dev/zone=${zoneId} are cleaned up`] : [] };
+    },
+    zoneResize: ({ zoneId, size }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      zone.size = size;
+      save(store);
+      return { state: "ready" as const };
+    },
+    zoneDelete: ({ zoneId }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      const removed = Object.keys(zone?.apps ?? {}).sort();
+      if (zone) {
+        zone.deleted = true;
+        zone.apps = {};
+      }
+      save(store);
+      return { state: "deleted" as const, removed };
+    },
+    zoneStatus: ({ zoneId }) => {
+      const zone = load().zones?.[zoneId];
+      if (!zone || zone.deleted) return { zoneId, state: "deleted" as const };
+      return { zoneId, state: "ready" as const, handle: zone.handle };
+    },
+    zoneDeploy: ({ zoneId, app, manifest }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      const objects = manifestObjects(manifest);
+      if (!objects.length) throw new HangarError("invalid_spec", "the manifest has no objects", { path: "manifest" });
+      (zone.apps ??= {})[app] = { objects, deployedAt: new Date(now()).toISOString() };
+      save(store);
+      return { name: app, state: "ready" as const, objects: objects.map((o) => ({ ...o, ready: true, status: "ready" })), deployedAt: zone.apps[app]!.deployedAt };
+    },
+    zoneApps: ({ zoneId }) => {
+      const zone = load().zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      return {
+        items: Object.entries(zone.apps ?? {})
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, app]) => ({ name, state: "ready" as const, objects: app.objects.map((o) => ({ ...o, ready: true, status: "ready" })), deployedAt: app.deployedAt })),
+      };
+    },
+    zoneRemoveApp: ({ zoneId, app }) => {
+      const store = load();
+      const zone = store.zones?.[zoneId];
+      const removed = (zone?.apps?.[app]?.objects ?? []).map((o) => `${o.kind}/${o.name}`);
+      if (zone?.apps) delete zone.apps[app];
+      save(store);
+      return { removed };
+    },
+    zoneLogs: ({ zoneId, app }) => {
+      const zone = load().zones?.[zoneId];
+      return { sources: (zone?.apps?.[app]?.objects ?? []).map((o) => ({ source: `${o.kind}/${o.name}`, lines: [`${o.name} started`, `${o.name} listening`] })) };
+    },
+    zoneCredentials: ({ zoneId }) => {
+      const zone = load().zones?.[zoneId];
+      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      const expiresAt = new Date(now() + 3_600_000).toISOString();
+      return { kind: "kubeconfig" as const, namespace: zone.handle, expiresAt, kubeconfig: `apiVersion: v1\nkind: Config\n# memory provider: no cluster\ncontexts: [{ name: ${zone.handle}, context: { namespace: ${zone.handle} } }]\n` };
+    },
     create: ({ requestId, owner, spec, specHash, labels, runtimes }) => {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined && !supported.includes(field)) {

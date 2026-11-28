@@ -1,4 +1,4 @@
-import { HangarError, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import { HangarError, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
 import { parseDuration } from "@hangar/core";
 import type { Db, Queryable } from "./db.ts";
 import { migrate } from "./migrations.ts";
@@ -37,10 +37,54 @@ export interface EnvRow {
   /** What the user (or the reaper) last asked for; recovery only brings back environments meant to run. */
   desiredState: DesiredState;
   recovery: RecoveryRecord | undefined;
+  /** The snapshot this environment restores on its fresh disk, when it was created from one. */
+  restoreFrom?: string | undefined;
   deletedAt?: string | undefined;
   deletedBy?: string | undefined;
   deletedReason?: DeletedReason | undefined;
 }
+
+export interface SnapshotRow {
+  id: string;
+  envId: string;
+  owner: string;
+  key: string;
+  size: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface ZoneRow {
+  zoneId: string;
+  envId: string;
+  owner: string;
+  kind: ZoneKind;
+  target: ZoneTarget;
+  size: ZoneSize;
+  /** Passed to the zone provider as they are. */
+  options: Record<string, string>;
+  /** The zone provider that builds it, by name; undefined: the environment's own provider. */
+  zoneProvider: string | undefined;
+  state: ZoneState;
+  handle: string | undefined;
+  rule: string;
+  reason: string;
+  /** Declared up front; the checkpoint then falls at creation + duration. */
+  duration: string | undefined;
+  createdAt: string;
+  expiresAt: string | undefined;
+  keepUntil: string | undefined;
+  checkpoint: { respondBy: string; waitingFor: "agent" | "approver" } | undefined;
+  warnings: string[];
+  message: string | undefined;
+}
+
+export type ZoneRequestRow = Omit<ZoneApproval, "size" | "until" | "decidedBy" | "note"> & {
+  size: ZoneSize | undefined;
+  until: string | undefined;
+  decidedBy: string | undefined;
+  note: string | undefined;
+};
 
 /** One page of `GET /v1/environments`. `viewer` undefined lists everyone's (admins). */
 export interface EnvListFilter {
@@ -215,9 +259,60 @@ const envFrom = (r: Raw): EnvRow => ({
   ttl: str(r.ttl),
   desiredState: (r.desired_state ?? "running") as DesiredState,
   recovery: (r.recovery ?? undefined) as RecoveryRecord | undefined,
+  restoreFrom: str(r.restore_from),
   deletedAt: isoOpt(r.deleted_at),
   deletedBy: str(r.deleted_by),
   deletedReason: (r.deleted_reason ?? undefined) as DeletedReason | undefined,
+});
+
+const zoneFrom = (r: Raw): ZoneRow => ({
+  zoneId: String(r.zone_id),
+  envId: String(r.env_id),
+  owner: String(r.owner),
+  kind: r.kind as ZoneKind,
+  target: r.target as ZoneTarget,
+  size: r.size as ZoneSize,
+  options: (r.options ?? {}) as Record<string, string>,
+  zoneProvider: str(r.zone_provider),
+  state: r.state as ZoneState,
+  handle: str(r.handle),
+  rule: String(r.rule),
+  reason: String(r.reason),
+  duration: str(r.duration),
+  createdAt: iso(r.created_at),
+  expiresAt: isoOpt(r.expires_at),
+  keepUntil: isoOpt(r.keep_until),
+  checkpoint: (r.checkpoint ?? undefined) as ZoneRow["checkpoint"],
+  warnings: (r.warnings ?? []) as string[],
+  message: str(r.message),
+});
+
+const zoneRequestFrom = (r: Raw): ZoneRequestRow => ({
+  id: String(r.id),
+  zoneId: String(r.zone_id),
+  envId: String(r.env_id),
+  owner: String(r.owner),
+  type: r.type as ZoneRequestRow["type"],
+  size: (r.size ?? undefined) as ZoneSize | undefined,
+  until: isoOpt(r.until),
+  reason: String(r.reason),
+  exceeds: String(r.exceeds),
+  rule: String(r.rule),
+  state: r.state as ZoneRequestRow["state"],
+  createdAt: iso(r.created_at),
+  decideBy: iso(r.decide_by),
+  decidedBy: str(r.decided_by),
+  note: str(r.note),
+});
+
+const snapshotFrom = (r: Raw): SnapshotRow => ({
+  id: String(r.id),
+  envId: String(r.env_id),
+  owner: String(r.owner),
+  key: String(r.key),
+  size: Number(r.size),
+  reason: String(r.reason),
+  createdAt: iso(r.created_at),
 });
 
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true });
@@ -401,10 +496,11 @@ export class Store {
    * Marks an environment deleted and revokes its credential. A user's or the reaper's delete records who;
    * the provider reporting it gone only fills in what nobody recorded.
    */
-  async markDeleted(envId: string, by: string, reason: DeletedReason, at: string): Promise<void> {
+  /** `keepToken`: the environment credential outlives the delete, for the snapshot it uploads as it shuts down. */
+  async markDeleted(envId: string, by: string, reason: DeletedReason, at: string, options: { keepToken?: boolean } = {}): Promise<void> {
     const keep = reason === "gone";
     await this.db.query(
-      `update environments set state = 'deleted', desired_state = 'deleted', env_token_hash = null,
+      `update environments set state = 'deleted', desired_state = 'deleted'${options.keepToken ? "" : ", env_token_hash = null"},
          deleted_at = ${keep ? "coalesce(deleted_at, $4)" : "$4"}, deleted_by = ${keep ? "coalesce(deleted_by, $2)" : "$2"},
          deleted_reason = ${keep ? "coalesce(deleted_reason, $3)" : "$3"}
        where env_id = $1`,
@@ -412,9 +508,20 @@ export class Store {
     );
   }
 
-  /** Removes the rows of environments deleted before `before`. */
+  /** The owner's environments that are not deleted. */
+  async liveEnvsOf(owner: string): Promise<EnvRow[]> {
+    const { rows } = await this.db.query("select * from environments where owner = $1 and state <> 'deleted' order by created_at", [owner]);
+    return rows.map(envFrom);
+  }
+
+  /** Removes the rows of environments deleted before `before`, except those with snapshots left to resume from. */
   async pruneDeleted(before: string): Promise<number> {
-    return (await this.db.query("delete from environments where state = 'deleted' and deleted_at < $1 returning env_id", [before])).rows.length;
+    return (
+      await this.db.query(
+        "delete from environments e where state = 'deleted' and deleted_at < $1 and not exists (select 1 from snapshots s where s.env_id = e.env_id) returning env_id",
+        [before],
+      )
+    ).rows.length;
   }
 
   /** Live environment counts per provider for one owner, keyed `scope/providerOwner/name`. */
@@ -819,9 +926,55 @@ export class Store {
     await this.db.query("update environments set env_token_hash = $2 where env_id = $1", [envId, tokenHash ?? null]);
   }
 
-  async envByToken(tokenHash: string): Promise<EnvRow | undefined> {
-    const raw = await this.#one("select * from environments where env_token_hash = $1 and state <> 'deleted'", [tokenHash]);
+  /** `includeDeleted`: a snapshot taken while a deleted environment shut down still arrives after the row says deleted. */
+  async envByToken(tokenHash: string, options: { includeDeleted?: boolean } = {}): Promise<EnvRow | undefined> {
+    const raw = await this.#one(`select * from environments where env_token_hash = $1${options.includeDeleted ? "" : " and state <> 'deleted'"}`, [tokenHash]);
     return raw && envFrom(raw);
+  }
+
+  async setRestoreFrom(envId: string, snapshotId: string | undefined): Promise<void> {
+    await this.db.query("update environments set restore_from = $2 where env_id = $1", [envId, snapshotId ?? null]);
+  }
+
+  async insertSnapshot(row: SnapshotRow): Promise<void> {
+    await this.db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at) values ($1, $2, $3, $4, $5, $6, $7)", [
+      row.id,
+      row.envId,
+      row.owner,
+      row.key,
+      row.size,
+      row.reason,
+      row.createdAt,
+    ]);
+  }
+
+  async getSnapshot(id: string): Promise<SnapshotRow | undefined> {
+    const raw = await this.#one("select * from snapshots where id = $1", [id]);
+    return raw && snapshotFrom(raw);
+  }
+
+  /** Newest first. */
+  async listSnapshots(envId: string): Promise<SnapshotRow[]> {
+    const { rows } = await this.db.query("select * from snapshots where env_id = $1 order by created_at desc, id desc", [envId]);
+    return rows.map(snapshotFrom);
+  }
+
+  async deleteSnapshot(id: string): Promise<void> {
+    await this.db.query("delete from snapshots where id = $1", [id]);
+  }
+
+  /**
+   * Snapshots to delete: beyond each environment's newest `keep`, and every snapshot older than `before` of
+   * an environment that no longer exists (resuming a deleted environment is possible until then).
+   */
+  async expiredSnapshots(before: string, keep: number): Promise<SnapshotRow[]> {
+    const { rows } = await this.db.query(
+      `select ranked.* from (select *, row_number() over (partition by env_id order by created_at desc, id desc) as n from snapshots) ranked
+       left join environments e on e.env_id = ranked.env_id
+       where ranked.n > $2 or (ranked.created_at < $1 and (e.env_id is null or e.state = 'deleted'))`,
+      [before, keep],
+    );
+    return rows.map(snapshotFrom);
   }
 
   // Signing key
@@ -833,5 +986,88 @@ export class Store {
     await this.db.query("insert into signing_keys (id, jwk) values ('primary', $1) on conflict do nothing", [this.#box.encrypt(await generate())]);
     const raw = await this.#one("select jwk from signing_keys order by created_at, id limit 1", []);
     return this.#box.decrypt(String(raw!.jwk));
+  }
+
+  async insertZone(row: ZoneRow): Promise<void> {
+    await this.db.query(
+      `insert into zones (zone_id, env_id, owner, kind, target, size, state, handle, rule, reason, duration, created_at, expires_at, keep_until, checkpoint, warnings, message, options, zone_provider)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+      [
+        row.zoneId, row.envId, row.owner, row.kind, jsonb(row.target), jsonb(row.size), row.state, row.handle ?? null, row.rule, row.reason, row.duration ?? null,
+        row.createdAt, row.expiresAt ?? null, row.keepUntil ?? null, row.checkpoint ? jsonb(row.checkpoint) : null, jsonb(row.warnings), row.message ?? null,
+        jsonb(row.options), row.zoneProvider ?? null,
+      ],
+    );
+  }
+
+  /** Only the fields given change; `null` clears an optional one. */
+  async updateZone(zoneId: string, fields: Partial<{ [K in keyof ZoneRow]: ZoneRow[K] | null }>): Promise<void> {
+    const columns: Record<string, string> = {
+      size: "size", state: "state", handle: "handle", expiresAt: "expires_at", keepUntil: "keep_until", checkpoint: "checkpoint", warnings: "warnings", message: "message",
+    };
+    const sets: string[] = [];
+    const values: unknown[] = [zoneId];
+    for (const [key, value] of Object.entries(fields)) {
+      const column = columns[key];
+      if (!column) throw new Error(`zone field ${key} cannot be updated`);
+      values.push(value === null || value === undefined ? null : ["size", "checkpoint", "warnings"].includes(key) ? jsonb(value) : value);
+      sets.push(`${column} = $${values.length}`);
+    }
+    if (sets.length) await this.db.query(`update zones set ${sets.join(", ")} where zone_id = $1`, values);
+  }
+
+  async getZone(zoneId: string): Promise<ZoneRow | undefined> {
+    const raw = await this.#one("select * from zones where zone_id = $1", [zoneId]);
+    return raw && zoneFrom(raw);
+  }
+
+  async zonesOfEnv(envId: string): Promise<ZoneRow[]> {
+    const { rows } = await this.db.query("select * from zones where env_id = $1 order by created_at, zone_id", [envId]);
+    return rows.map(zoneFrom);
+  }
+
+  /** Zones that hold (or may come to hold) capacity: everything not yet released, denied or failed. */
+  async liveZones(): Promise<ZoneRow[]> {
+    const { rows } = await this.db.query("select * from zones where state not in ('released', 'denied', 'failed') order by created_at, zone_id");
+    return rows.map(zoneFrom);
+  }
+
+  async insertZoneRequest(row: ZoneRequestRow): Promise<void> {
+    await this.db.query(
+      `insert into zone_requests (id, zone_id, env_id, owner, type, size, until, reason, exceeds, rule, state, created_at, decide_by)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      [row.id, row.zoneId, row.envId, row.owner, row.type, row.size ? jsonb(row.size) : null, row.until ?? null, row.reason, row.exceeds, row.rule, row.state, row.createdAt, row.decideBy],
+    );
+  }
+
+  async getZoneRequest(id: string): Promise<ZoneRequestRow | undefined> {
+    const raw = await this.#one("select * from zone_requests where id = $1", [id]);
+    return raw && zoneRequestFrom(raw);
+  }
+
+  async pendingZoneRequests(zoneId?: string): Promise<ZoneRequestRow[]> {
+    const { rows } = zoneId
+      ? await this.db.query("select * from zone_requests where state = 'pending' and zone_id = $1 order by created_at, id", [zoneId])
+      : await this.db.query("select * from zone_requests where state = 'pending' order by created_at, id");
+    return rows.map(zoneRequestFrom);
+  }
+
+  /** Settle a pending request once: false when someone else already did. */
+  async decideZoneRequest(id: string, state: "approved" | "denied" | "expired", by: string | undefined, note: string | undefined, at: string): Promise<boolean> {
+    const { rows } = await this.db.query(
+      "update zone_requests set state = $2, decided_by = $3, note = $4, decided_at = $5 where id = $1 and state = 'pending' returning id",
+      [id, state, by ?? null, note ?? null, at],
+    );
+    return rows.length === 1;
+  }
+
+  /** A user's deleted environments that have snapshots, newest first. */
+  async resumableEnvsOf(owner: string): Promise<EnvRow[]> {
+    const { rows } = await this.db.query(
+      `select e.* from environments e where e.owner = $1 and e.state = 'deleted' and exists (select 1 from snapshots s where s.env_id = e.env_id)
+       order by e.last_active_at desc limit 50`,
+      [owner],
+    );
+    return rows.map(envFrom);
   }
 }

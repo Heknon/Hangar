@@ -1,0 +1,166 @@
+import { createHash, createHmac } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, normalize } from "node:path";
+import { HangarError } from "@hangar/protocol";
+
+/** Where snapshot archives live. Keys look like `<owner-hash>/<envId>/<snapshotId>.tar.gz`. */
+export interface SnapshotStore {
+  readonly kind: string;
+  put(key: string, body: Buffer): Promise<void>;
+  /** Undefined when the object is gone. */
+  get(key: string): Promise<Buffer | undefined>;
+  delete(key: string): Promise<void>;
+}
+
+const checkKey = (key: string) => {
+  if (!/^[A-Za-z0-9._/-]+$/.test(key) || normalize(key) !== key || key.startsWith("/") || key.split("/").includes("..")) {
+    throw new HangarError("internal", `invalid snapshot key ${key}`);
+  }
+};
+
+export function filesystemStore(dir: string): SnapshotStore {
+  const path = (key: string) => (checkKey(key), join(dir, key));
+  return {
+    kind: "filesystem",
+    async put(key, body) {
+      const target = path(key);
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      const tmp = `${target}.tmp-${process.pid}`;
+      writeFileSync(tmp, body, { mode: 0o600 });
+      renameSync(tmp, target);
+    },
+    async get(key) {
+      try {
+        return readFileSync(path(key));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+      }
+    },
+    async delete(key) {
+      rmSync(path(key), { force: true });
+    },
+  };
+}
+
+// ---- S3 (AWS Signature Version 4), for AWS and S3-compatible stores such as MinIO or Ceph RGW ----
+
+export interface S3Credentials {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string | undefined;
+}
+
+const sha256Hex = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+const hmac = (key: string | Buffer, data: string) => createHmac("sha256", key).update(data).digest();
+/** RFC 3986 encoding, as SigV4 wants it: everything but unreserved characters. */
+const encode = (value: string) => encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+export interface SignInput {
+  method: string;
+  url: URL;
+  headers: Record<string, string>;
+  payloadHash: string;
+  region: string;
+  credentials: S3Credentials;
+  now: Date;
+  service?: string;
+}
+
+/** The headers to send: the input's, plus host, x-amz-date, x-amz-content-sha256 and authorization. */
+export function signRequest(input: SignInput): Record<string, string> {
+  const amzDate = input.now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const date = amzDate.slice(0, 8);
+  const headers: Record<string, string> = {
+    ...Object.fromEntries(Object.entries(input.headers).map(([k, v]) => [k.toLowerCase(), v.trim()])),
+    host: input.url.host,
+    "x-amz-date": amzDate,
+    "x-amz-content-sha256": input.payloadHash,
+    ...(input.credentials.sessionToken ? { "x-amz-security-token": input.credentials.sessionToken } : {}),
+  };
+  const names = Object.keys(headers).sort();
+  const canonicalHeaders = names.map((name) => `${name}:${headers[name]!.replace(/\s+/g, " ")}\n`).join("");
+  const signedHeaders = names.join(";");
+  const path = input.url.pathname.split("/").map((segment) => encode(decodeURIComponent(segment))).join("/") || "/";
+  const query = [...input.url.searchParams]
+    .map(([k, v]) => [encode(k), encode(v)] as const)
+    .sort(([a, x], [b, y]) => (a === b ? x.localeCompare(y) : a.localeCompare(b)))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("&");
+  const canonical = [input.method, path, query, canonicalHeaders, signedHeaders, input.payloadHash].join("\n");
+  const service = input.service ?? "s3";
+  const scope = `${date}/${input.region}/${service}/aws4_request`;
+  const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonical)].join("\n");
+  const key = hmac(hmac(hmac(hmac(`AWS4${input.credentials.secretAccessKey}`, date), input.region), service), "aws4_request");
+  const signature = createHmac("sha256", key).update(toSign).digest("hex");
+  return { ...headers, authorization: `AWS4-HMAC-SHA256 Credential=${input.credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}` };
+}
+
+export interface S3StoreOptions {
+  /** e.g. https://s3.eu-west-1.amazonaws.com or https://minio.internal:9000 */
+  endpoint: string;
+  region: string;
+  bucket: string;
+  /** Prepended to every key, e.g. `hangar/`. */
+  prefix: string;
+  /** `bucket` in the path (MinIO, Ceph) rather than the host name (AWS virtual-hosted style). */
+  forcePathStyle: boolean;
+  credentials: () => S3Credentials;
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
+export function s3Store(options: S3StoreOptions): SnapshotStore {
+  const fetchImpl = options.fetch ?? fetch;
+  const now = options.now ?? Date.now;
+  const endpoint = new URL(options.endpoint);
+  const urlFor = (key: string) => {
+    checkKey(key);
+    const objectPath = `${options.prefix}${key}`.split("/").map(encode).join("/");
+    if (options.forcePathStyle) return new URL(`${endpoint.origin}${endpoint.pathname.replace(/\/$/, "")}/${encode(options.bucket)}/${objectPath}`);
+    return new URL(`${endpoint.protocol}//${options.bucket}.${endpoint.host}${endpoint.pathname.replace(/\/$/, "")}/${objectPath}`);
+  };
+  const send = async (method: string, key: string, body?: Buffer) => {
+    const url = urlFor(key);
+    const headers = signRequest({
+      method,
+      url,
+      headers: body ? { "content-type": "application/gzip", "content-length": String(body.length) } : {},
+      payloadHash: sha256Hex(body ?? ""),
+      region: options.region,
+      credentials: options.credentials(),
+      now: new Date(now()),
+    });
+    let response: Response;
+    try {
+      response = await fetchImpl(url, { method, headers, ...(body ? { body: new Uint8Array(body) } : {}), signal: AbortSignal.timeout(120_000) });
+    } catch (error) {
+      throw new HangarError("backend_unavailable", `S3 ${method} ${url.host}: ${(error as Error).message}`);
+    }
+    return response;
+  };
+  const fail = async (what: string, response: Response) => {
+    const text = (await response.text()).slice(0, 300);
+    const code = /<Code>([^<]+)<\/Code>/.exec(text)?.[1];
+    return new HangarError(response.status === 403 ? "forbidden" : "backend_unavailable", `S3 ${what} failed: ${response.status}${code ? ` ${code}` : ""}`);
+  };
+  return {
+    kind: "s3",
+    async put(key, body) {
+      const response = await send("PUT", key, body);
+      if (!response.ok) throw await fail(`PUT ${key}`, response);
+      await response.arrayBuffer();
+    },
+    async get(key) {
+      const response = await send("GET", key);
+      if (response.status === 404) return (await response.arrayBuffer(), undefined);
+      if (!response.ok) throw await fail(`GET ${key}`, response);
+      return Buffer.from(await response.arrayBuffer());
+    },
+    async delete(key) {
+      const response = await send("DELETE", key);
+      if (!response.ok && response.status !== 404) throw await fail(`DELETE ${key}`, response);
+      await response.arrayBuffer();
+    },
+  };
+}

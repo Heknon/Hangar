@@ -16,7 +16,12 @@ import {
   OAuthStartResponse,
   ProviderTestResult,
   ProviderView,
+  Resumable,
+  Snapshot,
   SpecPreviewResponse,
+  Zone,
+  ZoneApp,
+  ZoneApproval,
   TemplateView,
   WellKnown,
   type CreateEnvironmentRequest,
@@ -233,6 +238,28 @@ export function createClient(options: ClientOptions = {}) {
       stop: (envId: string) => call("POST", `/v1/environments/${seg(envId)}:stop`, { schema: Environment }),
       connect: (envId: string) => call("POST", `/v1/environments/${seg(envId)}:connect`, { schema: ConnectResponse }),
       remove: (envId: string) => call("DELETE", `/v1/environments/${seg(envId)}`),
+      resumable: () => call("GET", "/v1/environments:resumable", { schema: list(Resumable) }).then((r) => r.items),
+      resume: (envId: string, snapshot?: string) => call("POST", `/v1/environments/${seg(envId)}:resume`, { body: snapshot ? { snapshot } : {}, schema: Environment }),
+      snapshots: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/snapshots`, { schema: list(Snapshot) }).then((r) => r.items),
+    },
+    snapshots: {
+      remove: (id: string) => call("DELETE", `/v1/snapshots/${seg(id)}`),
+    },
+    zones: {
+      list: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/zones`, { schema: list(Zone) }).then((r) => r.items),
+      release: (envId: string, zoneId: string) => call("DELETE", `/v1/environments/${seg(envId)}/zones/${seg(zoneId)}`, { schema: Zone }),
+      extend: (envId: string, zoneId: string, by: string, reason: string) =>
+        call("POST", `/v1/environments/${seg(envId)}/zones/${seg(zoneId)}:extend`, { body: { by, reason }, schema: Zone }),
+      keep: (envId: string, zoneId: string, span: string) => call("POST", `/v1/environments/${seg(envId)}/zones/${seg(zoneId)}:touch`, { body: { for: span }, schema: Zone }),
+      apps: (envId: string, zoneId: string) => call("GET", `/v1/environments/${seg(envId)}/zones/${seg(zoneId)}/apps`, { schema: list(ZoneApp) }).then((r) => r.items),
+      logs: (envId: string, zoneId: string, app: string) =>
+        call("GET", `/v1/environments/${seg(envId)}/zones/${seg(zoneId)}/apps/${seg(app)}/logs?tail=200`, { schema: z.object({ sources: z.array(z.object({ source: z.string(), lines: z.array(z.string()) })) }) }),
+      removeApp: (envId: string, zoneId: string, app: string) =>
+        call("DELETE", `/v1/environments/${seg(envId)}/zones/${seg(zoneId)}/apps/${seg(app)}`, { schema: z.object({ removed: z.array(z.string()) }) }),
+    },
+    approvals: {
+      list: () => call("GET", "/v1/zone-requests", { schema: z.object({ items: z.array(ZoneApproval), approver: z.boolean() }) }),
+      decide: (id: string, approve: boolean, note?: string) => call("POST", `/v1/zone-requests/${seg(id)}:${approve ? "approve" : "deny"}`, { body: note ? { note } : {}, schema: ZoneApproval }),
     },
 
     templates: {
