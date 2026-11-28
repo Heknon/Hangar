@@ -677,6 +677,15 @@ data: { level: debug }
     expect(deployment.spec.template.metadata.labels).toMatchObject({ app: "api", "hangar.dev/zone": "z-app001", "hangar.dev/app": "api" });
     // Containers without resources get the defaults, so the zone's quota admits them.
     expect((deployment.spec.template as unknown as { spec: { containers: { resources: object }[] } }).spec.containers[0]!.resources).toEqual({ requests: { cpu: "250m", memory: "256Mi" }, limits: { cpu: "250m", memory: "256Mi" } });
+    // Limits below the defaults and no requests: the requests follow the limits (Kubernetes refuses a request over its limit).
+    await c.call("zoneDeploy", {
+      zoneId: "z-app001",
+      app: "tiny",
+      manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata: { name: tiny }\nspec: { selector: { matchLabels: { app: tiny } }, template: { metadata: { labels: { app: tiny } }, spec: { containers: [{ name: t, image: busybox, resources: { limits: { cpu: 100m, memory: 64Mi } } }] } } }\n",
+    });
+    const tiny = fake.objects.get(`/apis/apps/v1/namespaces/${zns}/deployments/tiny`) as unknown as { spec: { template: { spec: { containers: { resources: object }[] } } } };
+    expect(tiny.spec.template.spec.containers[0]!.resources).toEqual({ requests: { cpu: "100m", memory: "64Mi" }, limits: { cpu: "100m", memory: "64Mi" } });
+    await c.call("zoneRemoveApp", { zoneId: "z-app001", app: "tiny" });
     const inventory = fake.objects.get(`/api/v1/namespaces/${zns}/configmaps/hangar-app-z-app001-api`) as KubeObject & { data: { objects: string } };
     expect(JSON.parse(inventory.data.objects).map((o: { kind: string; name: string }) => `${o.kind}/${o.name}`)).toEqual(["Deployment/api", "Service/api", "ConfigMap/api-config"]);
 

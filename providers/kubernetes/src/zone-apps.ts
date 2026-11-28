@@ -120,12 +120,18 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
             const meta = (template.metadata ??= {}) as Record<string, unknown>;
             meta.labels = { ...((meta.labels as Record<string, string> | undefined) ?? {}), ...labels };
           }
-          // The zone's quota covers cpu and memory: containers that set none get the defaults, so they fit.
+          // The zone's quota covers cpu and memory: containers that set none get the defaults, so they fit. A
+          // request left out takes the container's own limit, as Kubernetes does, so it is never above it.
           const spec = template === stamped ? stamped.spec : template.spec;
           for (const container of [...(((spec as { containers?: unknown[] } | undefined)?.containers ?? []) as Record<string, unknown>[]), ...(((spec as { initContainers?: unknown[] } | undefined)?.initContainers ?? []) as Record<string, unknown>[])]) {
             const resources = (container.resources ??= {}) as Record<string, Record<string, string> | undefined>;
-            resources.requests = { ...config.zones.containerDefaults, ...resources.requests };
-            resources.limits = { ...config.zones.containerDefaults, ...resources.limits };
+            const given = { limits: resources.limits ?? {}, requests: resources.requests ?? {} };
+            resources.limits = { ...config.zones.containerDefaults, ...given.limits };
+            resources.requests = {
+              cpu: given.requests.cpu ?? given.limits.cpu ?? config.zones.containerDefaults.cpu,
+              memory: given.requests.memory ?? given.limits.memory ?? config.zones.containerDefaults.memory,
+              ...given.requests,
+            };
           }
         }
         objects.push(stamped);
