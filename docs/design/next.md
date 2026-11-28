@@ -845,6 +845,24 @@ that no request leaves the host, every entitlement check allows, and `/docs` ser
 Everything a person, script or container runs is the one `hangar` binary. The command tree is in
 section 2.
 
+**Runtime: Bun, everywhere.** The broker, gateway, providers, CLI, environment bundle and tests all
+run on Bun. Packages are installed with `bun install` (workspaces), tests run with `bun test`, and
+the repository's check is `bun run check`. Shipped binaries are built with `bun build --compile`
+for linux x64 and arm64, macOS x64 and arm64, and Windows x64, from one machine. The environment
+bundle ships that compiled binary instead of a Node runtime plus scripts.
+
+- No native add-ons unless there is no portable way. Interactive shells (section 3) use Bun's own
+  terminal support where it is enough, and a small static helper only if it is not; the move to
+  Bun decides which, with a test.
+- Code prefers Web APIs (fetch, streams, Web Crypto) and the parts of `node:` modules that Bun
+  implements fully.
+- The privacy filtering in section 13 depends on request scope (`AsyncLocalStorage`) carrying
+  through every await, timer and stream. The leak test and its mutation checks must pass on Bun
+  before anything else moves.
+- The hosted broker runs on Vercel's Bun runtime. If a Vercel feature the broker needs (WebSockets,
+  cron) is missing there, the gap is recorded and the broker keeps a path that works, without
+  forking the code.
+
 | Today | Becomes |
 | --- | --- |
 | `hangar-broker` | `hangar server start` |
@@ -1127,7 +1145,7 @@ with `docker`.
 
 ## Phases
 
-Each phase ends with `pnpm check` green, conformance passing for every provider, and
+Each phase ends with the repository's check (`bun run check` after phase B) green, conformance passing for every provider, and
 `docs/architecture.md` updated. Each phase is a separate piece of work, and its prompt is the phase
 row plus [build-guide.md](build-guide.md), which every phase follows (UI and UX iteration,
 protections against AI slop, verification).
@@ -1136,6 +1154,7 @@ protections against AI slop, verification).
 | --- | --- | --- |
 | 0 | Merge both branches into `master` | one history, all tests green |
 | 1 | Telemetry: logs, redaction, traces, metrics, `/readyz`, no personal data | a secret-leak test and a personal-data leak test cover every path; a trace runs from the API through to a bootstrap step |
+| B | Move to Bun: runtime, `bun install` workspaces, `bun test`, `bun build --compile` for the CLI and the bundle, the build guide's commands | `bun run check` green with Docker, the leak test and its mutation checks green on Bun, k3s conformance green with the compiled bundle |
 | 2 | Names, pause levels (`stop` and `archive` on existing providers, `lifecycle.pause`), the control runtime (run, shell and tcp channels), the single `hangar` binary and the section 2 command set, `hangar ssh`, ports and previews, runtimes made opt-in, the environment contract (section 19) and its conformance checks | `hangar new`, `run`, `shell`, `ssh` and `port` work on docker, ssh and kubernetes restricted, as non-root |
 | 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities; the `probe` verb and stored results per scope; the `unsupported` safety net; Kubernetes VolumeSnapshot and PVC clone | probe on a cluster without VolumeSnapshot reports it unavailable with a reason, and fork picks light without a failed attempt; revoking RBAC after a probe still forks via fallback and triggers a re-probe |
 | 4 | Auth providers (OIDC, password, LDAP), sharing roles, scoped tokens, optional orgs, retention settings, state moved from memory to Postgres, deployment modes, external ticks, bring-your-own gateway | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
