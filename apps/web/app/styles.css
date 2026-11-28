@@ -923,6 +923,120 @@ a.cell-main:hover {
 .env-meta {
   display: none;
 }
+
+/* A starting environment's step line: static hairline segments, updated by the stream. */
+.env-progress {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 5px;
+}
+.env-progress-step {
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--border-strong);
+}
+.env-progress-step.done {
+  background: var(--muted);
+}
+.env-progress-step.current {
+  background: var(--progress);
+}
+.env-progress-text {
+  margin-left: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: -8px;
+}
+.filter-bar .segmented {
+  align-self: center;
+}
+.filter-search {
+  flex: 1 1 220px;
+  max-width: 320px;
+}
+.filter-select {
+  flex: 0 1 180px;
+  min-width: 140px;
+}
+.filter-label {
+  flex: 0 1 160px;
+  min-width: 120px;
+}
+/* Yours and Shared share one column grid, so the two tables line up. */
+.template-table {
+  table-layout: fixed;
+}
+.template-table .col-tags {
+  width: 22%;
+}
+.template-table .col-visibility {
+  width: 110px;
+}
+.template-table .col-uses {
+  width: 72px;
+}
+.template-table .col-updated {
+  width: 130px;
+}
+.template-table .col-actions {
+  width: 190px;
+}
+.forge-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.forge-choice:last-child {
+  border-bottom: 0;
+}
+.forge-state {
+  color: var(--muted);
+}
+.load-more {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: -8px;
+}
+
+.menu.menu-popover {
+  position: fixed;
+  bottom: auto;
+  left: auto;
+  min-width: 168px;
+  z-index: 60;
+}
+.menu-popover .menu-item:focus-visible {
+  outline: none;
+  background: var(--surface-3);
+}
+.btn[aria-haspopup="menu"] {
+  color: var(--text-2);
+}
+.btn[aria-haspopup="menu"][aria-expanded="true"] {
+  background: var(--surface-3);
+}
+.menu-item:disabled {
+  color: var(--muted);
+  cursor: default;
+  background: none;
+}
+.menu-item-danger:not(:disabled) {
+  color: var(--bad);
+}
 .show-sm {
   display: none;
 }
@@ -2581,9 +2695,23 @@ a.cell-main:hover {
   .show-sm {
     display: block;
   }
-  /* Phones: the row keeps its main action; stop and delete live in the drawer. */
-  .env-table .row-actions .btn-ghost {
-    display: none;
+  .filter-bar .segmented {
+    width: 100%;
+  }
+  .template-table {
+    table-layout: auto;
+  }
+  .template-table col {
+    width: auto !important;
+  }
+  .filter-bar .filter-search,
+  .filter-bar .filter-label {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .filter-bar .filter-select {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 0;
   }
   .grid-2,
   .meta-grid {

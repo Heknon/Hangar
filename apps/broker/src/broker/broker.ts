@@ -5,6 +5,7 @@ import {
   CreateEnvironmentRequest,
   HangarError,
   HelloRequest,
+  ListEnvironmentsQuery,
   PROTOCOL,
   parseRuntimeRef,
   SpecPreviewRequest,
@@ -14,6 +15,7 @@ import {
   type EnvironmentForgeToken,
   type HangarAccess,
   type Environment,
+  type EnvironmentPage,
   type HelloResponse,
   type Policy,
   type Problem,
@@ -51,7 +53,7 @@ import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
-import { auditor, fileAuditLog, type Audited, type AuditLog } from "./audit.ts";
+import { auditor, fileAuditLog, type Audited, type AuditEntry, type AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { Images, Templates } from "./catalog.ts";
 import { EnvRateLimiter, Forges } from "./forges.ts";
@@ -61,10 +63,11 @@ import { ldapBackend, type PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
 import { gitRepoReader, repoHost, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
-import { Store, type EnvRow, type RecoveryRecord } from "./store.ts";
+import { unstamp } from "./recreate.ts";
+import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type RecoveryRecord } from "./store.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
-export const SHARE_LABEL = "hangar.dev/share-with";
+export { SHARE_LABEL };
 const TOKEN_TTL_MS = 15 * 60_000;
 /** When recovery attempts happen, from the moment the environment was first seen down. */
 const RECOVERY_DELAYS_MS = [0, 30_000, 2 * 60_000, 10 * 60_000];
@@ -74,7 +77,8 @@ const RESTART_GRACE_MS = 60_000;
 /** Not retryable, but worth one restart: the cause may have been transient. */
 const ONE_ATTEMPT: ReadonlySet<ProblemCode> = new Set(["out_of_memory", "environment_crashed", "unknown"]);
 const recovering = (record: RecoveryRecord | undefined) => !!record && record.attempts.length > 0 && !record.gaveUp && !record.readySince;
-const ACTIVE: ReadonlySet<State> = new Set(["pending", "provisioning", "bootstrapping", "ready"]);
+const ACTIVE: ReadonlySet<State> = new Set(ACTIVE_STATES);
+const DAY_MS = 86_400_000;
 /** Lowercase DNS-label-safe, and no `--` so `<envId>--<runtime>` host routing splits unambiguously. */
 export const ENV_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const CREDENTIAL_NAME = /^[A-Za-z0-9_.-]+$/;
@@ -217,8 +221,8 @@ export class Broker {
     return {
       protocol: PROTOCOL,
       user: { id: user.id, ...(user.name ? { name: user.name } : {}) },
-      quotas: { ...this.policy.limits.perUser, used: await this.#usage(user.id) },
-      runtimes,
+      quotas: { ...this.policy.limits.perUser, used: await this.store.usage(user.id) },
+      runtimes: runtimes.map(({ hidden, ...runtime }) => ({ ...runtime, ...(hidden ? { hidden } : {}) })),
     };
   }
 
@@ -246,81 +250,146 @@ export class Broker {
       const resolved = resolveSpec({ defaults, template, repo: repoSpec, user: await this.store.getOverrides(user.id), request: requestLayer });
       const runtimes = this.#runtimes(resolved.spec);
       const spec = checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes });
-      const hash = specHash(spec);
-      specHashForAudit = hash;
+      specHashForAudit = specHash(spec);
 
-      const used = await this.#usage(user.id);
-      const limits = this.policy.limits.perUser;
-      if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);
-      if (used.running >= limits.running) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.running} of ${limits.running} running environments`);
-
-      const { secrets, git } = await this.#secrets(user.id, spec);
-      const access = this.#envAccess();
-      const created = await provider.client.call("create", {
-        requestId: sha256(`${user.id}\0${requestId}`).slice(0, 32),
-        owner: user.id,
-        spec,
-        specHash: hash,
-        labels: request.labels,
-        runtimes,
-        secrets,
-        assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
-        ...(git ? { git } : {}),
-        ...(access ? { hangar: access.hangar } : {}),
-      });
-      if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${provider.name} returned an invalid envId ${created.envId}`);
-      const at = new Date(this.#now()).toISOString();
-      const lifecycle = spec.customizations.hangar.lifecycle;
-      await this.store.insertEnv({
-        envId: created.envId,
-        providerScope: provider.scope,
-        providerOwner: provider.owner,
-        provider: provider.name,
-        owner: user.id,
-        template: template?.name,
-        requestId,
-        specHash: hash,
-        spec,
-        runtimes,
-        labels: request.labels,
-        state: created.state,
-        createdAt: at,
-        lastActiveAt: at,
-        idleTimeout: lifecycle?.idleTimeout,
-        ttl: lifecycle?.ttl,
-      });
-      if (access) await this.store.setEnvToken(created.envId, access.hash);
+      const row = await this.#provision(user, { provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
       await this.templates.countUse(layers);
-      const row = (await this.store.findByRequest(user.id, requestId))!;
       return { result: this.#toEnvironment(row, { state: row.state }), envId: row.envId };
     });
   }
 
-  async list(user: Principal, all = false): Promise<Environment[]> {
-    const rows = (await this.store.liveEnvs()).filter((row) => (all && user.admin) || row.owner === user.id || sharedWith(row, user.id));
+  /**
+   * POST /v1/environments/{id}:recreate: a new environment from a recently deleted one's resolved spec,
+   * template, runtimes and labels, through today's policy, quotas and secrets.
+   */
+  async recreate(user: Principal, envId: string): Promise<Environment> {
+    let specHashForAudit: string | null = null;
+    return this.#auditedEnv(user.id, "recreate", envId, () => specHashForAudit, async () => {
+      const row = await this.store.getEnv(envId);
+      const since = this.#now() - this.config.retention.deletedDays * DAY_MS;
+      if (!row || row.state !== "deleted" || row.owner !== user.id || !row.deletedAt || Date.parse(row.deletedAt) < since) {
+        throw new HangarError("not_found", `no recently deleted environment ${envId}`);
+      }
+      const provider = await this.providers.resolve(user, row.provider);
+      if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
+      const resolved = unstamp(row.spec, this.policy);
+      const runtimes = this.#runtimes(resolved);
+      const spec = checkPolicy(resolved, this.policy, { user: user.id, runtimes });
+      specHashForAudit = specHash(spec);
+      const created = await this.#provision(user, { provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
+      return { result: this.#toEnvironment(created, { state: created.state }), envId: created.envId };
+    }, { from: envId });
+  }
+
+  /** Quotas, secrets, the provider's create and the row: what creating and recreating share once policy has passed. */
+  async #provision(
+    user: Principal,
+    input: { provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string },
+  ): Promise<EnvRow> {
+    const { provider, spec, runtimes, labels, requestId } = input;
+    const used = await this.store.usage(user.id);
+    const limits = this.policy.limits.perUser;
+    if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);
+    if (used.running >= limits.running) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.running} of ${limits.running} running environments`);
+
+    const hash = specHash(spec);
+    const { secrets, git } = await this.#secrets(user.id, spec);
+    const access = this.#envAccess();
+    const created = await provider.client.call("create", {
+      requestId: sha256(`${user.id}\0${requestId}`).slice(0, 32),
+      owner: user.id,
+      spec,
+      specHash: hash,
+      labels,
+      runtimes,
+      secrets,
+      assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
+      ...(git ? { git } : {}),
+      ...(access ? { hangar: access.hangar } : {}),
+    });
+    if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${provider.name} returned an invalid envId ${created.envId}`);
+    const at = new Date(this.#now()).toISOString();
+    const lifecycle = spec.customizations.hangar.lifecycle;
+    await this.store.insertEnv({
+      envId: created.envId,
+      providerScope: provider.scope,
+      providerOwner: provider.owner,
+      provider: provider.name,
+      owner: user.id,
+      template: input.template,
+      requestId,
+      specHash: hash,
+      spec,
+      runtimes,
+      labels,
+      state: created.state,
+      createdAt: at,
+      lastActiveAt: at,
+      idleTimeout: lifecycle?.idleTimeout,
+      ttl: lifecycle?.ttl,
+    });
+    if (access) await this.store.setEnvToken(created.envId, access.hash);
+    return (await this.store.findByRequest(user.id, requestId))!;
+  }
+
+  /** GET /v1/environments: a page of what the caller may see, live from the providers (or recently deleted ones). */
+  async list(user: Principal, input: unknown = {}): Promise<EnvironmentPage> {
+    const query = parseOrThrow(ListEnvironmentsQuery, input, "query");
+    const labels = Object.fromEntries(query.label.map((label) => [label.slice(0, label.indexOf("=")), label.slice(label.indexOf("=") + 1)]));
+    const { rows, nextCursor } = await this.store.listEnvs({
+      viewer: query.all && user.admin ? undefined : user.id,
+      deleted: query.deleted,
+      deletedSince: new Date(this.#now() - this.config.retention.deletedDays * DAY_MS).toISOString(),
+      states: query.state,
+      template: query.template,
+      provider: query.provider,
+      labels,
+      q: query.q,
+      limit: query.limit,
+      cursor: query.cursor,
+    });
+    const items = query.deleted ? rows.map((row) => this.#toEnvironment(row, { state: "deleted" })) : await this.#live(rows);
+    return { items, ...(nextCursor ? { nextCursor } : {}) };
+  }
+
+  /** Each row with its provider's current status: one `list` call per provider. */
+  async #live(rows: EnvRow[]): Promise<Environment[]> {
     const byProvider = new Map<string, EnvRow[]>();
     for (const row of rows) {
       const key = `${row.providerScope}/${row.providerOwner}/${row.provider}`;
       byProvider.set(key, [...(byProvider.get(key) ?? []), row]);
     }
-    const groups = await Promise.all(
+    const statuses = new Map<string, Environment>();
+    await Promise.all(
       [...byProvider.values()].map(async (group) => {
         const items = await this.providers
           .forEnv(group[0]!)
           .then((client) => client.call("list", {}))
           .then((r) => r.items)
           .catch(() => undefined);
-        const statuses = new Map(items?.map((s) => [s.envId, s]));
-        return Promise.all(
+        const reported = new Map(items?.map((s) => [s.envId, s]));
+        await Promise.all(
           group.map(async (row) => {
-            const status = statuses.get(row.envId) ?? (items ? { state: "deleted" as const } : undefined);
+            const status = reported.get(row.envId) ?? (items ? { state: "deleted" as const } : undefined);
             if (status) await this.#observe(row, status.state);
-            return this.#toEnvironment(row, status ?? { state: row.state });
+            statuses.set(row.envId, this.#toEnvironment(row, status ?? { state: row.state }));
           }),
         );
       }),
     );
-    return groups.flat().filter((env) => env.state !== "deleted");
+    return rows.map((row) => statuses.get(row.envId)!).filter((env) => env.state !== "deleted");
+  }
+
+  /** Every environment `list` shows the caller, page by page. */
+  async #everything(user: Principal): Promise<Environment[]> {
+    const out: Environment[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.list(user, { limit: 200, ...(cursor ? { cursor } : {}) });
+      out.push(...page.items);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return out;
   }
 
   async get(user: Principal, envId: string): Promise<Environment> {
@@ -330,7 +399,7 @@ export class Broker {
   async start(user: Principal, envId: string): Promise<Environment> {
     return this.#verb(user, "start", envId, async (row) => {
       if (!ACTIVE.has(row.state)) {
-        const used = await this.#usage(row.owner);
+        const used = await this.store.usage(row.owner);
         if (used.running >= this.policy.limits.perUser.running) {
           throw new HangarError("quota_exceeded", `user ${row.owner} already has ${used.running} running environments`);
         }
@@ -360,9 +429,7 @@ export class Broker {
   async delete(user: Principal, envId: string, keepDisk = false): Promise<Environment> {
     return this.#verb(user, "delete", envId, async (row) => {
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
-      await this.store.setEnvToken(envId, undefined);
-      await this.store.setState(envId, "deleted");
-      await this.store.setDesired(envId, "deleted");
+      await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString());
       return this.#toEnvironment(row, { state: "deleted" });
     });
   }
@@ -418,7 +485,7 @@ export class Broker {
   async watchAll(user: Principal, onChange: (env: Environment) => void, signal: AbortSignal, pollMs = 1000): Promise<void> {
     const last = new Map<string, { json: string; env: Environment }>();
     while (!signal.aborted) {
-      const envs = await this.list(user).catch(() => undefined);
+      const envs = await this.#everything(user).catch(() => undefined);
       if (envs) {
         const seen = new Set<string>();
         for (const env of envs) {
@@ -599,7 +666,8 @@ export class Broker {
     const now = this.#now();
     const acted: string[] = [];
     await this.accounts.cleanup().catch(() => undefined);
-    for (const row of await this.store.liveEnvs()) {
+    await this.prune().catch((error: unknown) => this.#log(`retention: pruning deleted environments failed: ${HangarError.wrap(error).message}`));
+    for (const row of await this.store.reapCandidates(new Date(now).toISOString())) {
       const idleMs = row.idleTimeout && ACTIVE.has(row.state) ? parseDuration(row.idleTimeout) : undefined;
       const ttlMs = row.ttl ? parseDuration(row.ttl) : undefined;
       const quietFor = (at: string) => now - Date.parse(at);
@@ -624,9 +692,7 @@ export class Broker {
       if (over(lastActiveAt, ttlMs)) {
         await this.#verb("system", "reap.ttl", row.envId, async () => {
           await (await this.providers.forEnv(row)).call("delete", { envId: row.envId });
-          await this.store.setEnvToken(row.envId, undefined);
-          await this.store.setState(row.envId, "deleted");
-          await this.store.setDesired(row.envId, "deleted");
+          await this.store.markDeleted(row.envId, "system", "ttl", new Date(this.#now()).toISOString());
         }).then(
           () => acted.push(row.envId),
           (error: unknown) => this.#log(`reaper: deleting ${row.envId} failed: ${HangarError.wrap(error).message}`),
@@ -641,6 +707,14 @@ export class Broker {
     return acted;
   }
 
+  /** Forgets environments deleted longer ago than `retention.deletedDays`; the audit log keeps their history. Returns how many. */
+  async prune(): Promise<number> {
+    const before = new Date(this.#now() - this.config.retention.deletedDays * DAY_MS).toISOString();
+    const pruned = await this.store.pruneDeleted(before);
+    if (pruned) this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "retention.prune", envId: null, specHash: null, result: "ok", count: pruned });
+    return pruned;
+  }
+
   /**
    * Bring back environments meant to be running that went down unexpectedly: failed, stopped, or
    * degraded for a while. Retryable problems get up to four attempts with backoff; a few uncertain
@@ -650,8 +724,7 @@ export class Broker {
     const now = this.#now();
     const at = new Date(now).toISOString();
     const restarted: string[] = [];
-    for (const row of await this.store.liveEnvs()) {
-      if (row.desiredState !== "running") continue;
+    for (const row of await this.store.recoveryCandidates()) {
       let reported: Status;
       try {
         reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
@@ -808,11 +881,6 @@ export class Broker {
     return { secrets: { ...secrets, [GIT_SECRET]: credential.token }, git: { username: credential.username, secret: GIT_SECRET } };
   }
 
-  async #usage(user: string): Promise<{ running: number; total: number }> {
-    const rows = await this.store.liveEnvsOf(user);
-    return { running: rows.filter((row) => ACTIVE.has(row.state)).length, total: rows.length };
-  }
-
   async #access(user: Principal, envId: string): Promise<EnvRow> {
     const row = await this.store.getEnv(envId);
     if (!row || row.state === "deleted" || !(user.admin || row.owner === user.id || sharedWith(row, user.id))) {
@@ -840,7 +908,9 @@ export class Broker {
   }
 
   async #observe(row: EnvRow, state: State): Promise<void> {
-    if (state !== row.state) await this.store.setState(row.envId, state);
+    if (state === row.state) return;
+    if (state === "deleted") await this.store.markDeleted(row.envId, "system", "gone", new Date(this.#now()).toISOString());
+    else await this.store.setState(row.envId, state);
   }
 
   #toEnvironment(row: EnvRow, status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem"> & { lastActiveAt?: string }): Environment & { spec: ResolvedSpec } {
@@ -864,6 +934,9 @@ export class Broker {
       runtimes: row.runtimes,
       provider: row.provider,
       ...(row.template ? { template: row.template } : {}),
+      ...(row.deletedAt ? { deletedAt: row.deletedAt } : {}),
+      ...(row.deletedBy ? { deletedBy: row.deletedBy } : {}),
+      ...(row.deletedReason ? { deletedReason: row.deletedReason } : {}),
       // Beyond the contract's fields: the resolved spec, for the console's details view.
       spec: row.spec,
     };
@@ -885,9 +958,10 @@ export class Broker {
     envId: string | null,
     hash: () => string | null,
     fn: () => Promise<{ result: T; envId: string }>,
+    extra: Partial<AuditEntry> = {},
   ): Promise<T> {
     const entry = (result: string, id: string | null) =>
-      this.#audit({ ts: new Date(this.#now()).toISOString(), user, action, envId: id, specHash: hash(), result });
+      this.#audit({ ts: new Date(this.#now()).toISOString(), user, action, envId: id, specHash: hash(), result, ...extra });
     try {
       const out = await fn();
       entry("ok", out.envId);
@@ -900,7 +974,7 @@ export class Broker {
 }
 
 function sharedWith(row: EnvRow, user: string): boolean {
-  return (row.labels[SHARE_LABEL] ?? "").split(",").some((name) => name.trim() === user);
+  return shareWith(row.labels).includes(user);
 }
 
 function runtimeRef(runtime: RuntimeRequest): string {

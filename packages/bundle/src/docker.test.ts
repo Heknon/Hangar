@@ -10,6 +10,7 @@ import { inProcessClient, waitForState } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
 import { checkPolicy, parsePolicyText, resolveSpec } from "@hangar/core";
 import { buildBundle } from "./build.ts";
+import { debRelease } from "../test-fixtures/artifactory/fake-artifactory.ts";
 
 const IMAGE = "mirror.gcr.io/library/debian:bookworm-slim";
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
@@ -47,6 +48,23 @@ function certificates(hosts = ["github.test", "gitlab.test"]): string {
   ssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "ext.cnf", "-out", "server.pem");
   execFileSync("chmod", ["-R", "a+rX", dir]);
   return dir;
+}
+
+/** A throwaway signing key that signs the fake's Debian Release files into `dir`/<repo>.InRelease; apt refuses unsigned repositories. */
+function signDebianRepos(dir: string, repos: string[]): string | undefined {
+  if (spawnSync("gpg", ["--version"], { stdio: "ignore" }).status !== 0) return undefined;
+  const home = mkdtempSync(join(tmpdir(), "hangar-test-gpg-"));
+  const gpg = (args: string[], input?: string) => execFileSync("gpg", ["--batch", "--homedir", home, "--pinentry-mode", "loopback", "--passphrase", "", ...args], { input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"] }).toString();
+  try {
+    gpg(["--quick-gen-key", "Hangar test repository <repo@hangar.invalid>", "ed25519", "sign", "never"]);
+    for (const repo of repos) writeFileSync(join(dir, `${repo}.InRelease`), gpg(["--clearsign"], debRelease(repo)));
+    return gpg(["--armor", "--export"]);
+  } catch (error) {
+    console.warn(`not signing the fake's Debian repositories, so apt installs from them are not tried: ${String(error)}`);
+    return undefined;
+  } finally {
+    spawnSync("gpgconf", ["--homedir", home, "--kill", "gpg-agent"], { stdio: "ignore" });
+  }
 }
 
 const writeInputs = (name: string, inputs: unknown) =>
@@ -231,6 +249,8 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     networks.push(network);
     docker(["network", "create", network]);
     const certs = certificates(["artifactory.test", "hangar.test"]);
+    const signingKey = signDebianRepos(certs, ["debian-bookworm", "debian-team"]);
+    execFileSync("chmod", ["-R", "a+rX", certs]);
     const server = `${prefix}-artifactory-server`;
     containers.push(server);
     docker([
@@ -258,6 +278,7 @@ artifactory:
     apt: { default: { debian-12: debian-bookworm } }
 `);
       policy.ca = readFileSync(join(certs, "ca.pem"), "utf8");
+      if (signingKey) policy.artifactory!.ecosystems.apt!.signingKey = signingKey;
       const template = { image: PKG_IMAGE, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { hangar: { agents: ["claude-code", "codex", "opencode"], instructions: "Run `make test` before you commit." } } };
       return checkPolicy(resolveSpec({ defaults: { image: PKG_IMAGE }, template: { name: "t", spec: template } }).spec, policy, { user: "alice", runtimes: [] });
     };
@@ -305,6 +326,19 @@ artifactory:
     expect(asDev(allow, "sudo -n id").status).not.toBe(0);
     expect(ok(allow, "sudo -n hangar-pkg setup apt")).toContain("apt uses debian-bookworm");
 
+    // In another Debian repository: find's command adds it for this install only, with auth, and takes it away again.
+    const ripgrep = JSON.parse(ok(allow, "hangar-pkg find apt ripgrep --json")) as { found: { repo: string; commands: string[] }[] };
+    expect(ripgrep.found).toMatchObject([{ repo: "debian-team", commands: ["sudo hangar-pkg install apt ripgrep --repo debian-team"] }]);
+    expect(asDev(allow, "sudo -n hangar-pkg install apt -o Dpkg::Pre-Invoke::=id ripgrep --repo debian-team").stderr).toContain("option -o is not allowed");
+    const installed = asDev(allow, `sudo -n ${ripgrep.found[0]!.commands[0]!.replace(/^sudo /, "")}`);
+    expect(docker(["logs", server])).toContain("request GET /artifactory/debian-team/dists/bookworm/InRelease alice");
+    if (signingKey) {
+      expect(installed.status, `${installed.stdout}${installed.stderr}`).toBe(0);
+      expect(docker(["exec", allow, "dpkg-query", "-W", "-f", "${Version}", "ripgrep"])).toBe("13.0.0-4");
+      expect(docker(["logs", server])).toContain("request GET /artifactory/debian-team/pool/main/r/ripgrep/ripgrep_13.0.0-4_all.deb alice");
+    }
+    expect(docker(["exec", allow, "sh", "-c", "ls /etc/apt/sources.list.d /etc/apt/preferences.d /etc/apt/auth.conf.d /etc/apt/apt.conf.d"])).not.toContain("hangar-extra");
+
     expect(spawnSync("docker", ["exec", deny, "test", "-e", "/etc/sudoers.d/hangar"]).status).not.toBe(0);
     expect(asDev(deny, "sudo -n apt-get update").status).not.toBe(0);
 
@@ -319,6 +353,44 @@ artifactory:
     expect(docker(["exec", deny, "cat", "/home/dev/.claude/CLAUDE.md"])).toContain("OS packages: not allowed by policy here");
     expect(JSON.parse(docker(["exec", allow, "cat", "/home/dev/.claude.json"])).mcpServers.artifactory).toMatchObject({ command: "/opt/hangar/bin/hangar-pkg", args: ["mcp"] });
     expect(spawnSync("docker", ["exec", allow, "grep", "-rl", "alice-token", "/home/dev", "/workspaces"]).stdout.toString()).toBe("");
+  }, 300_000);
+
+  it("installs from another rpm repository through a temporary .repo with the credential, then removes it", async () => {
+    const network = `${prefix}-rpm`;
+    networks.push(network);
+    docker(["network", "create", network]);
+    const server = `${prefix}-rpm-artifactory`;
+    containers.push(server);
+    docker([
+      "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test",
+      "-v", `${join(packageRoot, "dist", "opt", "hangar")}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certificates(["artifactory.test"])}:/certs:ro`,
+      "--entrypoint", "/opt/hangar/bin/node", IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
+    ]);
+    for (let i = 0; !docker(["logs", server]).includes("fake artifactory ready"); i++) {
+      if (i > 100) throw new Error(`the fake Artifactory did not start:\n${docker(["logs", server])}`);
+      await sleep(100);
+    }
+    const rocky = `${prefix}-rpm-rocky`;
+    containers.push(rocky);
+    docker(["run", "-d", "--name", rocky, "--network", network, "-v", `${join(packageRoot, "dist", "opt", "hangar")}:/opt/hangar:ro`, "--tmpfs", "/run/hangar", "--entrypoint", "sleep", "mirror.gcr.io/library/rockylinux:9", "infinity"]);
+    const url = "http://artifactory.test/artifactory";
+    const config = { url, ecosystems: { rpm: { default: { "rocky-9": "rhel9-baseos" } } }, ca: false, osPackages: { state: "allowed", reason: "allowed: you are root", sudo: "" }, user: { name: "root", uid: 0, gid: 0, home: "/root" } };
+    docker(["exec", "-i", rocky, "sh", "-c", "mkdir -p /run/hangar/pkg && cat > /run/hangar/pkg/config.json"], JSON.stringify(config));
+    docker(["exec", "-i", rocky, "sh", "-c", "umask 077; cat > /run/hangar/pkg/credentials.json"], JSON.stringify({ url, username: "alice", token: "alice-token" }));
+    const sh = (script: string) => spawnSync("docker", ["exec", rocky, "sh", "-c", `PATH=/opt/hangar/bin:$PATH; ${script}`], { encoding: "utf8" });
+
+    expect(sh("hangar-pkg setup rpm").stdout).toContain("dnf/yum use rhel9-baseos (configured for rocky-9)");
+    const found = JSON.parse(sh("hangar-pkg find rpm ripgrep --json").stdout) as { found: { repo: string; commands: string[] }[] };
+    expect(found.found).toMatchObject([{ repo: "rocky9-extra", commands: ["hangar-pkg install rpm ripgrep --repo rocky9-extra"] }]);
+    // The fake serves empty repository metadata, so dnf reads both repositories with the credential and then finds no package.
+    const installed = sh(`${found.found[0]!.commands[0]} -y`);
+    expect(installed.status).not.toBe(0);
+    expect(installed.stdout + installed.stderr).toMatch(/No match for argument: ripgrep/);
+    const log = docker(["logs", server]);
+    expect(log).toContain("request GET /artifactory/rocky9-extra/repodata/repomd.xml alice");
+    expect(log).toContain("request GET /artifactory/rhel9-baseos/repodata/repomd.xml alice");
+    expect(sh("ls /etc/yum.repos.d").stdout.split("\n").filter(Boolean).filter((file) => !file.endsWith(".hangar-disabled"))).toEqual(["hangar.repo"]);
+    expect(sh("hangar-pkg install rpm 'ripgrep;id' --repo rocky9-extra").stderr).toContain("is not a package name");
   }, 300_000);
 
   it("fails clearly when the image has no git or a runtime is unknown", async () => {

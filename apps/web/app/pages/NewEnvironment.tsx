@@ -85,7 +85,9 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   if (runtimes === undefined && hello.data) setRuntimes(hello.data.runtimes.some((r) => r.name === "t3-server") ? ["t3-server"] : []);
 
   const chosenProvider = providers.data?.find((p) => p.name === provider);
-  const connectable = (hello.data?.runtimes ?? []).filter((r) => r.kind !== "none");
+  // Hidden runtimes (test ones like echo) stay requestable by API and CLI; offer them only once chosen.
+  const offered = (hello.data?.runtimes ?? []).filter((r) => !r.hidden || runtimes?.includes(r.name));
+  const connectable = offered.filter((r) => r.kind !== "none");
   const noConnection = !!hello.data && connectable.length > 0 && !connectable.some((r) => runtimes?.includes(r.name));
   const KIND: Record<string, string> = { ws: "WebSocket", ssh: "SSH", none: "background" };
   const fieldError = (path: string) => (error && isApiError(error) && error.path === path ? error.message : undefined);
@@ -199,7 +201,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           <p className="muted small">{hello.error ? "Couldn't load the broker's runtimes." : "Loading…"}</p>
         ) : (
           <div className="check-grid">
-            {hello.data.runtimes.map((r) => (
+            {offered.map((r) => (
               <Checkbox
                 key={r.name}
                 label={

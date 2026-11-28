@@ -27,6 +27,7 @@ interface FakeBrokerOptions {
 async function fakeBroker(options: FakeBrokerOptions = {}) {
   const tokens = new Set(options.tokens ?? ["good-token"]);
   const envs = new Map<string, Environment>();
+  const deleted = new Map<string, Environment>();
   const pending = new Map<string, Partial<Environment>[]>();
   let overrides: unknown = {};
   const credentials = new Map<string, string>();
@@ -95,7 +96,23 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
       pending.set(env.envId, script(env));
       return sendJson(res, 201, env);
     }
-    if (req.path === "/v1/environments") return sendJson(res, 200, { items: [...envs.values()] });
+    if (req.path === "/v1/environments") {
+      if (req.query.get("deleted") === "1") return sendJson(res, 200, { items: [...deleted.values()] });
+      const all = [...envs.values()].filter((e) => !req.query.get("state") || req.query.get("state")!.split(",").includes(e.state));
+      const start = Number(req.query.get("cursor") ?? 0);
+      const limit = Number(req.query.get("limit") ?? 50);
+      const end = start + limit;
+      return sendJson(res, 200, { items: all.slice(start, end), ...(end < all.length ? { nextCursor: String(end) } : {}) });
+    }
+    const recreate = /^\/v1\/environments\/([^/:]+):recreate$/.exec(req.path);
+    if (recreate && req.method === "POST") {
+      const gone = deleted.get(recreate[1]!);
+      if (!gone) return sendError(res, 404, "not_found", `no recently deleted environment ${recreate[1]}`);
+      const env = environment(`env-${++counter}`, { labels: gone.labels, runtimes: gone.runtimes, template: gone.template ?? "default" });
+      envs.set(env.envId, env);
+      pending.set(env.envId, script(env));
+      return sendJson(res, 202, env);
+    }
     const match = /^\/v1\/environments\/([^/:]+)(?::(\w+))?(\/events)?$/.exec(req.path);
     const env = match ? envs.get(match[1]!) : undefined;
     if (!match || !env) return sendError(res, 404, "not_found", `environment ${match?.[1]} not found`);
@@ -126,6 +143,7 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
     }
     if (req.method === "DELETE") {
       envs.delete(envId);
+      deleted.set(envId, { ...env, state: "deleted", deletedAt: new Date().toISOString(), deletedBy: "alice", deletedReason: "user" });
       return res.writeHead(204).end();
     }
     return sendJson(res, 200, env);
@@ -267,6 +285,27 @@ describe("hangar against a broker", () => {
     expect(events.code).toBe(0);
     expect(events.out.trim().split("\n").map((line) => line.split("  ").slice(1).join("  "))).toEqual(["env-1  pending", "env-1  ready", "env-1  deleted"]);
     expect(broker.requests.filter((r) => r.path.endsWith("/events"))).toHaveLength(1);
+  });
+
+  it("filters and pages the list, lists recently deleted environments and recreates one", async () => {
+    const { broker, env } = await loggedIn();
+    for (let i = 0; i < 3; i++) await cli(["create"], { env });
+    const first = await cli(["list", "--limit", "2", "--state", "pending,ready", "--label", "team=core", "--label", "repo=x", "--search", "env", "--template", "default"], { env });
+    expect(first.out.trim().split("\n")).toHaveLength(3);
+    expect(first.err).toBe("showing the first 2; --page-all lists every page\n");
+    const query = broker.requests.filter((r) => r.path === "/v1/environments" && r.method === "GET").at(-1)!.query;
+    expect([query.get("limit"), query.get("state"), query.getAll("label"), query.get("q"), query.get("template")]).toEqual(["2", "pending,ready", ["team=core", "repo=x"], "env", "default"]);
+    expect((await cli(["list", "--limit", "2", "--page-all"], { env })).out.trim().split("\n")).toHaveLength(4);
+    expect(JSON.parse((await cli(["list", "--limit", "1", "--json"], { env })).out)).toHaveLength(3);
+    expect((await cli(["list", "--limit", "500"], { env })).err).toMatch(/--limit must be 1 to 200/);
+    expect((await cli(["list", "--label", "nope"], { env })).err).toMatch(/label nope must be key=value/);
+
+    await cli(["delete", "env-2"], { env });
+    const gone = await cli(["list", "--deleted"], { env });
+    expect(gone.out).toMatch(/^ENV\s+OWNER\s+TEMPLATE\s+DELETED\s+BY\nenv-2\s+alice\s+default\s+\d+s\s+alice\n$/);
+    const recreated = await cli(["recreate", "env-2", "--json"], { env });
+    expect(JSON.parse(recreated.out)).toMatchObject({ envId: "env-4", template: "default" });
+    expect((await cli(["recreate", "env-9"], { env })).err).toBe("error not_found: no recently deleted environment env-9\n");
   });
 
   it("prints endpoints, opens a browser and execs ssh with the certificate", async () => {

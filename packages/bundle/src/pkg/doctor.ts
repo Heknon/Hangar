@@ -4,12 +4,13 @@ import { ECOSYSTEMS, type Ecosystem } from "@hangar/protocol";
 import type { ArtifactoryClient } from "./client.ts";
 import { configured, readText, type PkgConfig, type PkgCredentials, type PkgPaths } from "./config.ts";
 import { APT_GET, DNF, registryOf } from "./setup.ts";
-import { npmRegistry, pypiIndex } from "./writers.ts";
+import { mavenOverrides, npmRegistry, pypiIndex } from "./writers.ts";
 
 export interface DoctorRow {
   ecosystem: Ecosystem;
   default: string;
-  state: "ok" | "needs-setup" | "unavailable" | "not-configured";
+  /** overridden: the user's own config takes precedence over Hangar's. */
+  state: "ok" | "needs-setup" | "overridden" | "unavailable" | "not-configured";
   detail: string;
   fix?: string;
 }
@@ -63,9 +64,14 @@ export async function doctor(config: PkgConfig, paths: PkgPaths, credentials: Pk
       case "go":
         rows.push(contains(paths.goEnv, "GOPROXY=") ? row("ok", `GOPROXY is ${repo}`) : row("needs-setup", "go.env is missing", setupFix));
         break;
-      case "maven":
-        rows.push(existsSync(paths.maven) ? row("ok", `settings.xml mirrors through ${repo}`) : row("needs-setup", "settings.xml is missing", setupFix));
+      case "maven": {
+        const userSettings = join(config.user.home, ".m2", "settings.xml");
+        const overrides = mavenOverrides(readText(userSettings) ?? "");
+        if (!existsSync(paths.maven)) rows.push(row("needs-setup", "settings.xml is missing", setupFix));
+        else if (overrides.length) rows.push(row("overridden", `${userSettings}: ${overrides.join("; ")}`, `remove those from ${userSettings} (Hangar's global settings mirror everything through ${repo} with your credential), or keep them knowingly`));
+        else rows.push(row("ok", `settings.xml mirrors through ${repo}`));
         break;
+      }
       case "apt":
       case "rpm": {
         const managers = ecosystem === "apt" ? APT_GET : DNF;

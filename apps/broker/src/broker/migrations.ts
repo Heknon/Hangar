@@ -151,6 +151,35 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       updated_at timestamptz not null default now()
     )`,
   ],
+  // The environment list as a query: who it is shared with, when and by whom it was deleted (retention,
+  // recently deleted), and the idle and ttl deadlines so the reaper reads only candidates.
+  [
+    `alter table environments add column share_with text[] not null default '{}'`,
+    `update environments set share_with = array(
+       select distinct trim(name) from unnest(string_to_array(labels->>'hangar.dev/share-with', ',')) as name where trim(name) <> ''
+     ) where labels ? 'hangar.dev/share-with'`,
+    `alter table environments add column deleted_at timestamptz, add column deleted_by text, add column deleted_reason text`,
+    `update environments set deleted_at = last_active_at where state = 'deleted'`,
+    `alter table environments add column idle_seconds integer, add column ttl_seconds integer`,
+    `update environments set
+       idle_seconds = substring(idle_timeout from '^\\d+')::integer * case right(idle_timeout, 1) when 's' then 1 when 'm' then 60 when 'h' then 3600 else 86400 end
+     where idle_timeout ~ '^\\d+[smhd]$'`,
+    `update environments set
+       ttl_seconds = substring(ttl from '^\\d+')::integer * case right(ttl, 1) when 's' then 1 when 'm' then 60 when 'h' then 3600 else 86400 end
+     where ttl ~ '^\\d+[smhd]$'`,
+    `alter table environments add column idle_at timestamptz, add column ttl_at timestamptz`,
+    `update environments set idle_at = last_active_at + make_interval(secs => idle_seconds), ttl_at = last_active_at + make_interval(secs => ttl_seconds)`,
+    `drop index environments_live`,
+    `create index environments_owner_live on environments (owner, created_at desc, env_id desc) where state <> 'deleted'`,
+    `create index environments_live_created on environments (created_at desc, env_id desc) where state <> 'deleted'`,
+    `create index environments_share_with on environments using gin (share_with) where state <> 'deleted'`,
+    `create index environments_labels on environments using gin (labels jsonb_path_ops) where state <> 'deleted'`,
+    `create index environments_owner_deleted on environments (owner, deleted_at desc, env_id desc) where state = 'deleted'`,
+    `create index environments_deleted_at on environments (deleted_at) where state = 'deleted'`,
+    `create index environments_idle_at on environments (idle_at) where state <> 'deleted' and idle_at is not null`,
+    `create index environments_ttl_at on environments (ttl_at) where state <> 'deleted' and ttl_at is not null`,
+    `create index environments_recover on environments (env_id) where state <> 'deleted' and desired_state = 'running'`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

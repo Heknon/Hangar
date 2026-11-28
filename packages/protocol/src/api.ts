@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Endpoint, Labels, RuntimeRequest, Status } from "./provider.ts";
+import { Endpoint, Labels, RuntimeRequest, State, Status } from "./provider.ts";
 import { Spec } from "./spec.ts";
 
 /** GET /.well-known/hangar */
@@ -27,7 +27,8 @@ export const HelloResponse = z.object({
   protocol: z.string(),
   user: z.object({ id: z.string(), name: z.string().optional() }),
   quotas: z.object({ running: z.number(), total: z.number(), used: z.object({ running: z.number(), total: z.number() }) }),
-  runtimes: z.array(z.object({ name: z.string(), version: z.string(), kind: z.enum(["ws", "ssh", "none"]) })),
+  /** `hidden` runtimes (test runtimes like echo) stay requestable but consoles don't offer them. */
+  runtimes: z.array(z.object({ name: z.string(), version: z.string(), kind: z.enum(["ws", "ssh", "none"]), hidden: z.boolean().optional() })),
 });
 export type HelloResponse = z.infer<typeof HelloResponse>;
 
@@ -57,8 +58,50 @@ export type CreateEnvironmentRequest = z.input<typeof CreateEnvironmentRequest>;
 export const Environment = Status.extend({
   provider: z.string(),
   template: z.string().optional(),
+  /** Recently deleted environments only (`?deleted=1`). */
+  deletedAt: z.string().optional(),
+  /** The user who deleted it, or `system` (ttl, or the provider lost it). */
+  deletedBy: z.string().optional(),
+  deletedReason: z.enum(["user", "ttl", "gone"]).optional(),
 });
 export type Environment = z.infer<typeof Environment>;
+
+const csv = (value: unknown) => (typeof value === "string" ? value.split(",").map((part) => part.trim()).filter(Boolean) : value);
+const flag = z.preprocess((value) => value === "1" || value === "true" || value === true, z.boolean());
+
+/** GET /v1/environments query. `label` is `key=value` and repeatable; `state` is comma-separated. */
+export const ListEnvironmentsQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  /** Opaque: the previous page's `nextCursor`. */
+  cursor: z.string().min(1).optional(),
+  state: z.preprocess(csv, z.array(State)).default([]),
+  template: z.string().min(1).optional(),
+  provider: z.string().min(1).optional(),
+  label: z.preprocess((v) => (typeof v === "string" ? [v] : v), z.array(z.string().regex(/^[^=]+=/, "label filters are key=value"))).default([]),
+  /** Substring of the envId, a label key or value, or the template. */
+  q: z.string().min(1).optional(),
+  /** Everyone's environments (admins). */
+  all: flag.default(false),
+  /** Recently deleted environments instead of live ones, newest deletion first. */
+  deleted: flag.default(false),
+});
+export type ListEnvironmentsQuery = z.infer<typeof ListEnvironmentsQuery>;
+
+/** The query string for `GET /v1/environments`, omitting defaults. */
+export function environmentsQueryString(query: Partial<z.input<typeof ListEnvironmentsQuery>>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === "" || value === false) continue;
+    if (key === "label" && Array.isArray(value)) for (const label of value) params.append("label", String(label));
+    else if (Array.isArray(value)) value.length && params.set(key, value.join(","));
+    else params.set(key, value === true ? "1" : String(value));
+  }
+  const text = params.toString();
+  return text ? `?${text}` : "";
+}
+
+export const EnvironmentPage = z.object({ items: z.array(Environment), nextCursor: z.string().optional() });
+export type EnvironmentPage = z.infer<typeof EnvironmentPage>;
 
 export const ConnectResponse = z.object({ endpoints: z.array(Endpoint) });
 export type ConnectResponse = z.infer<typeof ConnectResponse>;

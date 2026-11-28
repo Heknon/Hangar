@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SpecPreviewResponse } from "@hangar/protocol";
 import { parseSource, setIn } from "../lib/devcontainer.ts";
-import { InstructionsSection, PackagesSection } from "./TemplateBuilder.tsx";
+import { ForgesSection, InstructionsSection, PackagesSection } from "./TemplateBuilder.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -103,6 +103,60 @@ describe("template builder: instructions and package sources", () => {
     const host = document.createElement("div");
     const root = createRoot(host);
     await act(async () => root.render(<PackagesSection doc={{}} set={() => {}} edit={() => {}} errorAt={() => undefined} disabled={false} preview={{ ok: true, unsupported: [] }} />));
+    expect(host.innerHTML).toBe("");
+    await act(async () => root.unmount());
+  });
+});
+
+describe("template builder: forges", () => {
+  const FORGES = [
+    { host: "gitlab.corp.internal", kind: "gitlab" as const, label: "GitLab", oauth: true, connected: true, account: "alice" },
+    { host: "github.com", kind: "github" as const, label: "GitHub", oauth: true, connected: false },
+  ];
+  const SOURCE_WITH_FORGES = `{
+  // forges
+  "image": "registry.internal/python:3.12",
+  "customizations": { "hangar": { "forges": ["gitlab.corp.internal", "git.gone.example"] } }
+}
+`;
+
+  function ForgesHarness({ onSource }: { onSource: (text: string) => void }) {
+    const [source, setSource] = useState(SOURCE_WITH_FORGES);
+    const edit = (fn: (text: string) => string) =>
+      setSource((text) => {
+        const next = fn(text);
+        onSource(next);
+        return next;
+      });
+    return <ForgesSection doc={parseSource(source).value!} set={() => {}} edit={edit} errorAt={() => undefined} disabled={false} forges={FORGES} />;
+  }
+
+  it("lists the operator's forges with the user's connection, and toggles round-trip through the JSONC text", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    let source = SOURCE_WITH_FORGES;
+    const root = createRoot(host);
+    await act(async () => root.render(<ForgesHarness onSource={(text) => (source = text)} />));
+    expect(host.textContent).toContain("connected as alice");
+    expect(host.textContent).toContain("not connected · Connect in Account");
+    expect(host.querySelector('a[href="/account"]')).not.toBeNull();
+    expect(host.textContent).toContain("not configured on this broker");
+
+    const boxes = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    expect(boxes.map((b) => b.checked)).toEqual([true, false, true]);
+    await act(async () => boxes[1]!.click());
+    expect(parseSource(source).value).toMatchObject({ customizations: { hangar: { forges: ["gitlab.corp.internal", "git.gone.example", "github.com"] } } });
+    await act(async () => boxes[0]!.click());
+    await act(async () => [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].filter((b) => b.checked).forEach((b) => b.click()));
+    expect((parseSource(source).value as { customizations?: { hangar?: Record<string, unknown> } }).customizations?.hangar?.forges).toBeUndefined();
+    expect(source).toContain("// forges");
+    await act(async () => root.unmount());
+  });
+
+  it("is hidden when the operator configured no forges and the template names none", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(<ForgesSection doc={{}} set={() => {}} edit={() => {}} errorAt={() => undefined} disabled={false} forges={[]} />));
     expect(host.innerHTML).toBe("");
     await act(async () => root.unmount());
   });

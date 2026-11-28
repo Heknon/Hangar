@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
 import type { Endpoint, Environment, State } from "@hangar/protocol";
-import { api, type EnvironmentDetail } from "../lib/api.ts";
-import { watchEnvironment } from "../lib/sse.ts";
-import { useNow, useResource } from "../lib/hooks.ts";
+import { api, describeError, type EnvironmentDetail } from "../lib/api.ts";
+import { applyEvent, filtersFrom, hasFilters, listQuery, STATE_FILTERS, type EnvFilters, type EnvPage, type StateFilter } from "../lib/envlist.ts";
+import { watchEnvironment, watchEnvironments } from "../lib/sse.ts";
+import { useNow, useResource, type Resource } from "../lib/hooks.ts";
 import { absoluteTime, failureSummary, relativeTime, shortHash } from "../lib/format.ts";
+import { loadSession } from "../lib/session.ts";
 import { Link, navigate, setQuery, useLocation } from "../lib/router.tsx";
 import { Icon } from "../components/icons.tsx";
 import { JsonEditor } from "../components/JsonEditor.tsx";
@@ -12,102 +14,136 @@ import {
   Callout,
   CodeBlock,
   CopyButton,
+  copyText,
+  cx,
   Dialog,
   Empty,
   ErrorState,
   Loading,
+  OverflowMenu,
   PageHeader,
   SecretValue,
+  Segmented,
+  Select,
   StateBadge,
+  Tabs,
   useConfirm,
   useToast,
+  type MenuAction,
 } from "../components/ui.tsx";
 import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "../components/EnvHealth.tsx";
 import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
 
-const TRANSITIONAL: ReadonlySet<State> = new Set(["pending", "provisioning", "bootstrapping", "stopping"]);
-/** Browsers allow ~6 HTTP/1.1 connections per origin; keep streams well under that. */
-const MAX_STREAMS = 4;
+const PROGRESS_STEPS: State[] = ["pending", "provisioning", "bootstrapping", "ready"];
 
 /**
- * Keep a list of environments live: one SSE stream per environment that is changing (and the one
- * open in the drawer), plus a slow list refresh for everything else.
+ * Keep the loaded rows live with the all-environments stream (one connection, whatever the page
+ * size), and the drawer's environment with its own stream when the list doesn't have it.
  */
-function useLiveEnvironments(list: ReturnType<typeof useResource<Environment[]>>, focusId?: string) {
-  const ids = useMemo(() => {
-    const items = list.data ?? [];
-    const changing = items.filter((e) => TRANSITIONAL.has(e.state)).map((e) => e.envId);
-    const wanted = focusId && items.some((e) => e.envId === focusId) ? [focusId, ...changing.filter((id) => id !== focusId)] : changing;
-    return wanted.slice(0, MAX_STREAMS);
-  }, [list.data, focusId]);
-  const key = ids.join(",");
-  const streams = useRef(new Map<string, AbortController>());
-  const { set, reload } = list;
-
+function useLiveEnvironments(list: Resource<EnvPage>, filters: EnvFilters, focusId: string | undefined, onFocused: (env: Environment) => void) {
+  const { set } = list;
+  const current = useRef({ filters, loaded: false });
+  current.current = { filters, loaded: list.data !== undefined && !list.loading };
   useEffect(() => {
-    const wanted = new Set(key ? key.split(",") : []);
-    for (const [id, controller] of streams.current) {
-      if (!wanted.has(id)) {
-        controller.abort();
-        streams.current.delete(id);
-      }
-    }
-    for (const id of wanted) {
-      if (streams.current.has(id)) continue;
-      const controller = new AbortController();
-      streams.current.set(id, controller);
-      watchEnvironment(
-        id,
-        (env) => set((items = []) => (env.state === "deleted" ? items.filter((e) => e.envId !== env.envId) : items.map((e) => (e.envId === env.envId ? env : e)))),
-        {
-          signal: controller.signal,
-          onState: (s) => {
-            if (s === "closed" && streams.current.get(id) === controller) streams.current.delete(id);
-          },
-        },
-      );
-    }
-  }, [key, set]);
+    const controller = new AbortController();
+    watchEnvironments(
+      (env) => {
+        if (!current.current.loaded) return;
+        set((page = { items: [] }) => applyEvent(page, env, current.current.filters));
+      },
+      { signal: controller.signal },
+    );
+    return () => controller.abort();
+  }, [set]);
 
+  const listed = !!focusId && !!list.data?.items.some((e) => e.envId === focusId);
+  const focused = useRef(onFocused);
+  focused.current = onFocused;
   useEffect(() => {
-    const all = streams.current;
-    return () => {
-      for (const controller of all.values()) controller.abort();
-      all.clear();
-    };
-  }, []);
-
-  useEffect(() => {
-    const timer = setInterval(() => document.visibilityState === "visible" && reload(), 20_000);
-    const onFocus = () => reload();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [reload]);
+    if (!focusId || listed) return;
+    const controller = new AbortController();
+    watchEnvironment(focusId, (env) => focused.current(env), { signal: controller.signal });
+    return () => controller.abort();
+  }, [focusId, listed]);
 }
 
 export function EnvironmentsPage({ envId }: { envId?: string }) {
-  const list = useResource(() => api.environments.list(), []);
   const { query } = useLocation();
+  const deletedView = query.get("view") === "deleted";
+
+  return (
+    <div className="page">
+      <PageHeader
+        title="Environments"
+        description="Each one is a container on a provider's cluster with your agents, MCP servers and repo set up. It keeps running after you disconnect and stops on its own when idle."
+        actions={
+          <Button variant="primary" icon="plus" onClick={() => (deletedView ? navigate("/environments?new=1") : setQuery({ new: "1" }, { replace: false }))}>
+            New environment
+          </Button>
+        }
+      />
+      <Tabs
+        label="Environments"
+        value={deletedView ? "deleted" : "live"}
+        tabs={[
+          { value: "live", label: "Environments" },
+          { value: "deleted", label: "Recently deleted" },
+        ]}
+        onChange={(view) => navigate(view === "deleted" ? "/environments?view=deleted" : "/environments")}
+      />
+      {deletedView ? <DeletedEnvironments /> : <LiveEnvironments envId={envId} />}
+    </div>
+  );
+}
+
+function LiveEnvironments({ envId }: { envId: string | undefined }) {
+  const { query } = useLocation();
+  const filters = filtersFrom(query);
+  const search = query.size ? `?${query}` : "";
+  const [connectId, onConnect] = useState<string>();
+  const filterKey = JSON.stringify(listQuery(filters));
+  const list = useResource<EnvPage>(() => api.environments.list(listQuery(filters)), [filterKey]);
+  const [more, setMore] = useState<"loading" | unknown>();
   const toast = useToast();
   const [confirm, confirmDialog] = useConfirm();
-  const [connectId, setConnectId] = useState<string>();
   const [busy, setBusy] = useState<Record<string, string>>({});
+  const [focused, setFocused] = useState<Environment>();
   const now = useNow(30_000);
-  useLiveEnvironments(list, envId);
+  useLiveEnvironments(list, filters, envId, setFocused);
+  const templates = useResource(() => api.templates.list(), []);
+  const providers = useResource(() => api.providers.list(), []);
 
-  const newOpen = query.get("new") === "1";
-  const items = list.data ?? [];
-  const selected = envId ? items.find((e) => e.envId === envId) : undefined;
+  const items = list.data?.items ?? [];
+  const selected = envId ? (items.find((e) => e.envId === envId) ?? (focused?.envId === envId ? focused : undefined)) : undefined;
+  const filtered = hasFilters(filters);
+  const options = (known: string[] | undefined, seen: (string | undefined)[], chosen: string) =>
+    [...new Set([...(known ?? []), ...seen.filter((v): v is string => !!v), ...(chosen ? [chosen] : [])])].sort();
+  const templateOptions = options(templates.data?.map((t) => t.ref), items.map((e) => e.template), filters.template);
+  const providerOptions = options(providers.data?.map((p) => p.name), items.map((e) => e.provider), filters.provider);
 
+  const loadMore = async () => {
+    const cursor = list.data?.nextCursor;
+    if (!cursor) return;
+    setMore("loading");
+    try {
+      const page = await api.environments.list({ ...listQuery(filters), cursor });
+      list.set((current = { items: [] }) => {
+        const have = new Set(current.items.map((e) => e.envId));
+        return { items: [...current.items, ...page.items.filter((e) => !have.has(e.envId))], nextCursor: page.nextCursor };
+      });
+      setMore(undefined);
+    } catch (error) {
+      setMore(error);
+    }
+  };
+
+  const replace = (env: Environment, next: Environment) => list.set((page = { items: [] }) => ({ ...page, items: page.items.map((e) => (e.envId === env.envId ? next : e)) }));
   const act = async (env: Environment, action: "start" | "stop" | "delete") => {
     if (action === "delete") {
       const ok = await confirm(
         `Delete ${env.envId}?`,
         <p>
-          The environment and its disk are removed. Anything not pushed from <code>{"/workspace"}</code> is lost. This can't be undone.
+          The environment and its disk are removed. Anything not pushed from <code>{"/workspace"}</code> is lost. It stays under Recently deleted, where you can recreate it from the same spec.
         </p>,
       );
       if (!ok) return;
@@ -116,12 +152,11 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
     try {
       if (action === "delete") {
         await api.environments.remove(env.envId);
-        list.set((all = []) => all.map((e) => (e.envId === env.envId ? { ...e, state: "stopping", phase: "deleting" } : e)));
+        replace(env, { ...env, state: "stopping", phase: "deleting" });
         toast.ok(`Deleting ${env.envId}`);
         if (envId === env.envId) navigate("/environments");
       } else {
-        const next = action === "start" ? await api.environments.start(env.envId) : await api.environments.stop(env.envId);
-        list.set((all = []) => all.map((e) => (e.envId === env.envId ? next : e)));
+        replace(env, action === "start" ? await api.environments.start(env.envId) : await api.environments.stop(env.envId));
       }
     } catch (error) {
       toast.error(error);
@@ -134,20 +169,23 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
   };
 
   return (
-    <div className="page">
-      <PageHeader
-        title="Environments"
-        description="Each one is a container on a provider's cluster with your agents, MCP servers and repo set up. It keeps running after you disconnect and stops on its own when idle."
-        actions={
-          <Button variant="primary" icon="plus" onClick={() => setQuery({ new: "1" }, { replace: false })}>
-            New environment
-          </Button>
-        }
-      />
+    <>
+      <FilterBar filters={filters} templates={templateOptions} providers={providerOptions} />
       {list.error !== undefined && !list.data ? (
         <ErrorState error={list.error} onRetry={list.reload} />
       ) : !list.data ? (
         <Loading label="Loading environments" />
+      ) : items.length === 0 && filtered ? (
+        <Empty
+          title="No environments match these filters"
+          action={
+            <Button size="sm" onClick={() => navigate("/environments")}>
+              Clear filters
+            </Button>
+          }
+        >
+          <p>Search looks at IDs, labels and templates.</p>
+        </Empty>
       ) : items.length === 0 ? (
         <Empty
           title="No environments"
@@ -165,99 +203,184 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
           </p>
         </Empty>
       ) : (
-        <div className="table-wrap">
-          <table className="table env-table">
-            <thead>
-              <tr>
-                <th scope="col">Environment</th>
-                <th scope="col" className="hide-sm">
-                  State
-                </th>
-                <th scope="col" className="hide-sm">
-                  Template and provider
-                </th>
-                <th scope="col" className="hide-lg">
-                  Created
-                </th>
-                <th scope="col" className="hide-xl">
-                  Last active
-                </th>
-                <th scope="col">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((env) => (
-                <tr key={env.envId} className={env.envId === envId ? "selected" : undefined}>
-                  <td>
-                    <Link href={`/environments/${encodeURIComponent(env.envId)}`} className="env-name">
-                      {env.envId}
-                    </Link>
-                    {Object.keys(env.labels).length > 0 && (
-                      <div className="env-sub">
-                        {Object.entries(env.labels)
-                          .slice(0, 2)
-                          .map(([k, v]) => (
-                            <span key={k} className="label-chip" title={`${k}=${v}`}>
-                              {k}={v}
-                            </span>
-                          ))}
-                      </div>
-                    )}
-                    <div className="env-meta">
-                      <StateBadge state={env.state} phase={env.phase} /> · <span className="mono">{env.template ?? "no template"}</span> · {env.provider} · <span className="nowrap">{relativeTime(env.lastActiveAt, now)}</span>
-                    </div>
-                    <div className="show-sm">
-                      <EnvProblem env={env} />
-                    </div>
-                  </td>
-                  <td className="hide-sm state-cell">
-                    <StateBadge state={env.state} phase={env.phase} /> <HealthBadges env={env} code={false} />
-                    <EnvProblem env={env} />
-                  </td>
-                  <td className="hide-sm nowrap">
-                    {env.template ? <span className="mono small">{env.template}</span> : <span className="muted">no template</span>}
-                    <div className="cell-sub">
-                      {env.provider}
-                      <span className="only-xl"> · active {relativeTime(env.lastActiveAt, now)}</span>
-                    </div>
-                  </td>
-                  <td className="hide-lg nowrap" title={absoluteTime(env.createdAt)}>
-                    {relativeTime(env.createdAt, now)}
-                  </td>
-                  <td className="hide-xl nowrap" title={`Last active ${absoluteTime(env.lastActiveAt)}; created ${absoluteTime(env.createdAt)}`}>
-                    {relativeTime(env.lastActiveAt, now)}
-                  </td>
-                  <td className="row-actions">
-                    <EnvActions env={env} busy={busy[env.envId]} onAction={(a) => act(env, a)} onConnect={() => setConnectId(env.envId)} />
-                  </td>
+        <>
+          <div className="table-wrap">
+            <table className="table env-table">
+              <thead>
+                <tr>
+                  <th scope="col">Environment</th>
+                  <th scope="col" className="hide-sm">
+                    State
+                  </th>
+                  <th scope="col" className="hide-sm">
+                    Template and provider
+                  </th>
+                  <th scope="col" className="hide-lg">
+                    Created
+                  </th>
+                  <th scope="col" className="hide-xl">
+                    Last active
+                  </th>
+                  <th scope="col">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {items.map((env) => (
+                  <tr key={env.envId} className={env.envId === envId ? "selected" : undefined}>
+                    <td>
+                      <Link href={`/environments/${encodeURIComponent(env.envId)}${search}`} className="env-name">
+                        {env.envId}
+                      </Link>
+                      {Object.keys(env.labels).length > 0 && (
+                        <div className="env-sub">
+                          {Object.entries(env.labels)
+                            .slice(0, 2)
+                            .map(([k, v]) => (
+                              <span key={k} className="label-chip" title={`${k}=${v}`}>
+                                {k}={v}
+                              </span>
+                            ))}
+                        </div>
+                      )}
+                      <div className="env-meta">
+                        <StateBadge state={env.state} phase={env.phase} /> · <span className="mono">{env.template ?? "no template"}</span> · {env.provider} · <span className="nowrap">{relativeTime(env.lastActiveAt, now)}</span>
+                      </div>
+                      <div className="show-sm">
+                        <EnvProgress env={env} />
+                        <EnvProblem env={env} />
+                      </div>
+                    </td>
+                    <td className="hide-sm state-cell">
+                      <StateBadge state={env.state} phase={env.phase} /> <HealthBadges env={env} code={false} />
+                      <EnvProgress env={env} />
+                      <EnvProblem env={env} />
+                    </td>
+                    <td className="hide-sm nowrap">
+                      {env.template ? <span className="mono small">{env.template}</span> : <span className="muted">no template</span>}
+                      <div className="cell-sub">
+                        {env.provider}
+                        <span className="only-xl"> · active {relativeTime(env.lastActiveAt, now)}</span>
+                      </div>
+                    </td>
+                    <td className="hide-lg nowrap" title={absoluteTime(env.createdAt)}>
+                      {relativeTime(env.createdAt, now)}
+                    </td>
+                    <td className="hide-xl nowrap" title={`Last active ${absoluteTime(env.lastActiveAt)}; created ${absoluteTime(env.createdAt)}`}>
+                      {relativeTime(env.lastActiveAt, now)}
+                    </td>
+                    <td className="row-actions">
+                      <RowActions env={env} busy={busy[env.envId]} onAction={(a) => act(env, a)} onConnect={() => onConnect(env.envId)} onOpen={() => navigate(`/environments/${encodeURIComponent(env.envId)}${search}`)} toast={toast} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {list.data.nextCursor && (
+            <div className="load-more">
+              <Button busy={more === "loading"} onClick={loadMore}>
+                Load more
+              </Button>
+              <span className="muted small">{more !== undefined && more !== "loading" ? describeError(more) : `Showing ${items.length}`}</span>
+            </div>
+          )}
+        </>
       )}
       {confirmDialog}
       <NewEnvironmentDialog
-        open={newOpen}
+        open={query.get("new") === "1"}
         initialTemplate={query.get("template") ?? undefined}
         onClose={() => setQuery({ new: undefined, template: undefined })}
-        onCreated={(env) => list.set((all = []) => [env, ...all.filter((e) => e.envId !== env.envId)])}
+        onCreated={(env) => list.set((page = { items: [] }) => (page.items.some((e) => e.envId === env.envId) ? page : { ...page, items: [env, ...page.items] }))}
         onConnect={(id) => {
           setQuery({ new: undefined, template: undefined });
-          setConnectId(id);
+          onConnect(id);
         }}
       />
-      <ConnectDialog envId={connectId} onClose={() => setConnectId(undefined)} />
+      <ConnectDialog envId={connectId} onClose={() => onConnect(undefined)} />
       <EnvironmentDrawer
         envId={envId}
         live={selected}
-        onClose={() => navigate("/environments")}
+        onClose={() => navigate(`/environments${search}`)}
         onAction={(a) => selected && act(selected, a)}
-        onConnect={() => envId && setConnectId(envId)}
+        onConnect={() => envId && onConnect(envId)}
         busy={envId ? busy[envId] : undefined}
       />
+    </>
+  );
+}
+
+/** A text filter that commits to the URL shortly after typing stops, and follows the URL when it changes elsewhere. */
+function DraftInput({ value, onCommit, ...rest }: { value: string; onCommit: (value: string) => void } & Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange">) {
+  const [draft, setDraft] = useState(value);
+  const [synced, setSynced] = useState(value);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  if (value !== synced) {
+    setSynced(value);
+    setDraft(value);
+    clearTimeout(timer.current);
+  }
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return (
+    <input
+      {...rest}
+      value={draft}
+      onChange={(event) => {
+        const next = event.target.value;
+        setDraft(next);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => onCommit(next), 300);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter") return;
+        clearTimeout(timer.current);
+        onCommit(draft);
+      }}
+    />
+  );
+}
+
+function FilterBar({ filters, templates, providers }: { filters: EnvFilters; templates: string[]; providers: string[] }) {
+  return (
+    <div className="filter-bar" role="search" aria-label="Filter environments">
+      <Segmented label="State" value={filters.state} options={STATE_FILTERS} onChange={(state: StateFilter) => setQuery({ state: state || undefined })} />
+      <div className="search filter-search">
+        <Icon name="search" size={16} />
+        <DraftInput className="input" type="search" placeholder="Search IDs, labels, templates" aria-label="Search environments" value={filters.q} onCommit={(q) => setQuery({ q: q.trim() || undefined })} />
+      </div>
+      <Select aria-label="Template" value={filters.template} onChange={(e) => setQuery({ template: e.target.value || undefined })} className="filter-select">
+        <option value="">Any template</option>
+        {templates.map((t) => (
+          <option key={t} value={t}>
+            {t}
+          </option>
+        ))}
+      </Select>
+      <Select aria-label="Provider" value={filters.provider} onChange={(e) => setQuery({ provider: e.target.value || undefined })} className="filter-select">
+        <option value="">Any provider</option>
+        {providers.map((p) => (
+          <option key={p} value={p}>
+            {p}
+          </option>
+        ))}
+      </Select>
+      <DraftInput className="input mono filter-label" placeholder="label=value" aria-label="Label filter (key=value)" spellCheck={false} value={filters.label} onCommit={(label) => setQuery({ label: label.trim() || undefined })} />
+    </div>
+  );
+}
+
+/** Where a starting environment is, as a short static step line: no animation, it moves when the stream does. */
+function EnvProgress({ env }: { env: Environment }) {
+  const index = PROGRESS_STEPS.indexOf(env.state);
+  if (index === -1 || env.state === "ready") return null;
+  return (
+    <div className="env-progress" role="img" aria-label={`Step ${index + 1} of ${PROGRESS_STEPS.length}: ${env.state}${env.phase ? `, ${env.phase}` : ""}`}>
+      {PROGRESS_STEPS.map((step, i) => (
+        <span key={step} className={cx("env-progress-step", i < index && "done", i === index && "current")} />
+      ))}
+      {env.state === "pending" && <span className="env-progress-text">queued</span>}
     </div>
   );
 }
@@ -282,50 +405,242 @@ function EnvProblem({ env }: { env: Environment }) {
   );
 }
 
-function EnvActions({
+const canStart = (env: Environment) => env.state === "stopped" || env.state === "failed";
+const canStop = (env: Environment) => env.state === "ready" || env.state === "bootstrapping" || env.state === "provisioning" || env.state === "pending";
+
+/** The row's one primary action inline (Connect, Start or Retry); the rest in the overflow menu. */
+function RowActions({
   env,
   busy,
   onAction,
   onConnect,
-  compact = true,
+  onOpen,
+  toast,
 }: {
   env: Environment;
   busy: string | undefined;
   onAction: (a: "start" | "stop" | "delete") => void;
   onConnect: () => void;
-  compact?: boolean;
+  onOpen: () => void;
+  toast: ReturnType<typeof useToast>;
 }) {
-  const canStart = env.state === "stopped" || env.state === "failed";
-  const canStop = env.state === "ready" || env.state === "bootstrapping" || env.state === "provisioning" || env.state === "pending";
+  const menu: MenuAction[] = [
+    ...(canStop(env) ? [{ label: "Stop", onSelect: () => onAction("stop"), disabled: !!busy }] : []),
+    ...(canStart(env) ? [{ label: env.state === "failed" ? "Retry" : "Start", onSelect: () => onAction("start"), disabled: !!busy }] : []),
+    { label: "Copy ID", onSelect: () => void copyText(env.envId).then((ok) => ok && toast.ok(`Copied ${env.envId}`)) },
+    { label: "Open details", onSelect: onOpen },
+    { label: "Delete", onSelect: () => onAction("delete"), danger: true, disabled: env.state === "stopping" || !!busy },
+  ];
   return (
     <div className="actions">
       {env.state === "ready" && (
-        <Button size="sm" variant={compact ? "secondary" : "primary"} onClick={onConnect}>
+        <Button size="sm" onClick={onConnect}>
           Connect
         </Button>
       )}
-      {canStart && (
+      {canStart(env) && (
         <Button size="sm" busy={busy === "start"} onClick={() => onAction("start")}>
           {env.state === "failed" ? "Retry" : "Start"}
         </Button>
       )}
-      {canStop && (
-        <Button size="sm" variant="ghost" icon="stop" busy={busy === "stop"} onClick={() => onAction("stop")} aria-label={`Stop ${env.envId}`} title="Stop">
-          {compact ? undefined : "Stop"}
+      <OverflowMenu label={`Actions for ${env.envId}`} actions={menu} />
+    </div>
+  );
+}
+
+/** The drawer's actions, spelled out. */
+function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy: string | undefined; onAction: (a: "start" | "stop" | "delete") => void; onConnect: () => void }) {
+  return (
+    <div className="actions">
+      {env.state === "ready" && (
+        <Button size="sm" variant="primary" onClick={onConnect}>
+          Connect
         </Button>
       )}
-      <Button
-        size="sm"
-        variant="ghost"
-        icon="trash"
-        busy={busy === "delete"}
-        disabled={env.state === "stopping"}
-        onClick={() => onAction("delete")}
-        aria-label={`Delete ${env.envId}`}
-        title="Delete"
-      >
-        {compact ? undefined : "Delete"}
+      {canStart(env) && (
+        <Button size="sm" busy={busy === "start"} onClick={() => onAction("start")}>
+          {env.state === "failed" ? "Retry" : "Start"}
+        </Button>
+      )}
+      {canStop(env) && (
+        <Button size="sm" variant="ghost" icon="stop" busy={busy === "stop"} onClick={() => onAction("stop")}>
+          Stop
+        </Button>
+      )}
+      <Button size="sm" variant="ghost" icon="trash" busy={busy === "delete"} disabled={env.state === "stopping"} onClick={() => onAction("delete")}>
+        Delete
       </Button>
+    </div>
+  );
+}
+
+const deletedBy = (env: Environment, me: string | undefined) =>
+  env.deletedReason === "ttl" ? "Expired (ttl)" : env.deletedReason === "gone" ? "Gone from the provider" : env.deletedBy === me ? "You" : (env.deletedBy ?? "—");
+
+function DeletedEnvironments() {
+  const list = useResource(() => api.environments.deleted(), []);
+  const [more, setMore] = useState<"loading" | unknown>();
+  const [recreating, setRecreating] = useState<string>();
+  const [confirm, confirmDialog] = useConfirm();
+  const toast = useToast();
+  const now = useNow(60_000);
+  const me = loadSession()?.user.id;
+  const items = list.data?.items ?? [];
+
+  const loadMore = async () => {
+    const cursor = list.data?.nextCursor;
+    if (!cursor) return;
+    setMore("loading");
+    try {
+      const page = await api.environments.deleted({ cursor });
+      list.set((current = { items: [] }) => ({ items: [...current.items, ...page.items], nextCursor: page.nextCursor }));
+      setMore(undefined);
+    } catch (error) {
+      setMore(error);
+    }
+  };
+
+  const recreate = async (env: EnvironmentDetail) => {
+    const ok = await confirm(`Recreate ${env.envId}?`, <RecreateSummary env={env} />, "Recreate", "primary");
+    if (!ok) return;
+    setRecreating(env.envId);
+    try {
+      const created = await api.environments.recreate(env.envId);
+      toast.ok(`Recreated ${env.envId} as ${created.envId}`);
+      navigate(`/environments/${encodeURIComponent(created.envId)}`);
+    } catch (error) {
+      toast.error(error);
+    } finally {
+      setRecreating(undefined);
+    }
+  };
+
+  return (
+    <>
+      <p className="muted small">Deleted environments stay here for a while so you can recreate them from the same spec. Their disks are gone.</p>
+      {list.error !== undefined && !list.data ? (
+        <ErrorState error={list.error} onRetry={list.reload} />
+      ) : !list.data ? (
+        <Loading label="Loading recently deleted environments" />
+      ) : items.length === 0 ? (
+        <Empty title="Nothing deleted recently">
+          <p>Environments you delete, and ones removed after their ttl, show up here.</p>
+        </Empty>
+      ) : (
+        <>
+          <div className="table-wrap">
+            <table className="table env-table">
+              <thead>
+                <tr>
+                  <th scope="col">Environment</th>
+                  <th scope="col" className="hide-sm">
+                    Template and provider
+                  </th>
+                  <th scope="col" className="hide-sm">
+                    Deleted
+                  </th>
+                  <th scope="col">
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((env) => (
+                  <tr key={env.envId}>
+                    <td>
+                      <span className="env-name">{env.envId}</span>
+                      {Object.keys(env.labels).length > 0 && (
+                        <div className="env-sub">
+                          {Object.entries(env.labels)
+                            .slice(0, 2)
+                            .map(([k, v]) => (
+                              <span key={k} className="label-chip" title={`${k}=${v}`}>
+                                {k}={v}
+                              </span>
+                            ))}
+                        </div>
+                      )}
+                      <div className="env-meta">
+                        <span className="mono">{env.template ?? "no template"}</span> · {env.provider} · deleted {relativeTime(env.deletedAt, now)} · {deletedBy(env, me)}
+                      </div>
+                    </td>
+                    <td className="hide-sm nowrap">
+                      {env.template ? <span className="mono small">{env.template}</span> : <span className="muted">no template</span>}
+                      <div className="cell-sub">{env.provider}</div>
+                    </td>
+                    <td className="hide-sm nowrap">
+                      <span title={absoluteTime(env.deletedAt)}>{relativeTime(env.deletedAt, now)}</span>
+                      <div className="cell-sub">{deletedBy(env, me)}</div>
+                    </td>
+                    <td className="row-actions">
+                      <div className="actions">
+                        <Button size="sm" busy={recreating === env.envId} disabled={recreating !== undefined || env.owner !== me} onClick={() => recreate(env)}>
+                          Recreate
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {list.data.nextCursor && (
+            <div className="load-more">
+              <Button busy={more === "loading"} onClick={loadMore}>
+                Load more
+              </Button>
+              {more !== undefined && more !== "loading" && <span className="muted small">{describeError(more)}</span>}
+            </div>
+          )}
+        </>
+      )}
+      {confirmDialog}
+    </>
+  );
+}
+
+/** What recreating brings back, so the confirmation is specific. */
+function RecreateSummary({ env }: { env: EnvironmentDetail }) {
+  const spec = env.spec as { image?: string; customizations?: { hangar?: { repo?: { url: string; ref?: string } } } } | undefined;
+  const repo = spec?.customizations?.hangar?.repo;
+  return (
+    <div className="stack-sm">
+      <p>A new environment, with a new ID, from the spec this one was created with. Policy and your secrets are applied as they are today; the workspace starts fresh.</p>
+      <dl className="facts">
+        <dt>Template</dt>
+        <dd className="mono">{env.template ?? "—"}</dd>
+        <dt>Provider</dt>
+        <dd>{env.provider}</dd>
+        {spec?.image && (
+          <>
+            <dt>Image</dt>
+            <dd className="mono small">{spec.image}</dd>
+          </>
+        )}
+        {repo && (
+          <>
+            <dt>Repo</dt>
+            <dd className="mono small">
+              {repo.url}
+              {repo.ref ? `@${repo.ref}` : ""}
+            </dd>
+          </>
+        )}
+        <dt>Runtimes</dt>
+        <dd className="mono small">{env.runtimes.length ? env.runtimes.map((r) => (r.version ? `${r.name}@${r.version}` : r.name)).join(", ") : "none"}</dd>
+        <dt>Labels</dt>
+        <dd>
+          {Object.keys(env.labels).length ? (
+            Object.entries(env.labels).map(([k, v]) => (
+              <span key={k} className="label-chip">
+                {k}={v}
+              </span>
+            ))
+          ) : (
+            <span className="muted">none</span>
+          )}
+        </dd>
+      </dl>
     </div>
   );
 }
@@ -364,7 +679,7 @@ function EnvironmentDrawer({
           <div className="drawer-status" aria-live="polite">
             <StateBadge state={env.state} phase={env.phase} />
             <HealthBadges env={env} />
-            <EnvActions env={env} busy={busy} onAction={onAction} onConnect={onConnect} compact={false} />
+            <EnvActions env={env} busy={busy} onAction={onAction} onConnect={onConnect} />
           </div>
           <RecoveryBanner env={env} />
           {env.state === "failed" && !env.recovery?.gaveUp && <FailureCallout env={env} />}

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,12 +8,14 @@ import { main } from "./cli.ts";
 import { artifactoryClient } from "./client.ts";
 import { pkgEnv, pkgPaths, type PkgConfig, type PkgCredentials } from "./config.ts";
 import { parseOsRelease } from "./distro.ts";
+import { doctor } from "./doctor.ts";
 import { configure, placeholderValues, preparePackages } from "./environment.ts";
-import { editDistance, findPackage, pypiVersions, type FindContext } from "./find.ts";
+import { editDistance, findPackage, mavenMetadata, pypiVersions, type FindContext } from "./find.ts";
+import { aptListName, installFromRepo, parseInstallArgs, releaseFields, type InstallContext } from "./install.ts";
 import { handleMessage } from "./mcp.ts";
 import { installCa, setup } from "./setup.ts";
 import { checkOsCommand, installSudo, osPackagesState } from "./sudo.ts";
-import { dockerConfig, netrc, npmrc, pipConf, setIni, uvToml } from "./writers.ts";
+import { dockerConfig, mavenOverrides, netrc, npmrc, pipConf, setIni, uvToml } from "./writers.ts";
 
 const temp = (prefix = "hangar-pkg-") => mkdtempSync(join(tmpdir(), prefix));
 const alice: PkgCredentials = { url: "", username: "alice", token: "alice-token" };
@@ -57,6 +59,8 @@ function sysRoot(osRelease: string, binaries: string[] = []): string {
 }
 const BOOKWORM = 'PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\nID=debian\nVERSION_ID="12"\nVERSION_CODENAME=bookworm\n';
 const ROCKY = 'NAME="Rocky Linux"\nID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="9.4"\n';
+
+const doctorReport = (config: PkgConfig, paths: ReturnType<typeof pkgPaths>) => doctor(config, paths, alice, artifactoryClient({ url: fake.url, credentials: alice }), { sysRoot: temp() });
 
 const ctx = (credentials: PkgCredentials | undefined, config = configFor(temp()), osDefault?: string): FindContext => ({
   client: artifactoryClient({ url: fake.url, credentials }),
@@ -107,6 +111,7 @@ describe("find_package", () => {
 
     const docker = await findPackage(ctx(alice), "docker", "acme/builder", "1.1");
     expect(docker.found).toMatchObject([{ repo: "docker-team", versions: ["1.0", "1.1"], commands: ["docker pull artifactory.test/docker-team/acme/builder:1.1"] }]);
+    expect((await findPackage(ctx(alice), "docker", "acme/buildr")).closeMatches).toEqual(["acme/builder"]);
     const all = await findPackage(ctx(alice), "docker", "acme/builder");
     expect(all.found.map((l) => `${l.repo}:${l.versions.join(",")}`)).toEqual(["docker-official:1.0", "docker-team:1.0,1.1"]);
   });
@@ -115,11 +120,55 @@ describe("find_package", () => {
     const apt = await findPackage(ctx(alice, undefined, "debian-bookworm"), "apt", "jq");
     expect(apt.found).toMatchObject([{ repo: "debian-bookworm", default: true, versions: ["1.6-2.1"], commands: ["sudo apt-get install jq"] }]);
     const elsewhere = await findPackage(ctx(alice, undefined, "debian-bookworm"), "apt", "ripgrep");
-    expect(elsewhere.found).toMatchObject([{ repo: "debian-team", commands: [], note: expect.stringContaining("not this environment's apt source (debian-bookworm)") }]);
+    expect(elsewhere.found).toMatchObject([{ repo: "debian-team", commands: ["sudo hangar-pkg install apt ripgrep --repo debian-team"], note: expect.stringContaining("not this environment's apt source (debian-bookworm)") }]);
     const rpm = await findPackage(ctx(alice, undefined, "rhel9-baseos"), "rpm", "ripgrep", "13.0.0");
-    expect(rpm.found).toMatchObject([{ repo: "rocky9-extra", commands: [`sudo dnf install --repofrompath=rocky9-extra,${fake.url}/rocky9-extra ripgrep-13.0.0`] }]);
-    const denied = await findPackage(ctx(alice, configFor(temp(), { osPackages: { state: "unavailable", reason: "not available here", sudo: "" } }), "debian-bookworm"), "apt", "jq");
+    expect(rpm.found).toMatchObject([{ repo: "rocky9-extra", commands: ["sudo hangar-pkg install rpm ripgrep-13.0.0 --repo rocky9-extra"] }]);
+    const unavailable = configFor(temp(), { osPackages: { state: "unavailable", reason: "not available here", sudo: "" } });
+    const denied = await findPackage(ctx(alice, unavailable, "debian-bookworm"), "apt", "jq");
     expect(denied.found[0]).toMatchObject({ commands: ["apt-get install jq"], note: "OS packages not available here" });
+    expect((await findPackage(ctx(alice, unavailable, "debian-bookworm"), "apt", "ripgrep")).found[0]).toMatchObject({ commands: [], note: expect.stringContaining("and OS packages not available here") });
+  });
+
+  it("finds maven artifacts through maven-metadata.xml, with pom and Gradle snippets and a dependency:get that works outside the default", async () => {
+    const found = await findPackage(ctx(alice), "maven", "org.slf4j:slf4j-api");
+    expect(found.found).toEqual([
+      {
+        repo: "maven-official",
+        type: "VIRTUAL",
+        default: true,
+        versions: ["2.0.9", "2.0.13"],
+        commands: ["mvn dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.13"],
+        snippets: ["<dependency>\n  <groupId>org.slf4j</groupId>\n  <artifactId>slf4j-api</artifactId>\n  <version>2.0.13</version>\n</dependency>", 'implementation("org.slf4j:slf4j-api:2.0.13")'],
+      },
+    ]);
+    const team = await findPackage(ctx(alice), "maven", "com.acme:widgets", "1.0.0");
+    expect(team.found[0]).toMatchObject({
+      repo: "maven-team",
+      commands: [`mvn dependency:get -Dartifact=com.acme:widgets:1.0.0 -DremoteRepositories=hangar-extra::default::${fake.url}/maven-team`],
+      snippets: expect.arrayContaining([`<repository>\n  <id>hangar-extra</id>\n  <url>${fake.url}/maven-team</url>\n</repository>`]),
+    });
+    // Without a version: maven's release, never a snapshot.
+    expect((await findPackage(ctx(alice), "maven", "com.acme:widgets")).found[0]!.commands[0]).toContain("-Dartifact=com.acme:widgets:1.1.0 ");
+    expect((await findPackage(ctx(undefined), "maven", "com.acme:widgets")).skipped).toEqual([{ repo: "maven-team", reason: "no read access (HTTP 401)" }]);
+    expect((await findPackage(ctx(alice), "maven", "com.acme:widgts")).closeMatches).toEqual(["com.acme:widgets"]);
+    expect((await findPackage(ctx(alice), "maven", "slf4j-api")).summary).toMatch(/^maven packages are named group:artifact/);
+    expect(mavenMetadata("<metadata><versioning><release>2</release><versions><version>1</version><version>2</version></versions></versioning></metadata>")).toEqual({ versions: ["1", "2"], release: "2" });
+  });
+
+  it("finds go modules through GOPROXY, case-encoded, with go get pointed at the repository that has it", async () => {
+    expect((await findPackage(ctx(alice), "go", "github.com/acme/kit")).found).toMatchObject([{ repo: "go-official", default: true, versions: ["v1.0.0", "v1.2.0"], commands: ["go get github.com/acme/kit@v1.2.0"] }]);
+    const team = await findPackage(ctx(alice), "go", "github.com/Acme/Widgets", "0.1.0");
+    expect(team).toMatchObject({ version: "v0.1.0", summary: "github.com/Acme/Widgets v0.1.0 is not in the default repository go-official; found in go-team" });
+    expect(team.found[0]!.commands).toEqual([`GOPROXY=${fake.url}/api/go/go-official,${fake.url}/api/go/go-team go get github.com/Acme/Widgets@v0.1.0`]);
+    expect(fake.requests.map((r) => r.path)).toContain("/artifactory/api/go/go-team/github.com/!acme/!widgets/@v/list");
+    expect((await findPackage(ctx(alice), "go", "github.com/acme/kit", "v9.9.9")).found).toEqual([]);
+    expect((await findPackage(ctx(alice), "go", "github.com/Acme/Widgts")).closeMatches).toEqual(["github.com/Acme/Widgets"]);
+  });
+
+  it("never suggests a dist-tag or tag the repository doesn't have", async () => {
+    expect((await findPackage(ctx(alice), "npm", "left-pad")).found[0]!.commands).toEqual(["npm install left-pad"]);
+    expect((await findPackage(ctx(alice), "npm", "@acme/preview")).found[0]!.commands).toEqual([`npm install @acme/preview@0.9.0 --registry ${fake.url}/api/npm/npm-internal/`]);
+    expect((await findPackage(ctx(alice), "docker", "library/python")).found[0]!.commands).toEqual(["docker pull artifactory.test/docker-official/library/python:3.12"]);
   });
 
   it("uses a template's default repository when it overrides the operator's", async () => {
@@ -211,6 +260,27 @@ describe("tool configs", () => {
     expect(denied!.message).toMatch(/^OS packages: not available here: this environment does not start as root/);
   });
 
+  it("keeps Maven's own merge of the user's settings.xml, and doctor names what in it takes over from Hangar's", async () => {
+    const home = temp();
+    const paths = pkgPaths(join(temp(), "pkg"));
+    const config = configFor(home);
+    await setup("maven", { config, paths, credentials: alice, isRoot: false });
+    const settings = readFileSync(paths.maven, "utf8");
+    expect(settings).toContain("<mirrorOf>*,!hangar-extra</mirrorOf>");
+    expect(settings).toContain("<id>hangar-extra</id>\n      <username>alice</username>\n      <password>alice-token</password>");
+    const mavenRow = async () => (await doctorReport(config, paths)).ecosystems.find((row) => row.ecosystem === "maven");
+    expect(await mavenRow()).toMatchObject({ state: "ok" });
+
+    mkdirSync(join(home, ".m2"));
+    writeFileSync(
+      join(home, ".m2", "settings.xml"),
+      "<settings><!-- <mirror><id>old</id><mirrorOf>*</mirrorOf></mirror> --><mirrors><mirror><id>corp</id><mirrorOf>central</mirrorOf><url>https://nexus.corp/</url></mirror><mirror><id>snap</id><mirrorOf>snapshots</mirrorOf></mirror></mirrors><servers><server><id>hangar</id><username>me</username></server></servers></settings>",
+    );
+    expect(await mavenRow()).toMatchObject({ state: "overridden", detail: expect.stringContaining("mirror corp (mirrorOf central) is used instead of Hangar's; a <server> with id hangar replaces Hangar's Artifactory credential"), fix: expect.stringContaining(".m2/settings.xml") });
+    expect(mavenOverrides("<settings><mirrors><mirror><id>x</id><mirrorOf>external:*,!foo</mirrorOf></mirror></mirrors></settings>")).toEqual(["mirror x (mirrorOf external:*,!foo) is used instead of Hangar's"]);
+    expect(mavenOverrides("<settings><profiles/></settings>")).toEqual([]);
+  });
+
   it("doctor reports each ecosystem's state and the fix", async () => {
     const home = temp();
     const paths = pkgPaths(join(temp(), "pkg"));
@@ -231,6 +301,106 @@ describe("tool configs", () => {
     const report = JSON.parse(out.at(-1)!);
     expect(report.ecosystems.find((r: { ecosystem: string }) => r.ecosystem === "pypi")).toMatchObject({ state: "ok" });
     expect(report.artifactory).toMatchObject({ reachable: true });
+  });
+});
+
+describe("hangar-pkg install from another repository", () => {
+  const installCtx = (root: string, run: InstallContext["run"], extra: Partial<InstallContext> = {}): InstallContext => ({
+    config: configFor(temp()),
+    paths: pkgPaths(join(temp(), "pkg")),
+    credentials: alice,
+    client: artifactoryClient({ url: fake.url, credentials: alice }),
+    isRoot: true,
+    sysRoot: root,
+    run,
+    ...extra,
+  });
+  const lists = (root: string) => join(root, "var/lib/apt/lists");
+  /** What apt-get update leaves behind: the source's Release under apt's own file name. */
+  const fakeUpdate = (root: string, repo: string, release: string) => {
+    mkdirSync(lists(root), { recursive: true });
+    writeFileSync(join(lists(root), `${aptListName(`${fake.url}/${repo}/dists/bookworm/`)}InRelease`), release);
+  };
+  const leftovers = (root: string) => ["etc/apt/sources.list.d", "etc/apt/preferences.d", "etc/apt/auth.conf.d", "etc/yum.repos.d"].flatMap((dir) => (existsSync(join(root, dir)) ? readdirSync(join(root, dir)) : []));
+
+  const TEAM_RELEASE = "Origin: Artifactory\nLabel: Artifactory\nSuite: bookworm\nCodename: bookworm\n";
+  /** Records each package manager run with the files Hangar has written at that moment; `update` fetches debian-team's Release. */
+  const recorder = (root: string) => {
+    const calls: { argv: string[]; files: Record<string, string> }[] = [];
+    const mask = (text: string) => text.replace(root, "").replace(String(process.pid), "PID");
+    const run = (argv: string[]) => {
+      const dirs = ["etc/apt/sources.list.d", "etc/apt/preferences.d", "etc/apt/auth.conf.d"].filter((dir) => existsSync(join(root, dir)));
+      calls.push({ argv: argv.map(mask), files: Object.fromEntries(dirs.flatMap((dir) => readdirSync(join(root, dir)).map((f) => [mask(`${dir}/${f}`), readFileSync(join(root, dir, f), "utf8")]))) });
+      if (argv.at(-1) === "update") fakeUpdate(root, "debian-team", TEAM_RELEASE);
+      return 0;
+    };
+    return { calls, run };
+  };
+
+  it("adds the apt source for one install, updates only it, pins it to the packages named, and removes it", async () => {
+    const root = sysRoot(BOOKWORM, ["usr/bin/apt-get"]);
+    fakeUpdate(root, "debian-bookworm", "Origin: Debian\nLabel: Debian\nSuite: bookworm\nCodename: bookworm\n");
+    const { calls, run } = recorder(root);
+    const result = await installFromRepo("apt", ["ripgrep=13.0.0-4", "-y", "--repo", "debian-team"], installCtx(root, run));
+    expect(result).toEqual({ code: 0, message: "installed ripgrep=13.0.0-4 from debian-team" });
+    expect(calls.map((c) => c.argv)).toEqual([
+      ["/usr/bin/apt-get", "-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/hangar-extra-PID.sources", "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0", "update"],
+      ["/usr/bin/apt-get", "-y", "install", "ripgrep=13.0.0-4"],
+    ]);
+    expect(calls[0]!.files["etc/apt/sources.list.d/hangar-extra-PID.sources"]).toBe(`# Written by hangar-pkg: debian-team for one hangar-pkg install, then removed.\nTypes: deb\nURIs: ${fake.url}/debian-team\nSuites: bookworm\nComponents: main\n`);
+    expect(calls[0]!.files["etc/apt/auth.conf.d/hangar-extra-PID.conf"]).toBe(`machine ${new URL(fake.url).host} login alice password alice-token\n`);
+    expect(calls[1]!.files["etc/apt/preferences.d/hangar-extra-PID.pref"]).toBe(
+      "# Written by hangar-pkg install for one install, then removed.\nPackage: ripgrep\nPin: release o=Artifactory,l=Artifactory,a=bookworm,n=bookworm\nPin-Priority: 990\n\nPackage: *\nPin: release o=Artifactory,l=Artifactory,a=bookworm,n=bookworm\nPin-Priority: -1\n",
+    );
+    expect(leftovers(root)).toEqual([]);
+
+    // A source apt can't tell apart from this one: no pin could limit it, so nothing is installed.
+    const twin = sysRoot(BOOKWORM, ["usr/bin/apt-get"]);
+    fakeUpdate(twin, "debian-other", TEAM_RELEASE);
+    const twinRun = recorder(twin);
+    const refused = await installFromRepo("apt", ["ripgrep", "--repo=debian-team"], installCtx(twin, twinRun.run));
+    expect(refused).toMatchObject({ code: 1, message: expect.stringContaining("indistinguishable from another source's") });
+    expect(twinRun.calls.map((c) => c.argv.at(-1))).toEqual(["update"]);
+    expect(leftovers(twin)).toEqual([]);
+  });
+
+  it("adds an rpm repository with the credential for one install, limited by includepkgs, and removes it", async () => {
+    const root = sysRoot(ROCKY, ["usr/bin/dnf"]);
+    let repoFile = "";
+    const argvs: string[][] = [];
+    const result = await installFromRepo("rpm", ["ripgrep-13.0.0", "--repo", "rocky9-extra", "-y"], installCtx(root, (argv) => {
+      argvs.push(argv);
+      repoFile = readFileSync(join(root, "etc/yum.repos.d", readdirSync(join(root, "etc/yum.repos.d"))[0]!), "utf8");
+      return 0;
+    }));
+    expect(result.code).toBe(0);
+    expect(argvs).toEqual([["/usr/bin/dnf", "-y", "install", "--enablerepo=hangar-extra-rocky9-extra", "ripgrep-13.0.0"]]);
+    expect(repoFile).toBe(
+      `# Written by hangar-pkg install for one install, then removed: only ripgrep-13.0.0 may come from rocky9-extra.\n[hangar-extra-rocky9-extra]\nname=Artifactory rocky9-extra (hangar-pkg install)\nbaseurl=${fake.url}/rocky9-extra\nenabled=0\nincludepkgs=ripgrep-13.0.0\ngpgcheck=1\nusername=alice\npassword=alice-token\n`,
+    );
+    expect(leftovers(root)).toEqual([]);
+  });
+
+  it("refuses options, files, other repositories and callers the policy doesn't allow", async () => {
+    const root = sysRoot(BOOKWORM, ["usr/bin/apt-get"]);
+    const never = () => {
+      throw new Error("ran a package manager");
+    };
+    for (const args of [["-o", "Dpkg::Pre-Invoke::=id", "jq", "--repo", "debian-team"], ["./evil.deb", "--repo", "debian-team"], ["jq", "--repo", "../x"], ["jq"]]) {
+      expect(parseInstallArgs("apt", args)).toHaveProperty("refused");
+      expect((await installFromRepo("apt", args, installCtx(root, never))).code).toBe(2);
+    }
+    expect(await installFromRepo("apt", ["jq", "--repo", "rocky9-extra"], installCtx(root, never))).toEqual({ code: 1, message: "rocky9-extra is not a debian repository in Artifactory (hangar-pkg repos apt lists them)" });
+    expect((await installFromRepo("apt", ["jq", "--repo", "debian-team"], installCtx(root, never, { isRoot: false }))).message).toBe("needs root: run `sudo hangar-pkg install apt jq --repo debian-team`");
+    const denied = installCtx(root, never);
+    denied.config.osPackages = { state: "denied", reason: "not allowed by policy here", sudo: "" };
+    expect((await installFromRepo("apt", ["jq", "--repo", "debian-team"], denied)).message).toBe("OS packages not allowed by policy here");
+    expect(leftovers(root)).toEqual([]);
+  });
+
+  it("names apt's list files and reads Release fields as apt does", () => {
+    expect(aptListName("https://artifactory.test:8443/artifactory/debian_team/dists/bookworm/")).toBe("artifactory.test:8443_artifactory_debian%5fteam_dists_bookworm_");
+    expect(releaseFields("-----BEGIN PGP SIGNED MESSAGE-----\nOrigin: Docker CE\nLabel: Debian-Security\nSuite: stable\nCodename: bookworm\n")).toEqual({ l: "Debian-Security", a: "stable", n: "bookworm" });
   });
 });
 
@@ -272,7 +442,7 @@ describe("environment setup", () => {
     expect(existsSync(join(root, "etc/sudoers.d/hangar"))).toBe(false);
     expect(installSudo({ ...opts, allowed: true, isRoot: true })).toEqual([join(root, "etc/sudoers.d/hangar"), join(root, "usr/local/sbin/hangar-pkg"), join(root, "usr/local/sbin/apt-get")]);
     expect(readFileSync(join(root, "etc/sudoers.d/hangar"), "utf8")).toBe(
-      '# Written by hangar-init: policy allows OS packages, through Hangar\'s checked wrappers only.\nDefaults:dev secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\ndev ALL=(root) NOPASSWD: /usr/local/sbin/apt-get, /usr/local/sbin/hangar-pkg setup apt\n',
+      '# Written by hangar-init: policy allows OS packages, through Hangar\'s checked wrappers only.\nDefaults:dev secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\ndev ALL=(root) NOPASSWD: /usr/local/sbin/apt-get, /usr/local/sbin/hangar-pkg setup apt, /usr/local/sbin/hangar-pkg install apt *\n',
     );
     expect(readFileSync(join(root, "usr/local/sbin/apt-get"), "utf8")).toContain("exec /opt/hangar/bin/hangar-pkg os apt-get");
     installSudo({ ...opts, allowed: false, isRoot: true });

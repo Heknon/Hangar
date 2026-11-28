@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { ECOSYSTEMS, Ecosystem, HangarError } from "@hangar/protocol";
 import { artifactoryClient } from "./client.ts";
 import { loadConfig, loadCredentials, pkgPaths, readText, type PkgConfig, type PkgPaths } from "./config.ts";
 import { detectDistro, osDefault } from "./distro.ts";
 import { doctor, type DoctorReport } from "./doctor.ts";
 import { dockerTags, findPackage, listRepositories, searchPackages, type FindContext, type FindResult } from "./find.ts";
+import { installFromRepo, runManager } from "./install.ts";
 import { serveMcp, type ToolName } from "./mcp.ts";
 import { setup, type SetupResult } from "./setup.ts";
 import { checkOsCommand } from "./sudo.ts";
@@ -17,6 +17,8 @@ const USAGE = `hangar-pkg: packages from Artifactory, the only package source in
   hangar-pkg doctor                      what is configured, and how to fix what isn't
   hangar-pkg find <ecosystem> <name> [version]
                                          the default repository first, then every repository of that type
+  sudo hangar-pkg install <apt|rpm> <package>… --repo <repository>
+                                         an OS package from a repository that isn't this environment's source
   hangar-pkg search <ecosystem> <query>  package names across every repository of that type
   hangar-pkg tags <image>                an image's tags in every docker repository
   hangar-pkg repos [ecosystem]           repositories, with each ecosystem's default
@@ -57,6 +59,7 @@ export function formatFind(result: FindResult): string {
   for (const location of result.found) {
     lines.push("", `${location.repo}${location.default ? " (default)" : ""}${location.type && location.type !== "DEFAULT" ? ` [${location.type.toLowerCase()}]` : ""}: ${location.versions.join(", ")}`);
     for (const command of location.commands) lines.push(`  $ ${command}`);
+    for (const snippet of location.snippets ?? []) lines.push(...snippet.split("\n").map((line) => `    ${line}`));
     if (location.note) lines.push(`  note: ${location.note}`);
   }
   if (result.skipped.length) lines.push("", "Not searched:", ...result.skipped.map((skip) => `  ${skip.repo}: ${skip.reason}`));
@@ -103,9 +106,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       io.err(checked.refused);
       return 1;
     }
-    const [real, ...realArgs] = checked.argv;
-    const env = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", DEBIAN_FRONTEND: "noninteractive", ...(process.env.LANG ? { LANG: process.env.LANG } : {}) };
-    return spawnSync(real!, realArgs, { stdio: "inherit", env }).status ?? 1;
+    return runManager(checked.argv);
   }
 
   const rt = runtime(paths, io.sysRoot);
@@ -155,6 +156,13 @@ export async function main(argv: string[], io: Io): Promise<number> {
       const result = (await call("find_package", { ecosystem: ecosystemArg(eco), name, ...(version ? { version } : {}) })) as FindResult;
       print(result, formatFind(result));
       return result.found.length ? 0 : 1;
+    }
+    case "install": {
+      const [eco, ...installArgs] = rest;
+      if (eco !== "apt" && eco !== "rpm") throw new HangarError("invalid_spec", "usage: sudo hangar-pkg install <apt|rpm> <package>… --repo <repository>");
+      const installed = await installFromRepo(eco, installArgs, { config: rt.config, paths, credentials: rt.credentials, client: rt.client, isRoot, ...(io.sysRoot ? { sysRoot: io.sysRoot } : {}) });
+      (installed.code === 0 ? io.out : io.err)(installed.message);
+      return installed.code;
     }
     case "search": {
       const [eco, query] = rest;

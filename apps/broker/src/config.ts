@@ -115,14 +115,20 @@ const ProviderConfig = z.union([
   z.strictObject({ http: z.url(), token: z.string().optional() }),
 ]);
 
-export const RuntimeInfo = z.strictObject({ name: z.string(), version: z.string(), kind: z.enum(["ws", "ssh", "none"]) });
+export const RuntimeInfo = z.strictObject({
+  name: z.string(),
+  version: z.string(),
+  kind: z.enum(["ws", "ssh", "none"]),
+  /** Still requestable, but the console doesn't offer it (test runtimes such as echo). */
+  hidden: z.boolean().default(false),
+});
 export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
 
 export const DEFAULT_RUNTIMES: RuntimeInfo[] = [
-  { name: "echo", version: "0.1.0", kind: "ws" },
-  { name: "agents", version: "0.1.0", kind: "none" },
-  { name: "t3-server", version: "0.0.40", kind: "ws" },
-  { name: "sshd", version: "0.1.0", kind: "ssh" },
+  { name: "echo", version: "0.1.0", kind: "ws", hidden: true },
+  { name: "agents", version: "0.1.0", kind: "none", hidden: false },
+  { name: "t3-server", version: "0.0.40", kind: "ws", hidden: false },
+  { name: "sshd", version: "0.1.0", kind: "ssh", hidden: false },
 ];
 
 export const GatewaySection = z.strictObject({
@@ -166,6 +172,8 @@ export const BrokerConfig = z.strictObject({
     })
     .default({ intervalSeconds: 60, recoverIntervalSeconds: 15, forgeRefreshIntervalSeconds: 60 }),
   runtimes: z.array(RuntimeInfo).default(DEFAULT_RUNTIMES),
+  /** Deleted environments stay listed (and recreatable) this long, then their rows are pruned; the audit log keeps history. */
+  retention: z.strictObject({ deletedDays: z.number().int().positive().default(30) }).default({ deletedDays: 30 }),
   gateway: GatewaySection.optional(),
   userProviders: UserProviders.default({
     enabled: false,

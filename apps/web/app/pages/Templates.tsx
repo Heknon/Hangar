@@ -96,26 +96,30 @@ function TemplateTable({ items, now, onDelete }: { items: TemplateView[]; now: n
   const own = !!onDelete;
   return (
     <div className="table-wrap">
-      <table className="table">
+      <table className="table template-table">
+        <colgroup>
+          <col />
+          <col className="hide-md col-tags" />
+          <col className="hide-sm col-visibility" />
+          <col className="hide-sm col-uses" />
+          <col className="hide-md col-updated" />
+          <col className="col-actions" />
+        </colgroup>
         <thead>
           <tr>
             <th scope="col">Template</th>
             <th scope="col" className="hide-md">
               Tags
             </th>
-            {own && (
-              <th scope="col" className="hide-sm">
-                Visibility
-              </th>
-            )}
+            <th scope="col" className="hide-sm">
+              Visibility
+            </th>
             <th scope="col" className="hide-sm num">
               Uses
             </th>
-            {own && (
-              <th scope="col" className="hide-md">
-                Updated
-              </th>
-            )}
+            <th scope="col" className="hide-md">
+              Updated
+            </th>
             <th scope="col">
               <span className="sr-only">Actions</span>
             </th>
@@ -135,25 +139,25 @@ function TemplateTable({ items, now, onDelete }: { items: TemplateView[]; now: n
                 <div className="cell-sub">{t.description ?? "No description"}</div>
               </td>
               <td className="hide-md tag-list">{t.tags.length ? t.tags.join(", ") : "—"}</td>
-              {own && (
-                <td className="hide-sm">
-                  {t.visibility === "public" ? (
+              <td className="hide-sm">
+                {!own ? (
+                  <span className="visibility-cell" title="Shared by your operator with everyone">
+                    <Icon name="globe" size={13} /> Everyone
+                  </span>
+                ) : t.visibility === "public" ? (
                     <span className="visibility-cell" title="Listed in the catalog">
                       <Icon name="globe" size={13} /> Public
                     </span>
                   ) : (
                     <span className="visibility-cell" title="Only you can see it">
                       <Icon name="lock" size={13} /> Private
-                    </span>
-                  )}
-                </td>
-              )}
+                  </span>
+                )}
+              </td>
               <td className="hide-sm num">{t.uses.toLocaleString()}</td>
-              {own && (
-                <td className="hide-md nowrap muted" title={t.updatedAt}>
-                  {t.updatedAt ? relativeTime(t.updatedAt, now) : "—"}
-                </td>
-              )}
+              <td className="hide-md nowrap muted" title={t.updatedAt}>
+                {t.updatedAt ? relativeTime(t.updatedAt, now) : "—"}
+              </td>
               <td className="row-actions">
                 <div className="actions">
                   <Link className="btn btn-sm btn-secondary" href={`/environments?new=1&template=${encodeURIComponent(t.ref)}`}>

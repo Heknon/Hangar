@@ -23,12 +23,13 @@ Accounts
 
 Environments
   create               create an environment (--wait to follow it to ready)
-  list                 list environments
+  list                 list environments (--state, --label, --search, --deleted, …)
   status <id>          show one environment
   events <id>          stream status changes
   start <id>           start a stopped environment
   stop <id>            stop an environment (keeps its disk)
   delete <id>          delete an environment
+  recreate <id>        a new environment from a recently deleted one
   connect <id>         print endpoints; --ssh to open a shell, --open for a browser
 
 Offline tools
@@ -60,6 +61,7 @@ const ENV_COMMANDS: Record<string, { run: EnvCommand; usage: string; direct: boo
   start: { run: (a, c, b) => envs.lifecycle("start", a, c, b), usage: envs.startUsage, direct: true },
   stop: { run: (a, c, b) => envs.lifecycle("stop", a, c, b), usage: envs.stopUsage, direct: true },
   delete: { run: envs.remove, usage: envs.deleteUsage, direct: true },
+  recreate: { run: envs.recreate, usage: envs.recreateUsage, direct: false },
   connect: { run: envs.connect, usage: envs.connectUsage, direct: true },
 };
 

@@ -35,7 +35,7 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect)|\/(events))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|recreate)|\/(events))?$/;
 const CREDENTIAL_ROUTE = /^\/v1\/me\/credentials\/([^/]+)$/;
 const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
 const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
@@ -167,7 +167,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
 
     if (path === "/v1/environments") {
       if (method === "POST") return sendJson(res, 202, await broker.create(user, await readJson(req)));
-      if (method === "GET") return sendJson(res, 200, { items: await broker.list(user, url.searchParams.get("all") === "1") });
+      if (method === "GET") {
+        const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label") };
+        return sendJson(res, 200, await broker.list(user, query));
+      }
     }
     if (path === "/v1/me/overrides") {
       if (method === "GET") return sendJson(res, 200, await broker.getOverrides(user));
@@ -189,6 +192,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "POST" && action === "start") return sendJson(res, 202, await broker.start(user, envId));
       if (method === "POST" && action === "stop") return sendJson(res, 202, await broker.stop(user, envId));
       if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId));
+      if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
       if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
       if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
       if (method === "DELETE" && !action) {

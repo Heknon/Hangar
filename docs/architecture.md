@@ -273,8 +273,9 @@ pip and uv would otherwise take the highest version from any index, which is dep
 package is not in the default, the agent asks `find_package` (the `artifactory` MCP server, or
 `hangar-pkg find`), which tries the default and then **every** repository of that package type from
 Artifactory's list, local, remote and virtual alike, through each ecosystem's native index (PyPI simple,
-npm metadata, docker tags, AQL on `deb.name` / `rpm.metadata.name`), and returns where it is with the
-install command for that repository. Repositories the token cannot read are reported as skipped. Only
+npm metadata, docker tags, maven-metadata.xml, GOPROXY, AQL on `deb.name` / `rpm.metadata.name`), and
+returns where it is with the install command for that repository, never naming a tag or dist-tag the
+repository lacks. Repositories the token cannot read are reported as skipped. Only
 "found nowhere" means unavailable, and then close names come back.
 
 **Self-service.** `hangar-pkg setup <ecosystem|all>` writes or repairs tool configs at any time (a tool
@@ -282,7 +283,10 @@ installed mid-task), idempotently and merged with what is there: our own file on
 user changed it, else the user's `~/.npmrc`, `~/.config/uv/uv.toml`, `~/.docker/config.json`,
 `~/.netrc`. Everything sits under `/run/hangar/pkg`, and tools find it through env vars set for runtimes,
 hooks and login shells (`NPM_CONFIG_USERCONFIG`, `PIP_CONFIG_FILE`, `UV_CONFIG_FILE`, `NETRC`,
-`DOCKER_CONFIG`, `REGISTRY_AUTH_FILE`, `GOENV`, `MAVEN_ARGS=--global-settings …`). The directory and what
+`DOCKER_CONFIG`, `REGISTRY_AUTH_FILE`, `GOENV`, `MAVEN_ARGS=--global-settings …`). Maven's file is global
+settings because Maven itself merges the user's `~/.m2/settings.xml` over it; rewriting the user's XML
+would be fragile and miss their later edits, so `doctor` instead reports a user `<mirror>` of `*` or
+`central`, or a `hangar` server, that takes precedence. The directory and what
 root reads (config, CA, root's copy of the token) belong to root, the tool configs in `user/` to
 remoteUser, so remoteUser cannot steer what `sudo hangar-pkg setup apt` writes. The credential agent
 rewrites them all at every token refresh. apt and dnf need fixed paths on the root filesystem
@@ -292,12 +296,16 @@ disk. The image's own sources are moved aside as `*.hangar-disabled`.
 
 **Limited sudo.** OS packages need root. With `osPackages: allow` and init running as root, bootstrap
 writes `/etc/sudoers.d/hangar` for remoteUser, NOPASSWD, naming only wrappers in `/usr/local/sbin`
-(`apt-get`, `dnf`/`yum`) and `hangar-pkg setup apt|rpm`. sudo's `secure_path` finds the wrappers first,
-so `sudo apt-get install jq` works as typed; under sudo they let through only install and
+(`apt-get`, `dnf`/`yum`) and `hangar-pkg setup|install apt|rpm`. sudo's `secure_path` finds the wrappers
+first, so `sudo apt-get install jq` works as typed; under sudo they let through only install and
 update/makecache of plain package names and run the real package manager. A rule for
 `/usr/bin/apt-get install *` itself would be root for anyone (`-o Dpkg::Pre-Invoke=…`, local `.deb`
-files). Where init is not root (OpenShift's restricted SCC) or the image has no sudo, nothing is written
-and every command, and the agent's instructions, say OS packages must come with the image or template.
+files). A package find reports in another apt or rpm repository installs with `sudo hangar-pkg install
+<apt|rpm> <package> --repo <repo>`: that repository is added for the one transaction with the same
+credential and trust, limited to the packages named (an apt pin on its Release fields, refused when
+another source's are identical; yum's `includepkgs`), and removed afterwards. Where init is not root
+(OpenShift's restricted SCC) or the image has no sudo, nothing is written and every command, and the
+agent's instructions, say OS packages must come with the image or template.
 
 **Instructions.** Every installed agent reads the environment's instructions from its user-scope file:
 `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, never the repository. Layers

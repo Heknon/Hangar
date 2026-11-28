@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
   ConnectResponse,
   Environment,
+  EnvironmentPage,
+  environmentsQueryString,
   HangarError,
   type RuntimeRequest,
   type Spec,
@@ -24,11 +26,26 @@ export interface CreateInput {
   provider?: string | undefined;
 }
 
+/** `GET /v1/environments` filters, as the CLI passes them. */
+export interface ListInput {
+  all: boolean;
+  deleted?: boolean | undefined;
+  state?: string[] | undefined;
+  template?: string | undefined;
+  provider?: string | undefined;
+  label?: string[] | undefined;
+  q?: string | undefined;
+  limit?: number | undefined;
+  cursor?: string | undefined;
+}
+
 /** What the environment commands need, served by a broker or by a provider called directly. */
 export interface Backend {
   readonly mode: "broker" | "direct";
   create(input: CreateInput): Promise<Environment>;
-  list(all: boolean): Promise<Environment[]>;
+  list(input: ListInput): Promise<EnvironmentPage>;
+  /** A new environment from a recently deleted one (broker only). */
+  recreate(envId: string): Promise<Environment>;
   status(envId: string): Promise<Environment>;
   start(envId: string): Promise<void>;
   stop(envId: string): Promise<void>;
@@ -44,7 +61,7 @@ const timedOut = (envId: string, last: Environment | undefined) =>
 
 const envPath = (envId: string, suffix = "") => `/v1/environments/${encodeURIComponent(envId)}${suffix}`;
 const OneEnvironment = z.union([z.object({ environment: Environment }).transform((v) => v.environment), Environment]);
-const Environments = z.union([z.array(Environment), z.object({ items: z.array(Environment) }).transform((v) => v.items)]);
+const Page = z.union([z.array(Environment).transform((items) => ({ items })), EnvironmentPage]);
 
 export function brokerBackend(client: BrokerClient): Backend {
   const status = (envId: string) => client.json(OneEnvironment, "GET", envPath(envId));
@@ -63,7 +80,8 @@ export function brokerBackend(client: BrokerClient): Backend {
           ...(input.provider ? { provider: input.provider } : {}),
         },
       }),
-    list: (all) => client.json(Environments, "GET", "/v1/environments", { query: { all: all ? "1" : undefined } }),
+    list: (input) => client.json(Page, "GET", `/v1/environments${environmentsQueryString(input)}`),
+    recreate: (envId) => client.json(OneEnvironment, "POST", envPath(envId, ":recreate")),
     status,
     start: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":start"))),
     stop: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":stop"))),
@@ -142,7 +160,15 @@ export function directBackend(options: DirectOptions): Backend {
       });
       return status(envId);
     },
-    list: async (all) => (await client.call("list", all ? {} : { owner })).items.map(toEnv),
+    async list({ all, cursor: _cursor, limit: _limit, ...filters }) {
+      if (Object.values(filters).some((value) => value !== undefined && value !== false && !(Array.isArray(value) && !value.length))) {
+        throw new UsageError("filtering and --deleted need a broker; in direct mode hangar list takes --all");
+      }
+      return { items: (await client.call("list", all ? {} : { owner })).items.map(toEnv) };
+    },
+    recreate: async () => {
+      throw new UsageError("recreate needs a broker: direct mode keeps no record of deleted environments");
+    },
     status,
     start: async (envId) => void (await client.call("start", { envId })),
     stop: async (envId) => void (await client.call("stop", { envId })),

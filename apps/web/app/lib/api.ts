@@ -6,6 +6,7 @@ import {
   ConnectResponse,
   CreateApiTokenResponse,
   Environment,
+  environmentsQueryString,
   ErrorResponse,
   ForgeView,
   HelloResponse,
@@ -19,6 +20,7 @@ import {
   TemplateView,
   WellKnown,
   type CreateEnvironmentRequest,
+  type ListEnvironmentsQuery,
   type ErrorCode,
   type ImageInput,
   type ProviderInput,
@@ -169,6 +171,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   const list = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item) });
+  const page = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), nextCursor: z.string().optional() });
   const seg = encodeURIComponent;
 
   return {
@@ -217,8 +220,13 @@ export function createClient(options: ClientOptions = {}) {
     },
 
     environments: {
-      list: (signal?: AbortSignal) =>
-        call("GET", "/v1/environments", { schema: list(Environment), ...(signal ? { signal } : {}) }).then((r) => r.items),
+      /** One page; pass the previous page's `nextCursor` as `cursor` for the next. */
+      list: (query: Partial<ListEnvironmentsQuery> = {}, signal?: AbortSignal) =>
+        call("GET", `/v1/environments${environmentsQueryString(query)}`, { schema: page(Environment), ...(signal ? { signal } : {}) }),
+      /** Recently deleted, with the resolved spec each was created from. */
+      deleted: (query: Partial<ListEnvironmentsQuery> = {}) =>
+        call("GET", `/v1/environments${environmentsQueryString({ ...query, deleted: true })}`, { schema: page(EnvironmentDetail) }),
+      recreate: (envId: string) => call("POST", `/v1/environments/${seg(envId)}:recreate`, { schema: Environment }),
       get: (envId: string) => call("GET", `/v1/environments/${seg(envId)}`, { schema: EnvironmentDetail }),
       create: (request: CreateEnvironmentRequest) => call("POST", "/v1/environments", { body: request, schema: Environment }),
       start: (envId: string) => call("POST", `/v1/environments/${seg(envId)}:start`, { schema: Environment }),

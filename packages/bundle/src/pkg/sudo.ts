@@ -38,7 +38,7 @@ export function osPackagesState(ctx: OsContext): OsPackages {
   if (!present(root, ["usr/bin/sudo", "bin/sudo"])) return { state: "unavailable", reason: `not available here: the image has no sudo, ${fromImage}`, sudo: "" };
   return {
     state: "allowed",
-    reason: `allowed: install with \`sudo ${manager} install <package>\` (and \`sudo ${manager} ${update}\`) from ${repo}; run \`sudo hangar-pkg setup ${ecosystem}\` first if ${manager} can't reach it. sudo runs nothing else`,
+    reason: `allowed: install with \`sudo ${manager} install <package>\` (and \`sudo ${manager} ${update}\`) from ${repo}; run \`sudo hangar-pkg setup ${ecosystem}\` first if ${manager} can't reach it, and \`sudo hangar-pkg install ${ecosystem} <package> --repo <repository>\` for a package find_package found elsewhere. sudo runs nothing else`,
     sudo: "sudo ",
   };
 }
@@ -74,7 +74,8 @@ export function installSudo(ctx: OsContext & { bundleHome: string; log?: (line: 
   }
   const names = managers.map((path) => path.split("/").at(-1)!);
   const setups = [...(managers.some((path) => APT_GET.includes(path)) ? ["apt"] : []), ...(managers.some((path) => DNF.includes(path)) ? ["rpm"] : [])];
-  const commands = [...names.map((name) => `/${WRAPPER_DIR}/${name}`), ...setups.map((ecosystem) => `/${WRAPPER_DIR}/hangar-pkg setup ${ecosystem}`)];
+  // `install` checks its own arguments as root, like the wrappers do.
+  const commands = [...names.map((name) => `/${WRAPPER_DIR}/${name}`), ...setups.flatMap((ecosystem) => [`/${WRAPPER_DIR}/hangar-pkg setup ${ecosystem}`, `/${WRAPPER_DIR}/hangar-pkg install ${ecosystem} *`])];
   mkdirSync(dirname(sudoers), { recursive: true });
   const tmp = `${sudoers}.hangar-tmp`;
   writeFileSync(tmp, sudoersRule(ctx.user, commands), { mode: 0o440 });
@@ -92,10 +93,10 @@ export function installSudo(ctx: OsContext & { bundleHome: string; log?: (line: 
   return [sudoers, ...wrappers];
 }
 
-const APT_OPTIONS = new Set(["-y", "--yes", "--assume-yes", "-q", "-qq", "--quiet", "--no-install-recommends"]);
-const DNF_OPTIONS = new Set(["-y", "--assumeyes", "-q", "--quiet", "--setopt=install_weak_deps=False"]);
-const APT_PACKAGE = /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9-]+)?(=[A-Za-z0-9.+~:-]+)?$/;
-const RPM_PACKAGE = /^[A-Za-z0-9_][A-Za-z0-9_.+:-]*$/;
+export const APT_OPTIONS = new Set(["-y", "--yes", "--assume-yes", "-q", "-qq", "--quiet", "--no-install-recommends"]);
+export const DNF_OPTIONS = new Set(["-y", "--assumeyes", "-q", "--quiet", "--setopt=install_weak_deps=False"]);
+export const APT_PACKAGE = /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9-]+)?(=[A-Za-z0-9.+~:-]+)?$/;
+export const RPM_PACKAGE = /^[A-Za-z0-9_][A-Za-z0-9_.+:-]*$/;
 
 /**
  * `hangar-pkg os <manager> …` (the sudo wrappers): the argv for the real package manager, or why it is refused.

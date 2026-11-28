@@ -51,7 +51,7 @@ images:
 # Runtimes harnesses may request; list only what your bundle was built with
 # (add t3-server after `pnpm --filter @hangar/bundle build -- --t3 latest`).
 runtimes:
-  - { name: echo, version: 0.1.0, kind: ws }
+  - { name: echo, version: 0.1.0, kind: ws, hidden: true } # a test runtime: requestable, not offered in the console
   - { name: agents, version: 0.1.0, kind: none }
   - { name: sshd, version: 0.1.0, kind: ssh }
 templates: ./templates

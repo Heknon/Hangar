@@ -91,7 +91,7 @@ const DEFAULTS: Spec = {
 
 const RUNTIMES = [
   { name: "t3-server", version: "0.0.40", kind: "ws" as const },
-  { name: "echo", version: "0.1.0", kind: "ws" as const },
+  { name: "echo", version: "0.1.0", kind: "ws" as const, hidden: true },
   { name: "agents", version: "0.1.0", kind: "none" as const },
   { name: "sshd", version: "0.1.0", kind: "ssh" as const },
 ];
@@ -321,7 +321,7 @@ interface Step {
   message?: string;
   ms: number;
 }
-type StoredEnv = Environment & { plan: Step[]; spec: Record<string, unknown> };
+type StoredEnv = Environment & { plan: Step[]; spec: Record<string, unknown>; deletingBy?: string };
 
 const BOOT: Step[] = [
   { state: "provisioning", phase: "scheduling", ms: 1400 },
@@ -402,6 +402,26 @@ const environments: StoredEnv[] = [
   }),
   env({ envId: "env-4a77e1", state: "stopped", template: "default", provider: "docker-local", createdAt: ago(60 * 24 * 4), lastActiveAt: ago(60 * 20), runtimes: [{ name: "echo" }] }),
   env({ envId: "env-d03f99", state: "provisioning", phase: "pulling image", template: "gpu-pytorch", labels: { experiment: "lora-sweep" }, createdAt: ago(1), lastActiveAt: ago(1), plan: BOOT.slice(2) }),
+  // Enough older ones that the list pages (50 at a time).
+  ...Array.from({ length: 52 }, (_, i) =>
+    env({
+      envId: `env-${(0xa000 + i * 37).toString(16)}${i % 10}`,
+      state: "stopped",
+      template: i % 3 ? "alice/python-uv" : "default",
+      provider: i % 4 ? "prod-k8s" : "docker-local",
+      labels: { repo: ["payments/billing-api", "web/storefront", "data/etl"][i % 3]!, ...(i % 5 === 0 ? { thread: `sweep-${i}` } : {}) },
+      createdAt: ago(60 * 24 * (6 + i)),
+      lastActiveAt: ago(60 * 24 * (5 + i)),
+    }),
+  ),
+];
+environments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+type DeletedEnv = StoredEnv & { deletedAt: string; deletedBy: string; deletedReason: "user" | "ttl" | "gone" };
+const deletedEnvs: DeletedEnv[] = [
+  { ...env({ envId: "env-5e21aa", state: "deleted", template: "alice/python-uv", labels: { repo: "payments/billing-api", thread: "pdf-export" }, createdAt: ago(60 * 24 * 9), lastActiveAt: ago(60 * 24 * 2) }), deletedAt: ago(60 * 5), deletedBy: "alice", deletedReason: "user" },
+  { ...env({ envId: "env-0b9c47", state: "deleted", template: "default", provider: "docker-local", createdAt: ago(60 * 24 * 21), lastActiveAt: ago(60 * 24 * 14) }), deletedAt: ago(60 * 24), deletedBy: "system", deletedReason: "ttl" },
+  { ...env({ envId: "env-77d310", state: "deleted", template: "gpu-pytorch", labels: { experiment: "lora-sweep-2" }, createdAt: ago(60 * 24 * 12), lastActiveAt: ago(60 * 24 * 11) }), deletedAt: ago(60 * 24 * 6), deletedBy: "system", deletedReason: "gone" },
 ];
 
 const tokens: (ApiToken & { owner: string; secret: string })[] = [
@@ -448,7 +468,10 @@ setInterval(() => {
     e.lastActiveAt = now();
     const following = e.plan[0];
     (e as StoredEnv & { dueAt?: number }).dueAt = following ? t + following.ms * SPEED : undefined;
-    if (e.state === "deleted") environments.splice(environments.indexOf(e), 1);
+    if (e.state === "deleted") {
+      environments.splice(environments.indexOf(e), 1);
+      deletedEnvs.unshift({ ...e, plan: [], deletedAt: now(), deletedBy: e.deletingBy ?? "system", deletedReason: e.deletingBy ? "user" : "gone" });
+    }
   }
 }, 250).unref();
 
@@ -490,9 +513,28 @@ function principal(req: IncomingMessage): string {
 }
 
 const view = (e: StoredEnv): Environment => {
-  const { plan: _plan, spec: _spec, ...rest } = e;
+  const { plan: _plan, spec: _spec, deletingBy: _by, ...rest } = e;
   return rest;
 };
+
+/** The broker's list filters (`GET /v1/environments`), over the mock's arrays. */
+function listPage<T extends StoredEnv>(items: T[], query: URLSearchParams, toView: (e: T) => unknown) {
+  const states = (query.get("state") ?? "").split(",").filter(Boolean);
+  const labels = query.getAll("label").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)] as const);
+  const q = (query.get("q") ?? "").toLowerCase();
+  const matching = items.filter(
+    (e) =>
+      (!states.length || states.includes(e.state)) &&
+      (!query.get("template") || e.template === query.get("template")) &&
+      (!query.get("provider") || e.provider === query.get("provider")) &&
+      labels.every(([k, v]) => e.labels[k] === v) &&
+      (!q || [e.envId, e.template ?? "", ...Object.entries(e.labels).flat()].some((text) => text.toLowerCase().includes(q))),
+  );
+  const start = Number(query.get("cursor") ?? 0);
+  const limit = Math.min(200, Number(query.get("limit") ?? 50));
+  const end = start + limit;
+  return { items: matching.slice(start, end).map(toView), ...(end < matching.length ? { nextCursor: String(end) } : {}) };
+}
 const templateView = (t: (typeof templates)[number]): TemplateView => {
   const { owner: _owner, ...rest } = t;
   return rest;
@@ -585,7 +627,7 @@ function preview(source: string, providerName: string | undefined, user: string)
   }
 }
 
-const ENV = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect)|\/(events))?$/;
+const ENV = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|recreate)|\/(events))?$/;
 
 async function route(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? "/", "http://mock");
@@ -862,7 +904,11 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   }
 
   // Environments
-  if (path === "/v1/environments" && method === "GET") return send(res, 200, { items: environments.filter((e) => e.owner === user).map(view) });
+  if (path === "/v1/environments/events" && method === "GET") return streamAll(user, req, res);
+  if (path === "/v1/environments" && method === "GET") {
+    if (url.searchParams.get("deleted") === "1") return send(res, 200, listPage(deletedEnvs.filter((e) => e.owner === user), url.searchParams, (e) => ({ ...view(e), spec: e.spec })));
+    return send(res, 200, listPage(environments.filter((e) => e.owner === user), url.searchParams, view));
+  }
   if (path === "/v1/environments" && method === "POST") {
     const input = (await body(req)) as { template?: string; provider?: string; repo?: { url: string; ref?: string }; runtimes?: string[]; labels?: Record<string, string> };
     const mine = environments.filter((e) => e.owner === user);
@@ -889,6 +935,14 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     return send(res, 202, view(e));
   }
   const envMatch = ENV.exec(path);
+  if (envMatch?.[2] === "recreate" && method === "POST") {
+    const gone = deletedEnvs.find((x) => x.envId === decodeURIComponent(envMatch[1]!) && x.owner === user);
+    if (!gone) return fail("not_found", `no recently deleted environment ${envMatch[1]}`);
+    const e = env({ envId: id("env"), state: "pending", template: gone.template, provider: gone.provider, labels: gone.labels, runtimes: gone.runtimes, createdAt: now(), lastActiveAt: now(), spec: gone.spec, plan: BOOT });
+    setPlan(e, e.plan);
+    environments.unshift(e);
+    return send(res, 202, view(e));
+  }
   if (envMatch) {
     const e = environments.find((x) => x.envId === decodeURIComponent(envMatch[1]!) && x.owner === user);
     if (!e) return fail("not_found", `no environment ${envMatch[1]}`);
@@ -928,6 +982,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (!action && method === "GET") return send(res, 200, { ...view(e), spec: e.spec });
     if (!action && method === "DELETE") {
       e.state = "stopping";
+      e.deletingBy = user;
       setPlan(e, [{ state: "deleted", ms: 1500 }]);
       return send(res, 200, view(e));
     }
@@ -952,6 +1007,30 @@ function stream(envId: string, req: IncomingMessage, res: ServerResponse) {
     }
   };
   const timer = setInterval(tick, 300);
+  const keepAlive = setInterval(() => res.write(": keep-alive\n\n"), 15_000);
+  tick();
+  req.on("close", () => (clearInterval(timer), clearInterval(keepAlive)));
+}
+
+function streamAll(user: string, req: IncomingMessage, res: ServerResponse) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+  const last = new Map<string, string>();
+  const tick = () => {
+    const seen = new Set<string>();
+    for (const e of environments) {
+      if (e.owner !== user) continue;
+      seen.add(e.envId);
+      const payload = JSON.stringify(view(e));
+      if (last.get(e.envId) !== payload) res.write(`event: status\ndata: ${payload}\n\n`);
+      last.set(e.envId, payload);
+    }
+    for (const [envId, payload] of last) {
+      if (seen.has(envId)) continue;
+      last.delete(envId);
+      res.write(`event: status\ndata: ${JSON.stringify({ ...JSON.parse(payload), state: "deleted" })}\n\n`);
+    }
+  };
+  const timer = setInterval(tick, 500);
   const keepAlive = setInterval(() => res.write(": keep-alive\n\n"), 15_000);
   tick();
   req.on("close", () => (clearInterval(timer), clearInterval(keepAlive)));
