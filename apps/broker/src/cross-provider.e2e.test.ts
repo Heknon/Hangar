@@ -15,15 +15,17 @@ import { silentLogger } from "@hangar/telemetry";
  * A Docker environment with a Kubernetes zone: the environment runs on one provider, its zone on another.
  * The agent asks with hangar-zone, deploys through Hangar, and reaches the zone through the API server from
  * outside the cluster. Needs Docker, and a cluster the provider may make namespaces in, reachable from
- * containers at HANGAR_E2E_DOCKER_HOST_IP (e.g. the bridge gateway, which k3s needs as a --tls-san), or on the host network:
- *   HANGAR_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_E2E_DOCKER_NETWORK=host \
- *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" vitest run apps/broker/src/cross-provider.e2e.test.ts
- * HANGAR_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
+ * containers at HANGAR_E2E_DOCKER_HOST_IP (an address of this machine the API server has as a SAN, e.g. the
+ * node's IP, or the bridge gateway given to k3s as a --tls-san), on a bridge network (the docker provider
+ * refuses the host network for the echo runtime, whose ports it could not publish):
+ *   HANGAR_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_E2E_DOCKER_NETWORK=bridge \
+ *   HANGAR_E2E_DOCKER_HOST_IP=192.0.2.2 HANGAR_K8S_REAL_CA="$(cat ca.pem)" vitest run apps/broker/src/cross-provider.e2e.test.ts
+ * The environment runs packages/bundle/dist (build it first); HANGAR_TEST_BUNDLE_IMAGE names the kubernetes
+ * provider's bundle image instead of hangar-bundle:dev.
  */
 const admin = process.env.HANGAR_K8S_REAL_ADMIN_KUBECONFIG;
 /**
  * Where containers reach this machine: the broker and the cluster's API server (which must have it as a SAN).
- * With HANGAR_E2E_DOCKER_NETWORK=host the environment shares this machine's network and 127.0.0.1 works.
  */
 const network = process.env.HANGAR_E2E_DOCKER_NETWORK;
 const nodeIp = process.env.HANGAR_E2E_DOCKER_HOST_IP ?? (network === "host" ? "127.0.0.1" : undefined);
@@ -122,7 +124,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     const k = `kubectl --kubeconfig ${connected.env.KUBECONFIG}`;
     expect(await sh(`${k} get pods -l hangar.dev/app=site -o jsonpath='{.items[0].status.phase}'`)).toBe("Running");
     const served = await sh(
-      `(${k} port-forward svc/web 18080:8080 >/tmp/pf.log 2>&1 &); for i in $(seq 1 30); do /opt/hangar/bin/node -e "fetch('http://127.0.0.1:18080/').then(r=>r.text()).then(t=>{console.log(t.trim());process.exit(0)},()=>process.exit(1))" && break; sleep 1; done`,
+      `(${k} port-forward svc/web 18080:8080 >/tmp/pf.log 2>&1 &); for i in $(seq 1 30); do "$(/bin/sh /opt/hangar/lib/components.sh node)" -e "fetch('http://127.0.0.1:18080/').then(r=>r.text()).then(t=>{console.log(t.trim());process.exit(0)},()=>process.exit(1))" && break; sleep 1; done`,
     );
     expect(served).toBe("from-the-zone");
     // Read and debug, not write: the agent deploys through Hangar, which is why release can promise to remove it all.

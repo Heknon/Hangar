@@ -111,7 +111,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
       return apps[0]?.state === "ready" ? true : undefined;
     });
     const reached = await until("the environment reaching the zone's service", async () => {
-      const r = await sh(env.envId, `/opt/hangar/bin/node -e "fetch('http://web.${fixed}.svc.cluster.local:8080/').then(r=>r.text()).then(t=>console.log(t.trim()))"`);
+      const r = await sh(env.envId, `"$(/bin/sh /opt/hangar/lib/components.sh node)" -e "fetch('http://web.${fixed}.svc.cluster.local:8080/').then(r=>r.text()).then(t=>console.log(t.trim()))"`);
       return r.stdout.trim() === "zone-ok" ? r.stdout.trim() : undefined;
     }, 60_000);
     expect(reached).toBe("zone-ok");
