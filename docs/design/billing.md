@@ -51,7 +51,8 @@ without a release.
 The price is $5 per seat and nothing else: no flat fee, no tiers, no seat minimum. One person who
 wants Team features pays $5, and a five-person team pays $25 per month. That is in line with what
 small teams already pay for dev tools. It is low enough to approve without a procurement process,
-and high enough to cover the hosted cost per team (below). Annual billing is $4 per seat per month.
+and high enough to cover the hosted cost per team (below). Yearly billing is $4 per seat per month, charged once a year ($48
+per seat).
 
 A merchant of record takes a fixed fee per charge on top of a percentage, which weighs most on small
 monthly charges: at 5% + 50¢, one seat billed monthly loses about 15%, and the same seat billed
@@ -220,4 +221,4 @@ Common to every provider:
 
 ## Open questions
 
-- Whether yearly Team billing stays at $4 per seat per month, or is $5 per seat charged once a year.
+None right now.
