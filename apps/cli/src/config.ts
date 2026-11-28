@@ -62,10 +62,15 @@ export interface SelectedServer {
   save(entry: ServerEntry): void;
 }
 
-/** `HANGAR_URL` + `HANGAR_TOKEN` bypass the config file (CI); otherwise `--server`, `HANGAR_SERVER`, then `current`. */
+/**
+ * `--server` names a server from the config file and always wins. Without it, `HANGAR_URL` and
+ * `HANGAR_TOKEN`, both set, bypass the file (CI); otherwise `HANGAR_SERVER`, then `current`.
+ * `HANGAR_URL` alone does not: every environment sets it (the contract), and a user logged in
+ * there keeps their config.
+ */
 export function selectServer(env: Record<string, string | undefined>, name: string | undefined): SelectedServer {
-  if (env.HANGAR_URL) {
-    return { name: "env", entry: { url: env.HANGAR_URL, token: env.HANGAR_TOKEN ?? "" }, save: () => {} };
+  if (name === undefined && env.HANGAR_URL && env.HANGAR_TOKEN) {
+    return { name: "env", entry: { url: env.HANGAR_URL, token: env.HANGAR_TOKEN }, save: () => {} };
   }
   const path = configPath(env);
   const config = loadConfig(path);

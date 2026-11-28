@@ -45,7 +45,8 @@ Global options
   --provider <cmd>     direct mode: call a CLI provider instead of a broker (env HANGAR_PROVIDER)
   -h, --help           help for hangar or for a command
 
-Config: $HANGAR_CONFIG or $XDG_CONFIG_HOME/hangar/config.json. HANGAR_URL + HANGAR_TOKEN bypass it.
+Config: $HANGAR_CONFIG or $XDG_CONFIG_HOME/hangar/config.json. HANGAR_URL and HANGAR_TOKEN, both set,
+bypass it unless --server names a server.
 Every command takes --json for scripting. Errors print "error <code>: <message>" and exit 1.
 `;
 
