@@ -2,10 +2,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { durationMs, HangarError } from "@hangar/protocol";
-import { addContext, capped, contextFromCarrier, createLogger, initTracing, linkTo, registerSecret, TRACING_OFF, withContext, withSpan, type Tracing } from "@hangar/telemetry";
+import { addContext, addPersonal, capped, contextFromCarrier, createLogger, initTracing, linkTo, registerSecret, TRACING_OFF, withContext, withSpan, type Tracing } from "@hangar/telemetry";
 import { ACTIVITY_POLL_MS, pollActivity } from "./activity.ts";
 import { bootstrap, StepFailed, type Snapshotter } from "./bootstrap.ts";
-import { parseInputs, type Inputs } from "./inputs.ts";
+import { parseInputs, personalNames, type Inputs } from "./inputs.ts";
 import { bundlePaths } from "./paths.ts";
 import { terminateAll } from "./proc.ts";
 import { createReporter, writeJsonAtomic } from "./report.ts";
@@ -47,8 +47,8 @@ const snapshot = (reason: "stop" | "periodic") => {
     .catch(() => undefined)
     .then(() => snapshotter!(reason))
     .then(
-      ({ size }) => logger.info("Snapshot uploaded", { reason, bytes: size }),
-      (error: unknown) => logger.warn("Snapshot failed; the next one tries again", { reason, error: HangarError.wrap(error) }),
+      () => logger.info("Snapshot uploaded"),
+      (error: unknown) => logger.warn("Snapshot failed; the next one tries again", { error: HangarError.wrap(error) }),
     );
   inFlight = run;
   return run;
@@ -57,13 +57,13 @@ const snapshot = (reason: "stop" | "periodic") => {
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
-  logger.info("Stopping", { signal });
+  logger.info("Stopping");
   await Promise.all(supervised.map((runtime) => runtime.stop(GRACE_MS)));
   // Runtimes are down, so their state is at rest: the snapshot a resume restores.
   if (snapshotter) {
     await Promise.race([
       snapshot("stop"),
-      sleep(SNAPSHOT_ON_STOP_MS).then(() => logger.warn("Stop snapshot timed out, so the environment stops without it", { timeout_ms: SNAPSHOT_ON_STOP_MS })),
+      sleep(SNAPSHOT_ON_STOP_MS).then(() => logger.warn("Stop snapshot timed out, so the environment stops without it")),
     ]);
   }
   await terminateAll(GRACE_MS);
@@ -76,7 +76,7 @@ process.on("SIGHUP", () => {});
 
 /** Poll for inputs.json; a SyntaxError means the provider is still writing it. */
 async function waitForInputs(path: string): Promise<Inputs> {
-  logger.info("Waiting for inputs", { path });
+  logger.info("Waiting for inputs");
   for (;;) {
     let text: string | undefined;
     try {
@@ -143,6 +143,7 @@ async function main(): Promise<void> {
   // Every value the environment was given is a secret of this process: no line, span or report carries it.
   for (const value of [...secretValues, inputs.hangar?.token]) registerSecret(value);
   addContext({ env_id: inputs.envId });
+  addPersonal(personalNames(inputs));
   const { secrets: _, ...withoutSecrets } = JSON.parse(readFileSync(paths.inputs, "utf8")) as Record<string, unknown>;
   try {
     writeJsonAtomic(paths.inputs, withoutSecrets, 0o600);

@@ -74,10 +74,12 @@ describe("logger", () => {
     expect(JSON.parse(lines[1]!)).not.toHaveProperty("dropped");
   });
 
-  it("writes readable lines for a person in local mode, with secrets removed and every field kept", () => {
+  it("writes readable lines in local mode with only the message, step and error, secrets and home paths removed", () => {
     const lines: string[] = [];
-    createLogger({ service: "hangar-bundle", mode: "local", write: (line) => lines.push(line) }).info("Bootstrap step started", { step: "clone", repo: LEAK_PERSONAL.repoUrl, token: LEAK_SECRETS.githubToken });
-    expect(lines[0]).toBe(`hangar: Bootstrap step started (step="clone", repo="${LEAK_PERSONAL.repoUrl}", token="[redacted]")`);
+    const logger = createLogger({ service: "hangar-bundle", mode: "local", write: (line) => lines.push(line) });
+    logger.info("Bootstrap step started", { step: "clone", repo: LEAK_PERSONAL.repoUrl, token: LEAK_SECRETS.githubToken, env_id: "env-1" });
+    logger.error("Bootstrap step failed", { step: "clone", error: new Error(`cannot read ${LEAK_PERSONAL.homePath} with ${LEAK_SECRETS.githubToken}`) });
+    expect(lines).toEqual(["hangar: [clone] Bootstrap step started", "hangar: [clone] Bootstrap step failed: cannot read /home/~/projects/engine with [redacted]"]);
   });
 });
 

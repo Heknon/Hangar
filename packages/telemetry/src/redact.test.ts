@@ -1,15 +1,18 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { addSecrets, withContext } from "./context.ts";
+import { addPersonal, addSecrets, withContext } from "./context.ts";
 import {
   deriveTelemetryKey,
+  ERROR_LIMIT,
   forgetSecrets,
   hashIp,
   metricLabels,
   pseudonym,
+  redactForTelemetry,
   redactSecrets,
   registerSecret,
+  SCRUB_LIMIT,
   safeString,
   scrubText,
   setTelemetryKey,
@@ -89,13 +92,51 @@ describe("redactSecrets", () => {
     await withContext({}, async () => expect(redactSecrets(secret)).toBe(secret));
   });
 
-  it("stays fast on adversarial input", () => {
-    for (const input of ["a".repeat(100_000), `${"a".repeat(50_000)}@`, `${"a.".repeat(50_000)}`, `${"x".repeat(50_000)}:${"a/".repeat(25_000)}`, "-----BEGIN PRIVATE KEY-----".repeat(5000), "password=".repeat(10_000), "1.".repeat(50_000), ":".repeat(100_000)]) {
-      const started = performance.now();
+  it("stays fast on adversarial input: telemetry text is cut first, other text is linear", () => {
+    const inputs = ["a".repeat(100_000), `${"a".repeat(50_000)}@`, `${"a.".repeat(50_000)}`, `${"x".repeat(50_000)}:${"a/".repeat(25_000)}`, "-----BEGIN PRIVATE KEY-----".repeat(5000), "password=".repeat(10_000), "1.".repeat(50_000), ":".repeat(100_000), "user ".repeat(20_000), "Mozilla/5 (".repeat(10_000), "Key (".repeat(20_000), "cn=a\\,".repeat(15_000)];
+    for (const input of inputs) {
+      let started = performance.now();
       scrubText(input);
-      redactSecrets(input);
+      redactForTelemetry(input, 512);
       expect(performance.now() - started, input.slice(0, 20)).toBeLessThan(50);
+      started = performance.now();
+      redactSecrets(input);
+      expect(performance.now() - started, input.slice(0, 20)).toBeLessThan(1000);
     }
+  });
+
+  it("never leaves part of a secret where text is cut", () => {
+    const secret = LEAK_SECRETS.githubToken;
+    for (let at = SCRUB_LIMIT - secret.length; at <= SCRUB_LIMIT + 2; at++) {
+      const text = `${"x ".repeat(at / 2)}${at % 2 ? "x" : ""}${secret} tail`;
+      for (const out of [scrubText(text), redactForTelemetry(text, 512), redactForTelemetry(text, ERROR_LIMIT)]) expect(out).not.toMatch(/ghp_|leak0github|0abcdefghijklmnop/);
+    }
+    // Redacted first, then cut: a secret across the field limit is gone, not half there.
+    const atLimit = `${"y".repeat(ERROR_LIMIT - 10)} ${secret}`;
+    expect(scrubText(atLimit)).not.toContain("ghp_leak");
+  });
+
+  it("redacts short secrets passed for one text, but not short configured ones", async () => {
+    expect(redactSecrets("pin is 4821 and ab1 stays", ["4821", "ab1"])).toBe("pin is [redacted] and ab1 stays");
+    await withContext({}, async () => {
+      addSecrets(["x9q2"]);
+      expect(redactSecrets("token x9q2")).toBe("token [redacted]");
+    });
+    registerSecret("short1");
+    expect(redactSecrets("short1 stays")).toBe("short1 stays");
+  });
+
+  it("redacts the base64 and hex forms of known secrets", async () => {
+    const secret = "plain-secret-value-77";
+    await withContext({}, async () => {
+      addSecrets([secret]);
+      for (const form of [Buffer.from(secret).toString("base64"), Buffer.from(secret).toString("base64url"), Buffer.from(secret).toString("hex")]) expect(redactSecrets(`got ${form}`)).toBe("got [redacted]");
+    });
+  });
+
+  it("keeps whole report text: nothing is cut outside telemetry", () => {
+    const long = `${"line\n".repeat(2000)}end`;
+    expect(redactSecrets(long)).toBe(long);
   });
 });
 
@@ -131,6 +172,32 @@ describe("scrubText", () => {
 
   it("truncates long messages", () => {
     expect(scrubText("x".repeat(10_000)).length).toBeLessThan(2100);
+  });
+
+  it("removes the shapes errors carry names in", () => {
+    const cases: [string, string][] = [
+      ["clone into /workspaces/difference-engine failed", "clone into /workspaces/[repo] failed"],
+      ["fatal: '/srv/git/adas-lab/difference-engine.git' does not exist", "fatal: '/srv/[path]' does not exist"],
+      ['namespaces "x" is forbidden: User "adalovelace" cannot list', 'namespaces "x" is forbidden: User [name] cannot list'],
+      ["permission denied for user adalovelace", "permission denied for user [name]"],
+      ["Key (owner, name)=(adalovelace, adas-thesis-workspace) already exists.", "Key (owner, name)=([values]) already exists."],
+      ['mail "ada.lovelace"@example.org and ada.lovelace%40example.org and ada@localhost', "mail [email] and [email] and [email]"],
+      ["bind cn = Ada Lovelace,ou=people", "bind [dn]"],
+      ["bind cn=Lovelace\\, Ada,ou=people,dc=example", "bind [dn]"],
+      ["agent Mozilla/5.0 (AdaBook; leak-test) Browser/1.0", "agent [user-agent]"],
+    ];
+    for (const [input, output] of cases) expect(scrubText(input), input).toBe(output);
+  });
+
+  it("keeps ordinary diagnostics readable", () => {
+    for (const text of ["user providers are off", "the user has no token", "pulled alpine@sha256:abcdef", "installed typescript@5.4.2", "/opt/hangar/lib/init.mjs: exit 1"]) expect(scrubText(text), text).toBe(text);
+  });
+
+  it("matches a call's names whatever separates their words", async () => {
+    await withContext({}, async () => {
+      addPersonal(["Ada Lovelace"]);
+      for (const form of ["Ada  Lovelace", "ada-lovelace", "Ada+Lovelace", "ada_lovelace", "Ada.Lovelace", "Ada%20Lovelace"]) expect(scrubText(`by ${form}.`), form).toBe("by [name].");
+    });
   });
 });
 
@@ -212,6 +279,9 @@ describe("metricLabels", () => {
   });
 });
 
+/** A call to a logger: any identifier ending in `logger` or `log` (optionally `?.`), a `.child(...)`, or `createLogger(...)`. */
+const LOG_CALL = /(?:(?<![\w$#])[\w$#]*(?:[lL]ogger|[lL]og)\??|\bcreateLogger\((?:[^()]|\([^()]*\))*\)|\.child\((?:[^()]|\([^()]*\))*\))\.(?:debug|info|warn|error)\(\s*("(?:[^"\\]|\\.)*"|`[^`]*`|[^,)]+)\s*(?:,\s*\{([^}]*)\})?/g;
+
 describe("log calls in the code base", () => {
   const root = join(import.meta.dirname, "..", "..", "..");
   const sources = (dir: string): string[] =>
@@ -223,7 +293,7 @@ describe("log calls in the code base", () => {
     });
   const files = ["apps/broker/src", "packages", "providers"].flatMap((dir) => sources(join(root, dir)));
   const calls = files.flatMap((file) =>
-    [...readFileSync(file, "utf8").matchAll(/\blogger\.(?:debug|info|warn|error)\(\s*("(?:[^"\\]|\\.)*"|`[^`]*`|[^,)]+)\s*(?:,\s*\{([^}]*)\})?/g)].map((match) => ({ where: relative(root, file), message: match[1]!.trim(), fields: match[2] ?? "" })),
+    [...readFileSync(file, "utf8").matchAll(LOG_CALL)].map((match) => ({ where: relative(root, file), message: match[1]!.trim(), fields: match[2] ?? "" })),
   );
 
   it("finds the logger's calls", () => {
@@ -235,12 +305,27 @@ describe("log calls in the code base", () => {
   });
 
   it("only name fields that leave, so nobody logs a field expecting it to appear when it is dropped", () => {
+    // The bootstrap's stdout lines keep only the step and the error.
     const local = new Set(["packages/bundle/src/init.ts", "packages/bundle/src/bootstrap.ts"]);
+    const keys = (call: (typeof calls)[number]) => [...call.fields.matchAll(/(?:^|,)\s*([A-Za-z_][\w]*)\s*(?=[:,]|$)/g)].map((match) => match[1]!);
     const unknown = calls
-      .filter((call) => !local.has(call.where) && !call.where.includes("leak-fixtures"))
-      .flatMap((call) => [...call.fields.matchAll(/(?:^|,)\s*([A-Za-z_][\w]*)\s*(?=[:,]|$)/g)].map((match) => ({ key: match[1]!, where: call.where })))
-      .filter(({ key }) => !(key in TELEMETRY_FIELDS))
+      .filter((call) => !call.where.includes("leak-fixtures"))
+      .flatMap((call) => keys(call).map((key) => ({ key, where: call.where })))
+      .filter(({ key, where }) => (local.has(where) ? !["step", "error"].includes(key) : !(key in TELEMETRY_FIELDS)))
       .map(({ key, where }) => `${where}: ${key}`);
     expect(unknown).toEqual([]);
+  });
+
+  it("recognises every way the code reaches a logger", () => {
+    const sample = [
+      'logger?.warn("a", { x })',
+      'this.logger.info("b")',
+      'this.#logger.error("c")',
+      'options.log.debug("d")',
+      'base.child({ step }).info("e")',
+      'createLogger({ service: "s" }).warn("f")',
+      'silentLogger.info("g")',
+    ].join("\n");
+    expect([...sample.matchAll(LOG_CALL)].map((match) => match[1])).toEqual(['"a"', '"b"', '"c"', '"d"', '"e"', '"f"', '"g"']);
   });
 });

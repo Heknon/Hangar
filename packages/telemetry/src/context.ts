@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { trace } from "@opentelemetry/api";
 // redact.ts and this module import each other; both only use the other inside functions.
-import { secretMatcher } from "./redact.ts";
+import { MIN_PASSED_SECRET_LENGTH, secretMatcher } from "./redact.ts";
 
 /**
  * What every log line and span in the current call carries. Values are raw here (a user id, not its
@@ -64,14 +64,14 @@ export function currentContext(): TelemetryContext {
 
 /**
  * Secrets that belong to the current call: redacted from everything it writes, error responses included,
- * and never kept past it. Values shorter than eight characters are ignored. Without a context, nothing is kept.
+ * and never kept past it. Values shorter than four characters are ignored. Without a context, nothing is kept.
  */
 export function addSecrets(values: Iterable<string | undefined>): void {
   const store = storage.getStore();
   if (!store) return;
   store.secrets ??= new Set();
   for (const value of values) if (value) store.secrets.add(value);
-  store.matcher = secretMatcher(store.secrets);
+  store.matcher = secretMatcher(store.secrets, MIN_PASSED_SECRET_LENGTH);
 }
 
 /** The matcher for the current call's secrets, if it has any. */
@@ -80,6 +80,15 @@ export function scopedSecrets(): RegExp | undefined {
 }
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Separators a name may be written with: `Ada Lovelace`, `Ada  Lovelace`, `ada-lovelace`, `Ada+Lovelace`, `ada.lovelace`, `Ada%20Lovelace`. */
+const SEPARATOR = "(?:[\\s_+.-]|%20){1,3}";
+/** A name as a pattern that matches it whatever separates its words. */
+const namePattern = (value: string) =>
+  value
+    .split(/[\s_+.-]+/)
+    .filter(Boolean)
+    .map(escapeRegExp)
+    .join(SEPARATOR);
 
 /**
  * Names that belong to a person in the current call: the caller's id, name and email, the names in
@@ -91,8 +100,27 @@ export function addPersonal(values: Iterable<string | undefined>): void {
   if (!store) return;
   store.personal ??= new Set();
   for (const value of values) if (value && value.length >= 4 && !/^(env|z|snap)-[a-z0-9]+$/.test(value)) store.personal.add(value.slice(0, 256));
-  const forms = [...new Set([...store.personal].flatMap((value) => [value, encodeURIComponent(value)]))].sort((a, b) => b.length - a.length);
-  store.personalMatcher = forms.length ? new RegExp(`(?<![A-Za-z0-9])(?:${forms.map(escapeRegExp).join("|")})(?![A-Za-z0-9])`, "gi") : undefined;
+  store.personalMatcher = personalMatcher(store.personal);
+}
+
+function personalMatcher(values: Set<string>): RegExp | undefined {
+  const patterns = [...new Set([...values].flatMap((value) => [namePattern(value), escapeRegExp(encodeURIComponent(value))]).filter(Boolean))].sort((a, b) => b.length - a.length);
+  return patterns.length ? new RegExp(`(?<![A-Za-z0-9])(?:${patterns.join("|")})(?![A-Za-z0-9])`, "gi") : undefined;
+}
+
+/** The current call's scope (its secrets and names), to scrub later what it started: a span ends after its call. */
+export type Scope = Readonly<object>;
+export function currentScope(): Scope | undefined {
+  return storage.getStore();
+}
+
+/** Run `fn` with the secrets and names of every given scope in effect (a span's start and end). */
+export function withScopes<T>(scopes: readonly (Scope | undefined)[], fn: () => T): T {
+  const stores = [...new Set(scopes.filter((scope) => scope !== undefined))] as Store[];
+  if (stores.length <= 1) return stores[0] ? storage.run(stores[0], fn) : fn();
+  const secrets = new Set(stores.flatMap((store) => [...(store.secrets ?? [])]));
+  const personal = new Set(stores.flatMap((store) => [...(store.personal ?? [])]));
+  return storage.run({ ...stores[0], secrets, matcher: secretMatcher(secrets, MIN_PASSED_SECRET_LENGTH), personal, personalMatcher: personalMatcher(personal) }, fn);
 }
 
 export function scopedPersonal(): RegExp | undefined {

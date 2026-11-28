@@ -18,24 +18,39 @@ import { scopedPersonal, scopedSecrets } from "./context.ts";
  */
 
 export const REDACTED = "[redacted]";
-/** Input past this many characters is cut before any pattern runs, so no input can make scrubbing slow. */
+/**
+ * Telemetry text past this many characters is cut before any pattern runs, so no input can make
+ * scrubbing slow. Field limits stay well below it: text is redacted first and only then cut to its
+ * field's limit, so a cut never leaves part of a secret behind.
+ */
 export const SCRUB_LIMIT = 4096;
 /** The most of an error message telemetry carries. */
 export const ERROR_LIMIT = 2048;
-/** Registered secret values shorter than this are ignored: a short value would mangle ordinary text. */
+/** Configured secret values shorter than this are ignored: a short value would mangle ordinary text. */
 export const MIN_SECRET_LENGTH = 8;
+/** Secrets passed for one text or one call (an environment's values, a report's inputs) count from this length. */
+export const MIN_PASSED_SECRET_LENGTH = 4;
 
 const cap = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…[truncated]` : text);
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** A value as it may also appear: URL-encoded, or escaped inside a JSON string. */
+/**
+ * The head of telemetry text that patterns run on: at most SCRUB_LIMIT characters, and when the text
+ * was longer, without its last (possibly cut) word, so half a token cannot slip past its pattern.
+ */
+function scrubWindow(text: string): string {
+  return text.length > SCRUB_LIMIT ? `${text.slice(0, SCRUB_LIMIT).replace(/\S{1,4096}$/, "")}…[truncated]` : text;
+}
+
+/** A value as it may also appear: URL-encoded, escaped inside a JSON string, base64 or hex encoded. */
 function forms(value: string): string[] {
-  return [...new Set([value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)])];
+  const bytes = Buffer.from(value, "utf8");
+  return [...new Set([value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1), bytes.toString("base64").replace(/=+$/, ""), bytes.toString("base64url"), bytes.toString("hex")])];
 }
 
 /** One case-insensitive alternation over every form of the values, longest first; undefined when there are none. */
-export function secretMatcher(values: Iterable<string>): RegExp | undefined {
-  const all = [...new Set([...values].filter((value) => value.length >= MIN_SECRET_LENGTH).flatMap(forms))].sort((a, b) => b.length - a.length);
+export function secretMatcher(values: Iterable<string>, minLength = MIN_SECRET_LENGTH): RegExp | undefined {
+  const all = [...new Set([...values].filter((value) => value.length >= minLength).flatMap(forms))].sort((a, b) => b.length - a.length);
   return all.length ? new RegExp(all.map(escapeRegExp).join("|"), "gi") : undefined;
 }
 
@@ -98,9 +113,13 @@ const KEY_VALUE = new RegExp(`((?<![A-Za-z0-9])[A-Za-z0-9_-]{0,40}?(?:${SECRET_W
 /** `--password x`, `--token=x`. */
 const FLAG = /(--?(?:password|passwd|pass|pwd|passphrase|token|secret|api-key|apikey|client-secret)(?:=|\s{1,4}))([^\s"']{3,4096})/gi;
 
-/** Remove secrets: token shapes, credentials in URLs, headers, flags and key=value pairs, and known values. */
+/**
+ * Remove secrets: token shapes, credentials in URLs, headers, flags and key=value pairs, and known
+ * values (configured ones, the current call's, and `extra`). Text of any length: every pattern is
+ * bounded, and nothing is cut, so reports and error messages stay whole.
+ */
 export function redactSecrets(text: string, extra: readonly string[] = []): string {
-  let out = cap(text, SCRUB_LIMIT);
+  let out = text;
   for (const pattern of TOKEN_PATTERNS) out = out.replace(pattern, (match) => (/^hg[vsr]_/.test(match) ? `${match.slice(0, 4)}${REDACTED}` : REDACTED));
   out = out.replace(AUTH_SCHEME, (match, scheme: string, space: string, value: string) => (looksLikeToken(value) ? `${scheme}${space}${REDACTED}` : match));
   out = out.replace(COOKIE, (_, name: string, sep: string) => `${name}${sep}${REDACTED}`);
@@ -109,8 +128,13 @@ export function redactSecrets(text: string, extra: readonly string[] = []): stri
   out = out.replace(QUERY, (_, key: string) => `${key}${REDACTED}`);
   out = out.replace(KEY_VALUE, (_, key: string) => `${key}${REDACTED}`);
   out = out.replace(FLAG, (_, flag: string) => `${flag}${REDACTED}`);
-  for (const matcher of [configuredMatcher, scopedSecrets(), secretMatcher(extra)]) if (matcher) out = out.replace(matcher, REDACTED);
+  for (const matcher of [configuredMatcher, scopedSecrets(), secretMatcher(extra, MIN_PASSED_SECRET_LENGTH)]) if (matcher) out = out.replace(matcher, REDACTED);
   return out;
+}
+
+/** `redactSecrets` for text that leaves as telemetry: on at most SCRUB_LIMIT characters, then cut to `limit`. */
+export function redactForTelemetry(text: string, limit: number): string {
+  return cap(redactSecrets(scrubWindow(text)), limit);
 }
 
 // ---- Telemetry keys: one deployment key for pseudonyms; a random key per UTC day for addresses ----
@@ -160,9 +184,23 @@ const URL_WITH_PATH = /\b((?:https?|wss?|ssh|git|ftp|s3):\/\/)([^\s/?#'"<>]{1,32
 const SCP_REMOTE = /(?<![\w./:@-])(?:[\w.-]{1,64}@)?([A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8}):(?!\/\/)(?!\d{1,5}(?![\w.~/-]))(?:[\w.~-]{1,100}\/[\w.~/-]{0,256}|[\w.~-]{1,100}\.git)/g;
 /** Go-module style `github.com/ada/engine`: a host with a public suffix, then a path. */
 const MODULE_PATH = /(?<![\w./@:-])([a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,4}\.(?:com|org|net|io|dev|app|cloud|co|ai|sh|me|xyz|edu|gov|[a-z]{2}))\/[\w.~-]{1,100}(?:\/[\w.~/-]{0,256})?/gi;
-const EMAIL = /(?<![\w.%+-])[\w.%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}(?![\w-])/g;
-const DN_PART = "(?:uid|cn|ou|dc|o|l|st|c|mail|sn|givenName)=[^,;\"'()|<>\\\\\\n]{1,64}";
+/** Emails, also quoted (`"ada"@x`), percent-encoded (`ada%40x.org`) and on a host without a dot (`ada@localhost`); not `image@sha256:`. */
+const EMAIL = /(?<![\w.%+-])(?:"[^"\s]{1,64}"|[\w.%+-]{1,64})(?:@|%40)(?!sha(?:256|384|512):)[A-Za-z][A-Za-z0-9-]{0,62}(?:\.[A-Za-z0-9-]{1,63}){0,8}(?![\w-])/gi;
+/** An LDAP DN, with spaces around `=` and escaped commas (`cn=Lovelace\, Ada`). */
+const DN_PART = "(?:uid|cn|ou|dc|o|l|st|c|mail|sn|givenName)\\s{0,4}=\\s{0,4}(?:\\\\.|[^,;\"'()|<>\\\\\\n]){1,64}";
 const LDAP_DN = new RegExp(`\\b${DN_PART}(?:\\s{0,4},\\s{0,4}${DN_PART}){0,16}`, "gi");
+/** The values in a Postgres constraint message: `Key (owner, name)=(ada, thesis)`. */
+const PG_KEY = /\bKey \(([^()]{1,200})\)=\((?:[^()]|\([^()]{0,100}\)){0,400}\)/g;
+/** The row in a Postgres constraint message: `Failing row contains (…)`. */
+const PG_ROW = /\bFailing row contains \((?:[^()]|\([^()]{0,100}\)){0,2000}\)/g;
+/** A user named in a message: `User "ada"`, `user 'ada'`, `user=ada`, `for user ada`. */
+const USER_NAMED = /\b(user(?:name)?|login|owner|account)(\s{0,4}[=:]\s{0,4}|\s{1,4})(?:"[^"\n]{1,64}"|'[^'\n]{1,64}'|(?!(?:is|has|was|does|did|not|the|a|an|and|or|of|to|in|for|with|without|may|must|can|cannot|could|should|would|will|data|id|ids|token|tokens|provider|providers|scoped|defined|session|sessions|account|accounts|name|names|request|requests|interface|agent)\b)[A-Za-z_][\w.@-]{1,63})/gi;
+/** User-Agent strings: `Mozilla/5.0 (…) …`, `curl/8.0`, `Name/1.2 (comment)`. */
+const USER_AGENT = /\b(?:Mozilla\/\d[^\n"']{0,300}|[A-Za-z][\w.-]{1,40}\/\d+(?:\.\d+){0,4}\s{0,2}\([^()\n]{1,200}\)[^\n"']{0,200})/g;
+/** A repository checked out into the workspace: `/workspaces/<repo>`. */
+const WORKSPACE = /(\/workspaces)\/[^/\s'":]{1,128}/g;
+/** Repositories and data served from /srv: `/srv/git/<org>/<repo>`. */
+const SRV_PATH = /(\/srv)\/[^\s'":]{1,512}/g;
 const HOME = /(\/(?:home|Users))\/[^/\s'":]{1,64}/g;
 const WINDOWS_HOME = /\b([A-Za-z]:\\{1,2}Users)\\{1,2}[^\\\s'":]{1,64}/gi;
 const TILDE_HOME = /(?<![\w/~])~[a-z_][\w.-]{0,31}(?=\/|\b)/g;
@@ -183,22 +221,34 @@ function scrubHost(host: string): string {
  * redacted, and emails, LDAP DNs, addresses, URL and repository paths and home directories removed.
  */
 export function scrubText(text: string, limit = ERROR_LIMIT): string {
-  let out = redactSecrets(cap(text, limit));
+  let out = redactSecrets(scrubWindow(text));
   out = out.replace(URL_WITH_PATH, (_, scheme: string, host: string, path: string | undefined) => `${scheme}${scrubHost(host)}${path && path !== "/" ? "/[path]" : (path ?? "")}`);
   out = out.replace(SCP_REMOTE, (_, host: string) => `${host}:[path]`);
   out = out.replace(MODULE_PATH, (_, host: string) => `${host}/[path]`);
+  out = out.replace(USER_AGENT, "[user-agent]");
   out = out.replace(HOME, "$1/~");
+  out = out.replace(WORKSPACE, "$1/[repo]");
+  out = out.replace(SRV_PATH, "$1/[path]");
+  out = out.replace(PG_KEY, (_, columns: string) => `Key (${columns})=([values])`);
+  out = out.replace(PG_ROW, "Failing row contains ([values])");
   out = out.replace(WINDOWS_HOME, "$1\\~");
   out = out.replace(TILDE_HOME, "~");
   out = out.replace(EMAIL, "[email]");
   out = out.replace(LDAP_DN, "[dn]");
+  out = out.replace(USER_NAMED, (_, word: string, sep: string) => `${word}${sep}[name]`);
   out = out.replace(IPV4, (match) => (isIP(match) ? ipToken(match) : match));
   out = out.replace(IPV6_CANDIDATE, (match) => {
     const address = match.replace(/%.*$/, "");
     return (address.match(/:/g)?.length ?? 0) >= 2 && isIP(address) === 6 ? ipToken(address) : match;
   });
   const personal = scopedPersonal();
-  return personal ? out.replace(personal, "[name]") : out;
+  if (personal) out = out.replace(personal, "[name]");
+  return cap(out, limit);
+}
+
+/** Home directories replaced (`/home/~`), for text that is not telemetry but is collected (the bootstrap's stdout). */
+export function scrubHomes(text: string): string {
+  return text.replace(HOME, "$1/~").replace(WINDOWS_HOME, "$1\\~").replace(TILDE_HOME, "~");
 }
 
 // ---- Structured values ----
@@ -232,7 +282,7 @@ export function redactValue(value: unknown): unknown {
 }
 
 /** How an allow-listed field's value leaves. */
-type Rule = "id" | "ids" | "pseudonym" | "ip" | "label" | "labels" | "number" | "boolean" | "operational" | "error" | "sql";
+type Rule = "id" | "ids" | "pseudonym" | "hash" | "ip" | "label" | "labels" | "route" | "method" | "number" | "boolean" | "operational" | "error" | "sql";
 
 /**
  * The only fields that leave in telemetry. Everything else is dropped: a field nobody listed here
@@ -243,19 +293,22 @@ export const TELEMETRY_FIELDS: Readonly<Record<string, Rule>> = {
   request_id: "id", env_id: "id", zone_id: "id", trace_id: "id", span_id: "id", zone_ids: "ids", snapshot_ids: "ids",
   // Pseudonyms and hashed addresses.
   user_id: "pseudonym", org_id: "pseudonym", client_ip: "ip",
-  // Bounded labels.
-  provider: "label", route: "label", method: "label", status_class: "label", code: "label", error_code: "label", reason: "label",
+  // Values from a user's spec or request, as a keyed hash: equal values correlate, nothing can be read back.
+  image_hash: "hash",
+  // Bounded labels: a word of code-chosen text, no spaces, or `other`.
+  provider: "label", route: "route", method: "method", status_class: "label", code: "label", error_code: "label", reason: "label",
   step: "label", state: "label", verb: "label", kind: "label", outcome: "label", action: "label", result: "label", signal: "label",
   runtime: "label", decision: "label", check: "label", transport: "label", source: "label", runtimes: "labels", hosts: "labels", failed_checks: "labels",
   // Quantities.
   status: "number", duration_ms: "number", count: "number", bytes: "number", size: "number", timeout_ms: "number", attempt: "number", port: "number",
   artifactory: "boolean", sampled: "boolean",
-  // Operational values from the operator's configuration (listen URLs, configured hosts and forges, image references): kept as written, secrets redacted.
-  url: "operational", address: "operational", host: "operational", forge: "operational", image: "operational", tag: "operational", context: "operational", setting: "operational",
+  // Operational values from the operator's configuration only (listen URLs, configured hosts and forges, setting names): kept as
+  // written, secrets redacted. Anything derived from a user's spec or request (an image, a build context, a repository) is not one.
+  url: "operational", address: "operational", host: "operational", forge: "operational", setting: "operational",
   // The one free-text field.
   error: "error",
   // OpenTelemetry attribute names.
-  "http.request.method": "label", "http.route": "label", "http.response.status_code": "number", "error.type": "label",
+  "http.request.method": "method", "http.route": "route", "http.response.status_code": "number", "error.type": "label",
   "db.system.name": "label", "db.operation.name": "label", "db.query.text": "sql",
   "hangar.verb": "label", "hangar.provider": "label", "hangar.provider.transport": "label", "hangar.gateway.kind": "label", "hangar.runtime": "label",
   "hangar.step": "label", "hangar.snapshot.reason": "label", "hangar.snapshot.bytes": "number",
@@ -263,7 +316,11 @@ export const TELEMETRY_FIELDS: Readonly<Record<string, Rule>> = {
 };
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const LABEL = /^[A-Za-z0-9_.:/{}@-][A-Za-z0-9_.:/{} @-]{0,79}$/;
+/** A label: one word of code-chosen text (`invalid_spec`, `user:kubernetes`, `bootstrap`), never a sentence. */
+const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,47}$/;
+/** A route template: `/v1/environments/{id}:start`, or `ui`, `unmatched`. */
+const ROUTE = /^(?:ui|unmatched|(?:\/[A-Za-z0-9_.:{}-]{1,48}){1,10})$/;
+export const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"]);
 
 function apply(rule: Rule, value: unknown): unknown {
   switch (rule) {
@@ -273,10 +330,16 @@ function apply(rule: Rule, value: unknown): unknown {
       return (Array.isArray(value) ? value : [value]).slice(0, 50).map((item) => (typeof item === "string" && ID.test(item) ? item : "[invalid id]"));
     case "pseudonym":
       return pseudonym(String(value));
+    case "hash":
+      return hmac16(baseKey, `value\0${safeString(value)}`);
+    case "route":
+      return typeof value === "string" && ROUTE.test(value) ? value : "other";
+    case "method":
+      return typeof value === "string" && HTTP_METHODS.has(value) ? value : "OTHER";
     case "ip":
       return isIP(String(value).trim()) ? hashIp(String(value)) : "[invalid address]";
     case "label":
-      return typeof value === "string" && LABEL.test(value) && !isIP(value) && !/@[^@\s]+\.[A-Za-z]{2,}/.test(value) ? value : typeof value === "number" ? value : "other";
+      return typeof value === "string" && LABEL.test(value) && !isIP(value) ? value : typeof value === "number" ? value : "other";
     case "labels":
       return (Array.isArray(value) ? value : [value]).slice(0, 50).map((item) => apply("label", item));
     case "number":
@@ -284,9 +347,9 @@ function apply(rule: Rule, value: unknown): unknown {
     case "boolean":
       return typeof value === "boolean" ? value : undefined;
     case "operational":
-      return redactSecrets(cap(safeString(value), 512));
+      return redactForTelemetry(safeString(value), 512);
     case "sql":
-      return redactSecrets(cap(safeString(value), ERROR_LIMIT));
+      return redactForTelemetry(safeString(value), ERROR_LIMIT);
     case "error":
       return scrubText(safeString(value));
   }

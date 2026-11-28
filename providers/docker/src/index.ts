@@ -424,7 +424,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   const ensureImage = async (ref: string, path: string) => {
     if (config.pullPolicy !== "always" && (await imageExists(ref))) return;
     if (config.pullPolicy === "never") throw new HangarError("invalid_spec", `image ${ref} is not present and pullPolicy is never`, { path });
-    logger.info("Pulling the environment's image", { image: ref });
+    // The image comes from the user's spec: telemetry carries a keyed hash of it, never the reference.
+    logger.info("Pulling the environment's image", { image_hash: ref });
     const r = await run(["pull", ref], { timeoutMs: config.pullTimeoutMs });
     if (r.code === 0) return;
     if (/not found|manifest unknown|denied|invalid reference|repository does not exist/i.test(tail(r))) {
@@ -441,7 +442,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const tag = `${config.namePrefix}-build:${specHash.replace(/^sha256:/, "").slice(0, 16)}`;
     if (config.pullPolicy !== "always" && (await imageExists(tag))) return tag;
     const { context, dockerfile } = buildPaths(spec.build, config.buildRoot!);
-    logger.info("Building the environment's image", { tag, context });
+    logger.info("Building the environment's image", { image_hash: tag });
     const args = Object.entries(spec.build.args ?? {}).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]);
     const r = await run(["build", "-t", tag, "-f", dockerfile, ...args, context], { timeoutMs: config.pullTimeoutMs });
     if (r.code !== 0) throw new HangarError("invalid_spec", `docker build failed: ${tail(r, 10)}`, { path: "build" });

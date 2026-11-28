@@ -225,7 +225,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       expect(collector.bodies.map((entry) => entry.body).join("\n")).not.toContain("sk-e2e-secret");
       expect(collector.headers.some((headers) => "x-vendor-key" in headers)).toBe(false);
       // The process log stays readable for the person whose environment it is.
-      expect(docker(["logs", name])).toContain('hangar: Environment is ready (env_id="env-e2e", runtimes=["echo"])');
+      expect(docker(["logs", name])).toContain("hangar: Environment is ready");
     } finally {
       await collector.close();
     }

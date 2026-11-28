@@ -1,5 +1,5 @@
 import { currentContext } from "./context.ts";
-import { redactSecrets, redactValue, scrubText, telemetryFields } from "./redact.ts";
+import { redactSecrets, safeString, scrubHomes, scrubText, telemetryFields } from "./redact.ts";
 import { activeIds, HANGAR_VERSION } from "./tracing.ts";
 
 export type Level = "debug" | "info" | "warn" | "error";
@@ -30,7 +30,8 @@ export interface LoggerOptions {
   /**
    * `telemetry` (default): JSON lines that leave the process, so only allow-listed fields are kept, user
    * ids are pseudonyms and the `error` text is scrubbed. `local`: `hangar: …` lines for a person reading
-   * the logs of their own environment; every field is kept, and only secrets are removed.
+   * the logs of their own environment. Platform log shipping (docker logs, kubectl logs into Loki) collects
+   * these too, so they keep only the message, the step and the error, with secrets and home paths removed.
    */
   mode?: "telemetry" | "local";
 }
@@ -60,8 +61,10 @@ export function createLogger(options: LoggerOptions): Logger {
         const { error, ...rest } = fields;
         const all = { ...currentContext(), ...base, ...rest, ...(error === undefined ? {} : errorFields(error)) };
         if (local) {
-          const parts = Object.entries(all).filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${JSON.stringify(redactValue(value))}`);
-          write(`hangar: ${redactSecrets(message)}${parts.length ? ` (${parts.join(", ")})` : ""}`);
+          const record = all as Record<string, unknown>;
+          const step = typeof record.step === "string" ? ` [${redactSecrets(record.step)}]` : "";
+          const detail = record.error === undefined ? "" : `: ${scrubHomes(redactSecrets(safeString(record.error)))}`;
+          write(`hangar:${step} ${redactSecrets(message)}${detail}`);
           return;
         }
         const { kept, dropped } = telemetryFields(all);

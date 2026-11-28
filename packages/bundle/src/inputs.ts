@@ -33,3 +33,21 @@ export type Inputs = z.output<typeof Inputs>;
 export function parseInputs(text: string): Inputs {
   return parseOrThrow(Inputs, JSON.parse(text), "inputs.json");
 }
+
+/**
+ * The names this environment's telemetry must not carry, even inside an error: its owner, the user it
+ * runs as, the repository (its URL, every path segment, its name) and the ref checked out.
+ */
+export function personalNames(inputs: Inputs): string[] {
+  const spec = inputs.spec as { remoteUser?: string; workspaceFolder?: string; customizations?: { hangar?: { repo?: { url?: string; ref?: string } } } };
+  const repo = spec.customizations?.hangar?.repo;
+  const names = [inputs.owner, spec.remoteUser, repo?.ref, ...(repo?.ref ? repo.ref.split("/") : [])];
+  if (repo?.url) {
+    names.push(repo.url);
+    // https://host/org/name.git, git@host:org/name.git, /srv/git/org/name.git: every segment after the host.
+    const path = URL.canParse(repo.url) ? new URL(repo.url).pathname : repo.url.replace(/^[^@/]*@[^:]+:/, "");
+    for (const segment of path.split("/").filter(Boolean)) names.push(segment, segment.replace(/\.git$/, ""));
+  }
+  if (spec.workspaceFolder) names.push(...spec.workspaceFolder.split("/").filter((segment) => !["workspaces", "home", "root", "srv"].includes(segment)));
+  return names.filter((name): name is string => typeof name === "string" && name.length > 0);
+}

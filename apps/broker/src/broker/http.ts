@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
-import { addContext, addPersonal, addSecrets, context, contextFromCarrier, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
+import { addContext, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
@@ -278,7 +278,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const user: Principal = await broker.accounts.authenticate(req.headers.authorization);
     // Telemetry carries a pseudonym of the id, never the id, name, email or User-Agent, not even inside an error message.
     addContext({ user_id: user.id });
-    addPersonal([user.id, user.name, user.email]);
+    addPersonal([user.id, user.name, user.email, ...(user.name ? user.name.split(/\s+/) : [])]);
     const { accounts, providers, templates, images } = broker;
     if (method === "POST" && path === "/v1/auth/logout") return (await accounts.logout(user, req.headers.authorization), sendJson(res, 200, {}));
     if (method === "GET" && path === "/v1/me") return sendJson(res, 200, accounts.me(user));
@@ -465,7 +465,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
    */
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     try {
-      const method = (req.method ?? "GET").slice(0, 16);
+      // A method is whatever the request line says: anything but a standard one is OTHER, so it never names a span.
+      const method = HTTP_METHODS.has(req.method ?? "GET") ? (req.method ?? "GET") : "OTHER";
       const route = routeTemplate(requestUrl(req).pathname);
       const requestId = randomUUID();
       res.setHeader("x-request-id", requestId);

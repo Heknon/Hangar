@@ -382,7 +382,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   });
   ready = true;
   reporter.ready(statuses(), notes.length ? notes.join("; ") : undefined);
-  logger.info("Environment is ready", { runtimes: started.map((runtime) => runtime.name) });
+  logger.info("Environment is ready");
 
   const access = inputs.hangar;
   if (!snapshots || !access) return undefined;
