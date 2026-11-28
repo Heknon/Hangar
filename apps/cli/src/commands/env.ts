@@ -332,9 +332,9 @@ export const deleteUsage = `usage: hangar delete <env> [--keep-disk] [--json]\n`
 
 export async function remove(argv: string[], ctx: Ctx, backend: Backend): Promise<number> {
   const { values, positionals: rest } = parse(argv, { "keep-disk": { type: "boolean" }, json: { type: "boolean" } }, deleteUsage);
-  const [envId] = positionals(rest, ["envId"], deleteUsage);
-  await backend.delete(envId!, values["keep-disk"] ?? false);
-  ctx.out(values.json ? json({ envId, state: "deleted" }) : `${envId}  deleted${values["keep-disk"] ? " (disk kept)" : ""}\n`);
+  const [ref] = positionals(rest, ["envId"], deleteUsage);
+  const gone = await backend.delete(ref!, values["keep-disk"] ?? false);
+  ctx.out(values.json ? json({ envId: gone.envId, ...(gone.name ? { name: gone.name } : {}), state: "deleted" }) : `${ref}  deleted${values["keep-disk"] ? " (disk kept)" : ""}\n`);
   return 0;
 }
 

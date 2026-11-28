@@ -76,6 +76,8 @@ export const DOCKER_PAUSE: PauseDescriptor[] = [
 type Published = { runtime: string; kind: "ws" | "ssh"; port: number };
 
 export interface Inspect {
+  /** The container's id; fakes may leave it out. */
+  Id?: string;
   Name: string;
   Created: string;
   State: { Status: string; ExitCode: number; OOMKilled?: boolean; Error?: string; StartedAt: string; FinishedAt: string };
@@ -560,6 +562,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     hangar: ParsedRequest<"resume">["hangar"],
     telemetry: ParsedRequest<"resume">["telemetry"],
     context: ParsedRequest<"resume">["context"],
+    /** The container to write into: its id when the caller holds one, else by name. */
+    target = containerName(config.namePrefix, envId),
   ) => {
     const trace = inputsTelemetry(telemetry);
     const about = inputsContext(context, info.placement);
@@ -576,7 +580,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       ...(about ? { context: about } : {}),
     };
     await must("writing inputs.json", [
-      "exec", "-i", containerName(config.namePrefix, envId), "sh", "-c",
+      "exec", "-i", target, "sh", "-c",
       "umask 077; cat > /run/hangar/.inputs.json.tmp && mv /run/hangar/.inputs.json.tmp /run/hangar/inputs.json",
     ], { stdin: JSON.stringify(inputs), timeoutMs: 30_000 });
   };
@@ -590,7 +594,12 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     if (v.code !== 0 && !isNoSuch(v)) throw runError("docker volume rm", v);
   };
 
-  const provision = async (request: ParsedRequest<"create">, envId: string, createdAt: string, placement: Placement, phase: (p: string) => void) => {
+  /**
+   * Make the container, start it and give it its inputs. Returns the id of the container it made (none
+   * when one of the name already existed), and works on that id after `docker create`: a create cancelled
+   * meanwhile, whose envId a new create took, must not start or fill the new one's container.
+   */
+  const provision = async (request: ParsedRequest<"create">, envId: string, createdAt: string, placement: Placement, phase: (p: string) => void): Promise<string | undefined> => {
     const { spec } = request;
     phase("image");
     const image = await resolveImage(spec, request.specHash);
@@ -604,12 +613,29 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const argv = createArgs({ ...request, envId, publicId: options.publicId?.(envId), createdAt, placement, image, bundle, bundleComponents, network, published, config });
     const created = await run(argv);
     if (created.code !== 0) {
-      if (isConflict(created)) return;
+      if (isConflict(created)) return undefined;
       throw runError("docker create", created);
     }
-    await must("docker start", ["start", containerName(config.namePrefix, envId)]);
+    const id = created.stdout.trim().split("\n").at(-1) || containerName(config.namePrefix, envId);
+    await must("docker start", ["start", id]);
     phase("inputs");
-    await writeInputs(envId, { ...request, placement }, request.secrets, request.assertion, request.git, request.hangar, request.telemetry, request.context);
+    await writeInputs(envId, { ...request, placement }, request.secrets, request.assertion, request.git, request.hangar, request.telemetry, request.context, id);
+    return id;
+  };
+
+  /**
+   * After a cancelled background create: remove the container it made, by id, and its volumes only while no
+   * container holds the envId's name (a create that reused the envId meanwhile owns them now).
+   */
+  const removeCancelled = async (envId: string, id: string | undefined, keepDisk: boolean) => {
+    if (id) {
+      const r = await run(["rm", "-f", id]);
+      if (r.code !== 0 && !isNoSuch(r)) throw runError("docker rm", r);
+    }
+    if (keepDisk || (await find(envId))) return;
+    const { workspace, home } = volumeNames(config.namePrefix, envId);
+    const v = await run(["volume", "rm", "-f", workspace, home]);
+    if (v.code !== 0 && !isNoSuch(v)) throw runError("docker volume rm", v);
   };
 
   /**
@@ -693,14 +719,16 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
         status: { envId, owner, state: "provisioning", phase: "image", createdAt, lastActiveAt: createdAt, specHash: request.specHash, labels: request.labels, runtimes: request.runtimes },
       };
       pending.set(envId, entry);
+      // Only this create's own entry goes: a create that reused the envId after a cancel has its own.
+      const done = () => pending.get(envId) === entry && pending.delete(envId);
       provision(request, envId, createdAt, placement, (phase) => (entry.status.phase = phase)).then(
-        async () => {
-          if (entry.cancelled) await removeAll(envId, entry.cancelled.keepDisk).catch((error: unknown) => logger.warn("Cleaning up a cancelled environment failed; delete it again to retry", { env_id: envId, error }));
-          pending.delete(envId);
+        async (id) => {
+          if (entry.cancelled) await removeCancelled(envId, id, entry.cancelled.keepDisk).catch((error: unknown) => logger.warn("Cleaning up a cancelled environment failed; delete it again to retry", { env_id: envId, error }));
+          done();
         },
         (error: unknown) => {
           logger.warn("Provisioning an environment failed; its status shows why", { env_id: envId, error });
-          if (entry.cancelled) pending.delete(envId);
+          if (entry.cancelled) done();
           else entry.error = error instanceof Error ? error.message : String(error);
         },
       );

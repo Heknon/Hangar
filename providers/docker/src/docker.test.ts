@@ -8,6 +8,7 @@ import { silentLogger } from "@hangar/telemetry";
 import { memoryTracing } from "@hangar/telemetry/testing";
 
 interface FakeContainer {
+  id: string;
   name: string;
   labels: Record<string, string>;
   status: string;
@@ -22,6 +23,9 @@ function fakeDocker() {
   const containers = new Map<string, FakeContainer>();
   const calls: { argv: string[]; stdin?: string }[] = [];
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+  let ids = 0;
+  /** A container by name or id, as docker takes either. */
+  const byRef = (ref: string) => containers.get(ref) ?? [...containers.values()].find((c) => c.id === ref);
   const runner: Runner = async (argv, opts = {}) => {
     calls.push({ argv, ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }) });
     const [cmd, ...rest] = argv;
@@ -38,23 +42,29 @@ function fakeDocker() {
         if (containers.has(name)) return { code: 1, stdout: "", stderr: "Conflict. The container name is already in use" };
         const labels = Object.fromEntries(value("--label").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
         const ports = value("-p").map((p) => Number(p.split(":").at(-1)));
-        containers.set(name, { name, labels, status: "created", exitCode: 0, ports, argv });
-        return ok(`${name}\n`);
+        const id = `c0ffee${++ids}`;
+        containers.set(name, { id, name, labels, status: "created", exitCode: 0, ports, argv });
+        return ok(`${id}\n`);
       }
-      case "start":
-        containers.get(rest[0]!)!.status = "running";
+      case "start": {
+        const c = byRef(rest[0]!);
+        if (!c) return { code: 1, stdout: "", stderr: `Error: No such container: ${rest[0]}` };
+        c.status = "running";
         return ok();
+      }
       case "stop":
-        Object.assign(containers.get(rest.at(-1)!)!, { status: "exited", exitCode: 0 });
+        Object.assign(byRef(rest.at(-1)!)!, { status: "exited", exitCode: 0 });
         return ok();
-      case "rm":
-        containers.delete(rest.at(-1)!);
+      case "rm": {
+        const c = byRef(rest.at(-1)!);
+        if (c) containers.delete(c.name);
         return ok();
+      }
       case "volume":
       case "logs":
         return ok("last line\n");
       case "exec": {
-        const c = containers.get(rest[0] === "-i" ? rest[1]! : rest[0]!);
+        const c = byRef(rest[0] === "-i" ? rest[1]! : rest[0]!);
         if (rest.includes("cat") && rest.at(-1) === "/run/hangar/bootstrap.json") {
           return c?.bootstrap ? ok(c.bootstrap) : { code: 1, stdout: "", stderr: "No such file" };
         }
@@ -71,6 +81,7 @@ function fakeDocker() {
         const found = rest.filter((n) => containers.has(n)).map((n): Inspect => {
           const c = containers.get(n)!;
           return {
+            Id: c.id,
             Name: `/${c.name}`,
             Created: "2026-01-01T00:00:00Z",
             State: { Status: c.status, ExitCode: c.exitCode, StartedAt: "2026-01-02T00:00:00.123456789Z", FinishedAt: "0001-01-01T00:00:00Z" },
@@ -464,6 +475,38 @@ describe("docker provider with a fake runner", () => {
     release();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect((await client.call("status", { envId })).state).toBe("bootstrapping");
+  });
+
+  it("cleans up a cancelled background create by its container's id, leaving a create that reused the envId alone", async () => {
+    const docker = fakeDocker();
+    let release = () => {};
+    let gate: Promise<void> | undefined = new Promise<void>((resolve) => (release = resolve));
+    const runner: Runner = async (argv, opts) => {
+      // The first create stalls between docker create and start.
+      if (argv[0] === "start" && gate) {
+        const held = gate;
+        gate = undefined;
+        await held;
+      }
+      return docker.runner(argv, opts);
+    };
+    const client = inProcessClient(dockerProvider({ bundleDir: "/b", background: true }, { runner, ...silent }));
+    const { envId } = await client.call("create", { ...createRequest, requestId: "first" });
+    for (let i = 0; i < 50 && !docker.containers.size; i++) await new Promise((resolve) => setTimeout(resolve, 2));
+    const first = docker.containers.get(`hangar-${envId}`)!.id;
+    await client.call("delete", { envId });
+    expect(docker.containers.size).toBe(0);
+
+    await client.call("create", { ...createRequest, requestId: "second", envId });
+    for (let i = 0; i < 50 && docker.containers.get(`hangar-${envId}`)?.status !== "running"; i++) await new Promise((resolve) => setTimeout(resolve, 2));
+    const second = docker.containers.get(`hangar-${envId}`)!;
+    expect(second.id).not.toBe(first);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The second create's container, volumes and status are untouched by the first's cleanup.
+    expect(docker.containers.get(`hangar-${envId}`)).toMatchObject({ id: second.id, status: "running" });
+    expect(docker.calls.filter((c) => c.argv[0] === "volume" && c.argv[1] === "rm")).toHaveLength(1);
+    expect((await client.call("status", { envId })).state).not.toBe("deleted");
   });
 });
 

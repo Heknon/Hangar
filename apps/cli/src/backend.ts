@@ -50,7 +50,8 @@ export interface Backend {
   status(envId: string): Promise<Environment>;
   start(envId: string): Promise<void>;
   stop(envId: string): Promise<void>;
-  delete(envId: string, keepDisk: boolean): Promise<void>;
+  /** The environment it deleted: `envId` may be a name. */
+  delete(envId: string, keepDisk: boolean): Promise<{ envId: string; name?: string }>;
   connect(envId: string): Promise<ConnectResponse>;
   /** Feed status changes to `done` until it returns true (it may throw to abort). */
   follow(envId: string, done: (env: Environment) => boolean, timeoutMs: number): Promise<Environment>;
@@ -87,7 +88,12 @@ export function brokerBackend(client: BrokerClient): Backend {
     status,
     start: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":resume"))),
     stop: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":pause"))),
-    delete: async (envId, keepDisk) => void (await client.json(z.unknown(), "DELETE", envPath(envId), { query: { keepDisk: keepDisk ? "1" : undefined } })),
+    async delete(ref, keepDisk) {
+      const body = await client.json(z.unknown(), "DELETE", envPath(ref), { query: { keepDisk: keepDisk ? "1" : undefined } });
+      // The broker answers with the environment; an older one with nothing, and then only the ref is known.
+      const gone = OneEnvironment.safeParse(body);
+      return gone.success ? { envId: gone.data.envId, name: gone.data.name } : { envId: ref };
+    },
     connect: (envId) => client.json(ConnectResponse, "POST", envPath(envId, ":connect")),
     async follow(envId, done, timeoutMs) {
       const deadline = Date.now() + timeoutMs;
@@ -179,7 +185,7 @@ export function directBackend(options: DirectOptions): Backend {
     // Without a broker an environment's name is its envId, and the environment is told so.
     start: async (envId) => void (await client.call("resume", { envId, context: { name: envId } })),
     stop: async (envId) => void (await client.call("pause", { envId })),
-    delete: async (envId, keepDisk) => void (await client.call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) })),
+    delete: async (envId, keepDisk) => (await client.call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) }), { envId, name: envId }),
     connect: (envId) => client.call("connect", { envId }),
     async follow(envId, done, timeoutMs) {
       const deadline = Date.now() + timeoutMs;
