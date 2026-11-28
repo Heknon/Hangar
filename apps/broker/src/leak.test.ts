@@ -16,9 +16,11 @@ import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates 
 /**
  * The phase 1 leak test. Known secrets and personal data go in through every path the broker, the
  * gateway and a provider log, trace, count or answer: request headers, paths and bodies, stored
- * credentials, a provider's errors and logs, a repo read, background passes (reaper, recovery, zones),
- * gateway tokens, and a broker restart. The gateway and the provider are processes of their own, so
- * each has only its own redactor state. Nothing may come out of logs, spans or metrics in any form
+ * credentials and the secrets a template resolves, a provider's errors and logs, a sign-in backend's
+ * error, a database error, a repo read, background passes (reaper, recovery restarting an environment
+ * whose start fails), gateway tokens, and a broker restart. The gateway and the provider are processes
+ * of their own, so each has only its own redactor state. Spans are exported the production way, in
+ * batches after the calls that made them. Nothing may come out of logs, spans or metrics in any form
  * (as written, in another case, URL-encoded, JSON-escaped, or in part); no secret may come out of an
  * API response. Later phases add their paths here.
  */
@@ -33,6 +35,8 @@ const ROOT = join(import.meta.dirname, "..", "..", "..");
 const dir = mkdtempSync(join(tmpdir(), "hangar-leak-"));
 const providerLog = join(dir, "provider.log");
 const failStatus = join(dir, "fail-status");
+const statusFailed = join(dir, "status-failed");
+const failStart = join(dir, "fail-start");
 const brokerLogger = capturingLogger("hangar-broker");
 const gatewayLines: string[] = [];
 const responses: Record<string, string> = {};
@@ -80,6 +84,22 @@ function call(name: string, method: string, path: string, body?: unknown, header
   });
 }
 
+/** A template whose secret has no recognisable shape and a name no pattern knows: only the broker's scoped secrets stop it. */
+const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { hangar: { secrets: ["motd"] } } } }]]);
+const policy = testPolicy({ running: 10, total: 10 });
+policy.secrets.motd = { from: "user:motd", allow: ["*"] };
+
+/** A database whose error for one credential repeats the row's values, as Postgres's details do. */
+function leakyDb(db: Db): Db {
+  return {
+    ...db,
+    query: (text, params) =>
+      /insert into credentials/.test(text) && params?.includes(environmentName)
+        ? Promise.reject(new Error(`could not store ${params.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
+        : db.query(text, params),
+  };
+}
+
 function start(db: Db) {
   return startBroker(
     testConfig(join(dir, "data"), {
@@ -89,14 +109,20 @@ function start(db: Db) {
       providers: {
         leaky: {
           cli: [process.execPath, join(import.meta.dirname, "leak-fixtures", "provider.ts")],
-          env: { HANGAR_MEMORY_STATE: join(dir, "memory.json"), LEAK_LOG: providerLog, LEAK_FAIL_STATUS: failStatus, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
+          env: { HANGAR_MEMORY_STATE: join(dir, "memory.json"), LEAK_LOG: providerLog, LEAK_FAIL_STATUS: failStatus, LEAK_STATUS_FAILED: statusFailed, LEAK_FAIL_START: failStart, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
         },
       },
     }),
     {
-      db,
-      policy: testPolicy({ running: 10, total: 10 }),
-      templates: testTemplates(),
+      db: leakyDb(db),
+      policy,
+      templates,
+      // A sign-in backend whose error repeats what it was given, password included.
+      passwordBackend: {
+        async verify(user: string, password: string) {
+          throw new Error(`bind for ${user} rejected ${password}`);
+        },
+      } as never,
       reaper: false,
       failureFloorMs: 0,
       logger: brokerLogger,
@@ -120,6 +146,12 @@ beforeAll(async () => {
   broker = await start({ ...db, close: async () => {} });
 
   await call("credential", "PUT", "/v1/me/credentials/gitlab", { value: LEAK_SECRETS.secretValue });
+  await call("credential-motd", "PUT", "/v1/me/credentials/motd", { value: LEAK_SECRETS.secretValue });
+  // A 5xx whose message carries a name from the path (the database echoes the credential's name).
+  await call("credential-db-error", "PUT", `/v1/me/credentials/${environmentName}`, { value: "not-a-leak-fixture" });
+  // A create whose resolved secret the provider repeats in its error, its logs and its spans.
+  await call("create-notes-fails", "POST", "/v1/environments", { template: "notes", labels: { fail: "yes", name: environmentName } });
+  await call("create-notes", "POST", "/v1/environments", { template: "notes", labels: { name: environmentName } });
   await call("create-with-secret", "POST", "/v1/environments", { template: "python", labels: { name: environmentName } });
   await call("template-by-name", "GET", `/v1/templates/${environmentName}`);
   await call("template-by-name-encoded", "GET", `/v1/templates/${encodeURIComponent(`${displayName} ${email}`)}`);
@@ -131,6 +163,7 @@ beforeAll(async () => {
   await call("wrong-token", "GET", "/v1/me", undefined, { authorization: `Bearer ${LEAK_SECRETS.personalToken}` });
   await call("environment-credential", "GET", "/v1/environment/credentials", undefined, { authorization: `Bearer ${LEAK_SECRETS.environmentToken}` });
   await call("readyz", "GET", "/readyz");
+  await call("not-found-by-name", "GET", `/v1/catalog/templates/${username}/${environmentName}`);
 
   // Background passes, with the provider failing every status with all the fixtures in its error.
   writeFileSync(failStatus, "");
@@ -138,6 +171,15 @@ beforeAll(async () => {
   await broker.broker.reap();
   await call("status-fails", "GET", "/v1/environments");
   rmSync(failStatus);
+
+  // Recovery: the provider says the environment failed, then fails its restart, repeating the start
+  // request (the resolved secrets) and its record (owner, labels). No request is in flight: only the
+  // broker's background scope keeps them out.
+  writeFileSync(statusFailed, "");
+  writeFileSync(failStart, "");
+  await broker.broker.recover();
+  rmSync(statusFailed);
+  rmSync(failStart);
 
   // A restart: nothing the first process learnt carries over, and the second must be as clean.
   await broker.close();
@@ -187,6 +229,13 @@ describe("leak test: secrets and personal data", () => {
   it("exercised every path (so a clean result means something)", async () => {
     expect(Object.keys(responses).length).toBeGreaterThanOrEqual(16);
     expect(responses["provider-error"]).toMatch(/^503/);
+    expect(responses["create-notes-fails"]).toMatch(/^503/);
+    expect(responses["create-notes"]).toMatch(/^202/);
+    expect(responses["credential-db-error"]).toMatch(/^500/);
+    expect(responses["login"]).toMatch(/^500/);
+    expect(responses["not-found-by-name"]).toMatch(/^404/);
+    expect(brokerLogger.text()).toContain("Recovery could not restart an environment");
+    expect(readFileSync(providerLog, "utf8")).toContain("Start failed");
     expect(responses["after-restart-provider-error"]).toMatch(/^503/);
     expect(responses["create-from-repo"]).toMatch(/^503/);
     expect(responses["template-by-name"]).toMatch(/^404/);
