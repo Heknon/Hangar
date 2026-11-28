@@ -2577,6 +2577,9 @@ a.cell-main:hover {
 
 @media (max-width: 1440px) {
   .hide-lg {
+    display: none;
+  }
+}
 
 /* ------------------------------------------------------------------------------------------- */
 /* Environments: names, zone chips, resumable */
@@ -3119,6 +3122,7 @@ a.cell-main:hover {
   .shell {
     background: linear-gradient(to right, var(--bg-side) calc(var(--sidebar) - 1px), var(--border) 0 var(--sidebar), var(--bg) 0);
   }
+}
 
 .app-row .actions {
   flex-wrap: nowrap;
