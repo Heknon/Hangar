@@ -115,7 +115,51 @@ UI work is not done until it has been looked at.
   tests). Report what was run and what was skipped, and why.
 - `docs/architecture.md`, `/docs` pages and examples are updated in the same change.
 
-## 7. Reporting
+## 7. Branches, commits and pull requests
+
+The history is part of the product. Someone reading `git log` a year from now should see what each
+phase did and why, one change at a time.
+
+**One branch and one pull request per phase**
+
+- Each phase, or sub-phase when a phase is split (`2a`, `2b`), gets its own branch:
+  `phase/<id>-<short-name>`, for example `phase/1-telemetry` or `phase/2b-control-runtime`.
+- Branch from `master`. Tracks in the same wave branch from the same commit, after the previous
+  wave has merged.
+- Wire-type changes that several tracks in a wave need go first, in their own small branch
+  (`phase/<wave>-protocol`), merged before the tracks that use them.
+- Keep the branch current by rebasing onto `master`, never by merging `master` into it. Once review
+  has started, rebase only to pick up `master`, and say so in the pull request.
+- Never commit to `master` directly, and never rewrite its history.
+
+**Commits**
+
+- Conventional Commits, as the repository already uses: `type(scope): summary`. Types: `feat`, `fix`,
+  `refactor`, `test`, `docs`, `build`, `chore`. The scope is the package or app (`broker`, `bundle`,
+  `protocol`, `cli`, `web`, `provider-kit`, a provider's name).
+- The summary is in the imperative, lower case after the colon, at most 72 characters, with no full
+  stop. The body says why, and anything a reviewer would otherwise ask.
+- One logical change per commit. A rename, a refactor and a behaviour change are three commits. A
+  generated file (the OpenAPI spec, a Terraform module) is in the commit that changes its source.
+- Every commit builds and passes `pnpm check`, so `git bisect` works on the whole history.
+- No "wip", "fix typo" or "address review" commits in what merges. Fold them in with
+  `git commit --fixup` and `git rebase --autosquash` before asking for review, and again before
+  merging.
+- No unrelated formatting, and no drive-by changes. A fix found along the way gets its own commit,
+  or its own branch if it is unrelated to the phase.
+- Never commit secrets, local settings or screenshots.
+
+**Pull requests**
+
+- The title is the phase row's scope in one line; the description is the report in section 8,
+  with the screenshots, the section 3 checklist result, and what was run and skipped.
+- `pnpm check` and conformance are green before review is requested.
+- Each pull request is reviewed by someone other than its author, and merged with a merge commit,
+  so `git log --first-parent master` reads as one line per phase while the commits inside stay
+  bisectable.
+- Delete the branch after it merges.
+
+## 8. Reporting
 
 At the end of a phase, report:
 
