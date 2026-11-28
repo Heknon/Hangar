@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Policy, type Readiness } from "@hangar/protocol";
-import { LEAK_SECRETS } from "@hangar/telemetry/testing";
+import { capturingLogger, LEAK_SECRETS } from "@hangar/telemetry/testing";
 import { testBroker, testDb, testPolicy } from "../testkit.ts";
 import type { Db } from "./db.ts";
 import { filesystemStore, type SnapshotStore } from "./snapshot-store.ts";
@@ -112,6 +112,39 @@ describe("GET /readyz", () => {
       } finally {
         await t.close();
       }
+    }
+  });
+
+  it("recovers when the snapshot store was down at startup: the probe is written again, and the failure logged", async () => {
+    let now = Date.parse("2026-11-28T10:00:00Z");
+    let down = true;
+    let written = false;
+    const store: SnapshotStore = {
+      ...failingStore(),
+      prepare: async () => {
+        if (down) throw new Error("connect ECONNREFUSED 10.0.0.7:9000");
+        written = true;
+      },
+      check: async () => {
+        if (!written) throw new Error("S3 GET of the readiness probe failed: 404 NoSuchKey");
+      },
+    };
+    const logger = capturingLogger();
+    const t = await testBroker({ policy: withSnapshots(), snapshotStore: store, now: () => now, logger });
+    try {
+      expect((await readyz(t.url)).body.checks.snapshotStore).toBe("failed");
+      expect(logger.text()).toContain("Writing the snapshot store's readiness probe failed");
+      down = false;
+      now += 31_000;
+      expect((await readyz(t.url)).body.checks.snapshotStore).toBe("ok");
+      // An emptied bucket: the probe is gone, the next check writes it again.
+      written = false;
+      now += 31_000;
+      expect((await readyz(t.url)).body.checks.snapshotStore).toBe("failed");
+      now += 31_000;
+      expect((await readyz(t.url)).body.checks.snapshotStore).toBe("ok");
+    } finally {
+      await t.close();
     }
   });
 

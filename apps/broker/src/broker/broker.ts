@@ -204,6 +204,8 @@ export function metricsToken(tokenEnv: string | undefined, env: NodeJS.ProcessEn
 /** How long /readyz reuses its last answer, and how long each check may take. */
 const READINESS_CACHE_MS = 5000;
 const READINESS_TIMEOUT_MS = 1000;
+/** How often a missing snapshot-store probe is written again, at most. */
+const PROBE_RETRY_MS = 30_000;
 /** How often the gauges that count rows in Postgres are refreshed. */
 const GAUGE_REFRESH_MS = 30_000;
 
@@ -232,8 +234,10 @@ export class Broker {
   readonly #env: NodeJS.ProcessEnv;
   readonly logger: Logger;
   readonly metrics: BrokerMetrics;
-  /** Creates and starts waiting to be seen ready, for hangar_environment_ready_seconds. Per replica, bounded. */
+  /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
   #readiness: { at: number; answer: Promise<Readiness> } | undefined;
+  /** Whether the snapshot store's readiness probe is written; a write in flight; when one was last tried. */
+  #probe: { written: boolean; writing?: Promise<void> | undefined; triedAt: number } = { written: false, triedAt: -Infinity };
   readonly #gaugeTimer: NodeJS.Timeout;
 
   constructor(options: BrokerOptions, store: Store, signer: Signer) {
@@ -303,7 +307,7 @@ export class Broker {
     void this.metrics.refresh().catch(() => undefined);
     this.#gaugeTimer = setInterval(() => void this.metrics.refresh().catch(() => undefined), GAUGE_REFRESH_MS);
     this.#gaugeTimer.unref();
-    if (this.snapshots.enabled) void this.snapshots.prepare().catch(() => undefined);
+    if (this.snapshots.enabled) void this.#writeProbe();
     if (!config.audit.sinks.length && !options.audit) this.logger.warn("audit.sinks is empty, so the audit trail is not written; remove the setting for the default file or add a sink");
 
     const upload = this.snapshots.upload.bind(this.snapshots);
@@ -352,9 +356,52 @@ export class Broker {
   readiness(): Promise<Readiness> {
     const cached = this.#readiness;
     if (cached && this.#now() - cached.at < READINESS_CACHE_MS) return cached.answer;
-    const answer = this.#checkReadiness().catch(() => this.#readiness?.answer ?? Promise.reject(new Error("readiness failed")));
+    const answer = this.#checkReadiness();
     this.#readiness = { at: this.#now(), answer };
+    // A check run that throws is not kept: the next caller runs the checks again.
+    answer.catch(() => {
+      if (this.#readiness?.answer === answer) this.#readiness = undefined;
+    });
     return answer;
+  }
+
+  /**
+   * Writes the snapshot store's readiness probe: at startup, and again (one write at a time, at most every
+   * PROBE_RETRY_MS) while the probe is missing or its read fails, so a store that was down at boot recovers.
+   */
+  #writeProbe(): Promise<void> {
+    const probe = this.#probe;
+    if (probe.writing) return probe.writing;
+    if (this.#now() - probe.triedAt < PROBE_RETRY_MS) return Promise.resolve();
+    probe.triedAt = this.#now();
+    probe.writing = this.snapshots
+      .prepare()
+      .then(
+        () => {
+          probe.written = true;
+        },
+        (error: unknown) => {
+          probe.written = false;
+          this.logger.warn("Writing the snapshot store's readiness probe failed; /readyz tries again", { error });
+        },
+      )
+      .finally(() => {
+        probe.writing = undefined;
+      });
+    return probe.writing;
+  }
+
+  async #checkSnapshotStore(timeoutMs: number): Promise<void> {
+    if (!this.#probe.written) await this.#writeProbe();
+    if (!this.#probe.written) throw new Error("the readiness probe is not written: writing it failed, and is tried again every 30 seconds");
+    try {
+      await this.snapshots.check(timeoutMs);
+    } catch (error) {
+      // The probe may be gone (a 404, an emptied bucket): write it again.
+      this.#probe.written = false;
+      void this.#writeProbe();
+      throw error;
+    }
   }
 
   async #checkReadiness(): Promise<Readiness> {
@@ -375,7 +422,7 @@ export class Broker {
     const [postgres, encryptionKey, snapshotStore] = await Promise.all([
       run((ms) => this.store.ping(ms)),
       run((ms) => this.store.checkKey(ms)),
-      snapshotsOn ? run((ms) => this.snapshots.check(ms)) : Promise.resolve(undefined),
+      snapshotsOn ? run((ms) => this.#checkSnapshotStore(ms)) : Promise.resolve(undefined),
     ]);
     const state = (check: { ok: boolean } | undefined): ReadinessState => (check === undefined ? "skipped" : check.ok ? "ok" : "failed");
     const checks = { postgres: state(postgres), encryptionKey: state(encryptionKey), snapshotStore: state(snapshotStore) };
