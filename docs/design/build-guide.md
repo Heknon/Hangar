@@ -1,0 +1,123 @@
+# Build guide
+
+Every phase in [next.md](next.md) is built by following this guide. A phase prompt is its row in the
+phases table plus this file. The guide covers how work is checked, not what is built.
+
+## 1. Before writing code
+
+- Read `docs/architecture.md`, the sections of `next.md` the phase touches, and the code those
+  sections change. When the design and the code disagree, stop and say so. Do not pick one silently.
+- List what the phase will change (files, wire types, tables), and what it will not change.
+- Nothing has shipped, so rename and remove freely. Never keep an old name or field only for
+  compatibility.
+
+## 2. Research before designing any UI, CLI output or prose
+
+Defaults are what make generated work look generated. Before a screen, a CLI output format, or a
+page of docs, spend time on research:
+
+1. **Read current lists of AI tells, fresh each phase, not from memory.** Good starting points:
+   - the `pixelslop` pattern catalog and similar ban lists for visual design;
+   - Wikipedia's "Signs of AI writing" (WikiProject AI Cleanup) for prose;
+   - recent write-ups on why AI-built sites look alike.
+
+   Note anything new that isn't in section 3 below, and add it to this file in the same change.
+2. **Study two or three products that do the same job well,** for the task at hand: a terminal
+   product's onboarding, a cloud console's resource table, a docs site's API reference. Write down
+   what makes each one clear. Copy the clarity, not the look. Hangar's design is its own.
+3. **Check the existing console first.** It already went through two slop passes (commits `e81ac76`
+   and `5eaf2d1`). Its rules, in section 3, are the baseline. Reuse its components instead of making
+   near-copies.
+
+## 3. What never ships
+
+**Visual**
+
+- Purple or indigo-to-blue gradients, gradient text, glows, glassmorphism, or a decorative blob
+  background.
+- Cards inside cards, card grids where a table fits, bento layouts, or a "three features with icons"
+  row.
+- Icon tiles in empty states; emoji as icons; a floating mock chart with made-up numbers.
+- More than one accent colour. The accent is for the primary action and focus only.
+- More than one primary action per view.
+- Monospace on anything that is not code, an ID, a ref or a command.
+- State shown by colour alone. State is a dot plus a word.
+- External CDNs, web fonts from third parties, or tracking scripts. The console and `/docs` must work
+  air-gapped.
+
+**Writing** (UI copy, CLI output, docs, commit messages)
+
+- Em dashes. Use a comma, a colon, parentheses or a new sentence.
+- Filler and inflation: "seamless", "effortless", "powerful", "robust", "cutting-edge", "unlock",
+  "supercharge", "elevate", "leverage", "stands as", "it's important to note", "in summary",
+  "whether you're X or Y".
+- Title Case Headings. Use sentence case.
+- Subtitles that repeat the title, labels repeated as chips, footers repeated across sections.
+- Made-up numbers, testimonials, logos or "trusted by" rows. If we have no real ones, there is no
+  row.
+- Marketing claims the product can't back up, such as "ready in seconds" without a warm pool.
+- Error messages that blame the user, or that say "something went wrong". Say what failed, why if
+  known, and the next step.
+
+**Behaviour**
+
+- Spinners with no text. Every wait says what it waits for, and shows elapsed time after 3 s.
+- Dead ends. Every error and empty state names the next action.
+- Provider-specific code or wording in clients (next.md, Goal). Caveats arrive as data.
+- Hidden cost. Anything that starts billing shows the rate before you confirm.
+
+## 4. UX before polish
+
+For each user-facing change, write the task first, in one line, as the user would say it: "fork my
+environment to try a risky migration", "share my env with Bob so he can run tests". Then:
+
+1. **Walk the task cold.** Start from a fresh account, with no prior knowledge. Count the steps,
+   decisions and new words the user meets. Remove what you can. Every new word must be explained
+   where it first appears, or replaced with one the user already knows.
+2. **Check the first-run path.** New user, no provider, no template: what do they see, and is the next
+   step obvious?
+3. **Check failure paths.** Probe fails, provider unreachable, a fork falls back to light, out of
+   quota, token expired, gateway `token-rejected`. Each must read clearly and offer a way forward.
+4. **Write down what could confuse,** and fix it before polishing the visuals.
+
+## 5. Screenshots and iteration
+
+UI work is not done until it has been looked at.
+
+- Drive the real console against the real broker (`apps/web/dev/dev-real.ts`) with Playwright, not
+  only the mock broker.
+- Capture every changed view at 375, 768, 1280 and 1920 px wide, in light and dark themes, plus the
+  empty, loading, error and full states. Use `deviceScaleFactor: 2` for screenshots people will see.
+- Look at each screenshot. Write one line per problem: alignment, overflow, truncation, contrast,
+  hierarchy, a word that needs explaining. Fix, retake, repeat. Expect at least two rounds; stop when
+  a round finds nothing.
+- Run the section 3 checklist against the screenshots and the copy. Record the result in the commit
+  message, as the existing slop-pass commits do.
+- Check keyboard navigation and focus order. Check contrast (WCAG AA) on every text and state colour.
+- Do the same for the CLI. Record real terminal output at 80 columns, with and without colour, for
+  the success, slow and failure paths. Check that `--json` output parses.
+- Keep the final screenshots in the pull request, not in the repo.
+
+## 6. Verification
+
+- `pnpm check` is green, and conformance passes for every provider.
+- New wire types are Zod schemas in `@hangar/protocol`, and the OpenAPI spec is regenerated with no
+  drift.
+- **Secrets:** a test pushes known secret values through every new log line, trace attribute, error
+  and API response, and asserts that none come out.
+- **Air gap:** the offline suite (outbound network blocked, `self-hosted` mode) still passes.
+- Real backends are exercised where the phase touches them (Docker, k3s, and the opt-in cloud e2e
+  tests). Report what was run and what was skipped, and why.
+- `docs/architecture.md`, `/docs` pages and examples are updated in the same change.
+
+## 7. Reporting
+
+At the end of a phase, report:
+
+- what was built;
+- what deviated from `next.md`, and why;
+- what was verified and how, and what was not;
+- the problems the screenshot rounds found and how each was fixed;
+- open questions for the next phase.
+
+Never report something as working that was not run.
