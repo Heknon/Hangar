@@ -304,7 +304,7 @@ export class Broker {
     this.#gaugeTimer = setInterval(() => void this.metrics.refresh().catch(() => undefined), GAUGE_REFRESH_MS);
     this.#gaugeTimer.unref();
     if (this.snapshots.enabled) void this.snapshots.prepare().catch(() => undefined);
-    if (!config.audit.sinks.length && !options.audit) this.logger.warn("No audit sink is configured, so the audit trail is not written; add one under audit.sinks");
+    if (!config.audit.sinks.length && !options.audit) this.logger.warn("audit.sinks is empty, so the audit trail is not written; remove the setting for the default file or add a sink");
 
     const upload = this.snapshots.upload.bind(this.snapshots);
     this.snapshots.upload = async (authorization, reason, body) => {

@@ -6,10 +6,31 @@ import { describe, expect, it } from "vitest";
 import { capturingLogger, LEAK_SECRETS, otlpCollector } from "@hangar/telemetry/testing";
 import { testBroker, TOKENS } from "../testkit.ts";
 import { forgetSecrets, registerSecret } from "@hangar/telemetry";
+import { BrokerConfig } from "../config.ts";
 import { auditSinks } from "./audit.ts";
 
 describe("audit sinks", () => {
-  it("writes nothing unless the operator configures a sink", async () => {
+  it("defaults to the file, as before, and writes nothing only with sinks: []", () => {
+    expect(BrokerConfig.shape.audit.parse(undefined).sinks).toEqual([{ kind: "file" }]);
+    expect(BrokerConfig.shape.audit.parse({}).sinks).toEqual([{ kind: "file" }]);
+    expect(BrokerConfig.shape.audit.parse({ sinks: [] }).sinks).toEqual([]);
+  });
+
+  it("counts the entries still queued when shutdown's drain gives up", async () => {
+    let dropped = 0;
+    const logger = capturingLogger();
+    const sinks = auditSinks({ audit: { sinks: [{ kind: "http", url: "http://127.0.0.1:9/a" }] }, dataDir: "/nonexistent" } as never, {
+      logger,
+      onDrop: () => dropped++,
+      fetch: (() => new Promise(() => undefined)) as unknown as typeof fetch,
+    });
+    for (let i = 0; i < 3; i++) sinks.log({ ts: "t", user: "u", action: `a${i}`, envId: null, specHash: null, result: "ok" });
+    await sinks.close();
+    expect(dropped).toBe(2);
+    expect(logger.text()).toContain("did not send every entry before shutdown");
+  }, 10_000);
+
+  it("writes nothing when the operator sets sinks: []", async () => {
     const t = await testBroker({ config: { audit: { sinks: [] } } });
     try {
       await t.as(TOKENS.alice)("PUT", "/v1/me/overrides", {});
@@ -55,6 +76,23 @@ describe("audit sinks", () => {
     expect(logs).toContain("overrides.put");
     expect(logs).toContain("alice");
     expect(logger.text()).not.toContain("overrides.put");
+  });
+
+  it("sends OTLP audit records without the telemetry collector's headers from the environment", async () => {
+    const collector = await otlpCollector();
+    const saved = process.env.OTEL_EXPORTER_OTLP_HEADERS;
+    process.env.OTEL_EXPORTER_OTLP_HEADERS = "x-vendor-key=collector-vendor-key-123";
+    try {
+      const sinks = auditSinks({ audit: { sinks: [{ kind: "otlp", endpoint: collector.url }] }, dataDir: "/nonexistent" } as never, { logger: capturingLogger() });
+      sinks.log({ ts: "t", user: "u", action: "overrides.put", envId: null, specHash: null, result: "ok" });
+      await sinks.close();
+    } finally {
+      if (saved === undefined) delete process.env.OTEL_EXPORTER_OTLP_HEADERS;
+      else process.env.OTEL_EXPORTER_OTLP_HEADERS = saved;
+      await collector.close();
+    }
+    expect(collector.bodies.some((entry) => entry.path === "/v1/logs")).toBe(true);
+    expect(JSON.stringify(collector.headers)).not.toContain("collector-vendor-key-123");
   });
 
   it("removes secrets from every field of an entry", () => {

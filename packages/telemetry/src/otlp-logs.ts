@@ -11,11 +11,28 @@ export interface OtlpRecordSink {
 }
 
 /**
- * Records sent as OTLP log records, for a sink that is not telemetry (the audit trail): the caller decides
- * what goes in, so nothing here scrubs. Records are batched; `exporter` replaces OTLP/HTTP (tests).
+ * Runs `fn` with no OTEL_EXPORTER_OTLP_* variable in the environment. The OTLP exporters read headers,
+ * certificates and endpoints from those when they are built, and merge them under whatever they are
+ * given, so an exporter that must not inherit the telemetry collector's settings is built in here.
  */
-export function otlpRecordSink(options: { service: string; endpoint: string; exporter?: LogRecordExporter }): OtlpRecordSink {
-  const exporter = options.exporter ?? new OTLPLogExporter({ url: `${options.endpoint.replace(/\/$/, "")}/v1/logs` });
+function withoutOtlpEnv<T>(fn: () => T): T {
+  const saved = Object.entries(process.env).filter(([key]) => key.startsWith("OTEL_EXPORTER_OTLP_"));
+  for (const [key] of saved) delete process.env[key];
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of saved) process.env[key] = value;
+  }
+}
+
+/**
+ * Records sent as OTLP log records, for a sink that is not telemetry (the audit trail): the caller decides
+ * what goes in, so nothing here scrubs. It sends only to `endpoint`, with only `headers`: nothing from the
+ * OTEL_* environment (the collector's vendor key must not reach the audit receiver). Records are batched;
+ * `exporter` replaces OTLP/HTTP (tests).
+ */
+export function otlpRecordSink(options: { service: string; endpoint: string; headers?: Record<string, string>; exporter?: LogRecordExporter }): OtlpRecordSink {
+  const exporter = options.exporter ?? withoutOtlpEnv(() => new OTLPLogExporter({ url: `${options.endpoint.replace(/\/$/, "")}/v1/logs`, headers: options.headers ?? {} }));
   const provider = new LoggerProvider({
     resource: resourceFromAttributes({ "service.name": options.service, "service.version": HANGAR_VERSION }),
     processors: [options.exporter ? new SimpleLogRecordProcessor({ exporter }) : new BatchLogRecordProcessor({ exporter })],

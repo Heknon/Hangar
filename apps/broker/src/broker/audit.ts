@@ -82,9 +82,12 @@ function httpAuditSink(url: string, token: string | undefined, options: { logger
       queue.push(entry);
       draining ??= drain();
     },
-    /** Sends what is queued, for at most five seconds. */
+    /** Sends what is queued, for at most five seconds; whatever is left then is dropped, and counted. */
     async close() {
       await Promise.race([draining, sleep(5000)]);
+      const left = queue.splice(0).length;
+      for (let i = 0; i < left; i++) options.onDrop();
+      if (left) options.logger.warn("The audit HTTP sink did not send every entry before shutdown; the rest are only in the other sinks", { count: left });
     },
   };
 }
@@ -97,8 +100,9 @@ export interface AuditSinks {
 
 /**
  * The audit trail: who did what, kept for the operator, and written only to the sinks broker.yaml's
- * `audit.sinks` names (none by default). It is not telemetry: entries carry real user ids, so they never
- * go through the log or trace pipelines, and telemetry never carries them. Secrets are removed either way.
+ * `audit.sinks` names (the file `<dataDir>/audit.jsonl` by default; `sinks: []` for none). It is not
+ * telemetry: entries carry real user ids, so they never go through the log or trace pipelines, and
+ * telemetry never carries them. Secrets are removed either way.
  */
 export function auditSinks(config: BrokerConfig, options: { env?: NodeJS.ProcessEnv; logger: Logger; fetch?: typeof fetch; onDrop?: () => void; retryDelaysMs?: number[] }): AuditSinks {
   const env = options.env ?? process.env;

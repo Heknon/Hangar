@@ -248,7 +248,8 @@ export const BrokerConfig = z.strictObject({
   /** `require`: a failing snapshot store makes /readyz fail. `report` (default): /readyz shows it, and stays ready. */
   readiness: z.strictObject({ snapshotStore: z.enum(["report", "require"]).default("report") }).default({ snapshotStore: "report" }),
   /**
-   * The audit trail (who did what, with real user ids), written only to these sinks; none by default. It is
+   * The audit trail (who did what, with real user ids), written only to these sinks. Without `audit` (or
+   * without `sinks`) it is the file `<dataDir>/audit.jsonl`, as before; `sinks: []` turns it off. It is
    * the operator's record, not telemetry: it never goes through the log or trace pipelines.
    */
   audit: z
@@ -264,9 +265,9 @@ export const BrokerConfig = z.strictObject({
             z.strictObject({ kind: z.literal("otlp"), endpoint: z.url({ protocol: /^https?$/ }) }),
           ]),
         )
-        .default([]),
+        .default([{ kind: "file" }]),
     })
-    .default({ sinks: [] }),
+    .default({ sinks: [{ kind: "file" }] }),
   /** The web console; `dir` defaults to apps/web/dist in this repository when it exists. */
   ui: z.strictObject({ dir: z.string().optional() }).default({}),
 });
