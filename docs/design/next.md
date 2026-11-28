@@ -1,0 +1,410 @@
+# Design: Hangar beyond T3 Code
+
+Status: draft. Builds on `master` after `ccr-76213630-qd5qbu` and `claude/pensive-euler-4bs5b8` are
+merged. Billing and plans are in [billing.md](billing.md).
+
+## Goal
+
+Hangar should be as easy to use as a hosted sandbox product and useful without any particular
+harness. T3 Code is one runtime among several: a plain shell, headless `exec`, SSH (VS Code and
+Cursor Remote-SSH), `code-server`, agent CLIs (Claude Code, Codex, OpenCode), or a custom app.
+
+The rules that already hold stay:
+
+- Small protocols. New provider abilities are **optional capabilities**, not required verbs.
+- Policy belongs to the operator.
+- Secrets never appear in status, logs, traces or the resolved spec.
+- Every feature works in both connected and air-gapped deployments. A feature that needs the internet
+  (live pricing, Stripe, Google sign-in) turns off cleanly when the network is not there.
+
+## What already exists (after the merge)
+
+So this design only describes the delta:
+
+- Providers `memory`, `docker`, `ssh`, `kubernetes` (native, warm pools, storage volumes), `devpod`,
+  with 8 environment verbs and optional zone verbs advertised through `capabilities.zoneKinds`.
+- Broker: Postgres store, LDAP sign-in, API tokens, user providers (`kubernetes`, `openshift`),
+  template catalog, recovery loop, idle reaper, forge credentials, zones and approvals,
+  Artifactory and `hangar-pkg`.
+- Gateway: stateless, ES256 JWT, `X-Hangar-Gateway: token-rejected | upstream-unavailable`,
+  host routing `<envId>--<runtime>.<suffix>`.
+- Snapshots: a small archive (runtime-declared paths, git bundle and working tree) in a directory or
+  S3, and resume of a deleted environment (`/v1/environments:resumable`, `restoreFrom`).
+- CLI: `create`, `list`, `status`, `events`, `start`, `stop`, `delete`, `connect`, `mirror`, `import`,
+  `provider conformance`, and direct mode against a CLI provider.
+
+## 1. Names
+
+Every environment keeps its `envId`, which stays the canonical key in the protocol, the gateway and
+provider calls. It can also have a **name**.
+
+- A name is unique per owner among environments that are not deleted. It is
+  `[a-z0-9][a-z0-9-]{0,38}`, cannot contain `--`, and cannot look like an envId.
+- Anyone else addresses it as `owner/name`. This is the same convention templates use
+  (`author/name`). `alice/my-app` works only if alice shared it with you.
+- Every API route that takes `{id}` also accepts `name` or `owner/name`. Resolution order: an envId,
+  then the caller's live environment with that name, then (for `resume` only) the caller's newest
+  deleted environment with that name and a snapshot.
+- Deleting an environment frees its name for `new`. `resume <name>` still finds the deleted one as
+  long as no live environment has the name.
+- If you don't give a name, the CLI generates one (`brisk-otter`), so the name column is never empty.
+- Renaming is allowed (`PATCH /v1/environments/{id}` with `{ name }`). Share links use the envId, so
+  renames don't break them.
+
+## 2. CLI
+
+New commands are short aliases over the existing API. The current commands stay as they are, so
+scripts and tests keep working.
+
+| Command | Does |
+| --- | --- |
+| `hangar new <name> [--cpus 4 --memory 8gb --disk 20gb --provider aws:spot --repo URL --template T]` | create, wait for `ready`, print the spec, provider and rate |
+| `hangar sh <name>` | interactive shell (section 3) |
+| `hangar exec <name> -- <cmd…>` | run one command, stream stdout and stderr, exit with its code |
+| `hangar run [--ephemeral] [--repo URL] -- <cmd…>` | create, exec, then delete (and release zones) whatever happens, including on Ctrl-C |
+| `hangar stop <name>` | stop; print `stopped · so far $0.0014` |
+| `hangar resume <name>` | start if stopped, restore if deleted; print `my-app is running again, same files · so far $0.0014` |
+| `hangar fork <name> <new-name> [--from <snapshot>]` | section 5 |
+| `hangar snap save|list|restore|rm <name> [label]` | named snapshots, section 5 |
+| `hangar port <name> <port> [--local 15432] [--public-link 1h]` | section 4 |
+| `hangar logs <name> [-f]` | bootstrap and runtime logs |
+| `hangar ssh <name>` / `hangar ssh-proxy <name>` | SSH over the gateway WebSocket (section 3) |
+| `hangar rm <name>` | delete |
+
+Output is short by default (one progress line that updates in place, then one summary line), with
+`--json` on every command. Cost appears only when the provider reports an estimate (section 9).
+
+## 3. Shell, exec and SSH without sshd
+
+`hangar-init` gets a built-in **control runtime** (`control`). It is always present, needs no root,
+and works under OpenShift's restricted SCC. It listens on one port inside the environment and the
+gateway proxies it like any other runtime, so it works on every provider with no provider changes.
+
+It serves one WebSocket protocol with binary frames tagged by channel: `stdin`, `stdout`, `stderr`,
+`resize`, `signal`, `exit`.
+
+- **exec**: `{ argv, cwd?, env?, tty: false, timeout? }` runs as `remoteUser` and streams output.
+  The final `exit` frame carries the code. The broker exposes it as `POST /v1/environments/{id}:exec`.
+  That route returns a streaming response, or a WebSocket on upgrade.
+- **pty**: `{ tty: true, cols, rows }` opens a login shell. Each PTY gets a session id and a ring
+  buffer (default 256 KiB). A client that reconnects with the session id within 10 minutes gets the
+  output it missed and keeps the same shell. This is required: on Vercel every WebSocket ends at the
+  function's max duration, and laptops sleep.
+- **tcp**: `{ port }` opens a raw byte stream to `127.0.0.1:<port>` inside the environment. This is
+  what `hangar port --local` and `hangar ssh-proxy` use.
+
+**SSH without exposing SSH.** `hangar ssh-proxy <name>` is an OpenSSH `ProxyCommand` that tunnels
+over the control runtime's `tcp` channel to the environment's `sshd`. VS Code and Cursor Remote-SSH
+then work through the gateway on any deployment, including Vercel, where raw TCP is impossible.
+`hangar ssh --config` prints the `Host` block to add. Providers that return a direct `ssh` endpoint
+(the `ssh` provider, in-VPC AWS) keep doing so, and the CLI prefers that path when it can reach it.
+
+Activity: an open PTY, a running exec, and bytes moving on a tcp channel all count as client traffic
+for the idle reaper. A long `exec` also touches the busy-signal file.
+
+## 4. Ports and previews
+
+- `POST /v1/environments/{id}/ports` with `{ port, protocol: "http", visibility: "private" | "link" }`
+  registers an exposed port. `devcontainer.json` `forwardPorts` registers ports automatically at
+  create time.
+- Preview URLs use the existing host form with a reserved runtime name, `p<port>`:
+  `https://<envId>--p3000.<gatewayHostSuffix>/`. Path form: `https://<gateway>/e/<envId>/p3000/`.
+  Runtime manifests may not be named `p` followed by digits. Host form is preferred, because many dev
+  servers (Vite, Next.js) assume they are served at `/`.
+- `private`: the gateway's normal token and cookie flow, so only users who can connect to the
+  environment get in.
+- `link`: a signed share link with an expiry (default 1 h, policy caps it). It lets anyone with the
+  URL in until the link expires or is revoked (`DELETE /v1/environments/{id}/ports/{port}/links`).
+  Policy can turn `link` off entirely.
+- `hangar port <name> 5432 --local 15432` opens a local listener and tunnels each connection over the
+  control runtime's `tcp` channel. Nothing is exposed publicly.
+
+## 5. Snapshots and fork
+
+Two things are easy to mix up, so the design names them separately:
+
+| Kind | What it holds | Where | Always available |
+| --- | --- | --- | --- |
+| **light** | the existing snapshot archive: runtime-declared paths, git bundle, working tree | broker snapshot store (directory, S3, MinIO, or the provider's bucket, section 8) | yes, when snapshots are on |
+| **disk** | the whole data disk | provider-native: Kubernetes VolumeSnapshot or PVC clone, EBS snapshot, Hetzner volume snapshot (via server image), Boat fork | only where the provider and the cluster allow it |
+
+Neither kind captures running processes. A fork has the same files and the same agent history stored
+on disk, and its runtimes start fresh.
+
+**Capabilities.** Providers advertise what they can do:
+
+```jsonc
+"capabilities": {
+  "snapshots": { "disk": true },             // supports disk snapshots
+  "fork": { "methods": ["volume-clone", "volume-snapshot"] }   // best first
+}
+```
+
+Each is optional. A provider that lists nothing still gets light snapshots and light fork from the
+broker, because those only need the bundle and the snapshot store.
+
+**Choosing a method at run time.** Advertising is not enough. A cluster may lack the VolumeSnapshot
+CRD, have no `VolumeSnapshotClass` for the storage class, or deny the namespace admin RBAC on
+`volumesnapshots`. So:
+
+1. The broker tries the provider's methods in order. A provider that finds a method unusable returns
+   `unsupported` with `retryable: false` and a reason. That is a new `ErrorCode`, distinct from
+   `failed`.
+2. The broker caches that answer per provider and storage class for 1 h, then falls back to the next
+   method, and finally to light.
+3. The response says what happened: `{ envId, name, method: "volume-clone" | "light" | …,
+   fidelity: "disk" | "workspace", notes: [...] }`. The CLI prints one line when fidelity is
+   `workspace`, so nobody assumes they got a full disk copy.
+
+**Fork API.** `POST /v1/environments/{id}:fork` with `{ name, snapshot?, overrides? }`. A source
+environment that is running is snapshotted first: a light snapshot via the bundle, or a disk snapshot
+via the provider (crash-consistent, the same as a power cut). The new environment gets its own
+envId, disk, credentials and secrets. Secrets are re-resolved for the caller, and zones are not
+copied.
+
+**Named snapshots.** `POST /v1/environments/{id}/snapshots` with `{ name, kind?: "light" | "disk" }`.
+Named snapshots are never pruned by retention. They are removed only explicitly, or when their
+environment is deleted and the user chooses to delete its snapshots. A quota per user is set in
+policy (`snapshots.named.max`, `snapshots.named.maxBytes`). `snap restore` on a running environment
+stops it, restores, and starts it again. For a light snapshot that means a fresh disk plus the
+restore step bootstrap already has.
+
+## 6. Runtimes
+
+Bundle components ship only when a runtime asks for them (already the direction on `pensive`). The
+built-in manifests are:
+
+| Runtime | Root needed | Notes |
+| --- | --- | --- |
+| `control` | no | always on, section 3; never listed in `connect` |
+| `agents` | no | Claude Code, Codex and OpenCode CLIs, with config materialized as today |
+| `sshd` | yes | skipped with a message when init is not root; `ssh-proxy` reaches it |
+| `code-server` | no | browser VS Code at `<envId>--code.<suffix>` |
+| `t3-server` | no | T3 Code; opt-in, no longer a default |
+
+The default runtime set for a new environment is `agents` (plus `control`). Templates and
+`customizations.hangar.runtimes` choose others.
+
+## 7. Auth providers
+
+Sign-in becomes a list of configured providers rather than LDAP only. Set it in `broker.yaml` or
+through `HANGAR_AUTH_PROVIDERS`, with per-provider settings in env vars or files for secrets.
+
+```yaml
+auth:
+  providers:
+    - { kind: ldap, id: corp, ... }               # existing
+    - { kind: oidc, id: google, issuer: https://accounts.google.com, clientId: ..., clientSecretFile: ... }
+    - { kind: oidc, id: adfs, issuer: https://adfs.example.com/adfs, ... }   # ADFS 2016+, Entra ID, Okta, Keycloak, Authentik
+    - { kind: saml, id: legacy-idp, metadataUrl: ... }    # later phase
+    - { kind: password, signup: true, requireEmailVerification: true }
+```
+
+- `oidc` covers Google, GitHub (through its OAuth flow with a small adapter), ADFS, Entra ID, Okta and
+  Keycloak. Users are keyed by `(providerId, subject)` and linked to one Hangar user by verified email
+  when the operator allows linking.
+- `password`: local accounts with argon2id hashes, rate limits in Postgres, and optional self-signup.
+  Email verification and password reset need SMTP. Without SMTP, signup is off and admins invite
+  users with one-time links.
+- The cloud deployment enables `google` and `password`. Self-hosted enables whatever the operator
+  configures. LDAP remains the air-gap default.
+- Login rate limiting moves from process memory into Postgres, because the broker may run as many
+  instances (section 10).
+- SCIM provisioning is listed in billing.md under Team, and is self-hosted-free like everything else.
+
+## 8. Providers: generalized user providers, AWS, Hetzner, Boat
+
+`ProviderKind` in `packages/protocol/src/console.ts` grows from `kubernetes | openshift` to also
+`aws | hetzner | boat`. Each kind has a Zod-discriminated config and credential shape, encrypted with
+the existing secretbox, and is validated by `/v1/providers:test` before saving. The console provider
+form becomes a per-kind wizard.
+
+All three implement the 8 environment verbs through `@hangar/provider-kit`, run in-process and as
+a CLI, include a fake API for tests, and pass the conformance suite. An opt-in real-cloud e2e test is
+gated by env vars and never runs in `pnpm check`. Zone verbs are optional and not part of the first
+version.
+
+### AWS (EC2 + EBS)
+
+- **Auth:** an IAM role created from a CloudFormation template Hangar generates, linked with a
+  Quick-Create URL. Hangar assumes it with a unique `ExternalId`. Write actions are scoped to
+  resources tagged `hangar:managed=true`. Describe, Pricing and Cost Explorer actions cannot be scoped
+  by tag; the template and the docs say so plainly. The connection test checks `AssumeRole` and
+  simulates each required action. IAM Identity Center device flow is an option for interactive use,
+  with a warning that the reaper and recovery stop working when the session expires.
+- **Compute:** `cpus`, `memory` and arch map to an instance type table (`t3`, `c7i`, `c6i`, `c7g`, …).
+  `capacity: on-demand | spot | spot-with-fallback`. User data installs rootless Docker or Podman and
+  the bundle. Inputs are delivered over SSM or the control channel, never in user data, so secrets
+  never reach the console output or the instance metadata service.
+- **Disk:** one encrypted `gp3` data volume per persistent environment (`DeleteOnTermination: false`,
+  tagged `hangar:envId`, `hangar:owner`, `hangar:template`) holding `$HOME` and the workspace.
+  `stop` stops the instance. A Spot interruption maps to `evicted`; recovery launches a replacement in
+  the volume's AZ and reattaches it.
+- **Fork and disk snapshots:** EBS snapshot, then a new volume from it.
+- **Networking:** private IPs when the broker and gateway are in the VPC. Otherwise the control
+  runtime dials out to the gateway (a reverse tunnel), so instances need no inbound ports. That is
+  also how the Vercel-hosted deployment reaches them.
+- **Snapshot bucket:** either **use an existing bucket** (checked with a put, get and delete through
+  the assumed role) or **create one for me**: `hangar-snapshots-<account>-<region>-<suffix>` with
+  Block Public Access, SSE-S3 (or a KMS key), a TLS-only bucket policy, and a lifecycle rule
+  matching `snapshots.retention` that leaves named snapshots alone (they use their own prefix).
+
+### Hetzner Cloud
+
+- An API token, tested and encrypted. `cx`, `cpx` and `cax` types by cpus, memory and arch, across
+  locations.
+- A Hetzner Volume per persistent environment for `$HOME` and the workspace.
+- Hetzner bills stopped servers, so stop has two modes:
+  - `stop: power-off`: cheap to resume, but still billed.
+  - `stop: park` (the default): detach the volume and delete the server. The volume keeps billing,
+    but it costs far less than a server. Resume creates a server and reattaches the volume.
+  - `park: snapshot` additionally takes a light snapshot and deletes the volume, so the environment
+    costs nothing while parked. Resume then comes from the snapshot.
+- Snapshots go to Hetzner Object Storage or any S3-compatible bucket.
+
+### Boat
+
+- An API key, tested and encrypted. `cpus` and `memory` map to Boat sizes. Native stop, resume and
+  fork are used where available, and fork is advertised only if the API offers it. The bundle is
+  injected at start, and Hangar's light snapshots allow resuming onto a different provider.
+- Before building: confirm the Boat API surface and that its terms allow use by a third-party control
+  plane.
+
+### Snapshot store routing
+
+The snapshot store is chosen per environment: the provider's bucket if it has one, otherwise the
+org's bucket, otherwise the broker's `snapshots.store`. The chosen store is recorded on each
+snapshot row, so a later change of config never strands an archive. Credentials for provider buckets
+come from the provider's assumed role, never from the broker's own keys.
+
+## 9. Cost
+
+- **`estimate` capability (optional):** for a resolved spec the provider returns
+  `{ currency, computeHourly, spotHourly?, storageMonthly, estimatedMonthly, pricingSource, updatedAt }`.
+- **Pricing sources:**
+  - `live`: AWS Price List API and Spot pricing, Hetzner `/v1/pricing`, Boat rates. Cached daily in
+    Postgres.
+  - `bundled`: prices shipped in the release, labelled "sample prices as of <date>". Used when the
+    broker detects no internet access, and for the public calculator.
+  - `ratecard`: `policy.yaml` rates for on-prem Kubernetes, SSH or Docker chargeback.
+
+  The broker picks the first that works, in the order configured, and the UI always shows which
+  source it used. In an air-gapped install, AWS and Hetzner are normally not configured at all, so
+  there is nothing to fetch.
+- **Ledger:** one row per state interval: `(envId, state, startedAt, endedAt, computeRate,
+  storageRate, diskGb, source)`. Accrued cost is computed from that, which is where
+  `so far $0.0014` comes from. The UI and CLI label it an estimate.
+- **Cost Explorer (optional, AWS):** a daily `GetCostAndUsage` and `GetCostForecast` filtered by the
+  `hangar:*` tags, cached, so the console shows estimated next to billed.
+- **Budgets:** monthly budgets per user, team or template, with warning thresholds (a webhook plus a
+  console banner) and an optional hard cap that blocks new creates and starts. Running environments
+  are never stopped by a cap unless policy says so.
+- **UI:** live estimates in New Environment and the Template Builder, and a Costs page broken down by
+  provider, user, template and zones.
+
+## 10. Deployment modes and background work
+
+- `HANGAR_MODE=self-hosted` (default) or `cloud`. Section 13 covers what differs; the rest is in
+  billing.md.
+- **Background loops** (reaper, recovery, OAuth refresh, webhook delivery, pricing refresh, billing
+  sync) become plain functions, each run under a Postgres advisory lock:
+  - `backgroundMode: in-process` (default): timers in the broker process, as today.
+  - `backgroundMode: external`: `POST /internal/tick/<job>`, authenticated with `CRON_SECRET`, called
+    by Vercel Cron or any scheduler. Recovery's 15 s cadence becomes "at most every N seconds per
+    tick", and a tick processes a bounded batch.
+- **Gateway on Vercel:** WebSockets are supported on Vercel Functions, with each connection ending at
+  the function's max duration. That is acceptable because:
+  - the gateway already gives clean reconnect signals (`X-Hangar-Gateway`);
+  - the control runtime's PTY sessions resume with replay (section 3);
+  - gateway JWTs (15 min) are refreshed on reconnect.
+
+  Raw SSH is never needed thanks to `ssh-proxy`. Proxy bandwidth is metered per org for guardrails,
+  because on the hosted service it is the main cost.
+- Any broker state kept in process memory (login rate limits, caches that must agree across
+  instances) moves to Postgres.
+
+## 11. SDKs and webhooks
+
+- **OpenAPI 3.1** is generated from the `@hangar/protocol` Zod schemas, and CI fails when the
+  committed spec drifts.
+- **`@hangar/sdk` (TypeScript):** a hand-written ergonomic layer over the protocol types:
+  `hangar.create(name, opts)`, `env.exec()`, `env.shell()`, `env.fork()`, `env.exposePort()`,
+  `env.snapshot()`, `env.stop()`, `env.resume()`, `env.delete()`, `env.zones`.
+- **`hangar-sdk` (Python):** sync and async clients (`httpx`), with `pydantic` models generated from
+  the OpenAPI spec and the same ergonomic layer on top.
+- **Webhooks:** per user (personal) or per org. Each one has a URL, an event filter, and a secret.
+  Deliveries are signed `X-Hangar-Signature: t=<ts>,v1=<hmac-sha256(secret, ts.body)>`, retried with
+  exponential backoff for 24 h, and logged. Events: `env.ready`, `env.stopped`, `env.resumed`,
+  `env.failed`, `env.deleted`, `env.snapshot`, `env.forked`, `zone.requested`, `zone.approved`,
+  `zone.released`, `budget.warning`, `budget.exceeded`. Payloads never contain secrets.
+
+## 12. Observability (`packages/telemetry`)
+
+- **Logs:** structured JSON, one logger shared by the broker, gateway, providers and bundle. Context
+  comes from `AsyncLocalStorage` (`service`, `version`, `trace_id`, `span_id`, `request_id`,
+  `env_id`, `user_id`, `org_id`, `provider`, `zone_id`). A central redactor removes bearer tokens,
+  `hgv_`, `hgs_` and `hgr_` tokens, cloud, Stripe and OAuth keys, and any `secrets` map. Tests feed
+  known secrets through every log, trace and error path and assert that none come out.
+- **Traces:** OpenTelemetry spans from HTTP through the resolver, policy, Postgres, provider calls,
+  bootstrap steps, gateway upgrades, exec, snapshots, zones, webhooks and billing. W3C `traceparent`
+  is passed to CLI providers through an env var and to `hangar-init` through inputs. Tracing does
+  nothing when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset.
+- **Metrics:** Prometheus `GET /metrics` and an optional OTLP push. Request and gateway latency by
+  route and error code, active WebSockets, bytes proxied, environments by state and provider,
+  create-to-ready time (warm or cold), bootstrap step time, recovery attempts by `problem.code`,
+  reaper actions, Spot interruptions, exec duration and exit codes, snapshot bytes and time, active
+  zones, approval wait, estimated burn, budget use, webhook and Stripe delivery results.
+- **Health:** `/healthz`, plus `/readyz` checking Postgres, the encryption key and the snapshot store.
+- **Audit:** an optional sink (JSONL file, HTTP, OTLP logs).
+- `deploy/observability/`: Grafana dashboards and Prometheus alert rules.
+
+## 13. Air gap and connected mode
+
+| Concern | Connected | Air-gapped |
+| --- | --- | --- |
+| Pricing | `live`, then `bundled` | `ratecard` or `bundled`, labelled |
+| Sign-in | Google, password, any OIDC | LDAP, internal OIDC (ADFS, Keycloak), password |
+| Billing | Stripe in `cloud` mode only | never loaded |
+| Telemetry | to whatever OTLP endpoint is configured | internal collector or off; nothing phones home |
+| Docs | `/docs`, bundled | the same static build, served by the broker |
+
+An offline test suite runs the broker in `self-hosted` mode with outbound network blocked. It asserts
+that no request leaves the host, every entitlement check allows, and `/docs` serves.
+
+## 14. Public site and docs
+
+- `/` in `cloud` mode: the landing page. It has a three-step terminal demo (`new`, then
+  `exec`/`port`/`fork`, then `resume` with the accrued-cost line) and a cost calculator using
+  `bundled` prices. Pricing follows billing.md, including the note that self-hosting unlocks
+  everything. The design is Hangar's own, matching the console. No external CDNs.
+- `/docs` in both modes: a static build shipped with the broker. It covers getting started, the CLI
+  reference, the API reference rendered from the OpenAPI spec (curl, TS and Python tabs), SDKs,
+  webhooks, CI recipes, provider guides, air gap, zone plugins and operations. Client-side search
+  (Cmd/Ctrl-K), a table of contents, and copy buttons. CI checks links and OpenAPI drift.
+- In `self-hosted` mode, `/` stays the sign-in page.
+
+## Phases
+
+Each phase ends with `pnpm check` green, conformance passing for every provider, and
+`docs/architecture.md` updated. Each phase is a separate piece of work.
+
+| Phase | Scope | Done when |
+| --- | --- | --- |
+| 0 | Merge both branches into `master` | one history, all tests green |
+| 1 | Telemetry: logs, redaction, traces, metrics, `/readyz` | a secret-leak test covers every path; a trace runs from the API through to a bootstrap step |
+| 2 | Names, the control runtime (exec, pty, tcp), CLI aliases, `ssh-proxy`, ports and previews, runtimes made opt-in | `hangar new && hangar exec && hangar sh && hangar port` work on docker, ssh and kubernetes restricted, as non-root |
+| 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities and the `unsupported` fallback; Kubernetes VolumeSnapshot and PVC clone | fork succeeds on a cluster without VolumeSnapshot and reports `fidelity: workspace` |
+| 4 | Auth providers (OIDC, password, LDAP), state moved from memory to Postgres, deployment modes, external ticks | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
+| 5 | OpenAPI generation, TS and Python SDKs, webhooks | SDK e2e tests against the docker provider; signature verification examples tested |
+| 6 | Generalized user providers, then `aws` and `hetzner` and `boat`, and snapshot store routing | conformance green on fakes; opt-in real e2e passes once per provider |
+| 7 | `estimate`, pricing sources, ledger, budgets, Costs UI, Cost Explorer | `so far` matches the ledger; the offline suite shows `bundled` prices |
+| 8 | Orgs, entitlements, Stripe (billing.md) | the self-hosted offline suite passes; Stripe test-mode e2e passes |
+| 9 | Landing page and `/docs` | `/docs` serves with network blocked; link and drift checks run in CI |
+
+## Open questions
+
+- Webhooks for personal users: agent builders often need them. Either free, or Team only (billing.md
+  lists them as Team for now).
+- Should hosted free users get a small Hangar-hosted snapshot quota, or must they bring a bucket?
+- SAML: needed in the first auth phase, or is OIDC enough (ADFS and Entra both do OIDC)?
+- Boat: API and terms review before phase 6.

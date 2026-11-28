@@ -1,0 +1,149 @@
+# Design: plans, entitlements and billing
+
+Status: draft. Part of [next.md](next.md), phase 8.
+
+## Principles
+
+- **Self-hosted is the whole product, free.** MIT, no license key, no seat limit, no feature gated,
+  and no call to Stripe or any billing API. Billing code is not even loaded unless
+  `HANGAR_MODE=cloud`.
+- **The hosted service charges for teams, not for usage.** Nobody pays per session, per environment
+  or per hour of compute. Compute runs in the customer's own cloud (BYOC) and they pay that provider
+  directly. Hangar adds no markup.
+- **Personal use is free.** One person gets the full developer product. The paid line falls on
+  collaboration and governance: things a team needs and an individual does not.
+- **Losing a paid plan never breaks running work.** Team features stop accepting new actions. They
+  never stop, delete or lock existing environments.
+
+## Plans (cloud mode)
+
+Prices are config (`billing.plans` in broker.yaml, mirrored to Stripe prices), so they can change
+without a release.
+
+| | Personal | Team | Enterprise |
+| --- | --- | --- | --- |
+| Price | $0 | **$5 per seat per month** (2 seats minimum) | custom |
+| Users | 1 | 2 or more | any |
+| Environments, sessions, compute hours | unlimited | unlimited | unlimited |
+| BYOC providers (AWS, Hetzner, Boat, Kubernetes, Docker, SSH) | yes | yes | yes |
+| CLI, API, TS and Python SDKs | yes | yes | yes |
+| exec, sh, ssh-proxy, ports and previews | yes | yes | yes |
+| Named snapshots and fork | yes | yes | yes |
+| BYO snapshot bucket, 1-click AWS bucket | yes | yes | yes |
+| Cost estimates and accrued cost per environment | yes | yes | yes |
+| Shared environments (`owner/name`) and shared templates | no | yes | yes |
+| Zones and approvals | no | yes | yes |
+| Team cost dashboards, forecasts, budgets and caps | no | yes | yes |
+| Webhooks | no (open question) | yes | yes |
+| SSO (Google Workspace domain, OIDC, ADFS, Entra) | no | yes | yes |
+| Audit log export | no | yes | yes |
+| SCIM, SIEM streaming, custom zone plugins, SLA | no | no | yes |
+
+A five-person team pays $25 per month. That is in line with what small teams already pay for dev
+tools. It is low enough to approve without a procurement process, and high enough to cover the
+hosted cost per team (below). Annual billing is $4 per seat per month.
+
+**Self-hosted** gets every row above, including the Enterprise column.
+
+## What it costs to run the hosted service
+
+This sets the floor for pricing and the guardrails on the free plan.
+
+| Cost | Driver | Guardrail |
+| --- | --- | --- |
+| Gateway bandwidth | shell, preview and port traffic proxied through Vercel | per-org monthly proxy quota (Personal 20 GB, Team 100 GB per seat, pooled); over the quota, previews slow down and shells keep working; in-VPC or direct endpoints bypass the gateway |
+| Postgres | rows per environment, ledger, events | events and ledger rows compacted after 90 days |
+| Function time | API calls, cron ticks, open WebSockets | WebSocket idle timeout; ticks process bounded batches |
+| Snapshot storage | only if Hangar hosts snapshots for free users | BYO bucket by default; a hosted quota is an open question |
+
+## Entitlements
+
+There is one checker that every gated code path calls:
+
+```ts
+interface Entitlements {
+  check(subject: { userId: string; orgId?: string }, feature: Feature): Promise<Decision>;
+}
+type Feature = "shared_envs" | "shared_templates" | "zones" | "team_costs" | "budgets"
+  | "webhooks" | "sso" | "audit_export" | "scim" | "siem" | "custom_zone_plugins";
+type Decision = { allowed: true } | { allowed: false; reason: "plan" | "grace_expired"; upgradeUrl?: string };
+```
+
+- `self-hosted` mode binds `AllowAll`, a constant that returns `{ allowed: true }` and never touches
+  the database or the network. A unit test asserts that in this mode the billing module is never
+  imported.
+- `cloud` mode binds `PlanEntitlements`, which reads `subscriptions` (cached per request).
+- A denial is a `HangarError` with code `plan_required` (new, not retryable). It carries the feature
+  name, so the CLI and console can say "Zones are part of Team" with a link.
+- Checks run at the action, not in the UI: creating a zone request, sharing an environment, adding a
+  webhook, enabling SSO. The console hides what is unavailable, but the API is the gate.
+
+## Data model
+
+```
+orgs               id, slug, name, createdAt, plan, billingEmail
+org_members        orgId, userId, role (owner | admin | member), invitedAt, joinedAt, removedAt
+subscriptions      orgId, stripeCustomerId, stripeSubscriptionId, status, plan, seats,
+                   currentPeriodEnd, cancelAtPeriodEnd, graceUntil, updatedAt
+usage_events       id, orgId, kind (proxy_bytes | seat_change | ...), quantity, at
+billing_webhook_events  stripeEventId (pk), type, receivedAt, processedAt, error
+```
+
+- A personal user has no org row. Everything they own is scoped to `userId`. Creating an org for a
+  team moves nothing automatically. The user chooses which environments and templates to move into
+  the org.
+- `usage_events` exists for quotas and analytics, not for metered billing.
+
+## Stripe flows
+
+- **Upgrade:** the console sends the user to Stripe Checkout (subscription mode, quantity = current
+  members, minimum 2). `checkout.session.completed` creates the `subscriptions` row.
+- **Seats:** adding or removing an org member updates the subscription quantity, prorated. It is
+  debounced, so a bulk invite is one change. Invites that are not yet accepted do not count.
+- **Manage:** Stripe Customer Portal for payment method, invoices and cancellation.
+- **Webhooks:** `POST /v1/billing/stripe`. The signature is verified with the endpoint secret. Each
+  event is inserted into `billing_webhook_events` by `stripeEventId` first, so a replay does nothing.
+  Handled events: `checkout.session.completed`, `customer.subscription.updated`,
+  `customer.subscription.deleted`, `invoice.payment_failed`, `invoice.paid`.
+- **Reconcile:** the `billing-sync` tick pulls subscriptions that changed since the last sync, in
+  case a webhook was lost.
+
+## Grace and downgrade
+
+- `invoice.payment_failed` sets `graceUntil = now + 7 days`. Everything keeps working during grace,
+  and owners see a banner and get emails.
+- After grace, or on cancellation at the period end, team features go **read-only**:
+  - shared environments stay reachable by their owners only;
+  - pending zone requests are rejected, and no new zones can be requested;
+  - live zones run until their existing lifetime ends;
+  - webhooks pause, and are not deleted;
+  - SSO keeps working for sign-in, because locking people out of their own data is never the
+    penalty.
+- Paying again restores everything. Nothing is deleted for 90 days after cancellation, and owners can
+  export (audit log, templates) at any time.
+
+## Console
+
+- **Billing & Plan** page, shown only in `cloud` mode to org owners and admins: plan, seats, next
+  invoice, a Checkout or Portal button, proxy usage against the quota, and grace status.
+- Upgrade prompts appear at the point of use, only after a `plan_required` denial, with one line and
+  one link. No nagging elsewhere.
+
+## Tests
+
+- **Offline suite (self-hosted):** outbound network blocked. Every `Feature` is allowed, no Stripe
+  module is loaded, no request leaves the host.
+- **Unit tests:** the entitlement matrix per plan and status, including grace and read-only
+  downgrade.
+- **Webhook tests:** signature failure, replay idempotency, out-of-order `updated` after `deleted`.
+- **Stripe test-mode e2e (opt-in):** checkout, seat sync on invite and removal, payment failure,
+  grace, downgrade, restore.
+
+## Open questions
+
+- Webhooks on Personal: they matter to solo agent builders, and cost little to run.
+- Flat $20 per team up to 5 seats, then $5 each, instead of a pure $5 per seat: simpler to explain,
+  but slightly worse for 2- and 3-person teams.
+- A hosted snapshot quota for Personal (for example 5 GB), or BYO bucket only.
+- Whether Team's 2-seat minimum is needed at all, or a single paying user can buy Team for
+  governance features.
