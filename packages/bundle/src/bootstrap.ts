@@ -26,8 +26,20 @@ import { applySnapshot, downloadSnapshot, statePaths, takeSnapshot, uploadSnapsh
 /** Takes a snapshot and uploads it; set once bootstrap is ready when policy enables snapshots. */
 export type Snapshotter = (reason: "stop" | "periodic" | "manual") => Promise<{ size: number }>;
 
-/** Thrown after a step failure has been recorded in bootstrap.json. */
+/** Thrown after a step failure has been recorded in bootstrap.json. Its message never carries a command's output. */
 export class StepFailed extends Error {}
+
+/**
+ * A step error with what a runtime or command printed (`output`): that goes to the step log and
+ * bootstrap.json, which the user reads, and never into Hangar's own log lines or spans.
+ */
+export class StepError extends HangarError {
+  readonly output: string;
+  constructor(message: string, output: string) {
+    super("internal", message);
+    this.output = output;
+  }
+}
 
 export interface BootstrapOptions {
   inputs: Inputs;
@@ -38,6 +50,8 @@ export interface BootstrapOptions {
   readyTimeoutMs: number;
   /** Supervised runtimes are pushed here as they start, so a shutdown can stop them mid-bootstrap. */
   supervised: Supervised[];
+  /** The image's environment, as hooks and runtimes get it (init's own may differ). */
+  env?: NodeJS.ProcessEnv;
   /** Called as each step ends, for the step-duration metric. */
   onStep?: (step: string, seconds: number, result: "ok" | "failed") => void;
 }
@@ -86,6 +100,7 @@ export HANGAR_ACCESS_FILE=${JSON.stringify(paths.access)}
 
 export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter | undefined> {
   const { inputs, paths, reporter, logger } = options;
+  const imageEnv = options.env ?? process.env;
   const spec = inputs.spec;
   const hangar = spec.customizations?.hangar ?? {};
   const isRoot = process.getuid?.() === 0;
@@ -104,10 +119,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
         return out;
       } catch (cause) {
         const error = HangarError.wrap(cause);
+        const full = cause instanceof StepError && cause.output ? `${error.message}: ${cause.output}` : error.message;
         options.onStep?.(name, (performance.now() - started) / 1000, "failed");
-        log(`hangar: ${error.message}`);
-        reporter.fail(name, error.message, tailLines(logPath, 200));
-        logger.error("Bootstrap step failed; its log is in /run/hangar/logs", { step: name, error });
+        log(`hangar: ${full}`);
+        reporter.fail(name, full, tailLines(logPath, 200));
+        logger.error("Bootstrap step failed; its log is in /run/hangar/logs", { step: name, error: error.message });
         throw new StepFailed(error.message);
       }
     });
@@ -157,7 +173,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     return { user, identity };
   });
 
-  const base = userEnv(process.env, spec, inputs.secrets, user);
+  const base = userEnv(imageEnv, spec, inputs.secrets, user);
   const components = await step("components", async (log) => {
     const needed = neededComponents(hangar, runtimes.map((entry) => entry.manifest.name));
     let image = new Map<string, Found>();
@@ -359,7 +375,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
         const lines = tailLines(runtime.logPath, 200);
         for (const line of lines) log(line);
         const cause = lines.filter((line) => !/^hangar: (starting|.* exited with)/.test(line)).at(-1);
-        throw new HangarError("internal", `${HangarError.wrap(error).message}${cause ? `: ${cause}` : ""}`);
+        throw new StepError(HangarError.wrap(error).message, cause ?? "");
       }
       log(`${entry.manifest.name} is healthy`);
     }

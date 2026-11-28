@@ -352,7 +352,8 @@ export async function buildBundle(options: BuildOptions = {}) {
     banner: { js: REQUIRE_BANNER },
     logLevel: "warning",
   };
-  await build({ ...common, entryPoints: [join(packageRoot, "src", "init.ts")], outfile: join(root, "lib", "init.mjs") });
+  // init carries the telemetry SDK (loaded only when inputs name an endpoint); minified, it stays small.
+  await build({ ...common, minify: true, entryPoints: [join(packageRoot, "src", "init.ts")], outfile: join(root, "lib", "init.mjs") });
   await build({ ...common, entryPoints: [join(packageRoot, "src", "pkg", "bin.ts")], outfile: join(root, "lib", "pkg.mjs") });
   await build({ ...common, entryPoints: [join(packageRoot, "src", "zone-cli.ts")], outfile: join(root, "lib", "zone.mjs") });
 
