@@ -57,7 +57,7 @@ export function TemplatesPage() {
                 title="No templates of your own yet"
                 action={
                   <div className="row-gap">
-                    <Button variant="primary" icon="plus" onClick={() => navigate("/templates/new")}>
+                    <Button icon="plus" onClick={() => navigate("/templates/new")}>
                       Build one
                     </Button>
                     <Link className="btn btn-secondary" href="/catalog">
@@ -105,9 +105,7 @@ function TemplateCard({ t, now, onDelete }: { t: TemplateView; now: number; onDe
             <span>{t.name}</span>
           )}
         </h3>
-        {t.scope === "shared" ? (
-          <Badge tone="accent">shared</Badge>
-        ) : t.visibility === "public" ? (
+        {t.scope === "shared" ? null : t.visibility === "public" ? (
           <Badge tone="ok" title="Listed in the catalog">
             <Icon name="globe" size={11} /> public
           </Badge>

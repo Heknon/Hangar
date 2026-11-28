@@ -142,7 +142,7 @@ const withState = (observed: Observed, gathered: Gathered, hard: boolean) => (ha
 function evictionMessage(message: string): string {
   const resource = /low on resource: ([a-z-]+)/i.exec(message)?.[1];
   const hint = resource ? EVICTION_HINT[resource] : undefined;
-  return `${message.trim()}${hint ? ` — ${hint}` : ""}`;
+  return `${message.trim()}${hint ? `. ${hint[0]!.toUpperCase()}${hint.slice(1)}` : ""}`;
 }
 
 /** Pick the most specific cause from the pod, PVC and events, and say it in one line. */
@@ -225,7 +225,7 @@ export function explain(observed: Observed, gathered: Gathered): Observed {
       const restarts = c.restartCount ? ` (${c.restartCount} restart${c.restartCount === 1 ? "" : "s"})` : "";
       return keep(
         "out-of-memory",
-        `${c.name} was OOMKilled (exit ${oom.exitCode ?? 137})${restarts} ${limit ? `at its ${limit} memory limit` : "with no memory limit; the node ran out"} — raise hostRequirements.memory`,
+        `${c.name} was OOMKilled (exit ${oom.exitCode ?? 137})${restarts} ${limit ? `at its ${limit} memory limit` : "with no memory limit; the node ran out"}. Raise hostRequirements.memory`,
         "out_of_memory",
         "running",
         { hard: looping, detail: "OOMKilled" },

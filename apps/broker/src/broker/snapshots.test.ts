@@ -80,6 +80,10 @@ describe("snapshots", () => {
     ]);
     expect((await t.bob("GET", `/v1/environments/${created.envId}/snapshots`)).status).toBe(404);
 
+    const resumable = (await t.alice<Items<{ environment: Environment; latest: Snapshot; snapshots: number; resumedAs?: string }>>("GET", "/v1/environments:resumable")).body.items;
+    expect(resumable).toMatchObject([{ environment: { envId: created.envId, state: "deleted" }, latest: { reason: "stop", size: 13 }, snapshots: 2 }]);
+    expect((await t.bob<Items<unknown>>("GET", "/v1/environments:resumable")).body.items).toEqual([]);
+
     const resumed = await t.alice<Environment>("POST", `/v1/environments/${created.envId}:resume`, {});
     expect(resumed.status).toBe(202);
     expect(resumed.body).toMatchObject({ template: "default", runtimes: [{ name: "echo" }], provider: "local" });
@@ -87,6 +91,7 @@ describe("snapshots", () => {
     const second = creates(t).at(-1)!;
     const restored = await t.env(second.hangar!.token)("GET", "/v1/environment/snapshot");
     expect([restored.status, restored.buffer.toString()]).toEqual([200, "archive-final"]);
+    expect((await t.alice<Items<{ resumedAs?: string }>>("GET", "/v1/environments:resumable")).body.items[0]!.resumedAs).toBe(resumed.body.envId);
     // Resuming again is the same request: the same environment, not another one.
     expect((await t.alice<Environment>("POST", `/v1/environments/${created.envId}:resume`, {})).body.envId).toBe(resumed.body.envId);
 

@@ -25,6 +25,12 @@ import {
 } from "../components/ui.tsx";
 import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "../components/EnvHealth.tsx";
 import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
+import { ZonesSection } from "../components/Zones.tsx";
+import { bytes, SnapshotsSection } from "../components/Snapshots.tsx";
+import type { Resumable, ZoneCeiling } from "@hangar/protocol";
+
+/** What people call an environment: its repo, else its ID. */
+export const repoName = (env: Pick<Environment, "repo">) => env.repo?.url.replace(/\/+$/, "").split("/").at(-1)?.replace(/\.git$/, "");
 
 const TRANSITIONAL: ReadonlySet<State> = new Set(["pending", "provisioning", "bootstrapping", "stopping"]);
 /** Browsers allow ~6 HTTP/1.1 connections per origin; keep streams well under that. */
@@ -106,10 +112,11 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
   const act = async (env: Environment, action: "start" | "stop" | "delete") => {
     if (action === "delete") {
       const ok = await confirm(
-        `Delete ${env.envId}?`,
-        <p>
-          The environment and its disk are removed. Anything not pushed from <code>{"/workspace"}</code> is lost. This can't be undone.
-        </p>,
+        `Delete ${repoName(env) ?? env.envId}?`,
+        <div className="stack-sm">
+          <p>The environment and its disk are removed{env.zones?.live ? `, and its ${env.zones.live} zone${env.zones.live === 1 ? "" : "s"} with everything deployed in them` : ""}.</p>
+          <p className="muted">If snapshots are on, it can be resumed later from the newest one, uncommitted work included.</p>
+        </div>,
       );
       if (!ok) return;
     }
@@ -193,9 +200,17 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
                 <tr key={env.envId} className={env.envId === envId ? "selected" : undefined}>
                   <td>
                     <Link href={`/environments/${encodeURIComponent(env.envId)}`} className="env-name">
-                      <span className="mono">{env.envId}</span>
+                      {repoName(env) ? <span className="env-title">{repoName(env)}</span> : <span className="mono">{env.envId}</span>}
                     </Link>
                     <div className="env-sub">
+                      {repoName(env) && <span className="mono muted small">{env.envId}</span>}
+                      {env.zones && env.zones.live > 0 && (
+                        <span className="zone-chip">
+                          <Icon name="zone" size={12} />
+                          {env.zones.live} zone{env.zones.live === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      {env.zones && env.zones.pending > 0 && <span className="zone-chip zone-chip-wait">{env.zones.pending} waiting for approval</span>}
                       {Object.entries(env.labels)
                         .slice(0, 2)
                         .map(([k, v]) => (
@@ -221,7 +236,7 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
                       )
                     )}
                   </td>
-                  <td className="hide-sm">{env.template ? <span className="mono small">{env.template}</span> : <span className="muted">—</span>}</td>
+                  <td className="hide-sm">{env.template ?? <span className="muted">none</span>}</td>
                   <td className="hide-md">{env.provider}</td>
                   <td className="hide-lg" title={absoluteTime(env.createdAt)}>
                     {relativeTime(env.createdAt, now)}
@@ -238,6 +253,7 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
           </table>
         </div>
       )}
+      <ResumableSection onResumed={(env) => list.set((all = []) => [env, ...all.filter((e) => e.envId !== env.envId)])} />
       {confirmDialog}
       <NewEnvironmentDialog
         open={newOpen}
@@ -332,9 +348,19 @@ function EnvironmentDrawer({
   const specText = useMemo(() => (spec ? JSON.stringify(spec, null, 2) : ""), [spec]);
   const hasRuntime = (env?.runtimes.length ?? 0) > 0;
   const deadlines = env ? lifecycleDeadlines(env, now) : {};
+  const hangar = (spec?.customizations as { hangar?: { zones?: ZoneCeiling; volume?: { name: string; scope: string; access: string } } } | undefined)?.hangar;
+  const ceiling = hangar?.zones;
+  const volume = hangar?.volume;
 
   return (
-    <Dialog open={!!envId} onClose={onClose} variant="drawer" size="lg" title={<span className="mono">{envId}</span>} description={env?.template ? `from ${env.template} on ${env.provider}` : undefined}>
+    <Dialog
+      open={!!envId}
+      onClose={onClose}
+      variant="drawer"
+      size="lg"
+      title={env && repoName(env) ? repoName(env) : <span className="mono">{envId}</span>}
+      description={env && repoName(env) ? <span className="mono">{envId}</span> : undefined}
+    >
       {detail.error !== undefined && !env ? (
         <ErrorState error={detail.error} onRetry={detail.reload} />
       ) : !env ? (
@@ -373,7 +399,7 @@ function EnvironmentDrawer({
             <dt>Provider</dt>
             <dd>{env.provider}</dd>
             <dt>Template</dt>
-            <dd className="mono">{env.template ?? "—"}</dd>
+            <dd>{env.template ?? <span className="muted">none</span>}</dd>
             <dt>Created</dt>
             <dd title={absoluteTime(env.createdAt)}>{relativeTime(env.createdAt, now)}</dd>
             <dt>Last active</dt>
@@ -398,19 +424,42 @@ function EnvironmentDrawer({
                 <span className="muted">none</span>
               )}
             </dd>
+            {volume && (
+              <>
+                <dt>Storage</dt>
+                <dd>
+                  {volume.name}{" "}
+                  <span className="muted small">
+                    {volume.scope === "environment" ? "its own disk" : volume.scope === "user" ? "shared by your environments" : `shared by every ${env.template ?? "template"} environment`}
+                    {volume.access === "exclusive" && volume.scope !== "environment" ? ", one running at a time" : ""}
+                  </span>
+                </dd>
+              </>
+            )}
+            {env.repo && (
+              <>
+                <dt>Repo</dt>
+                <dd className="mono small">
+                  {env.repo.url}
+                  {env.repo.ref ? ` @ ${env.repo.ref}` : ""}
+                </dd>
+              </>
+            )}
             <dt>Spec hash</dt>
             <dd className="mono small">
               <span title={env.specHash}>{shortHash(env.specHash)}</span> <CopyButton value={env.specHash} label="Copy hash" />
             </dd>
           </dl>
-          <section>
-            <h3 className="section-title">Resolved spec</h3>
+          <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "stopped" && env.state !== "stopping"} />
+          <SnapshotsSection envId={env.envId} />
+          <details className="spec-details">
+            <summary className="section-title">Resolved spec</summary>
             {specText ? (
               <JsonEditor value={specText} readOnly label="Resolved spec" minLines={8} />
             ) : (
               <p className="muted small">The broker didn't include the resolved spec for this environment.</p>
             )}
-          </section>
+          </details>
         </div>
       )}
     </Dialog>
@@ -540,3 +589,80 @@ function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
   );
 }
 
+
+/** Deleted environments that a snapshot can bring back, newest first. */
+function ResumableSection({ onResumed }: { onResumed: (env: Environment) => void }) {
+  const resumable = useResource(() => api.environments.resumable(), []);
+  const toast = useToast();
+  const now = useNow(30_000);
+  const [busy, setBusy] = useState<string>();
+  const items = resumable.data ?? [];
+  if (!items.length) return null;
+  const resume = async (item: Resumable) => {
+    setBusy(item.environment.envId);
+    try {
+      const env = await api.environments.resume(item.environment.envId);
+      onResumed(env);
+      toast.ok(`Resuming ${repoName(item.environment) ?? item.environment.envId} from the snapshot of ${relativeTime(item.latest.createdAt, now)}`);
+      resumable.reload();
+      navigate(`/environments/${encodeURIComponent(env.envId)}`);
+    } catch (error) {
+      toast.error(error);
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  return (
+    <section className="resumable" aria-labelledby="resumable-title">
+      <h2 className="subsection-title" id="resumable-title">
+        Deleted, can be resumed
+      </h2>
+      <div className="table-wrap">
+        <table className="table resume-table">
+          <thead>
+            <tr>
+              <th scope="col">Environment</th>
+              <th scope="col" className="hide-sm">
+                Template
+              </th>
+              <th scope="col">Newest snapshot</th>
+              <th scope="col">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item) => (
+              <tr key={item.environment.envId}>
+                <td>
+                  <span className="env-title">{repoName(item.environment) ?? item.environment.envId}</span>
+                  <div className="env-sub">
+                    <span className="mono muted small">{item.environment.envId}</span>
+                  </div>
+                </td>
+                <td className="hide-sm">{item.environment.template ?? <span className="muted">none</span>}</td>
+                <td title={absoluteTime(item.latest.createdAt)}>
+                  {relativeTime(item.latest.createdAt, now)}
+                  <div className="muted small">
+                    {bytes(item.latest.size)} · {item.snapshots} kept
+                  </div>
+                </td>
+                <td className="row-actions">
+                  {item.resumedAs ? (
+                    <Link href={`/environments/${encodeURIComponent(item.resumedAs)}`} className="small">
+                      Resumed as {item.resumedAs}
+                    </Link>
+                  ) : (
+                    <Button size="sm" icon="history" busy={busy === item.environment.envId} onClick={() => resume(item)}>
+                      Resume
+                    </Button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}

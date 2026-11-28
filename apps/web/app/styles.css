@@ -2594,3 +2594,297 @@ li code,
   overflow: auto;
   margin-top: 6px;
 }
+
+/* ------------------------------------------------------------------------------------------- */
+/* Environments: names, zone chips, resumable */
+
+.env-title {
+  font-weight: 600;
+  color: var(--text);
+}
+.zone-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.zone-chip-wait {
+  color: var(--warn);
+}
+.resumable {
+  margin-top: 32px;
+}
+.subsection-title {
+  font-size: 15px;
+  font-weight: 650;
+  margin: 0 0 10px;
+}
+.nav-count {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  line-height: 20px;
+}
+
+/* Drawer sections: separated by rules, not boxed */
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.spec-details > summary {
+  cursor: pointer;
+  list-style-position: inside;
+}
+.spec-details[open] > summary {
+  margin-bottom: 8px;
+}
+
+/* Zones */
+
+.zone-card {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.zone-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.zone-title {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  min-width: 0;
+}
+.zone-title > svg {
+  margin-top: 2px;
+  color: var(--muted);
+  flex: none;
+}
+.zone-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.zone-reason {
+  margin: 0;
+  color: var(--text-2);
+}
+.zone-apps-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 4px;
+}
+.zone-apps-title {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.app-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.app-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.app-row:last-child {
+  border-bottom: none;
+}
+.app-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.app-objects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+.object-chip.not-ready {
+  color: var(--warn);
+}
+.object-status {
+  margin-left: 4px;
+  font-family: var(--font);
+}
+.zone-promise {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.zone-promise > svg {
+  color: var(--ok);
+  flex: none;
+  margin-top: 2px;
+}
+.zone-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.zone-empty {
+  margin: 0;
+}
+.zone-past summary {
+  cursor: pointer;
+}
+.zone-past-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.removal-list {
+  margin: 0;
+  padding-left: 18px;
+}
+.log-block {
+  margin: 4px 0 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+/* Snapshots */
+
+.snapshot-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.snapshot-list li {
+  display: grid;
+  grid-template-columns: 1fr auto auto auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.snapshot-list li:last-child {
+  border-bottom: none;
+}
+
+/* Approvals */
+
+.approval-card {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.approval-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.approval-what {
+  font-weight: 650;
+  font-size: 15px;
+}
+.approval-reason {
+  color: var(--text);
+}
+.approval-foot {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.approval-foot .input {
+  flex: 1;
+  min-width: 200px;
+}
+@media (max-width: 640px) {
+  .snapshot-list li {
+    grid-template-columns: 1fr auto auto;
+  }
+  .snapshot-list li > :nth-child(2) {
+    display: none;
+  }
+}
+
+.env-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  margin-top: 2px;
+}
+.app-row .actions {
+  flex-wrap: nowrap;
+}
+.zone-why {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.approval-reason {
+  margin: 0;
+  font-size: 15px;
+}
+.approval-facts .zone-why {
+  margin: 0;
+}
+
+.facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Empty states: say what is missing and what to do, left-aligned like the rest of the page. */
+.empty {
+  text-align: left;
+  align-items: flex-start;
+  padding: 24px;
+  background: transparent;
+}
+.empty-icon {
+  display: none;
+}
+
+/* Settings pages: one column of sections divided by rules, not a stack of cards. */
+.settings-section {
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+  margin-top: 4px;
+}

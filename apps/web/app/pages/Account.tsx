@@ -7,7 +7,7 @@ import { lineOfPath, parseSource, pathFromDotted } from "../lib/devcontainer.ts"
 import { loadSession } from "../lib/session.ts";
 import { JsonEditor } from "../components/JsonEditor.tsx";
 import { ConnectedAccounts } from "./ConnectedAccounts.tsx";
-import { Badge, Button, Callout, CodeBlock, Dialog, Empty, ErrorState, Field, Loading, PageHeader, Select, SecretValue, TextInput, useConfirm, useToast } from "../components/ui.tsx";
+import { Badge, Button, Callout, CodeBlock, Dialog, ErrorState, Field, Loading, PageHeader, Select, SecretValue, TextInput, useConfirm, useToast } from "../components/ui.tsx";
 
 export function AccountPage() {
   const me = useResource(() => api.me(), []);
@@ -58,7 +58,7 @@ function Tokens() {
     }
   };
   return (
-    <section className="card stack-sm" aria-labelledby="tokens-title">
+    <section className="settings-section stack-sm" aria-labelledby="tokens-title">
       <header className="card-head">
         <div>
           <h2 id="tokens-title" className="section-title">
@@ -75,9 +75,7 @@ function Tokens() {
       ) : !list.data ? (
         <Loading />
       ) : list.data.length === 0 ? (
-        <Empty icon="key" title="No API tokens">
-          <p>Create one to sign in from the terminal with <code>hangar login</code>.</p>
-        </Empty>
+        <p className="muted small">No tokens yet. Create one to sign in from the terminal with <code>hangar login</code>.</p>
       ) : (
         <div className="table-wrap flush">
           <table className="table">
@@ -227,7 +225,7 @@ function Credentials() {
     }
   };
   return (
-    <section className="card stack-sm" aria-labelledby="creds-title">
+    <section className="settings-section stack-sm" aria-labelledby="creds-title">
       <header className="card-head">
         <div>
           <h2 id="creds-title" className="section-title">
@@ -366,7 +364,7 @@ function Overrides() {
   };
 
   return (
-    <section className="card stack-sm" aria-labelledby="overrides-title">
+    <section className="settings-section stack-sm" aria-labelledby="overrides-title">
       <header className="card-head">
         <div>
           <h2 id="overrides-title" className="section-title">

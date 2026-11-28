@@ -21,15 +21,16 @@ describe("environment health", () => {
   it("badges degraded runtimes and the problem code", () => {
     const html = renderToStaticMarkup(<HealthBadges env={{ ...env, phase: "degraded", message: "unhealthy runtime: t3-server", problem: { ...evicted, code: "runtime_crashed", retryable: true } }} />);
     expect(html).toContain("Degraded");
-    expect(html).toContain("runtime_crashed");
+    expect(html).toContain("Runtime crashed");
+    expect(html).toContain('title="runtime_crashed: ');
     expect(renderToStaticMarkup(<HealthBadges env={env} />)).toBe("");
   });
 
   it("shows recovery in progress and after giving up", () => {
     const recovery = { attempt: 2, maxAttempts: 4, startedAt: env.createdAt, lastProblem: evicted };
     expect(renderToStaticMarkup(<RecoveryBanner env={{ ...env, state: "bootstrapping", recovery }} />)).toMatch(/Went down: Ran out of disk.*Restarting \(attempt 2 of 4\)/);
-    const gaveUp = renderToStaticMarkup(<RecoveryBanner env={{ ...env, state: "failed", recovery: { ...recovery, attempt: 4, gaveUp: true }, problem: { ...evicted, message: "Ran out of disk — gave up after 4 attempts" } }} />);
-    expect(gaveUp).toContain("Gave up: Ran out of disk — gave up after 4 attempts");
+    const gaveUp = renderToStaticMarkup(<RecoveryBanner env={{ ...env, state: "failed", recovery: { ...recovery, attempt: 4, gaveUp: true }, problem: { ...evicted, message: "Ran out of disk. Gave up after 4 attempts" } }} />);
+    expect(gaveUp).toContain("Gave up: Ran out of disk. Gave up after 4 attempts");
   });
 
   it("renders the pod summary, highlighted warning events and logs per source", () => {

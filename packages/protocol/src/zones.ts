@@ -92,6 +92,8 @@ export const ZoneApproval = z.object({
   id: z.string(),
   zoneId: z.string(),
   envId: z.string(),
+  /** The environment's repo, so the approver knows what it is for. */
+  repo: z.string().optional(),
   owner: z.string(),
   type: z.enum(["create", "resize", "extend"]),
   size: ZoneSize.optional(),

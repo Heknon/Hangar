@@ -19,7 +19,25 @@ export function lifecycleDeadlines(env: WithLifecycle, now: number): { stops?: s
   return { ...(stopAt ? { stops: `Stops ${when(stopAt)} if idle` } : {}), ...(deleteAt ? { deleted: `Deleted ${when(deleteAt)} if unused` } : {}) };
 }
 
-/** A warning badge for degraded runtimes and the provider-neutral problem code. */
+/** The provider-neutral problem codes, in words; the code itself stays in the tooltip. */
+const PROBLEM_LABEL: Record<string, string> = {
+  out_of_memory: "Out of memory",
+  out_of_disk: "Out of disk",
+  evicted: "Evicted",
+  node_lost: "Node lost",
+  insufficient_resources: "No room to schedule",
+  image_unavailable: "Image unavailable",
+  disk_unavailable: "Disk unavailable",
+  admission_denied: "Refused by the cluster",
+  quota_exceeded: "Over quota",
+  backend_unavailable: "Backend unreachable",
+  bootstrap_failed: "Setup failed",
+  runtime_crashed: "Runtime crashed",
+  environment_crashed: "Crashed",
+  unknown: "Problem",
+};
+
+/** A warning badge for degraded runtimes and the provider-neutral problem. */
 export function HealthBadges({ env }: { env: Environment }) {
   const degraded = env.state === "ready" && env.phase === "degraded";
   return (
@@ -30,8 +48,8 @@ export function HealthBadges({ env }: { env: Environment }) {
         </Badge>
       )}
       {env.problem && (
-        <Badge tone={env.problem.retryable ? "warn" : "bad"} title={env.problem.detail ?? env.problem.message}>
-          <span className="mono">{env.problem.code}</span>
+        <Badge tone={env.problem.retryable ? "warn" : "bad"} title={`${env.problem.code}: ${env.problem.detail ?? env.problem.message}`}>
+          {PROBLEM_LABEL[env.problem.code] ?? env.problem.code}
         </Badge>
       )}
     </>
@@ -75,7 +93,7 @@ export function Why({ diagnostics, now }: { diagnostics: Diagnostics; now: numbe
               Pod <span className="mono">{pod.name}</span>: {pod.phase}
               {pod.reason ? ` (${pod.reason})` : ""}
               {pod.node ? ` on ${pod.node}` : ""}
-              {pod.message ? ` — ${pod.message}` : ""}
+              {pod.message ? `: ${pod.message}` : ""}
             </caption>
             <thead>
               <tr>
@@ -112,7 +130,7 @@ export function Why({ diagnostics, now }: { diagnostics: Diagnostics; now: numbe
                     <td colSpan={3} className="small">
                       {c.status}
                       {c.reason ? ` · ${c.reason}` : ""}
-                      {c.message ? ` — ${c.message}` : ""}
+                      {c.message ? `: ${c.message}` : ""}
                     </td>
                   </tr>
                 ))}

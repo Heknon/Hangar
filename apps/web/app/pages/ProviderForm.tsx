@@ -204,7 +204,7 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
   };
 
   const err = (path: string) => (error && (error.path === path || error.path?.startsWith(`${path}.`)) ? error.message : undefined);
-  const stored = (method: Method) => (existing && storedMethod === method ? "Stored — leave empty to keep" : undefined);
+  const stored = (method: Method) => (existing && storedMethod === method ? "Stored. Leave empty to keep it." : undefined);
   const cli = form.kind === "openshift" ? "oc" : "kubectl";
   const namespace = form.namespace.trim() || (context?.namespace ?? "hangar-envs");
 

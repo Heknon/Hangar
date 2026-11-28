@@ -63,6 +63,9 @@ const totals = (zones: readonly { size: ZoneSize }[]) => ({
   count: zones.length,
 });
 
+/** `16gb` → `16 GB`, for messages people read. */
+const human = (size: string) => size.replace(/^(\d+(?:\.\d+)?)\s*(kb|mb|gb|tb)$/i, (_, n: string, u: string) => `${n} ${u.toUpperCase()}`);
+
 const describe = (target: ZoneTarget) => (target.mode === "dynamic" ? "a dynamic namespace" : `namespace ${target.namespace}`);
 
 function targetFor(rule: ZoneRule, target: ZoneTarget): ZonePolicyTarget | undefined {
@@ -87,7 +90,7 @@ export function decideZone(policy: Policy, ctx: ZoneContext, ask: ZoneAsk): Zone
     return {
       decision: "deny",
       code: "quota_exceeded",
-      reason: `beyond the template's ceiling of ${max.count} zone(s), ${max.cpus} CPUs and ${max.memory} for this environment (it would have ${env.count}, ${env.cpus} CPUs, ${Math.ceil(env.memory / 1e9)}gb)`,
+      reason: `beyond the template's ceiling of ${max.count} zone(s), ${max.cpus} CPUs and ${human(max.memory)} for this environment (it would have ${env.count}, ${env.cpus} CPUs, ${Math.ceil(env.memory / 1e9)} GB)`,
       path,
     };
   }
@@ -107,7 +110,7 @@ export function decideZone(policy: Policy, ctx: ZoneContext, ask: ZoneAsk): Zone
   const quota = target.quota;
   if (quota) {
     if (ask.size.cpus > quota.cpus) exceeds.push(`${ask.size.cpus} CPUs is over the ${quota.cpus} granted without approval`);
-    if (parseSize(ask.size.memory) > parseSize(quota.memory)) exceeds.push(`${ask.size.memory} is over the ${quota.memory} granted without approval`);
+    if (parseSize(ask.size.memory) > parseSize(quota.memory)) exceeds.push(`${human(ask.size.memory)} is over the ${human(quota.memory)} granted without approval`);
     if (quota.pods !== undefined && (ask.size.pods ?? Infinity) > quota.pods) exceeds.push(`${ask.size.pods ?? "unlimited"} pods is over the ${quota.pods} granted without approval`);
   }
   const sameKind = ctx.envZones.filter((z) => sameTarget(z.target, ask.target) || (target.mode === "any" && z.rule === rule.name)).length + 1;
@@ -115,7 +118,7 @@ export function decideZone(policy: Policy, ctx: ZoneContext, ask: ZoneAsk): Zone
   const team = totals([...ctx.ruleZones(rule.name), { size: ask.size }]);
   const budget = rule.budget;
   if (budget.cpus !== undefined && team.cpus > budget.cpus) exceeds.push(`rule ${rule.name}'s zones would use ${team.cpus} of its ${budget.cpus} CPU budget`);
-  if (budget.memory !== undefined && team.memory > parseSize(budget.memory)) exceeds.push(`rule ${rule.name}'s zones would go over its ${budget.memory} memory budget`);
+  if (budget.memory !== undefined && team.memory > parseSize(budget.memory)) exceeds.push(`rule ${rule.name}'s zones would go over its ${human(budget.memory)} memory budget`);
   if (budget.count !== undefined && team.count > budget.count) exceeds.push(`rule ${rule.name} would have ${team.count} of its ${budget.count} zones`);
   if (ask.duration && rule.maxLifetime && durationMs(ask.duration) > durationMs(rule.maxLifetime)) exceeds.push(`${ask.duration} is longer than the ${rule.maxLifetime} lifetime granted without approval`);
 

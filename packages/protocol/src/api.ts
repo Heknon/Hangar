@@ -59,6 +59,10 @@ export type CreateEnvironmentRequest = z.input<typeof CreateEnvironmentRequest>;
 export const Environment = Status.extend({
   provider: z.string(),
   template: z.string().optional(),
+  /** The repo it works on, when it has one: what people recognize it by. */
+  repo: z.object({ url: z.string(), ref: z.string().optional() }).optional(),
+  /** Its zones at a glance: live ones, and requests waiting for an approver. */
+  zones: z.object({ live: z.number().int(), pending: z.number().int() }).optional(),
 });
 export type Environment = z.infer<typeof Environment>;
 
@@ -73,6 +77,16 @@ export const Snapshot = z.object({
   reason: z.string(),
 });
 export type Snapshot = z.infer<typeof Snapshot>;
+
+/** GET /v1/environments:resumable: deleted environments a snapshot can bring back. */
+export const Resumable = z.object({
+  environment: z.lazy(() => Environment),
+  latest: Snapshot,
+  snapshots: z.number().int(),
+  /** A live environment already resumed from it, if any. */
+  resumedAs: z.string().optional(),
+});
+export type Resumable = z.infer<typeof Resumable>;
 
 export const ConnectResponse = z.object({ endpoints: z.array(Endpoint) });
 export type ConnectResponse = z.infer<typeof ConnectResponse>;

@@ -56,7 +56,7 @@ const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
 /** A zone's apps, the same for an environment's credential and for its owner. */
 const APP_ROUTE = /^\/v1\/(?:environment|environments\/([^/:]+))\/zones\/(z-[a-z0-9]+)\/apps(?:\/([a-z0-9-]+)(\/logs)?)?$/;
-const USER_ZONE_ROUTE = /^\/v1\/environments\/([^/:]+)\/zones(?:\/(z-[a-z0-9]+))?$/;
+const USER_ZONE_ROUTE = /^\/v1\/environments\/([^/:]+)\/zones(?:\/(z-[a-z0-9]+)(?::(extend|touch))?)?$/;
 const ZONE_REQUEST_ROUTE = /^\/v1\/zone-requests(?:\/([^/:]+):(approve|deny))?$/;
 const CREDENTIAL_ROUTE = /^\/v1\/me\/credentials\/([^/]+)$/;
 const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
@@ -220,6 +220,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "DELETE" && !provider[2]) return (await providers.delete(user, name), sendJson(res, 200, {}));
     }
 
+    if (method === "GET" && path === "/v1/environments:resumable") return sendJson(res, 200, { items: await broker.resumable(user) });
     if (path === "/v1/environments") {
       if (method === "POST") return sendJson(res, 202, await broker.create(user, await readJson(req)));
       if (method === "GET") return sendJson(res, 200, { items: await broker.list(user, url.searchParams.get("all") === "1") });
@@ -260,14 +261,15 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
     const userZone = USER_ZONE_ROUTE.exec(path);
     if (userZone) {
-      const [, envId, zoneId] = userZone;
+      const [, envId, zoneId, zoneAction] = userZone;
       if (!zoneId && method === "GET") return sendJson(res, 200, { items: await broker.listZones(user, decodeURIComponent(envId!)) });
-      if (zoneId && method === "DELETE") return sendJson(res, 200, await broker.releaseZone(user, decodeURIComponent(envId!), zoneId));
+      if (zoneId && !zoneAction && method === "DELETE") return sendJson(res, 200, await broker.releaseZone(user, decodeURIComponent(envId!), zoneId));
+      if (zoneId && zoneAction && method === "POST") return sendJson(res, 200, await broker.zoneAction(user, decodeURIComponent(envId!), zoneId, zoneAction as "extend" | "touch", await readJson(req)));
     }
     const zoneRequest = ZONE_REQUEST_ROUTE.exec(path);
     if (zoneRequest) {
       const [, requestId, decision] = zoneRequest;
-      if (!requestId && method === "GET") return sendJson(res, 200, { items: await broker.zoneApprovals(user) });
+      if (!requestId && method === "GET") return sendJson(res, 200, await broker.zoneApprovals(user));
       if (requestId && method === "POST") return sendJson(res, 200, await broker.decideZoneRequest(user, decodeURIComponent(requestId), decision === "approve", await readJson(req)));
     }
     const snapshot = SNAPSHOT_ROUTE.exec(path);

@@ -344,6 +344,21 @@ export class Zones {
     }
   }
 
+  /** Each environment's live zones and pending requests, for the environment list. */
+  async summary(): Promise<Map<string, { live: number; pending: number }>> {
+    const out = new Map<string, { live: number; pending: number }>();
+    const entry = (envId: string) => out.get(envId) ?? (out.set(envId, { live: 0, pending: 0 }), out.get(envId)!);
+    for (const zone of await this.#o.store.liveZones()) if (HOLDING.has(zone.state)) entry(zone.envId).live++;
+    for (const request of await this.#o.store.pendingZoneRequests()) entry(request.envId).pending++;
+    return out;
+  }
+
+  /** Whether this user approves zone requests at all (any rule's approvers, policy's, or an admin). */
+  isApprover(user: Principal): boolean {
+    if (user.admin) return true;
+    return this.#o.policy.zones.rules.some((r) => canApprove(this.#o.policy, r.name, user.id, false)) || canApprove(this.#o.policy, "default", user.id, false);
+  }
+
   // ---- approvers ----
 
   async approvals(user: Principal): Promise<ZoneApproval[]> {

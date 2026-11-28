@@ -14,6 +14,7 @@ import {
   type HangarAccess,
   type Environment,
   type HelloResponse,
+  type Resumable,
   type Policy,
   type Problem,
   type ProblemCode,
@@ -367,7 +368,29 @@ export class Broker {
         );
       }),
     );
-    return groups.flat().filter((env) => env.state !== "deleted");
+    const zones = await this.zones.summary();
+    return groups
+      .flat()
+      .filter((env) => env.state !== "deleted")
+      .map((env) => (zones.has(env.envId) ? { ...env, zones: zones.get(env.envId)! } : env));
+  }
+
+  /** GET /v1/environments:resumable: the caller's deleted environments that have snapshots. */
+  async resumable(user: Principal): Promise<Resumable[]> {
+    const rows = await this.store.resumableEnvsOf(user.id);
+    const live = await this.store.liveEnvsOf(user.id);
+    return Promise.all(
+      rows.map(async (row) => {
+        const snapshots = await this.snapshots.list(row.envId);
+        const resumedAs = live.find((e) => e.requestId.startsWith(`resume:${row.envId}:`))?.envId;
+        return {
+          environment: this.#toEnvironment(row, { state: "deleted" }),
+          latest: snapshotView(snapshots[0]!),
+          snapshots: snapshots.length,
+          ...(resumedAs ? { resumedAs } : {}),
+        };
+      }),
+    );
   }
 
   async get(user: Principal, envId: string): Promise<Environment> {
@@ -650,13 +673,25 @@ export class Broker {
     return this.#access(user, envId);
   }
 
+  /** The owner answers a zone's checkpoint, or keeps it past the environment going idle, as its agent can. */
+  async zoneAction(user: Principal, envId: string, zoneId: string, action: "extend" | "touch", body: unknown) {
+    const row = await this.#access(user, envId);
+    return action === "extend" ? this.zones.extend(row, zoneId, body) : this.zones.touch(row, zoneId, body);
+  }
+
   /** DELETE /v1/environments/{id}/zones/{zoneId}: the owner releases a zone. */
   async releaseZone(user: Principal, envId: string, zoneId: string) {
     return this.zones.release(await this.#access(user, envId), zoneId, user.id, `released by ${user.id}`);
   }
 
-  zoneApprovals(user: Principal) {
-    return this.zones.approvals(user);
+  async zoneApprovals(user: Principal) {
+    const items = await Promise.all(
+      (await this.zones.approvals(user)).map(async (a) => {
+        const repo = (await this.store.getEnv(a.envId))?.spec.customizations.hangar.repo?.url;
+        return repo ? { ...a, repo } : a;
+      }),
+    );
+    return { items, approver: this.zones.isApprover(user) };
   }
 
   decideZoneRequest(user: Principal, requestId: string, approve: boolean, body: unknown) {
@@ -818,7 +853,7 @@ export class Broker {
     };
     if (!record.gaveUp) return { recovery };
     const n = record.attempts.length;
-    return { recovery, gaveUp: { ...record.lastProblem, message: `${record.lastProblem.message} — gave up after ${n} attempt${n === 1 ? "" : "s"}` } };
+    return { recovery, gaveUp: { ...record.lastProblem, message: `${record.lastProblem.message}. Gave up after ${n} attempt${n === 1 ? "" : "s"}` } };
   }
 
   #gatewayUrl(envId: string, runtime: string): string {
@@ -949,6 +984,7 @@ export class Broker {
       runtimes: row.runtimes,
       provider: row.provider,
       ...(row.template ? { template: row.template } : {}),
+      ...(row.spec.customizations.hangar.repo ? { repo: row.spec.customizations.hangar.repo } : {}),
       // Beyond the contract's fields: the resolved spec, for the console's details view.
       spec: row.spec,
     };

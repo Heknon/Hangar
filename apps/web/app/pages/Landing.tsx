@@ -4,21 +4,6 @@ import { saveSession, type Session } from "../lib/session.ts";
 import { Icon, Logo } from "../components/icons.tsx";
 import { Button, Callout, Checkbox, Field, TextInput } from "../components/ui.tsx";
 
-const POINTS = [
-  {
-    title: "Survives disconnects",
-    body: "The agent runs in the environment, not on your laptop. Close the lid, reconnect from anywhere, the thread keeps going.",
-  },
-  {
-    title: "Your cluster, any image",
-    body: "Kubernetes, OpenShift, Docker or SSH hosts behind one protocol. Bring any image; Hangar injects the agent runtime.",
-  },
-  {
-    title: "Configure agents once",
-    body: "One devcontainer.json declares MCP servers, skills and secrets for Claude Code, Codex and OpenCode alike.",
-  },
-];
-
 export function Landing({ onSignedIn }: { onSignedIn: (session: Session) => void }) {
   const [instance, setInstance] = useState<string>();
   useEffect(() => {
@@ -39,24 +24,10 @@ export function Landing({ onSignedIn }: { onSignedIn: (session: Session) => void
       </header>
       <main className="landing-main">
         <section className="hero" aria-labelledby="hero-title">
-          <p className="eyebrow">Control plane · hangar/1</p>
           <h1 id="hero-title">Open-source cloud environments for coding agents</h1>
           <p className="hero-lede">
-            One click gives your agent a fresh, isolated workspace on your own infrastructure that keeps running after you close your laptop.
+            Each agent gets a workspace of its own on your Kubernetes, OpenShift or Docker hosts. It keeps running after you close your laptop, and comes back from a snapshot after it is deleted.
           </p>
-          <ul className="points">
-            {POINTS.map((p) => (
-              <li key={p.title}>
-                <span className="point-mark" aria-hidden="true">
-                  <Icon name="check" size={14} />
-                </span>
-                <div>
-                  <strong>{p.title}</strong>
-                  <p>{p.body}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
           <ArchitectureDiagram />
         </section>
         <SignIn onSignedIn={onSignedIn} {...(instance ? { instance } : {})} />

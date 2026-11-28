@@ -89,7 +89,7 @@ describe("recovery", () => {
     }
     expect(attempts).toEqual([0, 31_000, 2 * MIN + 1000, 10 * MIN + 1000]);
     const gaveUp = await t.get(envId);
-    expect(gaveUp).toMatchObject({ state: "failed", recovery: { attempt: 4, maxAttempts: 4, gaveUp: true }, problem: { code: "node_lost", message: "went down: node_lost — gave up after 4 attempts" } });
+    expect(gaveUp).toMatchObject({ state: "failed", recovery: { attempt: 4, maxAttempts: 4, gaveUp: true }, problem: { code: "node_lost", message: "went down: node_lost. Gave up after 4 attempts" } });
     t.advance(60 * MIN);
     expect(await t.broker.recover()).toEqual([]);
 

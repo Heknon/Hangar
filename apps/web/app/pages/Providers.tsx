@@ -106,18 +106,12 @@ export function ProvidersPage() {
                     ) : (
                       <strong>{p.name}</strong>
                     )}
-                    {p.scope === "shared" && (
-                      <>
-                        {" "}
-                        <Badge tone="muted">shared</Badge>
-                      </>
-                    )}
                     <div className="small muted ellipsis">{p.description ?? p.apiServer ?? ""}</div>
                   </td>
                   <td>
                     <KindBadge kind={p.kind} />
                   </td>
-                  <td className="hide-md mono small nowrap">{p.kind === "operator" ? <span className="muted">—</span> : p.namespace}</td>
+                  <td className="hide-md mono small nowrap">{p.kind === "operator" ? "" : p.namespace}</td>
                   <td className="hide-sm">{p.environments}</td>
                   <td>
                     <TestSummary test={p.lastTest} now={now} />

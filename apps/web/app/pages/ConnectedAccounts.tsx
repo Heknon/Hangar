@@ -139,7 +139,7 @@ export function ConnectedAccounts() {
   const label = (host: string | undefined) => list.data?.find((f) => f.host === host)?.label ?? host ?? "the forge";
 
   return (
-    <section className="card stack-sm" aria-labelledby="forges-title">
+    <section className="settings-section stack-sm" aria-labelledby="forges-title">
       <header className="card-head">
         <div>
           <h2 id="forges-title" className="section-title">

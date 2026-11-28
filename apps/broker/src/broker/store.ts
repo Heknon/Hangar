@@ -891,4 +891,14 @@ export class Store {
     );
     return rows.length === 1;
   }
+
+  /** A user's deleted environments that have snapshots, newest first. */
+  async resumableEnvsOf(owner: string): Promise<EnvRow[]> {
+    const { rows } = await this.db.query(
+      `select e.* from environments e where e.owner = $1 and e.state = 'deleted' and exists (select 1 from snapshots s where s.env_id = e.env_id)
+       order by e.last_active_at desc limit 50`,
+      [owner],
+    );
+    return rows.map(envFrom);
+  }
 }

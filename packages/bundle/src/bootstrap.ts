@@ -208,14 +208,22 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   const owner = isRoot ? { uid: user.uid, gid: user.gid } : undefined;
 
   // A fresh disk of an environment resumed from a snapshot: state comes back before hooks, config and runtimes.
+  // Best effort: an environment that cannot restore still starts, and says so; it never fails over a snapshot.
+  let restoreNote: string | undefined;
   await step("restore", async (log) => {
     if (!snapshots || !inputs.hangar) return log("snapshots are not enabled");
     if (!firstStart) return log("not a fresh disk; nothing to restore");
-    const archive = await downloadSnapshot(inputs.hangar);
-    if (!archive) return log("no snapshot to restore");
-    if (isRoot) ensureOwnedDir(dirname(scratch), user);
-    const restored = await applySnapshot(archive, { home: user.home, paths: snapshotPaths, ...(gitContext ? { git: gitContext } : {}), scratch, owner, log });
-    log(`restored ${restored.paths.join(", ") || "no state paths"}${restored.wip ? " and uncommitted work" : ""}`);
+    try {
+      const archive = await downloadSnapshot(inputs.hangar);
+      if (!archive) return log("no snapshot to restore");
+      if (isRoot) ensureOwnedDir(dirname(scratch), user);
+      const restored = await applySnapshot(archive, { home: user.home, paths: snapshotPaths, ...(gitContext ? { git: gitContext } : {}), scratch, owner, log });
+      log(`restored ${restored.paths.join(", ") || "no state paths"}${restored.wip ? " and uncommitted work" : ""}`);
+    } catch (error) {
+      const message = HangarError.wrap(error).message;
+      log(`could not restore a snapshot: ${message}; starting without it`);
+      restoreNote = `started without restoring a snapshot (${message})`;
+    }
   });
 
   const runHook = async (name: "onCreateCommand" | "postCreateCommand" | "postStartCommand", logPath: string) => {
@@ -251,7 +259,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
 
   await step("postStartCommand", (_, logPath) => runHook("postStartCommand", logPath));
 
-  const notes: string[] = [];
+  const notes: string[] = restoreNote ? [restoreNote] : [];
   const started: Supervised[] = [];
   const statuses = (): RuntimeStatus[] =>
     started.map((runtime) => ({

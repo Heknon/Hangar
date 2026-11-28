@@ -155,7 +155,7 @@ describe("kubernetes diagnostics", () => {
     const pod = { phase: "Failed", reason: "Evicted", message: "The node was low on resource: ephemeral-storage. Container workspace was using 12Gi, request is 0.", conditions: [scheduled] };
     const evicted = await statusOf({ pod });
     expect(evicted).toMatchObject({ state: "failed", phase: "evicted", problem: { code: "out_of_disk", retryable: false } });
-    expect(evicted.message).toContain("set hostRequirements.storage");
+    expect(evicted.message).toContain("Set hostRequirements.storage");
     expect(evicted.diagnostics!.pod).toMatchObject({ phase: "Failed", reason: "Evicted" });
   });
 
@@ -171,7 +171,7 @@ describe("kubernetes diagnostics", () => {
       podSpec: { nodeName: "node-1" },
     });
     expect(status).toMatchObject({ phase: "out-of-memory", problem: { code: "out_of_memory", retryable: false, detail: "OOMKilled" } });
-    expect(status.message).toBe("workspace was OOMKilled (exit 137) (2 restarts) at its 4000M memory limit — raise hostRequirements.memory");
+    expect(status.message).toBe("workspace was OOMKilled (exit 137) (2 restarts) at its 4000M memory limit. Raise hostRequirements.memory");
     expect(status.diagnostics!.pod).toMatchObject({ node: "node-1", qosClass: "Guaranteed" });
   });
 

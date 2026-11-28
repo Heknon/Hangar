@@ -4,6 +4,8 @@ import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { getHello } from "../lib/shared.ts";
 import { useResource } from "../lib/hooks.ts";
 import { watchEnvironment } from "../lib/sse.ts";
+import { parse as parseJsonc } from "jsonc-parser";
+import { sizeText } from "../components/Zones.tsx";
 import { Link } from "../lib/router.tsx";
 import { KeyValueRows, type Pairs } from "../components/KeyValueRows.tsx";
 import { Badge, Button, Callout, Checkbox, Dialog, Field, Select, StateBadge, TextInput } from "../components/ui.tsx";
@@ -71,6 +73,13 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const shared = (templates.data ?? []).filter((t) => t.scope === "shared");
   const ownRefs = new Set(own.map((t) => t.ref));
   const publicOthers = (catalog.data ?? []).filter((t) => !ownRefs.has(t.ref));
+  const chosen = [...(templates.data ?? []), ...(catalog.data ?? [])].find((t) => t.ref === template);
+  const zones = useMemo(() => {
+    if (!chosen?.source) return undefined;
+    const spec = parseJsonc(chosen.source) as { customizations?: { hangar?: { zones?: { max?: { cpus: number; memory: string; count?: number } } } } } | undefined;
+    const max = spec?.customizations?.hangar?.zones?.max;
+    return max ? { max: { ...max, count: max.count ?? 1 } } : undefined;
+  }, [chosen?.source]);
   const knownRefs = useMemo(() => new Set([...(templates.data ?? []), ...(catalog.data ?? [])].map((t) => t.ref)), [templates.data, catalog.data]);
   const customRef = template && !knownRefs.has(template) && templates.data && catalog.data;
 
@@ -110,7 +119,15 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
 
   return (
     <form onSubmit={submit} className="stack">
-      <Field label="Template" htmlFor={`${id}-tpl`} error={fieldError("template")} hint={customRef ? "A catalog ref you typed in" : <>Yours, shared by your operator, or any public one from the <Link href="/catalog">catalog</Link>.</>}>
+      <Field label="Template" htmlFor={`${id}-tpl`} error={fieldError("template")} hint={
+          customRef ? (
+            "A catalog ref you typed in"
+          ) : zones ? (
+            <>Its agents can request zones to deploy and test in: up to {zones.max.count}, {sizeText({ cpus: zones.max.cpus, memory: zones.max.memory })} in total.</>
+          ) : (
+            <>Yours, shared by your operator, or any public one from the <Link href="/catalog">catalog</Link>.</>
+          )
+        }>
         <Select id={`${id}-tpl`} value={template} onChange={(e) => setTemplate(e.target.value)} required>
           {!templates.data && <option value="">Loading…</option>}
           {customRef && <option value={template}>{template}</option>}
@@ -119,7 +136,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
               {own.map((t) => (
                 <option key={t.ref} value={t.ref}>
                   {t.name}
-                  {t.description ? ` — ${t.description}` : ""}
+                  {t.description ? `: ${t.description}` : ""}
                 </option>
               ))}
             </optgroup>
@@ -129,7 +146,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
               {shared.map((t) => (
                 <option key={t.ref} value={t.ref}>
                   {t.name}
-                  {t.description ? ` — ${t.description}` : ""}
+                  {t.description ? `: ${t.description}` : ""}
                 </option>
               ))}
             </optgroup>
@@ -139,7 +156,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
               {publicOthers.map((t) => (
                 <option key={t.ref} value={t.ref}>
                   {t.ref}
-                  {t.description ? ` — ${t.description}` : ""}
+                  {t.description ? `: ${t.description}` : ""}
                 </option>
               ))}
             </optgroup>
@@ -165,7 +182,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           {!providers.data && <option value="">Loading…</option>}
           {(providers.data ?? []).map((p) => (
             <option key={p.name} value={p.name}>
-              {p.name} ({p.kind === "operator" ? "shared" : p.kind}){p.lastTest && !p.lastTest.ok ? " — test failed" : ""}
+              {p.name} ({p.kind === "operator" ? "shared" : p.kind}){p.lastTest && !p.lastTest.ok ? " (test failed)" : ""}
             </option>
           ))}
         </Select>

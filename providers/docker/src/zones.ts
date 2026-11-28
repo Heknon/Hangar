@@ -138,7 +138,7 @@ export function composeZoneHandlers({ run, prefix, containerName, now }: Compose
       kind: "Service",
       name: r.Service,
       ready: r.State === "running" && (!r.Health || r.Health === "healthy"),
-      status: r.Health ? `${r.State} (${r.Health})` : (r.Status ?? r.State),
+      status: r.Health ? `${r.State} (${r.Health})` : r.State,
     }));
     const broken = rows.find((r) => r.State === "exited" || r.State === "dead" || r.State === "restarting" || r.Health === "unhealthy");
     return {
@@ -246,7 +246,15 @@ export function composeZoneHandlers({ run, prefix, containerName, now }: Compose
         const source = match?.[1] ?? app;
         bySource.set(source, [...(bySource.get(source) ?? []), match?.[2] ?? line]);
       }
-      return { sources: [...bySource].map(([source, lines]) => ({ source, lines })) };
+      // Every service is a source, quiet ones too: "no output yet" is not "nothing running".
+      const services = (await view(zoneId, app)).objects.map((o) => o.name);
+      const sources = new Map<string, string[]>();
+      for (const service of services) sources.set(service, []);
+      for (const [source, lines] of bySource) {
+        const service = services.find((name) => source === name || source.startsWith(`${name}-`) || source.includes(`-${name}-`)) ?? source;
+        sources.set(service, [...(sources.get(service) ?? []), ...lines]);
+      }
+      return { sources: [...sources].map(([source, lines]) => ({ source, lines })) };
     },
   };
 }
