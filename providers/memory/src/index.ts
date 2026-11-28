@@ -189,16 +189,17 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       const expiresAt = new Date(now() + 3_600_000).toISOString();
       return { kind: "kubeconfig" as const, namespace: zone.handle, expiresAt, kubeconfig: `apiVersion: v1\nkind: Config\n# memory provider: no cluster\ncontexts: [{ name: ${zone.handle}, context: { namespace: ${zone.handle} } }]\n` };
     },
-    create: ({ requestId, owner, spec, specHash, labels, runtimes }) => {
+    create: ({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes }) => {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined && !supported.includes(field)) {
           throw new HangarError("unsupported_field", `memory provider does not support ${field}`, { path: field });
         }
       }
       const store = load();
-      const existing = Object.entries(store.envs).find(([, r]) => r.requestId === requestId);
+      const existing = Object.entries(store.envs).find(([, r]) => r.requestId === requestId && r.target !== "deleted");
       if (existing) return { envId: existing[0], state: view(existing[1]).state };
-      const envId = `env-${randomUUID().slice(0, 8)}`;
+      if (reuse !== undefined && store.envs[reuse] && store.envs[reuse].target !== "deleted") throw new HangarError("conflict", `environment ${reuse} still exists`);
+      const envId = reuse ?? `env-${randomUUID().slice(0, 8)}`;
       const at = new Date(now()).toISOString();
       store.envs[envId] = {
         requestId,

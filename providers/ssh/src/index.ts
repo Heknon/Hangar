@@ -118,8 +118,11 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
 
     create: async (request) => {
       const key = `${request.owner}\0${request.requestId}`;
+      // An envId given back names its host: the environment comes back where its id says it lives.
+      const reuse = request.envId === undefined ? undefined : route(request.envId);
       const hosts = await survey(request.owner, request.requestId);
       const target =
+        reuse?.member ??
         hosts.find((s) => s.existing)?.member ??
         scheduled.get(key) ??
         hosts
@@ -132,7 +135,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
         spec = { ...spec, containerEnv: { ...spec.containerEnv, [USER_CA_ENV]: await caPub } };
       }
       scheduled.set(key, target);
-      const created = await target.docker.create({ ...request, spec });
+      const created = await target.docker.create({ ...request, spec, ...(reuse ? { envId: reuse.inner } : {}) });
       return { ...created, envId: outerId(target.host.name, created.envId) };
     },
 

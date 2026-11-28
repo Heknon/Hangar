@@ -163,12 +163,13 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       pause: PAUSE,
     }),
 
-    async create({ requestId, owner, spec, specHash, labels, runtimes, secrets, hangar, telemetry }) {
+    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, hangar, telemetry }) {
       const resolved = spec as ResolvedSpec;
       if (!resolved.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
       refuseSharedVolume(resolved, "devpod");
       const devcontainer = devcontainerFor(resolved, config);
-      const envId = `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
+      if (reuse !== undefined && !/^env-[a-z0-9]{1,32}$/.test(reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
+      const envId = reuse ?? `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
       const existing = sidecarOf(envId);
       if (existing) {
         if (existing.requestId !== requestId) throw new HangarError("conflict", `${envId} belongs to another request`);

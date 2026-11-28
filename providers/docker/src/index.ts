@@ -600,7 +600,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     create: async (request) => {
       const { requestId, owner, spec } = request;
       refuseSharedVolume(spec, "docker");
-      const envId = `env-${sha256(`${owner}\0${requestId}`).slice(0, 12)}`;
+      if (request.envId !== undefined && !ENV_ID.test(request.envId)) throw new HangarError("invalid_spec", `envId ${request.envId} is not one this provider gives`, { path: "envId" });
+      const envId = request.envId ?? `env-${sha256(`${owner}\0${requestId}`).slice(0, 12)}`;
       const inFlight = pending.get(envId);
       if (inFlight && !inFlight.cancelled) return { envId, state: pendingStatus(inFlight).state };
       const names = (
@@ -608,6 +609,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       ).split("\n").filter((name) => name.startsWith(`${config.namePrefix}-env-`));
       const [existing] = await inspect(names);
       if (existing) return { envId: existing.Config.Labels?.[LABEL.envId] ?? envId, state: (await toStatus(existing)).state };
+      if (request.envId !== undefined && (await find(envId))) throw new HangarError("conflict", `environment ${envId} still exists`);
 
       checkSpec(spec, config);
       checkNetwork(spec, request.runtimes, config);

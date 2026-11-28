@@ -143,5 +143,11 @@ export async function runConformance(client: ProviderClient, options: Conformanc
       if (!(error instanceof HangarError && error.code === "not_found")) throw error;
     }
   });
+  // Resuming an archived environment creates it again under its own id.
+  await step("create reuses a deleted envId it is given", async () => {
+    const again = await client.call("create", { ...create, requestId: randomUUID(), envId });
+    if (again.envId !== envId) throw new Error(`create with envId ${envId} returned ${again.envId}`);
+    await client.call("delete", { envId });
+  });
   return results;
 }

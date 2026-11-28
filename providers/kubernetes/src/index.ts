@@ -384,7 +384,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
     ...(zonesOn ? zoneHandlers({ kube, config, now }) : {}),
 
-    async create({ requestId, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry }) {
+    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry }) {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined) throw new HangarError("unsupported_field", `the kubernetes provider does not support ${field}`, { path: field });
       }
@@ -395,7 +395,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         ...requested,
         customizations: { ...requested.customizations, hangar: { ...requested.customizations.hangar, runtimes: runtimes.map((r) => r.name) } },
       };
-      const envId = `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
+      if (reuse !== undefined && !/^env-[a-z0-9]{1,32}$/.test(reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
+      const envId = reuse ?? `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
       const existing = await findEnv(envId);
       if (existing) {
         if (existing.anchor.metadata.annotations?.[ANNOTATION.requestId] !== requestId) throw new HangarError("conflict", `${envId} belongs to another request`);

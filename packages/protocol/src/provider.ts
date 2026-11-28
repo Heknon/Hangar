@@ -281,6 +281,11 @@ export const Verbs = {
   create: {
     request: Req({
       requestId: z.string().min(1),
+      /**
+       * Recreate under this envId, one the provider returned before and has since deleted: resuming an
+       * archived environment keeps its id. Absent, the provider picks one.
+       */
+      envId: z.string().optional(),
       owner: z.string().min(1),
       spec: Spec,
       specHash: z.string(),
