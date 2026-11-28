@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { inProcessClient } from "@hangar/provider-kit";
 import { configFromArgs, createArgs, dockerProvider, inspectEvents, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
 import { silentLogger } from "@hangar/telemetry";
+import { memoryTracing } from "@hangar/telemetry/testing";
 
 interface FakeContainer {
   name: string;
@@ -317,6 +318,26 @@ describe("docker provider with a fake runner", () => {
     await client.call("stop", { envId });
     await client.call("start", { envId, assertion });
     expect(inputs().assertion).toEqual(assertion);
+  });
+
+  it("puts the trace context into inputs.json under the provider's own span, and drops it on a start without one", async () => {
+    const { client, calls } = setup();
+    const telemetry = { traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", otlpEndpoint: "http://otel.internal:4318" };
+    const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
+    const tracing = memoryTracing();
+    try {
+      const { envId } = await client.call("create", { ...createRequest, telemetry });
+      const written = inputs().telemetry;
+      expect(written.otlpEndpoint).toBe(telemetry.otlpEndpoint);
+      const create = tracing.spans().find((span) => span.name === "docker create")!;
+      expect(written.traceparent).toBe(`00-${create.spanContext().traceId}-${create.spanContext().spanId}-01`);
+      await client.call("stop", { envId });
+      await tracing.shutdown();
+      await client.call("start", { envId });
+      expect(inputs()).not.toHaveProperty("telemetry");
+    } finally {
+      await tracing.shutdown();
+    }
   });
 
   it("copies the environment's broker credential into inputs.json, never into labels", async () => {

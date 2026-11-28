@@ -12,7 +12,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { sha256 } from "@hangar/core";
-import { boundDiagnostics, defineProvider, latest, MAX_LOG_LINES, type Provider } from "@hangar/provider-kit";
+import { boundDiagnostics, defineProvider, inputsTelemetry, latest, MAX_LOG_LINES, type Provider } from "@hangar/provider-kit";
 import { explain, logTargets, newestFirst, podSummary, toEvent, type KubeEvent } from "./diagnose.ts";
 import { parseConfig, type KubernetesConfig, type KubernetesConfigInput } from "./config.ts";
 import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";
@@ -370,7 +370,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
     ...(zonesOn ? zoneHandlers({ kube, config, now }) : {}),
 
-    async create({ requestId, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar }) {
+    async create({ requestId, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry }) {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined) throw new HangarError("unsupported_field", `the kubernetes provider does not support ${field}`, { path: field });
       }
@@ -391,7 +391,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const plan = diskPlan(resolved, objectName(envId), envId);
       const id: EnvIdentity = { envId, owner, requestId, specHash, labels, runtimes };
       const childLabels = envLabels(envId, owner);
-      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
+      const trace = inputsTelemetry(telemetry);
+      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}) };
 
       // The policy comes first: a claimed warm pod leaves its pool's policy the moment it is relabelled.
       await createOrKeep(paths.networkPolicies(ns), networkPolicy(envId, resolved, config, { labels: childLabels }));
@@ -430,13 +431,16 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { envId, state: "pending" };
     },
 
-    async start({ envId, secrets, assertion, git, hangar }) {
+    async start({ envId, secrets, assertion, git, hangar, telemetry }) {
       const env = await mustFind(envId);
       const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
       const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
-      if (Object.keys(fresh).length) {
-        const inputs = JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8") || "{}") as InputsFile;
-        await kube.request("PATCH", path, { data: { "inputs.json": Buffer.from(JSON.stringify({ ...inputs, ...fresh })).toString("base64") } }, MERGE);
+      const inputs = JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8") || "{}") as InputsFile;
+      // This start's trace replaces the create's; none at all when this call has none.
+      const trace = inputsTelemetry(telemetry);
+      if (Object.keys(fresh).length || trace || inputs.telemetry) {
+        const { telemetry: _, ...kept } = inputs;
+        await kube.request("PATCH", path, { data: { "inputs.json": Buffer.from(JSON.stringify({ ...kept, ...fresh, ...(trace ? { telemetry: trace } : {}) })).toString("base64") } }, MERGE);
       }
       const running = env.pod && !env.pod.metadata.deletionTimestamp && !isPodDone(env.pod) && env.anchor.metadata.annotations?.[ANNOTATION.desired] !== "stopped";
       if (!running) {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RuntimeRequest, Spec } from "@hangar/protocol";
+import { EnvironmentTelemetry, RuntimeRequest, Spec } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 
 export const SecretName = z
@@ -19,6 +19,8 @@ export const Inputs = z
     assertion: z.object({ issuer: z.string().min(1), jwksUrl: z.url() }).optional(),
     /** Where the credential agent fetches the owner's forge tokens, with this environment's own credential. */
     hangar: z.object({ url: z.url(), token: z.string().min(1) }).optional(),
+    /** The trace this bootstrap continues, and where to send its spans; absent, bootstrap exports nothing. */
+    telemetry: EnvironmentTelemetry.optional(),
   })
   .superRefine((inputs, ctx) => {
     if (inputs.git && !(inputs.git.secret in inputs.secrets)) {

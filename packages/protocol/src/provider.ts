@@ -229,6 +229,18 @@ export type GitCredential = z.infer<typeof GitCredential>;
 export const HangarAccess = z.object({ url: z.string().min(1), token: z.string().min(1) });
 export type HangarAccess = z.infer<typeof HangarAccess>;
 
+/**
+ * Where an environment's bootstrap reports its traces: the W3C context of the call that created or
+ * started it, and the OTLP/HTTP endpoint the environment can reach. Providers pass it into inputs.json
+ * unchanged (or with their own span as the parent). Without `otlpEndpoint` the bootstrap exports nothing.
+ */
+export const EnvironmentTelemetry = z.object({
+  traceparent: z.string().regex(/^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/).optional(),
+  tracestate: z.string().max(512).optional(),
+  otlpEndpoint: z.url().optional(),
+});
+export type EnvironmentTelemetry = z.infer<typeof EnvironmentTelemetry>;
+
 /** Every provider request carries the protocol version. */
 const Req = <T extends z.ZodRawShape>(shape: T) =>
   z.object({ protocol: z.string().default(PROTOCOL), ...shape });
@@ -265,6 +277,7 @@ export const Verbs = {
       assertion: AssertionConfig.optional(),
       git: GitCredential.optional(),
       hangar: HangarAccess.optional(),
+      telemetry: EnvironmentTelemetry.optional(),
     }),
     response: z.object({ envId: z.string(), state: State }),
   },
@@ -275,6 +288,7 @@ export const Verbs = {
       assertion: AssertionConfig.optional(),
       git: GitCredential.optional(),
       hangar: HangarAccess.optional(),
+      telemetry: EnvironmentTelemetry.optional(),
     }),
     response: z.object({ state: State }),
   },

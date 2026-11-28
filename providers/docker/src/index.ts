@@ -17,7 +17,7 @@ import {
   type Status,
 } from "@hangar/protocol";
 import { neededComponents, parseSize } from "@hangar/core";
-import { bootstrapProblem, boundDiagnostics, defineProvider, latest, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
+import { bootstrapProblem, boundDiagnostics, defineProvider, inputsTelemetry, latest, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
 import { composeZoneHandlers } from "./zones.ts";
@@ -510,7 +510,9 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     assertion: ParsedRequest<"start">["assertion"],
     git: ParsedRequest<"start">["git"],
     hangar: ParsedRequest<"start">["hangar"],
+    telemetry: ParsedRequest<"start">["telemetry"],
   ) => {
+    const trace = inputsTelemetry(telemetry);
     const inputs = {
       envId,
       owner: info.owner,
@@ -520,6 +522,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       ...(assertion ? { assertion } : {}),
       ...(git ? { git } : {}),
       ...(hangar ? { hangar } : {}),
+      ...(trace ? { telemetry: trace } : {}),
     };
     await must("writing inputs.json", [
       "exec", "-i", containerName(config.namePrefix, envId), "sh", "-c",
@@ -555,7 +558,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     }
     await must("docker start", ["start", containerName(config.namePrefix, envId)]);
     phase("inputs");
-    await writeInputs(envId, request, request.secrets, request.assertion, request.git, request.hangar);
+    await writeInputs(envId, request, request.secrets, request.assertion, request.git, request.hangar, request.telemetry);
   };
 
   const supportedFields = [
@@ -616,7 +619,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       return { envId, state: "provisioning" as const };
     },
 
-    start: async ({ envId, secrets, assertion, git, hangar }) => {
+    start: async ({ envId, secrets, assertion, git, hangar, telemetry }) => {
       if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
       const info = await get(envId);
       if (info.State.Status === "running") return { state: (await toStatus(info)).state };
@@ -627,7 +630,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       }
       checkSecrets(spec, secrets ?? {});
       await must("docker start", ["start", containerName(config.namePrefix, envId)]);
-      await writeInputs(envId, { owner: labels[LABEL.owner] ?? "", spec, runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[] }, secrets ?? {}, assertion, git, hangar);
+      await writeInputs(envId, { owner: labels[LABEL.owner] ?? "", spec, runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[] }, secrets ?? {}, assertion, git, hangar, telemetry);
       return { state: "bootstrapping" as const };
     },
 

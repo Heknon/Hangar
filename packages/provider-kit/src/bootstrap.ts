@@ -1,5 +1,5 @@
-import { redactSecrets } from "@hangar/telemetry";
-import { HangarError, PROBLEM_RETRYABLE, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode } from "@hangar/protocol";
+import { currentCarrier, redactSecrets } from "@hangar/telemetry";
+import { HangarError, PROBLEM_RETRYABLE, type EnvironmentTelemetry, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode } from "@hangar/protocol";
 
 export const MAX_EVENTS = 20;
 export const MAX_LOG_LINES = 100;
@@ -29,6 +29,16 @@ export function readyStatus(report: BootstrapReport): { state: "ready"; phase?: 
     message: `unhealthy runtime${unhealthy.length > 1 ? "s" : ""}: ${names.join("; ")}`,
     problem: problem("runtime_crashed", `${first.name} keeps exiting${first.error ? `: ${first.error}` : ""}`, { phase: `runtime:${first.name}`, since: report.updatedAt, detail: first.error }),
   };
+}
+
+/**
+ * What a provider writes as inputs.json's `telemetry`: the request's, with the provider's own active
+ * span as the parent when it has one, so bootstrap spans hang under the provider call.
+ */
+export function inputsTelemetry(requested: EnvironmentTelemetry | undefined): EnvironmentTelemetry | undefined {
+  const own = currentCarrier();
+  const merged = { ...requested, ...(own.traceparent ? { traceparent: own.traceparent, ...(own.tracestate ? { tracestate: own.tracestate } : {}) } : {}) };
+  return Object.keys(merged).length ? merged : undefined;
 }
 
 /** Trim to the documented limits and redact secrets: the environment's own values and any token shape. */
