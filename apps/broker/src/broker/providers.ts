@@ -279,7 +279,8 @@ export class Providers {
         imagePullSecrets: settings.imagePullSecrets,
         gateway: up.gateway,
         networkProfiles: up.networkProfiles,
-        brokerEgress: [...up.brokerEgress, ...ipEgress(this.#config.environmentBrokerUrl ?? this.#config.publicUrl)],
+        // Environments reach the broker and, when set, the OTLP endpoint they send bootstrap traces to.
+        brokerEgress: [...up.brokerEgress, ...ipEgress(this.#config.environmentBrokerUrl ?? this.#config.publicUrl), ...(this.#config.telemetry.environmentEndpoint ? ipEgress(this.#config.telemetry.environmentEndpoint) : [])],
         ...(settings.storageClass ? { storageClass: settings.storageClass } : {}),
         ...(settings.runtimeClassName ? { isolation: "sandboxed", runtimeClassName: settings.runtimeClassName } : {}),
         ...(row.kind === "openshift" ? OPENSHIFT_DEFAULTS : {}),

@@ -234,11 +234,15 @@ export type HangarAccess = z.infer<typeof HangarAccess>;
  * started it, and the OTLP/HTTP endpoint the environment can reach. Providers pass it into inputs.json
  * unchanged (or with their own span as the parent). Without `otlpEndpoint` the bootstrap exports nothing.
  */
-export const EnvironmentTelemetry = z.object({
-  traceparent: z.string().regex(/^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/).optional(),
-  tracestate: z.string().max(512).optional(),
-  otlpEndpoint: z.url().optional(),
-});
+export const EnvironmentTelemetry = z
+  .object({
+    traceparent: z.string().max(64).regex(/^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/).optional().catch(undefined),
+    tracestate: z.string().max(512).optional().catch(undefined),
+    otlpEndpoint: z.url({ protocol: /^https?$/ }).max(2048).optional().catch(undefined),
+  })
+  // Telemetry never fails a create, a start or a boot: anything malformed is dropped, not refused.
+  .optional()
+  .catch(undefined);
 export type EnvironmentTelemetry = z.infer<typeof EnvironmentTelemetry>;
 
 /** Every provider request carries the protocol version. */
