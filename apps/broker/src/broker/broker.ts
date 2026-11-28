@@ -206,6 +206,8 @@ const READINESS_CACHE_MS = 5000;
 const READINESS_TIMEOUT_MS = 1000;
 /** How often a missing snapshot-store probe is written again, at most. */
 const PROBE_RETRY_MS = 30_000;
+/** A create or start not seen ready within this long records nothing: it was not waiting, someone was away. */
+const READY_WAIT_MAX_MS = 60 * 60 * 1000;
 /** How often the gauges that count rows in Postgres are refreshed. */
 const GAUGE_REFRESH_MS = 30_000;
 
@@ -544,6 +546,8 @@ export class Broker {
     const hash = specHash(spec);
     const { secrets, git } = await this.#secrets(user.id, spec);
     const access = this.#envAccess();
+    // Create-to-ready counts from before the provider's create, which can take most of it.
+    const since = new Date(this.#now()).toISOString();
     const created = await provider.client.call("create", {
       requestId: sha256(`${user.id}\0${requestId}`).slice(0, 32),
       owner: user.id,
@@ -579,7 +583,7 @@ export class Broker {
       ttl: lifecycle?.ttl,
     });
     if (access) await this.store.setEnvToken(created.envId, access.hash);
-    await this.store.awaitReady(created.envId, "create", at);
+    await this.store.awaitReady(created.envId, "create", since);
     return (await this.store.findByRequest(user.id, requestId))!;
   }
 
@@ -679,8 +683,9 @@ export class Broker {
       const provider = await this.providers.forEnv(row);
       // A running environment keeps its inputs (start is a no-op there), so its credential must keep working.
       const live = await provider.call("status", { envId }).then((s) => s.state, () => row.state);
+      const since = new Date(this.#now()).toISOString();
       const { state } = await provider.call("start", await this.#startRequest(row, !ACTIVE.has(live)));
-      if (!ACTIVE.has(live)) await this.store.awaitReady(envId, "start", new Date(this.#now()).toISOString());
+      if (!ACTIVE.has(live)) await this.store.awaitReady(envId, "start", since);
       await this.store.setState(envId, state);
       await this.store.setDesired(envId, "running");
       await this.store.setRecovery(envId, undefined);
@@ -1070,6 +1075,8 @@ export class Broker {
     const now = this.#now();
     const acted: string[] = [];
     await this.accounts.cleanup().catch(() => undefined);
+    // A create or start nobody saw become ready within the cap stops waiting, so one first seen days later records nothing.
+    await this.store.expireReadyWaits(new Date(now - READY_WAIT_MAX_MS).toISOString()).catch(() => undefined);
     await this.prune().catch((error: unknown) => this.logger.warn("Pruning deleted environments failed; the next reaper pass tries again", { error }));
     for (const row of await this.store.reapCandidates(new Date(now).toISOString())) {
       const idleMs = row.idleTimeout && ACTIVE.has(row.state) ? parseDuration(row.idleTimeout) : undefined;
@@ -1335,7 +1342,8 @@ export class Broker {
     // The create or start that is waiting is in the row, so whichever replica sees it ready records it, once.
     if (row.readyWait && (state === "ready" || state === "failed" || state === "deleted")) {
       const waiting = await this.store.takeReadyWait(row.envId);
-      if (waiting && state === "ready") this.metrics.readyTime.record((this.#now() - Date.parse(waiting.since)) / 1000, { start: waiting.start, provider: row.providerScope === "shared" ? row.provider : "user" });
+      const waited = waiting ? this.#now() - Date.parse(waiting.since) : Infinity;
+      if (waiting && state === "ready" && waited <= READY_WAIT_MAX_MS) this.metrics.readyTime.record(waited / 1000, { start: waiting.start, provider: row.providerScope === "shared" ? row.provider : "user" });
     }
     if (state === row.state) return;
     if (state === "deleted") await this.store.markDeleted(row.envId, "system", "gone", new Date(this.#now()).toISOString());

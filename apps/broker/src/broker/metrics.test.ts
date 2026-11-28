@@ -46,6 +46,30 @@ describe("GET /metrics", () => {
     }
   });
 
+  it("counts create-to-ready from before the provider's create, and not at all for a wait older than an hour", async () => {
+    let now = Date.parse("2026-11-28T10:00:00Z");
+    const slow = memoryProvider({ readyAfterMs: 0 });
+    const create = slow.create.bind(slow);
+    // The provider's create takes 40 (fake) seconds.
+    slow.create = async (request) => ((now += 40_000), create(request));
+    const t = await testBroker({ now: () => now, providers: { local: inProcessClient(slow) }, config: LISTEN });
+    try {
+      const alice = t.as(TOKENS.alice);
+      const first = await alice<{ envId: string }>("POST", "/v1/environments", { template: "default" });
+      await alice("GET", `/v1/environments/${first.body.envId}`);
+      const second = await alice<{ envId: string }>("POST", "/v1/environments", { template: "default" });
+      // Nobody looks at the second for two hours; the reaper forgets the wait, so it records nothing.
+      now += 2 * 3_600_000;
+      await t.broker.reap();
+      await alice("GET", `/v1/environments/${second.body.envId}`);
+      const text = await (await fetch(`${t.metricsUrl}/metrics`)).text();
+      expect(text).toMatch(/hangar_environment_ready_seconds_count\{start="create",provider="local"\} 1/);
+      expect(text).toMatch(/hangar_environment_ready_seconds_sum\{start="create",provider="local"\} 40/);
+    } finally {
+      await t.close();
+    }
+  });
+
   it("asks for the bearer token named by telemetry.metrics.tokenEnv when it is set", async () => {
     const token = "metrics-token-0123456789";
     const t = await testBroker({ env: { HANGAR_METRICS_TOKEN: token }, config: { telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 }, tokenEnv: "HANGAR_METRICS_TOKEN" } } } });

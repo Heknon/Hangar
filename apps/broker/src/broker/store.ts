@@ -577,6 +577,11 @@ export class Store {
     await this.db.query("update environments set ready_wait = $2 where env_id = $1", [envId, jsonb({ since, start })]);
   }
 
+  /** Forget waits that began before `before` (the reaper). */
+  async expireReadyWaits(before: string): Promise<void> {
+    await this.db.query("update environments set ready_wait = null where ready_wait is not null and ready_wait->>'since' < $1", [before]);
+  }
+
   /** The wait, cleared in the same statement, so of several replicas only one gets it. */
   async takeReadyWait(envId: string): Promise<ReadyWait | undefined> {
     const raw = await this.#one("with old as (select ready_wait from environments where env_id = $1 and ready_wait is not null for update) update environments e set ready_wait = null from old where e.env_id = $1 returning old.ready_wait as wait", [envId]);
