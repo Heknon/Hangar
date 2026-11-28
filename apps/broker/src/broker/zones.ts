@@ -17,6 +17,7 @@ import {
 } from "@hangar/protocol";
 import { canApprove, decideExtend, decideZone, matchZoneRule, mayDecide, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@hangar/core";
 import type { ProviderClient } from "@hangar/provider-kit";
+import type { Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { EnvRow, Store, ZoneRequestRow, ZoneRow } from "./store.ts";
 
@@ -44,8 +45,10 @@ export interface ZonesOptions {
   zoneProviders?: Record<string, ProviderClient>;
   /** Whether an environment counts as in use: zones follow it. */
   envActive: (env: EnvRow) => boolean;
+  /** A request that needed approval was decided (approved, denied) or expired, this long after it was made. */
+  onDecided?: (seconds: number, decision: "approved" | "denied" | "expired") => void;
   audit: (actor: string, action: string, envId: string, result: string) => void;
-  log: (line: string) => void;
+  logger: Logger;
 }
 
 /**
@@ -155,7 +158,7 @@ export class Zones {
       this.#o.audit("system", `zones.${fields.state}:${zone.zoneId}`, zone.envId, "ok");
       return (await this.#o.store.getZone(zone.zoneId))!;
     } catch (error) {
-      this.#o.log(`zones: status of ${zone.zoneId} failed: ${HangarError.wrap(error).message}`);
+      this.#o.logger.warn("Reading a zone's status failed; the next look tries again", { zone_id: zone.zoneId, error });
       return zone;
     }
   }
@@ -176,7 +179,7 @@ export class Zones {
     const all: { name: string | undefined; envProvider?: string; client: ProviderClient }[] = [...(own ? [{ name: undefined, envProvider: env.provider, client: own }] : []), ...named.map(([name, client]) => ({ name, client }))];
     const out: Candidate[] = [];
     for (const c of all) {
-      const caps = await this.#capabilities(c.client).catch((error: unknown) => (this.#o.log(`zones: provider ${c.name ?? env.provider} did not answer capabilities: ${HangarError.wrap(error).message}`), undefined));
+      const caps = await this.#capabilities(c.client).catch((error: unknown) => (this.#o.logger.warn("A zone provider did not answer capabilities, so it is skipped", { provider: c.name ?? (env.providerScope === "shared" ? env.provider : "user"), error }), undefined));
       if (caps?.zoneKinds.length) out.push({ ...c, caps });
     }
     return out;
@@ -467,7 +470,7 @@ export class Zones {
   /** Every live zone of an environment, e.g. when it is deleted. */
   async releaseAll(env: EnvRow, actor: string, why: string): Promise<void> {
     for (const zone of await this.#o.store.zonesOfEnv(env.envId)) {
-      if (LIVE.has(zone.state)) await this.release(env, zone.zoneId, actor, why).catch((error: unknown) => this.#o.log(`zones: releasing ${zone.zoneId} failed: ${HangarError.wrap(error).message}`));
+      if (LIVE.has(zone.state)) await this.release(env, zone.zoneId, actor, why).catch((error: unknown) => this.#o.logger.warn("Releasing a zone failed; the reaper tries again", { zone_id: zone.zoneId, error }));
     }
   }
 
@@ -504,6 +507,7 @@ export class Zones {
       throw new HangarError("conflict", `zone request ${requestId} was already decided`);
     }
     this.#o.audit(user.id, `zones.${approve ? "approve" : "deny"}:${request.type}:${request.zoneId}`, request.envId, "ok");
+    this.#o.onDecided?.((this.#o.now() - Date.parse(request.createdAt)) / 1000, approve ? "approved" : "denied");
     const zone = await this.#o.store.getZone(request.zoneId);
     const env = await envOf(request.envId);
     if (zone && env) await this.#apply(env, zone, request, approve, note);
@@ -540,13 +544,14 @@ export class Zones {
     const release = async (env: EnvRow, zone: ZoneRow, why: string) => {
       await this.release(env, zone.zoneId, "system", why).then(
         () => released.push(zone.zoneId),
-        (error: unknown) => this.#o.log(`zones: releasing ${zone.zoneId} failed: ${HangarError.wrap(error).message}`),
+        (error: unknown) => this.#o.logger.warn("Releasing a zone failed; the reaper tries again", { zone_id: zone.zoneId, error }),
       );
     };
 
     for (const request of await this.#o.store.pendingZoneRequests()) {
       if (Date.parse(request.decideBy) > now) continue;
       if (!(await this.#o.store.decideZoneRequest(request.id, "expired", undefined, "no approver answered in time", this.#iso))) continue;
+      this.#o.onDecided?.((now - Date.parse(request.createdAt)) / 1000, "expired");
       const zone = await this.#o.store.getZone(request.zoneId);
       const env = await envOf(request.envId);
       if (!zone || !env) continue;

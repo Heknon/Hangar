@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { inProcessClient } from "@hangar/provider-kit";
 import { dockerProvider } from "./index.ts";
 import { prepareCompose } from "./zones.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 const zone = { zoneId: "z-abc", envId: "env-1", network: "hangar-z-abc", cpus: 2, memory: "1gb" };
 
@@ -49,7 +50,7 @@ const hasDocker = (() => {
 })();
 
 describe.skipIf(!hasDocker)("compose zones on a real Docker daemon", () => {
-  const client = inProcessClient(dockerProvider({ namePrefix: "hangar-zt", bundleDir: "/nonexistent" }, { log: () => {} }));
+  const client = inProcessClient(dockerProvider({ namePrefix: "hangar-zt", bundleDir: "/nonexistent" }, { logger: silentLogger }));
   const app = `
 services:
   web:

@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@hangar/protocol": "workspace:*",
+    "@hangar/telemetry": "workspace:*",
     "@hangar/core": "workspace:*",
     "@hangar/provider-kit": "workspace:*",
     "yaml": "^2.8.1",

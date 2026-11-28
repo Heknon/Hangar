@@ -1,4 +1,5 @@
-import { HangarError, PROBLEM_RETRYABLE, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode } from "@hangar/protocol";
+import { currentCarrier, redactSecrets } from "@hangar/telemetry";
+import { HangarError, PROBLEM_RETRYABLE, type EnvironmentTelemetry, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode } from "@hangar/protocol";
 
 export const MAX_EVENTS = 20;
 export const MAX_LOG_LINES = 100;
@@ -30,20 +31,25 @@ export function readyStatus(report: BootstrapReport): { state: "ready"; phase?: 
   };
 }
 
-/** Mask known secret values; values shorter than 4 characters are left alone (as bootstrap does). */
-export function redactAll(text: string, secrets: readonly string[]): string {
-  let out = text;
-  for (const secret of secrets) if (secret.length >= 4) out = out.split(secret).join("***");
-  return out;
+/**
+ * What a provider writes as inputs.json's `telemetry`: the request's, with the provider's own active
+ * span as the parent when it has one, so bootstrap spans hang under the provider call.
+ */
+export function inputsTelemetry(requested: EnvironmentTelemetry | undefined): EnvironmentTelemetry | undefined {
+  const own = currentCarrier();
+  // Never a tracestate: the bootstrap gets only the trace to continue and where to send it.
+  const { tracestate: _ignored, ...kept } = requested ?? {};
+  const merged = { ...kept, ...(own.traceparent ? { traceparent: own.traceparent } : {}) };
+  return Object.keys(merged).length ? merged : undefined;
 }
 
-/** Trim to the documented limits and redact. */
+/** Trim to the documented limits and redact secrets: the environment's own values and any token shape. */
 export function boundDiagnostics(diagnostics: Diagnostics, secrets: readonly string[] = []): Diagnostics {
   return {
     ...(diagnostics.pod ? { pod: diagnostics.pod } : {}),
-    events: diagnostics.events.slice(0, MAX_EVENTS).map((event) => ({ ...event, message: redactAll(event.message, secrets) })),
+    events: diagnostics.events.slice(0, MAX_EVENTS).map((event) => ({ ...event, message: redactSecrets(event.message, secrets) })),
     logs: diagnostics.logs
-      .map((log) => ({ source: log.source, lines: log.lines.slice(-MAX_LOG_LINES).map((line) => redactAll(line, secrets)) }))
+      .map((log) => ({ source: log.source, lines: log.lines.slice(-MAX_LOG_LINES).map((line) => redactSecrets(line, secrets)) }))
       .filter((log) => log.lines.length > 0),
   };
 }

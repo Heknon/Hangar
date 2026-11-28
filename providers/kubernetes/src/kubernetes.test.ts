@@ -511,6 +511,22 @@ describe("restart with graceful pod shutdown", () => {
     await client.call("delete", { envId });
   });
 
+  it("keeps the create's trace context in inputs and replaces it with the start's", async () => {
+    const client = provider();
+    const first = { traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", otlpEndpoint: "http://otel.internal:4318" };
+    const { envId } = await client.call("create", { requestId: "traced", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, telemetry: first });
+    expect(inputsOf(envId).telemetry).toEqual(first);
+    await untilReady(client, envId);
+    await client.call("stop", { envId });
+    const second = { traceparent: "00-1bf7651916cd43dd8448eb211c80319c-c7ad6b7169203331-01" };
+    await client.call("start", { envId, secrets: { "llm-key": "one" }, telemetry: second });
+    expect(inputsOf(envId).telemetry).toEqual(second);
+    await client.call("stop", { envId });
+    await client.call("start", { envId, secrets: { "llm-key": "one" } });
+    expect(inputsOf(envId)).not.toHaveProperty("telemetry");
+    await client.call("delete", { envId });
+  });
+
   it("gives up with a retryable error when the old pod never goes", async () => {
     lag.deleteLagMs = 60_000;
     const client = provider({ suspendTimeoutSeconds: 0.05 });

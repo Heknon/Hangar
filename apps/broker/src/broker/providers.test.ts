@@ -5,6 +5,7 @@ import { memoryProvider } from "@hangar/provider-memory";
 import { FakeKubeApi } from "../../../../providers/kubernetes/src/fake-api.ts";
 import type { KubeObject } from "@hangar/provider-kubernetes";
 import { readAudit, testBroker, TOKENS } from "../testkit.ts";
+import { kubeIdentity } from "./providers.ts";
 
 type Items<T> = { items: T[] };
 type Body = { spec?: { resourceAttributes?: { verb: string; resource: string; subresource?: string } } };
@@ -214,5 +215,18 @@ users: [{ name: u, user: ${user} }]
     const disabled = await off.alice("POST", "/v1/providers", input({ apiServer: "https://k8s.example" }));
     expect([disabled.status, disabled.body.error?.code]).toEqual([403, "forbidden"]);
     expect((await off.alice<Items<ProviderView>>("GET", "/v1/providers")).body.items.map((p) => p.scope)).toEqual(["shared"]);
+  });
+});
+
+describe("kubeIdentity", () => {
+  it("names the namespace and the kube identity a user's cluster errors echo, so their telemetry carries neither", () => {
+    const token = `x.${Buffer.from(JSON.stringify({ sub: "system:serviceaccount:ada-team:ada-bot" })).toString("base64url")}.y`;
+    expect(kubeIdentity({ owner: "ada", name: "my-cluster", settings: { namespace: "ada-team" } as never, auth: { method: "token", token } as never })).toEqual(
+      expect.arrayContaining(["ada", "my-cluster", "ada-team", "ada-bot", "system:serviceaccount:ada-team:ada-bot"]),
+    );
+    const kubeconfig = "contexts:\n- name: ada-ctx\n  context: { user: ada-lovelace, namespace: ada-team, cluster: lab }\nusers:\n- name: ada-lovelace\n";
+    expect(kubeIdentity({ owner: "ada", name: "c", settings: { namespace: "ada-team" } as never, auth: { method: "kubeconfig", kubeconfig } as never })).toEqual(
+      expect.arrayContaining(["ada-ctx", "ada-lovelace", "lab"]),
+    );
   });
 });

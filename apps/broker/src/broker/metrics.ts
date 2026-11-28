@@ -1,0 +1,69 @@
+import { BYTES_BUCKETS, createMetrics, SECONDS_BUCKETS, type Metrics } from "@hangar/telemetry/metrics";
+import { withoutTracing } from "@hangar/telemetry";
+import { probe, type Db } from "./db.ts";
+
+/** How long one gauge refresh may wait on Postgres. */
+const GAUGE_QUERY_TIMEOUT_MS = 2000;
+
+/** HTTP status as a class (`2xx`): bounded, unlike the status itself across every app behind the gateway. */
+export const statusClass = (status: number) => `${Math.floor(status / 100)}xx`;
+
+/**
+ * The broker's metrics, served on the metrics listener (`telemetry.metrics.listen`) and pushed over OTLP
+ * when OTEL_EXPORTER_OTLP_ENDPOINT is set. Labels are bounded values only (route template, method,
+ * provider, state, code); never a user, an environment id, an address or a name.
+ */
+export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
+  const metrics = createMetrics({ service: "hangar-broker", ...(options.env ? { env: options.env } : {}) });
+  const m = {
+    metrics,
+    httpDuration: metrics.histogram("hangar_http_request_duration_seconds", "API request latency by route template, method, status class and error code", { unit: "s", buckets: SECONDS_BUCKETS }),
+    providerDuration: metrics.histogram("hangar_provider_request_duration_seconds", "Provider call latency by provider, verb and error code", { unit: "s", buckets: SECONDS_BUCKETS }),
+    readyTime: metrics.histogram("hangar_environment_ready_seconds", "Time from a create or start until the environment is first seen ready", { unit: "s", buckets: SECONDS_BUCKETS }),
+    recoveryAttempts: metrics.counter("hangar_recovery_attempts", "Recovery restarts by the problem that took the environment down, and the result"),
+    reaperActions: metrics.counter("hangar_reaper_actions", "What the reaper did: idle stops, TTL deletes, pruned environments and snapshots, released zones"),
+    snapshotBytes: metrics.histogram("hangar_snapshot_size_bytes", "Size of each stored snapshot, by reason", { unit: "By", buckets: BYTES_BUCKETS }),
+    snapshotDuration: metrics.histogram("hangar_snapshot_store_duration_seconds", "Time to receive and store a snapshot, by reason and result", { unit: "s", buckets: SECONDS_BUCKETS }),
+    approvalWait: metrics.histogram("hangar_zone_approval_wait_seconds", "Time from a zone request needing approval until it is decided or expires", { unit: "s", buckets: SECONDS_BUCKETS }),
+    auditDropped: metrics.counter("hangar_audit_dropped", "Audit entries the HTTP sink dropped because its queue was full"),
+    /** Re-reads the row counts the gauges report: on a timer, never on a scrape, untraced, and never two at once. */
+    refresh: () => {
+      refreshing ??= read().finally(() => (refreshing = undefined));
+      return refreshing;
+    },
+  };
+  let refreshing: Promise<void> | undefined;
+  const read = async () => {
+    const rows = <R extends Record<string, unknown>>(text: string) => withoutTracing(() => probe<R>(options.db, text, GAUGE_QUERY_TIMEOUT_MS)).then((result) => result.rows);
+    // One query after the other, so a refresh holds at most one probe connection (a locked table holds it
+    // for up to the lock timeout) and a readiness check always has the other.
+    const environments = await rows<{ state: string; provider: string; n: string | number }>(
+      "select state, case when provider_scope = 'shared' then provider else 'user' end as provider, count(*) as n from environments where state <> 'deleted' group by 1, 2",
+    );
+    const zones = await rows<{ state: string; kind: string; n: string | number }>("select state, kind, count(*) as n from zones where state not in ('released', 'denied', 'failed') group by 1, 2");
+    counts.environments = environments.map((row) => ({ value: Number(row.n), labels: { state: row.state, provider: row.provider } }));
+    counts.zones = zones.map((row) => ({ value: Number(row.n), labels: { state: row.state, kind: row.kind } }));
+  };
+  // Every replica reports the same totals from Postgres; dashboards take the max.
+  const counts: Record<"environments" | "zones", { value: number; labels: Record<string, string> }[]> = { environments: [], zones: [] };
+  metrics.gauge("hangar_environments", "Environments by state and provider (user-defined providers count as `user`)").onCollect((observe) => {
+    for (const { value, labels } of counts.environments) observe(value, labels);
+  });
+  metrics.gauge("hangar_zones", "Zones that hold or wait for capacity, by state and kind").onCollect((observe) => {
+    for (const { value, labels } of counts.zones) observe(value, labels);
+  });
+  return m;
+}
+export type BrokerMetrics = ReturnType<typeof brokerMetrics>;
+
+/** The gateway's metrics: proxied latency, open tunnels and bytes, by bounded labels only. */
+export function gatewayMetrics(env?: NodeJS.ProcessEnv) {
+  const metrics: Metrics = createMetrics({ service: "hangar-gateway", ...(env ? { env } : {}) });
+  return {
+    metrics,
+    requestDuration: metrics.histogram("hangar_gateway_request_duration_seconds", "Gateway latency until the upstream answers (HTTP) or the tunnel is up (WebSocket), by kind and outcome", { unit: "s", buckets: SECONDS_BUCKETS }),
+    websockets: metrics.upDownCounter("hangar_gateway_websockets", "WebSocket tunnels open now"),
+    bytes: metrics.counter("hangar_gateway_proxied_bytes", "Bytes proxied, by direction (to the environment, or to the client)", "By"),
+  };
+}
+export type GatewayMetrics = ReturnType<typeof gatewayMetrics>;

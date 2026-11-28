@@ -5,7 +5,9 @@ import type { Duplex } from "node:stream";
 import type { TLSSocket } from "node:tls";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { HangarError } from "@hangar/protocol";
+import { addContext, context, contextFromCarrier, createLogger, currentCarrier, SpanKind, withContext, withSpan, type Logger, type Span } from "@hangar/telemetry";
 import { ENV_ID } from "../broker/broker.ts";
+import { gatewayMetrics, type GatewayMetrics } from "../broker/metrics.ts";
 
 export const TOKEN_COOKIE = "hangar_token";
 const TOKEN_PARAM = "hangar_token";
@@ -23,6 +25,10 @@ export interface GatewayOptions {
   idleTimeoutMs?: number;
   activityIntervalMs?: number;
   fetch?: typeof fetch;
+  /** Defaults to JSON lines on stderr as `hangar-gateway`. */
+  logger?: Logger;
+  /** Defaults to a fresh set, pushed over OTLP when OTEL_EXPORTER_OTLP_ENDPOINT is set. */
+  metrics?: GatewayMetrics;
 }
 
 interface Route {
@@ -47,6 +53,7 @@ interface Verified {
 
 export interface Gateway {
   readonly server: Server;
+  readonly metrics: GatewayMetrics;
   flushActivity(): Promise<void>;
   close(): Promise<void>;
 }
@@ -103,6 +110,8 @@ function findTokens(req: IncomingMessage, rest: string): { candidates: { token: 
 
 function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, upgrade: boolean): IncomingHttpHeaders {
   const headers: IncomingHttpHeaders = { ...req.headers };
+  // The app sees the gateway's span as its parent (or the client's context when the gateway does not trace).
+  Object.assign(headers, currentCarrier());
   for (const name of CLIENT_STRIPPED) delete headers[name];
   if (!upgrade) for (const name of HOP_BY_HOP) delete headers[name];
   if (verified.source === "authorization") delete headers.authorization;
@@ -186,6 +195,51 @@ export function createGateway(options: GatewayOptions): Gateway {
   const fetchImpl = options.fetch ?? fetch;
   const active = new Set<string>();
   const tunnels = new Set<Duplex>();
+  const logger = options.logger ?? createLogger({ service: "hangar-gateway" });
+  const metrics = options.metrics ?? gatewayMetrics();
+
+  /** What happened to one request, for its span and metrics: `ok`, a verdict or an error code. */
+  interface Call {
+    span: Span;
+    outcome: string;
+  }
+
+  /**
+   * A server span for one proxied request or upgrade, under the client's traceparent; it ends when `fn`
+   * settles, and its duration goes to hangar_gateway_request_duration_seconds by kind and outcome.
+   */
+  const traced = (req: IncomingMessage, kind: "http" | "websocket", fn: (call: Call) => Promise<void>) => {
+    const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
+    // Only the traceparent: a client's tracestate is data it chose, and never travels on.
+    const traceparent = header("traceparent");
+    const caller = contextFromCarrier(traceparent ? { traceparent } : undefined);
+    const started = performance.now();
+    return context.with(caller, () =>
+      withContext({}, () =>
+        withSpan(`gateway ${kind}`, { kind: SpanKind.SERVER, attributes: { "hangar.gateway.kind": kind } }, async (span) => {
+          const call: Call = { span, outcome: "ok" };
+          await fn(call);
+          metrics.requestDuration.record((performance.now() - started) / 1000, { kind, outcome: call.outcome });
+        }),
+      ),
+    );
+  };
+
+  /** The verdict on the span, and a log line saying what the client should do next. */
+  const refused = (call: Call, route: Route | undefined, error: HangarError) => {
+    const verdict = verdictOf(error);
+    const span = call.span;
+    call.outcome = verdict ?? error.code;
+    span.setAttribute("error.type", verdict ?? error.code);
+    if (verdict === "upstream-unavailable") logger.warn("Gateway could not reach the environment's runtime; the client should start the environment and connect again", { runtime: route?.runtime, error });
+    else if (verdict === "token-rejected") logger.info("Gateway rejected a token; the client should connect again for a fresh one", { runtime: route?.runtime, error });
+  };
+
+  /** Ids once a route is known and its token verified: logs and spans then say which environment, and whose (as a pseudonym). */
+  const identify = (span: Span, route: Route, user?: string) => {
+    span.setAttribute("hangar.runtime", route.runtime);
+    addContext({ env_id: route.envId, ...(user ? { user_id: user } : {}) });
+  };
 
   const verifyOne = async (token: string, route: Route) => {
     const { payload } = await jwtVerify(token, jwks, { issuer: options.issuer, audience: route.envId, algorithms: ["ES256"] });
@@ -214,13 +268,27 @@ export function createGateway(options: GatewayOptions): Gateway {
     throw new HangarError("unauthorized", `invalid token: ${firstError instanceof Error ? firstError.message : String(firstError)}`);
   };
 
-  const onRequest = async (req: IncomingMessage, res: ServerResponse) => {
+  const onRequest = (req: IncomingMessage, res: ServerResponse) => {
+    if (req.url === "/healthz" && !routeOf(req, options.hostSuffix)) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ok":true}');
+      return Promise.resolve();
+    }
+    return traced(req, "http", (call) => proxyRequest(req, res, call));
+  };
+
+  // The span and the latency end when the upstream answers (or fails), not when a long response body ends.
+  const proxyRequest = async (req: IncomingMessage, res: ServerResponse, call: Call) => {
+    const span = call.span;
+    let answered: () => void = () => {};
+    const done = new Promise<void>((resolve) => {
+      answered = resolve;
+      res.once("close", resolve);
+    });
     const route = routeOf(req, options.hostSuffix);
     if (!route) {
-      if (req.url === "/healthz") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end('{"ok":true}');
-      } else errorResponse(req, res, new HangarError("not_found", "no such route"));
+      call.outcome = "not_found";
+      errorResponse(req, res, new HangarError("not_found", "no such route"));
       return;
     }
     // Browsers send preflights without credentials, so the gateway answers them; the real request still needs a token.
@@ -236,16 +304,21 @@ export function createGateway(options: GatewayOptions): Gateway {
       res.end();
       return;
     }
+    identify(span, route);
     let verified: Verified;
     try {
       verified = await verify(req, route);
     } catch (error) {
+      refused(call, route, HangarError.wrap(error));
       errorResponse(req, res, HangarError.wrap(error));
       return;
     }
+    identify(span, route, verified.user);
     active.add(route.envId);
     const target = targetUrl(verified.upstream, verified.rest);
     const upstreamReq = send(target)(target, { method: req.method, headers: upstreamHeaders(req, verified, target, false) }, (upstreamRes) => {
+      span.setAttribute("http.response.status_code", upstreamRes.statusCode ?? 502);
+      answered();
       const headers = { ...upstreamRes.headers };
       if (verified.source === "query") {
         const maxAge = Math.max(0, Math.floor((verified.expiresAt - Date.now()) / 1000));
@@ -254,22 +327,60 @@ export function createGateway(options: GatewayOptions): Gateway {
         headers["set-cookie"] = [...(headers["set-cookie"] ?? []), cookie];
       }
       res.writeHead(upstreamRes.statusCode ?? 502, headers);
+      upstreamRes.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_client" }));
       upstreamRes.pipe(res);
     });
-    upstreamReq.on("error", (error) => errorResponse(req, res, new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`)));
+    upstreamReq.on("error", (error) => {
+      const failure = new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
+      refused(call, route, failure);
+      errorResponse(req, res, failure);
+      answered();
+    });
+    req.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_environment" }));
     req.pipe(upstreamReq);
+    await done;
   };
 
-  const onUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+  /** How long an upgrade may take to reach the runtime before its span gives up (the tunnel itself is not cut). */
+  const UPGRADE_SPAN_MS = 30_000;
+
+  // The upgrade's span covers verifying the token and reaching the runtime: it ends once the tunnel is up or refused.
+  // It also settles when the client goes away or after a timeout, so no span or closure outlives the attempt.
+  const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) =>
+    traced(
+      req,
+      "websocket",
+      (call) =>
+        new Promise<void>((resolve) => {
+          let settled = false;
+          const settle = (outcome?: string) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (outcome) call.outcome = outcome;
+            resolve();
+          };
+          const timer = setTimeout(() => settle("timeout"), UPGRADE_SPAN_MS);
+          timer.unref();
+          socket.once("close", () => settle(call.outcome === "ok" ? "client-closed" : undefined));
+          void upgrade(req, socket, head, call, () => settle());
+        }),
+    );
+
+  const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer, call: Call, settled: () => void) => {
+    const span = call.span;
     socket.on("error", () => socket.destroy());
     const route = routeOf(req, options.hostSuffix);
-    if (!route) return socketError(req, socket, new HangarError("not_found", "no such route"));
+    if (!route) return ((call.outcome = "not_found"), socketError(req, socket, new HangarError("not_found", "no such route")), settled());
+    identify(span, route);
     let verified: Verified;
     try {
       verified = await verify(req, route);
     } catch (error) {
-      return socketError(req, socket, HangarError.wrap(error));
+      refused(call, route, HangarError.wrap(error));
+      return (socketError(req, socket, HangarError.wrap(error)), settled());
     }
+    identify(span, route, verified.user);
     active.add(route.envId);
     const target = targetUrl(verified.upstream, verified.rest);
     const upstreamReq = send(target)(target, { method: req.method, headers: upstreamHeaders(req, verified, target, true) });
@@ -284,21 +395,32 @@ export function createGateway(options: GatewayOptions): Gateway {
         upstreamSocket.destroy();
       };
       tunnels.add(socket);
+      metrics.websockets.add(1);
       upstreamSocket.on("error", close).on("close", close);
-      socket.on("close", () => (tunnels.delete(socket), close()));
-      socket.on("data", () => active.add(route.envId));
-      upstreamSocket.on("data", () => active.add(route.envId));
+      socket.on("close", () => (tunnels.delete(socket) && metrics.websockets.add(-1), close()));
+      socket.on("data", (chunk: Buffer) => (active.add(route.envId), metrics.bytes.add(chunk.length, { direction: "to_environment" })));
+      upstreamSocket.on("data", (chunk: Buffer) => (active.add(route.envId), metrics.bytes.add(chunk.length, { direction: "to_client" })));
       (socket as Socket).setTimeout(idleTimeoutMs, close);
       upstreamSocket.pipe(socket);
       socket.pipe(upstreamSocket);
+      span.setAttribute("http.response.status_code", 101);
+      settled();
     });
     upstreamReq.on("response", (upstreamRes) => {
       const lines = [`HTTP/1.1 ${upstreamRes.statusCode} ${upstreamRes.statusMessage ?? ""}`];
       for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) lines.push(`${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}`);
       socket.write(`${lines.join("\r\n")}\r\n\r\n`);
       upstreamRes.pipe(socket);
+      span.setAttribute("http.response.status_code", upstreamRes.statusCode ?? 502);
+      call.outcome = "not_upgraded";
+      settled();
     });
-    upstreamReq.on("error", (error) => socketError(req, socket, new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`)));
+    upstreamReq.on("error", (error) => {
+      const failure = new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
+      refused(call, route, failure);
+      socketError(req, socket, failure);
+      settled();
+    });
     upstreamReq.end();
   };
 
@@ -313,8 +435,9 @@ export function createGateway(options: GatewayOptions): Gateway {
         body: JSON.stringify({ envIds }),
       });
       if (!response.ok) throw new Error(`broker returned ${response.status}`);
-    } catch {
+    } catch (error) {
       for (const envId of envIds) active.add(envId);
+      logger.warn("Reporting activity to the broker failed; the next flush tries again", { error });
     }
   };
 
@@ -325,6 +448,7 @@ export function createGateway(options: GatewayOptions): Gateway {
 
   return {
     server,
+    metrics,
     flushActivity,
     async close() {
       clearInterval(timer);
@@ -332,6 +456,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       server.closeAllConnections();
       for (const socket of tunnels) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await metrics.metrics.shutdown().catch(() => undefined);
     },
   };
 }

@@ -21,6 +21,8 @@ import {
   type Policy,
   type Problem,
   type ProblemCode,
+  type Readiness,
+  type ReadinessState,
   type Recovery,
   type ResolvedSpec,
   type RuntimeRequest,
@@ -51,14 +53,15 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
+import { addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
-import { auditor, fileAuditLog, type Audited, type AuditEntry, type AuditLog } from "./audit.ts";
+import { auditor, auditSinks, type Audited, type AuditEntry, type AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { Images, Templates } from "./catalog.ts";
 import { EnvRateLimiter, Forges } from "./forges.ts";
-import { postgresDb, type Db } from "./db.ts";
+import { postgresDb, tracedDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
 import { ldapBackend, type PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
@@ -67,8 +70,9 @@ import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type RecoveryRecord } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
-import { snapshotView, Snapshots } from "./snapshots.ts";
+import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
+import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
 export { SHARE_LABEL };
@@ -111,7 +115,8 @@ export interface BrokerOptions {
   /** Builds API clients for user-defined clusters. */
   kubeClient?: (auth: KubeAuth) => KubeClient;
   fetch?: typeof fetch;
-  log?: (line: string) => void;
+  /** Defaults to JSON lines on stderr as `hangar-broker`. */
+  logger?: Logger;
   /** Overrides broker.yaml's `snapshots.store` (tests). */
   snapshotStore?: SnapshotStore;
 }
@@ -147,20 +152,64 @@ function providerClients(providers: BrokerConfig["providers"]): Record<string, P
 export async function createBroker(options: BrokerOptions): Promise<Broker> {
   const { config } = options;
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
-  const box = secretBox(loadEncryptionKey(config.encryptionKey, config.dataDir));
+  const encryptionKey = loadEncryptionKey(config.encryptionKey, config.dataDir);
+  const box = secretBox(encryptionKey);
+  setTelemetryKey(config.telemetry.hashKey ?? deriveTelemetryKey(encryptionKey));
+  const env = options.env ?? process.env;
+  registerConfiguredSecrets(config, env);
+  metricsToken(config.telemetry.metrics.tokenEnv, env);
   let db = options.db;
   if (!db) {
     if (!config.database.url) throw new Error("the broker needs a Postgres database: set database.url or HANGAR_DATABASE_URL");
     db = postgresDb(config.database.url);
   }
   try {
-    const store = await Store.open(db, box);
+    const store = await Store.open(tracedDb(db), box);
     return new Broker(options, store, await loadSigner(store, config.publicUrl));
   } catch (error) {
     await db.close().catch(() => undefined);
     throw error;
   }
 }
+
+/**
+ * Every secret broker.yaml holds or names (static tokens, the gateway secret, LDAP and OAuth client
+ * secrets, the snapshot store's and sinks' credentials, the database password), so the redactor knows
+ * them even where they have no recognisable shape.
+ */
+function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv): void {
+  const fromEnv = (name: string | undefined) => (name ? env[name] : undefined);
+  for (const token of Object.keys(config.auth.tokens ?? {})) registerSecret(token);
+  registerSecret(config.gatewaySecret);
+  registerSecret(config.encryptionKey);
+  registerSecret(config.telemetry.hashKey);
+  registerSecret(config.auth.ldap?.bindPassword);
+  registerSecret(fromEnv(config.auth.ldap?.bindPasswordEnv));
+  for (const forge of config.forges) registerSecret(forge.oauth?.clientSecret ?? fromEnv(forge.oauth?.clientSecretEnv));
+  const store = config.snapshots.store;
+  if (store.kind === "s3") for (const name of [store.secretAccessKeyEnv, store.sessionTokenEnv]) registerSecret(fromEnv(name));
+  registerSecret(fromEnv(config.telemetry.metrics.tokenEnv));
+  for (const sink of config.audit.sinks) if (sink.kind === "http") registerSecret(fromEnv(sink.tokenEnv));
+  if (config.database.url && URL.canParse(config.database.url)) registerSecret(decodeURIComponent(new URL(config.database.url).password) || undefined);
+}
+
+/** The bearer token `tokenEnv` names; a setting that names an empty variable is refused at startup rather than leaving /metrics open. */
+export function metricsToken(tokenEnv: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  if (!tokenEnv) return undefined;
+  const token = env[tokenEnv];
+  if (!token) throw new Error(`telemetry.metrics.tokenEnv names ${tokenEnv}, but ${tokenEnv} is empty: set it, or remove tokenEnv to serve /metrics without a token`);
+  return token;
+}
+
+/** How long /readyz reuses its last answer, and how long each check may take. */
+const READINESS_CACHE_MS = 5000;
+const READINESS_TIMEOUT_MS = 1000;
+/** How often a missing snapshot-store probe is written again, at most. */
+const PROBE_RETRY_MS = 30_000;
+/** A create or start not seen ready within this long records nothing: it was not waiting, someone was away. */
+const READY_WAIT_MAX_MS = 60 * 60 * 1000;
+/** How often the gauges that count rows in Postgres are refreshed. */
+const GAUGE_REFRESH_MS = 30_000;
 
 const GIT_SECRET = "hangar-git";
 
@@ -181,10 +230,17 @@ export class Broker {
   readonly #repoReader: RepoReader;
   readonly #envLimiter: EnvRateLimiter;
   readonly #audit: AuditLog;
+  readonly #closeAudit: () => Promise<void>;
   readonly #audited: Audited;
   readonly #now: () => number;
   readonly #env: NodeJS.ProcessEnv;
-  readonly #log: (line: string) => void;
+  readonly logger: Logger;
+  readonly metrics: BrokerMetrics;
+  /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
+  #readiness: { at: number; answer: Promise<Readiness> } | undefined;
+  /** Whether the snapshot store's readiness probe is written; a write in flight; when one was last tried. */
+  #probe: { written: boolean; writing?: Promise<void> | undefined; triedAt: number } = { written: false, triedAt: -Infinity };
+  readonly #gaugeTimer: NodeJS.Timeout;
 
   constructor(options: BrokerOptions, store: Store, signer: Signer) {
     const { config } = options;
@@ -193,10 +249,13 @@ export class Broker {
     this.signer = signer;
     this.policy = options.policy ?? (config.policy ? loadPolicy(config.policy) : permissivePolicy());
     this.#repoReader = options.repoReader ?? gitRepoReader();
-    this.#audit = options.audit ?? fileAuditLog(join(config.dataDir, "audit.jsonl"));
+    this.logger = options.logger ?? createLogger({ service: "hangar-broker" });
     this.#now = options.now ?? Date.now;
     this.#env = options.env ?? process.env;
-    this.#log = options.log ?? ((line) => process.stderr.write(`[hangar-broker] ${line}\n`));
+    const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, onDrop: () => this.metrics.auditDropped.add(1), ...(options.fetch ? { fetch: options.fetch } : {}) });
+    this.#audit = sinks.log;
+    this.#closeAudit = sinks.close;
+    this.metrics = brokerMetrics({ env: this.#env, db: store.db });
     this.#audited = auditor(this.#audit, this.#now);
     const common = { store, config, audited: this.#audited, now: this.#now };
     this.accounts = new Accounts({
@@ -205,15 +264,15 @@ export class Broker {
       ...(options.failureFloorMs === undefined ? {} : { failureFloorMs: options.failureFloorMs }),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
-    this.providers = new Providers({ ...common, shared: options.providers ?? providerClients(config.providers), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
+    this.providers = new Providers({ ...common, onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }), shared: options.providers ?? providerClients(config.providers), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
-    this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, log: this.#log, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
     this.snapshots = new Snapshots({
       store,
-      objects: options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch),
+      objects: traceMethods(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch), "snapshot-store", ["put", "get", "delete"]),
       policy: this.policy,
       now: this.#now,
       envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
@@ -228,9 +287,53 @@ export class Broker {
       zoneProviders: { ...this.providers.shared, ...(options.zoneProviders ?? providerClients(config.zoneProviders)) },
       // Zones follow their environment: in use while it is meant to run (a crash being recovered included).
       envActive: (env) => env.desiredState === "running",
+      onDecided: (seconds, decision) => this.metrics.approvalWait.record(seconds, { decision }),
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
-      log: this.#log,
+      logger: this.logger,
     });
+
+    // Entry points that are not API requests (environments' own calls, background passes) are spans of their own.
+    const zoneAttributes = (_method: string, args: unknown[]): Attributes => {
+      const env = args[0] as { envId?: unknown } | undefined;
+      return {
+        ...(typeof env?.envId === "string" ? { "hangar.env_id": env.envId } : {}),
+        ...(typeof args[1] === "string" && args[1].startsWith("z-") ? { "hangar.zone_id": args[1] } : {}),
+      };
+    };
+    traceMethods(this.zones, "zone", ["request", "resize", "extend", "touch", "deploy", "removeApp", "release", "decide", "tick"], zoneAttributes);
+    // The reason is set as an attribute only once it is known to be one of the reasons: before validation it is whatever the caller sent.
+    traceMethods(this.snapshots, "snapshot", ["upload", "restoreFor", "prune"], (method, args) =>
+      method === "upload" ? { "hangar.snapshot.reason": SNAPSHOT_REASONS.has(String(args[1])) ? String(args[1]) : "invalid", "hangar.snapshot.bytes": (args[2] as Buffer).length } : {},
+    );
+    traceMethods(this.forges, "forges", ["refreshDue"]);
+    traceMethods(this as Broker, "broker", ["reap", "recover", "prune"]);
+
+    // Gauges that count rows are read from a cache refreshed in the background, so a scrape never waits on Postgres.
+    void this.metrics.refresh().catch(() => undefined);
+    this.#gaugeTimer = setInterval(() => void this.metrics.refresh().catch(() => undefined), GAUGE_REFRESH_MS);
+    this.#gaugeTimer.unref();
+    if (this.snapshots.enabled) void this.#writeProbe();
+    if (!config.audit.sinks.length && !options.audit) this.logger.warn("audit.sinks is empty, so the audit trail is not written; remove the setting for the default file or add a sink");
+
+    const upload = this.snapshots.upload.bind(this.snapshots);
+    this.snapshots.upload = async (authorization, reason, body) => {
+      const started = performance.now();
+      const labels = { reason: SNAPSHOT_REASONS.has(reason) ? reason : "other" };
+      try {
+        const stored = await upload(authorization, reason, body);
+        this.metrics.snapshotBytes.record(body.length, labels);
+        this.metrics.snapshotDuration.record((performance.now() - started) / 1000, { ...labels, result: "ok" });
+        return stored;
+      } catch (error) {
+        this.metrics.snapshotDuration.record((performance.now() - started) / 1000, { ...labels, result: HangarError.wrap(error).code });
+        throw error;
+      }
+    };
+  }
+
+  /** The bearer token for /metrics and /readyz details, when `telemetry.metrics.tokenEnv` names one. */
+  get metricsToken(): string | undefined {
+    return metricsToken(this.config.telemetry.metrics.tokenEnv, this.#env);
   }
 
   get issuer(): string {
@@ -242,8 +345,98 @@ export class Broker {
     return `${(this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, "")}/.well-known/jwks.json`;
   }
 
-  close(): Promise<void> {
-    return this.store.close();
+  async close(): Promise<void> {
+    clearInterval(this.#gaugeTimer);
+    await this.metrics.metrics.shutdown().catch(() => undefined);
+    await this.#closeAudit();
+    await this.store.close();
+  }
+
+  /**
+   * GET /readyz: Postgres answers, this replica's encryption key matches the database, and the snapshot
+   * store answers a read (when policy enables snapshots). Each check has one second and is abandoned after
+   * it; one answer serves every caller for five seconds. A failing snapshot store makes the broker unready
+   * only with `readiness.snapshotStore: require`.
+   */
+  readiness(): Promise<Readiness> {
+    const cached = this.#readiness;
+    if (cached && this.#now() - cached.at < READINESS_CACHE_MS) return cached.answer;
+    const answer = this.#checkReadiness();
+    this.#readiness = { at: this.#now(), answer };
+    // A check run that throws is not kept: the next caller runs the checks again.
+    answer.catch(() => {
+      if (this.#readiness?.answer === answer) this.#readiness = undefined;
+    });
+    return answer;
+  }
+
+  /**
+   * Writes the snapshot store's readiness probe: at startup, and again (one write at a time, at most every
+   * PROBE_RETRY_MS) while the probe is missing or its read fails, so a store that was down at boot recovers.
+   */
+  #writeProbe(): Promise<void> {
+    const probe = this.#probe;
+    if (probe.writing) return probe.writing;
+    if (this.#now() - probe.triedAt < PROBE_RETRY_MS) return Promise.resolve();
+    probe.triedAt = this.#now();
+    probe.writing = this.snapshots
+      .prepare()
+      .then(
+        () => {
+          probe.written = true;
+        },
+        (error: unknown) => {
+          probe.written = false;
+          this.logger.warn("Writing the snapshot store's readiness probe failed; /readyz tries again", { error });
+        },
+      )
+      .finally(() => {
+        probe.writing = undefined;
+      });
+    return probe.writing;
+  }
+
+  async #checkSnapshotStore(timeoutMs: number): Promise<void> {
+    if (!this.#probe.written) await this.#writeProbe();
+    if (!this.#probe.written) throw new Error("the readiness probe is not written: writing it failed, and is tried again every 30 seconds");
+    try {
+      await this.snapshots.check(timeoutMs);
+    } catch (error) {
+      // The probe may be gone (a 404, an emptied bucket): write it again.
+      this.#probe.written = false;
+      void this.#writeProbe();
+      throw error;
+    }
+  }
+
+  async #checkReadiness(): Promise<Readiness> {
+    const timeoutMs = READINESS_TIMEOUT_MS;
+    const run = async (check: (timeoutMs: number) => Promise<unknown>): Promise<{ ok: boolean; ms: number; error?: string }> => {
+      const started = performance.now();
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([check(timeoutMs), new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs)))]);
+        return { ok: true, ms: Math.round(performance.now() - started) };
+      } catch (error) {
+        return { ok: false, ms: Math.round(performance.now() - started), error: redactSecrets(error instanceof Error ? error.message : String(error)) };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const snapshotsOn = this.snapshots.enabled;
+    const [postgres, encryptionKey, snapshotStore] = await Promise.all([
+      run((ms) => this.store.ping(ms)),
+      run((ms) => this.store.checkKey(ms)),
+      snapshotsOn ? run((ms) => this.#checkSnapshotStore(ms)) : Promise.resolve(undefined),
+    ]);
+    const state = (check: { ok: boolean } | undefined): ReadinessState => (check === undefined ? "skipped" : check.ok ? "ok" : "failed");
+    const checks = { postgres: state(postgres), encryptionKey: state(encryptionKey), snapshotStore: state(snapshotStore) };
+    const required = [postgres, encryptionKey, ...(this.config.readiness.snapshotStore === "require" ? [snapshotStore] : [])];
+    const ready = required.every((check) => check === undefined || check.ok);
+    const details = Object.fromEntries(Object.entries({ postgres, encryptionKey, snapshotStore }).filter(([, check]) => check).map(([name, check]) => [name, { ms: check!.ms, ...(check!.error ? { error: check!.error } : {}) }]));
+    const failed = Object.entries(checks).filter(([, value]) => value === "failed");
+    if (failed.length) this.logger.warn("A readiness check failed", { failed_checks: failed.map(([name]) => name), error: failed.map(([name]) => `${name}: ${details[name]?.error}`).join("; ") });
+    return { ready, checks, details };
   }
 
   /** `auth.password` (beyond the contract's fields) tells clients that POST /v1/auth/login works. */
@@ -297,9 +490,10 @@ export class Broker {
           },
         },
       };
-      const resolved = resolveSpec({ defaults, template, repo: repoSpec, user: await this.store.getOverrides(user.id), request: requestLayer });
+      const overrides = await this.store.getOverrides(user.id);
+      const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults, template, repo: repoSpec, user: overrides, request: requestLayer }));
       const runtimes = this.#runtimes(resolved.spec);
-      const spec = checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes });
+      const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes }));
       specHashForAudit = specHash(spec);
 
       let restoreFrom: string | undefined;
@@ -334,7 +528,7 @@ export class Broker {
       if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
       const resolved = unstamp(row.spec, this.policy);
       const runtimes = this.#runtimes(resolved);
-      const spec = checkPolicy(resolved, this.policy, { user: user.id, runtimes });
+      const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
       specHashForAudit = specHash(spec);
       const created = await this.#provision(user, { provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
       return { result: this.#toEnvironment(created, { state: created.state }), envId: created.envId };
@@ -355,6 +549,8 @@ export class Broker {
     const hash = specHash(spec);
     const { secrets, git } = await this.#secrets(user.id, spec);
     const access = this.#envAccess();
+    // Create-to-ready counts from before the provider's create, which can take most of it.
+    const since = new Date(this.#now()).toISOString();
     const created = await provider.client.call("create", {
       requestId: sha256(`${user.id}\0${requestId}`).slice(0, 32),
       owner: user.id,
@@ -366,6 +562,7 @@ export class Broker {
       assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
+      ...this.#telemetry(),
     });
     if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${provider.name} returned an invalid envId ${created.envId}`);
     const at = new Date(this.#now()).toISOString();
@@ -389,6 +586,7 @@ export class Broker {
       ttl: lifecycle?.ttl,
     });
     if (access) await this.store.setEnvToken(created.envId, access.hash);
+    await this.store.awaitReady(created.envId, "create", since);
     return (await this.store.findByRequest(user.id, requestId))!;
   }
 
@@ -488,7 +686,9 @@ export class Broker {
       const provider = await this.providers.forEnv(row);
       // A running environment keeps its inputs (start is a no-op there), so its credential must keep working.
       const live = await provider.call("status", { envId }).then((s) => s.state, () => row.state);
+      const since = new Date(this.#now()).toISOString();
       const { state } = await provider.call("start", await this.#startRequest(row, !ACTIVE.has(live)));
+      if (!ACTIVE.has(live)) await this.store.awaitReady(envId, "start", since);
       await this.store.setState(envId, state);
       await this.store.setDesired(envId, "running");
       await this.store.setRecovery(envId, undefined);
@@ -632,9 +832,11 @@ export class Broker {
     let out: SpecPreviewResponse;
     try {
       parsed = parseSpecText(request.source, "source");
-      const resolved = resolveSpec({ defaults: this.templates.operatorDefaults, template: { name: "(this template)", spec: parsed }, user: await this.store.getOverrides(user.id) });
+      const overrides = await this.store.getOverrides(user.id);
+      const source = parsed;
+      const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults: this.templates.operatorDefaults, template: { name: "(this template)", spec: source }, user: overrides }));
       delete resolved.spec.customizations.hangar.template;
-      const spec = checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes: this.#runtimes(resolved.spec) });
+      const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes: this.#runtimes(resolved.spec) }));
       out = { ok: true, resolved: spec, specHash: specHash(spec), unsupported: [], ...this.#previewExtras(spec) };
     } catch (error) {
       if (!(error instanceof HangarError) || !["invalid_spec", "locked_field", "policy_denied", "forbidden", "unsupported_field"].includes(error.code)) throw error;
@@ -730,7 +932,7 @@ export class Broker {
   async environmentForgeTokens(authorization: string | undefined): Promise<EnvironmentForgeToken[]> {
     const row = await this.#environmentRow(authorization);
     const items = await this.forges.tokensFor(row);
-    this.#debug(`forge tokens for ${row.envId}: ${items.map((item) => item.host).join(", ") || "none"}`);
+    this.logger.debug("Sent forge tokens to an environment", { env_id: row.envId, hosts: items.map((item) => item.host) });
     return items;
   }
 
@@ -738,7 +940,7 @@ export class Broker {
   async environmentCredentials(authorization: string | undefined): Promise<EnvironmentCredentials> {
     const row = await this.#environmentRow(authorization);
     const [forges, artifactory] = await Promise.all([this.forges.tokensFor(row), this.artifactory.forEnvironment(row)]);
-    this.#debug(`credentials for ${row.envId}: ${forges.map((item) => item.host).join(", ") || "no forges"}${artifactory ? ", artifactory" : ""}`);
+    this.logger.debug("Sent credentials to an environment", { env_id: row.envId, hosts: forges.map((item) => item.host), artifactory: !!artifactory });
     return { forges, ...(artifactory ? { artifactory } : {}) };
   }
 
@@ -876,7 +1078,9 @@ export class Broker {
     const now = this.#now();
     const acted: string[] = [];
     await this.accounts.cleanup().catch(() => undefined);
-    await this.prune().catch((error: unknown) => this.#log(`retention: pruning deleted environments failed: ${HangarError.wrap(error).message}`));
+    // A create or start nobody saw become ready within the cap stops waiting, so one first seen days later records nothing.
+    await this.store.expireReadyWaits(new Date(now - READY_WAIT_MAX_MS).toISOString()).catch(() => undefined);
+    await this.prune().catch((error: unknown) => this.logger.warn("Pruning deleted environments failed; the next reaper pass tries again", { error }));
     for (const row of await this.store.reapCandidates(new Date(now).toISOString())) {
       const idleMs = row.idleTimeout && ACTIVE.has(row.state) ? parseDuration(row.idleTimeout) : undefined;
       const ttlMs = row.ttl ? parseDuration(row.ttl) : undefined;
@@ -889,7 +1093,7 @@ export class Broker {
       try {
         reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
       } catch (error) {
-        this.#log(`reaper: skipping ${row.envId}: its provider did not answer status: ${HangarError.wrap(error).message}`);
+        this.logger.warn("Reaper skipped an environment because its provider did not answer status", { env_id: row.envId, error });
         continue;
       }
       // A stopped environment's provider only knows when it stopped; its clock runs from the last activity.
@@ -904,21 +1108,23 @@ export class Broker {
           await (await this.providers.forEnv(row)).call("delete", { envId: row.envId });
           await this.store.markDeleted(row.envId, "system", "ttl", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
         }).then(
-          () => acted.push(row.envId),
-          (error: unknown) => this.#log(`reaper: deleting ${row.envId} failed: ${HangarError.wrap(error).message}`),
+          () => (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "delete" })),
+          (error: unknown) => this.logger.warn("Reaper could not delete an environment; the next pass tries again", { env_id: row.envId, error }),
         );
       } else if (over(lastActiveAt, idleMs) && ACTIVE.has(reported.state)) {
         await this.stop("system", row.envId).then(
-          () => acted.push(row.envId),
-          (error: unknown) => this.#log(`reaper: stopping ${row.envId} failed: ${HangarError.wrap(error).message}`),
+          () => (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "stop" })),
+          (error: unknown) => this.logger.warn("Reaper could not stop an environment; the next pass tries again", { env_id: row.envId, error }),
         );
       }
     }
-    const releasedZones = await this.zones.tick((id) => this.store.getEnv(id)).catch((error: unknown) => (this.#log(`reaper: zones failed: ${HangarError.wrap(error).message}`), []));
-    if (releasedZones.length) this.#debug(`reaper: released zones ${releasedZones.join(", ")}`);
+    const releasedZones = await this.zones.tick((id) => this.store.getEnv(id)).catch((error: unknown) => (this.logger.warn("Reaper could not check zones; the next pass tries again", { error }), []));
+    if (releasedZones.length) this.metrics.reaperActions.add(releasedZones.length, { action: "release_zone" });
+    if (releasedZones.length) this.logger.debug("Reaper released zones", { zone_ids: releasedZones });
     if (this.snapshots.enabled) {
-      const pruned = await this.snapshots.prune().catch((error: unknown) => (this.#log(`reaper: pruning snapshots failed: ${HangarError.wrap(error).message}`), []));
-      if (pruned.length) this.#debug(`reaper: pruned snapshots ${pruned.join(", ")}`);
+      const pruned = await this.snapshots.prune().catch((error: unknown) => (this.logger.warn("Reaper could not prune snapshots; the next pass tries again", { error }), []));
+      if (pruned.length) this.metrics.reaperActions.add(pruned.length, { action: "prune_snapshot" });
+      if (pruned.length) this.logger.debug("Reaper pruned snapshots", { snapshot_ids: pruned });
     }
     return acted;
   }
@@ -927,6 +1133,7 @@ export class Broker {
   async prune(): Promise<number> {
     const before = new Date(this.#now() - this.config.retention.deletedDays * DAY_MS).toISOString();
     const pruned = await this.store.pruneDeleted(before);
+    if (pruned) this.metrics.reaperActions.add(pruned, { action: "prune_environment" });
     if (pruned) this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "retention.prune", envId: null, specHash: null, result: "ok", count: pruned });
     return pruned;
   }
@@ -945,7 +1152,7 @@ export class Broker {
       try {
         reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
       } catch (error) {
-        this.#log(`recovery: skipping ${row.envId}: its provider did not answer status: ${HangarError.wrap(error).message}`);
+        this.logger.warn("Recovery skipped an environment because its provider did not answer status", { env_id: row.envId, error });
         continue;
       }
       await this.#observe(row, reported.state);
@@ -979,6 +1186,7 @@ export class Broker {
       const startedAt = record.attempts.length ? (record.startedAt ?? at) : at;
       if (record.attempts.length >= maxAttempts) {
         await save({ ...record, maxAttempts, lastProblem: problem, gaveUp: true });
+        this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "gave_up" });
         this.#audit({ ts: at, user: "system", action: "recover.gave-up", envId: row.envId, specHash: row.specHash, result: problem.code });
         continue;
       }
@@ -996,10 +1204,12 @@ export class Broker {
         const { state } = await provider.call("start", await this.#startRequest(row));
         await this.store.setState(row.envId, state);
         restarted.push(row.envId);
+        this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "restarted" });
         this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: "ok", problem: problem.code });
       } catch (error) {
         const code = HangarError.wrap(error).code;
-        this.#log(`recovery: restarting ${row.envId} failed: ${HangarError.wrap(error).message}`);
+        this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "failed" });
+        this.logger.warn("Recovery could not restart an environment; it tries again at the next attempt", { env_id: row.envId, error });
         this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: code, problem: problem.code });
       }
     }
@@ -1036,6 +1246,7 @@ export class Broker {
   #envAccess(): { hangar: HangarAccess; hash: string } | undefined {
     if (!this.config.forges.length && !this.policy.artifactory && !this.snapshots.enabled && !this.zones.possible) return undefined;
     const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
+    addSecrets([token]);
     return { hangar: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
   }
 
@@ -1050,11 +1261,15 @@ export class Broker {
       assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
+      ...this.#telemetry(),
     };
   }
 
-  #debug(line: string): void {
-    if (this.#env.HANGAR_DEBUG) this.#log(line);
+  /** The trace an environment's bootstrap continues, and where it reports (`telemetry.environmentEndpoint`). */
+  #telemetry(): { telemetry?: { traceparent?: string; otlpEndpoint?: string } } {
+    const endpoint = this.config.telemetry.environmentEndpoint;
+    const telemetry = { ...currentCarrier(), ...(endpoint ? { otlpEndpoint: endpoint } : {}) };
+    return Object.keys(telemetry).length ? { telemetry } : {};
   }
 
   /** The owner's connected forge account for `host` first, then a per-user credential named by the hostname. */
@@ -1091,8 +1306,11 @@ export class Broker {
       userCredential: async (owner, name) => this.store.getCredential(owner, name),
     });
     // The user's credential for the repo's host clones it, under a reserved name specs cannot declare.
+    // The owner's values are secrets of this call only: redacted from whatever it writes, never kept.
+    addSecrets(Object.values(secrets));
     const repo = spec.customizations.hangar.repo;
     const credential = repo ? await this.#repoCredential(user, repo.url) : undefined;
+    addSecrets([credential?.token]);
     if (!credential) return { secrets };
     return { secrets: { ...secrets, [GIT_SECRET]: credential.token }, git: { username: credential.username, secret: GIT_SECRET } };
   }
@@ -1124,6 +1342,12 @@ export class Broker {
   }
 
   async #observe(row: EnvRow, state: State): Promise<void> {
+    // The create or start that is waiting is in the row, so whichever replica sees it ready records it, once.
+    if (row.readyWait && (state === "ready" || state === "failed" || state === "deleted")) {
+      const waiting = await this.store.takeReadyWait(row.envId);
+      const waited = waiting ? this.#now() - Date.parse(waiting.since) : Infinity;
+      if (waiting && state === "ready" && waited <= READY_WAIT_MAX_MS) this.metrics.readyTime.record(waited / 1000, { start: waiting.start, provider: row.providerScope === "shared" ? row.provider : "user" });
+    }
     if (state === row.state) return;
     if (state === "deleted") await this.store.markDeleted(row.envId, "system", "gone", new Date(this.#now()).toISOString());
     else await this.store.setState(row.envId, state);

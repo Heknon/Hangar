@@ -7,6 +7,7 @@ import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker } from "../server.ts";
 import { api, startPostgresContainer, tempDir, testConfig, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import { postgresDb } from "./db.ts";
+import { brokerMetrics } from "./metrics.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import { secretBox } from "./secretbox.ts";
 import { Store } from "./store.ts";
@@ -59,4 +60,67 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
       await two.close();
     }
   });
+
+  it("holds at most two probe backends, each for at most the statement timeout, while a table is locked", async () => {
+    const db = postgresDb(url);
+    const locker = postgresDb(url, { max: 1 });
+    await db.query("create table if not exists probe_lock (n int)");
+    let release: () => void = () => {};
+    const held = locker.transaction(async (tx) => {
+      await tx.query("lock table probe_lock in access exclusive mode");
+      await new Promise<void>((resolve) => (release = resolve));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const backends = async () =>
+      Number((await db.query<{ n: string }>("select count(*) as n from pg_stat_activity where query like '/* hangar probe */%' and state <> 'idle'")).rows[0]!.n);
+    try {
+      let most = 0;
+      for (let i = 0; i < 25; i++) {
+        await db.probe!("select count(*) from probe_lock", 100).catch(() => undefined);
+        most = Math.max(most, await backends());
+      }
+      expect(most).toBeLessThanOrEqual(2);
+      // The server ends what is left within its statement and lock timeouts.
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      expect(await backends()).toBe(0);
+      // And the API's pool was never taken.
+      expect((await db.query<{ one: number }>("select 1 as one")).rows[0]!.one).toBe(1);
+    } finally {
+      release();
+      await held;
+      await Promise.all([db.close(), locker.close()]);
+    }
+  }, 30_000);
+
+  it("keeps a connection for readiness while gauge refreshes wait on locked tables", async () => {
+    const db = postgresDb(url);
+    const locker = postgresDb(url, { max: 1 });
+    await Store.open(db, secretBox(randomBytes(32))).catch(() => undefined);
+    let release: () => void = () => {};
+    const held = locker.transaction(async (tx) => {
+      await tx.query("lock table environments, zones in access exclusive mode");
+      await new Promise<void>((resolve) => (release = resolve));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const metrics = brokerMetrics({ db, env: {} });
+    let refreshing = true;
+    const refreshes = (async () => {
+      while (refreshing) await metrics.refresh().catch(() => undefined);
+    })();
+    try {
+      const results: boolean[] = [];
+      for (let i = 0; i < 20; i++) {
+        results.push(await db.probe!("select 1", 1000).then(() => true, () => false));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(results.filter((ok) => !ok)).toEqual([]);
+    } finally {
+      refreshing = false;
+      release();
+      await held;
+      await refreshes;
+      await metrics.metrics.shutdown();
+      await Promise.all([db.close(), locker.close()]);
+    }
+  }, 30_000);
 });

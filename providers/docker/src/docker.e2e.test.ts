@@ -6,6 +6,7 @@ import { resolveSpec } from "@hangar/core";
 import { cliClient, inProcessClient, runConformance, waitForState, type ProviderClient } from "@hangar/provider-kit";
 import type { VerbResponse } from "@hangar/protocol";
 import { dockerProvider } from "./index.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 const dockerAvailable = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8" }).status === 0;
 if (!dockerAvailable) console.warn("skipping docker provider e2e tests: `docker info` failed (no docker daemon)");
@@ -16,7 +17,7 @@ const prefix = `hangar-test-docker-${randomBytes(3).toString("hex")}`;
 const { spec } = resolveSpec({ defaults: { image: IMAGE } });
 const runtimes = [{ name: "echo" }];
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const log = () => {};
+const logger = silentLogger;
 
 async function checkConnect({ endpoints }: VerbResponse<"connect">) {
   const echo = endpoints.find((e) => e.runtime === "echo");
@@ -47,11 +48,11 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", { timeo
   });
 
   it("passes conformance in-process with background provisioning", async () => {
-    await expectConformant(inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix, background: true }, { log })));
+    await expectConformant(inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix, background: true }, { logger })));
   });
 
   it("keeps the workspace across stop/start and never leaks secrets into Docker metadata", async () => {
-    const client = inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { log }));
+    const client = inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { logger }));
     const secretSpec = { ...spec, customizations: { hangar: { ...spec.customizations.hangar, secrets: ["llm-key"] } } };
     const { envId } = await client.call("create", request({ spec: secretSpec, secrets: { "llm-key": "sk-e2e-never-in-labels" } }));
     const name = `${prefix}-${envId}`;
@@ -76,7 +77,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", { timeo
   });
 
   it("reports bootstrap failures and unexpected exits as failed", async () => {
-    const client = inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { log }));
+    const client = inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { logger }));
     const failing = { ...spec, containerEnv: { HANGAR_FIXTURE_FAIL: "yes" } };
     const { envId } = await client.call("create", request({ spec: failing }));
     const failed = await waitForState(client, envId, ["failed"], { timeoutMs: 30_000 });
@@ -94,7 +95,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", { timeo
   it("copies a bundle image into a shared volume once", async () => {
     const bundleImage = `${prefix}-bundle:1`;
     execFileSync("docker", ["build", "-q", "-t", bundleImage, "-f", "-", bundleDir], { input: `FROM ${IMAGE}\nCOPY . /opt/hangar\n` });
-    const client = inProcessClient(dockerProvider({ bundleImage, namePrefix: prefix }, { log }));
+    const client = inProcessClient(dockerProvider({ bundleImage, namePrefix: prefix }, { logger }));
     const { envId } = await client.call("create", request());
     await waitForState(client, envId, ["ready"], { timeoutMs: 30_000 });
     await checkConnect(await client.call("connect", { envId }));

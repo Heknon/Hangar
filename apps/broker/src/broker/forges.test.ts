@@ -7,6 +7,7 @@ import { Policy, type Environment, type EnvironmentForgeToken, type ForgeView, t
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { fakeRepoReader, readAudit, spyClient, testBroker, testPolicy, TOKENS } from "../testkit.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 type Items<T> = { items: T[] };
 
@@ -111,7 +112,7 @@ async function setup(options: { policy?: Policy } = {}) {
     repoReader,
     now: clock.now,
     env: { FORGE_SECRET: "app-secret" },
-    log: () => {},
+    logger: silentLogger,
     policy: options.policy ?? testPolicy({ running: 10, total: 10 }),
     config: {
       environmentBrokerUrl: "http://10.0.0.5:8080",

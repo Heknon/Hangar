@@ -131,6 +131,23 @@ export const DEFAULT_RUNTIMES: RuntimeInfo[] = [
   { name: "sshd", version: "0.1.0", kind: "ssh", hidden: false },
 ];
 
+/**
+ * Prometheus `GET /metrics`, on a listener of its own, never on the API or gateway port. Off unless
+ * `listen` is set. `tokenEnv` names the variable holding a bearer token it then requires (and that also
+ * shows /readyz's details); a name whose variable is empty fails at startup.
+ */
+const MetricsListener = z
+  .strictObject({ listen: z.strictObject({ host: z.string().default("127.0.0.1"), port: z.number().int().min(0).default(9464) }).optional(), tokenEnv: z.string().optional() })
+  .default({});
+
+const Telemetry = z.strictObject({
+  /** The OTLP/HTTP endpoint (http or https) environments send their bootstrap traces and metrics to; it must be reachable from inside them. Unset: environments send nothing. */
+  environmentEndpoint: z.url({ protocol: /^https?$/ }).optional(),
+  /** The key that turns user and org ids into the pseudonyms telemetry carries. Unset: derived from the encryption key. Never logged. */
+  hashKey: z.string().min(16).optional(),
+  metrics: MetricsListener,
+});
+
 export const GatewaySection = z.strictObject({
   listen: Listen.default({ host: "0.0.0.0", port: 8081 }),
   /** Where the gateway reaches the broker (JWKS, activity); defaults to publicUrl. */
@@ -223,6 +240,34 @@ export const BrokerConfig = z.strictObject({
   environmentBrokerUrl: z.url().optional(),
   /** Base images the console's builder offers to everyone. */
   images: z.array(z.strictObject({ ref: z.string().min(1), label: z.string().min(1), description: z.string().optional(), defaultUser: z.string().optional() })).default([]),
+  /**
+   * Logs, traces and metrics. The broker's own traces and metric pushes go to OTEL_EXPORTER_OTLP_ENDPOINT
+   * when it is set; nothing is sent otherwise.
+   */
+  telemetry: Telemetry.default({ metrics: {} }),
+  /** `require`: a failing snapshot store makes /readyz fail. `report` (default): /readyz shows it, and stays ready. */
+  readiness: z.strictObject({ snapshotStore: z.enum(["report", "require"]).default("report") }).default({ snapshotStore: "report" }),
+  /**
+   * The audit trail (who did what, with real user ids), written only to these sinks. Without `audit` (or
+   * without `sinks`) it is the file `<dataDir>/audit.jsonl`, as before; `sinks: []` turns it off. It is
+   * the operator's record, not telemetry: it never goes through the log or trace pipelines.
+   */
+  audit: z
+    .strictObject({
+      sinks: z
+        .array(
+          z.discriminatedUnion("kind", [
+            /** JSON lines; `path` defaults to `<dataDir>/audit.jsonl`. */
+            z.strictObject({ kind: z.literal("file"), path: z.string().optional() }),
+            /** Each entry POSTed as JSON, with a bearer token from `tokenEnv` when set. */
+            z.strictObject({ kind: z.literal("http"), url: z.url(), tokenEnv: z.string().optional() }),
+            /** OTLP log records, to this endpoint only: never the telemetry collector by default. */
+            z.strictObject({ kind: z.literal("otlp"), endpoint: z.url({ protocol: /^https?$/ }) }),
+          ]),
+        )
+        .default([{ kind: "file" }]),
+    })
+    .default({ sinks: [{ kind: "file" }] }),
   /** The web console; `dir` defaults to apps/web/dist in this repository when it exists. */
   ui: z.strictObject({ dir: z.string().optional() }).default({}),
 });
@@ -235,6 +280,8 @@ export const GatewayFileConfig = z.object({
   gatewaySecret: z.string().min(16),
   gatewayHostSuffix: z.string().optional(),
   gateway: GatewaySection.default({ listen: { host: "0.0.0.0", port: 8081 }, idleTimeoutMinutes: 60, activityIntervalSeconds: 30 }),
+  /** Set the same hashKey as the broker's so the gateway's pseudonyms match it; without one the gateway warns at startup. */
+  telemetry: z.object({ hashKey: z.string().min(16).optional(), metrics: MetricsListener }).default({ metrics: {} }),
 });
 export type GatewayFileConfig = z.infer<typeof GatewayFileConfig>;
 
@@ -254,6 +301,7 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
     templates: rel(config.templates),
     policy: rel(config.policy),
     database: { url: env.HANGAR_DATABASE_URL || config.database.url },
+    audit: { sinks: config.audit.sinks.map((sink) => (sink.kind === "file" && sink.path ? { ...sink, path: resolve(base, sink.path) } : sink)) },
     ...(encryptionKey ? { encryptionKey } : {}),
     ui: { ...(config.ui.dir ? { dir: resolve(base, config.ui.dir) } : {}) },
     snapshots: config.snapshots.store.kind === "filesystem" && config.snapshots.store.dir ? { store: { kind: "filesystem", dir: resolve(base, config.snapshots.store.dir) } } : config.snapshots,

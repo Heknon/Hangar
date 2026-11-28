@@ -6,6 +6,11 @@ const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
 
 const CRASH_MARKER = "/tmp/hangar-echo-crash";
+// Test hook: fail at start, printing HANGAR_ECHO_FAIL (a runtime that dies with something sensitive in its output).
+if (process.env.HANGAR_ECHO_FAIL) {
+  process.stderr.write(`echo: ${process.env.HANGAR_ECHO_FAIL}\n`);
+  process.exit(3);
+}
 if (existsSync(CRASH_MARKER)) {
   process.stderr.write("echo: crashing on request\n");
   process.exit(7);

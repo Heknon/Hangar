@@ -4,6 +4,7 @@ import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { fakeArtifactory } from "../../../../packages/bundle/test-fixtures/artifactory/fake-artifactory.ts";
 import { readAudit, spyClient, testBroker, testPolicy, TOKENS } from "../testkit.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -23,7 +24,7 @@ async function setup(withArtifactory = true) {
         }
       : {}),
   };
-  const t = await testBroker({ providers: { local: provider }, policy, log: () => {} });
+  const t = await testBroker({ providers: { local: provider }, policy, logger: silentLogger });
   closers.push(t.close);
   const credentials = async (token: string) => {
     const response = await fetch(`${t.url}/v1/environment/credentials`, { headers: { authorization: `Bearer ${token}` } });

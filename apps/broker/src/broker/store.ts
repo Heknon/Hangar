@@ -1,6 +1,6 @@
 import { HangarError, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
 import { parseDuration } from "@hangar/core";
-import type { Db, Queryable } from "./db.ts";
+import { probe, type Db, type Queryable } from "./db.ts";
 import { migrate } from "./migrations.ts";
 import type { SecretBox } from "./secretbox.ts";
 
@@ -37,6 +37,8 @@ export interface EnvRow {
   /** What the user (or the reaper) last asked for; recovery only brings back environments meant to run. */
   desiredState: DesiredState;
   recovery: RecoveryRecord | undefined;
+  /** A create or start not yet seen ready. */
+  readyWait?: ReadyWait | undefined;
   /** The snapshot this environment restores on its fresh disk, when it was created from one. */
   restoreFrom?: string | undefined;
   deletedAt?: string | undefined;
@@ -259,6 +261,7 @@ const envFrom = (r: Raw): EnvRow => ({
   ttl: str(r.ttl),
   desiredState: (r.desired_state ?? "running") as DesiredState,
   recovery: (r.recovery ?? undefined) as RecoveryRecord | undefined,
+  readyWait: (r.ready_wait ?? undefined) as ReadyWait | undefined,
   restoreFrom: str(r.restore_from),
   deletedAt: isoOpt(r.deleted_at),
   deletedBy: str(r.deleted_by),
@@ -360,6 +363,11 @@ async function unique<T>(what: string, fn: () => Promise<T>): Promise<T> {
 
 const KEY_CHECK = "hangar key check";
 
+export interface ReadyWait {
+  since: string;
+  start: "create" | "start";
+}
+
 /** Broker state in Postgres. Credential values, cluster credentials and the signing key are encrypted with `box`. */
 export class Store {
   readonly db: Db;
@@ -386,6 +394,21 @@ export class Store {
 
   close(): Promise<void> {
     return this.db.close();
+  }
+
+  /** Throws unless this replica's encryption key still decrypts the database's key check (GET /readyz). */
+  /** Throws unless Postgres answers within `timeoutMs` (GET /readyz). */
+  async ping(timeoutMs: number): Promise<void> {
+    await probe(this.db, "select 1", timeoutMs);
+  }
+
+  async checkKey(timeoutMs = 5000): Promise<void> {
+    const { rows } = await probe<{ value: string }>(this.db, "select value from meta where key = 'key_check'", timeoutMs);
+    let ok = false;
+    try {
+      ok = !!rows[0] && this.#box.decrypt(rows[0].value) === KEY_CHECK;
+    } catch {}
+    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / HANGAR_ENCRYPTION_KEY)");
   }
 
   async #one(sql: string, params: unknown[], q: Queryable = this.db): Promise<Raw | undefined> {
@@ -547,6 +570,22 @@ export class Store {
 
   async setDesired(envId: string, desired: DesiredState): Promise<void> {
     await this.db.query("update environments set desired_state = $2 where env_id = $1", [envId, desired]);
+  }
+
+  /** A create or start is waiting for the environment to be ready. */
+  async awaitReady(envId: string, start: ReadyWait["start"], since: string): Promise<void> {
+    await this.db.query("update environments set ready_wait = $2 where env_id = $1", [envId, jsonb({ since, start })]);
+  }
+
+  /** Forget waits that began before `before` (the reaper). */
+  async expireReadyWaits(before: string): Promise<void> {
+    await this.db.query("update environments set ready_wait = null where ready_wait is not null and ready_wait->>'since' < $1", [before]);
+  }
+
+  /** The wait, cleared in the same statement, so of several replicas only one gets it. */
+  async takeReadyWait(envId: string): Promise<ReadyWait | undefined> {
+    const raw = await this.#one("with old as (select ready_wait from environments where env_id = $1 and ready_wait is not null for update) update environments e set ready_wait = null from old where e.env_id = $1 returning old.ready_wait as wait", [envId]);
+    return (raw?.wait ?? undefined) as ReadyWait | undefined;
   }
 
   async setRecovery(envId: string, recovery: RecoveryRecord | undefined): Promise<void> {

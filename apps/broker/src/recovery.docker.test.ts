@@ -9,6 +9,7 @@ import { inProcessClient } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { principal, tempDir, testConfig, testDb, testTemplates } from "./testkit.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const prefix = `hangar-test-recover-${randomBytes(3).toString("hex")}`;
@@ -38,11 +39,11 @@ async function until(get: () => Promise<Environment>, states: State[], timeoutMs
 it.skipIf(!dockerOk)("recovers a killed Docker environment to ready, with the recovery visible in between", { timeout: 120_000 }, async () => {
   broker = await startBroker(testConfig(tempDir()), {
     db: testDb(),
-    providers: { local: inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { log: () => {} })) },
+    providers: { local: inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { logger: silentLogger })) },
     policy: permissivePolicy(),
     templates: testTemplates(),
     reaper: false,
-    log: () => {},
+    logger: silentLogger,
   });
   const alice = principal("alice");
   const get = () => broker!.broker.get(alice, envId);

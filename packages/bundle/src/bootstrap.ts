@@ -7,8 +7,9 @@ import { componentDirs, componentPath, componentStatus, detectImage, loadCompone
 import { userEnv } from "./env.ts";
 import { credentialAgent, forgeEnv, forgePaths, includeInSystemGitconfig, writeForgeFiles } from "./forge.ts";
 import { hookCommands } from "./hooks.ts";
+import { withSpan, type Logger } from "@hangar/telemetry";
 import type { Inputs } from "./inputs.ts";
-import { appendLog, tailLines } from "./log.ts";
+import { appendLog, tailLines } from "./step-log.ts";
 import { fillPlaceholders, INSTRUCTIONS_TITLE, joinInstructions, neededComponents } from "@hangar/core";
 import { materialize } from "./materialize/index.ts";
 import { pkgPaths } from "./pkg/config.ts";
@@ -25,17 +26,34 @@ import { applySnapshot, downloadSnapshot, statePaths, takeSnapshot, uploadSnapsh
 /** Takes a snapshot and uploads it; set once bootstrap is ready when policy enables snapshots. */
 export type Snapshotter = (reason: "stop" | "periodic" | "manual") => Promise<{ size: number }>;
 
-/** Thrown after a step failure has been recorded in bootstrap.json. */
+/** Thrown after a step failure has been recorded in bootstrap.json. Its message never carries a command's output. */
 export class StepFailed extends Error {}
+
+/**
+ * A step error with what a runtime or command printed (`output`): that goes to the step log and
+ * bootstrap.json, which the user reads, and never into Hangar's own log lines or spans.
+ */
+export class StepError extends HangarError {
+  readonly output: string;
+  constructor(message: string, output: string) {
+    super("internal", message);
+    this.output = output;
+  }
+}
 
 export interface BootstrapOptions {
   inputs: Inputs;
   paths: BundlePaths;
   reporter: Reporter;
-  print: (line: string) => void;
+  /** Hangar's own process log (stdout); what steps print goes to their step logs. */
+  logger: Logger;
   readyTimeoutMs: number;
   /** Supervised runtimes are pushed here as they start, so a shutdown can stop them mid-bootstrap. */
   supervised: Supervised[];
+  /** The image's environment, as hooks and runtimes get it (init's own may differ). */
+  env?: NodeJS.ProcessEnv;
+  /** Called as each step ends, for the step-duration metric. */
+  onStep?: (step: string, seconds: number, result: "ok" | "failed") => void;
 }
 
 export function defaultWorkspace(inputs: Inputs): string {
@@ -81,26 +99,34 @@ export HANGAR_ACCESS_FILE=${JSON.stringify(paths.access)}
 }
 
 export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter | undefined> {
-  const { inputs, paths, reporter, print } = options;
+  const { inputs, paths, reporter, logger } = options;
+  const imageEnv = options.env ?? process.env;
   const spec = inputs.spec;
   const hangar = spec.customizations?.hangar ?? {};
   const isRoot = process.getuid?.() === 0;
 
-  const step = async <T>(name: string, body: (log: (line: string) => void, logPath: string) => Promise<T> | T): Promise<T> => {
-    reporter.step(name);
-    print(`hangar: ${name}`);
-    const logPath = join(paths.logs, `${name}.log`);
-    const log = (line: string) => appendLog(logPath, line);
-    try {
-      return await body(log, logPath);
-    } catch (cause) {
-      const error = HangarError.wrap(cause);
-      log(`hangar: ${error.message}`);
-      reporter.fail(name, error.message, tailLines(logPath, 200));
-      print(`hangar: ${name} failed: ${error.message}`);
-      throw new StepFailed(error.message);
-    }
-  };
+  // Each step is a span under the trace that created or started the environment (inputs' telemetry).
+  const step = <T>(name: string, body: (log: (line: string) => void, logPath: string) => Promise<T> | T): Promise<T> =>
+    withSpan(`bootstrap ${name}`, { attributes: { "hangar.step": name } }, async () => {
+      reporter.step(name);
+      logger.info("Bootstrap step started", { step: name });
+      const logPath = join(paths.logs, `${name}.log`);
+      const log = (line: string) => appendLog(logPath, line);
+      const started = performance.now();
+      try {
+        const out = await body(log, logPath);
+        options.onStep?.(name, (performance.now() - started) / 1000, "ok");
+        return out;
+      } catch (cause) {
+        const error = HangarError.wrap(cause);
+        const full = cause instanceof StepError && cause.output ? `${error.message}: ${cause.output}` : error.message;
+        options.onStep?.(name, (performance.now() - started) / 1000, "failed");
+        log(`hangar: ${full}`);
+        reporter.fail(name, full, tailLines(logPath, 200));
+        logger.error("Bootstrap step failed; its log is in /run/hangar/logs", { step: name, error: error.message });
+        throw new StepFailed(error.message);
+      }
+    });
 
   const runtimes = await step("inputs", (log) => {
     const resolved = resolveRuntimes(inputs.runtimes, loadRuntimes(paths.runtimes));
@@ -147,7 +173,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     return { user, identity };
   });
 
-  const base = userEnv(process.env, spec, inputs.secrets, user);
+  const base = userEnv(imageEnv, spec, inputs.secrets, user);
   const components = await step("components", async (log) => {
     const needed = neededComponents(hangar, runtimes.map((entry) => entry.manifest.name));
     let image = new Map<string, Found>();
@@ -349,14 +375,14 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
         const lines = tailLines(runtime.logPath, 200);
         for (const line of lines) log(line);
         const cause = lines.filter((line) => !/^hangar: (starting|.* exited with)/.test(line)).at(-1);
-        throw new HangarError("internal", `${HangarError.wrap(error).message}${cause ? `: ${cause}` : ""}`);
+        throw new StepError(HangarError.wrap(error).message, cause ?? "");
       }
       log(`${entry.manifest.name} is healthy`);
     }
   });
   ready = true;
   reporter.ready(statuses(), notes.length ? notes.join("; ") : undefined);
-  print("hangar: ready");
+  logger.info("Environment is ready");
 
   const access = inputs.hangar;
   if (!snapshots || !access) return undefined;

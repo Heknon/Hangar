@@ -1,7 +1,10 @@
+import { X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
+import { parse as parseYaml } from "yaml";
 import { HangarError, ProviderInput, ProviderUpdate, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
+import { addPersonal, addSecrets, withContext } from "@hangar/telemetry";
 import { kubeAuthFromValues, kubeClient, kubernetesProvider, OPENSHIFT_DEFAULTS, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
@@ -30,9 +33,92 @@ export interface ProvidersOptions {
   now: () => number;
   /** Builds the API client for a cluster; tests substitute one. */
   kubeClient?: (auth: KubeAuth) => KubeClient;
+  onCall?: OnProviderCall;
 }
 
 const CAPABILITIES_TTL_MS = 60_000;
+
+/**
+ * A client whose calls carry the provider in the logging context and on spans: a shared provider's
+ * name (the operator chose it), or `user:<kind>` for one a user defined and named.
+ */
+export function labelledClient(client: ProviderClient, label: string, onCall?: OnProviderCall): ProviderClient {
+  return {
+    description: client.description,
+    call: (verb, request) =>
+      withContext({ provider: label }, async () => {
+        const started = performance.now();
+        try {
+          const out = await client.call(verb, request);
+          onCall?.(label, verb, (performance.now() - started) / 1000, "ok");
+          return out;
+        } catch (error) {
+          onCall?.(label, verb, (performance.now() - started) / 1000, HangarError.wrap(error).code);
+          throw error;
+        }
+      }),
+  };
+}
+
+/**
+ * What names the user behind a user-defined cluster: its namespace, the provider's name and owner, and
+ * the kube identity (kubeconfig context and user names, a client certificate's subject, a service
+ * account token's subject). Kubernetes errors echo these (`namespaces "x" is forbidden: User "…"`).
+ */
+export function kubeIdentity(row: Pick<ProviderRow, "owner" | "name" | "settings" | "auth">): string[] {
+  const names: unknown[] = [row.owner, row.name, row.settings.namespace];
+  const auth = row.auth as { method: string; kubeconfig?: string; context?: string; token?: string; certificate?: string };
+  if (auth.kubeconfig) {
+    try {
+      const config = parseYaml(auth.kubeconfig) as { contexts?: { name?: string; context?: { user?: string; namespace?: string; cluster?: string } }[]; users?: { name?: string }[] };
+      for (const context of config?.contexts ?? []) names.push(context.name, context.context?.user, context.context?.namespace, context.context?.cluster);
+      for (const user of config?.users ?? []) names.push(user.name);
+    } catch {
+      // A kubeconfig that does not parse names nobody.
+    }
+    names.push(auth.context);
+  }
+  if (auth.certificate) {
+    try {
+      const subject = new X509Certificate(auth.certificate).subject;
+      for (const match of subject.matchAll(/(?:^|\n)(?:CN|O|OU)=([^\n]+)/g)) names.push(match[1], ...match[1]!.split(":"));
+    } catch {
+      // Not a certificate we can read.
+    }
+  }
+  const payload = auth.token?.split(".")[1];
+  if (payload) {
+    try {
+      const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { sub?: string };
+      if (typeof claims.sub === "string") names.push(claims.sub, ...claims.sub.split(":"));
+    } catch {
+      // An opaque token has no subject to read.
+    }
+  }
+  return names.filter((name): name is string => typeof name === "string" && !/^(system|serviceaccount|default)$/.test(name));
+}
+
+/**
+ * A user-defined cluster's client: its calls keep the user's namespace and identity, and its
+ * credentials, out of telemetry. They are added to the caller's scope, not a scope of the call's own:
+ * the error a call throws is logged by its caller (a request's 5xx, recovery, the reaper) after the
+ * call has returned, and an inner scope would be gone by then.
+ */
+function scopedClient(client: ProviderClient, row: ProviderRow): ProviderClient {
+  const names = kubeIdentity(row);
+  const auth = row.auth as { token?: string; key?: string; kubeconfig?: string };
+  return {
+    description: client.description,
+    call: (verb, request) => {
+      addPersonal(names);
+      addSecrets([auth.token, auth.key]);
+      return client.call(verb, request);
+    },
+  };
+}
+
+/** Each provider call's label, verb, duration and outcome (`ok` or the error code), for metrics. */
+export type OnProviderCall = (provider: string, verb: string, seconds: number, code: string) => void;
 
 /** Shared (operator) providers from broker config, plus the Kubernetes and OpenShift clusters users add themselves. */
 export class Providers {
@@ -42,11 +128,13 @@ export class Providers {
   readonly #audited: Audited;
   readonly #now: () => number;
   readonly #kubeClient: (auth: KubeAuth) => KubeClient;
+  readonly #onCall: OnProviderCall | undefined;
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; fields: Promise<string[]> }>();
 
   constructor(options: ProvidersOptions) {
-    this.shared = options.shared;
+    this.#onCall = options.onCall;
+    this.shared = Object.fromEntries(Object.entries(options.shared).map(([name, client]) => [name, labelledClient(client, name, options.onCall)]));
     this.#store = options.store;
     this.#config = options.config;
     this.#audited = options.audited;
@@ -76,6 +164,8 @@ export class Providers {
 
   /** The provider an environment was created on, whoever is asking. */
   async forEnv(row: EnvRow): Promise<ProviderClient> {
+    // Whatever the provider says about this environment stays clear of its owner's names in telemetry.
+    addPersonal([row.owner, row.providerOwner, ...Object.values(row.labels)]);
     if (row.providerScope === "shared") {
       const client = this.shared[row.provider];
       if (!client) throw new HangarError("backend_unavailable", `provider ${row.provider} is no longer configured`);
@@ -182,6 +272,9 @@ export class Providers {
   }
 
   #test(definition: Definition): Promise<ProviderTestResult> {
+    // In the caller's scope, like every user-cluster call: whatever logs this test's failure still has them.
+    addPersonal(kubeIdentity({ owner: "", name: "", ...definition }));
+    addSecrets([(definition.auth as { token?: string }).token, (definition.auth as { key?: string }).key]);
     return testCluster(this.#kubeClient(this.#auth(definition)), definition.settings.namespace, this.#now, definition.settings.imagePullSecrets);
   }
 
@@ -248,14 +341,15 @@ export class Providers {
         imagePullSecrets: settings.imagePullSecrets,
         gateway: up.gateway,
         networkProfiles: up.networkProfiles,
-        brokerEgress: [...up.brokerEgress, ...ipEgress(this.#config.environmentBrokerUrl ?? this.#config.publicUrl)],
+        // Environments reach the broker and, when set, the OTLP endpoint they send bootstrap traces to.
+        brokerEgress: [...up.brokerEgress, ...ipEgress(this.#config.environmentBrokerUrl ?? this.#config.publicUrl), ...(this.#config.telemetry.environmentEndpoint ? ipEgress(this.#config.telemetry.environmentEndpoint) : [])],
         ...(settings.storageClass ? { storageClass: settings.storageClass } : {}),
         ...(settings.runtimeClassName ? { isolation: "sandboxed", runtimeClassName: settings.runtimeClassName } : {}),
         ...(row.kind === "openshift" ? OPENSHIFT_DEFAULTS : {}),
       },
       client: this.#kubeClient(this.#auth(row)),
     });
-    const client = inProcessClient(provider);
+    const client = scopedClient(labelledClient(inProcessClient(provider), `user:${row.kind}`, this.#onCall), row);
     this.#instances.set(key, { updatedAt: row.updatedAt, client });
     return client;
   }

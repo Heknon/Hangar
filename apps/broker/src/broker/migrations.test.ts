@@ -15,7 +15,7 @@ describe("migrations", () => {
        values ('env-old', 'shared', 'local', 'alice', 'r1', 'h', '{}', '[]', '{}', 'ready', now(), now(), '2h', '7d')`,
     );
 
-    expect(await migrate(db)).toEqual([2, 3, 4, 5, 6, 7, 8]);
+    expect(await migrate(db)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
     const { rows } = await db.query<{ env_id: string; idle_timeout: string; ttl: string | null }>("select * from environments");
     expect(rows).toMatchObject([{ env_id: "env-old", idle_timeout: "2h", ttl: null }]);
     expect(Object.keys(rows[0]!)).not.toContain("max_lifetime");
@@ -40,7 +40,7 @@ describe("migrations", () => {
     await insert("env-shared", "ready", { "hangar.dev/share-with": " bob, carol ,bob,, " }, "90m", "7d");
     await insert("env-gone", "deleted", {}, null, null);
 
-    expect(await migrate(db)).toEqual([5, 6, 7, 8]);
+    expect(await migrate(db)).toEqual([5, 6, 7, 8, 9]);
     const { rows } = await db.query<Record<string, unknown>>("select env_id, share_with, deleted_at, idle_seconds, ttl_seconds, idle_at, ttl_at from environments order by env_id");
     expect(rows[0]).toMatchObject({ env_id: "env-gone", share_with: [], idle_seconds: null, idle_at: null });
     expect((rows[0]!.deleted_at as Date).toISOString()).toBe("2026-05-01T10:00:00.000Z");

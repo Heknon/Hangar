@@ -8,6 +8,7 @@ import {
   type VerbResponseInput,
   type ZoneVerb,
 } from "@hangar/protocol";
+import { addPersonal, addSecrets, withContext, withSpan } from "@hangar/telemetry";
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -35,11 +36,35 @@ export function checkProtocol(protocol: unknown): void {
   }
 }
 
-/** Validate, dispatch and validate again. Every transport goes through here, so behavior is identical. */
-export async function dispatch(provider: ProviderHandlers, verb: string, body: unknown): Promise<unknown | ErrorResponse> {
+/**
+ * Validate, dispatch and validate again. Every transport goes through here, so behavior is identical.
+ * Each call is a span under the caller's trace (the transport has made it the active context), and
+ * logs inside it carry the provider and the environment.
+ */
+export function dispatch(provider: ProviderHandlers & { name?: string }, verb: string, body: unknown): Promise<unknown | ErrorResponse> {
+  const raw = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const envId = typeof raw.envId === "string" ? raw.envId : undefined;
+  const zoneId = typeof raw.zoneId === "string" ? raw.zoneId : undefined;
+  return withContext({ provider: provider.name, env_id: envId, zone_id: zoneId }, () => {
+    // The environment's secrets and credential are secrets of this call: nothing it logs or returns carries them.
+    const secrets = raw.secrets && typeof raw.secrets === "object" ? Object.values(raw.secrets as Record<string, unknown>) : [];
+    addSecrets([...secrets, (raw.hangar as { token?: unknown } | undefined)?.token].filter((value): value is string => typeof value === "string"));
+    // Its owner and labels are names people chose: they stay out of this call's telemetry, even inside an error.
+    const labels = raw.labels && typeof raw.labels === "object" ? Object.values(raw.labels as Record<string, unknown>) : [];
+    addPersonal([raw.owner, ...labels].filter((value): value is string => typeof value === "string"));
+    // The span's name is fixed text: never a name a user chose, nor a verb a caller made up.
+    return withSpan(`serve ${isVerb(verb) ? verb : "unknown"}`, { attributes: { "hangar.verb": verb, ...(envId ? { "hangar.env_id": envId } : {}), ...(zoneId ? { "hangar.zone_id": zoneId } : {}) } }, (span) =>
+      handle(provider, verb, raw).then((response) => {
+        if (isErrorResponse(response)) span.setAttribute("error.type", response.error.code);
+        return response;
+      }),
+    );
+  });
+}
+
+async function handle(provider: ProviderHandlers, verb: string, raw: Record<string, unknown>): Promise<unknown | ErrorResponse> {
   try {
     if (!isVerb(verb)) throw new HangarError("not_found", `unknown verb ${verb}`);
-    const raw = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
     checkProtocol(raw.protocol ?? "hangar/1");
     const parsed = Verbs[verb].request.safeParse(raw);
     if (!parsed.success) {

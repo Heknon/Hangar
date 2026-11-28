@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RuntimeRequest, Spec } from "@hangar/protocol";
+import { EnvironmentTelemetry, RuntimeRequest, Spec } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 
 export const SecretName = z
@@ -19,6 +19,8 @@ export const Inputs = z
     assertion: z.object({ issuer: z.string().min(1), jwksUrl: z.url() }).optional(),
     /** Where the credential agent fetches the owner's forge tokens, with this environment's own credential. */
     hangar: z.object({ url: z.url(), token: z.string().min(1) }).optional(),
+    /** The trace this bootstrap continues, and where to send its spans; absent, bootstrap exports nothing. */
+    telemetry: EnvironmentTelemetry.optional(),
   })
   .superRefine((inputs, ctx) => {
     if (inputs.git && !(inputs.git.secret in inputs.secrets)) {
@@ -30,4 +32,22 @@ export type Inputs = z.output<typeof Inputs>;
 /** Parse inputs.json text. Throws SyntaxError for incomplete JSON (still being written) and HangarError for invalid inputs. */
 export function parseInputs(text: string): Inputs {
   return parseOrThrow(Inputs, JSON.parse(text), "inputs.json");
+}
+
+/**
+ * The names this environment's telemetry must not carry, even inside an error: its owner, the user it
+ * runs as, the repository (its URL, every path segment, its name) and the ref checked out.
+ */
+export function personalNames(inputs: Inputs): string[] {
+  const spec = inputs.spec as { remoteUser?: string; workspaceFolder?: string; customizations?: { hangar?: { repo?: { url?: string; ref?: string } } } };
+  const repo = spec.customizations?.hangar?.repo;
+  const names = [inputs.owner, spec.remoteUser, repo?.ref, ...(repo?.ref ? repo.ref.split("/") : [])];
+  if (repo?.url) {
+    names.push(repo.url);
+    // https://host/org/name.git, git@host:org/name.git, /srv/git/org/name.git: every segment after the host.
+    const path = URL.canParse(repo.url) ? new URL(repo.url).pathname : repo.url.replace(/^[^@/]*@[^:]+:/, "");
+    for (const segment of path.split("/").filter(Boolean)) names.push(segment, segment.replace(/\.git$/, ""));
+  }
+  if (spec.workspaceFolder) names.push(...spec.workspaceFolder.split("/").filter((segment) => !["workspaces", "home", "root", "srv"].includes(segment)));
+  return names.filter((name): name is string => typeof name === "string" && name.length > 0);
 }

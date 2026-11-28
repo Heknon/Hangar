@@ -243,6 +243,8 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table zones add column zone_provider text`,
     `alter table zones add column options jsonb not null default '{}'::jsonb`,
   ],
+  // A create or start waiting to be seen ready, for hangar_environment_ready_seconds: { since, start }.
+  [`alter table environments add column ready_wait jsonb`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

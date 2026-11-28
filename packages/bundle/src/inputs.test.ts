@@ -1,10 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { HangarError } from "@hangar/protocol";
-import { parseInputs } from "./inputs.ts";
+import { addPersonal, scrubText, withContext } from "@hangar/telemetry";
+import { parseInputs, personalNames } from "./inputs.ts";
 import { hookCommands } from "./hooks.ts";
 import { userEnv } from "./env.ts";
 
 const base = { envId: "env-1", owner: "alice", spec: { image: "debian" } };
+
+describe("personalNames", () => {
+  it("names the owner, the user, the repository and the ref, so errors about them carry none of it", async () => {
+    const inputs = parseInputs(
+      JSON.stringify({
+        ...base,
+        owner: "adalovelace",
+        spec: { image: "debian", remoteUser: "ada", workspaceFolder: "/workspaces/difference-engine", customizations: { hangar: { repo: { url: "/srv/git/adas-lab/difference-engine.git", ref: "adalovelace/thesis-draft" } } } },
+      }),
+    );
+    const names = personalNames(inputs);
+    expect(names).toEqual(expect.arrayContaining(["adalovelace", "ada", "adalovelace/thesis-draft", "thesis-draft", "adas-lab", "difference-engine"]));
+    await withContext({}, async () => {
+      addPersonal(names);
+      expect(scrubText("git checkout adalovelace/thesis-draft failed in difference-engine for adas-lab")).not.toMatch(/adalovelace|thesis|difference|adas-lab/);
+    });
+  });
+});
 
 describe("parseInputs", () => {
   it("fills defaults", () => {

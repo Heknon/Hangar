@@ -1,6 +1,6 @@
 import { renameSync, writeFileSync } from "node:fs";
 import type { BootstrapReport, ComponentStatus } from "@hangar/protocol";
-import { redact } from "./log.ts";
+import { redactSecrets } from "@hangar/telemetry";
 
 export type RuntimeStatus = BootstrapReport["runtimes"][number];
 
@@ -17,10 +17,10 @@ export function createReporter(path: string, secrets: () => readonly string[]) {
     const hidden = secrets();
     writeJsonAtomic(path, {
       ...report,
-      ...(report.message === undefined ? {} : { message: redact(report.message, hidden) }),
-      log: report.log.map((line) => redact(line, hidden)),
-      ...(report.forge?.error === undefined ? {} : { forge: { ...report.forge, error: redact(report.forge.error, hidden) } }),
-      runtimes: report.runtimes.map((runtime) => (runtime.error === undefined ? runtime : { ...runtime, error: redact(runtime.error, hidden) })),
+      ...(report.message === undefined ? {} : { message: redactSecrets(report.message, hidden) }),
+      log: report.log.map((line) => redactSecrets(line, hidden)),
+      ...(report.forge?.error === undefined ? {} : { forge: { ...report.forge, error: redactSecrets(report.forge.error, hidden) } }),
+      runtimes: report.runtimes.map((runtime) => (runtime.error === undefined ? runtime : { ...runtime, error: redactSecrets(runtime.error, hidden) })),
     });
   };
   return {

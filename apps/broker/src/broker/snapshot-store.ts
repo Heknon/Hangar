@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { HangarError } from "@hangar/protocol";
 
@@ -10,7 +10,14 @@ export interface SnapshotStore {
   /** Undefined when the object is gone. */
   get(key: string): Promise<Buffer | undefined>;
   delete(key: string): Promise<void>;
+  /** Writes the probe object /readyz reads, once at startup. */
+  prepare(): Promise<void>;
+  /** Throws unless the store answers a read within `timeoutMs` (GET /readyz). Never writes. */
+  check(timeoutMs: number): Promise<void>;
 }
+
+/** The object written once at startup and read by every /readyz. */
+const PROBE_KEY = ".readyz";
 
 const checkKey = (key: string) => {
   if (!/^[A-Za-z0-9._/-]+$/.test(key) || normalize(key) !== key || key.startsWith("/") || key.split("/").includes("..")) {
@@ -39,6 +46,12 @@ export function filesystemStore(dir: string): SnapshotStore {
     },
     async delete(key) {
       rmSync(path(key), { force: true });
+    },
+    async prepare() {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    },
+    async check() {
+      accessSync(dir, constants.R_OK | constants.W_OK);
     },
   };
 }
@@ -120,7 +133,7 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     if (options.forcePathStyle) return new URL(`${endpoint.origin}${endpoint.pathname.replace(/\/$/, "")}/${encode(options.bucket)}/${objectPath}`);
     return new URL(`${endpoint.protocol}//${options.bucket}.${endpoint.host}${endpoint.pathname.replace(/\/$/, "")}/${objectPath}`);
   };
-  const send = async (method: string, key: string, body?: Buffer) => {
+  const send = async (method: string, key: string, body?: Buffer, timeoutMs = 120_000) => {
     const url = urlFor(key);
     const headers = signRequest({
       method,
@@ -133,7 +146,7 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     });
     let response: Response;
     try {
-      response = await fetchImpl(url, { method, headers, ...(body ? { body: new Uint8Array(body) } : {}), signal: AbortSignal.timeout(120_000) });
+      response = await fetchImpl(url, { method, headers, ...(body ? { body: new Uint8Array(body) } : {}), signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
       throw new HangarError("backend_unavailable", `S3 ${method} ${url.host}: ${(error as Error).message}`);
     }
@@ -160,6 +173,16 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     async delete(key) {
       const response = await send("DELETE", key);
       if (!response.ok && response.status !== 404) throw await fail(`DELETE ${key}`, response);
+      await response.arrayBuffer();
+    },
+    async prepare() {
+      const response = await send("PUT", PROBE_KEY, Buffer.from("ok"), 10_000);
+      if (!response.ok) throw await fail("PUT of the readiness probe", response);
+      await response.arrayBuffer();
+    },
+    async check(timeoutMs) {
+      const response = await send("GET", PROBE_KEY, undefined, timeoutMs);
+      if (!response.ok) throw await fail("GET of the readiness probe", response);
       await response.arrayBuffer();
     },
   };

@@ -8,6 +8,7 @@ import { resolveSpec } from "@hangar/core";
 import { cliClient, inProcessClient, runConformance, waitForState } from "@hangar/provider-kit";
 import type { VerbResponse } from "@hangar/protocol";
 import { sshProvider, type SshConfigInput } from "./index.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 const dockerAvailable = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8" }).status === 0;
 if (!dockerAvailable) console.warn("skipping ssh provider e2e tests: `docker info` failed (no docker daemon)");
@@ -32,7 +33,7 @@ const echoBundle = join(import.meta.dirname, "..", "..", "docker", "test", "fixt
 const sshdBundle = join(import.meta.dirname, "..", "test", "sshd-bundle");
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const dir = mkdtempSync(join(tmpdir(), "hangar-test-ssh-"));
-const log = () => {};
+const logger = silentLogger;
 
 const hosts: { name: string; container: string; port: number }[] = [];
 let base: SshConfigInput;
@@ -101,7 +102,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", { timeo
 
   it("lists partially and refuses verbs on an unreachable host", async () => {
     const config = { ...base, hosts: [...base.hosts!, { name: "down", address: "127.0.0.1", port: 1, user: "root", bin: "docker" as const, publishHost: "127.0.0.1" }] };
-    const client = inProcessClient(sshProvider(config, { log }));
+    const client = inProcessClient(sshProvider(config, { logger }));
     expect(Array.isArray((await client.call("list", {})).items)).toBe(true);
     await expect(client.call("status", { envId: "env-down-0123456789ab" })).rejects.toMatchObject({ code: "backend_unavailable", retryable: true });
   });
@@ -109,7 +110,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", { timeo
   it("returns an ssh endpoint whose certificate the environment's sshd accepts", async () => {
     const caKey = join(dir, "ca");
     execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", caKey]);
-    const client = inProcessClient(sshProvider({ ...base, bundleDir: sshdBundle, caKey }, { log }));
+    const client = inProcessClient(sshProvider({ ...base, bundleDir: sshdBundle, caKey }, { logger }));
     const spec = { image: HOST_IMAGE, remoteUser: "dev", customizations: { hangar: { schemaVersion: 1 as const } } };
     const { envId } = await client.call("create", { requestId: `${prefix}-sshd`, owner: "alice", spec, specHash: "sha256:e2e", runtimes: [{ name: "sshd" }] });
     await waitForState(client, envId, ["ready"], { timeoutMs: 60_000 });

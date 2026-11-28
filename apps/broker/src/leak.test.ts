@@ -1,0 +1,307 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import WebSocket from "ws";
+import { HangarError } from "@hangar/protocol";
+import { forgetSecrets, pseudonym, setTelemetryKey } from "@hangar/telemetry";
+import { capturingLogger, LEAK_PERSONAL, LEAK_SECRETS, leakReport, memoryTracing, otlpCollector, type MemoryTracing } from "@hangar/telemetry/testing";
+import type { KubeObject } from "@hangar/provider-kubernetes";
+import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
+import type { Db } from "./broker/db.ts";
+import { startBroker, type RunningBroker } from "./server.ts";
+import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates } from "./testkit.ts";
+
+/**
+ * The phase 1 leak test. Known secrets and personal data go in through every path the broker, the
+ * gateway and a provider log, trace, count or answer: request headers, paths and bodies, stored
+ * credentials and the secrets a template resolves, a provider's errors and logs, a sign-in backend's
+ * error, a database error, a repo read, background passes (reaper, recovery restarting an environment
+ * whose start fails), gateway tokens, and a broker restart. The gateway and the provider are processes
+ * of their own, so each has only its own redactor state. Spans are exported the production way, in
+ * batches after the calls that made them. Nothing may come out of logs, spans or metrics in any form
+ * (as written, in another case, URL-encoded, JSON-escaped, or in part); no secret may come out of an
+ * API response. Later phases add their paths here.
+ */
+
+const TOKEN = LEAK_SECRETS.bearer;
+const { email, displayName, username, ldapDn, ipv4, ipv6, repoUrl, environmentName, homePath, userAgent } = LEAK_PERSONAL;
+const everything = [...Object.values(LEAK_SECRETS), ...Object.values(LEAK_PERSONAL)].join(" | ");
+/** Requests come from this address, on the socket itself (nothing reads X-Forwarded-For): it must never appear. */
+const CLIENT_IP = "127.0.0.77";
+const ROOT = join(import.meta.dirname, "..", "..", "..");
+
+const dir = mkdtempSync(join(tmpdir(), "hangar-leak-"));
+const providerLog = join(dir, "provider.log");
+const failStatus = join(dir, "fail-status");
+const statusFailed = join(dir, "status-failed");
+const failStart = join(dir, "fail-start");
+const brokerLogger = capturingLogger("hangar-broker");
+const gatewayLines: string[] = [];
+const responses: Record<string, string> = {};
+let tracing: MemoryTracing;
+let collector: Awaited<ReturnType<typeof otlpCollector>>;
+let broker: RunningBroker;
+let gateway: ChildProcess | undefined;
+let gatewayUrl = "";
+let metricsText = "";
+/** A user's own cluster, whose namespace and service account are names the user chose, and which fails every namespaced call with a 500 naming them. */
+let kube: FakeKubeApi;
+let kubeUrl = "";
+
+async function userCluster(): Promise<void> {
+  kube = new FakeKubeApi();
+  kubeUrl = await kube.listen();
+  const object = (extra: Record<string, unknown>) => ({ metadata: { name: "x" }, ...extra }) as KubeObject;
+  kube.put("/version", object({ gitVersion: "v1.31.2" }));
+  kube.put(`/api/v1/namespaces/${environmentName}`, object({}));
+  kube.routes.push(({ method, path }) => {
+    if (method === "POST" && path.startsWith("/apis/authentication")) return { status: 201, body: { status: { userInfo: { username: `system:serviceaccount:${environmentName}:${username}` } } } };
+    if (method === "POST" && path.startsWith("/apis/authorization")) return { status: 201, body: { status: { allowed: true } } };
+    if (path.includes(`/namespaces/${environmentName}/`)) {
+      return { status: 500, body: { kind: "Status", status: "Failure", reason: "InternalError", code: 500, message: `cannot create in namespace "${environmentName}" as ${username}` } };
+    }
+    return undefined;
+  });
+}
+
+const freePort = () =>
+  new Promise<number>((done) => {
+    const server = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => done(port));
+    });
+  });
+
+/** One request from CLIENT_IP, with every header a client might send carrying personal data or a secret. */
+function call(name: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<void> {
+  const url = new URL(path, broker.url);
+  return new Promise((resolve, reject) => {
+    const req = request(
+      url,
+      {
+        method,
+        localAddress: CLIENT_IP,
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          "user-agent": userAgent,
+          "x-forwarded-for": `${ipv4}, ${ipv6}`,
+          traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+          ...headers,
+        },
+      },
+      (res) => {
+        let text = "";
+        res.on("data", (chunk) => (text += chunk));
+        res.on("end", () => ((responses[name] = `${res.statusCode} ${JSON.stringify(res.headers)} ${text}`), resolve()));
+      },
+    );
+    req.on("error", reject);
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
+
+/** A template whose secret has no recognisable shape and a name no pattern knows: only the broker's scoped secrets stop it. */
+const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { hangar: { secrets: ["motd"] } } } }]]);
+const policy = testPolicy({ running: 10, total: 10 });
+policy.secrets.motd = { from: "user:motd", allow: ["*"] };
+
+/** A database whose error for one credential repeats the row's values, as Postgres's details do. */
+function leakyDb(db: Db): Db {
+  return {
+    ...db,
+    query: (text, params) =>
+      /insert into credentials/.test(text) && params?.includes(environmentName)
+        ? Promise.reject(new Error(`could not store ${params.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
+        : db.query(text, params),
+  };
+}
+
+function start(db: Db) {
+  return startBroker(
+    testConfig(join(dir, "data"), {
+      auth: { tokens: { [TOKEN]: { user: username, name: displayName } } },
+      telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
+      userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] } } },
+      snapshots: { store: { kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "snapshots" } },
+      providers: {
+        leaky: {
+          cli: [process.execPath, join(import.meta.dirname, "leak-fixtures", "provider.ts")],
+          env: { HANGAR_MEMORY_STATE: join(dir, "memory.json"), LEAK_LOG: providerLog, LEAK_FAIL_STATUS: failStatus, LEAK_STATUS_FAILED: statusFailed, LEAK_FAIL_START: failStart, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
+        },
+      },
+    }),
+    {
+      db: leakyDb(db),
+      policy,
+      templates,
+      // A sign-in backend whose error repeats what it was given, password included.
+      passwordBackend: {
+        async verify(user: string, password: string) {
+          throw new Error(`bind for ${user} rejected ${password}`);
+        },
+      } as never,
+      reaper: false,
+      failureFloorMs: 0,
+      logger: brokerLogger,
+      env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey },
+      repoReader: {
+        async read({ url }) {
+          throw new HangarError("backend_unavailable", `cannot read ${url} into ${homePath} for ${email} (${ldapDn}) with Bearer ${LEAK_SECRETS.githubToken}`);
+        },
+      },
+    },
+  );
+}
+
+beforeAll(async () => {
+  forgetSecrets();
+  setTelemetryKey(Buffer.alloc(32, 9));
+  tracing = memoryTracing("hangar-broker");
+  collector = await otlpCollector();
+  await userCluster();
+  const db = testDb();
+  // The first broker leaves the database open for the restart.
+  broker = await start({ ...db, close: async () => {} });
+
+  await call("credential", "PUT", "/v1/me/credentials/gitlab", { value: LEAK_SECRETS.secretValue });
+  await call("credential-motd", "PUT", "/v1/me/credentials/motd", { value: LEAK_SECRETS.secretValue });
+  // A 5xx whose message carries a name from the path (the database echoes the credential's name).
+  await call("credential-db-error", "PUT", `/v1/me/credentials/${environmentName}`, { value: "not-a-leak-fixture" });
+  // A create whose resolved secret the provider repeats in its error, its logs and its spans.
+  await call("create-notes-fails", "POST", "/v1/environments", { template: "notes", labels: { fail: "yes", name: environmentName } });
+  await call("create-notes", "POST", "/v1/environments", { template: "notes", labels: { name: environmentName } });
+  await call("create-with-secret", "POST", "/v1/environments", { template: "python", labels: { name: environmentName } });
+  await call("template-by-name", "GET", `/v1/templates/${environmentName}`);
+  await call("template-by-name-encoded", "GET", `/v1/templates/${encodeURIComponent(`${displayName} ${email}`)}`);
+  await call("template-create", "POST", "/v1/templates", { name: environmentName, description: `${email} ${homePath}`, spec: { image: `registry.internal/${username}/img:1` } });
+  await call("create-from-repo", "POST", "/v1/environments", { repo: { url: repoUrl } });
+  await call("provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes", owner: displayName } });
+  await call("bad-json", "POST", "/v1/me/tokens", undefined, { "content-type": "application/json" });
+  await call("login", "POST", "/v1/auth/login", { username, password: LEAK_SECRETS.secretValue });
+  await call("wrong-token", "GET", "/v1/me", undefined, { authorization: `Bearer ${LEAK_SECRETS.personalToken}` });
+  await call("environment-credential", "GET", "/v1/environment/credentials", undefined, { authorization: `Bearer ${LEAK_SECRETS.environmentToken}` });
+  await call("readyz", "GET", "/readyz");
+  await call("not-found-by-name", "GET", `/v1/catalog/templates/${username}/${environmentName}`);
+
+  // Background passes, with the provider failing every status with all the fixtures in its error.
+  writeFileSync(failStatus, "");
+  await broker.broker.recover();
+  await broker.broker.reap();
+  await call("status-fails", "GET", "/v1/environments");
+  rmSync(failStatus);
+
+  // Recovery: the provider says the environment failed, then fails its restart, repeating the start
+  // request (the resolved secrets) and its record (owner, labels). No request is in flight: only the
+  // broker's background scope keeps them out.
+  writeFileSync(statusFailed, "");
+  writeFileSync(failStart, "");
+  await broker.broker.recover();
+  rmSync(statusFailed);
+  rmSync(failStart);
+
+  // A restart: nothing the first process learnt carries over, and the second must be as clean.
+  await broker.close();
+  forgetSecrets();
+  broker = await start(db);
+  await call("after-restart-provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes" } });
+  await call("after-restart-template", "GET", `/v1/templates/${username}`);
+
+  // A user's own cluster: a 5xx whose message names its namespace and service account.
+  await call("user-cluster", "POST", "/v1/providers", { name: "own-cluster", kind: "kubernetes", apiServer: kubeUrl, namespace: environmentName, auth: { method: "token", token: kube.token } });
+  await call("user-cluster-create", "POST", "/v1/environments", { template: "default", provider: "own-cluster" });
+  await broker.broker.metrics.refresh();
+  metricsText = await (await fetch(`${broker.metricsUrl}/metrics`)).text();
+
+  // The gateway, as its own process: a token in the query (it becomes a cookie), a rejected one, an upgrade to a runtime that is down.
+  const port = await freePort();
+  const config = join(dir, "gateway.yaml");
+  writeFileSync(config, JSON.stringify({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } }));
+  gateway = spawn(process.execPath, [join(ROOT, "apps/broker/src/bin.ts"), "gateway", "--config", config], { env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url }, stdio: ["ignore", "ignore", "pipe"] });
+  gateway.stderr!.on("data", (chunk: Buffer) => gatewayLines.push(...String(chunk).split("\n").filter(Boolean)));
+  gatewayUrl = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100 && !(await fetch(`${gatewayUrl}/healthz`).then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+  const jwt = await broker.broker.signer.sign({ envId: "env-leak", user: username, upstream: "ws://127.0.0.1:9/", runtime: "echo" }, new Date(Date.now() + 60_000));
+  for (const [name, path] of [
+    ["gateway-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`],
+    ["gateway-bad-token", `/e/env-leak/echo/?hangar_token=${LEAK_SECRETS.googleOauth}`],
+  ] as const) {
+    const response = await fetch(`${gatewayUrl}${path}`, { headers: { "user-agent": userAgent, "x-forwarded-for": ipv4 } });
+    responses[name] = `${response.status} ${await response.text()}`;
+  }
+  await new Promise<void>((resolve) => {
+    const socket = new WebSocket(`${gatewayUrl.replace("http", "ws")}/e/env-leak/echo/?hangar_token=${jwt}`, { headers: { "x-forwarded-for": ipv6 } });
+    socket.on("error", () => resolve());
+    socket.on("unexpected-response", () => resolve());
+    socket.on("open", () => (socket.close(), resolve()));
+  });
+  gateway.kill("SIGTERM");
+  await new Promise((resolve) => gateway!.once("exit", resolve));
+  await tracing.flush();
+}, 120_000);
+
+afterAll(async () => {
+  await kube?.close();
+  gateway?.kill("SIGKILL");
+  await broker?.close();
+  await tracing?.shutdown();
+  await collector?.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("leak test: secrets and personal data", () => {
+  it("exercised every path (so a clean result means something)", async () => {
+    expect(Object.keys(responses).length).toBeGreaterThanOrEqual(16);
+    expect(responses["provider-error"]).toMatch(/^503/);
+    expect(responses["user-cluster"]).toMatch(/^201/);
+    expect(responses["user-cluster-create"]).toMatch(/^5\d\d/);
+    expect(brokerLogger.text()).toMatch(/kubernetes 500 on [A-Z]+ \/api\/v1\/namespaces\/\[name\]\//);
+    expect(responses["create-notes-fails"]).toMatch(/^503/);
+    expect(responses["create-notes"]).toMatch(/^202/);
+    expect(responses["credential-db-error"]).toMatch(/^500/);
+    expect(responses["login"]).toMatch(/^500/);
+    expect(responses["not-found-by-name"]).toMatch(/^404/);
+    expect(brokerLogger.text()).toContain("Recovery could not restart an environment");
+    expect(readFileSync(providerLog, "utf8")).toContain("Start failed");
+    expect(responses["after-restart-provider-error"]).toMatch(/^503/);
+    expect(responses["create-from-repo"]).toMatch(/^503/);
+    expect(responses["template-by-name"]).toMatch(/^404/);
+    expect(responses["gateway-bad-token"]).toMatch(/^401/);
+    expect(brokerLogger.text()).toContain("Recovery skipped an environment");
+    expect(readFileSync(providerLog, "utf8")).toContain("Status failed");
+    expect(gatewayLines.join("\n")).toContain("Gateway rejected a token");
+    expect((await tracing.spans()).length).toBeGreaterThan(20);
+    expect(collector.spans.some((span) => span.service === "hangar-provider-leaky")).toBe(true);
+    expect(collector.spans.some((span) => span.service === "hangar-gateway")).toBe(true);
+    expect(brokerLogger.text()).toContain(pseudonym(username));
+  });
+
+  it("lets no secret or personal data out of any log, span or metric, and no secret out of an API response", async () => {
+    const telemetry = {
+      "broker logs": brokerLogger.text(),
+      "gateway logs": gatewayLines.join("\n"),
+      "provider logs": readFileSync(providerLog, "utf8"),
+      "broker spans": (await tracing.text()),
+      "exported spans (provider, gateway)": collector.bodies.map((entry) => entry.body).join("\n"),
+      "broker metrics": metricsText,
+    };
+    expect(leakReport(telemetry, responses)).toEqual({});
+    for (const [name, text] of Object.entries(telemetry)) expect(text, name).not.toContain(CLIENT_IP);
+  });
+
+  it("still tells the caller what failed, with the names they chose", () => {
+    expect(responses["template-by-name"]).toContain(environmentName);
+    expect(responses["provider-error"]).toContain("provider failed");
+  });
+
+  it("carries the same pseudonym for the same user and one hash for the client address on one day", () => {
+    const requests = brokerLogger.lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((line) => line.msg === "Request" && line.user_id);
+    expect(new Set(requests.map((line) => line.user_id))).toEqual(new Set([pseudonym(username)]));
+    expect(new Set(requests.map((line) => line.client_ip)).size).toBe(1);
+    expect(requests[0]!.client_ip).toMatch(/^[0-9a-f]{16}$/);
+  });
+});

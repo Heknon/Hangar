@@ -9,8 +9,10 @@ import type { BootstrapReport, MaterializedReport } from "@hangar/protocol";
 import { inProcessClient, waitForState } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
 import { checkPolicy, parsePolicyText, resolveSpec } from "@hangar/core";
+import { otlpCollector } from "@hangar/telemetry/testing";
 import { buildBundle } from "./build.ts";
 import { debRelease } from "../test-fixtures/artifactory/fake-artifactory.ts";
+import { silentLogger } from "@hangar/telemetry";
 
 const IMAGE = "mirror.gcr.io/library/debian:bookworm-slim";
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
@@ -194,6 +196,83 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(docker(["exec", name, "cat", "/home/dev/created.txt"])).toBe("created");
     expect(docker(["exec", name, "cat", "/home/dev/started.txt"])).toBe("started\nstarted");
     expect(await echo(`ws://${docker(["port", name, "8080/tcp"]).split("\n")[0]}/`, "again")).toBe("again");
+  }, 90_000);
+
+  it("continues the inputs' trace: every step is a span under it, sent to the inputs' endpoint", async () => {
+    // Containers reach the host on Docker's bridge gateway.
+    const bridge = docker(["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"]);
+    const collector = await otlpCollector("0.0.0.0");
+    try {
+      const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+      const parent = "00f067aa0ba902b7";
+      // The image's own OTel settings are the user's: Hangar's exporters ignore them, and hooks still get them.
+      const userOtel = ["-e", "OTEL_EXPORTER_OTLP_ENDPOINT=http://192.0.2.1:9", "-e", "OTEL_EXPORTER_OTLP_HEADERS=x-vendor-key=vendor-key-0123456789", "-e", "OTEL_TRACES_SAMPLER=always_off"];
+      const name = runContainer(`${prefix}-traced`, userOtel);
+      const spec = { ...inputs.spec, postStartCommand: "env | grep '^OTEL_' | sort > ~/otel.txt" };
+      writeInputs(name, { ...inputs, spec, telemetry: { traceparent: `00-${traceId}-${parent}-01`, otlpEndpoint: `http://${bridge}:${collector.port}` } });
+      expect(await waitForReport(name)).toMatchObject({ state: "ready" });
+      expect(docker(["exec", name, "cat", "/home/dev/otel.txt"])).toContain("OTEL_TRACES_SAMPLER=always_off");
+      const deadline = Date.now() + 15_000;
+      while (!collector.spans.some((span) => span.name === "bootstrap") && Date.now() < deadline) await sleep(200);
+      const root = collector.spans.find((span) => span.name === "bootstrap");
+      expect(root, JSON.stringify(collector.spans)).toMatchObject({ service: "hangar-bundle", traceId, parentSpanId: parent, attributes: { "hangar.env_id": "env-e2e" } });
+      const steps = collector.spans.filter((span) => span.parentSpanId === root!.spanId).map((span) => span.name);
+      expect(steps).toEqual(expect.arrayContaining(["bootstrap inputs", "bootstrap secrets", "bootstrap clone", "bootstrap materialize", "bootstrap runtimes"]));
+      expect(collector.spans.every((span) => span.traceId === traceId)).toBe(true);
+      // The step metric goes to the same endpoint; no span or metric carries the secret.
+      while (!collector.bodies.some((entry) => entry.path === "/v1/metrics") && Date.now() < deadline) await sleep(200);
+      expect(collector.bodies.find((entry) => entry.path === "/v1/metrics")?.body).toContain("hangar_bootstrap_step_duration_seconds");
+      expect(collector.bodies.map((entry) => entry.body).join("\n")).not.toContain("sk-e2e-secret");
+      expect(collector.headers.some((headers) => "x-vendor-key" in headers)).toBe(false);
+      // The process log stays readable for the person whose environment it is.
+      expect(docker(["logs", name])).toContain("hangar: Environment is ready");
+    } finally {
+      await collector.close();
+    }
+  }, 90_000);
+
+  it("stops within the grace period when its collector does not answer", async () => {
+    const name = runContainer(`${prefix}-blackholed`);
+    writeInputs(name, { ...inputs, telemetry: { traceparent: "00-6bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", otlpEndpoint: "http://10.255.255.1:4318" } });
+    const started = Date.now();
+    expect(await waitForReport(name)).toMatchObject({ state: "ready" });
+    // Flushing to a blackholed collector costs at most a second, at ready and at stop.
+    expect(Date.now() - started).toBeLessThan(30_000);
+    const stopping = Date.now();
+    docker(["stop", "-t", "10", name]);
+    expect(Date.now() - stopping).toBeLessThan(6000);
+  }, 90_000);
+
+  it("keeps a failing runtime's output, and the secret in it, out of its log lines and spans", async () => {
+    const bridge = docker(["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"]);
+    const collector = await otlpCollector("0.0.0.0");
+    try {
+      const secret = "Zq8-db-Pa55word";
+      const name = runContainer(`${prefix}-failing`);
+      writeInputs(name, {
+        ...inputs,
+        secrets: { ...inputs.secrets, "db-password": secret },
+        spec: { ...inputs.spec, remoteEnv: { ...inputs.spec.remoteEnv, HANGAR_ECHO_FAIL: "password authentication failed (pw ${secret:db-password})" }, customizations: { hangar: { ...inputs.spec.customizations.hangar, secrets: ["llm-key", "db-password"] } } },
+        telemetry: { traceparent: "00-5bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", otlpEndpoint: `http://${bridge}:${collector.port}` },
+      });
+      const report = await waitForReport(name, 60_000);
+      expect(report).toMatchObject({ state: "failed", step: "runtimes" });
+      // The person reads what the runtime printed, in the report, with the secret removed.
+      expect(report.message).toContain("password authentication failed (pw [redacted])");
+      const deadline = Date.now() + 15_000;
+      while (!collector.spans.some((span) => span.name === "bootstrap runtimes") && Date.now() < deadline) await sleep(200);
+      const runtimes = collector.spans.find((span) => span.name === "bootstrap runtimes");
+      expect(runtimes?.status?.code).toBe(2);
+      const exported = collector.bodies.map((entry) => entry.body).join("\n");
+      expect(exported).not.toContain("password authentication failed");
+      expect(exported).not.toContain(secret);
+      const logs = docker(["logs", name]);
+      expect(logs).toContain("Bootstrap step failed");
+      expect(logs).not.toContain(secret);
+      expect(logs).not.toContain("password authentication failed");
+    } finally {
+      await collector.close();
+    }
   }, 90_000);
 
   it("clones and pushes with the forge credential agent's helper, and the bundled gh and glab are signed in", async () => {
@@ -409,7 +488,7 @@ artifactory:
   }, 60_000);
 
   it("records a busy runtime's activity in bootstrap.json and the docker provider's lastActiveAt, and reports a crashed runtime as degraded", async () => {
-    const client = inProcessClient(dockerProvider({ bundleDir: bundleRoot, namePrefix: `${prefix}-p` }, { log: () => {} }));
+    const client = inProcessClient(dockerProvider({ bundleDir: bundleRoot, namePrefix: `${prefix}-p` }, { logger: silentLogger }));
     const spec = { image: IMAGE, containerEnv: { HANGAR_ACTIVITY_POLL_MS: "300" }, customizations: { hangar: {} } };
     const { envId } = await client.call("create", { requestId: "activity", owner: "alice", spec, specHash: "h", runtimes: [{ name: "echo" }] });
     const name = `${prefix}-p-${envId}`;

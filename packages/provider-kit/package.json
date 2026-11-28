@@ -6,6 +6,7 @@
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
     "@hangar/core": "workspace:*",
-    "@hangar/protocol": "workspace:*"
+    "@hangar/protocol": "workspace:*",
+    "@hangar/telemetry": "workspace:*"
   }
 }

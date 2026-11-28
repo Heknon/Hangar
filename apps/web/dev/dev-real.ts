@@ -11,6 +11,7 @@ import { kubernetesProvider } from "../../../providers/kubernetes/src/index.ts";
 import { dockerProvider } from "../../../providers/docker/src/index.ts";
 import { startBroker } from "../../broker/src/server.ts";
 import { tempDir, testConfig, testDb, testPolicy } from "../../broker/src/testkit.ts";
+import { silentLogger } from "../../../packages/telemetry/src/index.ts";
 
 const port = Number(process.env.BROKER_PORT ?? 8788);
 const tokens = new Map<string, string>();
@@ -44,7 +45,7 @@ if (process.env.HANGAR_DEV_KUBECONFIG) {
 
 // With HANGAR_DEV_DOCKER=1, a real Docker provider too: real environments and real compose zones.
 if (process.env.HANGAR_DEV_DOCKER) {
-  providers.docker = capture(inProcessClient(dockerProvider({ namePrefix: "hangar-dev", bundleImage: "hangar-bundle:dev", networks: { restricted: "bridge" } }, { log: () => {} })));
+  providers.docker = capture(inProcessClient(dockerProvider({ namePrefix: "hangar-dev", bundleImage: "hangar-bundle:dev", networks: { restricted: "bridge" } }, { logger: silentLogger })));
 }
 
 const policy = Policy.parse({

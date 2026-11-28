@@ -4,6 +4,7 @@ import { globAny, parseOrThrow } from "@hangar/core";
 import type { BrokerConfig, ForgeConfig } from "../config.ts";
 import type { Audited, AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
+import type { Logger } from "@hangar/telemetry";
 import { sha256Hex } from "./secretbox.ts";
 import type { EnvRow, ForgeAccountRow, Store } from "./store.ts";
 
@@ -66,7 +67,7 @@ export interface ForgesOptions {
   now: () => number;
   env: NodeJS.ProcessEnv;
   fetch?: typeof fetch;
-  log: (line: string) => void;
+  logger: Logger;
 }
 
 const b64url = (bytes: number) => randomBytes(bytes).toString("base64url");
@@ -82,7 +83,7 @@ export class Forges {
   readonly #audit: AuditLog;
   readonly #now: () => number;
   readonly #fetch: typeof fetch;
-  readonly #log: (line: string) => void;
+  readonly #logger: Logger;
   readonly #refreshing = new Map<string, Promise<void>>();
 
   constructor(options: ForgesOptions) {
@@ -94,7 +95,7 @@ export class Forges {
     this.#audit = options.audit;
     this.#now = options.now;
     this.#fetch = options.fetch ?? fetch;
-    this.#log = options.log;
+    this.#logger = options.logger;
   }
 
   get callbackUrl(): string {
@@ -208,7 +209,7 @@ export class Forges {
       const row = await this.#store.getForgeAccount(user.id, host);
       if (!row) throw new HangarError("not_found", `no ${host} account is connected`);
       const forge = this.#forges.get(host);
-      if (forge?.oauth && row.via === "oauth") await this.#revoke(forge, row).catch((error: unknown) => this.#log(`forges: revoking ${host} for ${user.id} failed: ${HangarError.wrap(error).message}`));
+      if (forge?.oauth && row.via === "oauth") await this.#revoke(forge, row).catch((error: unknown) => this.#logger.warn("Revoking a forge grant failed; the user can revoke it at the forge", { forge: host, user_id: user.id, error }));
       await this.#store.deleteForgeAccount(user.id, host);
     });
   }
@@ -242,7 +243,7 @@ export class Forges {
     } catch (error) {
       const message = HangarError.wrap(error).message;
       await this.#store.setForgeError(owner, host, message);
-      this.#log(`forges: refreshing ${host} for ${owner} failed: ${message}`);
+      this.#logger.warn("Refreshing a forge token failed; the account shows the error until it reconnects or a refresh works", { forge: host, user_id: owner, error: message });
       if (row.lastError !== message) {
         this.#audit({ ts: this.#iso(), user: owner, action: `forges.refresh:${host}`, envId: null, specHash: null, result: HangarError.wrap(error).code });
       }
