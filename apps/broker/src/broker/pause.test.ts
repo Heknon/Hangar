@@ -3,6 +3,7 @@ import { HangarError, Policy, type Environment, type VerbRequest } from "@hangar
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
+import { capturingLogger } from "@hangar/telemetry/testing";
 import { api, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
 const HOUR = 3_600_000;
@@ -14,7 +15,7 @@ afterEach(async () => {
   running = [];
 });
 
-async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, unknown>; readyAfterMs?: number; fail?: { verb: string; times: number; code?: "backend_unavailable" } } = {}) {
+async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, unknown>; readyAfterMs?: number; fail?: { verb: string; times: number; code?: "backend_unavailable" }; logger?: ReturnType<typeof capturingLogger> } = {}) {
   const dataDir = tempDir();
   let now = Date.parse("2026-11-01T10:00:00Z");
   const memory = memoryProvider({ readyAfterMs: options.readyAfterMs ?? 0, now: () => now });
@@ -38,7 +39,7 @@ async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, 
     snapshots: { enabled: options.snapshots ?? true, retention: "7d", keep: 3, maxSize: "1mb" },
     ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
   });
-  const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now });
+  const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now, ...(options.logger ? { logger: options.logger } : {}) });
   running.push(broker);
   const alice = api(broker.url, TOKENS.alice);
   /** What the bundle does as the environment pauses: upload a snapshot with its own credential. */
@@ -217,6 +218,15 @@ describe("pause levels", () => {
     await t.broker.reap();
     // The delete happened, but its answer was lost: the snapshot is recorded, the archive not finished.
     expect((await t.broker.store.getEnv(env.envId))!.pause!.archive).toMatchObject({ snapshot: expect.stringMatching(/^snap-/) });
+    // Looking at it meanwhile (a GET, the list, with the row stored as paused or as pausing) is not its deletion.
+    for (const stored of ["paused", "pausing"] as const) {
+      await t.broker.store.setState(env.envId, stored);
+      const got = await t.alice<Environment>("GET", `/v1/environments/${env.envId}`);
+      expect([got.status, got.body.state, got.body.phase]).toEqual([200, "pausing", "archiving"]);
+      const listed = (await t.alice<{ items: Environment[] }>("GET", "/v1/environments")).body.items.find((e) => e.envId === env.envId);
+      expect(listed).toMatchObject({ state: "pausing", phase: "archiving" });
+      expect((await t.broker.store.getEnv(env.envId))!.state).not.toBe("deleted");
+    }
     await t.broker.reap();
     expect((await t.broker.store.getEnv(env.envId))!.pause).toMatchObject({ level: "archive", archived: {} });
   });
@@ -246,5 +256,55 @@ describe("pause levels", () => {
     const items = (await t.alice<{ items: Environment[] }>("GET", "/v1/environments")).body.items;
     const warned = items.map((e) => e.pauseLevels.find((l) => l.level === "stop")!.notes.some((n) => n.severity === "warning"));
     expect(warned.sort()).toEqual([false, true]);
+  });
+
+  it("drops a pause step for an environment that failed instead of re-arming it, and says so", async () => {
+    const logger = capturingLogger("hangar-broker");
+    const t = await setup({ logger });
+    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
+    await t.broker.store.setState(env.envId, "failed");
+    t.advance(2 * HOUR);
+    await t.broker.reap();
+    expect((await t.broker.store.escalationCandidates("2100-01-01T00:00:00Z")).map((row) => row.envId)).not.toContain(env.envId);
+    expect(logger.text()).toContain("its next pause step is dropped");
+    expect(t.calls("delete")).toEqual([]);
+  });
+
+  it("never deletes an environment a resume took first, and makes a resume during the delete wait for it", async () => {
+    const t = await setup();
+    const env = await t.create();
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    await t.snapshot(env.envId);
+    // A resume lands after the archive's checks and before its delete takes the environment.
+    const store = t.broker.store;
+    const update = store.updateArchive.bind(store);
+    let raced = false;
+    store.updateArchive = async (...args) => {
+      if (args[2].archive?.deleting && !raced) {
+        raced = true;
+        expect((await t.alice("POST", `/v1/environments/${env.envId}:resume`, {})).status).toBe(202);
+      }
+      return update(...args);
+    };
+    await t.broker.reap();
+    expect(raced).toBe(true);
+    expect(t.calls("delete")).toEqual([]);
+    const resumed = (await store.getEnv(env.envId))!;
+    expect([resumed.desiredState, resumed.pause, resumed.state]).toEqual(["running", undefined, "ready"]);
+
+    // The other order: a resume while the archive holds it for its delete is told to come back.
+    const other = await t.create();
+    await t.alice("POST", `/v1/environments/${other.envId}:pause`, { level: "archive" });
+    await t.snapshot(other.envId);
+    const provider = t.provider.call;
+    let during: { status: number; body: { error?: { code: string; retryable: boolean } } } | undefined;
+    t.provider.call = async (verb, request) => {
+      if (verb === "delete" && !during) during = await t.alice("POST", `/v1/environments/${other.envId}:resume`, {});
+      return provider(verb, request);
+    };
+    await t.broker.reap();
+    expect([during?.status, during?.body.error?.code, during?.body.error?.retryable]).toEqual([409, "conflict", true]);
+    expect((await store.getEnv(other.envId))!.pause).toMatchObject({ level: "archive", archived: {} });
   });
 });

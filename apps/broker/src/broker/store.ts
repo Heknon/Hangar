@@ -130,7 +130,8 @@ export type DesiredState = "running" | "paused" | "deleted";
 export type PauseRecord = PauseState & {
   step?: number | undefined;
   /** `under`: the level it paused at on the way (kept if no snapshot comes); `snapshot`: the one it keeps, once in. */
-  archive?: { until: string; under: PauseState; snapshot?: string | undefined } | undefined;
+  /** `deleting` while the archive holds the environment for its delete: a resume then waits (`beginResume`). */
+  archive?: { until: string; under: PauseState; snapshot?: string | undefined; deleting?: boolean | undefined } | undefined;
   archived?: { snapshot: string } | undefined;
 };
 
@@ -626,6 +627,32 @@ export class Store {
   /** The level an environment paused at, and when the reaper next looks at it; undefined clears both (a resume). */
   async setPause(envId: string, pause: PauseRecord | undefined, escalateAt: string | undefined): Promise<void> {
     await this.db.query("update environments set pause = $2, escalate_at = $3 where env_id = $1", [envId, pause === undefined ? null : jsonb(pause), escalateAt ?? null]);
+  }
+
+  /**
+   * Write an archive's next step only while it is still that archive (same deadline) and nothing resumed
+   * the environment: a compare-and-set, so a resume landing between a check and this write wins. `state`
+   * also sets the row's state. False when the archive is no longer there to write.
+   */
+  async updateArchive(envId: string, until: string, pause: PauseRecord, escalateAt: string | undefined, state?: State): Promise<boolean> {
+    const result = await this.db.query(
+      `update environments set pause = $3, escalate_at = $4${state ? ", state = $5" : ""}
+       where env_id = $1 and desired_state = 'paused' and pause->'archive'->>'until' = $2 returning env_id`,
+      [envId, until, jsonb(pause), escalateAt ?? null, ...(state ? [state] : [])],
+    );
+    return result.rows.length > 0;
+  }
+
+  /**
+   * A resume takes the environment (desired running), unless an archive holds it for its delete right
+   * now; then false, and the caller asks again shortly. Together with `updateArchive` exactly one wins.
+   */
+  async beginResume(envId: string): Promise<boolean> {
+    const result = await this.db.query(
+      "update environments set desired_state = 'running' where env_id = $1 and coalesce(pause->'archive'->>'deleting', 'false') <> 'true' returning env_id",
+      [envId],
+    );
+    return result.rows.length > 0;
   }
 
   /** Paused environments whose next pause step, or archive, is due. */
