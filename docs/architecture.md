@@ -17,6 +17,7 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | `packages/protocol` | Zod schemas for every wire message. No runtime logic beyond `HangarError`. |
 | `packages/core` | JSONC parsing, the four-layer resolver, `specHash`, policy checks, secret resolution. |
 | `packages/provider-kit` | CLI and HTTP transports, provider clients, the conformance suite. |
+| `packages/telemetry` | The one logger, the scrubber that decides what leaves (secrets and personal data), tracing, metrics, and the leak-test fixtures. See [Observability](#observability). |
 | `packages/bundle` | What runs inside an environment: `hangar-init`, bootstrap, the materializer, runtime manifests, and the bundle build. |
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
 | `apps/broker` | The Hangar API, accounts, template catalog, user-defined providers, policy, audit log, idle reaper, the gateway, and serving the web console. |
@@ -105,7 +106,8 @@ installs the bundle as a Dev Container Feature at image build, so there is nothi
   "secrets": { "llm-key": "…" },           // values; written to /run/hangar/secrets/<name> mode 0400
   "git": { "username": "oauth2", "secret": "gitlab-token" },  // optional: which secret clones the repo
   "assertion": { "issuer": "https://hangar.internal", "jwksUrl": "https://hangar.internal/.well-known/jwks.json" },  // optional
-  "hangar": { "url": "https://hangar.internal", "token": "hgv_…" }  // optional: the environment's credential for its forge and Artifactory tokens
+  "hangar": { "url": "https://hangar.internal", "token": "hgv_…" },  // optional: the environment's credential for its forge and Artifactory tokens
+  "telemetry": { "traceparent": "00-…-…-01", "otlpEndpoint": "http://otel.internal:4318" }  // optional: the trace bootstrap continues, and where it sends spans
 }
 ```
 
@@ -128,6 +130,12 @@ etcd) remains the platform's copy; protect it with RBAC and etcd encryption like
 9. `postStartCommand` (every start).
 10. Start each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
 11. Report `ready` once every runtime's health check passes; keep supervising them.
+
+Each step's own output (and the commands it runs) goes to its step log, plain text for a person to read
+through bootstrap.json and status; init's process log on stdout is JSON lines from the shared logger. With
+`telemetry` in inputs, every step is a `bootstrap <step>` span under the inputs' traceparent, and its duration
+goes to `hangar_bootstrap_step_duration_seconds`, both sent only to `telemetry.otlpEndpoint` (OTEL_* variables
+in the image are ignored), and flushed once the environment is ready or bootstrap fails.
 
 User steps run as `remoteUser`. When init is not root (restricted platforms), everything runs as the
 current user and root-only runtimes such as `sshd` are skipped with a message.
@@ -567,3 +575,93 @@ A bare template name means the caller's own template, then a shared one of that 
 means the caller's own or a public one. User templates reach the resolver as `author/name`, so they
 never collide with names the operator keys warm pools on. Environments store the resolved spec, so
 editing, unpublishing or deleting a template never changes existing environments.
+
+## Observability
+
+Every process (`hangar-broker`, `hangar-gateway`, `hangar-provider-<name>`, `hangar-bundle`) logs,
+traces and counts through [`packages/telemetry`](../packages/telemetry/src). Nothing leaves a process
+unless the operator configured somewhere for it to go, so the air-gapped setup needs nothing turned off.
+
+**Logs** are JSON lines on stderr (the bundle: stdout, which the platform collects): `time`, `level`,
+`service`, `version`, `msg`, the context ids, the active `trace_id` and `span_id`, and the caller's fields.
+The context comes from `AsyncLocalStorage`: `request_id`, `env_id`, `user_id`, `org_id`, `provider` and
+`zone_id`, set where each becomes known (an API request, sign-in, a provider call, a gateway token). The
+level is `HANGAR_LOG_LEVEL` (default `info`). What the CLI prints, `hangar-pkg` and `hangar-zone` output, and
+bootstrap's step logs are for people and stay plain text. Each API request is logged once, when it closes,
+by route template.
+
+**What may leave.** One module decides, and every log line, span attribute, span name, event and status
+message goes through it on the way out:
+
+- *Secrets* never leave anywhere: bearer and `hgv_`/`hgs_`/`hgr_` tokens, forge, cloud (AWS, Google, Azure
+  SAS, DigitalOcean, Fly), payment-provider (Stripe, Paddle), OAuth and LLM keys, private keys,
+  credentials in URLs and `key=value` pairs, any field named like a secret (`secrets`, `token`,
+  `authorization`, `password`, …), and every value registered as one. The broker registers what broker.yaml
+  holds or names (static tokens, the gateway secret, LDAP, OAuth and S3 credentials, sink tokens, the
+  database password), every resolved environment secret and minted environment credential, and a signed-in
+  caller's own token. API error responses and `/readyz` go through this level only: callers still see the
+  names they chose in an error.
+- *Personal data* never reaches telemetry: emails, display names and usernames, LDAP DNs, OIDC subjects,
+  User-Agents, repository URLs (a URL keeps its scheme and host; the path, which names users, orgs and
+  repositories, goes), git authors, environment, template and other names users choose, home directories
+  (`/home/<user>` becomes `/home/~`), and the argv, env and output of commands. Fields with those names are
+  removed. Names that appear in free text, such as an error message echoing an invalid name, are caught by
+  registration: the broker registers the caller's id, name and email at sign-in, the names in the request
+  path and body, and the User-Agent (only once signed in, so unauthenticated requests cannot crowd the
+  bounded registries).
+- *User and org ids* are pseudonyms: HMAC-SHA256 with the deployment's telemetry key, cut to 16 hex
+  characters, so one user's requests still correlate. The key is `telemetry.hashKey`, or derived from the
+  encryption key with a fixed label; it is never logged. The gateway has no encryption key, so it derives
+  one from the gateway secret unless it is given the same `telemetry.hashKey`, which it needs for its
+  pseudonyms to match the broker's.
+- *IP addresses* are only ever hashed, with a key derived from the telemetry key and the UTC date, so an
+  address cannot be followed from one day to the next. A raw address is never logged, at any level.
+- *Paths* are logged and traced as route templates (`/v1/templates/{id}`), never raw.
+- *Metric labels* pass an allowlist of keys with short, bounded values (route template, method, status
+  class, error code, provider, state, verb, step, result, kind); a user, org, environment id, address or
+  name can never become a label. A user-defined provider is `user:<kind>` in logs and spans and `user` in
+  metrics, since users name those.
+
+The leak test (`apps/broker/src/leak.test.ts`) pushes known secrets and personal data through every path
+and asserts none comes out; each phase adds its own paths to it.
+
+**Traces** are OpenTelemetry spans, exported over OTLP/HTTP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set;
+otherwise no tracer is registered and spans cost nothing. W3C context is always propagated, so a caller's
+`traceparent` passes through a process that does not export:
+
+| Hop | Carrier |
+| --- | --- |
+| Client to broker, client to gateway | `traceparent` / `tracestate` headers |
+| Broker to a CLI provider | `TRACEPARENT` / `TRACESTATE` env vars (never inherited from the broker's own env) |
+| Broker to an HTTP provider | headers |
+| Provider to the environment | `telemetry` in create and start, written to inputs.json with the provider's own span as the parent |
+| Gateway to the app | `traceparent` header (the gateway's span) |
+
+Spans: every API request (with a request id, also returned as `x-request-id`), each Postgres query and
+transaction (placeholders only, never values), each provider call on both sides, resolving a spec and checking
+policy (`resolve spec`, `check policy`), each bootstrap step, each gateway request and WebSocket upgrade (until the tunnel
+is up or refused, with the verdict), snapshot uploads, restores and store operations, every zone verb, and
+each reaper, recovery, retention and forge-refresh pass. Environments send their spans to
+`telemetry.environmentEndpoint`, which must be reachable from inside them; unset, bootstrap exports nothing.
+
+**Metrics** are served as Prometheus text at `GET /metrics` on the broker and on the gateway, and pushed
+over OTLP when the endpoint is set. `telemetry.metricsTokenEnv` names a bearer token /metrics then
+requires. The broker: `hangar_http_request_duration_seconds` (route, method, status class, code),
+`hangar_provider_request_duration_seconds` (provider, verb, code), `hangar_environments` and `hangar_zones`
+(read from Postgres at each scrape, so every replica reports the same totals; take the max),
+`hangar_environment_ready_seconds` (create or start until first seen ready), `hangar_recovery_attempts_total`
+(problem, result), `hangar_reaper_actions_total`, `hangar_snapshot_size_bytes`,
+`hangar_snapshot_store_duration_seconds` and `hangar_zone_approval_wait_seconds`. The gateway:
+`hangar_gateway_request_duration_seconds` (kind, outcome), `hangar_gateway_websockets` and
+`hangar_gateway_proxied_bytes_total` (direction). Environments: `hangar_bootstrap_step_duration_seconds`
+(step, result), over OTLP. [`deploy/observability`](../deploy/observability) has a Grafana dashboard and
+Prometheus alert rules for these.
+
+**Health.** `/healthz` says the process is up. `/readyz` says this replica can serve: Postgres answers, its
+encryption key still decrypts the database's key check, and the snapshot store takes a write when policy
+enables snapshots. It answers 503 with each check's result and error otherwise.
+
+**Audit** is not telemetry. It is the operator's record of who did what, so its entries keep real user ids,
+and it is written only to the sinks `audit.sinks` lists (a JSONL file, an HTTP receiver, OTLP log records),
+none by default. It never passes through the logger or the trace pipeline, and telemetry never carries its
+entries. Secrets are removed from it all the same.

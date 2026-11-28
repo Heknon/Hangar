@@ -67,6 +67,16 @@ runtimes:
   - { name: agents, version: 0.1.0, kind: none }
   - { name: t3-server, version: 0.1.13, kind: ws }
   - { name: sshd, version: 0.1.0, kind: ssh }
+# The audit trail (who did what, with real user ids) goes only where you list it. Also: { kind: http, url, tokenEnv }
+# and { kind: otlp, endpoint }.
+audit:
+  sinks: [{ kind: file }] # <dataDir>/audit.jsonl
+# Logs are JSON lines on stderr. Traces and metrics go to OTEL_EXPORTER_OTLP_ENDPOINT when it is set (nothing is
+# sent otherwise); GET /metrics serves Prometheus. Telemetry carries pseudonyms, never names, emails or addresses.
+# telemetry:
+#   environmentEndpoint: http://172.17.0.1:4318 # where environments send their bootstrap traces
+#   hashKey: "…"                                  # the pseudonym key; default: derived from the encryption key
+#   metricsTokenEnv: HANGAR_METRICS_TOKEN         # a bearer token GET /metrics then requires
 templates: ./templates
 policy: ./policy.yaml
 gatewaySecret: "local-gateway-secret-change-me"
