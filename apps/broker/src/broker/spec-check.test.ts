@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { Environment, SpecCheckResponse, VerbRequest } from "@hangar/protocol";
+import { HangarError, type Environment, type SpecCheckResponse, type VerbRequest } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
@@ -67,5 +67,16 @@ describe("checking a spec against the environment contract", () => {
     // The environment is told its name and the Hangar URL it reaches; the provider adds the region it picked.
     expect(create.context).toEqual({ name: "my-app", url: "https://hangar.test" });
     expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.placement).toEqual({ region: "eu-de", arch: "amd64", capacity: "on-demand" });
+  });
+
+  it("says plainly when it cannot ask a provider, without the provider's own error", async () => {
+    const t = await setup();
+    t.us.call = async () => {
+      throw new HangarError("backend_unavailable", "dial tcp 10.0.0.7:443: secret-host.internal refused");
+    };
+    const { body } = await t.alice<SpecCheckResponse>("POST", "/v1/specs:check", hangar({}));
+    const us = body.providers.find((p) => p.provider === "us")!;
+    expect(us).toMatchObject({ ok: false, error: expect.stringContaining("could not reach this provider") });
+    expect(JSON.stringify(body)).not.toContain("secret-host");
   });
 });

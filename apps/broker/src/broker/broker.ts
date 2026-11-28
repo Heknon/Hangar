@@ -588,7 +588,9 @@ export class Broker {
             try {
               capabilities = await this.providers.capabilities(target.client);
             } catch (cause) {
-              return { ...base, ok: false, unsupported: [], error: HangarError.wrap(cause).message };
+              // The provider's own error text is the operator's business (hosts, credentials): logged, not returned.
+              this.logger.warn("Spec check could not ask a provider for its capabilities", { error: cause });
+              return { ...base, ok: false, unsupported: [], error: "Hangar could not reach this provider to ask what it can run. Try again shortly, or pick another provider." };
             }
             const unsupported = unmetFields(spec!, capabilities, target.name);
             return { ...base, ok: unsupported.length === 0, unsupported, ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }) };
