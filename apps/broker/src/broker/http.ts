@@ -304,7 +304,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (req.method === "OPTIONS") {
         res.writeHead(204, {
           "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-          "access-control-allow-headers": "authorization, content-type",
+          // Clients add their own headers (tracing such as traceparent); with bearer-only auth, echoing them is safe.
+          "access-control-allow-headers": typeof req.headers["access-control-request-headers"] === "string" ? req.headers["access-control-request-headers"] : "authorization, content-type",
           "access-control-max-age": "600",
         });
         res.end();

@@ -138,6 +138,12 @@ describe("broker over HTTP", () => {
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
     expect(preflight.headers.get("access-control-allow-headers")).toContain("authorization");
+    // Harnesses add tracing headers (T3 Code's client sends traceparent); the preflight allows what is asked.
+    const traced = await fetch(`${t.url}/.well-known/hangar`, {
+      method: "OPTIONS",
+      headers: { origin: "https://app.example", "access-control-request-method": "GET", "access-control-request-headers": "traceparent, b3" },
+    });
+    expect(traced.headers.get("access-control-allow-headers")).toBe("traceparent, b3");
     const list = await fetch(`${t.url}/v1/environments`, { headers: { origin: "https://app.example", authorization: "Bearer nope-nope-nope-nope" } });
     expect(list.status).toBe(401);
     expect(list.headers.get("access-control-allow-origin")).toBe("*");
