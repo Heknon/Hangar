@@ -166,7 +166,13 @@ async function closeMatches(ecosystem: Ecosystem, client: ArtifactoryClient, rep
     .map(({ candidate }) => candidate);
 }
 
-function commandsFor(ecosystem: Ecosystem, ctx: FindContext, repo: string, isDefault: boolean, name: string, version: string | undefined): { commands: string[]; note?: string } {
+/** The tag to suggest when none was asked for: `latest` only if it exists, else the newest-looking tag. */
+export function suggestedTag(tags: readonly string[]): string {
+  if (tags.includes("latest")) return "latest";
+  return [...tags].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1) ?? "latest";
+}
+
+function commandsFor(ecosystem: Ecosystem, ctx: FindContext, repo: string, isDefault: boolean, name: string, version: string | undefined, available: readonly string[]): { commands: string[]; note?: string } {
   const url = ctx.config.url;
   const sudo = ctx.config.osPackages.sudo;
   const osNote = ctx.config.osPackages.state === "allowed" ? undefined : `OS packages ${ctx.config.osPackages.reason}`;
@@ -182,7 +188,7 @@ function commandsFor(ecosystem: Ecosystem, ctx: FindContext, repo: string, isDef
       return { commands: [isDefault ? `npm install ${spec}` : `npm install ${spec} --registry ${npmRegistry(url, repo)}`] };
     }
     case "docker":
-      return { commands: [`docker pull ${registryOf(ctx.config)}/${repo}/${name}:${version ?? "latest"}`] };
+      return { commands: [`docker pull ${registryOf(ctx.config)}/${repo}/${name}:${version ?? suggestedTag(available)}`] };
     case "apt": {
       const command = `${sudo}apt-get install ${version ? `${name}=${version}` : name}`;
       if (isDefault) return { commands: [command], ...(osNote ? { note: osNote } : {}) };
@@ -257,7 +263,7 @@ export async function findPackage(ctx: FindContext, ecosystem: Ecosystem, name: 
     if (found.status !== "found") continue;
     const matches = version ? found.versions.includes(version) || found.versions.some((v) => v.startsWith(`${version}-`)) : true;
     if (!matches) continue;
-    const { commands, note } = commandsFor(ecosystem, ctx, repo, isDefault, name, version);
+    const { commands, note } = commandsFor(ecosystem, ctx, repo, isDefault, name, version, found.versions);
     result.found.push({ repo, type: types.get(repo) ?? (isDefault ? "DEFAULT" : ""), default: isDefault, versions: keepVersions(found.versions, version), commands, ...(note ? { note } : {}) });
   }
 

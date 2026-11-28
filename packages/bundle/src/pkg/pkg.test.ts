@@ -368,3 +368,12 @@ describe("hangar-pkg mcp", () => {
     await new Promise((resolve) => child.on("exit", resolve));
   });
 });
+
+describe("suggestedTag", () => {
+  it("suggests latest only when that tag exists, else the newest tag", async () => {
+    const { suggestedTag } = await import("./find.ts");
+    expect(suggestedTag(["1.0", "latest"])).toBe("latest");
+    expect(suggestedTag(["2.1", "2.10", "2.9"])).toBe("2.10");
+    expect(suggestedTag(["1.36"])).toBe("1.36");
+  });
+});
