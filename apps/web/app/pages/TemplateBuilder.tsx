@@ -223,7 +223,7 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
             value: "json",
             label: (
               <>
-                devcontainer.json {problem && <span className="dot tone-bad" aria-label="has a problem" />}
+                JSON {problem && <span className="dot tone-bad" aria-label="has a problem" />}
               </>
             ),
           },

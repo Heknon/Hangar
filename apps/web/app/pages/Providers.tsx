@@ -88,10 +88,12 @@ export function ProvidersPage() {
                 <th scope="col" className="hide-md">
                   Namespace
                 </th>
-                <th scope="col" className="hide-sm num">
+                <th scope="col" className="hide-xl num">
                   Environments
                 </th>
-                <th scope="col">Last test</th>
+                <th scope="col" className="hide-sm">
+                  Last test
+                </th>
                 <th scope="col">
                   <span className="sr-only">Actions</span>
                 </th>
@@ -112,13 +114,16 @@ export function ProvidersPage() {
                       {p.scope === "shared" ? "Shared by your operator" : p.description ?? p.apiServer ?? ""}
                       {p.scope === "shared" && p.description ? ` · ${p.description}` : ""}
                     </div>
+                    <div className="show-sm cell-sub">
+                      <TestSummary test={p.lastTest} now={now} />
+                    </div>
                   </td>
                   <td className="hide-sm nowrap">
                     <KindBadge kind={p.kind} />
                   </td>
                   <td className="hide-md mono small nowrap">{p.kind === "operator" ? <span className="muted">—</span> : p.namespace}</td>
-                  <td className="hide-sm num">{p.environments}</td>
-                  <td>
+                  <td className="hide-xl num">{p.environments}</td>
+                  <td className="hide-sm">
                     <TestSummary test={p.lastTest} now={now} />
                   </td>
                   <td className="row-actions">

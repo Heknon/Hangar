@@ -823,6 +823,7 @@ li code,
 }
 
 .table-wrap {
+  position: relative;
   overflow-x: auto;
   margin: 0 -10px;
 }
@@ -903,10 +904,11 @@ a.cell-main:hover {
   font-size: 12.5px;
   margin-top: 3px;
   color: var(--bad);
-  max-width: 44ch;
+  max-width: 40ch;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 .env-failure .mono {
   color: var(--text-2);
@@ -2465,7 +2467,16 @@ a.cell-main:hover {
   }
 }
 
+.only-xl {
+  display: none;
+}
 @media (max-width: 1180px) {
+  .hide-xl {
+    display: none;
+  }
+  .only-xl {
+    display: inline;
+  }
   .builder-viewswitch {
     display: inline-flex;
   }

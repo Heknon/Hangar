@@ -174,15 +174,12 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
                   State
                 </th>
                 <th scope="col" className="hide-sm">
-                  Template
-                </th>
-                <th scope="col" className="hide-md">
-                  Provider
+                  Template and provider
                 </th>
                 <th scope="col" className="hide-lg">
                   Created
                 </th>
-                <th scope="col" className="hide-sm">
+                <th scope="col" className="hide-xl">
                   Last active
                 </th>
                 <th scope="col">
@@ -219,12 +216,17 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
                     <StateBadge state={env.state} phase={env.phase} /> <HealthBadges env={env} code={false} />
                     <EnvProblem env={env} />
                   </td>
-                  <td className="hide-sm nowrap">{env.template ? <span className="mono small">{env.template}</span> : <span className="muted">—</span>}</td>
-                  <td className="hide-md nowrap">{env.provider}</td>
+                  <td className="hide-sm nowrap">
+                    {env.template ? <span className="mono small">{env.template}</span> : <span className="muted">no template</span>}
+                    <div className="cell-sub">
+                      {env.provider}
+                      <span className="only-xl"> · active {relativeTime(env.lastActiveAt, now)}</span>
+                    </div>
+                  </td>
                   <td className="hide-lg nowrap" title={absoluteTime(env.createdAt)}>
                     {relativeTime(env.createdAt, now)}
                   </td>
-                  <td className="hide-sm nowrap" title={`Last active ${absoluteTime(env.lastActiveAt)}; created ${absoluteTime(env.createdAt)}`}>
+                  <td className="hide-xl nowrap" title={`Last active ${absoluteTime(env.lastActiveAt)}; created ${absoluteTime(env.createdAt)}`}>
                     {relativeTime(env.lastActiveAt, now)}
                   </td>
                   <td className="row-actions">
