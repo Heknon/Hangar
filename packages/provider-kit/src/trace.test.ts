@@ -1,4 +1,7 @@
+import { mkdtempSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HangarError } from "@hangar/protocol";
 import { memoryTracing, type MemoryTracing } from "@hangar/telemetry/testing";
@@ -59,5 +62,19 @@ describe("trace context across provider transports", () => {
     const [handler, call] = tracing.spans();
     expect(handler!.name).toBe("stub status");
     expect(handler!.parentSpanContext?.spanId).toBe(call!.spanContext().spanId);
+  });
+
+  it("answers a CLI verb at once when the collector does not answer: the provider flushes for at most a second, after it has replied", async () => {
+    const bin = join(import.meta.dirname, "..", "..", "..", "providers", "memory", "src", "bin.ts");
+    const env = { ...process.env, HANGAR_MEMORY_STATE: join(mkdtempSync(join(tmpdir(), "hangar-trace-")), "state.json") };
+    const time = async (extra: Record<string, string>) => {
+      const started = performance.now();
+      await withSpan("api", {}, () => cliClient([process.execPath, bin], { env: { ...env, ...extra } }).call("capabilities", {}));
+      return performance.now() - started;
+    };
+    const baseline = await time({});
+    // A blackholed address: connections hang rather than fail.
+    const blackholed = await time({ OTEL_EXPORTER_OTLP_ENDPOINT: "http://10.255.255.1:4318" });
+    expect(blackholed - baseline).toBeLessThan(1600);
   });
 });

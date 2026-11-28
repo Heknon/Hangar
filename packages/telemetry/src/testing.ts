@@ -3,8 +3,10 @@ import type { AddressInfo } from "node:net";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace-base";
 import { createLogger, type Logger } from "./logger.ts";
 
+import { registerTracing } from "./tracing-sdk.ts";
+import type { Tracing } from "./tracing.ts";
+
 export type { ReadableSpan };
-import { initTracing, type Tracing } from "./tracing.ts";
 
 /**
  * The leak tests' fixtures. Every phase that adds a log line, span attribute, metric, error or API
@@ -90,7 +92,7 @@ export interface MemoryTracing extends Tracing {
 /** Tracing into memory, through the same scrubbing exporter as production. Shut it down after the test. */
 export function memoryTracing(service = "hangar-test"): MemoryTracing {
   const exporter = new InMemorySpanExporter();
-  const tracing = initTracing({ service, exporter });
+  const tracing = registerTracing({ service }, undefined, exporter);
   const spans = () => exporter.getFinishedSpans();
   return {
     ...tracing,

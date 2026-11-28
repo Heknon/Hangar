@@ -106,7 +106,7 @@ async function main(): Promise<void> {
 
   // Spans and the step metric go only where inputs say, never to an endpoint the image's own env names.
   const endpoint = inputs.telemetry?.otlpEndpoint;
-  tracing = initTracing({ service: "hangar-bundle", endpoint, env: {} });
+  tracing = await initTracing({ service: "hangar-bundle", endpoint, env: {}, headers: {}, exportTimeoutMs: 1000 });
   metrics = endpoint ? createMetrics({ service: "hangar-bundle", prometheus: false, otlpEndpoint: endpoint, env: {} }) : undefined;
   const stepDuration = metrics?.histogram("hangar_bootstrap_step_duration_seconds", "How long each bootstrap step took", { unit: "s", buckets: SECONDS_BUCKETS });
   const flush = () => Promise.all([tracing?.flush().catch(() => undefined), metrics?.flush().catch(() => undefined)]);

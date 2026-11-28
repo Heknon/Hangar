@@ -16,7 +16,7 @@ if ((command !== "serve" && command !== "gateway") || !configPath) {
 
 const service = command === "serve" ? "hangar-broker" : "hangar-gateway";
 // Exports only when OTEL_EXPORTER_OTLP_ENDPOINT is set; otherwise tracing does nothing.
-const tracing = initTracing({ service });
+const tracing = await initTracing({ service });
 const running =
   command === "serve" ? await startBroker(loadBrokerConfig(configPath)) : await startGateway(loadGatewayConfig(configPath));
 createLogger({ service }).info("Listening", { url: running.url });

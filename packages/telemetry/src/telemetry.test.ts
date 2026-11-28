@@ -6,7 +6,7 @@ import { createLogger } from "./logger.ts";
 import { createMetrics } from "./metrics.ts";
 import { forgetRegistered, pseudonym, registerPersonal } from "./redact.ts";
 import { findLeaks, LEAK_PERSONAL, LEAK_SECRETS, memoryTracing } from "./testing.ts";
-import { carrierEnv, carrierFromEnv, contextFromCarrier, currentCarrier, initTracing, trace, withSpan } from "./tracing.ts";
+import { carrierEnv, carrierFromEnv, contextFromCarrier, currentCarrier, initTracing, linkTo, trace, withoutTracing, withSpan } from "./tracing.ts";
 
 afterEach(() => forgetRegistered());
 
@@ -66,7 +66,7 @@ describe("logger", () => {
 
 describe("tracing", () => {
   it("does nothing without an endpoint: no provider, non-recording spans, nothing to propagate", async () => {
-    const tracing = initTracing({ service: "hangar-test", env: {} });
+    const tracing = await initTracing({ service: "hangar-test", env: {} });
     expect(tracing.enabled).toBe(false);
     let recording = true;
     await withSpan("idle", {}, (span) => {
@@ -83,16 +83,50 @@ describe("tracing", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {
-      const off = initTracing({ service: "hangar-test", env: {} });
+      const off = await initTracing({ service: "hangar-test", env: {} });
       await withSpan("idle", {}, () => undefined);
       await off.flush();
       expect(paths).toEqual([]);
-      const on = initTracing({ service: "hangar-test", env: { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint } });
+      const on = await initTracing({ service: "hangar-test", env: { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint } });
       await withSpan("busy", {}, () => undefined);
       await on.shutdown();
       expect(paths).toEqual(["/v1/traces"]);
     } finally {
       server.close();
+    }
+  });
+
+  it("turns itself off, never failing its caller, on a bad endpoint", async () => {
+    for (const endpoint of ["not a url", "ftp://collector.internal"]) expect((await initTracing({ service: "hangar-test", env: { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint } })).enabled).toBe(false);
+  });
+
+  it("gives up flushing to an unreachable collector after the cap", async () => {
+    const tracing = await initTracing({ service: "hangar-test", endpoint: "http://10.255.255.1:4318", exportTimeoutMs: 30_000 });
+    await withSpan("lost", {}, () => undefined);
+    const started = performance.now();
+    await tracing.shutdown(300);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it("records nothing under withoutTracing", async () => {
+    const tracing = memoryTracing();
+    try {
+      await withSpan("outer", {}, () => withoutTracing(() => withSpan("inner", {}, () => undefined)));
+      expect(tracing.spans().map((span) => span.name)).toEqual(["outer"]);
+    } finally {
+      await tracing.shutdown();
+    }
+  });
+
+  it("links a span to an earlier trace without making it the parent", async () => {
+    const tracing = memoryTracing();
+    try {
+      await withSpan("again", { links: linkTo({ traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" }) }, () => undefined);
+      const [span] = tracing.spans();
+      expect(span!.parentSpanContext).toBeUndefined();
+      expect(span!.links[0]!.context.traceId).toBe("0af7651916cd43dd8448eb211c80319c");
+    } finally {
+      await tracing.shutdown();
     }
   });
 
@@ -117,7 +151,6 @@ describe("tracing", () => {
   it("scrubs span names, attributes, events and status messages on export", async () => {
     const tracing = memoryTracing();
     try {
-      registerPersonal(LEAK_PERSONAL.username);
       await withSpan(`clone ${LEAK_PERSONAL.repoUrl}`, { attributes: { "hangar.user_id": LEAK_PERSONAL.username, "url.full": LEAK_PERSONAL.repoUrl, "client.address": LEAK_PERSONAL.ipv4, note: `token ${LEAK_SECRETS.githubToken}` } }, (span) => {
         span.addEvent("progress", { path: LEAK_PERSONAL.homePath, secret: LEAK_SECRETS.secretValue });
         throw new Error(`denied for ${LEAK_PERSONAL.email} (${LEAK_SECRETS.personalToken})`);

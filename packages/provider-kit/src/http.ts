@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import { HangarError, type Status } from "@hangar/protocol";
-import { context, contextFromCarrier } from "@hangar/telemetry";
+import { context, contextFromCarrier, initTracing } from "@hangar/telemetry";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
 
 export interface HttpProviderOptions {
@@ -85,8 +85,11 @@ function streamEvents(provider: Provider, envId: string, req: IncomingMessage, r
   void tick();
 }
 
-export function serveProvider(provider: Provider, port: number, options: HttpProviderOptions = {}, host = "127.0.0.1"): Promise<Server> {
+/** Serves a provider over HTTP. It exports spans when OTEL_EXPORTER_OTLP_ENDPOINT is set, like the CLI transport. */
+export async function serveProvider(provider: Provider, port: number, options: HttpProviderOptions = {}, host = "127.0.0.1"): Promise<Server> {
+  const tracing = await initTracing({ service: `hangar-provider-${provider.name}` });
   const handler = createProviderHandler(provider, options);
   const server = createServer((req, res) => void handler(req, res));
+  server.once("close", () => void tracing.shutdown(1000));
   return new Promise((resolve) => server.listen(port, host, () => resolve(server)));
 }
