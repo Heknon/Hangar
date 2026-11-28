@@ -1,5 +1,6 @@
 # Prometheus alert rules for Hangar. Load with `rule_files:`; jobs are expected to be named
-# hangar-broker and hangar-gateway (scraping GET /metrics on each). Thresholds are starting points.
+# hangar-broker and hangar-gateway, scraping GET /metrics on each one's metrics listener
+# (telemetry.metrics.listen, off by default). Thresholds are starting points.
 groups:
   - name: hangar-availability
     rules:
@@ -121,3 +122,13 @@ groups:
         annotations:
           summary: "Zone requests expired with no approver answering"
           description: "Check the policy's approvers for the rules involved; the agents asked and were told no by silence."
+
+  - name: hangar-audit
+    rules:
+      - alert: HangarAuditEntriesDropped
+        expr: sum by (job) (increase(hangar_audit_dropped_total[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The audit HTTP sink dropped entries because its receiver could not keep up"
+          description: "The receiver is down or slow; the dropped entries are only in the other sinks. Check the receiver and audit.sinks."

@@ -19,15 +19,22 @@ describe("deploy/observability", () => {
   });
 });
 
+const LISTEN = { telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 } } } };
+
 describe("GET /metrics", () => {
-  it("serves request, provider and environment metrics with bounded labels only", async () => {
-    const t = await testBroker({ providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) } });
+  it("serves request, provider and environment metrics with bounded labels only, on its own listener", async () => {
+    const t = await testBroker({ providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, config: LISTEN });
     try {
       const alice = t.as(TOKENS.alice);
       const created = await alice<{ envId: string }>("POST", "/v1/environments", { template: "default" });
       await alice("GET", `/v1/environments/${created.body.envId}`);
       await alice("GET", "/v1/templates/no-such-template");
-      const text = await (await fetch(`${t.url}/metrics`)).text();
+      for (let i = 0; i < 20; i++) await alice("GET", `/v1/no/such/route/${i}`);
+      await t.broker.metrics.refresh();
+      expect((await fetch(`${t.url}/metrics`)).status).not.toBe(200);
+      const text = await (await fetch(`${t.metricsUrl}/metrics`)).text();
+      expect(text).toMatch(/hangar_http_request_duration_seconds_count\{route="unmatched",method="GET",status_class="4xx",code="not_found"\} 20/);
+      expect(text).not.toContain("/v1/no/such");
       expect(text).toMatch(/hangar_http_request_duration_seconds_count\{route="\/v1\/environments",method="POST",status_class="2xx",code="ok"\} 1/);
       expect(text).toMatch(/hangar_http_request_duration_seconds_count\{route="\/v1\/templates\/\{id\}",method="GET",status_class="4xx",code="not_found"\} 1/);
       expect(text).toMatch(/hangar_provider_request_duration_seconds_count\{provider="local",verb="create",code="ok"\} 1/);
@@ -39,12 +46,12 @@ describe("GET /metrics", () => {
     }
   });
 
-  it("asks for the bearer token named by telemetry.metricsTokenEnv when it is set", async () => {
+  it("asks for the bearer token named by telemetry.metrics.tokenEnv when it is set", async () => {
     const token = "metrics-token-0123456789";
-    const t = await testBroker({ env: { HANGAR_METRICS_TOKEN: token }, config: { telemetry: { metricsTokenEnv: "HANGAR_METRICS_TOKEN" } } });
+    const t = await testBroker({ env: { HANGAR_METRICS_TOKEN: token }, config: { telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 }, tokenEnv: "HANGAR_METRICS_TOKEN" } } } });
     try {
-      expect((await fetch(`${t.url}/metrics`)).status).toBe(401);
-      expect((await fetch(`${t.url}/metrics`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+      expect((await fetch(`${t.metricsUrl}/metrics`)).status).toBe(401);
+      expect((await fetch(`${t.metricsUrl}/metrics`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
     } finally {
       await t.close();
     }

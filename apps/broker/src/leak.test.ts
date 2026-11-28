@@ -84,7 +84,7 @@ function start(db: Db) {
   return startBroker(
     testConfig(join(dir, "data"), {
       auth: { tokens: { [TOKEN]: { user: username, name: displayName } } },
-      telemetry: { environmentEndpoint: "http://otel.internal:4318" },
+      telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
       snapshots: { store: { kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "snapshots" } },
       providers: {
         leaky: {
@@ -145,7 +145,8 @@ beforeAll(async () => {
   broker = await start(db);
   await call("after-restart-provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes" } });
   await call("after-restart-template", "GET", `/v1/templates/${username}`);
-  metricsText = await (await fetch(`${broker.url}/metrics`)).text();
+  await broker.broker.metrics.refresh();
+  metricsText = await (await fetch(`${broker.metricsUrl}/metrics`)).text();
 
   // The gateway, as its own process: a token in the query (it becomes a cookie), a rejected one, an upgrade to a runtime that is down.
   const port = await freePort();

@@ -22,7 +22,7 @@ import {
   type Problem,
   type ProblemCode,
   type Readiness,
-  type ReadinessCheck,
+  type ReadinessState,
   type Recovery,
   type ResolvedSpec,
   type RuntimeRequest,
@@ -53,7 +53,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
-import { addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
+import { addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -155,7 +155,9 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   const encryptionKey = loadEncryptionKey(config.encryptionKey, config.dataDir);
   const box = secretBox(encryptionKey);
   setTelemetryKey(config.telemetry.hashKey ?? deriveTelemetryKey(encryptionKey));
-  registerConfiguredSecrets(config, options.env ?? process.env);
+  const env = options.env ?? process.env;
+  registerConfiguredSecrets(config, env);
+  metricsToken(config.telemetry.metrics.tokenEnv, env);
   let db = options.db;
   if (!db) {
     if (!config.database.url) throw new Error("the broker needs a Postgres database: set database.url or HANGAR_DATABASE_URL");
@@ -186,10 +188,24 @@ function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv)
   for (const forge of config.forges) registerSecret(forge.oauth?.clientSecret ?? fromEnv(forge.oauth?.clientSecretEnv));
   const store = config.snapshots.store;
   if (store.kind === "s3") for (const name of [store.secretAccessKeyEnv, store.sessionTokenEnv]) registerSecret(fromEnv(name));
-  registerSecret(fromEnv(config.telemetry.metricsTokenEnv));
+  registerSecret(fromEnv(config.telemetry.metrics.tokenEnv));
   for (const sink of config.audit.sinks) if (sink.kind === "http") registerSecret(fromEnv(sink.tokenEnv));
   if (config.database.url && URL.canParse(config.database.url)) registerSecret(decodeURIComponent(new URL(config.database.url).password) || undefined);
 }
+
+/** The bearer token `tokenEnv` names; a setting that names an empty variable is refused at startup rather than leaving /metrics open. */
+export function metricsToken(tokenEnv: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  if (!tokenEnv) return undefined;
+  const token = env[tokenEnv];
+  if (!token) throw new Error(`telemetry.metrics.tokenEnv names ${tokenEnv}, but ${tokenEnv} is empty: set it, or remove tokenEnv to serve /metrics without a token`);
+  return token;
+}
+
+/** How long /readyz reuses its last answer, and how long each check may take. */
+const READINESS_CACHE_MS = 5000;
+const READINESS_TIMEOUT_MS = 1000;
+/** How often the gauges that count rows in Postgres are refreshed. */
+const GAUGE_REFRESH_MS = 30_000;
 
 const GIT_SECRET = "hangar-git";
 
@@ -217,7 +233,8 @@ export class Broker {
   readonly logger: Logger;
   readonly metrics: BrokerMetrics;
   /** Creates and starts waiting to be seen ready, for hangar_environment_ready_seconds. Per replica, bounded. */
-  readonly #awaitingReady = new Map<string, { at: number; start: "create" | "start"; provider: string }>();
+  #readiness: { at: number; answer: Promise<Readiness> } | undefined;
+  readonly #gaugeTimer: NodeJS.Timeout;
 
   constructor(options: BrokerOptions, store: Store, signer: Signer) {
     const { config } = options;
@@ -249,7 +266,7 @@ export class Broker {
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
     this.snapshots = new Snapshots({
       store,
-      objects: traceMethods(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch), "snapshot-store", ["put", "get", "delete", "check"]),
+      objects: traceMethods(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch), "snapshot-store", ["put", "get", "delete"]),
       policy: this.policy,
       now: this.#now,
       envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
@@ -282,6 +299,13 @@ export class Broker {
     traceMethods(this.forges, "forges", ["refreshDue"]);
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune"]);
 
+    // Gauges that count rows are read from a cache refreshed in the background, so a scrape never waits on Postgres.
+    void this.metrics.refresh().catch(() => undefined);
+    this.#gaugeTimer = setInterval(() => void this.metrics.refresh().catch(() => undefined), GAUGE_REFRESH_MS);
+    this.#gaugeTimer.unref();
+    if (this.snapshots.enabled) void this.snapshots.prepare().catch(() => undefined);
+    if (!config.audit.sinks.length && !options.audit) this.logger.warn("No audit sink is configured, so the audit trail is not written; add one under audit.sinks");
+
     const upload = this.snapshots.upload.bind(this.snapshots);
     this.snapshots.upload = async (authorization, reason, body) => {
       const started = performance.now();
@@ -298,9 +322,9 @@ export class Broker {
     };
   }
 
-  /** The broker's environment variables (`env:` secrets, tokens named by `*Env` settings). */
-  get env(): NodeJS.ProcessEnv {
-    return this.#env;
+  /** The bearer token for /metrics and /readyz details, when `telemetry.metrics.tokenEnv` names one. */
+  get metricsToken(): string | undefined {
+    return metricsToken(this.config.telemetry.metrics.tokenEnv, this.#env);
   }
 
   get issuer(): string {
@@ -313,6 +337,7 @@ export class Broker {
   }
 
   async close(): Promise<void> {
+    clearInterval(this.#gaugeTimer);
     await this.metrics.metrics.shutdown().catch(() => undefined);
     await this.#closeAudit();
     await this.store.close();
@@ -320,16 +345,25 @@ export class Broker {
 
   /**
    * GET /readyz: Postgres answers, this replica's encryption key matches the database, and the snapshot
-   * store (when policy enables snapshots) can be written. Each check has a few seconds; errors say which
-   * setting to look at, without secrets.
+   * store answers a read (when policy enables snapshots). Each check has one second and is abandoned after
+   * it; one answer serves every caller for five seconds. A failing snapshot store makes the broker unready
+   * only with `readiness.snapshotStore: require`.
    */
-  async readiness(timeoutMs = 3000): Promise<Readiness> {
-    const run = async (check: () => Promise<unknown>, skip = false): Promise<ReadinessCheck> => {
-      if (skip) return { ok: true, ms: 0, skipped: true };
+  readiness(): Promise<Readiness> {
+    const cached = this.#readiness;
+    if (cached && this.#now() - cached.at < READINESS_CACHE_MS) return cached.answer;
+    const answer = this.#checkReadiness().catch(() => this.#readiness?.answer ?? Promise.reject(new Error("readiness failed")));
+    this.#readiness = { at: this.#now(), answer };
+    return answer;
+  }
+
+  async #checkReadiness(): Promise<Readiness> {
+    const timeoutMs = READINESS_TIMEOUT_MS;
+    const run = async (check: (timeoutMs: number) => Promise<unknown>): Promise<{ ok: boolean; ms: number; error?: string }> => {
       const started = performance.now();
       let timer: NodeJS.Timeout | undefined;
       try {
-        await Promise.race([check(), new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs)))]);
+        await Promise.race([check(timeoutMs), new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs)))]);
         return { ok: true, ms: Math.round(performance.now() - started) };
       } catch (error) {
         return { ok: false, ms: Math.round(performance.now() - started), error: redactSecrets(error instanceof Error ? error.message : String(error)) };
@@ -337,21 +371,20 @@ export class Broker {
         clearTimeout(timer);
       }
     };
+    const snapshotsOn = this.snapshots.enabled;
     const [postgres, encryptionKey, snapshotStore] = await Promise.all([
-      run(() => this.store.db.query("select 1")),
-      run(() => this.store.checkKey()),
-      run(() => this.snapshots.check(), !this.snapshots.enabled),
+      run((ms) => this.store.ping(ms)),
+      run((ms) => this.store.checkKey(ms)),
+      snapshotsOn ? run((ms) => this.snapshots.check(ms)) : Promise.resolve(undefined),
     ]);
-    const checks = { postgres, encryptionKey, snapshotStore };
-    const ok = Object.values(checks).every((check) => check.ok);
-    if (!ok) this.logger.warn("Not ready: a readiness check failed", { failed_checks: Object.entries(checks).filter(([, check]) => !check.ok).map(([name]) => name), error: Object.entries(checks).filter(([, check]) => !check.ok).map(([name, check]) => `${name}: ${check.error}`).join("; ") });
-    return { ok, checks };
-  }
-
-  /** Remember a create or start until the environment is seen ready. */
-  #awaitReady(row: EnvRow, start: "create" | "start"): void {
-    if (this.#awaitingReady.size >= 10_000) this.#awaitingReady.delete(this.#awaitingReady.keys().next().value!);
-    this.#awaitingReady.set(row.envId, { at: this.#now(), start, provider: row.providerScope === "shared" ? row.provider : "user" });
+    const state = (check: { ok: boolean } | undefined): ReadinessState => (check === undefined ? "skipped" : check.ok ? "ok" : "failed");
+    const checks = { postgres: state(postgres), encryptionKey: state(encryptionKey), snapshotStore: state(snapshotStore) };
+    const required = [postgres, encryptionKey, ...(this.config.readiness.snapshotStore === "require" ? [snapshotStore] : [])];
+    const ready = required.every((check) => check === undefined || check.ok);
+    const details = Object.fromEntries(Object.entries({ postgres, encryptionKey, snapshotStore }).filter(([, check]) => check).map(([name, check]) => [name, { ms: check!.ms, ...(check!.error ? { error: check!.error } : {}) }]));
+    const failed = Object.entries(checks).filter(([, value]) => value === "failed");
+    if (failed.length) this.logger.warn("A readiness check failed", { failed_checks: failed.map(([name]) => name), error: failed.map(([name]) => `${name}: ${details[name]?.error}`).join("; ") });
+    return { ready, checks, details };
   }
 
   /** `auth.password` (beyond the contract's fields) tells clients that POST /v1/auth/login works. */
@@ -420,7 +453,6 @@ export class Broker {
       }
 
       const row = await this.#provision(user, { provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
-      this.#awaitReady(row, "create");
       // Before the environment reaches its restore step, which asks for this.
       if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
       await this.templates.countUse(layers);
@@ -500,6 +532,7 @@ export class Broker {
       ttl: lifecycle?.ttl,
     });
     if (access) await this.store.setEnvToken(created.envId, access.hash);
+    await this.store.awaitReady(created.envId, "create", at);
     return (await this.store.findByRequest(user.id, requestId))!;
   }
 
@@ -600,7 +633,7 @@ export class Broker {
       // A running environment keeps its inputs (start is a no-op there), so its credential must keep working.
       const live = await provider.call("status", { envId }).then((s) => s.state, () => row.state);
       const { state } = await provider.call("start", await this.#startRequest(row, !ACTIVE.has(live)));
-      if (!ACTIVE.has(live)) this.#awaitReady(row, "start");
+      if (!ACTIVE.has(live)) await this.store.awaitReady(envId, "start", new Date(this.#now()).toISOString());
       await this.store.setState(envId, state);
       await this.store.setDesired(envId, "running");
       await this.store.setRecovery(envId, undefined);
@@ -1252,10 +1285,10 @@ export class Broker {
   }
 
   async #observe(row: EnvRow, state: State): Promise<void> {
-    const waiting = this.#awaitingReady.get(row.envId);
-    if (waiting && (state === "ready" || state === "failed" || state === "deleted")) {
-      this.#awaitingReady.delete(row.envId);
-      if (state === "ready") this.metrics.readyTime.record((this.#now() - waiting.at) / 1000, { start: waiting.start, provider: waiting.provider });
+    // The create or start that is waiting is in the row, so whichever replica sees it ready records it, once.
+    if (row.readyWait && (state === "ready" || state === "failed" || state === "deleted")) {
+      const waiting = await this.store.takeReadyWait(row.envId);
+      if (waiting && state === "ready") this.metrics.readyTime.record((this.#now() - Date.parse(waiting.since)) / 1000, { start: waiting.start, provider: row.providerScope === "shared" ? row.provider : "user" });
     }
     if (state === row.state) return;
     if (state === "deleted") await this.store.markDeleted(row.envId, "system", "gone", new Date(this.#now()).toISOString());

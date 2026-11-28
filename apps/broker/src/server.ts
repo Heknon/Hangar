@@ -1,17 +1,43 @@
-import type { Server } from "node:http";
+import { timingSafeEqual } from "node:crypto";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { BrokerConfig, GatewayFileConfig } from "./config.ts";
-import { createBroker, type Broker, type BrokerOptions } from "./broker/broker.ts";
+import { createBroker, metricsToken, type Broker, type BrokerOptions } from "./broker/broker.ts";
 import { createBrokerServer, listen } from "./broker/http.ts";
 import { defaultUiDir, staticHandler } from "./broker/static.ts";
 import { createGateway, type Gateway } from "./gateway/gateway.ts";
 import { createLogger, registerSecret, setTelemetryKey, telemetryKeyConfigured, type Logger } from "@hangar/telemetry";
+import type { Metrics } from "@hangar/telemetry/metrics";
 
 export interface RunningBroker {
   broker: Broker;
   server: Server;
   url: string;
+  /** The metrics listener's URL, when `telemetry.metrics.listen` is set. */
+  metricsUrl?: string;
   close(): Promise<void>;
+}
+
+const bearerMatches = (header: string | undefined, token: string) => {
+  const presented = Buffer.from(header?.replace(/^Bearer\s+/i, "") ?? "");
+  const expected = Buffer.from(token);
+  return presented.length === expected.length && timingSafeEqual(presented, expected);
+};
+
+/** GET /metrics on a listener of its own, behind the bearer token when one is configured. */
+async function startMetricsListener(metrics: Metrics, listenAt: { host: string; port: number }, token: string | undefined): Promise<Server> {
+  const server = createServer((req, res) => {
+    if (token && !bearerMatches(req.headers.authorization, token)) {
+      res.writeHead(401, { "content-type": "text/plain" }).end("GET /metrics needs the bearer token named by telemetry.metrics.tokenEnv\n");
+      return;
+    }
+    if (req.url !== "/metrics" || req.method !== "GET") {
+      res.writeHead(404, { "content-type": "text/plain" }).end("only GET /metrics is served here\n");
+      return;
+    }
+    metrics.handler(req, res);
+  });
+  return listen(server, listenAt.port, listenAt.host);
 }
 
 export interface StartBrokerOptions extends Omit<BrokerOptions, "config"> {
@@ -53,15 +79,18 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
   recovery?.unref();
   const refresh = reaper === false ? undefined : setInterval(() => void broker.forges.refreshDue().catch(() => undefined), config.reaper.forgeRefreshIntervalSeconds * 1000);
   refresh?.unref();
+  const metricsAt = config.telemetry.metrics.listen;
+  const metricsServer = metricsAt ? await startMetricsListener(broker.metrics.metrics, metricsAt, broker.metricsToken) : undefined;
   return {
     broker,
     server,
     url: urlOf(server, config.listen.host),
+    ...(metricsServer && metricsAt ? { metricsUrl: urlOf(metricsServer, metricsAt.host) } : {}),
     async close() {
       clearInterval(timer);
       clearInterval(recovery);
       clearInterval(refresh);
-      for (const each of [server, ...extra]) {
+      for (const each of [server, ...extra, ...(metricsServer ? [metricsServer] : [])]) {
         each.closeAllConnections();
         await new Promise<void>((resolve) => each.close(() => resolve()));
       }
@@ -73,6 +102,7 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
 export interface RunningGateway {
   gateway: Gateway;
   url: string;
+  metricsUrl?: string;
   close(): Promise<void>;
 }
 
@@ -84,6 +114,8 @@ export async function startGateway(config: GatewayFileConfig, overrides: { fetch
   if (config.telemetry.hashKey && !telemetryKeyConfigured()) setTelemetryKey(config.telemetry.hashKey);
   else if (!telemetryKeyConfigured()) logger.warn("telemetry.hashKey is not set, so the gateway's user pseudonyms do not match the broker's; set the broker's hashKey here too");
   registerSecret(config.gatewaySecret);
+  const token = metricsToken(config.telemetry.metrics.tokenEnv, process.env);
+  registerSecret(token);
   const gateway = createGateway({
     brokerUrl: section.brokerUrl ?? config.publicUrl,
     issuer: config.publicUrl,
@@ -91,10 +123,19 @@ export async function startGateway(config: GatewayFileConfig, overrides: { fetch
     hostSuffix: section.hostSuffix ?? config.gatewayHostSuffix,
     idleTimeoutMs: section.idleTimeoutMinutes * 60_000,
     activityIntervalMs: section.activityIntervalSeconds * 1000,
-    metricsToken: config.telemetry.metricsTokenEnv ? process.env[config.telemetry.metricsTokenEnv] : undefined,
     ...overrides,
     logger,
   });
   await listen(gateway.server, section.listen.port, section.listen.host);
-  return { gateway, url: urlOf(gateway.server, section.listen.host), close: () => gateway.close() };
+  const metricsAt = config.telemetry.metrics.listen;
+  const metricsServer = metricsAt ? await startMetricsListener(gateway.metrics.metrics, metricsAt, token) : undefined;
+  return {
+    gateway,
+    url: urlOf(gateway.server, section.listen.host),
+    ...(metricsServer && metricsAt ? { metricsUrl: urlOf(metricsServer, metricsAt.host) } : {}),
+    async close() {
+      if (metricsServer) await new Promise<void>((resolve) => metricsServer.close(() => resolve()));
+      await gateway.close();
+    },
+  };
 }

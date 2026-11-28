@@ -131,16 +131,21 @@ export const DEFAULT_RUNTIMES: RuntimeInfo[] = [
   { name: "sshd", version: "0.1.0", kind: "ssh", hidden: false },
 ];
 
+/**
+ * Prometheus `GET /metrics`, on a listener of its own, never on the API or gateway port. Off unless
+ * `listen` is set. `tokenEnv` names the variable holding a bearer token it then requires (and that also
+ * shows /readyz's details); a name whose variable is empty fails at startup.
+ */
+const MetricsListener = z
+  .strictObject({ listen: z.strictObject({ host: z.string().default("127.0.0.1"), port: z.number().int().min(0).default(9464) }).optional(), tokenEnv: z.string().optional() })
+  .default({});
+
 const Telemetry = z.strictObject({
-  /** The OTLP/HTTP endpoint environments send their bootstrap traces and metrics to; it must be reachable from inside them. Unset: environments send nothing. */
-  environmentEndpoint: z.url().optional(),
-  /**
-   * The key that turns user and org ids, and (with a daily key derived from it) IP addresses, into the
-   * pseudonyms telemetry carries. Unset: derived from the encryption key. Never logged.
-   */
+  /** The OTLP/HTTP endpoint (http or https) environments send their bootstrap traces and metrics to; it must be reachable from inside them. Unset: environments send nothing. */
+  environmentEndpoint: z.url({ protocol: /^https?$/ }).optional(),
+  /** The key that turns user and org ids into the pseudonyms telemetry carries. Unset: derived from the encryption key. Never logged. */
   hashKey: z.string().min(16).optional(),
-  /** The environment variable holding a bearer token GET /metrics then requires. Unset: /metrics is open, like /healthz. */
-  metricsTokenEnv: z.string().optional(),
+  metrics: MetricsListener,
 });
 
 export const GatewaySection = z.strictObject({
@@ -239,7 +244,9 @@ export const BrokerConfig = z.strictObject({
    * Logs, traces and metrics. The broker's own traces and metric pushes go to OTEL_EXPORTER_OTLP_ENDPOINT
    * when it is set; nothing is sent otherwise.
    */
-  telemetry: Telemetry.default({}),
+  telemetry: Telemetry.default({ metrics: {} }),
+  /** `require`: a failing snapshot store makes /readyz fail. `report` (default): /readyz shows it, and stays ready. */
+  readiness: z.strictObject({ snapshotStore: z.enum(["report", "require"]).default("report") }).default({ snapshotStore: "report" }),
   /**
    * The audit trail (who did what, with real user ids), written only to these sinks; none by default. It is
    * the operator's record, not telemetry: it never goes through the log or trace pipelines.
@@ -272,8 +279,8 @@ export const GatewayFileConfig = z.object({
   gatewaySecret: z.string().min(16),
   gatewayHostSuffix: z.string().optional(),
   gateway: GatewaySection.default({ listen: { host: "0.0.0.0", port: 8081 }, idleTimeoutMinutes: 60, activityIntervalSeconds: 30 }),
-  /** Set the same hashKey as the broker's so the gateway's pseudonyms match it. */
-  telemetry: z.object({ hashKey: z.string().min(16).optional(), metricsTokenEnv: z.string().optional() }).default({}),
+  /** Set the same hashKey as the broker's so the gateway's pseudonyms match it; without one the gateway warns at startup. */
+  telemetry: z.object({ hashKey: z.string().min(16).optional(), metrics: MetricsListener }).default({ metrics: {} }),
 });
 export type GatewayFileConfig = z.infer<typeof GatewayFileConfig>;
 

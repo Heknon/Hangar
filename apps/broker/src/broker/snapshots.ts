@@ -39,9 +39,14 @@ export class Snapshots {
     return this.#o.objects.kind;
   }
 
-  /** Throws unless the store can be written right now (GET /readyz). */
-  check(): Promise<void> {
-    return this.#o.objects.check();
+  /** Throws unless the store answers a read within `timeoutMs` (GET /readyz). */
+  check(timeoutMs: number): Promise<void> {
+    return this.#o.objects.check(timeoutMs);
+  }
+
+  /** Writes the store's readiness probe, once at startup. */
+  prepare(): Promise<void> {
+    return this.#o.objects.prepare();
   }
 
   /** The largest archive accepted, in bytes. */

@@ -1,15 +1,19 @@
 import { BYTES_BUCKETS, createMetrics, SECONDS_BUCKETS, type Metrics } from "@hangar/telemetry/metrics";
-import type { Queryable } from "./db.ts";
+import { withoutTracing } from "@hangar/telemetry";
+import { probe, type Db } from "./db.ts";
+
+/** How long one gauge refresh may wait on Postgres. */
+const GAUGE_QUERY_TIMEOUT_MS = 2000;
 
 /** HTTP status as a class (`2xx`): bounded, unlike the status itself across every app behind the gateway. */
 export const statusClass = (status: number) => `${Math.floor(status / 100)}xx`;
 
 /**
- * The broker's metrics, served at GET /metrics and pushed over OTLP when OTEL_EXPORTER_OTLP_ENDPOINT is
- * set. Labels are bounded values only (route template, method, provider, state, code); never a user, an
- * environment id, an address or a name.
+ * The broker's metrics, served on the metrics listener (`telemetry.metrics.listen`) and pushed over OTLP
+ * when OTEL_EXPORTER_OTLP_ENDPOINT is set. Labels are bounded values only (route template, method,
+ * provider, state, code); never a user, an environment id, an address or a name.
  */
-export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Queryable }) {
+export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
   const metrics = createMetrics({ service: "hangar-broker", ...(options.env ? { env: options.env } : {}) });
   const m = {
     metrics,
@@ -21,19 +25,27 @@ export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Queryable 
     snapshotBytes: metrics.histogram("hangar_snapshot_size_bytes", "Size of each stored snapshot, by reason", { unit: "By", buckets: BYTES_BUCKETS }),
     snapshotDuration: metrics.histogram("hangar_snapshot_store_duration_seconds", "Time to receive and store a snapshot, by reason and result", { unit: "s", buckets: SECONDS_BUCKETS }),
     approvalWait: metrics.histogram("hangar_zone_approval_wait_seconds", "Time from a zone request needing approval until it is decided or expires", { unit: "s", buckets: SECONDS_BUCKETS }),
+    auditDropped: metrics.counter("hangar_audit_dropped", "Audit entries the HTTP sink dropped because its queue was full"),
+    /** Re-reads the row counts the gauges report: on a timer, never on a scrape, and untraced. */
+    refresh: async () => {
+      const read = <R extends Record<string, unknown>>(text: string) => withoutTracing(() => probe<R>(options.db, text, GAUGE_QUERY_TIMEOUT_MS)).then((result) => result.rows);
+      const [environments, zones] = await Promise.all([
+        read<{ state: string; provider: string; n: string | number }>(
+          "select state, case when provider_scope = 'shared' then provider else 'user' end as provider, count(*) as n from environments where state <> 'deleted' group by 1, 2",
+        ),
+        read<{ state: string; kind: string; n: string | number }>("select state, kind, count(*) as n from zones where state not in ('released', 'denied', 'failed') group by 1, 2"),
+      ]);
+      counts.environments = environments.map((row) => ({ value: Number(row.n), labels: { state: row.state, provider: row.provider } }));
+      counts.zones = zones.map((row) => ({ value: Number(row.n), labels: { state: row.state, kind: row.kind } }));
+    },
   };
-  // Gauges read Postgres at each scrape, so every replica reports the same totals (dashboards take max).
-  metrics.gauge("hangar_environments", "Environments by state and provider (user-defined providers count as `user`)").onCollect(async (observe) => {
-    const { rows } = await options.db.query<{ state: string; provider: string; n: string | number }>(
-      "select state, case when provider_scope = 'shared' then provider else 'user' end as provider, count(*) as n from environments where state <> 'deleted' group by 1, 2",
-    );
-    for (const row of rows) observe(Number(row.n), { state: row.state, provider: row.provider });
+  // Every replica reports the same totals from Postgres; dashboards take the max.
+  const counts: Record<"environments" | "zones", { value: number; labels: Record<string, string> }[]> = { environments: [], zones: [] };
+  metrics.gauge("hangar_environments", "Environments by state and provider (user-defined providers count as `user`)").onCollect((observe) => {
+    for (const { value, labels } of counts.environments) observe(value, labels);
   });
-  metrics.gauge("hangar_zones", "Zones that hold or wait for capacity, by state and kind").onCollect(async (observe) => {
-    const { rows } = await options.db.query<{ state: string; kind: string; n: string | number }>(
-      "select state, kind, count(*) as n from zones where state not in ('released', 'denied', 'failed') group by 1, 2",
-    );
-    for (const row of rows) observe(Number(row.n), { state: row.state, kind: row.kind });
+  metrics.gauge("hangar_zones", "Zones that hold or wait for capacity, by state and kind").onCollect((observe) => {
+    for (const { value, labels } of counts.zones) observe(value, labels);
   });
   return m;
 }

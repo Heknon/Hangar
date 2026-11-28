@@ -78,6 +78,7 @@ beforeAll(async () => {
       publicUrl: "https://hangar.test",
       gatewaySecret: GATEWAY_SECRET,
       gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url, hostSuffix: "envs.test" },
+      telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 } } },
     }),
     { logger: silentLogger },
   );
@@ -321,11 +322,12 @@ describe("gateway", () => {
     await get("/e/env-abc/echo/m", { authorization: `Bearer ${await mint()}` });
     await get("/e/env-abc/echo/m");
     const { socket } = await wsOpen(`${gateway.url.replace("http", "ws")}/e/env-abc/echo/?hangar_token=${await mint()}`);
-    const open = await (await fetch(`${gateway.url}/metrics`)).text();
+    expect((await fetch(`${gateway.url}/metrics`)).status).toBe(404);
+    const open = await (await fetch(`${gateway.metricsUrl}/metrics`)).text();
     expect(open).toMatch(/hangar_gateway_websockets [1-9]/);
     socket.close();
     await new Promise((resolve) => setTimeout(resolve, 50));
-    const text = await (await fetch(`${gateway.url}/metrics`)).text();
+    const text = await (await fetch(`${gateway.metricsUrl}/metrics`)).text();
     expect(text).toMatch(/hangar_gateway_request_duration_seconds_count\{kind="http",outcome="ok"\} [1-9]/);
     expect(text).toMatch(/hangar_gateway_request_duration_seconds_count\{kind="http",outcome="token-rejected"\} [1-9]/);
     expect(text).toMatch(/hangar_gateway_request_duration_seconds_count\{kind="websocket",outcome="ok"\} [1-9]/);

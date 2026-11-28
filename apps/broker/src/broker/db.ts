@@ -11,6 +11,18 @@ export interface Queryable {
 export interface Db extends Queryable {
   transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T>;
   close(): Promise<void>;
+  /** One query that is abandoned after `timeoutMs`: the server cancels it and its connection is dropped, so a hung check holds nothing. */
+  probe?<R extends Row = Row>(text: string, timeoutMs: number): Promise<{ rows: R[] }>;
+}
+
+/** `db.probe` when the database has one, else the query raced against the timeout. */
+export function probe<R extends Row = Row>(db: Db, text: string, timeoutMs: number): Promise<{ rows: R[] }> {
+  if (db.probe) return db.probe<R>(text, timeoutMs);
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    db.query<R>(text),
+    new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs))),
+  ]).finally(() => clearTimeout(timer));
 }
 
 export function postgresDb(url: string, options: { max?: number } = {}): Db {
@@ -34,6 +46,35 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
       }
     },
     close: () => pool.end(),
+    probe<R extends Row>(text: string, timeoutMs: number) {
+      return new Promise<{ rows: R[] }>((resolve, reject) => {
+        let client: pg.PoolClient | undefined;
+        let settled = false;
+        const finish = (error?: Error, rows?: R[]) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          // A timed-out connection is destroyed, which also ends its query on the server.
+          client?.release(error && error.message.startsWith("no answer") ? error : undefined);
+          if (error) reject(error);
+          else resolve({ rows: rows ?? [] });
+        };
+        const timer = setTimeout(() => finish(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs);
+        pool.connect().then(
+          async (acquired) => {
+            client = acquired;
+            if (settled) return void acquired.release(true);
+            try {
+              const result = await acquired.query<R>({ text: `/* readyz */ ${text}`, query_timeout: timeoutMs } as pg.QueryConfig);
+              finish(undefined, result.rows);
+            } catch (error) {
+              finish(error as Error);
+            }
+          },
+          (error: Error) => finish(error),
+        );
+      });
+    },
   };
 }
 
@@ -49,6 +90,7 @@ export function tracedDb(db: Db): Db {
     ...traced(db),
     transaction: (fn) => withSpan("db transaction", { kind: SpanKind.CLIENT, attributes: { "db.system.name": "postgresql" } }, () => db.transaction((tx) => fn(traced(tx)))),
     close: () => db.close(),
+    ...(db.probe ? { probe: db.probe.bind(db) } : {}),
   };
 }
 

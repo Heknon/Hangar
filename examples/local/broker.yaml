@@ -72,11 +72,13 @@ runtimes:
 audit:
   sinks: [{ kind: file }] # <dataDir>/audit.jsonl
 # Logs are JSON lines on stderr. Traces and metrics go to OTEL_EXPORTER_OTLP_ENDPOINT when it is set (nothing is
-# sent otherwise); GET /metrics serves Prometheus. Telemetry carries pseudonyms, never names, emails or addresses.
+# sent otherwise). Telemetry carries pseudonyms, never names, emails or addresses.
 # telemetry:
-#   environmentEndpoint: http://172.17.0.1:4318 # where environments send their bootstrap traces
-#   hashKey: "…"                                  # the pseudonym key; default: derived from the encryption key
-#   metricsTokenEnv: HANGAR_METRICS_TOKEN         # a bearer token GET /metrics then requires
+#   environmentEndpoint: http://172.17.0.1:4318    # where environments send their bootstrap traces
+#   hashKey: "…"                                     # the pseudonym key; default: derived from the encryption key
+#   metrics:
+#     listen: { host: 127.0.0.1, port: 9464 }        # Prometheus GET /metrics, on its own port; off by default
+#     tokenEnv: HANGAR_METRICS_TOKEN                 # a bearer token /metrics (and /readyz details) then require
 templates: ./templates
 policy: ./policy.yaml
 gatewaySecret: "local-gateway-secret-change-me"

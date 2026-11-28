@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { Socket } from "node:net";
@@ -30,8 +29,6 @@ export interface GatewayOptions {
   logger?: Logger;
   /** Defaults to a fresh set, pushed over OTLP when OTEL_EXPORTER_OTLP_ENDPOINT is set. */
   metrics?: GatewayMetrics;
-  /** A bearer token GET /metrics requires; unset, /metrics is open, like /healthz. */
-  metricsToken?: string | undefined;
 }
 
 interface Route {
@@ -143,12 +140,6 @@ function targetUrl(upstream: URL, rest: string): URL {
   target.pathname = `${upstream.pathname.replace(/\/$/, "")}${restUrl.pathname}`;
   target.search = restUrl.search;
   return target;
-}
-
-function bearerMatches(header: string | undefined, token: string): boolean {
-  const presented = Buffer.from(header?.replace(/^Bearer\s+/i, "") ?? "");
-  const expected = Buffer.from(token);
-  return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
 const send = (url: URL) => (url.protocol === "https:" ? httpsRequest : httpRequest);
@@ -278,12 +269,7 @@ export function createGateway(options: GatewayOptions): Gateway {
   };
 
   const onRequest = (req: IncomingMessage, res: ServerResponse) => {
-    if ((req.url === "/healthz" || req.url === "/metrics") && !routeOf(req, options.hostSuffix)) {
-      if (req.url === "/metrics") {
-        if (options.metricsToken && !bearerMatches(req.headers.authorization, options.metricsToken)) errorResponse(req, res, new HangarError("unauthorized", "GET /metrics needs the bearer token in telemetry.metricsTokenEnv"));
-        else metrics.metrics.handler(req, res);
-        return Promise.resolve();
-      }
+    if (req.url === "/healthz" && !routeOf(req, options.hostSuffix)) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end('{"ok":true}');
       return Promise.resolve();

@@ -43,7 +43,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 /** Routes that are not worth a log line per request. */
-const QUIET_ROUTES = new Set(["/healthz", "/readyz", "/metrics", "ui"]);
+const QUIET_ROUTES = new Set(["/healthz", "/readyz", "ui"]);
 
 /** The request's URL; a request line that is not a path (`//`, `*`) still parses, as a path that matches no route. */
 function requestUrl(req: IncomingMessage): URL {
@@ -108,11 +108,11 @@ function cookie(req: IncomingMessage, name: string): string | undefined {
   return undefined;
 }
 
-const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path === "/healthz" || path === "/readyz" || path === "/metrics";
+const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path === "/healthz" || path === "/readyz";
 
 /** Every path the API answers that has no variable part. */
 const STATIC_PATHS = new Set([
-  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/metrics", "/v1/internal/activity", "/v1/environment/credentials",
+  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/environment/credentials",
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
@@ -196,13 +196,11 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
     if (method === "GET" && path === "/readyz") {
+      // Details (which check, why) only for whoever holds the metrics token; everyone else gets ok or failed.
+      const token = broker.metricsToken;
+      const detailed = !!token && secretMatches(req.headers.authorization, token);
       const readiness = await broker.readiness();
-      return sendJson(res, readiness.ok ? 200 : 503, readiness);
-    }
-    if (method === "GET" && path === "/metrics") {
-      const token = broker.config.telemetry.metricsTokenEnv ? broker.env[broker.config.telemetry.metricsTokenEnv] : undefined;
-      if (token && !secretMatches(req.headers.authorization, token)) throw new HangarError("unauthorized", "GET /metrics needs the bearer token in telemetry.metricsTokenEnv");
-      return broker.metrics.metrics.handler(req, res);
+      return sendJson(res, readiness.ready ? 200 : 503, detailed ? readiness : { ready: readiness.ready, checks: readiness.checks });
     }
     if (method === "POST" && path === "/v1/internal/activity") {
       if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");

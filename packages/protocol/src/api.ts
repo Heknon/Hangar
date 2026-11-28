@@ -128,14 +128,18 @@ export function environmentsQueryString(query: Partial<z.input<typeof ListEnviro
   return text ? `?${text}` : "";
 }
 
-/** One readiness check: whether it passed, how long it took, and why not. `skipped` when it does not apply (no snapshots). */
-export const ReadinessCheck = z.object({ ok: z.boolean(), ms: z.number(), skipped: z.boolean().optional(), error: z.string().optional() });
-export type ReadinessCheck = z.infer<typeof ReadinessCheck>;
+/** A readiness check's result. `skipped`: it does not apply (snapshots are off). */
+export const ReadinessState = z.enum(["ok", "failed", "skipped"]);
+export type ReadinessState = z.infer<typeof ReadinessState>;
 
-/** GET /readyz: 200 when every check passes, 503 otherwise. */
+/**
+ * GET /readyz: 200 when the broker can serve, 503 otherwise. `details` (each check's time and error) only
+ * for a caller presenting the metrics token.
+ */
 export const Readiness = z.object({
-  ok: z.boolean(),
-  checks: z.object({ postgres: ReadinessCheck, encryptionKey: ReadinessCheck, snapshotStore: ReadinessCheck }),
+  ready: z.boolean(),
+  checks: z.object({ postgres: ReadinessState, encryptionKey: ReadinessState, snapshotStore: ReadinessState }),
+  details: z.record(z.string(), z.object({ ms: z.number(), error: z.string().optional() })).optional(),
 });
 export type Readiness = z.infer<typeof Readiness>;
 
