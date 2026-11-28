@@ -57,6 +57,7 @@ async function setup() {
   });
   running.push(broker);
   const alice = api(broker.url, TOKENS.alice);
+  const bob = api(broker.url, TOKENS.bob);
   const created = (await alice<Environment>("POST", "/v1/environments", { template: "mobile", provider: "ssh" })).body;
   const token = (ssh.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">).hangar!.token;
   const agent = async <T = Record<string, unknown>>(method: string, path: string, body?: unknown) => {
@@ -67,10 +68,65 @@ async function setup() {
     });
     return { status: response.status, body: (await response.json()) as T & { error?: { code: string; message: string } } };
   };
-  return { broker: broker.broker, envId: created.envId, alice, agent, ssh, k8s, labClient, lab, advance: (ms: number) => (now += ms) };
+  return { broker: broker.broker, url: broker.url, envId: created.envId, alice, bob, agent, ssh, k8s, labClient, lab, advance: (ms: number) => (now += ms) };
+}
+
+/** Reads a server-sent event stream until `done` says the events so far are enough. */
+async function readEvents(url: string, token: string, done: (events: { event: string; data: unknown }[]) => boolean): Promise<{ event: string; data: unknown }[]> {
+  const abort = new AbortController();
+  const response = await fetch(url, { headers: { authorization: `Bearer ${token}`, accept: "text/event-stream" }, signal: abort.signal });
+  const reader = response.body!.getReader();
+  const events: { event: string; data: unknown }[] = [];
+  let buffer = "";
+  try {
+    while (!done(events)) {
+      const { value, done: ended } = await reader.read();
+      if (ended) break;
+      buffer += new TextDecoder().decode(value);
+      let at: number;
+      while ((at = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, at);
+        buffer = buffer.slice(at + 2);
+        const event = /^event: (.*)$/m.exec(block)?.[1] ?? "message";
+        const data = /^data: (.*)$/m.exec(block)?.[1];
+        if (data) events.push({ event, data: JSON.parse(data) });
+      }
+    }
+  } finally {
+    abort.abort();
+  }
+  return events;
 }
 
 describe("zones from plugins, for any environment", () => {
+  it("pushes zones on the environment's event stream, approvals to approvers, and answers a waiting agent when its zone changes", async () => {
+    const t = await setup();
+    // Harnesses follow an environment's stream: its status, then its zones whenever they change.
+    const streamed = readEvents(`${t.url}/v1/environments/${t.envId}/events`, TOKENS.alice, (events) =>
+      events.some((e) => e.event === "zones" && (e.data as { items: Zone[] }).items.some((z) => z.state === "pending")),
+    );
+    const asked = (await t.agent<Zone>("POST", "/v1/environment/zones", { kind: "android-device", size: { units: { devices: 3 } }, reason: "three phones for a matrix run" })).body;
+    expect(asked.state).toBe("pending");
+    const events = await streamed;
+    expect(events[0]).toMatchObject({ event: "status", data: { envId: t.envId } });
+    const zones = events.filter((e) => e.event === "zones").at(-1)!.data as { items: Zone[] };
+    expect(zones.items[0]).toMatchObject({ zoneId: asked.zoneId, state: "pending", kind: "android-device", pending: [{ type: "create" }] });
+
+    // An approver's harness follows the requests it may decide.
+    const approvals = await readEvents(`${t.url}/v1/zone-requests/events`, TOKENS.bob, (e) => e.length > 0);
+    expect(approvals[0]).toMatchObject({ event: "approvals", data: { approver: true, items: [{ zoneId: asked.zoneId, kind: "android-device", kindDescription: expect.stringContaining("Android") }] } });
+
+    // The agent waits; the approval answers it at once, not on its next poll.
+    const started = Date.now();
+    const waiting = t.agent<Zone>("GET", `/v1/environment/zones/${asked.zoneId}?wait=20&state=pending`);
+    const requestId = (approvals[0]!.data as { items: { id: string }[] }).items[0]!.id;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect((await t.bob("POST", `/v1/zone-requests/${requestId}:approve`, {})).status).toBe(200);
+    const answered = await waiting;
+    expect(answered.body.state).toBe("provisioning");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it("lists what the environment may ask for, from whichever provider builds it", async () => {
     const t = await setup();
     const kinds = (await t.agent<Items<{ kind: string; provider: string; info: { apps: boolean; units: string[] } }>>("GET", "/v1/environment/zones:kinds")).body.items;

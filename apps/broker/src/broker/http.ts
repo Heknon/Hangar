@@ -137,7 +137,19 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (zoneId && verb === "resize" && method === "POST") return sendJson(res, 200, await zones.resize(env, zoneId, await readJson(req)));
       if (zoneId && verb === "extend" && method === "POST") return sendJson(res, 200, await zones.extend(env, zoneId, await readJson(req)));
       if (zoneId && verb === "touch" && method === "POST") return sendJson(res, 200, await zones.touch(env, zoneId, await readJson(req)));
-      if (zoneId && !verb && !credentials && method === "GET") return sendJson(res, 200, await zones.get(env, zoneId));
+      if (zoneId && !verb && !credentials && method === "GET") {
+        // `?wait=25&state=pending`: answer once the zone is no longer in that state, or after `wait` seconds.
+        const query = new URL(req.url ?? "/", "http://x").searchParams;
+        const wait = Math.min(Number(query.get("wait") ?? 0) || 0, 30) * 1000;
+        const from = query.get("state");
+        let zone = await zones.get(env, zoneId);
+        const deadline = Date.now() + wait;
+        while (from && zone.state === from && Date.now() < deadline && !req.destroyed) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(options.eventPollMs ?? 1000, 1000)));
+          zone = await zones.get(env, zoneId);
+        }
+        return sendJson(res, 200, zone);
+      }
       if (zoneId && !verb && !credentials && method === "DELETE") return sendJson(res, 200, await zones.release(env, zoneId, `env:${env.envId}`, "released by its environment"));
     }
     if (method === "GET" && path === "/v1/environment/forge-tokens") {
@@ -181,6 +193,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/v1/network-profiles") return sendJson(res, 200, { items: broker.networkProfiles() });
     if (method === "GET" && path === "/v1/storage-volumes") return sendJson(res, 200, { items: broker.storageVolumes(user) });
     if (method === "GET" && path === "/v1/environments/events") return streamAll(broker, user, req, res, options.eventPollMs);
+    if (method === "GET" && path === "/v1/zone-requests/events") return streamApprovals(broker, user, req, res, options.eventPollMs);
     if (method === "POST" && path === "/v1/hello") return sendJson(res, 200, await broker.hello(user, await readJson(req)));
     if (method === "POST" && path === "/v1/specs:preview") return sendJson(res, 200, await broker.previewSpec(user, await readJson(req)));
 
@@ -315,7 +328,24 @@ async function streamEvents(broker: Broker, user: Principal, envId: string, req:
   const abort = new AbortController();
   req.on("close", () => abort.abort());
   res.on("close", () => abort.abort());
-  await broker.watch(user, envId, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`), abort.signal, pollMs);
+  // Clients that do not know `zones` events skip them: SSE consumers read only the events they name.
+  await broker.watch(
+    user,
+    envId,
+    (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`),
+    abort.signal,
+    pollMs,
+    (zones) => res.write(`event: zones\ndata: ${JSON.stringify({ items: zones })}\n\n`),
+  );
+  res.end();
+}
+
+async function streamApprovals(broker: Broker, user: Principal, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+  const abort = new AbortController();
+  req.on("close", () => abort.abort());
+  res.on("close", () => abort.abort());
+  await broker.watchApprovals(user, (approvals) => res.write(`event: approvals\ndata: ${JSON.stringify(approvals)}\n\n`), abort.signal, pollMs);
   res.end();
 }
 

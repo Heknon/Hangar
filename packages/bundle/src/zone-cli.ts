@@ -182,11 +182,13 @@ export async function main(argv: string[]): Promise<number> {
       return out(await call("GET", `/${needId()}`)), 0;
     case "wait": {
       const deadline = Date.now() + durationMs(values.timeout ?? "15m");
+      let zone = await call<{ state: string }>("GET", `/${needId()}`);
       for (;;) {
-        const zone = await call<{ state: string }>("GET", `/${needId()}`);
         if (["ready", "checkpoint", "denied", "released", "failed"].includes(zone.state)) return out(zone), zone.state === "ready" || zone.state === "checkpoint" ? 0 : 1;
         if (Date.now() > deadline) return out(zone), 3;
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        // The broker holds the request until the state changes (an approval, the zone ready), up to 25s.
+        const wait = Math.max(1, Math.min(25, Math.floor((deadline - Date.now()) / 1000)));
+        zone = await call<{ state: string }>("GET", `/${needId()}?wait=${wait}&state=${encodeURIComponent(zone.state)}`);
       }
     }
     case "connect":

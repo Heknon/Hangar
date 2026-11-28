@@ -466,8 +466,13 @@ export class Broker {
    * Calls `onChange` with the environment whenever it changes, polling the provider, until it is
    * deleted or `signal` aborts. Access is checked by the caller's preceding `get`.
    */
-  async watch(user: Principal, envId: string, onChange: (env: Environment) => void, signal: AbortSignal, pollMs = 1000): Promise<void> {
+  /**
+   * Emits the environment each time it changes, and (with `onZones`) its zones each time they or their
+   * pending approvals change, until it is deleted or `signal` aborts.
+   */
+  async watch(user: Principal, envId: string, onChange: (env: Environment) => void, signal: AbortSignal, pollMs = 1000, onZones?: (zones: Awaited<ReturnType<Broker["listZones"]>>) => void): Promise<void> {
     let last = "";
+    let lastZones = "";
     while (!signal.aborted) {
       let env: Environment;
       try {
@@ -479,6 +484,14 @@ export class Broker {
       if (json !== last) {
         last = json;
         onChange(env);
+      }
+      if (onZones) {
+        const zones = await this.listZones(user, envId).catch(() => undefined);
+        const zonesJson = zones && JSON.stringify(zones);
+        if (zones && zonesJson !== lastZones) {
+          lastZones = zonesJson!;
+          onZones(zones);
+        }
       }
       if (env.state === "deleted") return;
       await new Promise<void>((resolve) => {
@@ -665,6 +678,23 @@ export class Broker {
   /** /v1/environment/zones…: an environment's agent manages its own zones with the environment credential. */
   async environmentZones(authorization: string | undefined): Promise<{ env: EnvRow; zones: Zones }> {
     return { env: await this.#envFromToken(authorization, {}), zones: this.zones };
+  }
+
+  /** The requests this user may decide, each time the list changes, until `signal` aborts. */
+  async watchApprovals(user: Principal, onChange: (approvals: Awaited<ReturnType<Broker["zoneApprovals"]>>) => void, signal: AbortSignal, pollMs = 1000): Promise<void> {
+    let last = "";
+    while (!signal.aborted) {
+      const approvals = await this.zoneApprovals(user).catch(() => undefined);
+      const json = approvals && JSON.stringify(approvals);
+      if (approvals && json !== last) {
+        last = json!;
+        onChange(approvals);
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, pollMs);
+        signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+      });
+    }
   }
 
   /** GET /v1/environments/{id}/zones: what an environment holds, for its owner (and admins). */
