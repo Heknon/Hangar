@@ -1,5 +1,5 @@
 import { parseAllDocuments } from "yaml";
-import { HangarError, zoneLabels, type ZoneApp, type ZoneSize } from "@hangar/protocol";
+import { HangarError, zoneLabels, type ZoneApp, type ComputeSize } from "@hangar/protocol";
 import { parseSize } from "@hangar/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
@@ -210,7 +210,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
   return {
     footprint,
 
-    async deploy(zoneId: string, envId: string, app: string, manifest: string, namespace: string, now: string, size: ZoneSize): Promise<ZoneApp> {
+    async deploy(zoneId: string, envId: string, app: string, manifest: string, namespace: string, now: string, size: ComputeSize): Promise<ZoneApp> {
       const objects = prepare(manifest, zoneId, envId, app, namespace);
       // The zone's size holds because Hangar is the only writer: it adds up every app before applying one.
       const mine = objects.reduce((sum, o) => {

@@ -521,7 +521,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       connectKinds: ["ws"],
       maxResources: {},
       persistentDisk: true,
-      ...(config.zones ? { zoneKinds: ["compose" as const], zoneTargets: ["dynamic" as const] } : {}),
+      ...(config.zones ? { zoneKinds: ["compose"], zoneTargets: ["dynamic" as const], zoneKindInfo: { compose: { description: "A Docker network with compose projects on it", apps: true, format: "a compose file (YAML)", units: [], options: {} } } } : {}),
     }),
 
     ...(config.zones ? composeZoneHandlers({ run, prefix: config.namePrefix, containerName: (envId) => containerName(config.namePrefix, envId), now: Date.now }) : {}),

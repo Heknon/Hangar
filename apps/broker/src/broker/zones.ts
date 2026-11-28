@@ -12,8 +12,10 @@ import {
   type Zone,
   type ZoneApproval,
   type ZoneCredentials,
+  type ZoneKindInfo,
+  type VerbResponse,
 } from "@hangar/protocol";
-import { canApprove, decideExtend, decideZone, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@hangar/core";
+import { canApprove, decideExtend, decideZone, matchZoneRule, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@hangar/core";
 import type { ProviderClient } from "@hangar/provider-kit";
 import type { Principal } from "./auth.ts";
 import type { EnvRow, Store, ZoneRequestRow, ZoneRow } from "./store.ts";
@@ -21,6 +23,16 @@ import type { EnvRow, Store, ZoneRequestRow, ZoneRow } from "./store.ts";
 /** States that hold capacity (count against limits and budgets). */
 const HOLDING = new Set(["provisioning", "ready", "checkpoint", "releasing"]);
 const LIVE = new Set(["pending", ...HOLDING]);
+const CAPABILITIES_TTL_MS = 60_000;
+type Capabilities = VerbResponse<"capabilities">;
+/** A provider that may build the zone: its name (undefined: the environment's own) and what it builds. */
+interface Candidate {
+  name: string | undefined;
+  /** The environment's provider name, for its own candidate. */
+  envProvider?: string;
+  client: ProviderClient;
+  caps: Capabilities;
+}
 const id = (prefix: string) => `${prefix}${randomBytes(8).toString("hex").slice(0, 12)}`;
 
 export interface ZonesOptions {
@@ -28,6 +40,8 @@ export interface ZonesOptions {
   policy: Policy;
   now: () => number;
   providerFor: (env: EnvRow) => Promise<ProviderClient>;
+  /** Providers that build zones for any environment, by name: plugins and the shared environment providers. */
+  zoneProviders?: Record<string, ProviderClient>;
   /** Whether an environment counts as in use: zones follow it. */
   envActive: (env: EnvRow) => boolean;
   audit: (actor: string, action: string, envId: string, result: string) => void;
@@ -42,6 +56,7 @@ export interface ZonesOptions {
  */
 export class Zones {
   readonly #o: ZonesOptions;
+  readonly #caps = new WeakMap<ProviderClient, { at: number; caps: Promise<Capabilities> }>();
 
   constructor(options: ZonesOptions) {
     this.#o = options;
@@ -89,6 +104,9 @@ export class Zones {
       kind: zone.kind,
       target: zone.target,
       size: zone.size,
+      options: zone.options,
+      ...(zone.zoneProvider ? { provider: zone.zoneProvider } : {}),
+      ...(await this.#kindInfo(zone)),
       state: zone.state,
       ...(zone.handle ? { handle: zone.handle } : {}),
       rule: zone.rule,
@@ -105,7 +123,7 @@ export class Zones {
   }
 
   async list(env: EnvRow): Promise<Zone[]> {
-    return Promise.all((await this.#o.store.zonesOfEnv(env.envId)).map((z) => this.view(z)));
+    return Promise.all((await this.#o.store.zonesOfEnv(env.envId)).map(async (z) => this.view(await this.#follow(env, z))));
   }
 
   async #mustGet(env: EnvRow, zoneId: string): Promise<ZoneRow> {
@@ -115,31 +133,134 @@ export class Zones {
   }
 
   async get(env: EnvRow, zoneId: string): Promise<Zone> {
-    return this.view(await this.#mustGet(env, zoneId));
+    return this.view(await this.#follow(env, await this.#mustGet(env, zoneId)));
   }
 
   /**
-   * The zone kind this environment gets (the asked one, or the first its provider builds that the template
-   * allows), checked against the provider before anyone is asked to approve it.
+   * A zone still provisioning (a VM booting, a device being flashed): ask its provider how it is doing and
+   * record ready, failed or gone. Agents waiting on it see the change on their next look.
    */
-  async #providerKind(env: EnvRow, asked: ZoneKind | undefined, mode: string): Promise<{ provider: ProviderClient; kind: ZoneKind }> {
-    const provider = await this.#o.providerFor(env);
-    const caps = await provider.call("capabilities", {});
-    const allowed = env.spec.customizations.hangar.zones?.kinds ?? [];
-    const kind = asked ?? caps.zoneKinds.find((k) => allowed.includes(k)) ?? caps.zoneKinds[0];
-    if (!kind || !caps.zoneKinds.includes(kind) || !caps.zoneTargets.includes(mode as never)) {
-      throw new HangarError("unsupported_field", `provider ${caps.provider.name} cannot build ${mode} ${asked ?? ""} zones (it builds ${caps.zoneKinds.join(", ") || "no zones"}${caps.zoneTargets.length ? `, ${caps.zoneTargets.join(" or ")}` : ""})`.replace("  ", " "), { path: "zones" });
+  async #follow(env: EnvRow, zone: ZoneRow): Promise<ZoneRow> {
+    if (zone.state !== "provisioning" || !zone.handle) return zone;
+    try {
+      const status = await (await this.#client(env, zone)).call("zoneStatus", { zoneId: zone.zoneId });
+      if (status.state === "provisioning") return zone;
+      const fields =
+        status.state === "ready"
+          ? { state: "ready" as const, ...(status.handle ? { handle: status.handle } : {}), ...(status.message ? { message: status.message } : {}) }
+          : status.state === "failed"
+            ? { state: "failed" as const, message: status.message ?? "the zone provider could not set it up" }
+            : { state: "released" as const, message: status.message ?? "the zone provider no longer has it" };
+      await this.#o.store.updateZone(zone.zoneId, fields);
+      this.#o.audit("system", `zones.${fields.state}:${zone.zoneId}`, zone.envId, "ok");
+      return (await this.#o.store.getZone(zone.zoneId))!;
+    } catch (error) {
+      this.#o.log(`zones: status of ${zone.zoneId} failed: ${HangarError.wrap(error).message}`);
+      return zone;
     }
-    return { provider, kind };
+  }
+
+  #capabilities(client: ProviderClient): Promise<Capabilities> {
+    const cached = this.#caps.get(client);
+    if (cached && this.#o.now() - cached.at < CAPABILITIES_TTL_MS) return cached.caps;
+    const caps = client.call("capabilities", {});
+    caps.catch(() => this.#caps.delete(client));
+    this.#caps.set(client, { at: this.#o.now(), caps });
+    return caps;
+  }
+
+  /** Who may build zones for this environment: its own provider first, then every zone provider, each once. */
+  async #candidates(env: EnvRow): Promise<Candidate[]> {
+    const own = await this.#o.providerFor(env).catch(() => undefined);
+    const named = Object.entries(this.#o.zoneProviders ?? {}).filter(([, client]) => client !== own);
+    const all: { name: string | undefined; envProvider?: string; client: ProviderClient }[] = [...(own ? [{ name: undefined, envProvider: env.provider, client: own }] : []), ...named.map(([name, client]) => ({ name, client }))];
+    const out: Candidate[] = [];
+    for (const c of all) {
+      const caps = await this.#capabilities(c.client).catch((error: unknown) => (this.#o.log(`zones: provider ${c.name ?? env.provider} did not answer capabilities: ${HangarError.wrap(error).message}`), undefined));
+      if (caps?.zoneKinds.length) out.push({ ...c, caps });
+    }
+    return out;
+  }
+
+  /** The client that built a zone, whoever asks: its zone provider, or the environment's own. */
+  async #client(env: EnvRow, zone: Pick<ZoneRow, "zoneProvider">): Promise<ProviderClient> {
+    if (!zone.zoneProvider) return this.#o.providerFor(env);
+    const client = this.#o.zoneProviders?.[zone.zoneProvider];
+    if (!client) throw new HangarError("backend_unavailable", `zone provider ${zone.zoneProvider} is no longer configured`);
+    return client;
+  }
+
+  async #kindInfo(zone: ZoneRow): Promise<{ kindInfo?: ZoneKindInfo }> {
+    const client = zone.zoneProvider ? this.#o.zoneProviders?.[zone.zoneProvider] : undefined;
+    const caps = client ? await this.#capabilities(client).catch(() => undefined) : undefined;
+    const info = caps?.zoneKindInfo[zone.kind] ?? BUILT_IN[zone.kind];
+    return info ? { kindInfo: info } : {};
+  }
+
+  /**
+   * The kind the environment gets: the asked one, or the first a candidate builds that the template allows.
+   * Checked against the providers before anyone is asked to approve it.
+   */
+  async #kind(env: EnvRow, asked: ZoneKind | undefined, mode: string): Promise<{ kind: ZoneKind; candidates: Candidate[] }> {
+    const candidates = await this.#candidates(env);
+    const allowed = env.spec.customizations.hangar.zones?.kinds;
+    const builds = (c: Candidate, kind: string) => c.caps.zoneKinds.includes(kind) && c.caps.zoneTargets.includes(mode as never);
+    const kind = asked ?? candidates.flatMap((c) => c.caps.zoneKinds.filter((k) => builds(c, k))).find((k) => !allowed || allowed.includes(k));
+    const able = kind ? candidates.filter((c) => builds(c, kind)) : [];
+    if (!kind || !able.length) {
+      const offered = [...new Set(candidates.flatMap((c) => c.caps.zoneKinds))];
+      throw new HangarError("unsupported_field", `no zone provider here builds ${mode} ${asked ?? ""} zones (kinds on offer: ${offered.join(", ") || "none"})`.replace("  ", " "), { path: "zones" });
+    }
+    return { kind, candidates: able };
+  }
+
+  /**
+   * The kinds this environment may ask for, and from which provider: what an agent reads before it asks.
+   * A kind is listed when a provider builds it, the template allows it and a policy rule has a target for it.
+   */
+  async kinds(env: EnvRow): Promise<{ kind: string; provider: string; targets: string[]; info: ZoneKindInfo }[]> {
+    const ceiling = env.spec.customizations.hangar.zones;
+    if (!ceiling) return [];
+    const rule = matchZoneRule(this.#o.policy, env.owner, env.template);
+    if (!rule) return [];
+    const out: { kind: string; provider: string; targets: string[]; info: ZoneKindInfo }[] = [];
+    for (const c of await this.#candidates(env)) {
+      for (const kind of c.caps.zoneKinds) {
+        if (out.some((k) => k.kind === kind) || (ceiling.kinds && !ceiling.kinds.includes(kind))) continue;
+        const targets = rule.targets.filter((t) => (!t.kinds || t.kinds.includes(kind)) && (!t.provider || t.provider === (c.name ?? env.provider)));
+        if (!targets.length) continue;
+        const info = c.caps.zoneKindInfo[kind] ?? BUILT_IN[kind] ?? { apps: false, units: [], options: {} };
+        out.push({ kind, provider: c.name ?? env.provider, targets: targets.map((t) => (t.mode === "fixed" ? `fixed:${t.namespace}` : t.mode)), info });
+      }
+    }
+    return out;
+  }
+
+  /** Which of the able providers builds it: the one the policy target names, or the first. */
+  #pick(candidates: Candidate[], target: { provider?: string | undefined } | undefined, kind: string): Candidate {
+    if (!target?.provider) return candidates[0]!;
+    const named = candidates.find((c) => c.name === target.provider || (c.name === undefined && c.envProvider === target.provider));
+    if (!named) throw new HangarError("policy_denied", `policy builds ${kind} zones on ${target.provider}, which cannot build this one`, { path: "zones" });
+    return named;
   }
 
   /** Make the zone on the backend: from granted (or approved) to ready. */
-  async #provision(env: EnvRow, zone: ZoneRow, provider?: ProviderClient): Promise<void> {
-    const client = provider ?? (await this.#o.providerFor(env));
+  async #provision(env: EnvRow, zone: ZoneRow): Promise<void> {
+    const client = await this.#client(env, zone);
     const rule = zoneRuleByName(this.#o.policy, zone.rule);
     const expiresIn = zone.duration ?? rule?.maxLifetime;
     try {
-      const created = await client.call("zoneCreate", { zoneId: zone.zoneId, envId: env.envId, owner: env.owner, kind: zone.kind, target: zone.target, size: zone.size });
+      const created = await client.call("zoneCreate", {
+        zoneId: zone.zoneId,
+        envId: env.envId,
+        owner: env.owner,
+        kind: zone.kind,
+        target: zone.target,
+        size: zone.size,
+        options: zone.options,
+        // Only the environment's own provider can reach (and open egress for) the environment itself.
+        env: { local: zone.zoneProvider === undefined },
+      });
       await this.#o.store.updateZone(zone.zoneId, {
         state: created.state,
         handle: created.handle,
@@ -185,10 +306,14 @@ export class Zones {
       const issue = parsed.error.issues[0]!;
       throw new HangarError("invalid_spec", `zone request: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
     }
-    const { provider, kind } = await this.#providerKind(env, parsed.data.kind, parsed.data.target.mode);
+    const { kind, candidates } = await this.#kind(env, parsed.data.kind, parsed.data.target.mode);
     const ask = { ...parsed.data, kind };
     const decision = decideZone(this.#o.policy, await this.#context(env), ask);
     if (decision.decision === "deny") this.#deny(decision);
+    const chosen = this.#pick(candidates, decision.target, kind);
+    const info = chosen.caps.zoneKindInfo[kind];
+    const unknown = Object.keys(ask.options ?? {}).filter((o) => info && !(o in info.options));
+    if (unknown.length) throw new HangarError("invalid_spec", `${kind} zones take no option ${unknown.join(", ")} (they take ${Object.keys(info!.options).join(", ") || "none"})`, { path: "options" });
     const zone: ZoneRow = {
       zoneId: id("z-"),
       envId: env.envId,
@@ -196,6 +321,8 @@ export class Zones {
       kind: ask.kind,
       target: ask.target,
       size: ask.size,
+      options: ask.options ?? {},
+      zoneProvider: chosen.name,
       state: decision.decision === "grant" ? "provisioning" : "pending",
       handle: undefined,
       rule: decision.rule.name,
@@ -209,7 +336,7 @@ export class Zones {
       message: undefined,
     };
     await this.#o.store.insertZone(zone);
-    if (decision.decision === "grant") await this.#provision(env, zone, provider);
+    if (decision.decision === "grant") await this.#provision(env, zone);
     else await this.#ask(zone, "create", decision, { size: ask.size, reason: ask.reason, decideIn: this.#o.policy.zones.approvalTimeout });
     return this.view((await this.#o.store.getZone(zone.zoneId))!);
   }
@@ -223,7 +350,7 @@ export class Zones {
     const decision = decideZone(this.#o.policy, await this.#context(env, zone.zoneId), { kind: zone.kind, target: zone.target, size });
     if (decision.decision === "deny") this.#deny(decision);
     if (decision.decision === "grant") {
-      await (await this.#o.providerFor(env)).call("zoneResize", { zoneId, size });
+      await (await this.#client(env, zone)).call("zoneResize", { zoneId, size });
       await this.#o.store.updateZone(zoneId, { size });
       this.#o.audit(env.owner, `zones.resize:${zoneId}`, env.envId, "ok");
     } else {
@@ -275,13 +402,13 @@ export class Zones {
 
   /** Deploy (create or update) an app: Hangar is the only writer in a zone, so it knows everything to remove. */
   async deploy(env: EnvRow, zoneId: string, body: unknown, actor: string): Promise<ZoneApp> {
-    await this.#ready(env, zoneId);
+    const zone = await this.#ready(env, zoneId);
     const parsed = ZoneDeploy.safeParse(body);
     if (!parsed.success) {
       const issue = parsed.error.issues[0]!;
       throw new HangarError("invalid_spec", `deploy: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
     }
-    const provider = await this.#o.providerFor(env);
+    const provider = await this.#client(env, zone);
     try {
       const app = await provider.call("zoneDeploy", { zoneId, app: parsed.data.app, manifest: parsed.data.manifest });
       this.#o.audit(actor, `zones.deploy:${zoneId}:${parsed.data.app}`, env.envId, "ok");
@@ -295,25 +422,25 @@ export class Zones {
   async apps(env: EnvRow, zoneId: string): Promise<ZoneApp[]> {
     const zone = await this.#mustGet(env, zoneId);
     if (zone.state !== "ready" && zone.state !== "checkpoint") return [];
-    return (await (await this.#o.providerFor(env)).call("zoneApps", { zoneId })).items;
+    return (await (await this.#client(env, zone)).call("zoneApps", { zoneId })).items;
   }
 
   async removeApp(env: EnvRow, zoneId: string, app: string, actor: string): Promise<{ removed: string[] }> {
-    await this.#ready(env, zoneId);
-    const result = await (await this.#o.providerFor(env)).call("zoneRemoveApp", { zoneId, app });
+    const zone = await this.#ready(env, zoneId);
+    const result = await (await this.#client(env, zone)).call("zoneRemoveApp", { zoneId, app });
     this.#o.audit(actor, `zones.remove-app:${zoneId}:${app}`, env.envId, "ok");
     return result;
   }
 
   async logs(env: EnvRow, zoneId: string, app: string, tail: number): Promise<{ sources: { source: string; lines: string[] }[] }> {
-    await this.#ready(env, zoneId);
-    return (await this.#o.providerFor(env)).call("zoneLogs", { zoneId, app, tail });
+    const zone = await this.#ready(env, zoneId);
+    return (await this.#client(env, zone)).call("zoneLogs", { zoneId, app, tail });
   }
 
   async credentials(env: EnvRow, zoneId: string): Promise<ZoneCredentials> {
     const zone = await this.#mustGet(env, zoneId);
     if (zone.state !== "ready" && zone.state !== "checkpoint") throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}, not ready`);
-    return (await this.#o.providerFor(env)).call("zoneCredentials", { zoneId });
+    return (await this.#client(env, zone)).call("zoneCredentials", { zoneId });
   }
 
   /** Release: the backend's objects go, pending requests expire. Idempotent. */
@@ -326,7 +453,7 @@ export class Zones {
       return this.view((await this.#o.store.getZone(zoneId))!);
     }
     await this.#o.store.updateZone(zoneId, { state: "releasing", message: why });
-    const result = await (await this.#o.providerFor(env)).call("zoneDelete", { zoneId });
+    const result = await (await this.#client(env, zone)).call("zoneDelete", { zoneId });
     await this.#o.store.updateZone(zoneId, {
       state: "released",
       checkpoint: null,
@@ -387,7 +514,7 @@ export class Zones {
       await this.#provision(env, zone).catch(() => undefined);
     } else if (request.type === "resize") {
       if (approve && request.size && HOLDING.has(zone.state)) {
-        await (await this.#o.providerFor(env)).call("zoneResize", { zoneId: zone.zoneId, size: request.size });
+        await (await this.#client(env, zone)).call("zoneResize", { zoneId: zone.zoneId, size: request.size });
         await this.#o.store.updateZone(zone.zoneId, { size: request.size });
       }
     } else if (approve && request.until) {
@@ -425,9 +552,11 @@ export class Zones {
       if (request.type === "extend" && zone.state === "checkpoint") await release(env, zone, "the extension went unapproved past its deadline");
     }
 
-    for (const zone of await this.#o.store.liveZones()) {
-      if (!HOLDING.has(zone.state) || zone.state === "releasing") continue;
-      const env = await envOf(zone.envId);
+    for (const listed of await this.#o.store.liveZones()) {
+      if (!HOLDING.has(listed.state) || listed.state === "releasing") continue;
+      const env = await envOf(listed.envId);
+      const zone = env ? await this.#follow(env, listed) : listed;
+      if (!HOLDING.has(zone.state)) continue;
       if (!env) {
         // No row to route through to a provider: nothing more Hangar can do but record it.
         await this.#o.store.updateZone(zone.zoneId, { state: "released", message: "its environment is gone" });
@@ -481,3 +610,9 @@ export const approvalView = (r: ZoneRequestRow): ZoneApproval => ({
   ...(r.decidedBy ? { decidedBy: r.decidedBy } : {}),
   ...(r.note ? { note: r.note } : {}),
 });
+
+/** What the built-in kinds are, for zones whose provider does not say. */
+const BUILT_IN: Record<string, ZoneKindInfo> = {
+  namespace: { description: "A Kubernetes namespace", apps: true, format: "Kubernetes manifests (YAML)", units: [], options: {} },
+  compose: { description: "A compose project network", apps: true, format: "a compose file (YAML)", units: [], options: {} },
+};

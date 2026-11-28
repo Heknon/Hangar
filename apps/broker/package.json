@@ -25,6 +25,7 @@
     "@electric-sql/pglite": "^0.6.1",
     "@hangar/provider-docker": "workspace:*",
     "@hangar/provider-memory": "workspace:*",
+    "@hangar/zone-device-lab": "workspace:*",
     "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.1"
   }

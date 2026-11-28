@@ -15,9 +15,11 @@ Deploy into a zone through Hangar, and Hangar removes everything you deployed wh
 zone goes: it is the only writer there, so it knows every object. Your zone credentials can read, follow logs,
 exec and port-forward, but not write.
 
+  kinds                                  the kinds of zone this environment may ask for, their units and options
   list                                   this environment's zones
-  request --cpus N --memory SIZE --reason TEXT [--pods N] [--namespace NS] [--duration 30h]
-                                         ask for a zone (a namespace of its own, or a fixed NS policy allows);
+  request --reason TEXT [--kind KIND] [--cpus N] [--memory SIZE] [--pods N] [--unit NAME=N]...
+          [--option NAME=VALUE]... [--namespace NS] [--duration 30h]
+                                         ask for a zone (a namespace, a compose network, VMs, devices: see kinds);
                                          --duration declares long work up front, so it is approved before it starts
   get ID                                 one zone: state, checkpoint, pending approvals
   wait ID [--timeout 15m]                until the zone is ready, denied or released
@@ -27,8 +29,9 @@ exec and port-forward, but not write.
   apps ID                                the zone's apps and the state of each object
   logs ID APP [--tail 200]               the app's logs
   remove ID APP                          remove the app: exactly what Hangar deployed for it
-  kubeconfig ID [--out PATH]             how to look inside: a read-and-debug kubeconfig (namespace zones; its token
-                                         expires, run again), or the zone's network name (compose zones)
+  connect ID [--out DIR]                 how to reach the zone: writes its kubeconfig, keys or other files under DIR
+                                         (default ~/.hangar/zones/ID) and prints the variables to export; tokens
+                                         expire, run it again (kubeconfig ID is the same command)
   resize ID --cpus N --memory SIZE --reason TEXT
   extend ID --by 4h --reason TEXT        answer the lifetime checkpoint (or move it ahead)
   touch ID [--for 2h]                    keep the zone after this environment goes idle (unattended jobs)
@@ -63,6 +66,44 @@ async function call<T = Record<string, unknown>>(method: string, path: string, b
   return parsed;
 }
 
+type Credentials =
+  | { kind: "kubeconfig"; kubeconfig: string; namespace: string; expiresAt: string }
+  | { kind: "network"; network: string; message: string }
+  | { kind: "env"; env: Record<string, string>; files: { path: string; content: string; mode?: number }[]; message?: string; expiresAt?: string };
+
+/**
+ * Put a zone's credentials where tools find them: files under the zone's directory (owner-only), and the
+ * variables to export, with `${dir}` in a value standing for that directory.
+ */
+export function connect(zoneId: string, credentials: Credentials, outDir?: string): Record<string, unknown> {
+  const dir = outDir ?? join(homedir(), ".hangar", "zones", zoneId);
+  const write = (relative: string, content: string, mode = 0o600) => {
+    if (relative.split("/").includes("..")) throw new Error(`refusing to write ${relative} outside ${dir}`);
+    const path = join(dir, relative);
+    mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
+    writeFileSync(path, content, { mode });
+    chmodSync(path, mode);
+    return path;
+  };
+  if (credentials.kind === "network") return { ...credentials };
+  if (credentials.kind === "kubeconfig") {
+    const path = write("kubeconfig", credentials.kubeconfig);
+    return { dir, files: [path], env: { KUBECONFIG: path }, namespace: credentials.namespace, expiresAt: credentials.expiresAt, use: `export KUBECONFIG=${path}` };
+  }
+  const files = credentials.files.map((f) => write(f.path, f.content.replaceAll("${dir}", dir), f.mode ?? 0o600));
+  const env = Object.fromEntries(Object.entries(credentials.env).map(([k, v]) => [k, v.replaceAll("${dir}", dir)]));
+  const quote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+  if (Object.keys(env).length) write("env.sh", `${Object.entries(env).map(([k, v]) => `export ${k}=${quote(v)}`).join("\n")}\n`);
+  return {
+    dir,
+    files,
+    env,
+    ...(credentials.message ? { message: credentials.message.replaceAll("${dir}", dir) } : {}),
+    ...(credentials.expiresAt ? { expiresAt: credentials.expiresAt } : {}),
+    ...(Object.keys(env).length ? { use: `. ${join(dir, "env.sh")}` } : {}),
+  };
+}
+
 const durationMs = (d: string) => Number(d.slice(0, -1)) * ({ s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as Record<string, number>)[d.slice(-1)]!;
 
 export async function main(argv: string[]): Promise<number> {
@@ -73,6 +114,9 @@ export async function main(argv: string[]): Promise<number> {
       cpus: { type: "string" },
       memory: { type: "string" },
       pods: { type: "string" },
+      kind: { type: "string" },
+      unit: { type: "string", multiple: true },
+      option: { type: "string", multiple: true },
       namespace: { type: "string" },
       duration: { type: "string" },
       reason: { type: "string" },
@@ -87,9 +131,24 @@ export async function main(argv: string[]): Promise<number> {
   });
   const [command, id, app] = positionals;
   const out = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+  const pairs = (list: string[] | undefined, flag: string) =>
+    Object.fromEntries(
+      (list ?? []).map((pair) => {
+        const at = pair.indexOf("=");
+        if (at < 1) throw new Error(`--${flag} takes NAME=VALUE, not ${pair}`);
+        return [pair.slice(0, at), pair.slice(at + 1)];
+      }),
+    );
   const size = () => {
-    if (!values.cpus || !values.memory) throw new Error("--cpus and --memory are required");
-    return { cpus: Number(values.cpus), memory: values.memory, ...(values.pods ? { pods: Number(values.pods) } : {}) };
+    const units = Object.fromEntries(Object.entries(pairs(values.unit, "unit")).map(([k, v]) => [k, Number(v)]));
+    const out = {
+      ...(values.cpus ? { cpus: Number(values.cpus) } : {}),
+      ...(values.memory ? { memory: values.memory } : {}),
+      ...(values.pods ? { pods: Number(values.pods) } : {}),
+      ...(Object.keys(units).length ? { units } : {}),
+    };
+    if (!Object.keys(out).length) throw new Error("a size needs --cpus and --memory, or --unit NAME=N (see hangar-zone kinds)");
+    return out;
   };
   const needId = () => {
     if (!id) throw new Error(`${command} needs a zone id`);
@@ -100,6 +159,8 @@ export async function main(argv: string[]): Promise<number> {
     case "help":
       process.stdout.write(`${USAGE}\n`);
       return values.help || command === "help" ? 0 : 2;
+    case "kinds":
+      return out((await call<{ items: unknown[] }>("GET", ":kinds")).items), 0;
     case "list":
       return out((await call<{ items: unknown[] }>("GET", "")).items), 0;
     case "request":
@@ -109,6 +170,8 @@ export async function main(argv: string[]): Promise<number> {
           await call("POST", "", {
             size: size(),
             reason: values.reason,
+            ...(values.kind ? { kind: values.kind } : {}),
+            ...(values.option?.length ? { options: pairs(values.option, "option") } : {}),
             ...(values.namespace ? { target: { mode: "fixed", namespace: values.namespace } } : {}),
             ...(values.duration ? { duration: values.duration } : {}),
           }),
@@ -126,15 +189,9 @@ export async function main(argv: string[]): Promise<number> {
         await new Promise((resolve) => setTimeout(resolve, 5000));
       }
     }
-    case "kubeconfig": {
-      const credentials = await call<{ kind: string; kubeconfig?: string; namespace?: string; expiresAt?: string; network?: string; message?: string }>("GET", `/${needId()}/credentials`);
-      if (credentials.kind !== "kubeconfig" || !credentials.kubeconfig) return out(credentials), 0;
-      const path = values.out ?? join(homedir(), ".kube", `hangar-${id}.yaml`);
-      mkdirSync(join(path, ".."), { recursive: true });
-      writeFileSync(path, credentials.kubeconfig, { mode: 0o600 });
-      chmodSync(path, 0o600);
-      return out({ path, namespace: credentials.namespace, expiresAt: credentials.expiresAt, use: `export KUBECONFIG=${path}` }), 0;
-    }
+    case "connect":
+    case "kubeconfig":
+      return out(connect(needId(), await call<Credentials>("GET", `/${needId()}/credentials`), values.out)), 0;
     case "deploy": {
       if (!app || !values.file) throw new Error("deploy needs a zone id, an app name and -f FILE (or -f - for stdin)");
       const manifest = values.file === "-" ? readFileSync(0, "utf8") : readFileSync(values.file, "utf8");

@@ -1,0 +1,17 @@
+{
+  "name": "@hangar/zone-device-lab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Example zone plugin: VMs and Android devices leased from a lab, as Hangar zones",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "hangar-zone-device-lab": "./src/bin.ts"
+  },
+  "dependencies": {
+    "@hangar/protocol": "workspace:*",
+    "@hangar/provider-kit": "workspace:*"
+  }
+}

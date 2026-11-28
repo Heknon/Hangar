@@ -365,7 +365,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       connectKinds: ["ws"],
       maxResources: {},
       persistentDisk: true,
-      ...(zonesOn ? { zoneKinds: ["namespace" as const], zoneTargets: [...(config.zones.dynamic !== "off" ? ["dynamic" as const] : []), ...(config.zones.fixedNamespaces.length ? ["fixed" as const] : [])] } : {}),
+      ...(zonesOn ? { zoneKindInfo: { namespace: { description: "A Kubernetes namespace", apps: true, format: "Kubernetes manifests (YAML)", units: [], options: {} } }, zoneKinds: ["namespace"], zoneTargets: [...(config.zones.dynamic !== "off" ? ["dynamic" as const] : []), ...(config.zones.fixedNamespaces.length ? ["fixed" as const] : [])] } : {}),
     }),
 
     ...(zonesOn ? zoneHandlers({ kube, config, now }) : {}),

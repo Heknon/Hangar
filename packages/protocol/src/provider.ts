@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Spec } from "./spec.ts";
-import { ZoneApp, ZoneAppName, ZoneCredentials, ZoneKind, ZoneSize, ZoneTarget } from "./zones.ts";
+import { ZoneApp, ZoneAppName, ZoneCredentials, ZoneKind, ZoneKindInfo, ZoneSize, ZoneTarget } from "./zones.ts";
 
 export const PROTOCOL = "hangar/1";
 export const PROTOCOL_MAJOR = 1;
@@ -248,6 +248,8 @@ export const Verbs = {
       /** Zone kinds the provider builds; empty means it has no zone verbs. */
       zoneKinds: z.array(ZoneKind).default([]),
       zoneTargets: z.array(z.enum(["dynamic", "fixed"])).default([]),
+      /** About each kind in zoneKinds: whether it holds apps, its units and options. */
+      zoneKindInfo: z.record(z.string(), ZoneKindInfo).default({}),
     }),
   },
   create: {
@@ -304,6 +306,9 @@ export const Verbs = {
       kind: ZoneKind,
       target: ZoneTarget,
       size: ZoneSize,
+      options: z.record(z.string(), z.string()).default({}),
+      /** Whether the environment runs on this provider (so it may open the environment's egress to the zone). */
+      env: z.object({ local: z.boolean() }).optional(),
     }),
     response: z.object({ zoneId: z.string(), handle: z.string(), state: z.enum(["provisioning", "ready"]), warnings: z.array(z.string()).default([]) }),
   },
@@ -338,7 +343,7 @@ export const Verbs = {
       zoneId: z.string(),
       state: z.enum(["provisioning", "ready", "failed", "deleted"]),
       handle: z.string().optional(),
-      used: z.object({ cpus: z.number().optional(), memory: z.string().optional(), pods: z.number().int().optional() }).optional(),
+      used: z.object({ cpus: z.number().optional(), memory: z.string().optional(), pods: z.number().int().optional(), units: z.record(z.string(), z.number()).optional() }).optional(),
       message: z.string().optional(),
     }),
   },

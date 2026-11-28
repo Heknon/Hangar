@@ -96,7 +96,7 @@ describe("zones", () => {
     const t = await setup();
     const { agent } = await t.perfEnv();
     const big = (await agent<Zone>("POST", "/v1/environment/zones", ask(12))).body;
-    expect(big).toMatchObject({ state: "pending", pending: [{ type: "create", exceeds: "12 CPUs is over the 8 granted without approval", rule: "payments", state: "pending" }] });
+    expect(big).toMatchObject({ state: "pending", pending: [{ type: "create", exceeds: "12 CPUs is over the 8 CPUs granted without approval", rule: "payments", state: "pending" }] });
     const requestId = big.pending[0]!.id;
     expect((await t.alice<Items<ZoneApproval>>("GET", "/v1/zone-requests")).body.items).toEqual([]);
     expect((await t.alice("POST", `/v1/zone-requests/${requestId}:approve`, {})).status).toBe(404);
@@ -221,9 +221,9 @@ describe("zones", () => {
       expect(requested.out).toMatchObject({ state: "ready", size: { cpus: 2, memory: "4gb" } });
       const zoneId = requested.out.zoneId;
       expect((await run("wait", zoneId, "--timeout", "1m")).code).toBe(0);
-      const kubeconfig = await run("kubeconfig", zoneId, "--out", join(dir, "kube.yaml"));
-      expect(kubeconfig.out).toMatchObject({ path: join(dir, "kube.yaml"), use: `export KUBECONFIG=${join(dir, "kube.yaml")}` });
-      expect(readFileSync(join(dir, "kube.yaml"), "utf8")).toContain("kind: Config");
+      const kubeconfig = await run("connect", zoneId, "--out", join(dir, "zone"));
+      expect(kubeconfig.out).toMatchObject({ env: { KUBECONFIG: join(dir, "zone", "kubeconfig") }, use: `export KUBECONFIG=${join(dir, "zone", "kubeconfig")}` });
+      expect(readFileSync(join(dir, "zone", "kubeconfig"), "utf8")).toContain("kind: Config");
       const manifest = join(dir, "app.yaml");
       writeFileSync(manifest, "apiVersion: apps/v1\nkind: Deployment\nmetadata: { name: api }\n---\napiVersion: v1\nkind: Service\nmetadata: { name: api }\n");
       expect((await run("deploy", zoneId, "api", "-f", manifest)).out).toMatchObject({ name: "api", state: "ready", objects: [{ kind: "Deployment", name: "api" }, { kind: "Service", name: "api" }] });

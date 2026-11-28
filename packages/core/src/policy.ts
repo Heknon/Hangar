@@ -176,11 +176,18 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
 
 /** What agents read about zones when their template allows them. */
 function zonesInstructions(ceiling: NonNullable<ResolvedSpec["customizations"]["hangar"]["zones"]>): string {
+  const caps = [
+    `${ceiling.max.count} zone(s)`,
+    ...(ceiling.max.cpus !== undefined ? [`${ceiling.max.cpus} CPUs`] : []),
+    ...(ceiling.max.memory !== undefined ? [ceiling.max.memory] : []),
+    ...Object.entries(ceiling.max.units ?? {}).map(([unit, n]) => `${n} ${unit}`),
+  ].join(", ");
+  const kinds = ceiling.kinds ? ` (kinds: ${ceiling.kinds.join(", ")})` : "";
   return `## Zones
 
-This environment can request zones: a place of its own to deploy into, load-test and debug in (a Kubernetes namespace, or a Docker network with compose apps), up to ${ceiling.max.count} zone(s), ${ceiling.max.cpus} CPUs and ${ceiling.max.memory} in total. Run \`hangar-zone --help\`. Small requests are granted at once; larger ones wait for a human approver, so give a real reason.
+This environment can request zones${kinds}: a place of its own to deploy into, test against or debug in, such as a Kubernetes namespace, a Docker network for compose apps, or VMs and devices from a lab. Up to ${caps} in total. Run \`hangar-zone kinds\` to see what you may ask for here, then \`hangar-zone --help\`. Small requests are granted at once; larger ones wait for a human approver, so give a real reason.
 
-Deploy with \`hangar-zone deploy <zone> <app> -f <file>\` (Kubernetes manifests, or a compose file; \`-f -\` for stdin, e.g. \`helm template … | hangar-zone deploy <zone> <app> -f -\`). Hangar is the only writer in a zone, so it knows everything you deployed and removes exactly that when you remove the app or the zone goes; nothing else in a shared namespace is touched. Your kubeconfig (\`hangar-zone kubeconfig <zone>\`) can read, follow logs, exec and port-forward, but not write. A zone in state \`checkpoint\` must be extended (\`hangar-zone extend <zone> --by 4h --reason …\`) or released before its deadline, or it is released for you. Release zones when you are done.`;
+\`hangar-zone connect <zone>\` writes what reaches the zone (a kubeconfig, SSH keys, a device address) and prints the variables to export. For kinds that hold apps, deploy with \`hangar-zone deploy <zone> <app> -f <file>\` (Kubernetes manifests, or a compose file; \`-f -\` for stdin, e.g. \`helm template … | hangar-zone deploy <zone> <app> -f -\`). Hangar is the only writer there, so it removes exactly what you deployed when you remove the app or the zone goes; your own credentials can read, follow logs, exec and port-forward, but not write. A zone in state \`checkpoint\` must be extended (\`hangar-zone extend <zone> --by 4h --reason …\`) or released before its deadline, or it is released for you. Release zones when you are done.`;
 }
 
 /** The volume a spec's `storage` names, keyed for its scope. */

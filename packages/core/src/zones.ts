@@ -31,8 +31,8 @@ export interface ZoneAsk {
 }
 
 export type ZoneDecision =
-  | { decision: "grant"; rule: ZoneRule; expiresIn?: string | undefined }
-  | { decision: "approve"; rule: ZoneRule; exceeds: string; approvers: string[]; expiresIn?: string | undefined }
+  | { decision: "grant"; rule: ZoneRule; target?: ZonePolicyTarget; expiresIn?: string | undefined }
+  | { decision: "approve"; rule: ZoneRule; target?: ZonePolicyTarget; exceeds: string; approvers: string[]; expiresIn?: string | undefined }
   | { decision: "deny"; code: "policy_denied" | "quota_exceeded" | "conflict"; reason: string; path?: string };
 
 /** Policy's `default: allow`: one rule that allows everything, granted without asking. */
@@ -57,20 +57,57 @@ export function zoneRuleByName(policy: Policy, name: string): ZoneRule | undefin
   return policy.zones.rules.find((r) => r.name === name) ?? (name === "default" && policy.zones.default === "allow" ? ALLOW_ALL : undefined);
 }
 
-const totals = (zones: readonly { size: ZoneSize }[]) => ({
-  cpus: zones.reduce((sum, z) => sum + z.size.cpus, 0),
-  memory: zones.reduce((sum, z) => sum + parseSize(z.size.memory), 0),
-  count: zones.length,
-});
+/** A size as numbers per dimension: `cpus`, `memory` (bytes), `pods`, and one per unit. Absent dimensions are absent. */
+type Dims = Record<string, number>;
+type Limit = { cpus?: number | undefined; memory?: string | undefined; pods?: number | undefined; units?: Record<string, number> | undefined };
+
+export function sizeDims(size: Limit): Dims {
+  const out: Dims = {};
+  if (size.cpus !== undefined) out.cpus = size.cpus;
+  if (size.memory !== undefined) out.memory = parseSize(size.memory);
+  if (size.pods !== undefined) out.pods = size.pods;
+  for (const [unit, n] of Object.entries(size.units ?? {})) out[unit] = n;
+  return out;
+}
+
+const totals = (zones: readonly { size: ZoneSize }[]): Dims => {
+  const out: Dims = {};
+  for (const z of zones) for (const [k, v] of Object.entries(sizeDims(z.size))) out[k] = (out[k] ?? 0) + v;
+  return out;
+};
 
 /** `16gb` → `16 GB`, for messages people read. */
 const human = (size: string) => size.replace(/^(\d+(?:\.\d+)?)\s*(kb|mb|gb|tb)$/i, (_, n: string, u: string) => `${n} ${u.toUpperCase()}`);
 
+/** One dimension's amount, for messages: `4 CPUs`, `16 GB`, `2 devices`. */
+function amount(dim: string, n: number, raw?: string): string {
+  if (dim === "cpus") return `${n} CPUs`;
+  if (dim === "memory") return raw ? human(raw) : `${Math.ceil(n / 1e9)} GB`;
+  if (dim === "pods") return `${n} pods`;
+  return `${n} ${dim}`;
+}
+
+/** The dimensions where `have` goes over `limit`; a dimension the limit leaves out is not limited. */
+function over(have: Dims, limit: Limit): { dim: string; have: number; limit: number; raw?: string }[] {
+  const lim = sizeDims(limit);
+  return Object.entries(lim)
+    .filter(([dim, max]) => (have[dim] ?? 0) > max)
+    .map(([dim, max]) => ({ dim, have: have[dim] ?? 0, limit: max, ...(dim === "memory" && limit.memory ? { raw: limit.memory } : {}) }));
+}
+
+/** Everything a limit names, in words: `2 zone(s), 4 CPUs and 16 GB`. */
+function limitText(limit: Limit, count?: number): string {
+  const parts = [...(count !== undefined ? [`${count} zone(s)`] : []), ...Object.entries(sizeDims(limit)).map(([d, n]) => amount(d, n, d === "memory" ? limit.memory : undefined))];
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : (parts[0] ?? "nothing");
+}
+
 const describe = (target: ZoneTarget) => (target.mode === "dynamic" ? "a dynamic namespace" : `namespace ${target.namespace}`);
 
-function targetFor(rule: ZoneRule, target: ZoneTarget): ZonePolicyTarget | undefined {
-  if (target.mode === "dynamic") return rule.targets.find((t) => t.mode === "dynamic") ?? rule.targets.find((t) => t.mode === "any");
-  return rule.targets.find((t) => t.mode === "fixed" && t.namespace === target.namespace) ?? rule.targets.find((t) => t.mode === "any");
+/** The rule's target for this ask: its mode (and namespace) and its kinds must fit. */
+export function targetFor(rule: ZoneRule, target: ZoneTarget, kind: string): ZonePolicyTarget | undefined {
+  const targets = rule.targets.filter((t) => !t.kinds || t.kinds.includes(kind));
+  if (target.mode === "dynamic") return targets.find((t) => t.mode === "dynamic") ?? targets.find((t) => t.mode === "any");
+  return targets.find((t) => t.mode === "fixed" && t.namespace === target.namespace) ?? targets.find((t) => t.mode === "any");
 }
 
 const sameTarget = (a: ZoneTarget, b: ZoneTarget) => a.mode === b.mode && (a.mode === "dynamic" || (b.mode === "fixed" && a.namespace === b.namespace));
@@ -82,23 +119,22 @@ const sameTarget = (a: ZoneTarget, b: ZoneTarget) => a.mode === b.mode && (a.mod
 export function decideZone(policy: Policy, ctx: ZoneContext, ask: ZoneAsk): ZoneDecision {
   const path = "customizations.hangar.zones";
   if (!ctx.ceiling) return { decision: "deny", code: "policy_denied", reason: `this environment's template${ctx.template ? ` (${ctx.template})` : ""} does not allow zones`, path };
-  if (!ctx.ceiling.kinds.includes(ask.kind as never)) return { decision: "deny", code: "policy_denied", reason: `the template allows zones of kind ${ctx.ceiling.kinds.join(", ")}, not ${ask.kind}`, path };
+  const kinds = ctx.ceiling.kinds;
+  if (kinds && !kinds.includes(ask.kind)) return { decision: "deny", code: "policy_denied", reason: `the template allows zones of kind ${kinds.join(", ")}, not ${ask.kind}`, path };
 
   const env = totals([...ctx.envZones, { size: ask.size }]);
   const max = ctx.ceiling.max;
-  if (env.count > max.count || env.cpus > max.cpus || env.memory > parseSize(max.memory)) {
-    return {
-      decision: "deny",
-      code: "quota_exceeded",
-      reason: `beyond the template's ceiling of ${max.count} zone(s), ${max.cpus} CPUs and ${human(max.memory)} for this environment (it would have ${env.count}, ${env.cpus} CPUs, ${Math.ceil(env.memory / 1e9)} GB)`,
-      path,
-    };
+  const count = ctx.envZones.length + 1;
+  const past = over(env, max);
+  if (count > max.count || past.length) {
+    const would = [`${count} zone(s)`, ...past.map((p) => amount(p.dim, p.have))].join(", ");
+    return { decision: "deny", code: "quota_exceeded", reason: `beyond the template's ceiling of ${limitText(max, max.count)} for this environment (it would have ${would})`, path };
   }
 
   const rule = matchZoneRule(policy, ctx.user, ctx.template);
   if (!rule) return { decision: "deny", code: "policy_denied", reason: `no zone rule in policy matches user ${ctx.user}${ctx.template ? ` and template ${ctx.template}` : ""}` };
-  const target = targetFor(rule, ask.target);
-  if (!target) return { decision: "deny", code: "policy_denied", reason: `zone rule ${rule.name} does not allow ${describe(ask.target)}` };
+  const target = targetFor(rule, ask.target, ask.kind);
+  if (!target) return { decision: "deny", code: "policy_denied", reason: `zone rule ${rule.name} does not allow ${describe(ask.target)} for ${ask.kind} zones` };
 
   if (ask.target.mode === "fixed") {
     const exclusive = target.mode === "fixed" ? target.exclusive : true;
@@ -109,25 +145,27 @@ export function decideZone(policy: Policy, ctx: ZoneContext, ask: ZoneAsk): Zone
   const exceeds: string[] = [];
   const quota = target.quota;
   if (quota) {
-    if (ask.size.cpus > quota.cpus) exceeds.push(`${ask.size.cpus} CPUs is over the ${quota.cpus} granted without approval`);
-    if (parseSize(ask.size.memory) > parseSize(quota.memory)) exceeds.push(`${human(ask.size.memory)} is over the ${human(quota.memory)} granted without approval`);
-    if (quota.pods !== undefined && (ask.size.pods ?? Infinity) > quota.pods) exceeds.push(`${ask.size.pods ?? "unlimited"} pods is over the ${quota.pods} granted without approval`);
+    const asked = sizeDims(ask.size);
+    // A pod limit left out of the ask is unlimited, which is over any pod quota.
+    if (quota.pods !== undefined && asked.pods === undefined) exceeds.push(`unlimited pods is over the ${quota.pods} granted without approval`);
+    for (const p of over(asked, quota)) exceeds.push(`${amount(p.dim, p.have, p.dim === "memory" ? ask.size.memory : undefined)} is over the ${amount(p.dim, p.limit, p.raw)} granted without approval`);
   }
   const sameKind = ctx.envZones.filter((z) => sameTarget(z.target, ask.target) || (target.mode === "any" && z.rule === rule.name)).length + 1;
   if (sameKind > target.maxPerEnv) exceeds.push(`${sameKind} zones of this target is over the ${target.maxPerEnv} per environment`);
-  const team = totals([...ctx.ruleZones(rule.name), { size: ask.size }]);
+  const ruleZones = ctx.ruleZones(rule.name);
+  const team = totals([...ruleZones, { size: ask.size }]);
   const budget = rule.budget;
-  if (budget.cpus !== undefined && team.cpus > budget.cpus) exceeds.push(`rule ${rule.name}'s zones would use ${team.cpus} of its ${budget.cpus} CPU budget`);
-  if (budget.memory !== undefined && team.memory > parseSize(budget.memory)) exceeds.push(`rule ${rule.name}'s zones would go over its ${human(budget.memory)} memory budget`);
-  if (budget.count !== undefined && team.count > budget.count) exceeds.push(`rule ${rule.name} would have ${team.count} of its ${budget.count} zones`);
+  for (const p of over(team, budget)) exceeds.push(`rule ${rule.name}'s zones would use ${amount(p.dim, p.have)} of its ${amount(p.dim, p.limit, p.raw)} budget`);
+  if (budget.count !== undefined && ruleZones.length + 1 > budget.count) exceeds.push(`rule ${rule.name} would have ${ruleZones.length + 1} of its ${budget.count} zones`);
   if (ask.duration && rule.maxLifetime && durationMs(ask.duration) > durationMs(rule.maxLifetime)) exceeds.push(`${ask.duration} is longer than the ${rule.maxLifetime} lifetime granted without approval`);
 
   const expiresIn = ask.duration ?? rule.maxLifetime;
   const approvers = [...new Set([...rule.approvers, ...policy.zones.approvers])];
-  if (rule.approval === "always") return { decision: "approve", rule, exceeds: exceeds.join("; ") || `rule ${rule.name} approves every zone`, approvers, ...(expiresIn ? { expiresIn } : {}) };
-  if (!exceeds.length) return { decision: "grant", rule, ...(expiresIn ? { expiresIn } : {}) };
+  const life = expiresIn ? { expiresIn } : {};
+  if (rule.approval === "always") return { decision: "approve", rule, target, exceeds: exceeds.join("; ") || `rule ${rule.name} approves every zone`, approvers, ...life };
+  if (!exceeds.length) return { decision: "grant", rule, target, ...life };
   if (rule.approval === "none") return { decision: "deny", code: "quota_exceeded", reason: exceeds.join("; ") };
-  return { decision: "approve", rule, exceeds: exceeds.join("; "), approvers, ...(expiresIn ? { expiresIn } : {}) };
+  return { decision: "approve", rule, target, exceeds: exceeds.join("; "), approvers, ...life };
 }
 
 /** Moving a zone's checkpoint to `until`: within the rule's maxLifetime (from creation) it is granted, past it approved, or denied. */
@@ -157,10 +195,12 @@ export function checkZoneNarrowing(templateCeiling: ZoneCeiling | undefined, res
   if (!resolved) return undefined;
   const path = "customizations.hangar.zones";
   if (!templateCeiling) throw new HangarError("locked_field", "zones come from the template: this one allows none, and another layer cannot add them", { path });
+  const outer = sizeDims(templateCeiling.max);
+  const inner = sizeDims(resolved.max);
   const wider =
-    resolved.kinds.some((k) => !templateCeiling.kinds.includes(k)) ||
-    resolved.max.cpus > templateCeiling.max.cpus ||
-    parseSize(resolved.max.memory) > parseSize(templateCeiling.max.memory) ||
+    (templateCeiling.kinds !== undefined && (resolved.kinds === undefined || resolved.kinds.some((k) => !templateCeiling.kinds!.includes(k)))) ||
+    // Every dimension the template caps stays capped, at most as high.
+    Object.entries(outer).some(([dim, max]) => inner[dim] === undefined || inner[dim]! > max) ||
     resolved.max.count > templateCeiling.max.count;
   if (wider) throw new HangarError("locked_field", "a layer after the template can only narrow its zones (fewer kinds, lower maxima)", { path });
   return resolved;

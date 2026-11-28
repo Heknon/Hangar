@@ -123,6 +123,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const { env, zones } = await broker.environmentZones(req.headers.authorization);
       return appRoutes(zones, env, appRoute[2]!, appRoute[3], appRoute[4], `env:${env.envId}`);
     }
+    if (path === "/v1/environment/zones:kinds" && method === "GET") {
+      const { env, zones } = await broker.environmentZones(req.headers.authorization);
+      return sendJson(res, 200, { items: await zones.kinds(env) });
+    }
     const envZone = ENV_ZONE_ROUTE.exec(path);
     if (envZone) {
       const { env, zones } = await broker.environmentZones(req.headers.authorization);

@@ -198,6 +198,11 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     )`,
     `create index zone_requests_pending on zone_requests (zone_id) where state = 'pending'`,
   ],
+  // 6: zones from plugins: the zone provider that built each zone (null: the environment's own) and its options.
+  [
+    `alter table zones add column zone_provider text`,
+    `alter table zones add column options jsonb not null default '{}'::jsonb`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

@@ -1,5 +1,5 @@
 import { parse as parseYaml, stringify as toYaml } from "yaml";
-import { HangarError, type ParsedRequest, type VerbResponseInput, type ZoneApp } from "@hangar/protocol";
+import { computeSize, HangarError, type ParsedRequest, type VerbResponseInput, type ZoneApp } from "@hangar/protocol";
 import { parseSize } from "@hangar/core";
 import type { RunResult } from "./runner.ts";
 
@@ -157,6 +157,7 @@ export function composeZoneHandlers({ run, prefix, containerName, now }: Compose
   return {
     async zoneCreate({ zoneId, envId, target, size }: ParsedRequest<"zoneCreate">): Promise<VerbResponseInput<"zoneCreate">> {
       if (target.mode !== "dynamic") throw new HangarError("unsupported_field", "compose zones are always a network of their own (no fixed target)", { path: "zones" });
+      computeSize(size, "compose");
       const name = network(zoneId);
       if (!(await inspectZone(zoneId))) {
         await must("docker network create", ["network", "create", "--label", `${ZONE}=${zoneId}`, "--label", `${ZONE_ENV}=${envId}`, "--label", `${ZONE_SIZE}=${JSON.stringify(size)}`, name]);

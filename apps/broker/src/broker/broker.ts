@@ -87,6 +87,8 @@ export interface BrokerOptions {
   db?: Db;
   /** Shared provider clients by name; defaults to clients built from `config.providers`. */
   providers?: Record<string, ProviderClient>;
+  /** Zone provider clients by name; defaults to clients built from `config.zoneProviders`. */
+  zoneProviders?: Record<string, ProviderClient>;
   repoReader?: RepoReader;
   policy?: Policy;
   templates?: Map<string, SharedTemplate>;
@@ -124,9 +126,9 @@ function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImp
   });
 }
 
-function providerClients(config: BrokerConfig): Record<string, ProviderClient> {
+function providerClients(providers: BrokerConfig["providers"]): Record<string, ProviderClient> {
   return Object.fromEntries(
-    Object.entries(config.providers).map(([name, p]) => [
+    Object.entries(providers).map(([name, p]) => [
       name,
       "cli" in p ? cliClient(p.cli, { env: { ...process.env, ...p.env } }) : httpClient(p.http, p.token),
     ]),
@@ -193,7 +195,7 @@ export class Broker {
       ...(options.failureFloorMs === undefined ? {} : { failureFloorMs: options.failureFloorMs }),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
-    this.providers = new Providers({ ...common, shared: options.providers ?? providerClients(config), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
+    this.providers = new Providers({ ...common, shared: options.providers ?? providerClients(config.providers), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, log: this.#log, ...(options.fetch ? { fetch: options.fetch } : {}) });
@@ -211,6 +213,8 @@ export class Broker {
       policy: this.policy,
       now: this.#now,
       providerFor: (env) => this.providers.forEnv(env),
+      // Plugins first by name; the operator's shared environment providers build zones for any environment too.
+      zoneProviders: { ...this.providers.shared, ...(options.zoneProviders ?? providerClients(config.zoneProviders)) },
       // Zones follow their environment: in use while it is meant to run (a crash being recovered included).
       envActive: (env) => env.desiredState === "running",
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),

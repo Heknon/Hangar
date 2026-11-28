@@ -44,9 +44,9 @@ describe("zone decisions", () => {
   });
 
   it("sends growth past the quota, the per-env count, the budget or the lifetime to the rule's and policy's approvers", () => {
-    expect(decideZone(policy, ctx(), dynamic(12))).toMatchObject({ decision: "approve", exceeds: "12 CPUs is over the 8 granted without approval", approvers: ["bob", "platform-lead"] });
+    expect(decideZone(policy, ctx(), dynamic(12))).toMatchObject({ decision: "approve", exceeds: "12 CPUs is over the 8 CPUs granted without approval", approvers: ["bob", "platform-lead"] });
     expect(decideZone(policy, ctx({ envZones: [zone(), zone({ zoneId: "z-b" })] }), dynamic(2))).toMatchObject({ decision: "approve", exceeds: expect.stringContaining("3 zones of this target is over the 2 per environment") });
-    expect(decideZone(policy, ctx({ ruleZones: () => [zone({ size: { cpus: 18, memory: "8gb" } })] }), dynamic(4))).toMatchObject({ decision: "approve", exceeds: expect.stringContaining("22 of its 20 CPU budget") });
+    expect(decideZone(policy, ctx({ ruleZones: () => [zone({ size: { cpus: 18, memory: "8gb" } })] }), dynamic(4))).toMatchObject({ decision: "approve", exceeds: expect.stringContaining("22 CPUs of its 20 CPUs budget") });
     // Long work declared up front is approved before it starts, not cut off later.
     expect(decideZone(policy, ctx(), dynamic(4, "8gb", "30h"))).toMatchObject({ decision: "approve", exceeds: expect.stringContaining("30h is longer than the 24h"), expiresIn: "30h" });
   });
@@ -62,7 +62,7 @@ describe("zone decisions", () => {
     expect(decideZone(policy, ctx({ template: "dev" }), dynamic(1))).toMatchObject({ decision: "deny", code: "policy_denied" });
     expect(decideZone(policy, ctx(), { kind: "namespace", target: { mode: "fixed", namespace: "prod" }, size: { cpus: 1, memory: "1gb" } })).toMatchObject({
       decision: "deny",
-      reason: "zone rule payments does not allow namespace prod",
+      reason: "zone rule payments does not allow namespace prod for namespace zones",
     });
   });
 
@@ -98,6 +98,39 @@ describe("zone decisions", () => {
   });
 });
 
+describe("zones of plugin kinds, counted in units", () => {
+  const lab = parsePolicyText(`
+apiVersion: hangar/1
+kind: Policy
+zones:
+  rules:
+    - name: mobile
+      match: { users: [alice] }
+      targets:
+        - { mode: dynamic, kinds: [android-device], provider: sahara, quota: { units: { devices: 1 } } }
+        - { mode: dynamic, kinds: [namespace], quota: { cpus: 4, memory: 8gb } }
+      budget: { units: { devices: 3 } }
+      approvers: [bob]
+`);
+  const labCeiling: ZoneCeiling = { kinds: ["android-device", "namespace"], max: { units: { devices: 2 }, cpus: 8, memory: "16gb", count: 3 } };
+  const device = (n: number) => ({ kind: "android-device", target: { mode: "dynamic" as const }, size: { units: { devices: n } } });
+  const c = (over: Partial<ZoneContext> = {}) => ctx({ ceiling: labCeiling, ...over });
+
+  it("grants within the unit quota and names the target, so the broker knows which provider builds it", () => {
+    expect(decideZone(lab, c(), device(1))).toMatchObject({ decision: "grant", target: { kinds: ["android-device"], provider: "sahara" } });
+    expect(decideZone(lab, c(), device(2))).toMatchObject({ decision: "approve", exceeds: "2 devices is over the 1 devices granted without approval" });
+    expect(decideZone(lab, c(), device(3))).toMatchObject({ decision: "deny", code: "quota_exceeded", reason: expect.stringContaining("2 devices") });
+  });
+
+  it("counts units across the rule's zones for its budget, and keeps targets to their kinds", () => {
+    const held = [zone({ size: { units: { devices: 2 } } }), zone({ zoneId: "z-b", size: { units: { devices: 1 } } })];
+    expect(decideZone(lab, c({ ruleZones: () => held }), device(1))).toMatchObject({ decision: "approve", exceeds: expect.stringContaining("4 devices of its 3 devices budget") });
+    // A namespace request does not take the device target, nor a device the namespace one.
+    expect(decideZone(lab, c(), { kind: "namespace", target: { mode: "dynamic" }, size: { cpus: 2, memory: "4gb" } })).toMatchObject({ decision: "grant", target: { kinds: ["namespace"] } });
+    expect(decideZone(lab, c(), { kind: "vm", target: { mode: "dynamic" }, size: { units: { vms: 1 } } })).toMatchObject({ decision: "deny", reason: expect.stringContaining("not vm") });
+  });
+});
+
 describe("zones in resolution", () => {
   const resolve = (template: object | undefined, repo?: object) =>
     resolveSpec({
@@ -107,8 +140,13 @@ describe("zones in resolution", () => {
     } as Parameters<typeof resolveSpec>[0]).spec.customizations.hangar.zones;
 
   it("come from the template; later layers can only narrow them", () => {
-    expect(resolve({ max: { cpus: 16, memory: "32gb", count: 2 } })).toEqual({ kinds: ["namespace", "compose"], max: { cpus: 16, memory: "32gb", count: 2 } });
-    expect(resolve({ max: { cpus: 16, memory: "32gb", count: 2 } }, { max: { cpus: 4, memory: "8gb", count: 1 } })).toEqual({ kinds: ["namespace", "compose"], max: { cpus: 4, memory: "8gb", count: 1 } });
+    expect(resolve({ max: { cpus: 16, memory: "32gb", count: 2 } })).toEqual({ max: { cpus: 16, memory: "32gb", count: 2 } });
+    expect(resolve({ max: { cpus: 16, memory: "32gb", count: 2 } }, { max: { cpus: 4, memory: "8gb", count: 1 } })).toEqual({ max: { cpus: 4, memory: "8gb", count: 1 } });
+    // A template that caps a unit keeps it capped; kinds can be narrowed, not dropped.
+    const lab = { kinds: ["android-device", "vm"], max: { units: { devices: 2 }, count: 2 } };
+    expect(resolve(lab, { kinds: ["android-device"], max: { units: { devices: 1 }, count: 1 } })).toEqual({ kinds: ["android-device"], max: { units: { devices: 1 }, count: 1 } });
+    expect(() => resolve(lab, { max: { units: { devices: 3 }, count: 1 } })).toThrow(/can only narrow/);
+    expect(() => resolve(lab, { max: { cpus: 4, count: 1 } })).toThrow(/can only narrow/);
     expect(() => resolve({ max: { cpus: 16, memory: "32gb", count: 2 } }, { max: { cpus: 64, memory: "32gb", count: 2 } })).toThrow(/can only narrow its zones/);
     expect(() => resolve(undefined, { max: { cpus: 1, memory: "1gb" } })).toThrow(/zones come from the template/);
     expect(resolve(undefined)).toBeUndefined();

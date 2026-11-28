@@ -123,7 +123,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           customRef ? (
             "A catalog ref you typed in"
           ) : zones ? (
-            <>Its agents can request zones to deploy and test in: up to {zones.max.count}, {sizeText({ cpus: zones.max.cpus, memory: zones.max.memory })} in total.</>
+            <>Its agents can request zones to deploy and test in: up to {zones.max.count}, {sizeText(zones.max)} in total.</>
           ) : (
             <>Yours, shared by your operator, or any public one from the <Link href="/catalog">catalog</Link>.</>
           )

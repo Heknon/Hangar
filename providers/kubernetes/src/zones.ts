@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { HangarError, zoneLabels, type ParsedRequest, type VerbResponseInput, type ZoneSize, type ZoneTarget } from "@hangar/protocol";
+import { HangarError, zoneLabels, type ParsedRequest, type VerbResponseInput, computeSize, type ComputeSize, type ZoneSize, type ZoneTarget } from "@hangar/protocol";
 import { parseSize } from "@hangar/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
@@ -58,7 +58,7 @@ const SWEPT: { path: (ns: string) => string; kind: string }[] = [
 
 const quantity = (size: string) => `${Math.ceil(parseSize(size) / 1e6)}M`;
 
-export function quotaSpec(size: ZoneSize) {
+export function quotaSpec(size: ComputeSize) {
   return {
     hard: {
       "requests.cpu": String(size.cpus),
@@ -125,7 +125,8 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
   };
 
   return {
-    async zoneCreate({ zoneId, envId, owner, target, size }: ParsedRequest<"zoneCreate">): Promise<VerbResponseInput<"zoneCreate">> {
+    async zoneCreate({ zoneId, envId, owner, target, size: asked, env }: ParsedRequest<"zoneCreate">): Promise<VerbResponseInput<"zoneCreate">> {
+      const size = computeSize(asked, "namespace");
       const labels = { ...zoneLabels(zoneId, envId), [LABEL.managed]: "true", [LABEL.ownerHash]: ownerHash(owner) };
       // A namespace made for the zone: no privileged pods, host paths or host networking in it.
       const podSecurity: Record<string, string> = z.podSecurity === "off" ? {} : { "pod-security.kubernetes.io/enforce": z.podSecurity };
@@ -198,8 +199,9 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
           egress: [dnsRule, { to: [{ podSelector: zonePods }] }, ...z.egress.map((rule) => ({ to: [{ ipBlock: { cidr: rule.cidr } }], ...(rule.ports.length ? { ports: rule.ports.map((port) => ({ protocol: "TCP", port })) } : {}) }))],
         },
       });
-      // The environment's pod: egress to the zone and to the API server, as long as the zone lives.
-      await createOrKeep(paths.networkPolicies(ns), {
+      // The environment's pod: egress to the zone and to the API server, as long as the zone lives. An environment
+      // somewhere else (SSH, Docker, another cluster) reaches the zone through the API server, so none is needed.
+      if (env?.local !== false) await createOrKeep(paths.networkPolicies(ns), {
         apiVersion: "networking.k8s.io/v1",
         kind: "NetworkPolicy",
         metadata: { name: envZonePolicyName(envId, zoneId), namespace: ns, labels: { [LABEL.managed]: "true", "hangar.dev/zone": zoneId, "hangar.dev/zone-env": envId } },
@@ -217,7 +219,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
 
     async zoneDeploy({ zoneId, app, manifest }: ParsedRequest<"zoneDeploy">): Promise<VerbResponseInput<"zoneDeploy">> {
       const { namespace, envId, size } = await mustFind(zoneId);
-      return apps.deploy(zoneId, envId, app, manifest, namespace, new Date(now()).toISOString(), size);
+      return apps.deploy(zoneId, envId, app, manifest, namespace, new Date(now()).toISOString(), computeSize(size, "namespace"));
     },
 
     async zoneApps({ zoneId }: ParsedRequest<"zoneApps">): Promise<VerbResponseInput<"zoneApps">> {
@@ -235,7 +237,8 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       return apps.logs(zoneId, app, namespace, tail);
     },
 
-    async zoneResize({ zoneId, size }: ParsedRequest<"zoneResize">): Promise<VerbResponseInput<"zoneResize">> {
+    async zoneResize({ zoneId, size: asked }: ParsedRequest<"zoneResize">): Promise<VerbResponseInput<"zoneResize">> {
+      const size = computeSize(asked, "namespace");
       const { namespace } = await mustFind(zoneId);
       const used = await apps.footprint(zoneId, namespace);
       if (used.cpus > size.cpus || used.memory > parseSize(size.memory)) {

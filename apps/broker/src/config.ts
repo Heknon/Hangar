@@ -151,6 +151,11 @@ export const BrokerConfig = z.strictObject({
   auth: Auth,
   providers: z.record(z.string(), ProviderConfig).refine((p) => Object.keys(p).length > 0, "at least one provider is required"),
   defaultProvider: z.string().optional(),
+  /**
+   * Zone providers: plugins that build zones (VMs, devices, clusters) for any environment, whatever runs it.
+   * They speak the zone verbs of the provider protocol. Environment providers that build zones count too.
+   */
+  zoneProviders: z.record(z.string(), ProviderConfig).default({}),
   templates: z.string().optional(),
   defaultTemplate: z.string().default("default"),
   policy: z.string().optional(),

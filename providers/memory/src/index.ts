@@ -43,6 +43,8 @@ export interface MemoryProviderOptions {
   /** How long an environment takes to become ready. */
   readyAfterMs?: number;
   now?: () => number;
+  /** Whether it builds namespace zones (default true); off, it is like a provider with no zone verbs. */
+  zones?: boolean;
 }
 
 /**
@@ -108,13 +110,14 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       connectKinds: ["ws"],
       maxResources: {},
       persistentDisk: true,
-      zoneKinds: ["namespace"],
-      zoneTargets: ["dynamic", "fixed"],
+      zoneKinds: options.zones === false ? [] : ["namespace"],
+      zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
     }),
     // Zones are records too: a "namespace" named after the zone (or the fixed one), with fake credentials.
-    zoneCreate: ({ zoneId, envId, target, size }) => {
+    zoneCreate: ({ zoneId, envId, target, size, env }) => {
       const store = load();
-      get(store, envId);
+      // An environment that runs elsewhere is not in this store; one that runs here must be.
+      if (env?.local !== false) get(store, envId);
       const zones = (store.zones ??= {});
       const existing = zones[zoneId];
       if (existing && !existing.deleted) return { zoneId, handle: existing.handle, state: "ready" as const };

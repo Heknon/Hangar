@@ -47,6 +47,10 @@ export interface ZoneRow {
   kind: ZoneKind;
   target: ZoneTarget;
   size: ZoneSize;
+  /** Passed to the zone provider as they are. */
+  options: Record<string, string>;
+  /** The zone provider that builds it, by name; undefined: the environment's own provider. */
+  zoneProvider: string | undefined;
   state: ZoneState;
   handle: string | undefined;
   rule: string;
@@ -216,6 +220,8 @@ const zoneFrom = (r: Raw): ZoneRow => ({
   kind: r.kind as ZoneKind,
   target: r.target as ZoneTarget,
   size: r.size as ZoneSize,
+  options: (r.options ?? {}) as Record<string, string>,
+  zoneProvider: str(r.zone_provider),
   state: r.state as ZoneState,
   handle: str(r.handle),
   rule: String(r.rule),
@@ -822,11 +828,12 @@ export class Store {
 
   async insertZone(row: ZoneRow): Promise<void> {
     await this.db.query(
-      `insert into zones (zone_id, env_id, owner, kind, target, size, state, handle, rule, reason, duration, created_at, expires_at, keep_until, checkpoint, warnings, message)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+      `insert into zones (zone_id, env_id, owner, kind, target, size, state, handle, rule, reason, duration, created_at, expires_at, keep_until, checkpoint, warnings, message, options, zone_provider)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
       [
         row.zoneId, row.envId, row.owner, row.kind, jsonb(row.target), jsonb(row.size), row.state, row.handle ?? null, row.rule, row.reason, row.duration ?? null,
         row.createdAt, row.expiresAt ?? null, row.keepUntil ?? null, row.checkpoint ? jsonb(row.checkpoint) : null, jsonb(row.warnings), row.message ?? null,
+        jsonb(row.options), row.zoneProvider ?? null,
       ],
     );
   }

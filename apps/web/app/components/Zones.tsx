@@ -32,8 +32,17 @@ export function ZoneStateBadge({ state }: { state: Zone["state"] }) {
 
 /** Non-breaking inside each quantity, so "8 GB" never splits across lines. */
 const gb = (memory: string) => memory.replace(/(\d)\s*(kb|mb|gb|tb)$/i, (_, d: string, u: string) => `${d}\u00a0${u.toUpperCase()}`);
-export const sizeText = (size: { cpus: number; memory: string; pods?: number | undefined }) =>
-  `${size.cpus}\u00a0CPU${size.cpus === 1 ? "" : "s"} · ${gb(size.memory)}${size.pods ? ` · ${size.pods}\u00a0pods` : ""}`;
+export const sizeText = (size: { cpus?: number | undefined; memory?: string | undefined; pods?: number | undefined; units?: Record<string, number> | undefined }) =>
+  [
+    ...(size.cpus !== undefined ? [`${size.cpus}\u00a0CPU${size.cpus === 1 ? "" : "s"}`] : []),
+    ...(size.memory !== undefined ? [gb(size.memory)] : []),
+    ...(size.pods ? [`${size.pods}\u00a0pods`] : []),
+    ...Object.entries(size.units ?? {}).map(([unit, n]) => `${n}\u00a0${n === 1 ? unit.replace(/s$/, "") : unit}`),
+  ].join(" · ");
+/** In words: what kind of zone this is (the provider's description of its kind, or the built-in label). */
+export const kindText = (zone: Pick<Zone, "kind" | "kindInfo">) => ZONE_KIND_LABEL[zone.kind] ?? zone.kindInfo?.description ?? zone.kind;
+/** Whether the zone holds apps deployed through Hangar; VMs and devices from a plugin usually do not. */
+const holdsApps = (zone: Zone) => zone.kindInfo?.apps ?? (zone.kind === "namespace" || zone.kind === "compose");
 const live = (z: Zone) => !["released", "denied", "failed"].includes(z.state);
 
 /**
@@ -61,7 +70,8 @@ export function ZonesSection({ envId, ceiling, envActive }: { envId: string; cei
         </h3>
         {ceiling && (
           <span className="muted small">
-            Up to {ceiling.max.count} · {sizeText({ cpus: ceiling.max.cpus, memory: ceiling.max.memory })} in total
+            Up to {ceiling.max.count}
+            {sizeText(ceiling.max) ? ` · ${sizeText(ceiling.max)}` : ""} in total
           </span>
         )}
       </div>
@@ -112,12 +122,15 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
   const appList = apps.data ?? [];
   const objectCount = appList.reduce((n, a) => n + a.objects.length, 0);
   const shared = zone.target.mode === "fixed";
+  const withApps = holdsApps(zone);
 
   const release = async () => {
     const ok = await confirm(
       `Release ${zone.handle ?? zone.zoneId}?`,
       <div className="stack-sm">
-        {appList.length ? (
+        {!withApps ? (
+          <p>It goes back to {zone.provider ?? "its provider"}, and this environment loses access to it.</p>
+        ) : appList.length ? (
           <>
             <p>Hangar removes exactly what was deployed here, and nothing else{shared ? ` in the shared namespace ${zone.handle}` : ""}:</p>
             <ul className="removal-list">
@@ -131,7 +144,7 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
         ) : (
           <p>Nothing is deployed in it.</p>
         )}
-        {!shared && <p className="muted small">Then the {zone.kind === "compose" ? "network" : "namespace"} itself is deleted.</p>}
+        {withApps && !shared && <p className="muted small">Then the {zone.kind === "compose" ? "network" : zone.kind === "namespace" ? "namespace" : "zone"} itself is deleted.</p>}
       </div>,
       "Release zone",
     );
@@ -171,8 +184,9 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
           <div>
             <div className={zone.handle ? "zone-name mono" : "zone-name"}>{zone.handle ?? "Requested zone"}</div>
             <div className="muted small">
-              {ZONE_KIND_LABEL[zone.kind] ?? zone.kind}
+              {kindText(zone)}
               {shared && " · shared with its team"} · {sizeText(zone.size)}
+              {Object.entries(zone.options).map(([k, v]) => ` · ${k} ${v}`)}
             </div>
           </div>
         </div>
@@ -208,7 +222,24 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
       {zone.state === "denied" && zone.message && <Callout tone="bad">{zone.message}</Callout>}
       {zone.state === "failed" && zone.message && <Callout tone="bad" title="Could not set up">{zone.message}</Callout>}
 
-      {usable && (
+      {usable && !withApps && (
+        <div className="zone-apps">
+          <div className="zone-apps-head">
+            <span className="zone-apps-title">Access</span>
+            {zone.expiresAt && zone.state === "ready" && <span className="muted small" title={absoluteTime(zone.expiresAt)}>Checkpoint {relativeTime(zone.expiresAt, now)}</span>}
+          </div>
+          <p className="muted small">
+            The agent reaches it with <code>hangar-zone connect {zone.zoneId}</code>
+            {zone.provider ? `, from ${zone.provider}` : ""}.
+          </p>
+          <p className="zone-promise">
+            <Icon name="check" size={14} />
+            <span>Releasing gives it back to {zone.provider ?? "its provider"}: nothing stays held.</span>
+          </p>
+        </div>
+      )}
+
+      {usable && withApps && (
         <div className="zone-apps">
           <div className="zone-apps-head">
             <span className="zone-apps-title">Apps</span>
