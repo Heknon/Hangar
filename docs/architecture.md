@@ -244,7 +244,12 @@ the archive's `under`), which takes the usual pause snapshot; the environment sh
 `archiving`) until that snapshot is in, then the broker records the snapshot's id, deletes its compute and
 disk on the provider (a shared storage volume stays) and revokes its credential. A delete whose answer is
 lost is asked again on the next reaper pass, and a provider that no longer has the environment counts as
-done. The row stays `paused` at `archive`, nothing asks the provider about it any more, and connect
+done; until the record says archived, an environment gone from its provider is the archive in progress
+(shown pausing, phase `archiving`), never a deletion, whoever looks. Every archive write is a
+compare-and-set on its deadline with the environment still wanted paused, and the delete first takes the
+environment (`archive.deleting`); a resume takes it first in turn (wanted running), and one that comes
+while the archive is deleting is a retryable `conflict`, so a resume is never deleted or overwritten. The
+row stays `paused` at `archive`, nothing asks the provider about it any more, and connect
 refuses it. Asking to archive again while one waits changes nothing. Without a snapshot within three
 minutes (`ARCHIVE_WAIT_MS`) the disk is kept instead: the environment stays paused at the level that ran
 with a note saying archiving did not finish, unless it was resumed meanwhile. Resume creates it again
@@ -260,8 +265,9 @@ step's `idle`, in a layer and in policy (`defaultIdleTimeout` for `defaultPause`
 replace an earlier `idleTimeout`, a later `idleTimeout` moves the first step, and the resolved spec has
 both, equal. A user's own pause counts as the first step, so later steps still apply. The reaper takes a
 due step from `escalate_at`, `pausing` counting as paused (it asks the provider's status first, since
-nothing else may be looking); a step it cannot take yet (still pausing, a provider that failed) is tried
-again a minute later, the pause keeping its own `since`. `ttl` still deletes, archived environments
+nothing else may be looking); a step it cannot take while the environment is still pausing is tried again
+a minute later, the pause keeping its own `since`; one that failed or is otherwise not paused drops the
+step, with a warning. `ttl` still deletes, archived environments
 included. The list computes each row's levels from its own spec.
 
 Unhealthy environments carry two things. `problem` is provider-neutral and stable: a code from a fixed
@@ -356,7 +362,8 @@ provider's to take or refuse at create.
 overrides, policy) and answers for one provider (`provider`) or every provider the caller can use: `ok`, what
 it cannot meet and why, and where it would place it; a region that is not portable gets a note. Nothing is
 created. `hangar spec --provider/--portable` (phase 2c) prints it. The builder's preview reports the same
-reasons.
+reasons. `GET /v1/providers` carries each provider's `placement` (regions, architectures) from its cached
+capabilities, when it answers within 1.5 s, so a form can say where it runs before any check.
 
 **Inside.** create and resume carry `context` (the environment's name and the Hangar URL it can reach);
 providers add the region they picked and write it to inputs.json. Bootstrap gives hooks, runtimes and login
@@ -684,15 +691,23 @@ Every route that takes `{id}` resolves it in this order: an envId the caller may
 environment of that name; `owner/name` (its slash percent-encoded), the owner's live environment, if it
 is shared with the caller or the caller is an admin; and for `resume` only, the caller's newest deleted
 environment of that name that has a snapshot. Deleting an environment frees its name; resuming a deleted
-one gives the new environment the old name when no live one has it; `:recreate` takes a name too (the
-caller's newest recently deleted environment of it). `PATCH /v1/environments/{id}` with
+one gives the new environment the old name when no live one has it, reads the repo's own config only if
+the deleted one's create did (`use_repo_config`), and can be done again once the resumed one is deleted
+too (a retry returns the live one); `:recreate` takes a name too (the caller's newest recently deleted
+environment of it). A repo that cannot be read is said in one sentence with what to do next (no such
+ref, no repository, a sign-in Hangar lacks, an unreachable server), with the request path of the field. `PATCH /v1/environments/{id}` with
 `{ name }` renames (the owner or an admin only); an event stream resolves the name once, so it follows its
 environment through a rename. Names are personal data in telemetry: they arrive in request bodies and
 paths, both scoped by the request (each part of `owner/name` too), a create scopes the name it gives
 (generated ones included) and the labels, and a provider call carries its row's name, its former names
 (`former_names`, which a rename appends to, since a provider may still say the old one) and a user
-provider's own name in the call's scope. Names are scrubbed as whole tokens at any length (`addEnvironmentNames`),
-other personal values from four characters; logs and spans name environments by `env_id` only.
+provider's own name in the call's scope. Names are scrubbed as whole tokens at any length (`addEnvironmentNames`), in
+their own case (they are lowercase: the name `api` leaves "API error" alone), also right after an encoded
+slash (`alice%2Fml`); other personal values from four characters, in any case. Request paths never
+register route words or Hangar's ids (`env-`, `snap-`, `z-`) as names. The matchers are built once per
+change, when something is next scrubbed, so a call over hundreds of environments stays linear. A log
+line's `msg` is a fixed sentence and is never searched for names. Logs and spans name environments by
+`env_id` only.
 
 ## Templates and the public catalog
 
