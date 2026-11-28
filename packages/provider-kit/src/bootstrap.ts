@@ -1,3 +1,4 @@
+import { redactSecrets } from "@hangar/telemetry";
 import { HangarError, PROBLEM_RETRYABLE, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode } from "@hangar/protocol";
 
 export const MAX_EVENTS = 20;
@@ -30,20 +31,13 @@ export function readyStatus(report: BootstrapReport): { state: "ready"; phase?: 
   };
 }
 
-/** Mask known secret values; values shorter than 4 characters are left alone (as bootstrap does). */
-export function redactAll(text: string, secrets: readonly string[]): string {
-  let out = text;
-  for (const secret of secrets) if (secret.length >= 4) out = out.split(secret).join("***");
-  return out;
-}
-
-/** Trim to the documented limits and redact. */
+/** Trim to the documented limits and redact secrets: the environment's own values and any token shape. */
 export function boundDiagnostics(diagnostics: Diagnostics, secrets: readonly string[] = []): Diagnostics {
   return {
     ...(diagnostics.pod ? { pod: diagnostics.pod } : {}),
-    events: diagnostics.events.slice(0, MAX_EVENTS).map((event) => ({ ...event, message: redactAll(event.message, secrets) })),
+    events: diagnostics.events.slice(0, MAX_EVENTS).map((event) => ({ ...event, message: redactSecrets(event.message, secrets) })),
     logs: diagnostics.logs
-      .map((log) => ({ source: log.source, lines: log.lines.slice(-MAX_LOG_LINES).map((line) => redactAll(line, secrets)) }))
+      .map((log) => ({ source: log.source, lines: log.lines.slice(-MAX_LOG_LINES).map((line) => redactSecrets(line, secrets)) }))
       .filter((log) => log.lines.length > 0),
   };
 }

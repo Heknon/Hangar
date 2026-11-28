@@ -203,6 +203,9 @@ importers:
       '@hangar/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@hangar/telemetry':
+        specifier: workspace:*
+        version: link:../telemetry
 
   packages/telemetry:
     dependencies:

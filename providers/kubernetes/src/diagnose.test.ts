@@ -136,7 +136,7 @@ describe("kubernetes diagnostics", () => {
     expect(status).toMatchObject({ state: "failed", phase: "crash-loop", message: "hangar-init exited 2 (restarting): hangar: cannot write /run/hangar", problem: { code: "environment_crashed" } });
     expect(status.diagnostics!.logs).toEqual([
       { source: `${NAME}/hangar-bundle`, lines: ["copied"] },
-      { source: `${NAME}/${MAIN} (previous)`, lines: ["hangar: waiting", "using key ***", "hangar: cannot write /run/hangar"] },
+      { source: `${NAME}/${MAIN} (previous)`, lines: ["hangar: waiting", "using key [redacted]", "hangar: cannot write /run/hangar"] },
     ]);
     expect(status.diagnostics!.pod!.containers).toEqual([
       { name: "hangar-bundle", init: true, ready: true, restartCount: 0, state: "terminated", reason: "Completed", exitCode: 0 },
