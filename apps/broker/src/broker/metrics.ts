@@ -35,12 +35,12 @@ export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
   let refreshing: Promise<void> | undefined;
   const read = async () => {
     const rows = <R extends Record<string, unknown>>(text: string) => withoutTracing(() => probe<R>(options.db, text, GAUGE_QUERY_TIMEOUT_MS)).then((result) => result.rows);
-    const [environments, zones] = await Promise.all([
-      rows<{ state: string; provider: string; n: string | number }>(
-        "select state, case when provider_scope = 'shared' then provider else 'user' end as provider, count(*) as n from environments where state <> 'deleted' group by 1, 2",
-      ),
-      rows<{ state: string; kind: string; n: string | number }>("select state, kind, count(*) as n from zones where state not in ('released', 'denied', 'failed') group by 1, 2"),
-    ]);
+    // One query after the other, so a refresh holds at most one probe connection (a locked table holds it
+    // for up to the lock timeout) and a readiness check always has the other.
+    const environments = await rows<{ state: string; provider: string; n: string | number }>(
+      "select state, case when provider_scope = 'shared' then provider else 'user' end as provider, count(*) as n from environments where state <> 'deleted' group by 1, 2",
+    );
+    const zones = await rows<{ state: string; kind: string; n: string | number }>("select state, kind, count(*) as n from zones where state not in ('released', 'denied', 'failed') group by 1, 2");
     counts.environments = environments.map((row) => ({ value: Number(row.n), labels: { state: row.state, provider: row.provider } }));
     counts.zones = zones.map((row) => ({ value: Number(row.n), labels: { state: row.state, kind: row.kind } }));
   };

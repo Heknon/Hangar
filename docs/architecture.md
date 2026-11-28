@@ -718,8 +718,10 @@ boot) or the read fails (an emptied bucket), the probe is written again, one wri
 30 seconds, and each failure is logged. The store makes the broker unready only with
 `readiness.snapshotStore: require` (default `report`). Each check has a second, and one answer serves all
 callers for five seconds. Checks and gauge refreshes run on a Postgres pool of their own, of two connections,
-whose statements the server cancels after 2 s (lock waits after 1 s); while both are busy a new check fails at
-once, so a locked table holds at most two backends, briefly, and never the API's pool. Everyone gets
+whose statements the server cancels after 2 s (lock waits after 1 s). A gauge refresh runs its queries one
+after the other, so it holds at most one connection and a check always has the other. Two probes run and two
+more may wait for a connection; past that a new check fails at once, so a locked table holds at most two
+backends, briefly, and never the API's pool. Everyone gets
 `{ ready, checks }` with `ok`, `failed` or `skipped` per check; times and errors only with the metrics token.
 
 **Audit** is not telemetry. It is the operator's record of who did what, so its entries keep real user ids,
