@@ -18,6 +18,7 @@ import { silentLogger } from "@hangar/telemetry";
  * containers at HANGAR_E2E_DOCKER_HOST_IP (e.g. the bridge gateway, which k3s needs as a --tls-san), or on the host network:
  *   HANGAR_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_E2E_DOCKER_NETWORK=host \
  *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" vitest run apps/broker/src/cross-provider.e2e.test.ts
+ * HANGAR_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
  */
 const admin = process.env.HANGAR_K8S_REAL_ADMIN_KUBECONFIG;
 /**
@@ -28,6 +29,7 @@ const network = process.env.HANGAR_E2E_DOCKER_NETWORK;
 const nodeIp = process.env.HANGAR_E2E_DOCKER_HOST_IP ?? (network === "host" ? "127.0.0.1" : undefined);
 const exec = promisify(execFile);
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
+const bundleImage = process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";
 const PORT = 18766;
 const prefix = `hangar-xp-${randomBytes(3).toString("hex")}`;
 
@@ -53,7 +55,7 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
       config: {
         kubeconfig: admin,
         namespace: "hangar-test",
-        bundleImage: "hangar-bundle:dev",
+        bundleImage,
         gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
         // The environment is outside the cluster: it reaches zones at the API server's address on the node.
         zones: { dynamic: "namespace", namespacePrefix: "hz-", apiServer: `https://${nodeIp}:6443`, apiServerCa: process.env.HANGAR_K8S_REAL_CA! },
