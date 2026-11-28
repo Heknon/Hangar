@@ -1,7 +1,23 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { testBroker, TOKENS } from "../testkit.ts";
+
+describe("deploy/observability", () => {
+  it("only uses metrics Hangar declares", () => {
+    const root = join(import.meta.dirname, "..", "..", "..", "..");
+    const declared = new Set(
+      [readFileSync(join(import.meta.dirname, "metrics.ts"), "utf8"), readFileSync(join(root, "packages/bundle/src/init.ts"), "utf8")].flatMap((source) => [...source.matchAll(/"(hangar_[a-z_]+)"/g)].map((match) => match[1]!)),
+    );
+    const used = [readFileSync(join(root, "deploy/observability/grafana/hangar.json"), "utf8"), readFileSync(join(root, "deploy/observability/prometheus/hangar-alerts.yaml"), "utf8")]
+      .flatMap((text) => [...text.matchAll(/\b(hangar_[a-z_]+)/g)].map((match) => match[1]!.replace(/_(bucket|count|sum|total)$/, "")))
+      .filter((name) => name !== "hangar_overview");
+    expect(used.length).toBeGreaterThan(20);
+    expect([...new Set(used)].filter((name) => !declared.has(name))).toEqual([]);
+  });
+});
 
 describe("GET /metrics", () => {
   it("serves request, provider and environment metrics with bounded labels only", async () => {
