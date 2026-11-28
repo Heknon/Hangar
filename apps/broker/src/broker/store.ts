@@ -129,7 +129,8 @@ export type DesiredState = "running" | "paused" | "deleted";
  */
 export type PauseRecord = PauseState & {
   step?: number | undefined;
-  archive?: { until: string } | undefined;
+  /** `under`: the level it paused at on the way (kept if no snapshot comes); `snapshot`: the one it keeps, once in. */
+  archive?: { until: string; under: PauseState; snapshot?: string | undefined } | undefined;
   archived?: { snapshot: string } | undefined;
 };
 

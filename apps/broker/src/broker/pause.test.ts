@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { Policy, type Environment, type VerbRequest } from "@hangar/protocol";
+import { HangarError, Policy, type Environment, type VerbRequest } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
@@ -14,10 +14,25 @@ afterEach(async () => {
   running = [];
 });
 
-async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, unknown> } = {}) {
+async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, unknown>; readyAfterMs?: number; fail?: { verb: string; times: number; code?: "backend_unavailable" } } = {}) {
   const dataDir = tempDir();
   let now = Date.parse("2026-11-01T10:00:00Z");
-  const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0, now: () => now })));
+  const memory = memoryProvider({ readyAfterMs: options.readyAfterMs ?? 0, now: () => now });
+  const inner = inProcessClient(memory);
+  let failures = options.fail?.times ?? 0;
+  // A provider whose answer to one verb is lost a few times, as a timeout would lose it.
+  const flaky: typeof inner = {
+    description: inner.description,
+    call: async (verb, request) => {
+      const out = await inner.call(verb, request);
+      if (options.fail?.verb === verb && failures > 0) {
+        failures--;
+        throw new HangarError("backend_unavailable", `${verb} timed out`);
+      }
+      return out;
+    },
+  };
+  const provider = spyClient(flaky);
   const policy = Policy.parse({
     ...testPolicy({ running: 5, total: 20 }),
     snapshots: { enabled: options.snapshots ?? true, retention: "7d", keep: 3, maxSize: "1mb" },
@@ -37,7 +52,7 @@ async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, 
     expect(response.status).toBe(201);
   };
   const create = async (body: Record<string, unknown> = {}) => (await alice<Environment>("POST", "/v1/environments", { template: "default", ...body })).body;
-  return { ...broker, dataDir, provider, alice, snapshot, create, advance: (ms: number) => (now += ms), calls: (verb: string) => provider.calls.filter((c) => c.verb === verb) };
+  return { ...broker, dataDir, provider, memory, alice, snapshot, create, advance: (ms: number) => (now += ms), calls: (verb: string) => provider.calls.filter((c) => c.verb === verb) };
 }
 
 describe("pause levels", () => {
@@ -160,5 +175,76 @@ describe("pause levels", () => {
     expect(await t.broker.reap()).toEqual([env.envId]);
     expect(t.calls("status").length).toBe(statusCalls);
     expect((await t.alice<{ items: Environment[] }>("GET", "/v1/environments?deleted=1")).body.items.map((e) => [e.envId, e.deletedReason])).toEqual([[env.envId, "ttl"]]);
+  });
+
+  it("escalates from pausing too: a due step waits for the provider, and the pause keeps its own since", async () => {
+    // The memory provider reports pausing for a third of readyAfterMs, as a pod shutting down does.
+    const t = await setup({ readyAfterMs: 60_000 });
+    t.advance(60_000);
+    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "5s", level: "archive" }] } } } } });
+    t.advance(60_000);
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
+    const since = (await t.broker.store.getEnv(env.envId))!.pause!.since;
+    t.advance(6_000);
+    await t.broker.reap();
+    const waiting = (await t.broker.store.getEnv(env.envId))!;
+    expect(waiting.pause).toMatchObject({ level: "stop", since });
+    expect(t.calls("delete")).toEqual([]);
+
+    t.advance(60_000);
+    await t.snapshot(env.envId);
+    await t.broker.reap();
+    await t.broker.reap();
+    expect((await t.broker.store.getEnv(env.envId))!.pause).toMatchObject({ level: "archive", since, archived: { snapshot: expect.stringMatching(/^snap-/) } });
+  });
+
+  it("asking to archive again while it waits changes nothing, its deadline included", async () => {
+    const t = await setup();
+    const env = await t.create();
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    const first = (await t.broker.store.getEnv(env.envId))!.pause!;
+    t.advance(60_000);
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    expect((await t.broker.store.getEnv(env.envId))!.pause).toEqual(first);
+    expect(t.calls("pause")).toHaveLength(1);
+  });
+
+  it("finishes an archive whose delete answer was lost, and counts a provider that no longer has it as done", async () => {
+    const t = await setup({ fail: { verb: "delete", times: 1 } });
+    const env = await t.create();
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    await t.snapshot(env.envId);
+    await t.broker.reap();
+    // The delete happened, but its answer was lost: the snapshot is recorded, the archive not finished.
+    expect((await t.broker.store.getEnv(env.envId))!.pause!.archive).toMatchObject({ snapshot: expect.stringMatching(/^snap-/) });
+    await t.broker.reap();
+    expect((await t.broker.store.getEnv(env.envId))!.pause).toMatchObject({ level: "archive", archived: {} });
+  });
+
+  it("keeps the level that ran when no snapshot comes, and leaves an environment resumed meanwhile alone", async () => {
+    const t = await setup();
+    const env = await t.create();
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    expect(t.calls("pause").at(-1)!.request).toMatchObject({ level: "stop" });
+    t.advance(4 * 60_000);
+    await t.broker.reap();
+    expect((await t.broker.store.getEnv(env.envId))!.pause).toMatchObject({ level: "stop", label: "Stop", billing: "none", survives: "disk" });
+
+    const other = await t.create();
+    await t.alice("POST", `/v1/environments/${other.envId}:pause`, { level: "archive" });
+    await t.alice("POST", `/v1/environments/${other.envId}:resume`, {});
+    t.advance(4 * 60_000);
+    await t.broker.reap();
+    const resumed = (await t.broker.store.getEnv(other.envId))!;
+    expect([resumed.desiredState, resumed.pause]).toEqual(["running", undefined]);
+  });
+
+  it("lists each environment with its own pause levels", async () => {
+    const t = await setup();
+    await t.create();
+    await t.create({ spec: { customizations: { hangar: { lifecycle: { persistent: false } } } } });
+    const items = (await t.alice<{ items: Environment[] }>("GET", "/v1/environments")).body.items;
+    const warned = items.map((e) => e.pauseLevels.find((l) => l.level === "stop")!.notes.some((n) => n.severity === "warning"));
+    expect(warned.sort()).toEqual([false, true]);
   });
 });
