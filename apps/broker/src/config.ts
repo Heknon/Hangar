@@ -139,6 +139,8 @@ const Telemetry = z.strictObject({
    * pseudonyms telemetry carries. Unset: derived from the encryption key. Never logged.
    */
   hashKey: z.string().min(16).optional(),
+  /** The environment variable holding a bearer token GET /metrics then requires. Unset: /metrics is open, like /healthz. */
+  metricsTokenEnv: z.string().optional(),
 });
 
 export const GatewaySection = z.strictObject({
@@ -251,7 +253,7 @@ export const GatewayFileConfig = z.object({
   gatewayHostSuffix: z.string().optional(),
   gateway: GatewaySection.default({ listen: { host: "0.0.0.0", port: 8081 }, idleTimeoutMinutes: 60, activityIntervalSeconds: 30 }),
   /** Set the same hashKey as the broker's so the gateway's pseudonyms match it. */
-  telemetry: z.object({ hashKey: z.string().min(16).optional() }).default({}),
+  telemetry: z.object({ hashKey: z.string().min(16).optional(), metricsTokenEnv: z.string().optional() }).default({}),
 });
 export type GatewayFileConfig = z.infer<typeof GatewayFileConfig>;
 

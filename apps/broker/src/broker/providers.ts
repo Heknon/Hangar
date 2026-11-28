@@ -31,6 +31,7 @@ export interface ProvidersOptions {
   now: () => number;
   /** Builds the API client for a cluster; tests substitute one. */
   kubeClient?: (auth: KubeAuth) => KubeClient;
+  onCall?: OnProviderCall;
 }
 
 const CAPABILITIES_TTL_MS = 60_000;
@@ -39,12 +40,26 @@ const CAPABILITIES_TTL_MS = 60_000;
  * A client whose calls carry the provider in the logging context and on spans: a shared provider's
  * name (the operator chose it), or `user:<kind>` for one a user defined and named.
  */
-export function labelledClient(client: ProviderClient, label: string): ProviderClient {
+export function labelledClient(client: ProviderClient, label: string, onCall?: OnProviderCall): ProviderClient {
   return {
     description: client.description,
-    call: (verb, request) => withContext({ provider: label }, () => client.call(verb, request)),
+    call: (verb, request) =>
+      withContext({ provider: label }, async () => {
+        const started = performance.now();
+        try {
+          const out = await client.call(verb, request);
+          onCall?.(label, verb, (performance.now() - started) / 1000, "ok");
+          return out;
+        } catch (error) {
+          onCall?.(label, verb, (performance.now() - started) / 1000, HangarError.wrap(error).code);
+          throw error;
+        }
+      }),
   };
 }
+
+/** Each provider call's label, verb, duration and outcome (`ok` or the error code), for metrics. */
+export type OnProviderCall = (provider: string, verb: string, seconds: number, code: string) => void;
 
 /** Shared (operator) providers from broker config, plus the Kubernetes and OpenShift clusters users add themselves. */
 export class Providers {
@@ -54,11 +69,13 @@ export class Providers {
   readonly #audited: Audited;
   readonly #now: () => number;
   readonly #kubeClient: (auth: KubeAuth) => KubeClient;
+  readonly #onCall: OnProviderCall | undefined;
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; fields: Promise<string[]> }>();
 
   constructor(options: ProvidersOptions) {
-    this.shared = Object.fromEntries(Object.entries(options.shared).map(([name, client]) => [name, labelledClient(client, name)]));
+    this.#onCall = options.onCall;
+    this.shared = Object.fromEntries(Object.entries(options.shared).map(([name, client]) => [name, labelledClient(client, name, options.onCall)]));
     this.#store = options.store;
     this.#config = options.config;
     this.#audited = options.audited;
@@ -267,7 +284,7 @@ export class Providers {
       },
       client: this.#kubeClient(this.#auth(row)),
     });
-    const client = labelledClient(inProcessClient(provider), `user:${row.kind}`);
+    const client = labelledClient(inProcessClient(provider), `user:${row.kind}`, this.#onCall);
     this.#instances.set(key, { updatedAt: row.updatedAt, client });
     return client;
   }

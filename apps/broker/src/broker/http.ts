@@ -8,6 +8,7 @@ import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
 import type { StaticHandler } from "./static.ts";
+import { statusClass } from "./metrics.ts";
 
 export interface HttpOptions {
   /** How often the events stream polls the provider. */
@@ -128,7 +129,7 @@ function cookie(req: IncomingMessage, name: string): string | undefined {
   return undefined;
 }
 
-const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path === "/healthz";
+const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path === "/healthz" || path === "/readyz" || path === "/metrics";
 
 /** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
 export function createBrokerHandler(broker: Broker, options: HttpOptions) {
@@ -152,6 +153,11 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/.well-known/hangar") return sendJson(res, 200, broker.wellKnown());
     if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
+    if (method === "GET" && path === "/metrics") {
+      const token = broker.config.telemetry.metricsTokenEnv ? broker.env[broker.config.telemetry.metricsTokenEnv] : undefined;
+      if (token && !secretMatches(req.headers.authorization, token)) throw new HangarError("unauthorized", "GET /metrics needs the bearer token in telemetry.metricsTokenEnv");
+      return broker.metrics.metrics.handler(req, res);
+    }
     if (method === "POST" && path === "/v1/internal/activity") {
       if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
       const body = (await readJson(req)) as { envIds?: unknown };
@@ -421,6 +427,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
           };
           // "close" fires for every response, including event streams the client hangs up on.
           res.once("close", () => {
+            const seconds = (performance.now() - started) / 1000;
+            if (route !== "ui") broker.metrics.httpDuration.record(seconds, { route, method, status_class: statusClass(res.statusCode), code: errorCode() ?? "ok" });
             if (QUIET_ROUTES.has(route)) return;
             const code = errorCode();
             logger.info("Request", { method, route, status: res.statusCode, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: req.socket.remoteAddress });

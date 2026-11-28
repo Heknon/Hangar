@@ -88,6 +88,7 @@ export async function startGateway(config: GatewayFileConfig, overrides: { fetch
     hostSuffix: section.hostSuffix ?? config.gatewayHostSuffix,
     idleTimeoutMs: section.idleTimeoutMinutes * 60_000,
     activityIntervalMs: section.activityIntervalSeconds * 1000,
+    metricsToken: config.telemetry.metricsTokenEnv ? process.env[config.telemetry.metricsTokenEnv] : undefined,
     ...overrides,
   });
   await listen(gateway.server, section.listen.port, section.listen.host);
