@@ -22,8 +22,8 @@ without a release.
 
 | | Personal | Team | Enterprise |
 | --- | --- | --- | --- |
-| Price | $0 | **$5 per seat per month** (2 seats minimum) | custom |
-| Users | 1 | 2 or more | any |
+| Price | $0 | **$5 per seat per month**, no minimum | custom |
+| Users | 1 | 1 or more | any |
 | Environments, sessions, compute hours | unlimited | unlimited | unlimited |
 | BYOC providers (AWS, GCP, Azure, Hetzner, DigitalOcean, Fly.io, Boat, Kubernetes, Docker, SSH) | yes | yes | yes |
 | CLI, API, TS and Python SDKs | yes | yes | yes |
@@ -41,8 +41,9 @@ without a release.
 | Audit log export | no | yes | yes |
 | SCIM, SIEM streaming, custom zone plugins, SLA | no | no | yes |
 
-A five-person team pays $25 per month. That is in line with what small teams already pay for dev
-tools. It is low enough to approve without a procurement process, and high enough to cover the
+The price is $5 per seat and nothing else: no flat fee, no tiers, no seat minimum. One person who
+wants Team features pays $5, and a five-person team pays $25 per month. That is in line with what
+small teams already pay for dev tools. It is low enough to approve without a procurement process, and high enough to cover the
 hosted cost per team (below). Annual billing is $4 per seat per month.
 
 **Self-hosted** gets every row above, including the Enterprise column.
@@ -107,7 +108,7 @@ billing_webhook_events  stripeEventId (pk), type, receivedAt, processedAt, error
 ## Stripe flows
 
 - **Upgrade:** the console sends the user to Stripe Checkout (subscription mode, quantity = current
-  members, minimum 2). `checkout.session.completed` creates the `subscriptions` row.
+  members, minimum 1). `checkout.session.completed` creates the `subscriptions` row.
 - **Seats:** adding or removing an org member updates the subscription quantity, prorated. It is
   debounced, so a bulk invite is one change. Invites that are not yet accepted do not count.
 - **Manage:** Stripe Customer Portal for payment method, invoices and cancellation.
@@ -151,7 +152,4 @@ billing_webhook_events  stripeEventId (pk), type, receivedAt, processedAt, error
 
 ## Open questions
 
-- Flat $20 per team up to 5 seats, then $5 each, instead of a pure $5 per seat: simpler to explain,
-  but slightly worse for 2- and 3-person teams.
-- Whether Team's 2-seat minimum is needed at all, or a single paying user can buy Team for
-  governance features.
+None right now.
