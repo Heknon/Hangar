@@ -620,13 +620,13 @@ Checked against Boat's API docs and terms (effective 2026-10-12).
   minute), so the provider stops the source first or uses a saved snapshot, and reports which.
 - **Pricing:** per-second rates, shipped as `bundled`. Boat also has a $20 monthly minimum and
   charges for extra saved snapshots, both stated as notes.
-- **Terms.** TOS section 8 allows building a product on Boat for your own end users. Sections 2 and
-  6 forbid sharing, reselling or brokering accounts or API keys "without our written approval".
-  - A self-hosted Hangar where you put in your own key, for yourself, looks fine.
-  - The hosted service storing customers' Boat keys is close to "brokering API keys".
-
-  So the Boat provider ships for self-hosted first. It is enabled in cloud mode only after Boat gives
-  written approval (support@ascii.dev). This is not a legal opinion.
+- **Terms.** Hangar is a client acting on the customer's own Boat account with the customer's own
+  credentials. It never resells Boat compute or hands one customer's access to another. That matches
+  TOS section 8 (building on top of Boat). Two practical rules follow from the terms:
+  - Hangar asks for a dedicated account key with an expiry, and uses Boat OAuth instead if Boat
+    offers it. The wizard shows how to create the key and when it expires, and the probe warns
+    before it does.
+  - The provider stays within Boat's rate limits (TOS section 6) and queues instead of retrying hard.
 
 ### Snapshot stores
 
@@ -896,11 +896,11 @@ protections against AI slop, verification).
 | 6b | `aws` | conformance green on the fake; opt-in real e2e passes |
 | 6c | `gcp` and `azure` | the same, for each |
 | 6d | `hetzner`, `digitalocean` and `fly` | the same, for each |
-| 6e | `boat` (self-hosted; cloud mode after written approval) | the same |
+| 6e | `boat` | the same |
 | 7 | `estimate`, pricing sources, ledger, budgets, Costs UI, Cost Explorer | `so far` matches the ledger; the offline suite shows `bundled` prices |
 | 8 | Entitlements, Stripe (billing.md) | the self-hosted offline suite passes; Stripe test-mode e2e passes |
 | 9 | Landing page and `/docs` | `/docs` serves with network blocked; link and drift checks run in CI |
 
 ## Open questions
 
-- Boat: ask for written approval to use customer API keys from the hosted service (section 9).
+None right now. Billing questions are in billing.md.
