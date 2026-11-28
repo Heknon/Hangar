@@ -123,4 +123,45 @@ describe("environment names", () => {
     // Someone else's deleted environment is never resumed by name.
     expect((await t.bob("POST", path("my-app", ":resume"), {})).status).toBe(404);
   });
+
+  it("picks another generated name when a create took the first one meanwhile", async () => {
+    const t = await setup();
+    const store = t.broker.store;
+    const insert = store.insertEnv.bind(store);
+    let raced = false;
+    store.insertEnv = async (row) => {
+      // Another create takes the name between the check and this insert.
+      if (!raced) {
+        raced = true;
+        await insert({ ...row, envId: "env-racer", requestId: "racer" });
+      }
+      return insert(row);
+    };
+    const created = await t.alice<Environment>("POST", "/v1/environments", { template: "default" });
+    expect(created.status).toBe(202);
+    expect(created.body.name).not.toBe((await store.getEnv("env-racer"))!.name);
+  });
+
+  it("recreates by name, the caller's newest deleted environment of that name", async () => {
+    const t = await setup();
+    const env = await t.create({ name: "my-app" });
+    await t.alice("DELETE", path("my-app"));
+    const again = await t.alice<Environment>("POST", path("my-app", ":recreate"));
+    expect(again.status).toBe(202);
+    expect([again.body.name, again.body.envId === env.envId]).toEqual(["my-app", false]);
+    expect((await t.bob("POST", path("alice/my-app", ":recreate"))).status).toBe(404);
+  });
+
+  it("refuses an envId from a provider that does not start with env-, so it can never shadow a name", async () => {
+    const t = await setup();
+    const call = t.provider.call;
+    t.provider.call = async (verb, request) => {
+      const out = await call(verb, request);
+      return verb === "create" ? ({ ...(out as object), envId: "my-app" } as never) : out;
+    };
+    const refused = await t.alice("POST", "/v1/environments", { template: "default" });
+    expect([refused.status, refused.body.error?.code]).toEqual([500, "internal"]);
+    expect(t.provider.calls.filter((c) => c.verb === "delete").map((c) => (c.request as { envId: string }).envId)).toEqual(["my-app"]);
+    expect((await t.alice<{ items: Environment[] }>("GET", "/v1/environments")).body.items).toEqual([]);
+  });
 });

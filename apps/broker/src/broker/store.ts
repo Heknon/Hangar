@@ -484,6 +484,12 @@ export class Store {
     return raw && envFrom(raw);
   }
 
+  /** The owner's most recently deleted environment with this name (for recreate). */
+  async deletedEnvByName(owner: string, name: string): Promise<EnvRow | undefined> {
+    const raw = await this.#one("select * from environments where owner = $1 and name = $2 and state = 'deleted' order by deleted_at desc nulls last, env_id desc limit 1", [owner, name]);
+    return raw && envFrom(raw);
+  }
+
   /** Whether the owner has a live environment with this name. */
   async nameTaken(owner: string, name: string): Promise<boolean> {
     return !!(await this.#one("select 1 from environments where owner = $1 and name = $2 and state <> 'deleted'", [owner, name]));

@@ -102,6 +102,11 @@ const ACTIVE: ReadonlySet<State> = new Set(ACTIVE_STATES);
 const DAY_MS = 86_400_000;
 /** Lowercase DNS-label-safe, and no `--` so `<envId>--<runtime>` host routing splits unambiguously. */
 export const ENV_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/**
+ * What a provider may return as an envId: `env-` and the rest DNS-label-safe. Names can never start with `env-`,
+ * so an envId can never be read as someone's name, nor shadow one (ids are resolved before names).
+ */
+export const PROVIDER_ENV_ID = /^env-[a-z0-9]+(-[a-z0-9]+)*$/;
 const CREDENTIAL_NAME = /^[A-Za-z0-9_.-]+$/;
 export const ENV_TOKEN_PREFIX = "hgv_";
 /** Environments fetch tokens every few minutes; this leaves room for retries and restarts. */
@@ -511,6 +516,7 @@ export class Broker {
     return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
       if (request.name !== undefined && (await this.store.nameTaken(user.id, request.name))) throw new HangarError("conflict", `you already have an environment named ${request.name}`, { path: "name" });
       const name = request.name ?? (await this.#freeName(user.id));
+      const generatedName = request.name === undefined;
       const provider = await this.providers.resolve(user, request.provider);
       const { layers, spec, runtimes } = await this.#resolveRequest(user, request);
       const { template } = layers;
@@ -527,7 +533,7 @@ export class Broker {
         restoreFrom = snapshot.id;
       }
 
-      const row = await this.#provision(user, { name, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
+      const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
       // Before the environment reaches its restore step, which asks for this.
       if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
       await this.templates.countUse(layers);
@@ -605,13 +611,17 @@ export class Broker {
    * POST /v1/environments/{id}:recreate: a new environment from a recently deleted one's resolved spec,
    * template, runtimes and labels, through today's policy, quotas and secrets.
    */
-  async recreate(user: Principal, envId: string): Promise<Environment> {
+  async recreate(user: Principal, ref: string): Promise<Environment> {
     let specHashForAudit: string | null = null;
+    const envId = ref.startsWith("env-") ? ref : null;
     return this.#auditedEnv(user.id, "recreate", envId, () => specHashForAudit, async () => {
-      const row = await this.store.getEnv(envId);
+      // An envId, or the caller's newest deleted environment of that name (or owner/name, their own).
+      const slash = ref.indexOf("/");
+      const [owner, wanted] = slash === -1 ? [user.id, ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
+      const row = (await this.store.getEnv(ref)) ?? (owner === user.id ? await this.store.deletedEnvByName(owner, wanted) : undefined);
       const since = this.#now() - this.config.retention.deletedDays * DAY_MS;
       if (!row || row.state !== "deleted" || row.owner !== user.id || !row.deletedAt || Date.parse(row.deletedAt) < since) {
-        throw new HangarError("not_found", `no recently deleted environment ${envId}`);
+        throw new HangarError("not_found", `no recently deleted environment ${ref}`);
       }
       const provider = await this.providers.resolve(user, row.provider);
       if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
@@ -620,16 +630,17 @@ export class Broker {
       const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
       specHashForAudit = specHash(spec);
       // The old name if nobody took it since.
-      const name = (await this.store.nameTaken(user.id, row.name)) ? await this.#freeName(user.id) : row.name;
-      const created = await this.#provision(user, { name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
+      const generatedName = await this.store.nameTaken(user.id, row.name);
+      const name = generatedName ? await this.#freeName(user.id) : row.name;
+      const created = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
       return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
-    }, { from: envId });
+    }, { from: ref });
   }
 
   /** Quotas, secrets, the provider's create and the row: what creating and recreating share once policy has passed. */
   async #provision(
     user: Principal,
-    input: { name: string; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string },
+    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string },
   ): Promise<EnvRow> {
     const { provider, spec, runtimes, labels, requestId } = input;
     // The name (given, generated, or carried over from a deleted environment) and labels reach the provider in
@@ -660,12 +671,15 @@ export class Broker {
       ...this.#telemetry(),
       context: this.#context(input.name),
     });
-    if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${provider.name} returned an invalid envId ${created.envId}`);
+    if (!PROVIDER_ENV_ID.test(created.envId)) {
+      await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
+      throw new HangarError("internal", `provider ${provider.name} returned an envId that does not start with env-, which Hangar refuses: ids and names must never look alike`);
+    }
     const at = new Date(this.#now()).toISOString();
     const lifecycle = spec.customizations.hangar.lifecycle;
-    await this.store.insertEnv({
+    const insert = (name: string) => this.store.insertEnv({
       envId: created.envId,
-      name: input.name,
+      name,
       providerScope: provider.scope,
       providerOwner: provider.owner,
       provider: provider.name,
@@ -682,7 +696,15 @@ export class Broker {
       idleTimeout: lifecycle?.idleTimeout,
       ttl: lifecycle?.ttl,
     });
-    const row = await this.store.findByRequest(user.id, requestId);
+    await insert(input.name);
+    let row = await this.store.findByRequest(user.id, requestId);
+    // A name the broker picked that another create took meanwhile: pick another rather than refuse.
+    for (let attempt = 0; !row && input.generatedName && attempt < 5; attempt++) {
+      const name = await this.#freeName(user.id);
+      addEnvironmentNames([name]);
+      await insert(name);
+      row = await this.store.findByRequest(user.id, requestId);
+    }
     if (!row) {
       // Someone took the name while the provider created this: it goes again rather than linger unrecorded.
       await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
