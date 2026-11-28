@@ -513,7 +513,7 @@ export class Broker {
       const { template } = layers;
       specHashForAudit = specHash(spec);
       // What the provider cannot meet is refused here too, the same way for every provider, before it is asked.
-      const unmet = unmetFields(spec, await this.providers.capabilities(provider.client));
+      const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name);
       if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
 
       let restoreFrom: string | undefined;
@@ -581,7 +581,7 @@ export class Broker {
             } catch (cause) {
               return { ...base, ok: false, unsupported: [], error: HangarError.wrap(cause).message };
             }
-            const unsupported = unmetFields(spec!, capabilities);
+            const unsupported = unmetFields(spec!, capabilities, target.name);
             return { ...base, ok: unsupported.length === 0, unsupported, ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }) };
           }),
         )
@@ -1141,7 +1141,7 @@ export class Broker {
         if (!(error instanceof HangarError) || out.error) throw error;
         return { ok: false, error: { code: error.code, message: error.message, path: "provider" }, unsupported: [] };
       }
-      out.unsupported = unmetFields(fields, await this.providers.capabilities(provider.client));
+      out.unsupported = unmetFields(fields, await this.providers.capabilities(provider.client), provider.name);
     }
     return out;
   }

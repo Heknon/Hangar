@@ -34,8 +34,8 @@ describe("checking a spec against the environment contract", () => {
         scope: "shared",
         ok: false,
         unsupported: [
-          { field: "customizations.hangar.arch", reason: "the memory provider runs arm64, not amd64" },
-          { field: "customizations.hangar.region", reason: "the memory provider places environments in us-east, use1, not eu" },
+          { field: "customizations.hangar.arch", reason: "the us provider runs arm64, not amd64" },
+          { field: "customizations.hangar.region", reason: "the us provider places environments in us-east, use1, not eu" },
         ],
       },
     ]);

@@ -24,9 +24,10 @@ const hangarOf = (spec: Spec): Hangar => (spec.customizations?.hangar ?? {}) as 
  * fields it does not support, sizes beyond its largest, an architecture, capacity or region it cannot give.
  * A provider may do less than a spec asks only by refusing it, never by quietly giving less.
  */
-export function unmetFields(spec: Spec, capabilities: Capabilities): UnmetField[] {
+export function unmetFields(spec: Spec, capabilities: Capabilities, name = capabilities.provider.name): UnmetField[] {
   const out: UnmetField[] = [];
-  const provider = capabilities.provider.name;
+  // The broker passes the name the caller chose the provider by (`local`), not its kind (`memory`).
+  const provider = name;
   // The devcontainer fields Hangar knows; anything else is passed through for the provider to use or refuse at create.
   for (const field of Object.keys(spec)) {
     if (!KNOWN_FIELDS.has(field) || (spec as Record<string, unknown>)[field] === undefined) continue;
