@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
-import { defineProvider, type Provider } from "@hangar/provider-kit";
+import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
+import { defineProvider, pauseLevel, type Provider } from "@hangar/provider-kit";
 
 interface Record_ {
   status: Omit<Status, "state" | "phase"> & { state: State };
@@ -101,6 +101,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
   };
 
   const supported = [...REQUIRED_FIELDS, "forwardPorts"];
+  const pause: PauseDescriptor[] = [{ level: "stop", default: true, label: "Stop", billing: "none", survives: "disk", resumeSeconds: { typical: 1 }, notes: [] }];
 
   const provider = defineProvider("memory", {
     capabilities: () => ({
@@ -112,6 +113,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       persistentDisk: true,
       zoneKinds: options.zones === false ? [] : ["namespace"],
       zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
+      pause,
     }),
     // Zones are records too: a "namespace" named after the zone (or the fixed one), with fake credentials.
     zoneCreate: ({ zoneId, envId, target, size, env }) => {
@@ -220,7 +222,8 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       save(store);
       return { state: view(record).state };
     },
-    pause: ({ envId }) => {
+    pause: ({ envId, level }) => {
+      pauseLevel(level, pause, "memory");
       const store = load();
       const record = get(store, envId);
       delete record.crash;

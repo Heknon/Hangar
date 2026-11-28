@@ -5,6 +5,7 @@ import {
   REQUIRED_FIELDS,
   type DiagnosticEvent,
   type Diagnostics,
+  type PauseDescriptor,
   type ResolvedSpec,
   type RuntimeRequest,
   type Status,
@@ -12,7 +13,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { sha256 } from "@hangar/core";
-import { boundDiagnostics, defineProvider, inputsTelemetry, latest, MAX_LOG_LINES, type Provider } from "@hangar/provider-kit";
+import { boundDiagnostics, defineProvider, inputsTelemetry, latest, MAX_LOG_LINES, pauseLevel, type Provider } from "@hangar/provider-kit";
 import { explain, logTargets, newestFirst, podSummary, toEvent, type KubeEvent } from "./diagnose.ts";
 import { parseConfig, type KubernetesConfig, type KubernetesConfigInput } from "./config.ts";
 import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";
@@ -60,6 +61,18 @@ const SUPPORTED: string[] = [...REQUIRED_FIELDS];
 const SLOW_MS = 20_000;
 /** Diagnostics are a handful of API calls; reuse them across the console's once-a-second polls. */
 const DIAGNOSTICS_TTL_MS = 5_000;
+/** The pod goes, the disk stays: the PersistentVolumeClaim is still billed by the cluster's storage. */
+const PAUSE: PauseDescriptor[] = [
+  {
+    level: "stop",
+    default: true,
+    label: "Stop",
+    billing: "storage",
+    survives: "disk",
+    resumeSeconds: { typical: 20 },
+    notes: [{ severity: "info", text: "The pod is deleted and its disk (a PersistentVolumeClaim) is kept, then attached to a new pod on resume." }],
+  },
+];
 
 interface Env {
   envId: string;
@@ -365,6 +378,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       connectKinds: ["ws"],
       maxResources: {},
       persistentDisk: true,
+      pause: PAUSE,
       ...(zonesOn ? { zoneKindInfo: { namespace: { description: "A Kubernetes namespace", apps: true, format: "Kubernetes manifests (YAML)", units: [], options: {} } }, zoneKinds: ["namespace"], zoneTargets: [...(config.zones.dynamic !== "off" ? ["dynamic" as const] : []), ...(config.zones.fixedNamespaces.length ? ["fixed" as const] : [])] } : {}),
     }),
 
@@ -457,7 +471,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { state: (await status(envId)).state };
     },
 
-    async pause({ envId }) {
+    async pause({ envId, level }) {
+      pauseLevel(level, PAUSE, "kubernetes");
       const env = await mustFind(envId);
       await annotate(envId, { [ANNOTATION.desired]: "paused" });
       if (env.pod) await remove(`${paths.pods(ns)}/${env.podName}`);

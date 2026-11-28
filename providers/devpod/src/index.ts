@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { BootstrapReport, HangarError, REQUIRED_FIELDS, type EnvironmentTelemetry, type HangarAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
+import { BootstrapReport, HangarError, REQUIRED_FIELDS, type EnvironmentTelemetry, type PauseDescriptor, type HangarAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
 import { sha256 } from "@hangar/core";
-import { bootstrapProblem, defineProvider, inputsTelemetry, latest, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
+import { bootstrapProblem, defineProvider, inputsTelemetry, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DevpodConfig, type DevpodConfigInput } from "./config.ts";
 import { devcontainerFor, FEATURE_DIR, isLocalFeature } from "./devcontainer.ts";
 import { invocation, lastLines, READ_BOOTSTRAP, runDevpod, sshArgs } from "./devpod.ts";
@@ -16,6 +16,17 @@ const VERSION = "0.1.0";
 const PREFIX = "hangar-";
 const SUPPORTED = [...REQUIRED_FIELDS, "features", "mounts", "runArgs", "forwardPorts"];
 const OP_SCRIPT = join(import.meta.dirname, "op.ts");
+const PAUSE: PauseDescriptor[] = [
+  {
+    level: "stop",
+    default: true,
+    label: "Stop",
+    billing: "storage",
+    survives: "disk",
+    resumeSeconds: { typical: 30 },
+    notes: [{ severity: "info", text: "DevPod stops the workspace and keeps its disk. What its machine costs while stopped depends on the DevPod provider it runs on." }],
+  },
+];
 
 /** What DevPod cannot hold for us; the sidecar never contains secrets. */
 interface Sidecar {
@@ -149,6 +160,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       connectKinds: ["ssh"],
       maxResources: {},
       persistentDisk: true,
+      pause: PAUSE,
     }),
 
     async create({ requestId, owner, spec, specHash, labels, runtimes, secrets, hangar, telemetry }) {
@@ -193,7 +205,8 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       return { state: "provisioning" };
     },
 
-    async pause({ envId }) {
+    async pause({ envId, level }) {
+      pauseLevel(level, PAUSE, "devpod");
       mustSidecar(envId);
       const op = opOf(envId);
       if (running(op)) throw new HangarError("conflict", `environment ${envId} is still starting`);

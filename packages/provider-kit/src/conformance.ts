@@ -75,6 +75,9 @@ export async function runConformance(client: ProviderClient, options: Conformanc
   await step("refuses an unknown protocol major", () =>
     expectError("unsupported_protocol", () => client.call("status", { protocol: "hangar/2", envId: "x" })),
   );
+  await step("capabilities describes its pause levels", async () => {
+    if (!capabilities.pause.length) throw new Error("capabilities.pause is empty: every provider has at least one pause level");
+  });
   await step("status of an unknown env is not_found", () => expectError("not_found", () => client.call("status", { envId: "env-does-not-exist" })));
   await step("refuses unsupported fields", async () => {
     const field = ["dockerComposeFile", "runArgs", "mounts", "forwardPorts"].find((f) => !capabilities.supportedFields.includes(f));
@@ -111,6 +114,13 @@ export async function runConformance(client: ProviderClient, options: Conformanc
       if (!capabilities.connectKinds.includes(endpoint.kind)) throw new Error(`undeclared kind ${endpoint.kind}`);
     }
     await options.checkConnect?.({ endpoints });
+  });
+  await step("pause refuses a level it does not have", async () => {
+    const missing = (["suspend", "stop", "park"] as const).find((level) => !capabilities.pause.some((d) => d.level === level));
+    if (!missing) return;
+    await expectError("unsupported_field", () => client.call("pause", { envId, level: missing }));
+    const { state } = await client.call("status", { envId });
+    if (state !== "ready") throw new Error(`a refused pause changed the state to ${state}`);
   });
   await step("pause releases compute", async () => {
     await client.call("pause", { envId });

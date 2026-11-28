@@ -10,6 +10,7 @@ import {
   SECRET_REF,
   type Diagnostics,
   type ParsedRequest,
+  type PauseDescriptor,
   type Problem,
   type RuntimeRequest,
   type Spec,
@@ -17,7 +18,7 @@ import {
   type Status,
 } from "@hangar/protocol";
 import { neededComponents, parseSize } from "@hangar/core";
-import { bootstrapProblem, boundDiagnostics, defineProvider, inputsTelemetry, latest, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
+import { bootstrapProblem, boundDiagnostics, defineProvider, inputsTelemetry, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
 import { composeZoneHandlers } from "./zones.ts";
@@ -52,6 +53,19 @@ const SSHD_CAPS = ["SYS_CHROOT", "AUDIT_WRITE", "NET_BIND_SERVICE"];
 const IGNORED_FIELDS = ["$schema", "portsAttributes", "otherPortsAttributes", "shutdownAction", "overrideCommand", "userEnvProbe", "waitFor", "updateRemoteUserUID"];
 
 const ENV_ID = /^env-[a-z0-9]{1,32}$/;
+
+/** Docker's one pause level: the container stops, its volumes stay. */
+export const DOCKER_PAUSE: PauseDescriptor[] = [
+  {
+    level: "stop",
+    default: true,
+    label: "Stop",
+    billing: "none",
+    survives: "disk",
+    resumeSeconds: { typical: 5 },
+    notes: [{ severity: "info", text: "The container stops. Its workspace and home volumes stay on the Docker host." }],
+  },
+];
 
 type Published = { runtime: string; kind: "ws" | "ssh"; port: number };
 
@@ -577,6 +591,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       connectKinds: ["ws"],
       maxResources: {},
       persistentDisk: true,
+      pause: DOCKER_PAUSE,
       ...(config.zones ? { zoneKinds: ["compose"], zoneTargets: ["dynamic" as const], zoneKindInfo: { compose: { description: "A Docker network with compose projects on it", apps: true, format: "a compose file (YAML)", units: [], options: {} } } } : {}),
     }),
 
@@ -635,7 +650,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       return { state: "bootstrapping" as const };
     },
 
-    pause: async ({ envId }) => {
+    pause: async ({ envId, level }) => {
+      pauseLevel(level, DOCKER_PAUSE, options.name ?? "docker");
       if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
       const inspect = await get(envId);
       // With snapshots, stopping runs one before init exits: give it the time.

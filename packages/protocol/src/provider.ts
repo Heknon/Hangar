@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PauseDescriptor, PauseLevel, PauseState } from "./pause.ts";
 import { Spec } from "./spec.ts";
 import { ZoneApp, ZoneAppName, ZoneCredentials, ZoneKind, ZoneKindInfo, ZoneSize, ZoneTarget } from "./zones.ts";
 
@@ -179,6 +180,8 @@ export const Status = z.object({
   diagnostics: Diagnostics.optional(),
   /** Set by the broker, never by providers. */
   recovery: Recovery.optional(),
+  /** While paused: the level, copied from its descriptor when it paused. Set by the broker. */
+  pause: PauseState.optional(),
 });
 export type Status = z.infer<typeof Status>;
 
@@ -266,6 +269,13 @@ export const Verbs = {
       zoneTargets: z.array(z.enum(["dynamic", "fixed"])).default([]),
       /** About each kind in zoneKinds: whether it holds apps, its units and options. */
       zoneKindInfo: z.record(z.string(), ZoneKindInfo).default({}),
+      /** The pause levels the provider has, in its own words; clients build the pause menu from these alone. */
+      pause: z
+        .array(PauseDescriptor)
+        .default([])
+        .refine((levels) => new Set(levels.map((l) => l.level)).size === levels.length, "each pause level is described once")
+        .refine((levels) => levels.filter((l) => l.default).length <= 1, "at most one pause level is the default")
+        .refine((levels) => levels.every((l) => l.level !== "archive"), "archive is the broker's level, added when snapshots are on"),
     }),
   },
   create: {
@@ -297,7 +307,8 @@ export const Verbs = {
     response: z.object({ state: State }),
   },
   pause: {
-    request: Req({ envId: z.string() }),
+    /** `level`: one of `capabilities.pause`; absent, the provider's default. */
+    request: Req({ envId: z.string(), level: PauseLevel.optional() }),
     response: z.object({ state: State }),
   },
   delete: {

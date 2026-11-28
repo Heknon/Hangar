@@ -116,7 +116,7 @@ describe("hangar provider conformance", () => {
     const result = await cli(["provider", "conformance", "--runtime", "echo", "--timeout", "30", "--", process.execPath, memoryBin], { env });
     expect(result.code).toBe(0);
     expect(result.out).toMatch(/^RESULT\s+STEP\s+MS\s+ERROR\npass\s+capabilities speaks hangar\/1/);
-    expect(result.out).toMatch(/\n13\/13 passed\n$/);
+    expect(result.out).toMatch(/\n15\/15 passed\n$/);
     expect(result.err).toMatch(/ok {3}environment becomes ready/);
   });
 
