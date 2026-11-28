@@ -239,13 +239,19 @@ cheapest level that keeps memory or the disk (by billing, then hourly cost). `ar
 unless asked for or set by policy. A paused environment's `pause` is the descriptor it paused at, with
 `since`; the broker keeps it, so it is the same whatever the provider reports.
 
-**Archive.** The environment pauses at its provider's level, which takes the usual pause snapshot; the
-environment shows `pausing` (phase `archiving`) until that snapshot is in, then the broker deletes its
-compute and disk on the provider (a shared storage volume stays) and revokes its credential. The row stays
-`paused` at `archive`, nothing asks the provider about it any more, and connect refuses it. Without a
-snapshot within three minutes the disk is kept instead: the environment stays paused at the provider's
-level with a note saying archiving did not finish. Resume creates it again under its own envId (create's
-`envId`, which every provider honours and conformance checks) on a fresh disk that restores the snapshot.
+**Archive.** The environment pauses at its provider's level (the one the usual choice picks, recorded as
+the archive's `under`), which takes the usual pause snapshot; the environment shows `pausing` (phase
+`archiving`) until that snapshot is in, then the broker records the snapshot's id, deletes its compute and
+disk on the provider (a shared storage volume stays) and revokes its credential. A delete whose answer is
+lost is asked again on the next reaper pass, and a provider that no longer has the environment counts as
+done. The row stays `paused` at `archive`, nothing asks the provider about it any more, and connect
+refuses it. Asking to archive again while one waits changes nothing. Without a snapshot within three
+minutes (`ARCHIVE_WAIT_MS`) the disk is kept instead: the environment stays paused at the level that ran
+with a note saying archiving did not finish, unless it was resumed meanwhile. Resume creates it again
+under its own envId (create's `envId`, which every provider honours and conformance checks) on a fresh
+disk that restores the snapshot; a provider still deleting the last one's pod or disk waits for them, then
+refuses with a retryable `conflict`, and never adopts them. A bundle older than the broker uploads its
+pause snapshot with reason `stop`; the broker takes it as `pause`.
 
 **Escalation.** `lifecycle.pause` lists steps: the first pauses `idle` after the last activity, each later
 one goes deeper `after` that long in the previous step, at `level` when the provider offers it (else the
@@ -253,7 +259,10 @@ usual choice): `[{ idle: 2h }, { after: 3d, level: archive }]`. `idleTimeout` is
 step's `idle`, in a layer and in policy (`defaultIdleTimeout` for `defaultPause`): a later layer's steps
 replace an earlier `idleTimeout`, a later `idleTimeout` moves the first step, and the resolved spec has
 both, equal. A user's own pause counts as the first step, so later steps still apply. The reaper takes a
-due step from `escalate_at`; `ttl` still deletes, archived environments included.
+due step from `escalate_at`, `pausing` counting as paused (it asks the provider's status first, since
+nothing else may be looking); a step it cannot take yet (still pausing, a provider that failed) is tried
+again a minute later, the pause keeping its own `since`. `ttl` still deletes, archived environments
+included. The list computes each row's levels from its own spec.
 
 Unhealthy environments carry two things. `problem` is provider-neutral and stable: a code from a fixed
 list, one human line, and whether retrying plausibly helps. `diagnostics` is the provider's evidence
@@ -333,9 +342,14 @@ provider's own location name, which works only there. Each provider describes wh
 spec with them and gives each field it cannot meet with a reason. The broker refuses such a create with
 `unsupported_field` before asking the provider, every provider refuses it again itself (`refuseUnmet`), and
 status reports `placement`: the region it picked (`eu` is met by `eu-de`), the architecture and the capacity
-(`spot-with-fallback` is met by on-demand). docker and ssh take their region from config and their architecture
-from the daemon; kubernetes from config (`region`, `architectures`, which adds a `kubernetes.io/arch` node
-selector); devpod and memory promise neither unless told. Fields Hangar does not know are still the
+(`spot-with-fallback` is met by on-demand). docker takes its region from config and its architecture from
+the daemon (`info`: `{{.Architecture}}` for docker, `{{.Host.Arch}}` for podman, mapped from x86_64 and
+aarch64; an answer it cannot use is retried after 30 s); ssh offers every answering host's placement
+together and puts a new environment on the least full host that meets its spec; kubernetes from config
+(`region`, `architectures`), and pins the pod with a `kubernetes.io/arch` node selector to the architecture
+status reports (the spec's, or the cluster's only one); devpod and memory promise neither unless told.
+The spec check (`/v1/specs:check`) says only "could not reach this provider" when a provider cannot answer
+for its capabilities, and logs its error, which can name the operator's hosts. Fields Hangar does not know are still the
 provider's to take or refuse at create.
 
 **Checking first.** `POST /v1/specs:check` resolves what a create would (template, repo, spec, runtimes,
@@ -352,8 +366,10 @@ provider. They go over the spec's env layers: `TZ` is the only one a template ma
 them from `/etc/profile.d/hangar.sh` when init is root, else from `/run/hangar/profile.sh`, which the user's
 `~/.profile` (and bash's `~/.bash_profile` or `~/.bash_login` when there) includes; every value is
 single-quoted and a key sh cannot export is left out. Without root and without a passwd entry for its uid
-(a platform-assigned uid), init takes the uid, `$HOME` (or `/tmp`) and the spec's `remoteUser` as the name. `HANGAR_NETWORKS` comes with environment networks (phase 4b). A rename reaches
-`HANGAR_ENV_NAME` at the next resume. A provider that wraps another (ssh over docker) tells the environment its
+(a platform-assigned uid), init takes the uid, `$HOME` (or `/tmp`) and the spec's `remoteUser` as the name.
+`HANGAR_NETWORKS` comes with environment networks (phase 4b). A rename reaches `HANGAR_ENV_NAME` at the next
+resume; a resume keeps every context field it is not given (docker keeps the create's in a container label,
+since `/run/hangar` is a tmpfs; kubernetes merges into its inputs Secret). A provider that wraps another (ssh over docker) tells the environment its
 own envId, the one gateway tokens name. User and paths: `remoteUser` (uid 1000 when bootstrap creates it),
 home `/home/<user>`, the workspace at `workspaceFolder`, all writable and the same after a pause.
 
@@ -657,19 +673,26 @@ Egress for each policy network profile on user clusters comes from `userProvider
 The envId stays the canonical key: provider calls, the gateway's hosts and tokens, share links and the
 audit trail all use it. A name is how people address an environment. It is unique per owner among
 environments that are not deleted (a partial unique index on `(owner, name)`), 1 to 39 lowercase letters,
-digits and single hyphens, and never starts with `env-`, so it cannot be taken for an envId. A create
-without one gets a generated name (`brisk-otter`, then with a short suffix once several are taken), so
-every client shows one; the migration gave existing environments `environment-<hash>`.
+digits and single hyphens, and never starts with `env-` (nor `snap-` or `z-`, the snapshot and zone ids), so
+it cannot be taken for an envId; every envId a provider gives starts with `env-`, and the broker refuses
+(and deletes) one that does not. A create without one gets a generated name (`brisk-otter`, then with a
+short suffix once several are taken), picked again when another create takes it first, so every client
+shows one; the migration gave existing environments `environment-<hash>`. Without a broker (the CLI's
+direct mode) an environment's name is its envId, and it is told so.
 
 Every route that takes `{id}` resolves it in this order: an envId the caller may see; the caller's live
 environment of that name; `owner/name` (its slash percent-encoded), the owner's live environment, if it
 is shared with the caller or the caller is an admin; and for `resume` only, the caller's newest deleted
 environment of that name that has a snapshot. Deleting an environment frees its name; resuming a deleted
-one gives the new environment the old name when no live one has it. `PATCH /v1/environments/{id}` with
+one gives the new environment the old name when no live one has it; `:recreate` takes a name too (the
+caller's newest recently deleted environment of it). `PATCH /v1/environments/{id}` with
 `{ name }` renames (the owner or an admin only); an event stream resolves the name once, so it follows its
 environment through a rename. Names are personal data in telemetry: they arrive in request bodies and
-paths, both scoped by the request (each part of `owner/name` too), and a provider call carries its row's
-name in the call's scope; logs and spans name environments by `env_id` only.
+paths, both scoped by the request (each part of `owner/name` too), a create scopes the name it gives
+(generated ones included) and the labels, and a provider call carries its row's name, its former names
+(`former_names`, which a rename appends to, since a provider may still say the old one) and a user
+provider's own name in the call's scope. Names are scrubbed as whole tokens at any length (`addEnvironmentNames`),
+other personal values from four characters; logs and spans name environments by `env_id` only.
 
 ## Templates and the public catalog
 
