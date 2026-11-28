@@ -341,11 +341,18 @@ function resolvedFor(templateRef: string | undefined, extra: Spec = {}): Record<
   }
 }
 
+/** What a Kubernetes provider and a broker with snapshots on offer. */
+const PAUSE_LEVELS: Environment["pauseLevels"] = [
+  { level: "stop", default: true, label: "Stop", billing: "storage", survives: "disk", resumeSeconds: { typical: 20 }, notes: [{ severity: "info", text: "The pod is deleted and its disk (a PersistentVolumeClaim) is kept, then attached to a new pod on resume." }] },
+  { level: "archive", label: "Archive", billing: "storage", survives: "snapshot", resumeSeconds: { typical: 120 }, notes: [{ severity: "info", text: "A light snapshot keeps the repository's uncommitted work, agent sessions and the paths runtimes declare. The disk and everything else on it is deleted; resuming starts a fresh disk and restores the snapshot." }] },
+];
+
 function env(partial: Partial<StoredEnv> & Pick<StoredEnv, "envId" | "state">): StoredEnv {
   const spec = partial.spec ?? resolvedFor(partial.template);
   return {
     owner: "alice",
     provider: "prod-k8s",
+    pauseLevels: PAUSE_LEVELS,
     createdAt: ago(60),
     lastActiveAt: ago(5),
     specHash: specHash(spec),

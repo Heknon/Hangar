@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ArtifactoryPolicy } from "./packages.ts";
-import { Duration, StorageScope } from "./spec.ts";
+import { PauseLevel } from "./pause.ts";
+import { Duration, PauseSteps, StorageScope } from "./spec.ts";
 import { ZonePolicy } from "./zones.ts";
 
 const Glob = z.string();
@@ -80,7 +81,20 @@ export const Policy = z.strictObject({
     })
     .default({ perEnv: {}, perUser: { running: 4, total: 20 } }),
   /** Applied when the resolved spec sets no lifecycle duration of its own. */
-  lifecycle: z.strictObject({ defaultIdleTimeout: Duration.optional(), defaultTtl: Duration.optional() }).default({}),
+  lifecycle: z
+    .strictObject({
+      defaultIdleTimeout: Duration.optional(),
+      defaultTtl: Duration.optional(),
+      /** The escalation for specs that set neither `pause` nor `idleTimeout`; `defaultIdleTimeout` is shorthand for its first step. */
+      defaultPause: PauseSteps.optional(),
+      /** The level a pause goes to when neither the request nor the step names one, if the provider offers it. */
+      defaultPauseLevel: PauseLevel.optional(),
+    })
+    .refine((l) => !l.defaultIdleTimeout || !l.defaultPause || l.defaultPause[0]!.idle === l.defaultIdleTimeout, {
+      message: "defaultIdleTimeout is shorthand for defaultPause[0].idle: set one",
+      path: ["defaultIdleTimeout"],
+    })
+    .default({}),
   /** Where environments get packages; see docs/architecture.md#artifactory. */
   artifactory: ArtifactoryPolicy.optional(),
   /** `allow`: a remoteUser may run apt-get/dnf install through a narrow sudo rule, when init runs as root. */

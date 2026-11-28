@@ -254,6 +254,11 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `update environments set state = 'pausing' where state = 'stopping'`,
     `update snapshots set reason = 'pause' where reason = 'stop'`,
   ],
+  // Pause levels: the level a paused environment is at, and when the reaper next looks at it (an escalation, or an archive finishing).
+  [
+    `alter table environments add column pause jsonb, add column escalate_at timestamptz`,
+    `create index environments_escalate_at on environments (escalate_at) where state <> 'deleted' and escalate_at is not null`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

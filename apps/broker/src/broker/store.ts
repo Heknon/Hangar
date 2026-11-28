@@ -1,4 +1,4 @@
-import { HangarError, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import { HangarError, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
 import { parseDuration } from "@hangar/core";
 import { probe, type Db, type Queryable } from "./db.ts";
 import { migrate } from "./migrations.ts";
@@ -41,6 +41,8 @@ export interface EnvRow {
   readyWait?: ReadyWait | undefined;
   /** The snapshot this environment restores on its fresh disk, when it was created from one. */
   restoreFrom?: string | undefined;
+  /** While paused (or pausing): the level it went to and the broker's bookkeeping for it. */
+  pause?: PauseRecord | undefined;
   deletedAt?: string | undefined;
   deletedBy?: string | undefined;
   deletedReason?: DeletedReason | undefined;
@@ -115,6 +117,17 @@ const likePattern = (text: string) => `%${text.replace(/[\\%_]/g, "\\$&")}%`;
 const seconds = (duration: string | undefined) => (duration ? Math.round(parseDuration(duration) / 1000) : null);
 
 export type DesiredState = "running" | "paused" | "deleted";
+
+/**
+ * A paused environment's level as the API shows it, plus which `lifecycle.pause` step it is at, and the
+ * state of an archive: `archive` while the snapshot is awaited (until its deadline), `archived` once the
+ * provider's compute and disk are gone and only `snapshot` is left.
+ */
+export type PauseRecord = PauseState & {
+  step?: number | undefined;
+  archive?: { until: string } | undefined;
+  archived?: { snapshot: string } | undefined;
+};
 
 /** The broker's bookkeeping for bringing an environment back after it went down unexpectedly. */
 export interface RecoveryRecord {
@@ -263,6 +276,7 @@ const envFrom = (r: Raw): EnvRow => ({
   recovery: (r.recovery ?? undefined) as RecoveryRecord | undefined,
   readyWait: (r.ready_wait ?? undefined) as ReadyWait | undefined,
   restoreFrom: str(r.restore_from),
+  pause: (r.pause ?? undefined) as PauseRecord | undefined,
   deletedAt: isoOpt(r.deleted_at),
   deletedBy: str(r.deleted_by),
   deletedReason: (r.deleted_reason ?? undefined) as DeletedReason | undefined,
@@ -566,6 +580,16 @@ export class Store {
 
   async setState(envId: string, state: State): Promise<void> {
     await this.db.query("update environments set state = $2 where env_id = $1", [envId, state]);
+  }
+
+  /** The level an environment paused at, and when the reaper next looks at it; undefined clears both (a resume). */
+  async setPause(envId: string, pause: PauseRecord | undefined, escalateAt: string | undefined): Promise<void> {
+    await this.db.query("update environments set pause = $2, escalate_at = $3 where env_id = $1", [envId, pause === undefined ? null : jsonb(pause), escalateAt ?? null]);
+  }
+
+  /** Paused environments whose next pause step, or archive, is due. */
+  async escalationCandidates(now: string): Promise<EnvRow[]> {
+    return (await this.db.query("select * from environments where state <> 'deleted' and escalate_at <= $1 order by env_id", [now])).rows.map(envFrom);
   }
 
   async setDesired(envId: string, desired: DesiredState): Promise<void> {

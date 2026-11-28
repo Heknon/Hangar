@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PauseDescriptor, PauseLevel } from "./pause.ts";
 import { Endpoint, Labels, RuntimeRequest, State, Status } from "./provider.ts";
 import { Spec } from "./spec.ts";
 
@@ -69,8 +70,17 @@ export const Environment = Status.extend({
   /** The user who deleted it, or `system` (ttl, or the provider lost it). */
   deletedBy: z.string().optional(),
   deletedReason: z.enum(["user", "ttl", "gone"]).optional(),
+  /**
+   * The levels this environment can pause at: its provider's, plus `archive` when snapshots are on, with
+   * the broker's notes for this environment. Clients build the pause menu from these alone.
+   */
+  pauseLevels: z.array(PauseDescriptor).default([]),
 });
 export type Environment = z.infer<typeof Environment>;
+
+/** POST /v1/environments/{id}:pause. Without `level`: policy's default, the provider's, then the cheapest that keeps the disk. */
+export const PauseRequest = z.object({ level: PauseLevel.optional() });
+export type PauseRequest = z.infer<typeof PauseRequest>;
 
 /** A stored snapshot of an environment's state. */
 export const Snapshot = z.object({

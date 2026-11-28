@@ -1,7 +1,7 @@
 import { X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
 import { parse as parseYaml } from "yaml";
-import { HangarError, ProviderInput, ProviderUpdate, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
+import { HangarError, ProviderInput, ProviderUpdate, type Capabilities, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
 import { addPersonal, addSecrets, withContext } from "@hangar/telemetry";
@@ -130,7 +130,7 @@ export class Providers {
   readonly #kubeClient: (auth: KubeAuth) => KubeClient;
   readonly #onCall: OnProviderCall | undefined;
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
-  readonly #capabilities = new WeakMap<ProviderClient, { at: number; fields: Promise<string[]> }>();
+  readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
 
   constructor(options: ProvidersOptions) {
     this.#onCall = options.onCall;
@@ -176,14 +176,19 @@ export class Providers {
     return this.#instance(own);
   }
 
-  /** Top-level fields the provider supports (cached briefly: the builder previews on every edit). */
-  supportedFields(client: ProviderClient): Promise<string[]> {
+  /** The provider's capabilities, cached briefly: the builder previews on every edit, and every view shows its pause levels. */
+  capabilities(client: ProviderClient): Promise<Capabilities> {
     const cached = this.#capabilities.get(client);
-    if (cached && this.#now() - cached.at < CAPABILITIES_TTL_MS) return cached.fields;
-    const fields = client.call("capabilities", {}).then((c) => c.supportedFields);
-    fields.catch(() => this.#capabilities.delete(client));
-    this.#capabilities.set(client, { at: this.#now(), fields });
-    return fields;
+    if (cached && this.#now() - cached.at < CAPABILITIES_TTL_MS) return cached.value;
+    const value = client.call("capabilities", {});
+    value.catch(() => this.#capabilities.delete(client));
+    this.#capabilities.set(client, { at: this.#now(), value });
+    return value;
+  }
+
+  /** Top-level fields the provider supports. */
+  async supportedFields(client: ProviderClient): Promise<string[]> {
+    return (await this.capabilities(client)).supportedFields;
   }
 
   async list(user: Principal): Promise<ProviderListItem[]> {

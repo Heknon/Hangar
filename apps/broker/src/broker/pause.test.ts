@@ -1,0 +1,164 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { Policy, type Environment, type VerbRequest } from "@hangar/protocol";
+import { inProcessClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { startBroker, type RunningBroker } from "../server.ts";
+import { api, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+let running: RunningBroker[] = [];
+afterEach(async () => {
+  await Promise.all(running.map((r) => r.close()));
+  running = [];
+});
+
+async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, unknown> } = {}) {
+  const dataDir = tempDir();
+  let now = Date.parse("2026-11-01T10:00:00Z");
+  const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0, now: () => now })));
+  const policy = Policy.parse({
+    ...testPolicy({ running: 5, total: 20 }),
+    snapshots: { enabled: options.snapshots ?? true, retention: "7d", keep: 3, maxSize: "1mb" },
+    ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
+  });
+  const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now });
+  running.push(broker);
+  const alice = api(broker.url, TOKENS.alice);
+  /** What the bundle does as the environment pauses: upload a snapshot with its own credential. */
+  const snapshot = async (envId: string, body = "workspace") => {
+    const token = [...provider.calls].reverse().find((c) => (c.verb === "create" || c.verb === "resume") && (c.request as VerbRequest<"create">).hangar && ((c.request as { envId?: string }).envId === envId || c.verb === "create"))!;
+    const response = await fetch(`${broker.url}/v1/environment/snapshot?reason=pause`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${(token.request as VerbRequest<"create">).hangar!.token}`, "content-type": "application/gzip" },
+      body: new Uint8Array(Buffer.from(body)),
+    });
+    expect(response.status).toBe(201);
+  };
+  const create = async (body: Record<string, unknown> = {}) => (await alice<Environment>("POST", "/v1/environments", { template: "default", ...body })).body;
+  return { ...broker, dataDir, provider, alice, snapshot, create, advance: (ms: number) => (now += ms), calls: (verb: string) => provider.calls.filter((c) => c.verb === verb) };
+}
+
+describe("pause levels", () => {
+  it("are the provider's, plus archive when snapshots are on, and a pause records the level it went to", async () => {
+    const t = await setup();
+    const env = await t.create();
+    expect(env.pauseLevels.map((l) => [l.level, l.label, l.billing, l.survives])).toEqual([
+      ["stop", "Stop", "none", "disk"],
+      ["archive", "Archive", "storage", "snapshot"],
+    ]);
+
+    const paused = await t.alice<Environment>("POST", `/v1/environments/${env.envId}:pause`, {});
+    expect(paused.status).toBe(202);
+    expect(t.calls("pause").at(-1)!.request).toMatchObject({ envId: env.envId, level: "stop" });
+    const got = (await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body;
+    expect(got).toMatchObject({ state: "paused", pause: { level: "stop", label: "Stop", billing: "none", survives: "disk", since: "2026-11-01T10:00:00.000Z", resumeSeconds: { typical: 1 }, notes: [] } });
+    expect(got.pause).not.toHaveProperty("default");
+
+    const resumed = (await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`, {})).body;
+    expect(resumed.pause).toBeUndefined();
+    expect(readAudit(t.dataDir).map((e) => `${e.action}:${e.result}`).slice(-2)).toEqual(["pause:ok", "resume:ok"]);
+  });
+
+  it("refuses a level the environment does not have, and archive without snapshots", async () => {
+    const t = await setup({ snapshots: false });
+    const env = await t.create();
+    expect(env.pauseLevels.map((l) => l.level)).toEqual(["stop"]);
+    for (const level of ["suspend", "archive"]) {
+      const refused = await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level });
+      expect([refused.status, refused.body.error?.code, refused.body.error?.path]).toEqual([400, "unsupported_field", "level"]);
+    }
+    expect((await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "deep" })).body.error?.code).toBe("invalid_spec");
+    expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.state).toBe("ready");
+    expect(t.calls("pause")).toEqual([]);
+  });
+
+  it("warns on every level that keeps a disk when the spec wipes it", async () => {
+    const t = await setup();
+    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { persistent: false } } } } });
+    expect(env.pauseLevels.find((l) => l.level === "stop")!.notes).toContainEqual({ severity: "warning", text: expect.stringContaining("wiped when it pauses") });
+    expect(env.pauseLevels.find((l) => l.level === "archive")!.notes.every((n) => n.severity === "info")).toBe(true);
+  });
+
+  it("archives: pause, wait for the snapshot, then delete compute and disk; resume brings the same envId back on a fresh disk", async () => {
+    const t = await setup();
+    const env = await t.create();
+    const paused = (await t.alice<Environment>("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" })).body;
+    // The provider paused it; the snapshot it takes as it pauses has not arrived yet.
+    expect(paused).toMatchObject({ state: "pausing", phase: "archiving", pause: { level: "archive", survives: "snapshot" } });
+    expect(t.calls("delete")).toEqual([]);
+
+    t.advance(10_000);
+    await t.snapshot(env.envId, "the work");
+    await t.broker.reap();
+    expect(t.calls("delete").map((c) => c.request)).toEqual([expect.objectContaining({ envId: env.envId })]);
+    const archived = (await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body;
+    expect(archived).toMatchObject({ state: "paused", pause: { level: "archive", label: "Archive" } });
+    expect(archived.phase).toBeUndefined();
+    expect((await t.alice<{ items: Environment[] }>("GET", "/v1/environments")).body.items.map((e) => [e.envId, e.state])).toEqual([[env.envId, "paused"]]);
+    const connect = await t.alice("POST", `/v1/environments/${env.envId}:connect`);
+    expect([connect.status, connect.body.error?.code]).toEqual([409, "conflict"]);
+    // Nothing on the provider to look at, and nothing to recover.
+    const statusCalls = t.calls("status").length;
+    await t.broker.recover();
+    await t.alice("GET", `/v1/environments/${env.envId}`);
+    expect(t.calls("status").length).toBe(statusCalls);
+    expect(readAudit(t.dataDir).find((e) => e.action === "archive")).toMatchObject({ envId: env.envId, result: "ok" });
+
+    const resumed = (await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`, {})).body;
+    expect(resumed).toMatchObject({ envId: env.envId });
+    expect(resumed.pause).toBeUndefined();
+    const recreated = t.calls("create").at(-1)!.request as VerbRequest<"create">;
+    expect(recreated).toMatchObject({ envId: env.envId, owner: "alice" });
+    const restore = await fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${recreated.hangar!.token}` } });
+    expect([restore.status, await restore.text()]).toEqual([200, "the work"]);
+    expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.state).toBe("ready");
+  });
+
+  it("keeps the disk when no snapshot arrives, and says so", async () => {
+    const t = await setup();
+    const env = await t.create();
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    t.advance(4 * 60_000);
+    await t.broker.reap();
+    expect(t.calls("delete")).toEqual([]);
+    const kept = (await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body;
+    expect(kept).toMatchObject({ state: "paused", pause: { level: "stop" } });
+    expect(kept.pause!.notes).toContainEqual({ severity: "warning", text: expect.stringContaining("no snapshot arrived") });
+    expect(readAudit(t.dataDir).find((e) => e.action === "archive")).toMatchObject({ result: "no_snapshot" });
+  });
+
+  it("goes to policy's default level when the request names none", async () => {
+    const t = await setup({ lifecycle: { defaultPauseLevel: "archive" } });
+    const env = await t.create();
+    expect((await t.alice<Environment>("POST", `/v1/environments/${env.envId}:pause`, {})).body.pause).toMatchObject({ level: "archive" });
+  });
+
+  it("escalates with lifecycle.pause: pause when idle, archive later, and ttl still deletes", async () => {
+    const t = await setup();
+    const lifecycle = { pause: [{ idle: "2h" }, { after: "3d", level: "archive" }], ttl: "30d" };
+    const env = await t.create({ spec: { customizations: { hangar: { lifecycle } } } });
+    const spec = (await t.alice<{ spec: { customizations: { hangar: { lifecycle: unknown } } } }>("GET", `/v1/environments/${env.envId}`)).body.spec;
+    // idleTimeout is the first step's shorthand, so the template's 1h gave way to the spec's steps.
+    expect(spec.customizations.hangar.lifecycle).toEqual({ ...lifecycle, idleTimeout: "2h" });
+
+    t.advance(2 * HOUR + 60_000);
+    expect(await t.broker.reap()).toEqual([env.envId]);
+    expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.pause).toMatchObject({ level: "stop" });
+    await t.snapshot(env.envId);
+
+    t.advance(2 * DAY);
+    expect(await t.broker.reap()).toEqual([]);
+    t.advance(DAY + 60_000);
+    expect(await t.broker.reap()).toEqual([env.envId]);
+    expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body).toMatchObject({ state: "paused", pause: { level: "archive" } });
+    expect(t.calls("delete").length).toBe(1);
+
+    t.advance(30 * DAY);
+    const statusCalls = t.calls("status").length;
+    expect(await t.broker.reap()).toEqual([env.envId]);
+    expect(t.calls("status").length).toBe(statusCalls);
+    expect((await t.alice<{ items: Environment[] }>("GET", "/v1/environments?deleted=1")).body.items.map((e) => [e.envId, e.deletedReason])).toEqual([[env.envId, "ttl"]]);
+  });
+});

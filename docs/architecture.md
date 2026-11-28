@@ -228,6 +228,33 @@ before acting, persists the newer time, and skips the environment when the provi
 it never pauses or deletes on missing information. Policy can default and cap both durations; the
 resolved spec shows the effective values.
 
+**Pause levels.** Each provider describes the levels it can pause at in `capabilities.pause`: the level
+(`suspend`, `stop`, `park`), a label and notes in its own words, what it bills (`none`, `storage`,
+`compute`), what survives (`memory`, `disk`) and a typical resume time. memory, docker, ssh, kubernetes
+and devpod have `stop`. The broker adds `archive` when snapshots are on, and every environment lists its
+levels in `pauseLevels`, with a warning on the ones that keep a disk when the spec sets
+`persistent: false`; clients build the pause menu from that alone. `POST …:pause` takes `{ level }`;
+without one the broker takes policy's `lifecycle.defaultPauseLevel`, then the provider's default, then the
+cheapest level that keeps memory or the disk (by billing, then hourly cost). `archive` is never picked
+unless asked for or set by policy. A paused environment's `pause` is the descriptor it paused at, with
+`since`; the broker keeps it, so it is the same whatever the provider reports.
+
+**Archive.** The environment pauses at its provider's level, which takes the usual pause snapshot; the
+environment shows `pausing` (phase `archiving`) until that snapshot is in, then the broker deletes its
+compute and disk on the provider (a shared storage volume stays) and revokes its credential. The row stays
+`paused` at `archive`, nothing asks the provider about it any more, and connect refuses it. Without a
+snapshot within three minutes the disk is kept instead: the environment stays paused at the provider's
+level with a note saying archiving did not finish. Resume creates it again under its own envId (create's
+`envId`, which every provider honours and conformance checks) on a fresh disk that restores the snapshot.
+
+**Escalation.** `lifecycle.pause` lists steps: the first pauses `idle` after the last activity, each later
+one goes deeper `after` that long in the previous step, at `level` when the provider offers it (else the
+usual choice): `[{ idle: 2h }, { after: 3d, level: archive }]`. `idleTimeout` is shorthand for the first
+step's `idle`, in a layer and in policy (`defaultIdleTimeout` for `defaultPause`): a later layer's steps
+replace an earlier `idleTimeout`, a later `idleTimeout` moves the first step, and the resolved spec has
+both, equal. A user's own pause counts as the first step, so later steps still apply. The reaper takes a
+due step from `escalate_at`; `ttl` still deletes, archived environments included.
+
 Unhealthy environments carry two things. `problem` is provider-neutral and stable: a code from a fixed
 list, one human line, and whether retrying plausibly helps. `diagnostics` is the provider's evidence
 (Kubernetes: a pod summary, events and container logs; Docker: `docker logs`), filled only while the

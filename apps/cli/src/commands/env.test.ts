@@ -13,6 +13,7 @@ const base: Environment = {
   labels: {},
   runtimes: [],
   provider: "k8s",
+  pauseLevels: [],
 };
 
 group("status output", () => {

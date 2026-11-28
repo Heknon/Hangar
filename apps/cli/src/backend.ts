@@ -134,7 +134,7 @@ export interface DirectOptions {
 export function directBackend(options: DirectOptions): Backend {
   const client: ProviderClient = cliClient(options.command, { env: options.env as NodeJS.ProcessEnv });
   const owner = localOwner(options.env);
-  const toEnv = (status: Status): Environment => ({ ...status, provider: "direct" });
+  const toEnv = (status: Status): Environment => ({ ...status, provider: "direct", pauseLevels: [] });
   const status = async (envId: string) => toEnv(await client.call("status", { envId }));
   return {
     mode: "direct",

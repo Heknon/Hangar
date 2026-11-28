@@ -12,6 +12,7 @@ const env = (envId: string, extra: Partial<Environment> = {}): Environment => ({
   labels: {},
   runtimes: [],
   provider: "prod-k8s",
+  pauseLevels: [],
   ...extra,
 });
 

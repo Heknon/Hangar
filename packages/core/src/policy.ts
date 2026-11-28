@@ -211,14 +211,22 @@ function resolveVolume(name: string, template: string | undefined, policy: Polic
 
 type Lifecycle = NonNullable<ResolvedSpec["customizations"]["hangar"]["lifecycle"]>;
 
-/** Fill the operator's default durations, clamp to the caps, then re-check ttl > idleTimeout across layers. */
+/**
+ * Fill the operator's defaults, clamp to the caps, keep `idleTimeout` equal to the first pause step's `idle`
+ * (its shorthand), then re-check ttl > idleTimeout across layers.
+ */
 function lifecycleWithin(requested: Lifecycle, policy: Policy): Lifecycle {
   const out = { ...requested };
-  const { defaultIdleTimeout, defaultTtl } = policy.lifecycle;
+  const { defaultIdleTimeout, defaultTtl, defaultPause } = policy.lifecycle;
   const { maxIdleTimeout, maxTtl } = policy.limits.perEnv;
-  if (defaultIdleTimeout && out.idleTimeout === undefined) out.idleTimeout = defaultIdleTimeout;
+  if (out.idleTimeout === undefined && out.pause === undefined) {
+    if (defaultPause) out.pause = defaultPause;
+    else if (defaultIdleTimeout) out.idleTimeout = defaultIdleTimeout;
+  }
+  if (out.pause) out.idleTimeout = out.pause[0]!.idle!;
   if (defaultTtl && out.ttl === undefined) out.ttl = defaultTtl;
   if (maxIdleTimeout && (!out.idleTimeout || parseDuration(out.idleTimeout) > parseDuration(maxIdleTimeout))) out.idleTimeout = maxIdleTimeout;
+  if (out.pause && out.idleTimeout !== out.pause[0]!.idle) out.pause = [{ ...out.pause[0]!, idle: out.idleTimeout }, ...out.pause.slice(1)];
   if (maxTtl && (!out.ttl || parseDuration(out.ttl) > parseDuration(maxTtl))) out.ttl = maxTtl;
   if (out.idleTimeout && out.ttl && parseDuration(out.ttl) <= parseDuration(out.idleTimeout)) {
     throw new HangarError("invalid_spec", `lifecycle.ttl (${out.ttl}) must be longer than lifecycle.idleTimeout (${out.idleTimeout})`, {

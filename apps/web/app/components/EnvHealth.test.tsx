@@ -14,6 +14,7 @@ const env: Environment = {
   labels: {},
   runtimes: [],
   provider: "k8s",
+  pauseLevels: [],
 };
 const evicted = { code: "out_of_disk" as const, message: "Ran out of disk", retryable: false, since: env.createdAt, detail: "Evicted: low on ephemeral-storage" };
 
