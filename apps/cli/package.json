@@ -9,6 +9,9 @@
   "bin": {
     "hangar": "./src/bin.ts"
   },
+  "scripts": {
+    "build": "bun src/build.ts"
+  },
   "dependencies": {
     "@hangar/protocol": "workspace:*",
     "@hangar/core": "workspace:*",
