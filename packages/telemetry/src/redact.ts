@@ -148,6 +148,12 @@ export function setTelemetryKey(key: Buffer | string): void {
   keySource = "configured";
 }
 
+/** Back to a random key of the process's own, as at start (for tests that share a process). */
+export function forgetTelemetryKey(): void {
+  baseKey = randomBytes(32);
+  keySource = "random";
+}
+
 /** Whether this process has a deployment key, rather than a random one of its own. */
 export function telemetryKeyConfigured(): boolean {
   return keySource === "configured";
