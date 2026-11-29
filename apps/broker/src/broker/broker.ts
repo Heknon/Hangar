@@ -161,11 +161,12 @@ function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImp
   });
 }
 
-function providerClients(providers: BrokerConfig["providers"]): Record<string, ProviderClient> {
+/** A client per configured provider; a CLI one gets the broker's environment under its own `env`, or `env` alone (`inheritEnv: false`). */
+export function providerClients(providers: BrokerConfig["providers"]): Record<string, ProviderClient> {
   return Object.fromEntries(
     Object.entries(providers).map(([name, p]) => [
       name,
-      "cli" in p ? cliClient(p.cli, { env: { ...process.env, ...p.env } }) : httpClient(p.http, p.token),
+      "cli" in p ? cliClient(p.cli, { env: p.inheritEnv === false ? { ...p.env } : { ...process.env, ...p.env } }) : httpClient(p.http, p.token),
     ]),
   );
 }
