@@ -173,12 +173,16 @@ export function withScopes<T>(scopes: readonly (Scope | undefined)[], fn: () => 
   return storage.run({ ...stores[0], secrets, matcher: secretMatcher(secrets, MIN_PASSED_SECRET_LENGTH), personal, names, matchers: undefined }, fn);
 }
 
+const PLACEHOLDER = "\u0000";
+
 /** `text` with the current call's personal values and environment names replaced by `[name]`. */
 export function scrubPersonal(text: string): string {
   const found = matchers(storage.getStore());
   if (!found) return text;
+  // A placeholder no pattern can match while both passes run: a value that is itself `name` must not find
+  // the first pass's `[name]`.
   let out = text;
-  if (found.personal) out = out.replace(found.personal, "[name]");
-  if (found.names) out = out.replace(found.names, "[name]");
-  return out;
+  if (found.personal) out = out.replace(found.personal, PLACEHOLDER);
+  if (found.names) out = out.replace(found.names, PLACEHOLDER);
+  return out.replaceAll(PLACEHOLDER, "[name]");
 }

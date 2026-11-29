@@ -153,21 +153,24 @@ describe("scrubText", () => {
     expect(scrubText("ml failed")).toBe("ml failed");
   });
 
-  it("matches names in their own case only, finds them after an encoded slash, and leaves a log line's fixed sentence alone", () => {
+  it("matches short names in their own case only, finds them after an encoded slash, and leaves a log line's fixed sentence alone", () => {
     const lines: string[] = [];
     const logger = createLogger({ service: "hangar-test", write: (line) => lines.push(line) });
-    // Names are lowercase as they are: "API error" is not the environment api, "Name" not the environment name.
+    /** As the broker registers a name: as an environment name, and (four characters or more) as personal. */
+    const register = (names: string[]) => (addEnvironmentNames(names), addPersonal(names));
+    // A short name is matched in its own case only (lowercase): "API error" is not the environment api.
     withContext({}, () => {
-      addEnvironmentNames(["api"]);
+      register(["api"]);
       expect(scrubText("API error: the api is down")).toBe("API error: the [name] is down");
     });
+    // Four characters or more is personal too, which goes in any case.
     withContext({}, () => {
-      addEnvironmentNames(["name"]);
-      expect(scrubText("Name too long: name has 3 replicas")).toBe("Name too long: [name] has 3 replicas");
+      register(["name"]);
+      expect(scrubText("Name too long: name has 3 replicas")).toBe("[name] too long: [name] has 3 replicas");
     });
     withContext({}, () => {
-      addEnvironmentNames(["error", "ml"]);
-      expect(scrubText("Error: error is paused")).toBe("Error: [name] is paused");
+      register(["error", "ml"]);
+      expect(scrubText("Error: error is paused; ML is fine")).toBe("[name]: [name] is paused; ML is fine");
       // owner/name percent-encoded, as in a path: the name still ends the token.
       expect(scrubText("GET /v1/environments/alice%2Fml failed")).toBe("GET /v1/environments/alice%2F[name] failed");
       // A log line's msg is a fixed sentence: its words are never names; its fields are scrubbed.
@@ -176,6 +179,19 @@ describe("scrubText", () => {
     const line = JSON.parse(lines[0]!) as { msg: string; error: string };
     expect(line.msg).toBe("Provider call failed with an error");
     expect(line.error).toBe("[name]: [name] is gone");
+  });
+
+  it("scrubs a value added after something was already scrubbed", () => {
+    withContext({}, () => {
+      addPersonal(["first-owner"]);
+      addEnvironmentNames(["web"]);
+      expect(scrubText("first-owner web")).toBe("[name] [name]");
+      // Each kind on its own: either one added must rebuild what the next scrub uses.
+      addPersonal(["second-owner"]);
+      expect(scrubText("second-owner first-owner web")).toBe("[name] [name] [name]");
+      addEnvironmentNames(["db"]);
+      expect(scrubText("db second-owner")).toBe("[name] [name]");
+    });
   });
 
   it("keeps ids readable, but scrubs a name that only looks like one when the caller says it is a name", () => {

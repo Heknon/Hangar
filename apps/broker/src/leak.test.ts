@@ -54,6 +54,8 @@ const NAMES = {
   /** A live environment renamed: its provider still says the old name. */
   formerName: "birch-former",
   formerRenamed: "birch-latter",
+  /** A short name that only a request path carries, into a database error. */
+  shortPath: "kvy",
   /** A user's own provider, which repeats its name in its errors about an environment it runs. */
   userProvider: "spare-cluster-own",
 } as const;
@@ -166,7 +168,7 @@ function leakyDb(db: Db): Db {
       (/insert into credentials/.test(text) && params?.includes(environmentName)) ||
       // A rename, and looking up someone else's owner/name, fail the same way: the error repeats the new name, the owner and the name apart.
       (/update environments set former_names/.test(text) && params?.includes(NAMES.renameDb)) ||
-      (/where owner = \$1 and name = \$2/.test(text) && params?.includes(NAMES.otherName))
+      (/where owner = \$1 and name = \$2/.test(text) && (params?.includes(NAMES.otherName) || params?.includes(NAMES.shortPath)))
         ? Promise.reject(new Error(`could not store ${params!.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
         : db.query(text, params),
   };
@@ -265,6 +267,7 @@ beforeAll(async () => {
   await call("rename-db-error", "PATCH", path(NAMES.again), { name: NAMES.renameDb });
   // Someone else's owner/name, whose lookup fails repeating the owner and the name apart.
   await call("other-owner-name-db-error", "GET", path(`${NAMES.otherOwner}/${NAMES.otherName}`));
+  await call("other-owner-short-name-db-error", "GET", path(`${NAMES.otherOwner}/${NAMES.shortPath}`));
   await call("pause-by-name", "POST", path(NAMES.renamedTo, ":pause"), { level: "stop" });
   await call("pause-level-missing", "POST", path(NAMES.renamedTo, ":pause"), { level: "suspend" });
   await call("resume-by-name", "POST", path(NAMES.renamedTo, ":resume"), {});
@@ -409,6 +412,8 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["create-named-taken"]).toMatch(/^409/);
     expect(responses["rename-db-error"]).toMatch(/^500/);
     expect(responses["other-owner-name-db-error"]).toMatch(/^500/);
+    expect(responses["other-owner-short-name-db-error"]).toMatch(/^500/);
+    expect(brokerLogger.text()).toContain("Listing a provider's environments failed");
     expect(responses["pause-fails"]).toMatch(/^503/);
     expect(responses["create-named-fails"]).toMatch(/^503/);
     expect(responses["recreate-fails"]).toMatch(/^503/);

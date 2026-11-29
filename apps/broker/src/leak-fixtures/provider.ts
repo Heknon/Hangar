@@ -31,7 +31,15 @@ const names = (): Record<string, string> => {
   }
 };
 /** The environment's record as the backend keeps it: its owner, labels and name included. */
-const record = async (envId: string) => JSON.stringify({ name: names()[envId], ...(await Promise.resolve(inner.status({ protocol: "hangar/1", envId } as never)).catch(() => ({ envId }))) });
+const record = async (envId: string) => {
+  let status: object = { envId };
+  try {
+    status = await inner.status({ protocol: "hangar/1", envId } as never);
+  } catch {
+    // Gone from the backend: the name it kept is still there.
+  }
+  return JSON.stringify({ name: names()[envId], ...status });
+};
 
 const provider = defineProvider("leaky", {
   ...inner,
@@ -61,6 +69,15 @@ const provider = defineProvider("leaky", {
     const status = await inner.status(request);
     if (on("LEAK_STATUS_FAILED")) return { ...status, state: "failed", message: `crashed: ${JSON.stringify(status)} | ${noise}` };
     return status;
+  },
+  list: async (request) => {
+    if (on("LEAK_FAIL_STATUS")) {
+      // Every environment it still has, with its record (name included), in one error.
+      const { items } = await inner.list(request);
+      const all = await Promise.all(items.map((item) => record(item.envId)));
+      throw new HangarError("backend_unavailable", `list of ${JSON.stringify(request)} failed: ${all.join(", ")} | ${noise}`);
+    }
+    return inner.list(request);
   },
   resume: async (request) => {
     if (on("LEAK_FAIL_START")) {

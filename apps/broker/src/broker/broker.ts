@@ -778,7 +778,12 @@ export class Broker {
     await Promise.all(
       [...byProvider.values()].map(async (group) => {
         const client = await this.providers.forEnv(group[0]!).catch(() => undefined);
-        const items = client ? await client.call("list", {}).then((r) => r.items, () => undefined) : undefined;
+        const items = client
+          ? await client.call("list", {}).then(
+              (r) => r.items,
+              (error: unknown) => void this.logger.warn("Listing a provider's environments failed; they show their last known state", { error }),
+            )
+          : undefined;
         const offered = await this.#providerLevels(client);
         const reported = new Map(items?.map((s) => [s.envId, s]));
         await Promise.all(
