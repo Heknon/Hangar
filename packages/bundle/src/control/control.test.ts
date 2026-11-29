@@ -85,7 +85,7 @@ beforeAll(async () => {
     setsid: hasSetsid ? "setsid" : undefined,
     activityFile,
     stateDir: join(dir, "state"),
-    limits: { shells: 3, perUser: { shells: 2, runs: 16, tcp: 32 }, reattachMs: 1500, ringBytes: 4096 },
+    limits: { shells: 3, perUser: { shells: 2, runs: 16, tcp: 32 }, reattachMs: 1500, ringBytes: 4096, shellInputBytes: 16 << 20 },
     activityIntervalMs: 200,
   });
   url = `ws://127.0.0.1:${server.port}/`;
@@ -360,7 +360,8 @@ describe("shell", () => {
     await until("the other tests' shells to go", () => server.sessions().shells === 0);
     const seen = await open({ type: "shell", cols: 80, rows: 24 });
     await until("opened", () => !!seen.opened?.session);
-    seen.connection.write("sleep 30\n");
+    // Raw input, no echo: the PTY stops taking input once its buffer is full, and Bun's terminal queues the rest.
+    seen.connection.write("stty -echo -icanon; sleep 31\n");
     await Bun.sleep(300);
     Bun.gc(true);
     const before = process.memoryUsage().rss;
@@ -376,9 +377,46 @@ describe("shell", () => {
     expect(seen.error).toContain("not reading its input");
     Bun.gc(true);
     expect(process.memoryUsage().rss - before).toBeLessThan(100 << 20);
-    // The shell is still there for a reattach.
+    // The shell is still there for a reattach, and after one Ctrl-C reaches the stuck sleep.
     expect(server.sessions().shells).toBeGreaterThan(0);
-  }, 30_000);
+    const again = await open({ type: "shell", cols: 80, rows: 24, session: seen.opened!.session!, offset: seen.bytes });
+    await until("reattached", () => !!again.opened);
+    const sleeping = () => Bun.spawnSync(["pgrep", "-f", "^sleep 31$"]).exitCode === 0;
+    expect(sleeping()).toBe(true);
+    // Ctrl-C, behind 16 MiB nobody read: it skips the queue and stops the job.
+    again.connection.write("\x03");
+    await until("the sleep to be interrupted", () => !sleeping(), 10_000);
+    expect(again.error).toBeUndefined();
+    again.connection.close();
+    await again.closed;
+  }, 60_000);
+
+  it("takes a paste into a program that reads it with echo off", async () => {
+    await until("the other tests' shells to go", () => server.sessions().shells === 0);
+    const seen = await open({ type: "shell", cols: 80, rows: 24 });
+    await until("opened", () => !!seen.opened?.session);
+    const file = join(dir, "pasted");
+    seen.connection.write(`stty -echo; cat > ${file}\n`);
+    await Bun.sleep(400);
+    // 9 MiB, more than the old bound, which cat reads while printing nothing.
+    const line = `${"p".repeat(1023)}\n`;
+    const chunk = new TextEncoder().encode(line.repeat(1024));
+    for (let i = 0; i < 9; i++) {
+      seen.connection.write(chunk);
+      while (seen.connection.buffered > 2 << 20) await Bun.sleep(5);
+    }
+    await until("cat to have it all", () => {
+      try {
+        return statSync(file).size === 9 << 20;
+      } catch {
+        return false;
+      }
+    }, 20_000);
+    expect(seen.error).toBeUndefined();
+    seen.connection.write("\x04");
+    seen.connection.write("stty echo; exit\n");
+    await seen.closed;
+  }, 40_000);
 
   it("allows only so many shells, and only so many to one user", async () => {
     await until("the other tests' shells to go", () => server.sessions().shells === 0);

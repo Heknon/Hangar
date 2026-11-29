@@ -85,6 +85,11 @@ export async function shell(argv: string[], ctx: Ctx, client: BrokerClient): Pro
       }
       if (exit) return exit.code;
       // Gone for good: refused, the shell ended, or another client took it. Only a dropped connection is worth another try.
+      // The shell would not take more input: its connection went, the shell did not. Say so, and come back to it.
+      if (session && error?.code === "quota_exceeded") {
+        ctx.err(`\r\nhangar: ${error.message}; input sent since was not delivered. Reattaching to the same shell (Ctrl-C reaches it)\r\n`);
+        error = new HangarError("backend_unavailable", error.message);
+      }
       if (!session || !error || error.code !== "backend_unavailable") throw error ?? new HangarError("backend_unavailable", `the shell in ${env} closed without an exit code`);
       if (reattached) {
         lostSince = undefined;

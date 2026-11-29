@@ -44,6 +44,8 @@ export interface ControlLimits {
   reattachMs: number;
   /** Input queued for a process or port that does not read it, before the session is closed. */
   stdinBufferBytes: number;
+  /** Input a shell has answered with no output at all (not even the echo), past which its client is let go: a paste into a program with echo off has to fit. */
+  shellInputBytes: number;
   /** Output queued for a client before the source is paused. */
   highWaterBytes: number;
   /** How long a connection may take to send its open message. */
@@ -59,6 +61,7 @@ export const DEFAULT_LIMITS: ControlLimits = {
   ringBytes: 256 * 1024,
   reattachMs: 10 * 60_000,
   stdinBufferBytes: 8 << 20,
+  shellInputBytes: 64 << 20,
   highWaterBytes: 1 << 20,
   openTimeoutMs: 10_000,
 };
@@ -146,6 +149,8 @@ const exitOf = (code: number | null, signal: NodeJS.Signals | string | number | 
 
 /** Variables that are the control runtime's own, not the user's. */
 const OWN = ["PORT", "HOST", "HANGAR_RUNTIME", "HANGAR_ACTIVITY_FILE", "HANGAR_ASSERTION_KEYS"];
+/** Unanswered shell input past which Ctrl-C and Ctrl-Z skip the terminal's queue (a stuck paste ahead of them). */
+const BACKLOG_BYTES = 64 * 1024;
 
 export function startControl(options: ControlOptions) {
   const limits: ControlLimits = { ...DEFAULT_LIMITS, ...options.limits };
@@ -287,6 +292,8 @@ export function startControl(options: ControlOptions) {
     sent = 0;
     /** Input written since the shell last printed anything. */
     unanswered = 0;
+    /** The same since the shell last printed, whichever client sent it: what may be queued ahead of new input. */
+    backlog = 0;
     exit: ControlExit | undefined;
     expiry: ReturnType<typeof setTimeout> | undefined;
     terminal: Bun.Terminal;
@@ -310,7 +317,11 @@ export function startControl(options: ControlOptions) {
     }
 
     output(data: Uint8Array) {
-      this.unanswered = 0;
+      // The terminal beeping at a full input line (IMAXBEL) is not the shell answering.
+      if (data.some((byte) => byte !== 7)) {
+        this.unanswered = 0;
+        this.backlog = 0;
+      }
       this.ring.write(data);
       this.flush();
     }
@@ -341,6 +352,8 @@ export function startControl(options: ControlOptions) {
       }
       clearTimeout(this.expiry);
       this.attached = ws;
+      // A new client starts with a clean count: what the last one sent is not this one's.
+      this.unanswered = 0;
       const wanted = open.offset ?? this.ring.start;
       const from = Math.min(Math.max(wanted, this.ring.start), this.ring.end);
       this.sent = from;
@@ -359,11 +372,19 @@ export function startControl(options: ControlOptions) {
     frame(ws: Ws, channel: string, payload: Uint8Array) {
       if (this.exit) return;
       if (channel === "stdin" && payload.length) {
-        // Bun's terminal takes every write and queues what the PTY does not; it says nothing of how much. Input
-        // the shell answers with no output at all (not even the terminal's echo) past the limit is input nobody
-        // reads: the client is told and let go, and the shell stays for a reattach.
-        this.unanswered += payload.length;
-        if (this.unanswered > limits.stdinBufferBytes) {
+        // Bun's terminal takes every write and queues what the PTY does not; it says nothing of how much, and a
+        // WebSocket server cannot stop reading. So: input the shell answers with no output at all (not even the
+        // echo) past a generous bound is input nobody reads: the client is told and let go, the shell stays for
+        // a reattach. Ctrl-C, Ctrl-D and Ctrl-Z alone always go through, so a stuck shell can still be stopped.
+        const interrupt = payload.length === 1 && (payload[0] === 3 || payload[0] === 4 || payload[0] === 26);
+        // Behind a backlog, Ctrl-C or Ctrl-Z would wait its turn in the terminal's queue: deliver it as the signal
+        // the terminal would send, to its foreground job, now.
+        if (interrupt && payload[0] !== 4 && this.backlog > BACKLOG_BYTES && this.signalForeground(payload[0] === 3 ? "SIGINT" : "SIGTSTP")) return;
+        if (!interrupt) {
+          this.unanswered += payload.length;
+          this.backlog += payload.length;
+        }
+        if (this.unanswered > limits.shellInputBytes) {
           if (this.attached === ws) this.attached = undefined;
           refuse(ws, "quota_exceeded", "the shell is not reading its input; closing this connection", CONTROL_CLOSE.limit);
           this.expire(limits.reattachMs);
@@ -387,6 +408,20 @@ export function startControl(options: ControlOptions) {
 
     drain() {
       this.flush();
+    }
+
+    /** The terminal's foreground process group (tpgid in /proc/<shell>/stat) gets `signal`; false if it cannot be found. */
+    signalForeground(signal: NodeJS.Signals): boolean {
+      try {
+        const stat = readFileSync(`/proc/${this.proc.pid}/stat`, "utf8");
+        // Fields after the command's parenthesised name: state ppid pgrp session tty_nr tpgid …
+        const tpgid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[5]);
+        if (!(tpgid > 0)) return false;
+        process.kill(-tpgid, signal);
+        return true;
+      } catch {
+        return false;
+      }
     }
 
     closed(ws: Ws) {

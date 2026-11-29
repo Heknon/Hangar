@@ -45,6 +45,8 @@ const provider = {
         cwd: dir,
         shell: "/bin/sh",
         setsid: hasSetsid ? "setsid" : undefined,
+        // Small, so a test can go past it through a terminal.
+        limits: { shellInputBytes: 1 << 20 },
       });
       controls.set(request.envId, control);
     }
@@ -207,6 +209,36 @@ describe("hangar shell", () => {
     expect(await t.proc.exited).toBe(0);
     t.pty.close();
   }, 40_000);
+
+  it.skipIf(!hasSetsid)("keeps the shell when the environment stops taking its input, and Ctrl-C still reaches it", async () => {
+    const t = terminal(["shell", envName]);
+    await t.until(/[$#] $/, "the prompt");
+    t.pty.write("echo pid=$$\r");
+    await t.until(/pid=\d+/, "the shell's pid");
+    const pid = /pid=(\d+)/.exec(t.seen())![1];
+    t.pty.write("stty -echo -icanon; sleep 32\r");
+    await Bun.sleep(500);
+    // 3 MiB that nothing reads, past the environment's 1 MiB.
+    const chunk = "y".repeat(64 * 1024);
+    for (let i = 0; i < 48 && !/Reattaching/.test(t.seen()); i++) {
+      t.pty.write(chunk);
+      await Bun.sleep(10);
+    }
+    await t.until(/input sent since was not delivered\. Reattaching to the same shell/, "the notice", 20_000);
+    await t.until(/reconnected to/, "the reattach", 20_000);
+    const sleeping = () => Bun.spawnSync(["pgrep", "-f", "^sleep 32$"]).exitCode === 0;
+    expect(sleeping()).toBe(true);
+    t.pty.write("\x03");
+    const deadline = Date.now() + 10_000;
+    while (sleeping() && Date.now() < deadline) await Bun.sleep(50);
+    expect(sleeping()).toBe(false);
+    // The same shell, still there, and the CLI still attached to it.
+    expect(() => process.kill(Number(pid), 0)).not.toThrow();
+    expect(t.proc.exitCode).toBeNull();
+    t.proc.kill();
+    await t.proc.exited;
+    t.pty.close();
+  }, 60_000);
 
   it("refuses to start without a terminal and names the command for that", async () => {
     const result = await hangar(["shell", envName]);
