@@ -110,6 +110,13 @@ const noControl = (ref: string) =>
     `${ref} has no control runtime, which hangar shell, run and ssh need: it was created before Hangar had one, or with an older bundle. To add one, recreate it: hangar pause ${ref} --level archive, then hangar resume ${ref} (it keeps its snapshot's files), or create a new environment`,
   );
 
+/**
+ * A rename push's version: microseconds of wall-clock time, made strictly increasing within this process. It
+ * only grows, whatever a restored database says; the read it versions comes after it.
+ */
+let lastVersion = 0;
+export const renameVersion = (now = Date.now()): number => (lastVersion = Math.max(lastVersion + 1, now * 1000));
+
 export const withControl = (runtimes: RuntimeRequest[]): RuntimeRequest[] =>
   runtimes.some((runtime) => runtime.name === CONTROL_RUNTIME) ? runtimes : [{ name: CONTROL_RUNTIME }, ...runtimes];
 /** When recovery attempts happen, from the moment the environment was first seen down. */
@@ -793,9 +800,11 @@ export class Broker {
       if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can rename ${ref}`);
       if (name !== row.name) {
         await this.store.rename(row.envId, name);
-        // What the row says after the rename (another may have come between), and how many renames it has had.
+        // What the row says after the rename (another may have come between), versioned by when it was read: a
+        // clock, not a count kept in the row, so a database restored to an older state still pushes forward.
+        const version = renameVersion();
         const renamed = (await this.store.getEnv(row.envId)) ?? row;
-        await this.#pushName(renamed, renamed.name, renamed.formerNames?.length ?? 0);
+        await this.#pushName(renamed, renamed.name, version);
       }
       return this.#view((await this.store.getEnv(row.envId))!);
     });

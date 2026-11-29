@@ -308,6 +308,17 @@ describe("rename, drift and gone environments", () => {
     await expect(broker.broker.connect(alice, name, { runtime: "control" })).rejects.toThrow("has no control runtime");
   });
 
+  it("still pushes a rename after the database was restored to before earlier ones", async () => {
+    const envId = await create();
+    await broker.broker.connect(alice, envId, { runtime: "control" });
+    await broker.broker.rename(alice, envId, { name: "before-restore-a" });
+    await broker.broker.rename(alice, envId, { name: "before-restore-b" });
+    // A restore from a backup taken before both renames.
+    await db.query("update environments set former_names = '[]'::jsonb where env_id = $1", [envId]);
+    await broker.broker.rename(alice, envId, { name: "after-restore" });
+    expect(readFileSync(join(dir, envId, "name"), "utf8")).toBe("after-restore\n");
+  });
+
   it("names the next step for a paused environment", async () => {
     const envId = await create();
     const { name } = await broker.broker.get(alice, envId);
