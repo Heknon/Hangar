@@ -1,0 +1,10 @@
+{
+  "name": "control",
+  "version": "0.1.0",
+  "description": "Hangar's own channel into the environment (run, shell, tcp); in every environment, never listed by connect.",
+  "kind": "ws",
+  "port": 7681,
+  "always": true,
+  "start": { "command": ["${HANGAR_HOME}/lib/hangar", "control"] },
+  "health": { "http": "/healthz" }
+}

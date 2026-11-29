@@ -29,7 +29,8 @@ export function createReporter(path: string, secrets: () => readonly string[]) {
     },
     step: (step: string) => write({ state: "running", step }),
     fail: (step: string, message: string, log: string[]) => write({ state: "failed", step, message, log }),
-    ready: (runtimes: RuntimeStatus[], message?: string) => write({ state: "ready", step: undefined, message, log: [], runtimes }),
+    ready: (runtimes: RuntimeStatus[], message?: string, skipped: NonNullable<BootstrapReport["skipped"]> = []) =>
+      write({ state: "ready", step: undefined, message, log: [], runtimes, ...(skipped.length ? { skipped } : {}) }),
     runtimes: (runtimes: RuntimeStatus[]) => write({ runtimes }),
     activity: (activeAt: string) => write({ activeAt }),
     forge: (forge: NonNullable<BootstrapReport["forge"]>) => write({ forge }),

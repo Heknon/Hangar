@@ -1,7 +1,8 @@
 # What `hangar mirror` fetches for an air-gapped install, each artifact pinned by sha256.
 # The forge CLIs match the pins in packages/bundle/src/build.ts (FORGE_CLIS); an image build
 # (`bun packages/bundle/src/build.ts --image`) ships them in /opt/hangar/tools/bin.
-# CPython and uv match PYTHON and UV there: the bundle's python and uv components.
+# CPython and uv match PYTHON and UV there: the bundle's python and uv components; code-server matches
+# CODE_SERVER (a bundle built with --code-server).
 apiVersion: hangar/1
 kind: Release
 version: 0.1.0
@@ -22,3 +23,7 @@ artifacts:
     kind: file
     ref: https://releases.astral.sh/github/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-musl.tar.gz
     digest: sha256:5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2
+  - name: code-server-4.146.0-linux-amd64.tar.gz
+    kind: file
+    ref: https://github.com/coder/code-server/releases/download/v4.146.0/code-server-4.146.0-linux-amd64.tar.gz
+    digest: sha256:cf7e82ca5fe1df664d43a43d900c3c9710f8f3403a5e8d0e18f6a12d10d7401b

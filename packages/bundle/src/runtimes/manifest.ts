@@ -22,7 +22,7 @@ export function loadRuntimes(dir: string): Map<string, RuntimeEntry> {
   return out;
 }
 
-/** The requested runtimes plus everything they require, dependencies first. */
+/** The bundle's always-on runtimes (control) first, then the requested ones plus everything they require, dependencies first. */
 export function resolveRuntimes(requests: readonly RuntimeRequest[], catalog: Map<string, RuntimeEntry>): RuntimeEntry[] {
   const order: RuntimeEntry[] = [];
   const visiting = new Set<string>();
@@ -43,6 +43,8 @@ export function resolveRuntimes(requests: readonly RuntimeRequest[], catalog: Ma
     visiting.delete(name);
     order.push(entry);
   };
-  for (const request of requests) visit(request.name, request.version, undefined);
+  const always = (name: string) => !!catalog.get(name)?.manifest.always;
+  const implied = [...catalog.values()].filter((entry) => entry.manifest.always && !requests.some((request) => request.name === entry.manifest.name)).map((entry): RuntimeRequest => ({ name: entry.manifest.name }));
+  for (const request of [...implied, ...requests.filter((r) => always(r.name)), ...requests.filter((r) => !always(r.name))]) visit(request.name, request.version, undefined);
   return order;
 }

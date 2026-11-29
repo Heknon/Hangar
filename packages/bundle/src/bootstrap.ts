@@ -260,6 +260,9 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     reporter.components(choices.map(componentStatus));
     const t3 = choices.find((choice) => choice.name === "t3");
     if (t3?.source === "missing") throw new HangarError("not_found", `t3-server needs T3 Code, and neither the image (t3 ${t3Request ?? "at the bundle's version"}) nor the bundle has it`);
+    if (choices.find((choice) => choice.name === "code-server")?.source === "missing") {
+      throw new HangarError("not_found", "the code-server runtime needs code-server, and neither the image nor the bundle has it (build the bundle with --code-server)");
+    }
     return choices;
   });
   // The core's bin (hangar-pkg) always, after gh and glab.
@@ -267,6 +270,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   let env: Record<string, string> = { ...base, PATH: componentPath(base.PATH, paths.home, dirs), HANGAR_HOME: paths.home };
   const t3 = components.find((choice) => choice.name === "t3" && choice.path);
   if (t3?.path) env.HANGAR_T3 = t3.path;
+  const codeServer = components.find((choice) => choice.name === "code-server" && choice.path);
+  if (codeServer?.path) env.HANGAR_CODE_SERVER = codeServer.path;
   const cwd = workspace;
 
   const pkg = pkgPaths(join(paths.run, "pkg"));
@@ -420,6 +425,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   await step("postStartCommand", (_, logPath) => runHook("postStartCommand", logPath));
 
   const notes: string[] = restoreNote ? [restoreNote] : [];
+  const skipped: { name: string; reason: string }[] = [];
   const started: Supervised[] = [];
   const statuses = (): RuntimeStatus[] =>
     started.map((runtime) => ({
@@ -434,9 +440,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   await step("runtimes", async (log) => {
     for (const entry of runtimes) {
       if (entry.manifest.start?.root && !isRoot) {
-        const note = `runtime ${entry.manifest.name} needs root and init is not root; skipped`;
-        notes.push(note);
-        log(note);
+        const reason = `it needs root, and this environment's entrypoint runs as uid ${process.getuid?.() ?? "unknown"}`;
+        skipped.push({ name: entry.manifest.name, reason });
+        notes.push(`runtime ${entry.manifest.name} skipped: ${reason}`);
+        log(`runtime ${entry.manifest.name} skipped: ${reason}`);
+        logger.warn("A runtime that needs root was skipped: the entrypoint is not root", { step: "runtimes" });
         continue;
       }
       const runtime = supervise(entry, {
@@ -464,7 +472,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     }
   });
   ready = true;
-  reporter.ready(statuses(), notes.length ? notes.join("; ") : undefined);
+  reporter.ready(statuses(), notes.length ? notes.join("; ") : undefined, skipped);
   logger.info("Environment is ready");
 
   const access = inputs.hangar;

@@ -10,7 +10,7 @@ import { inProcessClient, waitForState } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
 import { checkPolicy, parsePolicyText, resolveSpec } from "@hangar/core";
 import { otlpCollector } from "@hangar/telemetry/testing";
-import { buildBundle } from "./build.ts";
+import { buildBundle, CODE_SERVER } from "./build.ts";
 import { debRelease } from "../test-fixtures/artifactory/fake-artifactory.ts";
 import { silentLogger } from "@hangar/telemetry";
 
@@ -19,6 +19,8 @@ const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0
 if (!dockerOk) console.warn("skipping bundle Docker integration tests: `docker info` failed");
 
 const packageRoot = join(import.meta.dirname, "..");
+/** HANGAR_TEST_CODE_SERVER=1 builds the test bundle with code-server and runs its test. */
+const withCodeServer = process.env.HANGAR_TEST_CODE_SERVER === "1";
 // Built apart from packages/bundle/dist, which a developer's own environments may be using.
 const bundleOut = mkdtempSync(join(tmpdir(), "hangar-test-bundle-"));
 const bundleRoot = join(bundleOut, "opt", "hangar");
@@ -90,6 +92,12 @@ async function waitForReport(name: string, timeoutMs = 30_000): Promise<Bootstra
   }
 }
 
+/** The uids of the processes whose command line holds `match` (passed in two halves, so this script's own never does). */
+function uidsOf(name: string, match: string): string {
+  const script = `for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); case "$c" in *"$1$2"*) awk '/^Uid:/ {print $2}' $p/status;; esac; done | sort -u`;
+  return docker(["exec", name, "sh", "-c", script, "sh", match.slice(0, 2), match.slice(2)]);
+}
+
 function echo(url: string, message: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url);
@@ -155,7 +163,7 @@ const inputs = {
 
 describe.skipIf(!dockerOk)("bundle in Docker", () => {
   beforeAll(async () => {
-    await buildBundle({ forgeClis: true, agents: [], t3: false, outDir: bundleOut });
+    await buildBundle({ forgeClis: true, agents: [], t3: false, codeServer: withCodeServer, outDir: bundleOut });
   }, 300_000);
   afterAll(() => {
     for (const name of containers) spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
@@ -182,7 +190,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     const name = runContainer(`${prefix}-echo`);
     writeInputs(name, inputs);
     const report = await waitForReport(name);
-    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "echo", kind: "ws", port: 8080, healthy: true }] });
+    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "control", kind: "ws", port: 7681, healthy: true }, { name: "echo", kind: "ws", port: 8080, healthy: true }] });
 
     const address = docker(["port", name, "8080/tcp"]).split("\n")[0]!;
     expect(await echo(`ws://${address}/`, "hello hangar")).toBe("hello hangar");
@@ -493,6 +501,70 @@ artifactory:
     expect(log).toContain("request GET /artifactory/rhel9-baseos/repodata/repomd.xml alice");
     expect(sh("ls /etc/yum.repos.d").stdout.split("\n").filter(Boolean).filter((file) => !file.endsWith(".hangar-disabled"))).toEqual(["hangar.repo"]);
     expect(sh("hangar-pkg install rpm 'ripgrep;id' --repo rocky9-extra").stderr).toContain("is not a package name");
+  }, 300_000);
+
+  it("starts with control alone as a non-root user, and skips sshd with the reason when the entrypoint is not root", async () => {
+    // As on restricted Kubernetes: the image's user, which owns only what is mounted for it.
+    const { remoteUser: _, ...spec } = inputs.spec;
+    const bare = { ...inputs, runtimes: [], spec: { ...spec, workspaceFolder: "/tmp/work", customizations: { hangar: {} } } };
+    const name = runContainer(`${prefix}-control-only`, ["--user", "1000:1000", "-e", "HOME=/tmp/home"]);
+    const sshd = runContainer(`${prefix}-sshd-nonroot`, ["--user", "1000:1000", "-e", "HOME=/tmp/home"]);
+    writeInputs(name, bare);
+    writeInputs(sshd, { ...bare, runtimes: [{ name: "sshd" }] });
+    const [report, skipped] = await Promise.all([waitForReport(name), waitForReport(sshd)]);
+    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "control", kind: "ws", port: 7681, healthy: true }] });
+    expect(report.runtimes).toHaveLength(1);
+    expect(report.skipped).toBeUndefined();
+    // Nothing but python and uv: no Node, no agents without the agents runtime.
+    expect(report.components?.map((c) => c.name)).toEqual(["python", "uv"]);
+    expect(uidsOf(name, "/hangar control")).toBe("1000");
+
+    expect(skipped, JSON.stringify(skipped)).toMatchObject({
+      state: "ready",
+      runtimes: [{ name: "control", healthy: true }],
+      skipped: [{ name: "sshd", reason: "it needs root, and this environment's entrypoint runs as uid 1000" }],
+      message: "runtime sshd skipped: it needs root, and this environment's entrypoint runs as uid 1000",
+    });
+    expect(docker(["exec", sshd, "cat", "/run/hangar/logs/runtimes.log"])).toContain("runtime sshd skipped: it needs root");
+  }, 60_000);
+
+  it("runs control as the environment's user, and sshd as root, when the entrypoint is root", async () => {
+    const image = "hangar-test-bundle-sshd:dev";
+    const built = spawnSync("docker", ["build", "-q", "-t", image, "-"], {
+      input: `FROM ${IMAGE}\nRUN apt-get update && apt-get install -y --no-install-recommends openssh-server && rm -rf /var/lib/apt/lists/*\n`,
+      encoding: "utf8",
+    });
+    if (built.status !== 0) throw new Error(`building ${image} failed: ${built.stderr}`);
+    const name = runContainer(`${prefix}-sshd-root`, ["--cap-add", "SYS_CHROOT", "--cap-add", "AUDIT_WRITE"], image);
+    writeInputs(name, { ...inputs, runtimes: [{ name: "sshd" }], spec: { ...inputs.spec, customizations: { hangar: {} } } });
+    const report = await waitForReport(name, 60_000);
+    expect(report, JSON.stringify(report)).toMatchObject({
+      state: "ready",
+      runtimes: [
+        { name: "control", healthy: true },
+        { name: "sshd", kind: "ssh", port: 2222, healthy: true },
+      ],
+    });
+    expect(report.skipped).toBeUndefined();
+    expect(uidsOf(name, "/hangar control")).toBe(docker(["exec", name, "id", "-u", "dev"]));
+    expect(uidsOf(name, "sshd -D")).toBe("0");
+  }, 300_000);
+
+  // Opt-in: the bundle then carries code-server's release (about 740 MB, fetched from GitHub once and cached).
+  it.skipIf(!withCodeServer)("serves VS Code from the code-server runtime, as the environment's user, on the workspace", async () => {
+    const name = runContainer(`${prefix}-code-server`, ["-p", "127.0.0.1::13337"]);
+    writeInputs(name, { ...inputs, runtimes: [{ name: "code-server" }], spec: { ...inputs.spec, customizations: { hangar: {} } } });
+    const report = await waitForReport(name, 120_000);
+    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "control", healthy: true }, { name: "code-server", kind: "ws", port: 13337, healthy: true }] });
+    expect(report.components?.find((c) => c.name === "code-server")).toMatchObject({ source: "bundle", version: CODE_SERVER.version });
+    // Node is not shipped for it: code-server carries its own.
+    expect(report.components?.map((c) => c.name)).toEqual(["python", "uv", "code-server"]);
+    const address = docker(["port", name, "13337/tcp"]).split("\n")[0]!;
+    expect((await fetch(`http://${address}/healthz`)).status).toBe(200);
+    const page = await fetch(`http://${address}/?folder=/workspaces/demo`);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("vscode");
+    expect(uidsOf(name, "code-server/lib/node")).toBe(docker(["exec", name, "id", "-u", "dev"]));
   }, 300_000);
 
   it("fails clearly when the image has no git or a runtime is unknown", async () => {

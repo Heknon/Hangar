@@ -11,22 +11,27 @@ const shipped = join(import.meta.dirname, "..", "..", "runtimes");
 describe("runtime manifests", () => {
   it("loads every shipped runtime.json", () => {
     const catalog = loadRuntimes(shipped);
-    expect([...catalog.keys()].sort()).toEqual(["agents", "echo", "sshd", "t3-server"]);
+    expect([...catalog.keys()].sort()).toEqual(["agents", "code-server", "control", "echo", "sshd", "t3-server"]);
+    expect(catalog.get("control")!.manifest).toMatchObject({ kind: "ws", port: 7681, always: true, health: { http: "/healthz" } });
+    expect(catalog.get("control")!.manifest.start?.root).toBe(false);
+    expect(catalog.get("code-server")!.manifest).toMatchObject({ kind: "ws", port: 13337, health: { http: "/healthz" }, start: { command: ["${HANGAR_CODE_SERVER}", "--bind-addr", "${HOST}:${PORT}", "--auth", "none", "--disable-telemetry", "--disable-update-check", "--disable-workspace-trust", "."] } });
     expect(catalog.get("echo")!.manifest).toMatchObject({ kind: "ws", port: 8080, health: { http: "/healthz" } });
     expect(catalog.get("t3-server")!.manifest).toMatchObject({ kind: "ws", port: 3773, requires: ["agents"], health: { http: "/.well-known/t3/environment" } });
     expect(catalog.get("sshd")!.manifest).toMatchObject({ kind: "ssh", port: 2222, start: { root: true } });
     expect(catalog.get("agents")!.manifest.kind).toBe("none");
   });
 
-  it("resolves requires first and dedupes", () => {
+  it("starts control first, then requires before what needs them, once each", () => {
     const catalog = loadRuntimes(shipped);
     const order = resolveRuntimes([{ name: "t3-server" }, { name: "agents" }, { name: "echo" }], catalog).map((entry) => entry.manifest.name);
-    expect(order).toEqual(["agents", "t3-server", "echo"]);
+    expect(order).toEqual(["control", "agents", "t3-server", "echo"]);
+    expect(resolveRuntimes([], catalog).map((entry) => entry.manifest.name)).toEqual(["control"]);
+    expect(resolveRuntimes([{ name: "echo" }, { name: "control" }], catalog).map((entry) => entry.manifest.name)).toEqual(["control", "echo"]);
   });
 
   it("fails clearly on an unknown runtime or a version mismatch", () => {
     const catalog = loadRuntimes(shipped);
-    expect(() => resolveRuntimes([{ name: "jupyter" }], catalog)).toThrow("runtime jupyter is not in this bundle; available: agents, echo, sshd, t3-server");
+    expect(() => resolveRuntimes([{ name: "jupyter" }], catalog)).toThrow("runtime jupyter is not in this bundle; available: agents, code-server, control, echo, sshd, t3-server");
     expect(() => resolveRuntimes([{ name: "echo", version: ">=9" }], catalog)).toThrow(/echo@>=9 was requested but the bundle has 0.1.0/);
   });
 
