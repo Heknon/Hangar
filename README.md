@@ -11,7 +11,7 @@ Run coding agents in isolated workspaces on your own infrastructure, and give th
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange.svg)
 ![Protocol: hangar/1](https://img.shields.io/badge/protocol-hangar%2F1-informational.svg)
-![Node: >=22.18](https://img.shields.io/badge/node-%3E%3D22.18-brightgreen.svg)
+![Bun: >=1.4.4](https://img.shields.io/badge/bun-%3E%3D1.4.4-brightgreen.svg)
 
 </div>
 
@@ -62,7 +62,7 @@ No request leaves your network at runtime. Nothing pulls `latest` or checks for 
 
 ## Cloud coding environments
 
-- **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/hangar` that brings Node, T3 Code's server, the agent CLIs (`claude-code`, `codex`, `opencode`), Python and uv. An environment uses its image's own copy of each when it is compatible, and on Kubernetes only what the image lacks is copied. Your image needs only glibc and a POSIX shell.
+- **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/hangar` that brings its own compiled program (no Node or Bun needed in the image), T3 Code's server, the agent CLIs (`claude-code`, `codex`, `opencode`) with the Node they run on, Python and uv. An environment uses its image's own copy of each when it is compatible, and on Kubernetes only what the image lacks is copied. Your image needs only a POSIX shell and glibc 2.17 or later (`libc`, `libpthread`, `libdl`, `libm` and the loader); Alpine and other musl images are not supported yet.
 - **Configure agents once.** Declare HTTP and stdio MCP servers and OCI or Git skills under `customizations.hangar` in `devcontainer.json`. Hangar writes the native config for Claude Code, Codex and OpenCode, so switching agents changes nothing.
 - **Background work that stops when it is done.** Runtimes signal while an agent is working, so the idle reaper stops environments nobody is using without cutting a running turn short.
 - **Snapshots and resume.** With `snapshots.enabled`, Hangar snapshots what a fresh disk cannot rebuild, periodically and on every pause: T3 Code's thread database, agent CLI sessions, `state` paths the spec lists, and uncommitted work as a git bundle. Snapshots go to the broker's disk or S3 (MinIO, Ceph RGW, AWS). A deleted environment comes back with `POST /v1/environments/{id}:resume`, uncommitted changes included.
@@ -261,19 +261,20 @@ See [`examples/local`](examples/local) for a complete broker config, policy and 
 
 ## Quickstart
 
-You need Node 22.18+, pnpm and Docker. Everything below runs on one machine.
+You need [Bun](https://bun.com) 1.4.4 or later and Docker. Everything below runs on one machine.
 
 ### 1. Clone and build the bundle
 
 ```bash
 git clone https://github.com/Heknon/Hangar && cd Hangar
-pnpm install
-pnpm --filter @hangar/bundle build
+bun install
+bun packages/bundle/src/build.ts
 ```
 
-The bundle carries Node, T3 Code's server, the agent CLIs, Python and uv. Options after `--`:
+The bundle carries Hangar's program compiled for linux x64 and arm64, T3 Code's server, the agent CLIs with Node, Python and uv. Those components are linux x64 builds, so an arm64 environment gets Hangar's program alone and takes its tools from its image. Options:
 - `--t3 <npm range>`, `--t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, such as from an internal mirror), `--t3-from <t3code checkout>` (built from source), or `--no-t3`
-- `--agents claude-code,codex` to narrow the agents, `--no-agents` to drop them, `--no-python` to drop Python and uv
+- `--agents claude-code,codex` to narrow the agents, `--no-agents` to drop them (and Node with them), `--no-python` to drop Python and uv
+- `--image` to build the bundle image for Kubernetes and `bundleImage`, tagged `hangar-bundle:dev` unless `--tag` names another. It is linux/amd64 and linux/arm64 under one tag when Docker has buildx and the containerd image store; otherwise it is built for Docker's own platform, and the build says why. `--platform linux/amd64` (or `linux/arm64`) builds that one with plain `docker build`
 
 ### 2. Start Postgres, the broker and the gateway
 
@@ -282,16 +283,25 @@ docker run -d --name hangar-postgres -p 127.0.0.1:5432:5432 \
   -e POSTGRES_USER=hangar -e POSTGRES_PASSWORD=hangar \
   mirror.gcr.io/library/postgres:16
 
-node apps/broker/src/bin.ts serve --config examples/local/broker.yaml &
-node apps/broker/src/bin.ts gateway --config examples/local/broker.yaml &
+bun --no-env-file --config=/dev/null apps/broker/src/bin.ts serve --config examples/local/broker.yaml &
+bun --no-env-file --config=/dev/null apps/broker/src/bin.ts gateway --config examples/local/broker.yaml &
 ```
 
-Build the console (`pnpm --filter @hangar/web build`) and the broker serves it at http://127.0.0.1:8080/.
+`bun <script>` reads a `.env` and runs the preloads of a `bunfig.toml` from the directory it starts in; the two
+options keep it from doing either, so configure the broker with its config file and its own environment, never a
+`.env` beside it. A provider the broker or the CLI starts as `bun <script>`, or as a script whose `#!` line runs bun,
+gets the same options; one started through a wrapper (`env bun …`, `sh -c …`) does not, so name `bun` or the script
+directly.
+
+Build the console (`bun run --filter @hangar/web build`) and the broker serves it at http://127.0.0.1:8080/.
 
 ### 3. Use the CLI
 
 ```bash
-alias hangar="node $PWD/apps/cli/src/bin.ts"
+bun run build:binaries                       # apps/cli/dist/hangar-<os>-<arch>, one executable each
+alias hangar="$PWD/apps/cli/dist/hangar-linux-x64"
+# or from source, reading nothing from the directory you run it in:
+# alias hangar="bun --no-env-file --config=/dev/null $PWD/apps/cli/src/bin.ts"
 
 hangar login http://127.0.0.1:8080 --token dev-token-change-me-0123456789
 hangar create --runtime echo --wait          # or --repo https://github.com/you/app --runtime t3-server
@@ -304,12 +314,12 @@ hangar delete <envId>
 
 ```bash
 # Talk to a CLI provider without a broker
-hangar --provider "node providers/docker/src/bin.ts" create \
+hangar --provider "bun providers/docker/src/bin.ts" create \
   --image mirror.gcr.io/library/debian:bookworm-slim --runtime echo --wait
 
 # Run the conformance suite against a provider
 hangar provider conformance --image mirror.gcr.io/library/debian:bookworm-slim --runtime echo \
-  -- node providers/docker/src/bin.ts
+  -- bun providers/docker/src/bin.ts
 ```
 
 ### Air-gapped install
@@ -349,7 +359,7 @@ hangar import hangar-0.1.0.tar --registry registry.internal/hangar --manifest ha
 
 ## Contributing
 
-Hangar is written in TypeScript so its protocol types can be shared directly with orchestrators like T3 Code. The most useful things right now:
+Hangar is written in TypeScript so its protocol types can be shared directly with orchestrators like T3 Code. It runs on Bun: `bun install`, then `bun run check` (typecheck and every test, with Docker running) before you send a change. `bun run build:binaries` compiles the `hangar` CLI for linux, macOS and Windows. The most useful things right now:
 
 - **Write a provider or a zone plugin** for Nomad, Firecracker, Proxmox, cloud VMs or an internal device farm. The conformance suites tell you when it is right.
 - **Connect another orchestrator.** If you build an agent app, a team portal or a CI scheduler, `hangar/1` should fit you too; open an issue where it does not.

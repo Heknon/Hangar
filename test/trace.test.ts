@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { otlpCollector, type CollectedSpan } from "../packages/telemetry/src/testing.ts";
 import { buildBundle } from "../packages/bundle/src/build.ts";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
@@ -27,9 +27,19 @@ const bridge = dockerOk ? spawnSync("docker", ["network", "inspect", "bridge", "
 let dir = "";
 let brokerUrl = "";
 const processes: ChildProcess[] = [];
-let collector: Awaited<ReturnType<typeof otlpCollector>>;
-/** Whether a container can reach the collector on the host; without that there is no bootstrap trace to follow. */
-let reachable = false;
+/** Started while the tests are collected, since whether a container reaches it decides which of them run. */
+const collector = dockerOk && bridge ? await otlpCollector("0.0.0.0") : undefined;
+/**
+ * Whether a container can reach the collector on the host; without that there is no bootstrap trace to follow.
+ * Asynchronously: the collector answering the probe runs in this process.
+ */
+const reachable =
+  !!collector &&
+  (await new Promise<boolean>((done) => {
+    const probe = spawn("docker", ["run", "--rm", "mirror.gcr.io/library/busybox:1.36", "wget", "-q", "-Y", "off", "-T", "5", "-O", "/dev/null", `http://${bridge}:${collector.port}/healthz`], { stdio: "ignore" });
+    probe.on("error", () => done(false));
+    probe.on("close", (code) => done(code === 0));
+  }));
 
 const freePort = () =>
   new Promise<number>((done) => {
@@ -56,15 +66,8 @@ const start = (args: string[], env: NodeJS.ProcessEnv) => {
 
 describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap step", () => {
   beforeAll(async () => {
+    if (!reachable || !collector) return;
     dir = mkdtempSync(join(tmpdir(), "hangar-trace-"));
-    collector = await otlpCollector("0.0.0.0");
-    // Asynchronously: the collector answering the probe runs in this process.
-    reachable = await new Promise<boolean>((done) => {
-      const probe = spawn("docker", ["run", "--rm", "mirror.gcr.io/library/busybox:1.36", "wget", "-q", "-Y", "off", "-T", "5", "-O", "/dev/null", `http://${bridge}:${collector.port}/healthz`], { stdio: "ignore" });
-      probe.on("error", () => done(false));
-      probe.on("close", (code) => done(code === 0));
-    });
-    if (!reachable) return;
     const [databaseUrl] = await Promise.all([startPostgresContainer(POSTGRES), buildBundle({ agents: [], t3: false, python: false, forgeClis: false, outDir: join(dir, "bundle") })]);
     const [port, providerPort] = [await freePort(), await freePort()];
     brokerUrl = `http://127.0.0.1:${port}`;
@@ -125,11 +128,16 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
       if (env.state === "failed") throw new Error(`environment failed: ${env.message}`);
       return env.state === "ready" ? env : undefined;
     }, 180_000);
+    // Each process exports in its own batches, and a span can come in a later batch than its children: wait for
+    // every span the checks below look up. A provider serving HTTP stays up, so its batch can come after the
+    // bootstrap's.
     const spans = await until(
-      "the bootstrap's spans",
+      "the broker's, the provider's and the bootstrap's spans",
       () => {
-        const inTrace = collector.spans.filter((span) => span.traceId === trace);
-        return inTrace.some((span) => span.name === "bootstrap") && inTrace.some((span) => span.name === "POST /v1/environments") ? inTrace : undefined;
+        const inTrace = collector!.spans.filter((span) => span.traceId === trace);
+        const has = (service: string, name: string) => inTrace.some((span) => span.service === service && span.name === name);
+        const all = [["hangar-broker", "POST /v1/environments"], ["hangar-broker", "provider create"], ["hangar-provider-docker", "serve create"], ["hangar-bundle", "bootstrap"]] as const;
+        return all.every(([service, name]) => has(service, name)) ? inTrace : undefined;
       },
       60_000,
     );
@@ -146,8 +154,8 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     return { envId, spans, one, descends };
   }
 
-  it("links the API request, the CLI provider process and every bootstrap step in the caller's trace", { timeout: 300_000 }, async (ctx) => {
-    if (!reachable) return ctx.skip("a container cannot reach the collector on Docker's bridge, so there is no bootstrap trace to follow");
+  // Both skipped when a container cannot reach the collector on Docker's bridge: there is no bootstrap trace to follow.
+  it.skipIf(!reachable)("links the API request, the CLI provider process and every bootstrap step in the caller's trace", async () => {
     const { envId, spans, one, descends } = await traced("docker", "5bf92f3577b34da6a3ce929d0e0e4736", "10f067aa0ba902b7");
     const api = one("hangar-broker", "POST /v1/environments");
     const call = one("hangar-broker", "provider create");
@@ -162,10 +170,9 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     const steps = spans.filter((span) => span.parentSpanId === bootstrap.spanId).map((span) => span.name);
     expect(steps).toEqual(expect.arrayContaining(["bootstrap inputs", "bootstrap secrets", "bootstrap user", "bootstrap components", "bootstrap clone", "bootstrap runtimes"]));
     expect(spans.some((span) => span.service === "hangar-broker" && span.name.startsWith("db ") && descends(span, api))).toBe(true);
-  });
+  }, 300_000);
 
-  it("does the same through an HTTP provider", { timeout: 300_000 }, async (ctx) => {
-    if (!reachable) return ctx.skip("a container cannot reach the collector on Docker's bridge, so there is no bootstrap trace to follow");
+  it.skipIf(!reachable)("does the same through an HTTP provider", async () => {
     const { one, descends } = await traced("docker-http", "6cf92f3577b34da6a3ce929d0e0e4736", "20f067aa0ba902b7");
     const api = one("hangar-broker", "POST /v1/environments");
     const call = one("hangar-broker", "provider create");
@@ -175,5 +182,5 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     expect(call.attributes["hangar.provider.transport"]).toBe("http");
     expect(provider.parentSpanId).toBe(call.spanId);
     expect(bootstrap.parentSpanId).toBe(provider.spanId);
-  });
+  }, 300_000);
 });

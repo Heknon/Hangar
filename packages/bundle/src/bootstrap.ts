@@ -264,7 +264,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   });
   // The core's bin (hangar-pkg) always, after gh and glab.
   const dirs = componentDirs(components, [...(tools ? [paths.toolsBin] : []), join(paths.home, "bin")]);
-  let env: Record<string, string> = { ...base, PATH: componentPath(base.PATH, paths.home, dirs), HANGAR_HOME: paths.home, HANGAR_NODE: process.execPath };
+  let env: Record<string, string> = { ...base, PATH: componentPath(base.PATH, paths.home, dirs), HANGAR_HOME: paths.home };
   const t3 = components.find((choice) => choice.name === "t3" && choice.path);
   if (t3?.path) env.HANGAR_T3 = t3.path;
   const cwd = workspace;

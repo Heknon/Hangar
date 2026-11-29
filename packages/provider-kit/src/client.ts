@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { HangarError, PROTOCOL, Verbs, type Verb, type VerbRequest, type VerbResponse } from "@hangar/protocol";
 import { carrierEnv, currentContext, injectHeaders, SpanKind, withSpan } from "@hangar/telemetry";
+import { isolatedCommand } from "./bun-command.ts";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
 
 /** How the broker (or the CLI) talks to a provider, whatever its transport. */
@@ -38,9 +39,9 @@ export function inProcessClient(provider: Provider): ProviderClient {
   };
 }
 
-/** Runs `command... <verb>` with the request on stdin, the DevPod-style contract. */
+/** Runs `command... <verb>` with the request on stdin, the DevPod-style contract. A Bun command is isolated (isolatedCommand). */
 export function cliClient(command: readonly string[], options: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): ProviderClient {
-  const [bin, ...args] = command;
+  const [bin, ...args] = isolatedCommand(command, { env: options.env ?? process.env });
   if (!bin) throw new Error("cliClient needs a command");
   return {
     description: `cli:${command.join(" ")}`,
@@ -74,6 +75,8 @@ export function cliClient(command: readonly string[], options: { env?: NodeJS.Pr
             reject(error instanceof HangarError ? error : new HangarError("internal", `provider ${bin} wrote invalid JSON: ${line.slice(0, 200)}`));
           }
         });
+        // A provider that exits without reading its request breaks the pipe; its exit (above) says what failed.
+        child.stdin.on("error", () => {});
         child.stdin.end(JSON.stringify(withProtocol(request)));
       }));
     },

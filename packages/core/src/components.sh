@@ -1,8 +1,9 @@
 # hangar-components: which bundle components the environment image already provides.
 #   detect <out|-> <name>=<command>...  "<name> <version|-> <path|->" for each; the login shell's PATH counts, the bundle's dirs do not
 #   copy <bundle> <dst> <name>[=image|=bundle]...
-#                                       the bundle's core, then each named component the image lacks (per <dst>/.image)
-#   node                                the Node to run init with: the bundle's, else the image's if compatible
+#                                       the bundle's core, then each named component the image lacks (per
+#                                       <dst>/.image). A bundle image is per platform, so its core carries
+#                                       one program: nothing here asks uname, which lies under emulation.
 set -f
 home=${HANGAR_HOME:-/opt/hangar}
 
@@ -116,21 +117,10 @@ copy() {
   echo "hangar: copied the bundle's core and: $(echo $(cat "$dst/.copied"))"
 }
 
-node_path() {
-  if [ -x "$home/components/node/bin/node" ]; then
-    printf '%s\n' "$home/components/node/bin/node"
-    return
-  fi
-  set -- $(detect - node=node)
-  range=$(lookup "$home/components.txt" node) || range=">=22.18"
-  [ "$3" != - ] && fits "$2" "$range" && printf '%s\n' "$3"
-}
-
 command=$1
 shift
 case $command in
   detect) detect "$@" ;;
   copy) copy "$@" ;;
-  node) node_path ;;
-  *) echo "usage: hangar-components detect|copy|node ..." >&2; exit 2 ;;
+  *) echo "usage: hangar-components detect|copy ..." >&2; exit 2 ;;
 esac

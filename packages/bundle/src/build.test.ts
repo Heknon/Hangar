@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { FORGE_CLIS, localT3Archive, PYTHON, UV } from "./build.ts";
+import { describe, expect, it } from "bun:test";
+import { coreSizes, FORGE_CLIS, imagePlan, localT3Archive, PYTHON, UV } from "./build.ts";
 
 describe("forge CLIs", () => {
   it("the example release manifest pins the same archives the bundle build verifies", () => {
@@ -37,5 +37,28 @@ describe("a local T3 Code archive", () => {
     const { path } = archive("t3-0.1.13-linux-x64.tar.gz", () => `${"0".repeat(64)}  t3-0.1.13-linux-x64.tar.gz\n`);
     expect(() => localT3Archive(path)).toThrow("does not match");
     expect(() => localT3Archive(archive("t3-0.1.13-darwin-arm64.tar.gz").path)).toThrow("is not named t3-<version>-linux-x64.tar.gz");
+  });
+});
+
+describe("the core's size per platform", () => {
+  it("counts each platform's own program, and gh, glab and the component lists only where the image carries them (x64)", () => {
+    expect(coreSizes(5_000_000, { "linux-x64": 110_000_000, "linux-arm64": 109_000_000 }, 4_000_000)).toEqual({
+      "linux-x64": { size: 115_000_000 },
+      "linux-arm64": { size: 110_000_000 + '{\n  "components": []\n}\n'.length },
+    });
+  });
+});
+
+describe("the bundle image's platforms", () => {
+  it("builds both where Docker can hold them, else this Docker's own, saying why, and one when asked", () => {
+    const docker = { buildx: true, containerdStore: true, native: "linux-x64" as const };
+    expect(imagePlan(undefined, docker)).toEqual({ platforms: ["linux-x64", "linux-arm64"] });
+    expect(imagePlan("linux-arm64", { ...docker, buildx: false })).toEqual({ platforms: ["linux-arm64"] });
+    const noBuildx = imagePlan(undefined, { ...docker, buildx: false });
+    expect(noBuildx.platforms).toEqual(["linux-x64"]);
+    expect(noBuildx.note).toMatch(/^building the bundle image for linux\/amd64 only: docker buildx is not installed .*--platform and a --tag of its own/);
+    const classic = imagePlan(undefined, { ...docker, containerdStore: false, native: "linux-arm64" });
+    expect(classic.platforms).toEqual(["linux-arm64"]);
+    expect(classic.note).toMatch(/for linux\/arm64 only: .*containerd-snapshotter/);
   });
 });

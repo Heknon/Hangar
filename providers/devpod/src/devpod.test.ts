@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "bun:test";
 import { resolveSpec } from "@hangar/core";
 import { cliClient, inProcessClient, runConformance, waitForState } from "@hangar/provider-kit";
 import { devcontainerFor, devpodProvider, parseConfig } from "./index.ts";
@@ -45,7 +45,7 @@ describe("devcontainer generation", () => {
       mounts: ["type=tmpfs,target=/run/hangar"],
       customizations: { vscode: { extensions: ["x"] } },
     });
-    expect(devcontainerFor(spec, parseConfig({ provider: "docker", bundleFeature: "/opt/feature" })).features).toHaveProperty("./hangar-agents");
+    expect(devcontainerFor(spec, parseConfig({ provider: "docker", bundleFeature: "/opt/feature" })).features).toHaveProperty(["./hangar-agents"]);
     expect(() => devcontainerFor({ ...spec, image: undefined, build: { dockerfile: "Dockerfile" } }, config)).toThrow(/build context/);
   });
 });
@@ -72,10 +72,10 @@ describe("devpod provider with a fake devpod CLI", () => {
       "--provider-option",
       "DOCKER_PATH=docker",
     ]);
-    expect(calls).toContainEqual(["up", up[3], "--ide", "none", "--configure-ssh=false"]);
-    expect(calls).toContainEqual(["stop", up[3]]);
-    expect(calls).toContainEqual(["delete", up[3], "--force"]);
-    expect(calls).toContainEqual(["status", up[3], "--output", "json"]);
+    expect(calls).toContainEqual(["up", up[3]!, "--ide", "none", "--configure-ssh=false"]);
+    expect(calls).toContainEqual(["stop", up[3]!]);
+    expect(calls).toContainEqual(["delete", up[3]!, "--force"]);
+    expect(calls).toContainEqual(["status", up[3]!, "--output", "json"]);
     expect(calls).toContainEqual(["list", "--output", "json"]);
     expect(calls.filter((a) => a[0] === "ssh").every((a) => a.slice(2, 6).join(" ") === "--user root --start-services=false --agent-forwarding=false")).toBe(true);
     expect(readdirSync(fake.config.stateDir)).toEqual([]);
@@ -131,7 +131,7 @@ describe("devpod provider with a fake devpod CLI", () => {
 /** HANGAR_DEVPOD_E2E_BINARY=/path/to/devpod (with its docker provider added) runs conformance for real. */
 const realBinary = process.env.HANGAR_DEVPOD_E2E_BINARY;
 describe.skipIf(!realBinary || !existsSync(realBinary))("devpod provider with the real devpod CLI", () => {
-  it("passes conformance on the docker provider", { timeout: 600_000 }, async () => {
+  it("passes conformance on the docker provider", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hangar-test-devpod-e2e-"));
     dirs.push(dir);
     const config = {
@@ -145,5 +145,5 @@ describe.skipIf(!realBinary || !existsSync(realBinary))("devpod provider with th
     const e2eSpec = resolveSpec({ defaults: { image: "mirror.gcr.io/library/alpine:3.20", customizations: { hangar: { lifecycle: { persistent: true } } } } }).spec;
     const results = await runConformance(inProcessClient(devpodProvider({ config })), { spec: e2eSpec, runtimes: [{ name: "t3-server" }], timeoutMs: 300_000, log: console.log });
     expect(results.filter((r) => !r.ok)).toEqual([]);
-  });
+  }, 600_000);
 });

@@ -1,6 +1,6 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { decodeJwt, generateKeyPair, SignJWT } from "jose";
 import { WebSocket, WebSocketServer } from "ws";
 import { inProcessClient } from "@hangar/provider-kit";

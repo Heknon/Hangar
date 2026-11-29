@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "bun:test";
 import { Policy, type Environment, type Template, type Zone } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
@@ -19,7 +19,7 @@ import { silentLogger } from "@hangar/telemetry";
  * node's IP, or the bridge gateway given to k3s as a --tls-san), on a bridge network (the docker provider
  * refuses the host network for the echo runtime, whose ports it could not publish):
  *   HANGAR_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_E2E_DOCKER_NETWORK=bridge \
- *   HANGAR_E2E_DOCKER_HOST_IP=192.0.2.2 HANGAR_K8S_REAL_CA="$(cat ca.pem)" vitest run apps/broker/src/cross-provider.e2e.test.ts
+ *   HANGAR_E2E_DOCKER_HOST_IP=192.0.2.2 HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/cross-provider.e2e.test.ts
  * The environment runs packages/bundle/dist (build it first); HANGAR_TEST_BUNDLE_IMAGE names the kubernetes
  * provider's bundle image instead of hangar-bundle:dev.
  */
@@ -51,7 +51,7 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
     }
   };
 
-  it("asks for a namespace from inside the container, deploys, reaches it over the API server, and the zone goes with the environment", { timeout: 600_000 }, async () => {
+  it("asks for a namespace from inside the container, deploys, reaches it over the API server, and the zone goes with the environment", async () => {
     const kube = kubeClient(() => loadKubeAuth({ kubeconfig: admin! }));
     const k8s = kubernetesProvider({
       config: {
@@ -123,9 +123,9 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     const connected = JSON.parse(await sh(`/opt/hangar/bin/hangar-zone connect ${zone.zoneId}`)) as { env: { KUBECONFIG: string } };
     const k = `kubectl --kubeconfig ${connected.env.KUBECONFIG}`;
     expect(await sh(`${k} get pods -l hangar.dev/app=site -o jsonpath='{.items[0].status.phase}'`)).toBe("Running");
-    const served = await sh(
-      `(${k} port-forward svc/web 18080:8080 >/tmp/pf.log 2>&1 &); for i in $(seq 1 30); do "$(/bin/sh /opt/hangar/lib/components.sh node)" -e "fetch('http://127.0.0.1:18080/').then(r=>r.text()).then(t=>{console.log(t.trim());process.exit(0)},()=>process.exit(1))" && break; sleep 1; done`,
-    );
+    // A GET with bash alone: the image has no HTTP client, and the bundle carries no runtime to script one.
+    const get = `bash -c 'exec 3<>/dev/tcp/127.0.0.1/18080 && printf "GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n" >&3 && tail -n 1 <&3' 2>/dev/null`;
+    const served = await sh(`(${k} port-forward svc/web 18080:8080 >/tmp/pf.log 2>&1 &); for i in $(seq 1 30); do ${get} && break; sleep 1; done`);
     expect(served).toBe("from-the-zone");
     // Read and debug, not write: the agent deploys through Hangar, which is why release can promise to remove it all.
     await expect(sh(`${k} delete svc web`)).rejects.toThrow(/forbidden/i);
@@ -134,5 +134,5 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     await alice("DELETE", `/v1/environments/${env.envId}`);
     expect((await alice<{ items: Zone[] }>("GET", `/v1/environments/${env.envId}/zones`)).body.items[0]).toMatchObject({ state: "released", message: expect.stringContaining("removed site") });
     await until("the namespace gone", async () => ((await kube.request("GET", `/api/v1/namespaces/${zone.handle}`, undefined, { allow404: true })) === undefined ? true : undefined), 120_000);
-  });
+  }, 600_000);
 });

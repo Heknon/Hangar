@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "bun:test";
 import { HangarError } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { containerName, LABEL, type Inspect, type Runner } from "@hangar/provider-docker";

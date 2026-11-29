@@ -1,0 +1,3 @@
+[test]
+root = "app"
+preload = ["../../packages/core/src/require-bun.ts", "./test-dom.ts"]

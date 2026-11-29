@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { resolveSpec } from "@hangar/core";
 import { cliClient, inProcessClient, runConformance, waitForState, type ProviderClient } from "@hangar/provider-kit";
 import type { VerbResponse } from "@hangar/protocol";
@@ -34,7 +34,10 @@ async function expectConformant(client: ProviderClient) {
 let n = 0;
 const request = (patch: object = {}) => ({ requestId: `${prefix}-${n++}`, owner: "e2e", spec, specHash: "sha256:e2e", runtimes, ...patch });
 
-describe.skipIf(!dockerAvailable)("docker provider against real Docker", { timeout: 180_000 }, () => {
+// Every test here drives real containers.
+setDefaultTimeout(180_000);
+
+describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
   afterAll(() => {
     for (const id of docker("ps", "-aq", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) docker("rm", "-f", id);
     for (const v of docker("volume", "ls", "-q", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) docker("volume", "rm", "-f", v);

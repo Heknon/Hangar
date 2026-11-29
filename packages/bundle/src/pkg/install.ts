@@ -143,7 +143,7 @@ export async function installFromRepo(ecosystem: "apt" | "rpm", args: readonly s
     if (updated !== 0) return fail(`apt-get update of ${parsed.repo} failed (exit ${updated})`);
 
     const lists = sys("var/lib/apt/lists");
-    const releases = (existsSync(lists) ? readdirSync(lists) : []).filter((file) => /_(In)?Release$/.test(file));
+    const releases = (existsSync(lists) ? readdirSync(lists).sort() : []).filter((file) => /_(In)?Release$/.test(file));
     const ours = aptListName(`${ctx.config.url}/${parsed.repo}/dists/${distro.codename}/`);
     const mine = releases.find((file) => file.startsWith(ours));
     if (!mine) return fail(`apt-get update found no Release file for ${parsed.repo} (suite ${distro.codename})`);

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Attribute, Change, Client } from "ldapts";
 import type { LoginResponse } from "@hangar/protocol";
 import { LdapConfig } from "../config.ts";

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { parse } from "yaml";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { inProcessClient } from "@hangar/provider-kit";
 import { dockerProvider } from "./index.ts";
 import { prepareCompose } from "./zones.ts";
@@ -63,7 +63,7 @@ services:
     depends_on: [web]
 `;
 
-  it("deploys, lists, logs and removes apps; releasing the zone removes everything it made", { timeout: 180_000 }, async () => {
+  it("deploys, lists, logs and removes apps; releasing the zone removes everything it made", async () => {
     const size = { cpus: 1, memory: "1gb" };
     const created = await client.call("zoneCreate", { zoneId: "z-dock01", envId: "env-none", owner: "alice", kind: "compose", target: { mode: "dynamic" }, size });
     expect(created).toMatchObject({ handle: "hangar-zt-z-dock01", state: "ready" });
@@ -95,5 +95,5 @@ services:
     for (const kind of ["ps -a", "volume ls", "network ls"]) {
       expect(execFileSync("docker", [...kind.split(" "), "-q", "--filter", "label=dev.hangar.zone=z-dock01"], { encoding: "utf8" }).trim()).toBe("");
     }
-  });
+  }, 180_000);
 });

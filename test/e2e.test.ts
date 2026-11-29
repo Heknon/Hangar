@@ -4,14 +4,14 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { WebSocket } from "ws";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 
 /**
  * The whole system as a user runs it: the `hangar` CLI talks to `hangar-broker`, which drives the
  * docker provider over its CLI transport; traffic reaches the environment through `hangar-broker gateway`.
- * Uses the real bundle when it has been built (`pnpm --filter @hangar/bundle build`), else the docker
+ * Uses the real bundle when it has been built (`bun packages/bundle/src/build.ts`), else the docker
  * provider's fixture bundle.
  */
 
@@ -125,7 +125,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("logs in, creates, connects through the gateway, stops, starts and deletes", { timeout: 10 * 60_000 }, async () => {
+  it("logs in, creates, connects through the gateway, stops, starts and deletes", async () => {
     expect(hangar("login", brokerUrl, "--token", TOKEN).code).toBe(0);
     expect(hangarJson<{ user: { id: string } }>("hello").user.id).toBe("alice");
 
@@ -177,5 +177,5 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
 
     expect(hangar("delete", env.envId).code).toBe(0);
     expect(hangar("status", env.envId).code).not.toBe(0);
-  });
+  }, 10 * 60_000);
 });

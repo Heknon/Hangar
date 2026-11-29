@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import { addContext, addPersonal, addSecrets, currentContext, withContext } from "./context.ts";
 import { createLogger } from "./logger.ts";
 import { createMetrics } from "./metrics.ts";

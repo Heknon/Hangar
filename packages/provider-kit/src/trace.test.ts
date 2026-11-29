@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { HangarError } from "@hangar/protocol";
 import { memoryTracing, type MemoryTracing } from "@hangar/telemetry/testing";
 import { withSpan } from "@hangar/telemetry";

@@ -12,7 +12,7 @@ export interface RuntimeEntry {
 export function loadRuntimes(dir: string): Map<string, RuntimeEntry> {
   const out = new Map<string, RuntimeEntry>();
   if (!existsSync(dir)) return out;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
     const path = join(dir, entry.name, "runtime.json");
     if (!entry.isDirectory() || !existsSync(path)) continue;
     const manifest = parseOrThrow(RuntimeManifest, JSON.parse(readFileSync(path, "utf8")), path);

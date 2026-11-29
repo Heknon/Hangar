@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { inProcessClient } from "./client.ts";
 import { runZoneConformance } from "./zone-conformance.ts";
 import { defineZoneProvider } from "./zone-provider.ts";

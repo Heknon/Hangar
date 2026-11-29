@@ -2,20 +2,29 @@
   "name": "hangar",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.28.0",
+  "packageManager": "bun@1.4.4",
   "engines": {
-    "node": ">=22.18"
+    "bun": ">=1.4.4"
   },
+  "workspaces": [
+    "packages/*",
+    "providers/*",
+    "apps/*"
+  ],
   "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "pnpm typecheck && pnpm test"
+    "test": "bun run test:unit && bun run test:web && bun run test:e2e",
+    "test:unit": "bun test --parallel --timeout 20000 ./packages ./providers ./apps/broker ./apps/cli",
+    "test:web": "cd apps/web && bun test --parallel",
+    "test:e2e": "bun test --timeout 20000 ./test",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json",
+    "check": "bun run typecheck && bun run test",
+    "build:binaries": "bun apps/cli/src/build.ts"
   },
   "devDependencies": {
+    "@types/bun": "1.4.4",
     "@types/node": "^22.19.0",
     "@types/ws": "^8.18.2",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.4",
     "ws": "^8.23.0"
   }
 }

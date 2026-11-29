@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { resolveSpec } from "@hangar/core";
 import { inProcessClient, runContractConformance } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
@@ -31,7 +31,7 @@ describe.skipIf(!dockerOk)("docker provider and the environment contract, from i
     rmSync(bundleOut, { recursive: true, force: true });
   });
 
-  it("meets every item of the contract", { timeout: 300_000 }, async () => {
+  it("meets every item of the contract", async () => {
     const provider = dockerProvider({ bundleDir: join(bundleOut, "opt", "hangar"), namePrefix: prefix, region: "eu-de" }, { logger: silentLogger });
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev" } });
     const exec = async (envId: string, argv: string[]) => {
@@ -41,5 +41,5 @@ describe.skipIf(!dockerOk)("docker provider and the environment contract, from i
     const results = await runContractConformance(inProcessClient(provider), { spec, exec, timeoutMs: 120_000, log: (line) => process.stdout.write(`  ${line}\n`) });
     expect(results.filter((r) => !r.ok)).toEqual([]);
     expect(results.map((r) => r.name)).toContain("inside, the user, paths and variables are the contract's, in hooks, login shells and runtimes");
-  });
+  }, 300_000);
 });

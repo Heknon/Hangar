@@ -505,7 +505,7 @@ Every provider below is first-class once built. Each one:
 - creates a snapshot bucket in one click where its cloud has object storage;
 - ships a fake API for tests, passes the conformance suite (including its cross-provider part,
   section 19), and has an opt-in real-cloud e2e test that is gated by env vars, runs paired with
-  `docker`, and never runs in `pnpm check`;
+  `docker`, and never runs in `bun run check`;
 - tags or labels everything it creates with `hangar-managed`, `hangar-env`, `hangar-owner` and
   `hangar-template` (in each cloud's own label syntax), so cleanup and cost reports find it.
 
@@ -1147,7 +1147,7 @@ The conformance suite grows a cross-provider part that runs every pair of provid
   ports do not, and a relay reconnect leaves an open connection working;
 - a workload identity token, verified against the fake clouds' federation endpoints.
 
-`pnpm check` runs it on `memory`, `docker` and `ssh`. Each cloud provider's opt-in e2e runs it paired
+`bun run check` runs it on `memory`, `docker` and `ssh`. Each cloud provider's opt-in e2e runs it paired
 with `docker`.
 
 ## Phases
@@ -1186,6 +1186,15 @@ Found in review, not blocking, each owned by the phase named:
   no lease held" as drift and pauses again. Rename pushed live into running environments.
 - Phase 2b: an environment observed gone keeps its environment credential; clear it as
   `markDeleted` does, or document it.
+- Phase 2b: `hangar shell` starts the user's shell through `setsid -c`: Bun's terminal does not make
+  the PTY the controlling terminal, and busybox's `setsid` has `-c` but no `--ctty`
+  (`packages/bundle/src/terminal.test.ts`).
+- Tests (from phase B): some depend on running in file order and fail under `bun test --randomize`
+  (the console's NewEnvironment test, the kubernetes fake-API tests, keys.test); they fail with
+  vitest's shuffle on master too. `http.test` and `metrics.test` fail when `apps/web/dist` exists.
+- Bundle (from phase B): the components (Node, Python, uv, the agents, T3 Code, gh, glab) are
+  linux-x64 builds, so an arm64 environment gets Hangar's program alone; the arm64 bundle image has
+  been built and inspected but not run on arm64 hardware. musl images (Alpine) are not supported.
 - Phase 4: a per-row lifecycle generation for conditional observation writes (the ABA case);
   `assertLeaseHeld` keyed by envId; reaper and recovery counters under several brokers; audit
   retention; the standalone gateway's `telemetry.hashKey`.

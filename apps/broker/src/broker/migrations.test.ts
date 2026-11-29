@@ -1,5 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { adaptPglite } from "./db.ts";
 import { migrate, MIGRATIONS } from "./migrations.ts";
 

@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import "@hangar/core/require-bun";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, closeSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -8,6 +9,7 @@ import type { ComponentName } from "@hangar/protocol";
 import { COMPONENT_COMMANDS, componentsScript } from "@hangar/core";
 import { componentsText, type BundleComponent } from "./components.ts";
 import { GIT_CREDENTIAL_HELPER } from "./forge.ts";
+import { RUNTIME_VARIABLES } from "./image-env.ts";
 import { treeDigest } from "./materialize/skills.ts";
 
 export const AGENT_PACKAGES: Record<string, string> = {
@@ -59,9 +61,22 @@ export const UV = {
   sha256: "5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2",
 } as const;
 
+/**
+ * The official linux-x64 Node the bundle carries: it needs only glibc 2.28, unlike many distro builds. Pinned,
+ * not the builder's own version (Bun reports a Node version of its own); the archive must match the release's
+ * checksum file and the sha256 here.
+ */
+export const NODE = {
+  version: "22.23.5",
+  base: "https://nodejs.org/dist/v22.23.5",
+  sums: "SHASUMS256.txt",
+  archive: "node-v22.23.5-linux-x64.tar.gz",
+  sha256: "c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1",
+} as const;
+
 /** The oldest image version each component may come from instead of the bundle (`*`: any). */
 const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
-  // init.mjs targets node22, and init runs on the image's Node when the bundle's was not copied.
+  // The agent CLIs run on it; Hangar's own programs do not.
   node: ">=22.18",
   "claude-code": "*",
   codex: "*",
@@ -69,34 +84,59 @@ const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
   python: ">=3.10",
   uv: "*",
 };
+
 /**
- * The agent's zone client; the broker credential file is written by bootstrap. It runs on the Node init
- * picked (the image's, or the bundle's component): there is no bin/node in the bundle.
+ * The machines the bundle's program is compiled for (`bun build --compile`), each at platform/<name>/hangar, with
+ * Bun's target for each. x64 is the baseline build, which needs no AVX2: init is PID 1's child, and an illegal
+ * instruction there is a pod that never starts. The components (Node, Python, uv, the agents, T3 Code) are
+ * linux-x64 only for now, so the arm64 bundle image carries the core alone.
  */
-const HANGAR_ZONE = `#!/bin/sh
+export const PLATFORMS = { "linux-x64": "bun-linux-x64-baseline", "linux-arm64": "bun-linux-arm64" } as const;
+export type Platform = keyof typeof PLATFORMS;
+/** The image platform (Docker's name) of each. */
+const IMAGE_PLATFORMS: Record<Platform, string> = { "linux-x64": "linux/amd64", "linux-arm64": "linux/arm64" };
+
+/**
+ * lib/hangar: runs the bundle's program for this machine with the given command. It needs only a shell and glibc:
+ * no Node or Bun in the image.
+ */
+export const LAUNCHER = `#!/bin/sh
 HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
-node=$(/bin/sh "$HANGAR_HOME/lib/components.sh" node)
-if [ -z "$node" ]; then
-  echo "hangar-zone: no Node.js: the image has none >= 22.18 on PATH and the bundle carries none" >&2
-  exit 127
+export HANGAR_HOME
+case $(uname -m) in
+  x86_64 | amd64) arch=x64 loader=/lib64/ld-linux-x86-64.so.2 ;;
+  aarch64 | arm64) arch=arm64 loader=/lib/ld-linux-aarch64.so.1 ;;
+  *) echo "hangar: the bundle has no program for this machine ($(uname -m)); it has linux x64 and arm64" >&2; exit 126 ;;
+esac
+program="$HANGAR_HOME/platform/linux-$arch/hangar"
+if [ ! -x "$program" ]; then
+  echo "hangar: this bundle has no program for linux-$arch (it has: $(ls "$HANGAR_HOME/platform" 2>/dev/null | tr '\\n' ' '))" >&2
+  exit 126
 fi
-exec "$node" "$HANGAR_HOME/lib/zone.mjs" "$@"
+if [ ! -e "$loader" ]; then
+  echo "hangar: this image has no glibc ($loader is missing; musl, as on Alpine?). The bundle needs glibc 2.17 or later" >&2
+  exit 126
+fi
+${RUNTIME_VARIABLES.map((name) => `if [ -n "\${${name}+x}" ]; then HANGAR_IMAGE_${name}=$${name}; export HANGAR_IMAGE_${name}; unset ${name}; fi`).join("\n")}
+exec "$program" "$@"
+`;
+
+/** A bin/ command that runs the program's `command`, resolving its bundle from its own location (on PATH, under sudo, from /usr/local/sbin). */
+const wrapper = (command: string) => `#!/bin/sh
+HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
+export HANGAR_HOME
+exec /bin/sh "$HANGAR_HOME/lib/hangar" ${command} "$@"
 `;
 
 const HANGAR_INIT = `#!/bin/sh
 HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
 export HANGAR_HOME
-node=$(/bin/sh "$HANGAR_HOME/lib/components.sh" node)
-if [ -z "$node" ]; then
-  echo "hangar: no Node.js to run init: the image has none >= 22.18 on PATH and the bundle carries none" >&2
-  exit 127
-fi
 if [ "$$" != 1 ]; then
-  exec "$node" "$HANGAR_HOME/lib/init.mjs" "$@"
+  exec /bin/sh "$HANGAR_HOME/lib/hangar" init "$@"
 fi
-# As PID 1, stay in front of node: wait in sh reaps orphaned processes (node cannot), and the trap forwards signals.
+# As PID 1, stay in front of init: wait in sh reaps orphaned processes (init cannot), and the trap forwards signals.
 trap 'kill -TERM "$child" 2>/dev/null' TERM INT
-"$node" "$HANGAR_HOME/lib/init.mjs" "$@" &
+/bin/sh "$HANGAR_HOME/lib/hangar" init "$@" &
 child=$!
 while :; do
   wait "$child"
@@ -110,17 +150,118 @@ exit "$status"
 const pickNode = (home: string) => `node="${home}/components/node/bin/node"
 [ -x "$node" ] || node=node`;
 
-/** Resolves its bundle from its own location, so it works on PATH, under sudo and from the /usr/local/sbin wrappers. */
-const HANGAR_PKG = `#!/bin/sh
-HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
-${pickNode("$HANGAR_HOME")}
-exec "$node" "$HANGAR_HOME/lib/pkg.mjs" "$@"
-`;
-
-// ESM bundles of CommonJS deps (ws) need a real `require` for node builtins.
-const REQUIRE_BANNER = `import { createRequire as __hangarCreateRequire } from "node:module"; const require = __hangarCreateRequire(import.meta.url);`;
+/**
+ * Compiles src/main.ts (init, pkg, zone and the echo runtime) into platform/<name>/hangar for each of PLATFORMS.
+ * A .env or bunfig.toml in the directory it runs in is never read: hangar-pkg and hangar-zone run in the user's repo.
+ */
+function compileProgram(root: string): Record<Platform, number> {
+  const sizes = {} as Record<Platform, number>;
+  for (const [platform, target] of Object.entries(PLATFORMS) as [Platform, string][]) {
+    const outfile = join(root, "platform", platform, "hangar");
+    mkdirSync(dirname(outfile), { recursive: true });
+    execFileSync(
+      process.execPath,
+      ["build", "--compile", "--minify", `--target=${target}`, "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", join(packageRoot, "src", "main.ts"), "--outfile", outfile],
+      { stdio: ["ignore", "ignore", "inherit"] },
+    );
+    sizes[platform] = lstatSync(outfile).size;
+  }
+  return sizes;
+}
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+
+/** components.json in the arm64 image, which carries no components. */
+const NO_COMPONENTS = `${JSON.stringify({ components: [] }, null, 2)}\n`;
+
+/**
+ * The core's size on each platform, as its bundle image carries it: what every platform shares (wrappers, runtime
+ * manifests, sshd, components.sh), its own program, and on x64 also what the arm64 image leaves out or replaces:
+ * gh and glab (tools/, x64 builds) and the component lists (`x64Only`), for NO_COMPONENTS and an empty
+ * components.txt.
+ */
+export function coreSizes(shared: number, program: Record<Platform, number>, x64Only: number): Record<Platform, { size: number }> {
+  return {
+    "linux-x64": { size: shared + program["linux-x64"] },
+    "linux-arm64": { size: shared - x64Only + Buffer.byteLength(NO_COMPONENTS) + program["linux-arm64"] },
+  };
+}
+
+/** What the Docker in use can build: buildx, and the containerd image store, which holds a multi-platform image. */
+export interface DockerBuild {
+  buildx: boolean;
+  containerdStore: boolean;
+  /** The daemon's own platform. */
+  native: Platform;
+}
+
+/** Which platforms the bundle image is built for, and when it cannot be both, why and what to do about it. */
+export function imagePlan(requested: Platform | undefined, docker: DockerBuild): { platforms: Platform[]; note?: string } {
+  if (requested) return { platforms: [requested] };
+  if (docker.buildx && docker.containerdStore) return { platforms: Object.keys(PLATFORMS) as Platform[] };
+  const why = !docker.buildx
+    ? "docker buildx is not installed (install the buildx plugin)"
+    : 'Docker\'s image store cannot hold an image for several platforms (turn on the containerd image store: "features": { "containerd-snapshotter": true } in daemon.json)';
+  return {
+    platforms: [docker.native],
+    note: `building the bundle image for ${IMAGE_PLATFORMS[docker.native]} only: ${why}, or build each platform you need with --platform and a --tag of its own`,
+  };
+}
+
+function dockerBuild(): DockerBuild {
+  const run = (args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
+  const info = run(["info", "--format", "{{.Architecture}} {{json .DriverStatus}}"]);
+  if (info.status !== 0) throw new Error(`docker info failed, so no bundle image can be built: ${(info.stderr || info.stdout).trim()}`);
+  return {
+    buildx: run(["buildx", "version"]).status === 0,
+    containerdStore: info.stdout.includes("io.containerd.snapshotter"),
+    native: /aarch64|arm64/.test(info.stdout.split(" ")[0] ?? "") ? "linux-arm64" : "linux-x64",
+  };
+}
+
+/**
+ * The bundle image, busybox plus /opt/hangar with one platform's program only. Built for both platforms, it is one
+ * image per platform under one tag (a manifest list, with buildx), so each node pulls its own; built for one
+ * (`--platform`, or when this Docker cannot hold both), plain `docker build`. The arm64 one carries the core alone
+ * (no components, no gh or glab), as those are linux-x64 builds; its environments take their tools from the image.
+ * Only COPY, so building the arm64 image needs no emulation.
+ */
+function buildImage(root: string, stage: string, tag: string, requested: Platform | undefined): Platform[] {
+  const { platforms, note } = imagePlan(requested, dockerBuild());
+  if (note) process.stderr.write(`hangar: ${note}\n`);
+  rmSync(stage, { recursive: true, force: true });
+  for (const platform of platforms) {
+    const tree = join(stage, IMAGE_PLATFORMS[platform].split("/")[1]!, "hangar");
+    mkdirSync(dirname(tree), { recursive: true });
+    // Hard links: the trees are gigabytes, and nothing below writes to a linked file (it removes, then writes).
+    execFileSync("cp", ["-al", root, tree]);
+    for (const other of Object.keys(PLATFORMS)) if (other !== platform) rmSync(join(tree, "platform", other), { recursive: true, force: true });
+    if (platform !== "linux-x64") {
+      for (const name of ["components", "tools", "components.json", "components.txt"]) rmSync(join(tree, name), { recursive: true, force: true });
+      writeFileSync(join(tree, "components.json"), NO_COMPONENTS);
+      writeFileSync(join(tree, "components.txt"), "");
+    }
+  }
+  const arch = (platform: Platform) => IMAGE_PLATFORMS[platform].split("/")[1]!;
+  try {
+    if (platforms.length === 1) {
+      // Named, not $TARGETARCH: the legacy builder does not set it.
+      const dockerfile = `FROM mirror.gcr.io/library/busybox\nCOPY ${arch(platforms[0]!)}/hangar /opt/hangar\n`;
+      execFileSync("docker", ["build", "-q", "--platform", IMAGE_PLATFORMS[platforms[0]!], "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
+    } else {
+      const dockerfile = "FROM mirror.gcr.io/library/busybox\nARG TARGETARCH\nCOPY $TARGETARCH/hangar /opt/hangar\n";
+      const list = platforms.map((platform) => IMAGE_PLATFORMS[platform]).join(",");
+      execFileSync("docker", ["buildx", "build", "-q", "--platform", list, "--load", "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
+    }
+  } catch (error) {
+    const which = platforms.map((platform) => IMAGE_PLATFORMS[platform]).join(" and ");
+    const next = requested ? "" : "; to build one platform, pass --platform linux/amd64 or linux/arm64 (and a --tag of its own for each)";
+    throw new Error(`building the bundle image ${tag} for ${which} failed (${(error as Error).message.split("\n")[0]})${next}`);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+  return platforms;
+}
 
 function npmInstall(prefix: string, specs: string[]): void {
   mkdirSync(prefix, { recursive: true });
@@ -213,12 +354,12 @@ async function downloadVerified(base: string, sums: string, archive: string, cac
   return data;
 }
 
-/** The official linux-x64 Node of the running version: it needs only glibc 2.28, unlike many distro builds. */
+/** The pinned official Node (NODE), unpacked into the cache. */
 async function officialNode(cacheDir: string): Promise<string> {
-  const name = `node-${process.version}-linux-x64`;
+  const name = NODE.archive.replace(/\.tar\.gz$/, "");
   const binary = join(cacheDir, name, "bin", "node");
   if (existsSync(binary)) return binary;
-  const archive = await downloadVerified(`https://nodejs.org/dist/${process.version}`, "SHASUMS256.txt", `${name}.tar.gz`, cacheDir);
+  const archive = await downloadVerified(NODE.base, NODE.sums, NODE.archive, cacheDir, NODE.sha256);
   execFileSync("tar", ["-xzf", "-", "-C", cacheDir, `${name}/bin/node`], { input: archive });
   return binary;
 }
@@ -320,13 +461,18 @@ async function installUv(binDir: string, cacheDir: string): Promise<void> {
 }
 
 export interface BuildOptions {
-  /** Node binary to ship; default is the official build of the running version. */
+  /** Node binary to ship; default is the pinned official build (NODE). */
   node?: string;
   /** Agent CLIs, as `name` or `name@version`; default every one in AGENT_PACKAGES, `[]` for none. */
   agents?: string[];
   /** T3 Code's server (the t3-server runtime); default the latest release, `false` for none. */
   t3?: T3Source | false;
+  /** Build the bundle image (busybox plus /opt/hangar), tagged `imageTag`. */
   image?: boolean;
+  /** The bundle image's tag; default hangar-bundle:dev. */
+  imageTag?: string;
+  /** Build the image for this platform only; default both, when this Docker can (see imagePlan). */
+  imagePlatform?: Platform;
   /** CPython and uv; on by default, `false` for neither. */
   python?: boolean;
   /** gh and glab in tools/bin; on by default for image builds. */
@@ -341,34 +487,21 @@ export async function buildBundle(options: BuildOptions = {}) {
   const root = join(dist, "opt", "hangar");
   const t3 = options.t3 ?? { range: "latest" };
   const agents = options.agents ?? Object.keys(AGENT_PACKAGES);
+  const imageTag = options.imageTag ?? "hangar-bundle:dev";
   rmSync(root, { recursive: true, force: true });
   for (const dir of ["bin", "lib", "runtimes"]) mkdirSync(join(root, dir), { recursive: true });
 
   writeFileSync(join(root, "bin", "hangar-init"), HANGAR_INIT, { mode: 0o755 });
   writeFileSync(join(root, "bin", "git-credential-hangar"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
-  writeFileSync(join(root, "bin", "hangar-pkg"), HANGAR_PKG, { mode: 0o755 });
+  writeFileSync(join(root, "bin", "hangar-pkg"), wrapper("pkg"), { mode: 0o755 });
+  writeFileSync(join(root, "bin", "hangar-zone"), wrapper("zone"), { mode: 0o755 });
+  writeFileSync(join(root, "lib", "hangar"), LAUNCHER, { mode: 0o755 });
   writeFileSync(join(root, "lib", "components.sh"), componentsScript(), { mode: 0o644 });
-  writeFileSync(join(root, "bin", "hangar-zone"), HANGAR_ZONE, { mode: 0o755 });
-
-  const { build } = await import("esbuild");
-  const common: import("esbuild").BuildOptions = {
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    target: "node22",
-    mainFields: ["module", "main"],
-    banner: { js: REQUIRE_BANNER },
-    logLevel: "warning",
-  };
-  // init carries the telemetry SDK (loaded only when inputs name an endpoint); minified, it stays small.
-  await build({ ...common, minify: true, entryPoints: [join(packageRoot, "src", "init.ts")], outfile: join(root, "lib", "init.mjs") });
-  await build({ ...common, entryPoints: [join(packageRoot, "src", "pkg", "bin.ts")], outfile: join(root, "lib", "pkg.mjs") });
-  await build({ ...common, entryPoints: [join(packageRoot, "src", "zone-cli.ts")], outfile: join(root, "lib", "zone.mjs") });
+  const program = compileProgram(root);
 
   for (const name of ["agents", "echo", "sshd", ...(t3 ? ["t3-server"] : [])]) {
     cpSync(join(packageRoot, "runtimes", name), join(root, "runtimes", name), { recursive: true });
   }
-  await build({ ...common, entryPoints: [join(packageRoot, "src", "echo-server.ts")], outfile: join(root, "runtimes", "echo", "server.mjs") });
   const forgeClis = (options.forgeClis ?? options.image) ? await installForgeClis(join(root, "tools", "bin"), cacheDir) : undefined;
 
   const components: BundleComponent[] = [];
@@ -385,12 +518,16 @@ export async function buildBundle(options: BuildOptions = {}) {
       detect: { command: COMPONENT_COMMANDS[name], range },
     });
 
-  const nodeBinary = join(component("node"), "bin", "node");
-  mkdirSync(dirname(nodeBinary), { recursive: true });
-  copyFileSync(options.node ?? (await officialNode(cacheDir)), nodeBinary);
-  chmodSync(nodeBinary, 0o755);
-  const nodeVersion = execFileSync(nodeBinary, ["--version"], { encoding: "utf8" }).trim();
-  record("node", nodeVersion.replace(/^v/, ""), "bin/node", RANGES.node, "bin");
+  // Node is for the agent CLIs alone: without them the bundle carries none.
+  let nodeVersion: string | undefined;
+  if (agents.length) {
+    const nodeBinary = join(component("node"), "bin", "node");
+    mkdirSync(dirname(nodeBinary), { recursive: true });
+    copyFileSync(options.node ?? (await officialNode(cacheDir)), nodeBinary);
+    chmodSync(nodeBinary, 0o755);
+    nodeVersion = execFileSync(nodeBinary, ["--version"], { encoding: "utf8" }).trim();
+    record("node", nodeVersion.replace(/^v/, ""), "bin/node", RANGES.node, "bin");
+  }
 
   let t3Info: Omit<T3Archive, "data"> | undefined;
   if (t3) {
@@ -415,7 +552,7 @@ export async function buildBundle(options: BuildOptions = {}) {
     symlinkHardlinks(component(name));
     const installed = writeShims(component(name), pkg);
     agentVersions[pkg] = installed;
-    const shims = readdirSync(join(component(name), "bin"));
+    const shims = readdirSync(join(component(name), "bin")).sort();
     record(name, installed, `bin/${shims.includes(COMPONENT_COMMANDS[name]) ? COMPONENT_COMMANDS[name] : shims[0]}`, RANGES[name as keyof typeof RANGES], "bin");
   }
 
@@ -429,28 +566,35 @@ export async function buildBundle(options: BuildOptions = {}) {
   writeFileSync(join(root, "components.json"), `${JSON.stringify({ components }, null, 2)}\n`);
   writeFileSync(join(root, "components.txt"), componentsText(components));
   const size = treeSize(root);
+  const shared = size - components.reduce((sum, entry) => sum + entry.size, 0) - Object.values(program).reduce((sum, bytes) => sum + bytes, 0);
   const manifest = {
     name: "hangar-bundle",
     version: readPackage(packageRoot).version,
     digest: treeDigest(root),
     size,
-    node: nodeVersion,
+    ...(nodeVersion ? { node: nodeVersion } : {}),
     libc: "glibc",
+    /** The compiled program's size per platform. */
+    program,
     agents: agentVersions,
     ...(t3Info ? { t3: t3Info } : {}),
     ...(options.python ?? true ? { python: PYTHON.version, uv: UV.version } : {}),
     ...(forgeClis ? { tools: forgeClis } : {}),
-    ...(options.image ? { image: "hangar-bundle:dev" } : {}),
-    /** What every environment gets: init, pkg, runtime manifests, sshd and forge bits. */
-    core: { size: size - components.reduce((sum, entry) => sum + entry.size, 0) },
+    /** What every environment on each platform gets, as its bundle image carries it (coreSizes). */
+    core: coreSizes(shared, program, (forgeClis ? treeSize(join(root, "tools")) : 0) + lstatSync(join(root, "components.json")).size + lstatSync(join(root, "components.txt")).size),
     components,
   };
-  if (options.image) {
-    const dockerfile = "FROM mirror.gcr.io/library/busybox\nCOPY hangar /opt/hangar\n";
-    execFileSync("docker", ["build", "-q", "-t", "hangar-bundle:dev", "-f", "-", dirname(root)], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
-  }
+  const image = options.image ? { tag: imageTag, platforms: buildImage(root, join(dist, "image"), imageTag, options.imagePlatform).map((platform) => IMAGE_PLATFORMS[platform]) } : undefined;
+  Object.assign(manifest, image ? { image } : {});
   writeFileSync(join(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   return { root, manifest };
+}
+
+/** `--platform`: Docker's name for a platform (linux/amd64, linux/arm64). */
+function imagePlatformOf(value: string): Platform {
+  const found = (Object.keys(IMAGE_PLATFORMS) as Platform[]).find((platform) => IMAGE_PLATFORMS[platform] === value);
+  if (!found) throw new Error(`--platform ${value}: the bundle image is built for ${Object.values(IMAGE_PLATFORMS).join(" or ")}`);
+  return found;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -467,6 +611,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       "no-t3": { type: "boolean" },
       out: { type: "string" },
       image: { type: "boolean", default: false },
+      tag: { type: "string" },
+      platform: { type: "string" },
       "forge-clis": { type: "boolean" },
       "no-forge-clis": { type: "boolean" },
     },
@@ -474,8 +620,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const t3Flags = (["t3", "t3-archive", "t3-from", "no-t3"] as const).filter((flag) => values[flag] !== undefined);
   if (t3Flags.length > 1) throw new Error(`pass one of --${t3Flags.join(", --")}`);
   if (values.agents && values["no-agents"]) throw new Error("pass --agents or --no-agents, not both");
-  // pnpm runs this in packages/bundle; paths are relative to where the command was typed.
-  const path = (value: string) => resolve(process.env.INIT_CWD ?? process.cwd(), value);
+  // Paths are relative to the working directory: run it as `bun packages/bundle/src/build.ts` from where they are
+  // relative to (`bun run build` runs in packages/bundle, and Bun, unlike npm, sets no INIT_CWD).
+  const path = (value: string) => resolve(process.cwd(), value);
   const t3: T3Source | false | undefined = values["no-t3"]
     ? false
     : values["t3-archive"]
@@ -491,6 +638,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ...(t3 !== undefined ? { t3 } : {}),
     ...(values.out ? { outDir: path(values.out) } : {}),
     image: values.image,
+    ...(values.tag ? { imageTag: values.tag } : {}),
+    ...(values.platform ? { imagePlatform: imagePlatformOf(values.platform) } : {}),
     ...(values["no-python"] ? { python: false } : {}),
     ...(values["forge-clis"] || values["no-forge-clis"] ? { forgeClis: !!values["forge-clis"] && !values["no-forge-clis"] } : {}),
   });

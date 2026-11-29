@@ -17,7 +17,7 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "types": [
-      "node",
+      "bun",
       "vite/client"
     ]
   },
@@ -25,7 +25,7 @@
     "app",
     "dev",
     "vite.config.ts",
-    "vitest.config.ts"
+    "test-dom.ts"
   ],
   "exclude": [
     "dev/dev-real.ts"

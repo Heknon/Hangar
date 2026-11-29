@@ -1,6 +1,6 @@
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, mock } from "bun:test";
 import type { SpecPreviewResponse } from "@hangar/protocol";
 import { parseSource, setIn } from "../lib/devcontainer.ts";
 import { ForgesSection, InstructionsSection, PackagesSection } from "./TemplateBuilder.tsx";
@@ -59,12 +59,15 @@ const type = (element: HTMLInputElement | HTMLTextAreaElement, value: string) =>
   element.dispatchEvent(new Event("input", { bubbles: true }));
 };
 
-afterEach(() => vi.unstubAllGlobals());
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
 
 describe("template builder: instructions and package sources", () => {
   it("shows the operator's block and placeholders, and edits round-trip through the JSONC text with its comments", async () => {
-    const fetch = vi.fn(async () => new Response(JSON.stringify({ items: [{ key: "pypi-team", type: "LOCAL", packageType: "pypi" }, { key: "pypi-official", type: "VIRTUAL", packageType: "pypi" }] }), { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
+    const fetch = mock(async () => new Response(JSON.stringify({ items: [{ key: "pypi-team", type: "LOCAL", packageType: "pypi" }, { key: "pypi-official", type: "VIRTUAL", packageType: "pypi" }] }), { status: 200 }));
+    globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
     const host = document.createElement("div");
     document.body.append(host);
     let source = SOURCE;

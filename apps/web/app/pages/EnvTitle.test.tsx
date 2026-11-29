@@ -1,15 +1,17 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, mock } from "bun:test";
 import type { Environment } from "@hangar/protocol";
 import { ApiError } from "../lib/api.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const rename = vi.fn();
-vi.mock("../lib/session.ts", async (actual) => ({ ...(await actual<typeof import("../lib/session.ts")>()), loadSession: () => ({ user: { id: "alice" } }) }));
-vi.mock("../lib/api.ts", async (actual) => {
-  const real = await actual<typeof import("../lib/api.ts")>();
+const rename = mock();
+const realSession = { ...(await import("../lib/session.ts")) };
+mock.module("../lib/session.ts", () => ({ ...realSession, loadSession: () => ({ user: { id: "alice" } }) }));
+const realApi = { ...(await import("../lib/api.ts")) };
+mock.module("../lib/api.ts", () => {
+  const real = realApi;
   return { ...real, api: { ...real.api, environments: { ...real.api.environments, rename: (...args: unknown[]) => rename(...args) } } };
 });
 const { EnvTitle, renameError } = await import("./Environments.tsx");
@@ -26,7 +28,7 @@ async function mount() {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  const renamed = vi.fn();
+  const renamed = mock();
   await act(async () => root.render(<EnvTitle env={env} onRenamed={renamed} />));
   const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === text)!;
   return { host, root, renamed, button, input: () => host.querySelector("input")!, error: () => host.querySelector(".field-error")?.textContent };

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { inProcessClient } from "@hangar/provider-kit";
 import type { Status } from "@hangar/protocol";
 import { FakeKubeApi } from "./fake-api.ts";

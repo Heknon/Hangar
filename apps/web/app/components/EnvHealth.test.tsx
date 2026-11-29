@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import type { Environment } from "@hangar/protocol";
 import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "./EnvHealth.tsx";
 

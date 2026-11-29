@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { HangarError } from "@hangar/protocol";
 import { addPersonal, scrubText, withContext } from "@hangar/telemetry";
 import { parseInputs, personalNames } from "./inputs.ts";

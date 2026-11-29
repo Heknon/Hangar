@@ -31,7 +31,8 @@ auth:
   #   adminGroup: cn=hangar-admins,ou=groups,dc=example,dc=com
 providers:
   docker:
-    cli: ["node", "providers/docker/src/bin.ts"]
+    # Run by Bun with --no-env-file and --config=/dev/null (the broker adds them): nothing from the working directory.
+    cli: ["bun", "providers/docker/src/bin.ts"]
     env:
       HANGAR_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/hangar
       HANGAR_DOCKER_NETWORKS: '{"open": "bridge"}'

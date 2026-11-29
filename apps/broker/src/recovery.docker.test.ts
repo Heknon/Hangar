@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it } from "bun:test";
 import type { Environment, State } from "@hangar/protocol";
 import { permissivePolicy } from "@hangar/core";
 import { inProcessClient } from "@hangar/provider-kit";
@@ -36,7 +36,7 @@ async function until(get: () => Promise<Environment>, states: State[], timeoutMs
   }
 }
 
-it.skipIf(!dockerOk)("recovers a killed Docker environment to ready, with the recovery visible in between", { timeout: 120_000 }, async () => {
+it.skipIf(!dockerOk)("recovers a killed Docker environment to ready, with the recovery visible in between", async () => {
   broker = await startBroker(testConfig(tempDir()), {
     db: testDb(),
     providers: { local: inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { logger: silentLogger })) },
@@ -63,4 +63,4 @@ it.skipIf(!dockerOk)("recovers a killed Docker environment to ready, with the re
   expect(healthy.recovery).toBeUndefined();
   const connect = await broker.broker.connect(alice, envId);
   expect(connect.endpoints).toHaveLength(1);
-});
+}, 120_000);

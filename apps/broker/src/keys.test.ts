@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "bun:test";
 import { pseudonym, telemetryKeyConfigured } from "@hangar/telemetry";
-import { capturingLogger } from "@hangar/telemetry/testing";
+import { capturingLogger, forgetTelemetryKey } from "@hangar/telemetry/testing";
 import { GatewayFileConfig } from "./config.ts";
 import { startGateway } from "./server.ts";
 import { GATEWAY_SECRET, testBroker } from "./testkit.ts";
@@ -8,9 +8,13 @@ import { GATEWAY_SECRET, testBroker } from "./testkit.ts";
 const gatewayConfig = (hashKey?: string) =>
   GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: 0 } }, ...(hashKey ? { telemetry: { hashKey } } : {}) });
 
-// One process, in order: the module-wide key is what these tests are about.
+// In order: the module-wide key is what these tests are about, so they start from none (another file in a
+// shared process may have set one).
+beforeAll(() => forgetTelemetryKey());
 describe("telemetry keys", () => {
   it("a gateway without telemetry.hashKey says its pseudonyms will not match the broker's", async () => {
+    // Forgetting the key is a test helper only: the package itself offers no way to drop a configured key.
+    expect(Object.keys(await import("@hangar/telemetry"))).not.toContain("forgetTelemetryKey");
     expect(telemetryKeyConfigured()).toBe(false);
     const logger = capturingLogger("hangar-gateway");
     const gateway = await startGateway(gatewayConfig(), { logger });

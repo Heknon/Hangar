@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "bun:test";
 import { Policy, type Environment, type Snapshot, type Template, type Zone } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { kubeClient, kubernetesProvider, loadKubeAuth } from "@hangar/provider-kubernetes";
@@ -10,7 +10,7 @@ import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.
  * and the real bundle in the pods. Snapshots on stop and resume after delete; zones driven from inside an
  * environment with hangar-zone. Needs a cluster whose pods reach this machine at HANGAR_E2E_NODE_IP:
  *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_E2E_NODE_IP=192.0.2.2 HANGAR_K8S_REAL_FIXED_NAMESPACE=team-perf \
- *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" vitest run apps/broker/src/real-cluster.e2e.test.ts
+ *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/real-cluster.e2e.test.ts
  * HANGAR_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
  */
 const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
@@ -40,7 +40,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
     }
   };
 
-  it("snapshots on stop, resumes a deleted environment, and an agent deploys into a zone it requested", { timeout: 900_000 }, async () => {
+  it("snapshots on stop, resumes a deleted environment, and an agent deploys into a zone it requested", async () => {
     const provider = kubernetesProvider({
       config: {
         kubeconfig,
@@ -111,7 +111,9 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
       return apps[0]?.state === "ready" ? true : undefined;
     });
     const reached = await until("the environment reaching the zone's service", async () => {
-      const r = await sh(env.envId, `"$(/bin/sh /opt/hangar/lib/components.sh node)" -e "fetch('http://web.${fixed}.svc.cluster.local:8080/').then(r=>r.text()).then(t=>console.log(t.trim()))"`);
+      // A GET with bash alone: the image has no HTTP client, and the bundle carries no runtime to script one.
+      const host = `web.${fixed}.svc.cluster.local`;
+      const r = await sh(env.envId, `bash -c 'exec 3<>/dev/tcp/${host}/8080 && printf "GET / HTTP/1.0\\r\\nHost: ${host}\\r\\n\\r\\n" >&3 && tail -n 1 <&3'`);
       return r.stdout.trim() === "zone-ok" ? r.stdout.trim() : undefined;
     }, 60_000);
     expect(reached).toBe("zone-ok");
@@ -137,5 +139,5 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     const restoreLog = (await sh(resumed.envId, "cat /run/hangar/logs/restore.log")).stdout;
     expect(restoreLog).toContain("restored ~/notes");
     await alice("DELETE", `/v1/environments/${resumed.envId}`);
-  });
+  }, 900_000);
 });

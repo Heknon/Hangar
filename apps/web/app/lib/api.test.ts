@@ -1,12 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
-import { ApiError, createClient } from "./api.ts";
+import { describe, expect, it, mock } from "bun:test";
+import { ApiError, createClient, type Fetch } from "./api.ts";
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
 describe("API client", () => {
   it("sends the bearer token and validates the response", async () => {
-    const fetchImpl = vi.fn<typeof fetch>(async () => json(200, { id: "alice", admin: false, via: "session" }));
+    const fetchImpl = mock<Fetch>(async () => json(200, { id: "alice", admin: false, via: "session" }));
     const client = createClient({ fetch: fetchImpl, token: () => "s3cret" });
     await expect(client.me()).resolves.toEqual({ id: "alice", admin: false, via: "session" });
     const init = fetchImpl.mock.calls[0]![1]!;
@@ -46,7 +46,7 @@ describe("API client", () => {
   });
 
   it("calls onUnauthorized for an expired session, but not for a failed sign-in", async () => {
-    const onUnauthorized = vi.fn();
+    const onUnauthorized = mock();
     const client = createClient({
       fetch: async () => json(401, { error: { code: "unauthorized", message: "invalid credentials", retryable: false } }),
       onUnauthorized,

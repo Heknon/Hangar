@@ -98,6 +98,7 @@ export function discoverSkills(root: string, defaultName: string, source: string
   const found = existsSync(join(root, "SKILL.md"))
     ? [{ name: defaultName, dir: root }]
     : readdirSync(root, { withFileTypes: true })
+        .sort((a, b) => (a.name < b.name ? -1 : 1))
         .filter((entry) => entry.isDirectory() && entry.name !== ".git")
         .map((entry) => ({ name: entry.name, dir: join(root, entry.name) }));
   if (!found.length) throw invalid(source, "has no SKILL.md");

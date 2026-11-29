@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import type { Environment } from "@hangar/protocol";
 import { applyEvent, filtersFrom, hasFilters, listQuery, matchesFilters } from "./envlist.ts";
 

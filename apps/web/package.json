@@ -5,12 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:mock": "node dev/dev-mock.ts",
-    "mock-broker": "node dev/mock-broker.ts",
+    "dev:mock": "bun dev/dev-mock.ts",
+    "mock-broker": "bun dev/mock-broker.ts",
     "build": "tsc -p tsconfig.json && vite build",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run --config vitest.config.ts",
-    "dev:real": "node dev/dev-real.ts"
+    "test": "bun test --parallel",
+    "dev:real": "bun dev/dev-real.ts"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.0",
@@ -23,12 +23,13 @@
   },
   "devDependencies": {
     "@hangar/core": "workspace:*",
+    "@happy-dom/global-registrator": "20.14.6",
+    "@types/bun": "1.4.4",
     "@types/node": "^22.19.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "happy-dom": "^20.0.0",
     "typescript": "^5.9.3",
-    "vite": "^7.3.8",
-    "vitest": "^3.2.4"
+    "vite": "^7.3.8"
   }
 }

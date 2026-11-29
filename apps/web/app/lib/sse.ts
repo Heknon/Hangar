@@ -1,5 +1,5 @@
 import { Environment } from "@hangar/protocol";
-import { ApiError, errorFromResponse } from "./api.ts";
+import { ApiError, errorFromResponse, type Fetch } from "./api.ts";
 import { loadSession } from "./session.ts";
 
 export interface SseMessage {
@@ -80,7 +80,7 @@ export interface StreamOptions {
   signal: AbortSignal;
   onMessage: (message: SseMessage) => void;
   onOpen?: () => void;
-  fetch?: typeof fetch;
+  fetch?: Fetch;
   token?: string | undefined;
 }
 
@@ -115,7 +115,7 @@ export type WatchState = "connecting" | "live" | "retrying" | "closed";
 interface WatchOptions {
   signal: AbortSignal;
   onState?: (state: WatchState) => void;
-  fetch?: typeof fetch;
+  fetch?: Fetch;
 }
 
 /**

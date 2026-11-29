@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { tempDir, testBroker, testConfig, testDb, TOKENS } from "../testkit.ts";
@@ -94,7 +94,7 @@ describe("GET /metrics", () => {
     });
     try {
       const config = testConfig(tempDir(), { listen: { host: "127.0.0.1", port: apiPort }, telemetry: { metrics: { listen: { host: "127.0.0.1", port } } } });
-      await expect(startBroker(config, { db: testDb(), reaper: false })).rejects.toThrow(/EADDRINUSE/);
+      await expect(startBroker(config, { db: testDb(), reaper: false })).rejects.toMatchObject({ code: "EADDRINUSE" });
       // The API port was released: a broker can listen there now.
       const again = await startBroker({ ...config, telemetry: { ...config.telemetry, metrics: {} } }, { db: testDb(), reaper: false });
       await again.close();

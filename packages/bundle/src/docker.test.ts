@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import WebSocket from "ws";
 import type { BootstrapReport, MaterializedReport } from "@hangar/protocol";
 import { inProcessClient, waitForState } from "@hangar/provider-kit";
@@ -22,6 +22,8 @@ const packageRoot = join(import.meta.dirname, "..");
 // Built apart from packages/bundle/dist, which a developer's own environments may be using.
 const bundleOut = mkdtempSync(join(tmpdir(), "hangar-test-bundle-"));
 const bundleRoot = join(bundleOut, "opt", "hangar");
+/** The fake servers (TypeScript) run in containers on the Bun running these tests: the bundle carries no runtime for them. */
+const FIXTURE_RUNTIME = ["-v", `${realpathSync(process.execPath)}:/opt/fixture-bun:ro`, "--entrypoint", "/opt/fixture-bun"];
 const prefix = `hangar-test-bundle-${process.pid}`;
 const containers: string[] = [];
 const networks: string[] = [];
@@ -121,6 +123,8 @@ ${uv ? "COPY uv /usr/local/bin/uv\n" : "RUN pip install -q uv\n"}`,
   if (built.status !== 0) console.warn(`skipping the Artifactory Docker test: building ${PKG_IMAGE} failed:\n${built.stderr}`);
   return built.status === 0;
 }
+/** Built while the tests are collected: the Artifactory test runs only with it. */
+const pkgImageOk = dockerOk && pkgImage();
 
 const inputs = {
   envId: "env-e2e",
@@ -161,6 +165,19 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     rmSync(bundleOut, { recursive: true, force: true });
   });
 
+  it("boots whatever the image sets for its own Bun and Node, hands those back to hooks, and refuses an image without glibc", async () => {
+    // A preload that would stop boot, and BUN_BE_BUN, which would turn init into Bun itself.
+    const image = ["-e", "BUN_OPTIONS=--preload /nonexistent/preload.ts", "-e", "BUN_BE_BUN=1", "-e", "NODE_OPTIONS=--max-old-space-size=300"];
+    const name = runContainer(`${prefix}-image-env`, image);
+    writeInputs(name, { ...inputs, spec: { ...inputs.spec, postStartCommand: 'printf "%s|%s|%s|%s" "$BUN_OPTIONS" "$BUN_BE_BUN" "$NODE_OPTIONS" "${HANGAR_IMAGE_BUN_OPTIONS-none}" > ~/image-env' } });
+    const report = await waitForReport(name);
+    expect(report.state, JSON.stringify(report)).toBe("ready");
+    expect(docker(["exec", name, "cat", "/home/dev/image-env"])).toBe("--preload /nonexistent/preload.ts|1|--max-old-space-size=300|none");
+
+    const alpine = spawnSync("docker", ["run", "--rm", "-v", `${bundleRoot}:/opt/hangar:ro`, "mirror.gcr.io/library/alpine:3.20", "/opt/hangar/bin/hangar-zone", "help"], { encoding: "utf8" });
+    expect([alpine.status, alpine.stderr]).toEqual([126, expect.stringMatching(/this image has no glibc \(\/lib(64)?\/ld-linux/)]);
+  }, 120_000);
+
   it("bootstraps, serves the echo runtime, stops fast and skips postCreate on restart", async () => {
     const name = runContainer(`${prefix}-echo`);
     writeInputs(name, inputs);
@@ -185,7 +202,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(JSON.parse(docker(["exec", name, "cat", "/home/dev/.claude.json"])).mcpServers.tools.env.KEY).toBe("sk-e2e-secret");
     expect(docker(["exec", name, "stat", "-c", "%a %U", "/run/hangar/secrets/llm-key"])).toBe("400 dev");
     expect(docker(["exec", name, "cat", "/run/hangar/inputs.json"])).not.toContain("sk-e2e-secret");
-    // The agent's zone client starts though the image has no Node: on the bundle's (there is no bin/node).
+    // The agent's zone client starts though the image has no Node or Bun: the bundle's program is compiled.
     const zone = spawnSync("docker", ["exec", name, "/opt/hangar/bin/hangar-zone", "help"], { encoding: "utf8" });
     expect([zone.status, zone.stdout]).toEqual([0, expect.stringContaining("usage: hangar-zone")]);
 
@@ -292,7 +309,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       "-v", `${bundleRoot}:/opt/hangar:ro`,
       "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`,
       "-v", `${certs}:/certs:ro`,
-      "--entrypoint", "/opt/hangar/components/node/bin/node", SCM, "/opt/hangar-fixtures/forge/fake-forge.ts",
+      ...FIXTURE_RUNTIME, SCM, "/opt/hangar-fixtures/forge/fake-forge.ts",
     ]);
     for (let i = 0; !docker(["logs", forge]).includes("fake forge ready"); i++) {
       if (i > 100) throw new Error(`the fake forge did not start:\n${docker(["logs", forge])}`);
@@ -329,8 +346,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(spawnSync("docker", ["exec", name, "grep", "-rlE", "gho-forge-test|glo-forge-test", "/home/dev", "/workspaces", "/etc"]).stdout.toString()).toBe("");
   }, 180_000);
 
-  it("configures pip, uv, npm and apt for the fake Artifactory, finds packages elsewhere, and limits sudo by policy", async (context) => {
-    if (!pkgImage()) return context.skip();
+  it.skipIf(!pkgImageOk)("configures pip, uv, npm and apt for the fake Artifactory, finds packages elsewhere, and limits sudo by policy", async () => {
     const network = `${prefix}-artifactory`;
     networks.push(network);
     docker(["network", "create", network]);
@@ -342,7 +358,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     docker([
       "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test", "--network-alias", "hangar.test",
       "-v", `${bundleRoot}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certs}:/certs:ro`,
-      "--entrypoint", "/opt/hangar/components/node/bin/node", IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
+      ...FIXTURE_RUNTIME, IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
     ]);
     for (let i = 0; !docker(["logs", server]).includes("fake artifactory ready"); i++) {
       if (i > 100) throw new Error(`the fake Artifactory did not start:\n${docker(["logs", server])}`);
@@ -450,7 +466,7 @@ artifactory:
     docker([
       "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test",
       "-v", `${bundleRoot}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certificates(["artifactory.test"])}:/certs:ro`,
-      "--entrypoint", "/opt/hangar/components/node/bin/node", IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
+      ...FIXTURE_RUNTIME, IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
     ]);
     for (let i = 0; !docker(["logs", server]).includes("fake artifactory ready"); i++) {
       if (i > 100) throw new Error(`the fake Artifactory did not start:\n${docker(["logs", server])}`);

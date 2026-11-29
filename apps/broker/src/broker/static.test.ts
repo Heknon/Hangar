@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "bun:test";
 import { rawRequest, tempDir, testBroker } from "../testkit.ts";
 import { CONSOLE_CSP } from "./static.ts";
 

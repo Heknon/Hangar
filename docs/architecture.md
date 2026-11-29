@@ -18,10 +18,12 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | `packages/core` | JSONC parsing, the four-layer resolver, `specHash`, policy checks, secret resolution. |
 | `packages/provider-kit` | CLI and HTTP transports, provider clients, the conformance suite. |
 | `packages/telemetry` | The one logger, the scrubber that decides what leaves (secrets and personal data), tracing, metrics, and the leak-test fixtures. See [Observability](#observability). |
-| `packages/bundle` | What runs inside an environment: `hangar-init`, bootstrap, the materializer, runtime manifests, and the bundle build. |
+| `packages/bundle` | What runs inside an environment: `hangar-init`, bootstrap, the materializer, runtime manifests, and the bundle build (which compiles them into one program). |
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
 | `apps/broker` | The Hangar API, accounts, template catalog, user-defined providers, policy, audit log, idle reaper, the gateway, and serving the web console. |
-| `apps/cli` | The `hangar` command, including `mirror` and `import`. |
+| `apps/cli` | The `hangar` command, including `mirror` and `import`, and its build into one executable per platform. |
+
+Everything runs on Bun (see [Runtime](#runtime-bun)).
 
 ## Resolution
 
@@ -42,9 +44,13 @@ entrypoint, as root when the backend allows it.
 
 ```
 /opt/hangar/
-  bin/hangar-init       POSIX sh: runs lib/init.mjs on the bundle's Node, else the image's (>= 22.18)
-  bin/hangar-pkg, bin/git-credential-hangar
-  lib/*.mjs             bundled init, bootstrap and materializer
+  bin/hangar-init       POSIX sh: runs `lib/hangar init`, staying in front of it as PID 1 to reap and forward signals
+  bin/hangar-pkg, bin/hangar-zone   POSIX sh: `lib/hangar pkg`, `lib/hangar zone`
+  bin/git-credential-hangar         POSIX sh
+  lib/hangar            POSIX sh: runs platform/linux-<x64|arm64>/hangar for this machine (uname -m), after
+                        checking for glibc's loader and moving BUN_OPTIONS, BUN_BE_BUN and NODE_OPTIONS aside
+  platform/<p>/hangar   init, bootstrap, the materializer, hangar-pkg, hangar-zone and the echo runtime,
+                        compiled with bun build --compile: no Node or Bun in the image (about 105 MB each)
   lib/components.sh     detects components in the image and copies the missing ones (below)
   runtimes/<name>/runtime.json   RuntimeManifest, plus that runtime's files
   tools/bin/            gh and glab (image builds)
@@ -52,11 +58,22 @@ entrypoint, as root when the backend allows it.
   components/<name>/    node, t3, claude-code, codex, opencode, python, uv
 ```
 
-**Core and components.** The core (a few MB) is what every environment needs. Everything else is a
-component: Node, T3 Code's self-contained linux-x64 server, each agent CLI (npm installs, one directory
+**Core and components.** The core (the program, about 105 MB, plus a few MB) is what every environment
+needs. The program reads no `.env` or `bunfig.toml` from where it runs, and lib/hangar starts it without
+the image's `BUN_OPTIONS`, `BUN_BE_BUN` and `NODE_OPTIONS` (a preload, or Bun itself instead of init), which
+it hands back as `HANGAR_IMAGE_<name>` for the program to put back for the hooks, runtimes and shells it
+starts. x64 is Bun's baseline build, so CPUs without AVX2 run it. The program needs glibc 2.17 or later
+(`libc`, `libpthread`, `libdl`, `libm`); lib/hangar says so when the loader is missing (musl images, such
+as Alpine, are not supported yet). The bundle tree (`bundleDir`) carries both programs; the bundle image is
+one image per platform under one tag (linux/amd64 and linux/arm64, built with `docker buildx`; a Docker
+without buildx or the containerd image store builds its own platform's, and `--platform` picks one), each
+with its own program only, so Kubernetes and Docker's volume copy one program, and nothing asks `uname` while
+copying (it lies under emulation). The components are linux-x64 builds, so the arm64 image carries the
+core alone (no components, no gh or glab) and an arm64 environment takes its tools from its image; the arm64
+image has been built and inspected but not run on arm64 hardware. Everything else is a component: Node (for the agent CLIs), T3 Code's self-contained linux-x64 server, each agent CLI (npm installs, one directory
 each), CPython (python-build-standalone `install_only`, with `python`, `pip` and `venv`) and uv (static
 musl). All are on by default and recorded in `manifest.json` with the core's and each component's size.
-`--agents` narrows the agents, `--no-agents` drops them, `--no-python` drops python and uv. T3 Code
+`--agents` narrows the agents, `--no-agents` drops them and Node with them, `--no-python` drops python and uv. T3 Code
 comes from one of three sources, recorded with the archive's sha256: `--t3-archive <t3-<v>-linux-x64.tar.gz>`
 (a prebuilt archive, e.g. an air-gapped mirror; checked against a `SHA256SUMS` beside it when there is
 one), `--t3-from <checkout>` (runs that checkout's own `build-cli-archive.ts`), or `--t3 <npm range>`
@@ -64,13 +81,14 @@ one), `--t3-from <checkout>` (runs that checkout's own `build-cli-archive.ts`), 
 runtime out; the broker's `runtimes` must then not list it.
 
 **Image first, bundle as fallback.** A plain `debian:bookworm-slim` must work, but an image built with
-everything it needs should not get a second copy of it. An environment needs node (init runs on it),
-python and uv always. A runtime's components ship only when it is requested: t3 with t3-server, the
-agent CLIs with the agents runtime (which t3-server requires), narrowed by `customizations.hangar.agents`.
+everything it needs should not get a second copy of it. An environment needs python and uv always.
+A runtime's components ship only when it is requested: t3 with t3-server, the agent CLIs with the agents
+runtime (which t3-server requires), narrowed by `customizations.hangar.agents`, and node with any agent
+CLI (they run on it). Hangar's own program needs none of them.
 Kubernetes copies nothing else into the pod (requested runtimes are part of the pod shape, so a warm pool
 serves one runtime set); Docker hides the rest of the mounted bundle behind empty mounts. Bootstrap's `components` step runs `components.sh detect` as `remoteUser`, with the login
 shell's PATH added to the container's and the bundle's own dirs left out, and takes the image's copy when
-its `--version` fits the component's range: node `>=22.18` (init is built for node22), python `>=3.10`,
+its `--version` fits the component's range: node `>=22.18`, python `>=3.10`,
 t3 the runtime request's version or else the bundle's, anything else at any version. Otherwise it takes
 the bundle's. The choice per component (`source: image | bundle | missing`, version, path) is in
 bootstrap.json's `components`, which `hangar-pkg doctor` prints. PATH is the image's own dirs first, then the bundle bins it lacks, then
@@ -408,7 +426,7 @@ where the test can run a command inside, a `postStartCommand` records what user 
 working directory, writability, the variables) and every item is compared, the variables also against a
 login shell started as the user from an empty environment and against the echo runtime's
 `/proc/<pid>/environ`, after create and again after a pause and resume, with `uname -m` against the
-reported architecture. `pnpm check` runs it on memory (from
+reported architecture. `bun run check` runs it on memory (from
 outside), docker and ssh with the real bundle; the k3s real-cluster test runs it on kubernetes, as root and
 restricted (uid 1000 with no passwd entry).
 
@@ -895,3 +913,71 @@ removed from its action and result. The OTLP sink sends only to its endpoint, wi
 `OTEL_EXPORTER_OTLP_*` settings (headers, certificates) the collector uses. The HTTP sink sends in order,
 retries with backoff, and holds at most 1000 entries, dropping the oldest; what is still queued five seconds
 into shutdown is dropped too; both are counted in `hangar_audit_dropped_total`.
+
+## Runtime: Bun
+
+Everything runs on Bun, pinned in `package.json` (`packageManager`, `engines`) and `.bun-version`: 1.4.4.
+Bun 1.2 cannot run the gateway, because a `node:http` server's upgrade socket never delivers what it writes.
+
+- **Install and workspaces.** `bun install` reads the workspaces from the root `package.json`; `bun.lock` is
+  the text lockfile. Packages are TypeScript sources run as they are; only the shipped programs are built.
+- **Tests.** `bun test`: the unit tests with `--parallel` (a worker process per core, each file in a fresh
+  global and module registry), the console's in happy-dom (`apps/web/bunfig.toml` preloads its GlobalRegistrator), then `test/`. Bun differs
+  from Node and vitest in ways the code and tests now allow for: `readdir` returns names in the
+  filesystem's order (listings whose order shows are sorted); writing to a child's stdin after it exited
+  raises EPIPE on the stream (the CLI client and the DevPod worker ignore it, the exit code says what
+  happened); a Node version reported by Bun is Bun's (the bundle pins the Node it carries); and
+  `toMatchObject` writes its asymmetric matchers into the object it checks.
+- **Request scope.** The privacy filtering (Observability) depends on `AsyncLocalStorage` carrying through
+  awaits, timers, streams, `node:http` handlers and the OpenTelemetry SDK. On Bun the leak test passes, and
+  each of its eleven mutation checks (a name, a scope or a registration left out) fails it; the trace test
+  and the lease tests, which fence on `AsyncLocalStorage`, pass too.
+- **Compiled programs.** `bun build --compile` makes the bundle's program (linux x64 and arm64) and the
+  `hangar` CLI (`bun run build:binaries`: linux x64 and arm64, macOS x64 and arm64, Windows x64), all from
+  one machine; each is 90 to 116 MB, and Bun fetches each target's runtime once (offline, point
+  `--compile-executable-path` at one). Neither reads a `.env` or `bunfig.toml` from where it runs.
+  `BUN_OPTIONS` in the environment reaches a compiled program's `execArgv`, not its arguments (Bun 1.2
+  passed it into `process.argv`); lib/hangar keeps an image's out of the bundle's program (above).
+- **Running from source.** `bun <script>` reads a `.env` and runs the preloads of a `bunfig.toml` in the
+  directory it starts in. The documented commands pass `--no-env-file --config=/dev/null` (`NUL` on
+  Windows). For a provider the broker or the CLI starts (`isolatedCommand`): if the command is bun by name
+  (`bun`, `bun.exe` or `bun-<version>`, in any case), Hangar adds whichever of the two is missing among
+  bun's own leading options (`bun x` excepted, which takes none). If the command is a script whose `#!`
+  line runs bun (a path, or found on PATH, never in the working directory), Hangar runs it as that bun (by
+  the line's path, or on PATH for `env`, as the line would; so the compiled CLI uses the bun on PATH too)
+  with the two options and the line's own, then the script. Anything else (env or sh wrappers, other
+  interpreters, compiled programs) runs unchanged and is not covered. Configure the broker with its config
+  file and its environment, never a `.env` beside it. The compiled CLI reads neither.
+- **Version.** Every entry point, and the tests' preload, starts with `@hangar/core/require-bun`, which stops
+  with "Hangar needs Bun >=1.4.4, and this is …" on anything older (or on Node).
+- **Terminals.** `Bun.Terminal` gives a PTY of a given size, resizes it, and passes the shell's exit status
+  back, but does not make the PTY the child's controlling terminal: without one the shell has no job
+  control and Ctrl-C does not reach the foreground job. `hangar shell` (phase 2) starts the shell through
+  `setsid -c` (util-linux and busybox both take `-c`; busybox has no `--ctty`), so no native PTY add-on is
+  needed;
+  `packages/bundle/src/terminal.test.ts` holds both facts.
+
+**On Vercel's Bun runtime** (the hosted broker, next.md sections 11 and 16), what the broker does today that
+a function cannot, none of it built yet:
+
+- It listens: `hangar-broker serve` calls `listen` on the API port, and on a second port for `/metrics`. A
+  function is handed requests, so it needs an entry that passes them to the broker's request handler
+  (`createBrokerHandler`), and metrics go by OTLP push, not a scrape port.
+- It runs background loops on timers in the process: the reaper, recovery, forge token refresh
+  (`server.ts`), the metrics gauge refresh, and the gateway's activity flush. A function does not run
+  between requests, so these need the external ticks of next.md section 11 (`POST /internal/tick/<job>`
+  from Vercel Cron), which do not exist yet.
+- Event streams (`/v1/environments/{id}/events`, the list's stream) are responses that stay open while the
+  client watches; on a function they end at its maximum duration, and the console has to reconnect.
+- The gateway proxies WebSockets through `node:http`'s `upgrade` event, writing to the raw socket and piping
+  it to the runtime. Whether a Vercel function exposes that socket is unverified; the gateway is stateless,
+  so it can run as its own process anywhere (`hangar-broker gateway`).
+- CLI providers are child processes (`docker`, `ssh`, a provider's own executable). A function can reach
+  HTTP providers and the in-process kubernetes provider only.
+- It writes to `dataDir`: the encryption key file (unless `HANGAR_ENCRYPTION_KEY` is set), the filesystem
+  snapshot store, and the default audit file. A function has only an ephemeral `/tmp`, so it needs the key
+  in the environment, the S3 snapshot store, and an audit sink that is not a file.
+- State held in memory (login rate limits, caches) differs between instances; next.md section 11 moves it
+  to Postgres (phase 4).
+- Spans are exported in batches after the request that made them; a function frozen after its response
+  loses them unless the export is flushed before it returns.

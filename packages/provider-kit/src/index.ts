@@ -1,4 +1,5 @@
 export * from "./cli.ts";
+export * from "./bun-command.ts";
 export * from "./client.ts";
 export * from "./conformance.ts";
 export * from "./http.ts";

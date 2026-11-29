@@ -1,7 +1,7 @@
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { inProcessClient } from "@hangar/provider-kit";
 import { ARCH_RETRY_MS, configFromArgs, createArgs, dockerProvider, inspectEvents, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
 import { silentLogger } from "@hangar/telemetry";
@@ -131,7 +131,7 @@ describe("createArgs", () => {
       createArgs({ ...base, spec, runtimes, bundleComponents: all })
         .filter((arg) => arg.startsWith("type=tmpfs,dst=/opt/hangar/components/"))
         .map((arg) => arg.split("/").at(-1)!.split(",")[0]);
-    expect(hidden([{ name: "echo" }])).toEqual(["t3", "claude-code", "codex", "opencode"]);
+    expect(hidden([{ name: "echo" }])).toEqual(["node", "t3", "claude-code", "codex", "opencode"]);
     expect(hidden([{ name: "t3-server" }])).toEqual([]);
     expect(createArgs({ ...base, spec }).join(" ")).not.toContain("components/");
   });

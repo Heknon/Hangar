@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import type { ProviderClient } from "@hangar/provider-kit";
 import { directBackend, localOwner } from "../backend.ts";
 import { cli, tempDir } from "../test-helpers.ts";

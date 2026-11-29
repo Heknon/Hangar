@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import type { Environment, ProblemCode } from "@hangar/protocol";
 import { HangarError } from "@hangar/protocol";
 import { inProcessClient, problem, type ProviderClient } from "@hangar/provider-kit";

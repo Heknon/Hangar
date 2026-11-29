@@ -1,15 +1,16 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, mock, setSystemTime } from "bun:test";
 import type { Environment, PauseState } from "@hangar/protocol";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const snapshots = vi.fn(async () => []);
-const zones = vi.fn(async () => []);
-vi.mock("../lib/api.ts", async (actual) => {
-  const real = await actual<typeof import("../lib/api.ts")>();
+const snapshots = mock(async () => []);
+const zones = mock(async () => []);
+const realApi = { ...(await import("../lib/api.ts")) };
+mock.module("../lib/api.ts", () => {
+  const real = realApi;
   return { ...real, api: { ...real.api, environments: { ...real.api.environments, snapshots: () => snapshots() }, zones: { ...real.api.zones, list: () => zones() } } };
 });
 const { SnapshotsSection } = await import("../components/Snapshots.tsx");
@@ -54,12 +55,12 @@ describe("the drawer", () => {
   });
 
   it("counts an archive's wait once it is long enough to wonder", () => {
-    vi.useFakeTimers({ now: Date.parse(archive.since) + 2000 });
+    setSystemTime(Date.parse(archive.since) + 2000);
     const archiving = env({ state: "pausing", phase: "archiving", pause: archive });
     expect(text(<PausedCallout env={archiving} pause={archive} now={NOW} />)).toBe(`Taking a snapshot. The disk is deleted once it is saved. ${archive.notes[0]!.text}`);
-    vi.setSystemTime(Date.parse(archive.since) + 42_000);
+    setSystemTime(Date.parse(archive.since) + 42_000);
     expect(text(<PausedCallout env={archiving} pause={archive} now={NOW} />)).toContain("The disk is deleted once it is saved. 42 s so far.");
-    vi.useRealTimers();
+    setSystemTime();
   });
 
   it("asks to delete an archived environment in its own terms: no disk, a snapshot that stays", () => {

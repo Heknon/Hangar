@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import { ArtifactoryPolicy, type ArtifactoryRepository, type ArtifactoryView, type EnvironmentCredentials, type Environment, type SpecPreviewResponse, type VerbRequest } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";

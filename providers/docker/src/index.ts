@@ -503,7 +503,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     if (config.bundleDir) {
       let components: string[] = [];
       try {
-        components = readdirSync(join(config.bundleDir, "components"));
+        components = readdirSync(join(config.bundleDir, "components")).sort();
       } catch {
         // an older bundle without components
       }
