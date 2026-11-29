@@ -1,6 +1,7 @@
 import { HangarError, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
 import { parseDuration } from "@hangar/core";
 import { probe, type Db, type Queryable } from "./db.ts";
+import { heldLease, leaseLost } from "./lease.ts";
 import { migrate } from "./migrations.ts";
 import type { SecretBox } from "./secretbox.ts";
 
@@ -441,6 +442,26 @@ export class Store {
     if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / HANGAR_ENCRYPTION_KEY)");
   }
 
+  /**
+   * A lifecycle write to one environment's row. Made by work holding that environment's lease, it applies
+   * only while the lease is still that work's (`and lease_token = …`); if it is not (another holder took
+   * it over), nothing is written and the work stops with a retryable conflict. Outside a lease, as it is.
+   * `sql` ends with its `where env_id = $1` clause.
+   */
+  async #updateEnv(envId: string, sql: string, params: unknown[]): Promise<void> {
+    const lease = heldLease(envId);
+    if (!lease) {
+      await this.db.query(sql, params);
+      return;
+    }
+    if (lease.lost) throw leaseLost(envId);
+    const { rows } = await this.db.query(`${sql} and lease_token = $${params.length + 1} returning env_id`, [...params, lease.token]);
+    if (!rows.length) {
+      lease.lost = true;
+      throw leaseLost(envId);
+    }
+  }
+
   async #one(sql: string, params: unknown[], q: Queryable = this.db): Promise<Raw | undefined> {
     return (await q.query(sql, params)).rows[0];
   }
@@ -586,13 +607,37 @@ export class Store {
   /** `keepToken`: the environment credential outlives the delete, for the snapshot it uploads as it shuts down. */
   async markDeleted(envId: string, by: string, reason: DeletedReason, at: string, options: { keepToken?: boolean } = {}): Promise<void> {
     const keep = reason === "gone";
-    await this.db.query(
+    await this.#updateEnv(
+      envId,
       `update environments set state = 'deleted', desired_state = 'deleted'${options.keepToken ? "" : ", env_token_hash = null"},
          deleted_at = ${keep ? "coalesce(deleted_at, $4)" : "$4"}, deleted_by = ${keep ? "coalesce(deleted_by, $2)" : "$2"},
          deleted_reason = ${keep ? "coalesce(deleted_reason, $3)" : "$3"}
        where env_id = $1`,
       [envId, by, reason, at],
     );
+  }
+
+  /**
+   * What a look at the provider saw (a GET, the list, an event stream), written only if it still applies:
+   * the row is still in the state the look started from, no other lifecycle change holds the lease (the
+   * looker's own does not count), and for `deleted` no archive is in progress or done (an archive deletes
+   * on the provider on purpose). False when it did not apply. `leaseAt` stands in for the database's clock
+   * where a test drives it.
+   */
+  async observeState(envId: string, observed: State, next: State, at: string, leaseAt?: string): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `update environments set state = $3,
+         desired_state = case when $3 = 'deleted' then 'deleted' else desired_state end,
+         deleted_at = case when $3 = 'deleted' then coalesce(deleted_at, $4::timestamptz) else deleted_at end,
+         deleted_by = case when $3 = 'deleted' then coalesce(deleted_by, 'system') else deleted_by end,
+         deleted_reason = case when $3 = 'deleted' then coalesce(deleted_reason, 'gone') else deleted_reason end
+       where env_id = $1 and state = $2
+         and (lease_until is null or lease_until <= coalesce($5::timestamptz, now()) or lease_token = $6)
+         and ($3 <> 'deleted' or (pause->'archive' is null and pause->'archived' is null))
+       returning env_id`,
+      [envId, observed, next, at, leaseAt ?? null, heldLease(envId)?.token ?? null],
+    );
+    return rows.length > 0;
   }
 
   /** The owner's environments that are not deleted. */
@@ -629,16 +674,16 @@ export class Store {
   }
 
   async setState(envId: string, state: State): Promise<void> {
-    await this.db.query("update environments set state = $2 where env_id = $1", [envId, state]);
+    await this.#updateEnv(envId, "update environments set state = $2 where env_id = $1", [envId, state]);
   }
 
   /** The level an environment paused at, and when the reaper next looks at it; undefined clears both (a resume). */
   async setUseRepoConfig(envId: string, use: boolean): Promise<void> {
-    await this.db.query("update environments set use_repo_config = $2 where env_id = $1", [envId, use]);
+    await this.#updateEnv(envId, "update environments set use_repo_config = $2 where env_id = $1", [envId, use]);
   }
 
   async setPause(envId: string, pause: PauseRecord | undefined, escalateAt: string | undefined): Promise<void> {
-    await this.db.query("update environments set pause = $2, escalate_at = $3 where env_id = $1", [envId, pause === undefined ? null : jsonb(pause), escalateAt ?? null]);
+    await this.#updateEnv(envId, "update environments set pause = $2, escalate_at = $3 where env_id = $1", [envId, pause === undefined ? null : jsonb(pause), escalateAt ?? null]);
   }
 
   /**
@@ -691,12 +736,12 @@ export class Store {
   }
 
   async setDesired(envId: string, desired: DesiredState): Promise<void> {
-    await this.db.query("update environments set desired_state = $2 where env_id = $1", [envId, desired]);
+    await this.#updateEnv(envId, "update environments set desired_state = $2 where env_id = $1", [envId, desired]);
   }
 
   /** A create or start is waiting for the environment to be ready. */
   async awaitReady(envId: string, start: ReadyWait["start"], since: string): Promise<void> {
-    await this.db.query("update environments set ready_wait = $2 where env_id = $1", [envId, jsonb({ since, start })]);
+    await this.#updateEnv(envId, "update environments set ready_wait = $2 where env_id = $1", [envId, jsonb({ since, start })]);
   }
 
   /** Forget waits that began before `before` (the reaper). */
@@ -711,7 +756,7 @@ export class Store {
   }
 
   async setRecovery(envId: string, recovery: RecoveryRecord | undefined): Promise<void> {
-    await this.db.query("update environments set recovery = $2 where env_id = $1", [envId, recovery === undefined ? null : jsonb(recovery)]);
+    await this.#updateEnv(envId, "update environments set recovery = $2 where env_id = $1", [envId, recovery === undefined ? null : jsonb(recovery)]);
   }
 
   async touch(envIds: readonly string[], at: string): Promise<void> {
@@ -1084,7 +1129,7 @@ export class Store {
   // Environment credentials
 
   async setEnvToken(envId: string, tokenHash: string | undefined): Promise<void> {
-    await this.db.query("update environments set env_token_hash = $2 where env_id = $1", [envId, tokenHash ?? null]);
+    await this.#updateEnv(envId, "update environments set env_token_hash = $2 where env_id = $1", [envId, tokenHash ?? null]);
   }
 
   /** `includeDeleted`: a snapshot taken while a deleted environment shut down still arrives after the row says deleted. */
@@ -1094,7 +1139,7 @@ export class Store {
   }
 
   async setRestoreFrom(envId: string, snapshotId: string | undefined): Promise<void> {
-    await this.db.query("update environments set restore_from = $2 where env_id = $1", [envId, snapshotId ?? null]);
+    await this.#updateEnv(envId, "update environments set restore_from = $2 where env_id = $1", [envId, snapshotId ?? null]);
   }
 
   async insertSnapshot(row: SnapshotRow): Promise<void> {

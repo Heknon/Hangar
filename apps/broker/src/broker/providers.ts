@@ -11,6 +11,7 @@ import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { testCluster } from "./provider-test.ts";
 import type { EnvRow, ProviderRow, ProviderScope, ProviderSettingsRow, Store } from "./store.ts";
+import { assertLeaseHeld } from "./lease.ts";
 
 export interface ResolvedProvider {
   scope: ProviderScope;
@@ -187,11 +188,28 @@ export class Providers {
     if (row.providerScope === "shared") {
       const client = this.shared[row.provider];
       if (!client) throw new HangarError("backend_unavailable", `provider ${row.provider} is no longer configured`);
-      return client;
+      return this.#guarded(client);
     }
     const own = this.#enabled ? await this.#store.getProvider(row.providerOwner, row.provider) : undefined;
     if (!own) throw new HangarError("backend_unavailable", `provider ${row.providerOwner}/${row.provider} no longer exists`);
-    return this.#instance(own);
+    return this.#guarded(this.#instance(own));
+  }
+
+  /** Per client, one that first checks the calling work still holds its lifecycle lease (one per client, so caches keyed by client hold). */
+  readonly #guards = new WeakMap<ProviderClient, ProviderClient>();
+  #guarded(client: ProviderClient): ProviderClient {
+    let guarded = this.#guards.get(client);
+    if (!guarded) {
+      guarded = {
+        description: client.description,
+        call: ((verb, request) => {
+          assertLeaseHeld();
+          return client.call(verb, request);
+        }) as ProviderClient["call"],
+      };
+      this.#guards.set(client, guarded);
+    }
+    return guarded;
   }
 
   /** The provider's capabilities, cached briefly: the builder previews on every edit, and every view shows its pause levels. */

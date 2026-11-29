@@ -27,23 +27,32 @@ async function setup() {
   const memory = memoryProvider({ readyAfterMs: 0, now: () => now });
   const provider = spyClient(inProcessClient(memory));
   const call = provider.call;
-  /** Verbs held at their provider call until released: `hold("resume")` returns the release, and resolves `entered` when the call comes. */
-  const held = new Map<string, { entered: () => void; go: Promise<void> }>();
+  /**
+   * The next call of a verb, held until released: `hold("resume")` holds it before the provider acts, and
+   * `hold("status", "after")` after it answered, so the answer comes back late (as a slow GET's would).
+   */
+  const held = new Map<string, { entered: () => void; go: Promise<void>; after: boolean }>();
   provider.call = async (verb, request) => {
     const gate = held.get(verb);
-    if (gate) {
-      held.delete(verb);
+    if (!gate) return call(verb, request);
+    held.delete(verb);
+    if (gate.after) {
+      const answer = await call(verb, request).then((value) => ({ value }), (error: unknown) => ({ error }));
       gate.entered();
       await gate.go;
+      if ("error" in answer) throw answer.error;
+      return answer.value;
     }
+    gate.entered();
+    await gate.go;
     return call(verb, request);
   };
-  const hold = (verb: string) => {
+  const hold = (verb: string, when: "before" | "after" = "before") => {
     let release = () => {};
     let entered = () => {};
     const go = new Promise<void>((resolve) => (release = resolve));
     const arrived = new Promise<void>((resolve) => (entered = resolve));
-    held.set(verb, { entered, go });
+    held.set(verb, { entered, go, after: when === "after" });
     return { release, arrived };
   };
   const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" } });
@@ -58,7 +67,17 @@ async function setup() {
     await memory.pause({ envId: env.envId } as never);
     return env;
   };
-  return { ...broker, alice, create, crashed, hold, calls, memory, advance: (ms: number) => (now += ms) };
+  /** What the bundle does as the environment pauses: upload a snapshot with its own credential. */
+  const snapshot = async (envId: string) => {
+    const token = [...provider.calls].reverse().find((c) => c.verb === "create" && (c.request as { envId?: string }).envId === undefined)!;
+    const response = await fetch(`${broker.url}/v1/environment/snapshot?reason=pause`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${(token.request as { hangar: { token: string } }).hangar.token}`, "content-type": "application/gzip" },
+      body: new Uint8Array(Buffer.from(envId)),
+    });
+    expect(response.status).toBe(201);
+  };
+  return { ...broker, alice, create, crashed, hold, calls, memory, snapshot, now: () => now, advance: (ms: number) => (now += ms) };
 }
 
 describe("the lifecycle lease", () => {
@@ -177,4 +196,74 @@ describe("the lifecycle lease", () => {
     expect((await userPause).status).toBe(202);
     expect(t.calls("resume", pausing.envId)).toHaveLength(0);
   });
+
+  it("never marks an environment deleted from a look that started before an archive deleted it on purpose (E1)", async () => {
+    const t = await setup();
+    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
+    t.advance(2 * HOUR);
+    // A GET reads the row (paused at stop) and asks the provider; its answer comes after the archive ran.
+    const look = t.hold("status");
+    const getting = t.alice<Environment>("GET", `/v1/environments/${env.envId}`);
+    await look.arrived;
+    await t.snapshot(env.envId);
+    await t.broker.reap();
+    await t.broker.reap();
+    expect(t.calls("delete", env.envId)).toHaveLength(1);
+    look.release();
+    // Its status says not_found (the archive deleted it); that is the archive, not the environment going away.
+    expect((await getting).status).toBe(200);
+    const row = (await t.broker.store.getEnv(env.envId))!;
+    expect([row.state, row.pause?.archived !== undefined]).toEqual(["paused", true]);
+  });
+
+  it("writes nothing a slow look saw once recovery has restarted the environment meanwhile", async () => {
+    const t = await setup();
+    const env = await t.crashed();
+    const store = t.broker.store;
+    // A GET reads the row and asks the provider, which says paused (it crashed); the answer comes back late.
+    const look = t.hold("status", "after");
+    const getting = t.alice<Environment>("GET", `/v1/environments/${env.envId}`);
+    await look.arrived;
+    // Meanwhile recovery restarts it.
+    expect(await t.broker.recover()).toEqual([env.envId]);
+    const restarted = (await store.getEnv(env.envId))!.state;
+    expect(restarted).not.toBe("paused");
+    look.release();
+    await getting;
+    // The GET's paused is from before the restart: it does not overwrite what recovery wrote.
+    expect((await store.getEnv(env.envId))!.state).toBe(restarted);
+
+    // Directly: a look from a state the row has left does not apply, nor one while someone else holds the lease.
+    const at = new Date(t.now()).toISOString();
+    expect(await store.observeState(env.envId, "failed", "paused", at, at)).toBe(false);
+    await store.acquireLease(env.envId, "someone", LEASE_MS, at);
+    expect(await store.observeState(env.envId, restarted, "paused", at, at)).toBe(false);
+    expect((await store.getEnv(env.envId))!.state).toBe(restarted);
+  });
+
+  it("stops a holder that lost its lease: its late writes do not apply, and it answers a retryable conflict (E2)", async () => {
+    const t = await setup();
+    const env = await t.create();
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
+    const store = t.broker.store;
+    // The resume is held past its lease, and cannot renew it (as a broker cut off from the database).
+    const renew = store.renewLease.bind(store);
+    store.renewLease = async () => false;
+    const slow = t.hold("resume");
+    const resuming = t.alice<{ error?: { code: string; retryable: boolean } }>("POST", `/v1/environments/${env.envId}:resume`, {});
+    await slow.arrived;
+    t.advance(2 * LEASE_MS);
+    // Another holder takes the expired lease over.
+    expect(await store.acquireLease(env.envId, "next-holder", 60_000, new Date(t.now()).toISOString())).toBeDefined();
+    slow.release();
+    const answer = await resuming;
+    expect([answer.status, answer.body.error?.code, answer.body.error?.retryable]).toEqual([409, "conflict", true]);
+    // None of its writes applied: still paused, its pause record kept; the new holder still holds.
+    const row = (await store.getEnv(env.envId))!;
+    expect([row.desiredState, row.pause?.level]).toEqual(["paused", "stop"]);
+    expect(await store.leaseHolder(env.envId)).toBe("next-holder");
+    store.renewLease = renew;
+  });
 });
+

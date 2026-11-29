@@ -77,6 +77,7 @@ import { postgresDb, tracedDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
 import { ldapBackend, type PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
+import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
@@ -260,8 +261,12 @@ function withoutRepoCredentials<S extends { customizations: { hangar: { repo?: {
 
 /** How long the lifecycle lease lasts unless its holder renews it (every third of it, while it works). */
 const LEASE_MS = 2 * 60_000;
-/** The longest a holder renews its lease: work past this (a provider call that never answers) is a dead holder's. */
-const LEASE_DEADLINE_MS = 15 * 60_000;
+/**
+ * The longest a holder renews its lease. Sized to the longest chain of provider calls a holder makes,
+ * recovery's status, pause and resume, at the CLI client's 10 minutes each, with room to spare: work past
+ * this is a dead holder's, and its lease is lost (`#withLease`).
+ */
+const LEASE_DEADLINE_MS = 40 * 60_000;
 /** How long an archive keeps trying a delete its provider keeps failing before it keeps the disk instead. */
 const ARCHIVE_DELETE_GIVE_UP_MS = 15 * 60_000;
 
@@ -1871,6 +1876,11 @@ export class Broker {
     return row.pause?.archive && status?.state === "deleted" ? { state: "paused" } : status;
   }
 
+  /**
+   * What a look at the provider saw. Written only if it still applies (`store.observeState`): the row is in
+   * the state this look read, no lifecycle change holds the lease meanwhile (unless this look is that
+   * change's own), and an archive's own delete is never a deletion.
+   */
   async #observe(row: EnvRow, state: State): Promise<void> {
     // The create or start that is waiting is in the row, so whichever replica sees it ready records it, once.
     if (row.readyWait && (state === "ready" || state === "failed" || state === "deleted")) {
@@ -1880,9 +1890,8 @@ export class Broker {
     }
     if (state === row.state) return;
     // Whoever looks (a GET, a list, the reaper), an archive's own delete is not the environment going away.
-    if (state === "deleted" && row.pause?.archive) return;
-    if (state === "deleted") await this.store.markDeleted(row.envId, "system", "gone", new Date(this.#now()).toISOString());
-    else await this.store.setState(row.envId, state);
+    if (state === "deleted" && (row.pause?.archive || row.pause?.archived)) return;
+    await this.store.observeState(row.envId, row.state, state, new Date(this.#now()).toISOString(), this.#leaseAt?.());
   }
 
   #toEnvironment(
@@ -1944,14 +1953,25 @@ export class Broker {
       if (options.background) return undefined;
       throw new HangarError("conflict", `environment ${envId} is being paused, resumed, archived or restarted right now; try again in a moment`, { retryable: true });
     }
+    // Carried with the work: the store fences its lifecycle writes with the token, and provider calls stop
+    // once the lease is lost (renewal found another holder, or the deadline passed).
+    const lease: HeldLease = { envId, token, lost: false };
     const started = Date.now();
     const heartbeat = setInterval(() => {
-      if (Date.now() - started > LEASE_DEADLINE_MS) return clearInterval(heartbeat);
-      this.store.renewLease(envId, token, this.#leaseMs, this.#leaseAt?.()).catch((error: unknown) => this.logger.warn("Renewing a lifecycle lease failed; it may run out", { env_id: envId, error }));
+      if (Date.now() - started > LEASE_DEADLINE_MS) {
+        lease.lost = true;
+        return clearInterval(heartbeat);
+      }
+      this.store.renewLease(envId, token, this.#leaseMs, this.#leaseAt?.()).then(
+        (renewed) => {
+          if (!renewed) lease.lost = true;
+        },
+        (error: unknown) => this.logger.warn("Renewing a lifecycle lease failed; it may run out", { env_id: envId, error }),
+      );
     }, this.#leaseMs / 3);
     heartbeat.unref?.();
     try {
-      return await fn(row);
+      return await holding(lease, () => fn(row));
     } finally {
       clearInterval(heartbeat);
       await this.store.releaseLease(envId, token).catch((error: unknown) => this.logger.warn("Releasing a lifecycle lease failed; it runs out on its own", { env_id: envId, error }));
