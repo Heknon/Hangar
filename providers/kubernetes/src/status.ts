@@ -91,7 +91,12 @@ export function withBootstrap(observed: Observed, report: BootstrapReport | unde
     };
   }
   // A warm pod is ready once bootstrap says so; a cold one waits for the readiness probe to catch up.
-  if (report.state === "ready") return warm || probedReady ? readyStatus(report) : { state: "bootstrapping", phase: "runtimes" };
+  if (report.state === "ready") {
+    if (!warm && !probedReady) return { state: "bootstrapping", phase: "runtimes" };
+    // Which runtimes started is the report's; toStatus adds it.
+    const { running: _, skipped: __, ...ready } = readyStatus(report);
+    return ready;
+  }
   return { state: "bootstrapping", phase: report.step ?? observed.phase ?? "init", ...(report.message ? { message: report.message } : {}) };
 }
 

@@ -1,5 +1,5 @@
 import { currentCarrier, redactSecrets } from "@hangar/telemetry";
-import { HangarError, PROBLEM_RETRYABLE, type EnvironmentTelemetry, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode } from "@hangar/protocol";
+import { HangarError, PROBLEM_RETRYABLE, type EnvironmentTelemetry, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode, type Status } from "@hangar/protocol";
 
 export const MAX_EVENTS = 20;
 export const MAX_LOG_LINES = 100;
@@ -14,17 +14,25 @@ export function latest(...times: (string | undefined)[]): string | undefined {
   return best === undefined ? undefined : new Date(best).toISOString();
 }
 
+/** The runtimes a report says started, with their health, and those it skipped: what status carries for a ready environment. */
+export function startedRuntimes(report: BootstrapReport): Pick<Status, "running" | "skipped"> {
+  const running = report.runtimes.map(({ name, kind, healthy, error }) => ({ name, kind, healthy, ...(error === undefined ? {} : { error }) }));
+  return { running, ...(report.skipped?.length ? { skipped: report.skipped } : {}) };
+}
+
 /**
  * A ready report whose runtimes are not all healthy is `degraded`: still `ready`, so connect keeps
  * working for the healthy ones, with the unhealthy runtimes and their last error in `message`.
  */
-export function readyStatus(report: BootstrapReport): { state: "ready"; phase?: "degraded"; message?: string; problem?: Problem } {
+export function readyStatus(report: BootstrapReport): { state: "ready"; phase?: "degraded"; message?: string; problem?: Problem } & Pick<Status, "running" | "skipped"> {
+  const started = startedRuntimes(report);
   const unhealthy = report.runtimes.filter((runtime) => !runtime.healthy);
-  if (!unhealthy.length) return { state: "ready", ...(report.message ? { message: report.message } : {}) };
+  if (!unhealthy.length) return { state: "ready", ...(report.message ? { message: report.message } : {}), ...started };
   const names = unhealthy.map((runtime) => (runtime.error ? `${runtime.name} (${runtime.error})` : runtime.name));
   const first = unhealthy[0]!;
   return {
     state: "ready",
+    ...started,
     phase: "degraded",
     message: `unhealthy runtime${unhealthy.length > 1 ? "s" : ""}: ${names.join("; ")}`,
     problem: problem("runtime_crashed", `${first.name} keeps exiting${first.error ? `: ${first.error}` : ""}`, { phase: `runtime:${first.name}`, since: report.updatedAt, detail: first.error }),

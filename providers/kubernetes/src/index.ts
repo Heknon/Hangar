@@ -15,7 +15,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { placementFor, sha256 } from "@hangar/core";
-import { boundDiagnostics, defineProvider, inputsContext, inputsTelemetry, latest, MAX_LOG_LINES, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
+import { boundDiagnostics, defineProvider, startedRuntimes, inputsContext, inputsTelemetry, latest, MAX_LOG_LINES, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { explain, logTargets, newestFirst, podSummary, toEvent, type KubeEvent } from "./diagnose.ts";
 import { parseConfig, type KubernetesConfig, type KubernetesConfigInput } from "./config.ts";
 import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";
@@ -270,6 +270,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       ...(observed.message ? { message: observed.message } : {}),
       ...(observed.problem ? { problem: observed.problem } : {}),
       ...(extra.diagnostics ? { diagnostics: extra.diagnostics } : {}),
+      ...(observed.state === "ready" && extra.report ? startedRuntimes(extra.report) : {}),
       createdAt: created,
       lastActiveAt: latest(lastActiveAt(env.anchor, env.pod), extra.report?.activeAt) ?? created,
       ...placementOf(env),
@@ -408,6 +409,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     connectKinds: ["ws"],
     maxResources: {},
     persistentDisk: true,
+    // Restricted (OpenShift's SCC, Pod Security restricted): the image's or the assigned user, never root.
+    root: !config.restricted,
     pause: PAUSE,
     // One cluster: its region and the architectures its operator says its nodes have.
     placement: { regions: config.region ? [config.region] : [], arch: config.architectures, capacity: ["on-demand"] },

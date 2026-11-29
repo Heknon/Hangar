@@ -46,7 +46,9 @@ export const LABEL = {
 } as const;
 
 const DEFAULT_MANIFESTS: Record<string, { kind: "ws" | "ssh"; port: number }> = {
+  control: { kind: "ws", port: 7681 },
   echo: { kind: "ws", port: 8080 },
+  "code-server": { kind: "ws", port: 13337 },
   "t3-server": { kind: "ws", port: 3773 },
   sshd: { kind: "ssh", port: 2222 },
 };
@@ -349,7 +351,7 @@ export function containerProblem(info: Inspect, logTail: string | undefined): Pr
 }
 
 /** Map an inspected container (plus bootstrap.json when running) to a protocol state. */
-export function mapState(info: Inspect, report: unknown, logTail: string | undefined): { state: State; phase?: string; message?: string; problem?: Problem } {
+export function mapState(info: Inspect, report: unknown, logTail: string | undefined): { state: State; phase?: string; message?: string; problem?: Problem } & Pick<Status, "running" | "skipped"> {
   const s = info.State;
   switch (s.Status) {
     case "running": {
@@ -675,6 +677,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       connectKinds: ["ws"],
       maxResources: { gpu: false },
       persistentDisk: true,
+      // init starts as root and runs everything but root-only runtimes as remoteUser.
+      root: true,
       pause: DOCKER_PAUSE,
       // One host: its region, its architecture, and nothing to buy but what it has.
       placement: { regions: config.region ? [config.region] : [], arch: arch ? [arch] : [], capacity: ["on-demand"] },

@@ -194,7 +194,7 @@ describe("mapState", () => {
     ["start error", info("created", 0, { Error: "mount failed" }), undefined, { state: "failed", message: "mount failed", problem: expect.objectContaining({ code: "environment_crashed" }) }],
     ["running, no report yet", info("running"), undefined, { state: "bootstrapping", phase: "init" }],
     ["running step", info("running"), report("running", { step: "clone" }), { state: "bootstrapping", phase: "clone" }],
-    ["ready", info("running"), report("ready"), { state: "ready" }],
+    ["ready", info("running"), report("ready"), { state: "ready", running: expect.any(Array) }],
     ["paused", info("exited", 0), undefined, { state: "paused" }],
     ["stop timeout", info("exited", 137), undefined, { state: "paused" }],
   ] as const)("%s", (_, inspect, bootstrap, expected) => {
@@ -233,6 +233,19 @@ describe("mapState", () => {
       phase: "degraded",
       message: "unhealthy runtime: t3-server (Error: EADDRINUSE)",
       problem: { code: "runtime_crashed", message: "t3-server keeps exiting: Error: EADDRINUSE", retryable: true, phase: "runtime:t3-server", since: "2026-01-01T00:00:00Z", detail: "Error: EADDRINUSE" },
+      running: [
+        { name: "t3-server", kind: "ws", healthy: false, error: "Error: EADDRINUSE" },
+        { name: "sshd", kind: "ssh", healthy: true },
+      ],
+    });
+  });
+
+  it("carries the runtimes that started and those skipped, with why", () => {
+    const skipped = [{ name: "sshd", reason: "it needs root, and this environment's entrypoint runs as uid 1000" }];
+    expect(mapState(info("running"), report("ready", { runtimes: [{ name: "control", version: "0.1.0", kind: "ws", port: 7681, healthy: true }], skipped }), undefined)).toEqual({
+      state: "ready",
+      running: [{ name: "control", kind: "ws", healthy: true }],
+      skipped,
     });
   });
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
-import { placementFor } from "@hangar/core";
+import { CONTROL_RUNTIME, placementFor } from "@hangar/core";
 import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
 
 interface Record_ {
@@ -80,6 +80,10 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     else memory = store;
   };
 
+  /** What a bundle would start: control first, then each requested runtime, all healthy. */
+  const started = (runtimes: readonly { name: string }[]) =>
+    [...new Set([CONTROL_RUNTIME, ...runtimes.map((runtime) => runtime.name)])].map((name) => ({ name, kind: name === "agents" ? ("none" as const) : name === "sshd" ? ("ssh" as const) : ("ws" as const), healthy: true }));
+
   const view = (record: Record_): Status => {
     if (record.crash) {
       const { state, phase, problem } = record.crash;
@@ -96,7 +100,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     } else if (record.target === "paused") {
       state = elapsed >= readyAfter / 3 ? "paused" : "pausing";
     }
-    return { ...record.status, state, ...(phase ? { phase } : {}) };
+    return { ...record.status, state, ...(phase ? { phase } : {}), ...(state === "ready" ? { running: started(record.status.runtimes) } : {}) };
   };
 
   const get = (store: Store, envId: string): Record_ => {
@@ -115,6 +119,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     connectKinds: ["ws"],
     maxResources: {},
     persistentDisk: true,
+    root: true,
     zoneKinds: options.zones === false ? [] : ["namespace"],
     zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
     zoneKindInfo: {},
