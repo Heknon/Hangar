@@ -976,21 +976,23 @@ export class Broker {
    * then the cheapest that keeps memory or the disk (next.md section 5). `step` is the `lifecycle.pause` step
    * the reaper is taking; a user's pause is the first step, so later steps still apply.
    */
-  async pause(user: Principal | "system", envId: string, body: unknown = {}, options: { step?: number; onlyIf?: (row: EnvRow) => boolean } = {}): Promise<Environment> {
+  async pause(user: Principal | "system", envId: string, body: unknown = {}, options: { step?: number } = {}): Promise<Environment> {
     const request = parseOrThrow(PauseRequest, body ?? {}, "pause");
-    return this.#verb(user, "pause", envId, (found) => this.#leased(found.envId, async (row) => {
-      // The reaper's reason (still idle) is checked again on the row as it is now.
-      if (options.onlyIf && !options.onlyIf(row)) return this.#view(row);
-      const levels = await this.#pauseLevels(row);
-      const chosen = choosePauseLevel(levels, { requested: request.level, policyDefault: this.policy.lifecycle.defaultPauseLevel });
-      if (!chosen) {
-        const offered = levels.map((level) => level.level).join(", ") || "none";
-        throw new HangarError("unsupported_field", request.level ? `environment ${envId} cannot pause at level ${request.level}; its levels: ${offered}` : `environment ${envId} has no pause level`, { path: "level" });
-      }
-      await this.#pauseTo(row, chosen, options.step ?? 0);
-      const paused = (await this.store.getEnv(row.envId))!;
-      return this.#toEnvironment(paused, { state: paused.state }, levels);
-    }));
+    return this.#verb(user, "pause", envId, (found) => this.#leased(found.envId, (row) => this.#pauseHeld(row, request.level, options.step ?? 0)));
+  }
+
+  /** A pause, holding the lease, from the row as it is then. */
+  async #pauseHeld(row: EnvRow, requested: PauseLevel | undefined, step: number): Promise<Environment> {
+    const envId = row.envId;
+    const levels = await this.#pauseLevels(row);
+    const chosen = choosePauseLevel(levels, { requested, policyDefault: this.policy.lifecycle.defaultPauseLevel });
+    if (!chosen) {
+      const offered = levels.map((level) => level.level).join(", ") || "none";
+      throw new HangarError("unsupported_field", requested ? `environment ${envId} cannot pause at level ${requested}; its levels: ${offered}` : `environment ${envId} has no pause level`, { path: "level" });
+    }
+    await this.#pauseTo(row, chosen, step);
+    const paused = (await this.store.getEnv(envId))!;
+    return this.#toEnvironment(paused, { state: paused.state }, levels);
   }
 
   /** Pause at `level`, as `lifecycle.pause` step `step`; an archive pauses first and finishes once its snapshot is in. */
@@ -1004,6 +1006,9 @@ export class Broker {
     if (row.pause?.archive && level.level === "archive" && row.desiredState === "paused") return;
     const since = new Date(this.#now()).toISOString();
     const { default: _, ...descriptor } = level;
+    // A snapshot an archive took before it kept the disk after all goes on with each later pause record,
+    // so a resume can still restore it if the disk turns out gone.
+    const carried = row.pause?.snapshot ? { snapshot: row.pause.snapshot } : {};
     const provider = await this.providers.forEnv(row);
     // Paused, or on its way there (Kubernetes reports pausing until the pod is gone): the pause in progress counts.
     const paused = (row.state === "paused" || row.state === "pausing") && row.pause && !row.pause.archive ? row.pause : undefined;
@@ -1021,14 +1026,14 @@ export class Broker {
         const { default: ____, ...ran } = own;
         under = { ...ran, since };
       }
-      const record: PauseRecord = { ...descriptor, since: paused?.since ?? since, step, archive: { until: new Date(this.#now() + ARCHIVE_WAIT_MS).toISOString(), under } };
+      const record: PauseRecord = { ...descriptor, since: paused?.since ?? since, step, ...carried, archive: { until: new Date(this.#now() + ARCHIVE_WAIT_MS).toISOString(), under: { ...under, ...carried } } };
       await this.#markPaused(row.envId, record, since);
       await this.#advanceArchive({ ...row, pause: record, desiredState: "paused" }).catch((error: unknown) => this.logger.warn("Archiving an environment is waiting; the reaper tries again", { env_id: row.envId, error }));
       return;
     }
     const { state } = await provider.call("pause", { envId: row.envId, level: level.level });
     await this.store.setState(row.envId, state);
-    await this.#markPaused(row.envId, { ...descriptor, since, step }, this.#nextStepAt(row, step, since));
+    await this.#markPaused(row.envId, { ...descriptor, since, step, ...carried }, this.#nextStepAt(row, step, since));
   }
 
   async #markPaused(envId: string, record: PauseRecord, escalateAt: string | undefined): Promise<void> {
@@ -1576,18 +1581,19 @@ export class Broker {
       if (lastActiveAt !== row.lastActiveAt) await this.store.touch([row.envId], lastActiveAt);
 
       if (over(lastActiveAt, ttlMs)) {
-        await this.#verb("system", "reap.ttl", row.envId, () =>
-          this.#withLease(
-            row.envId,
-            async (held) => {
-              // Used since the reaper listed it: not past its ttl after all.
-              if (held.state === "deleted" || !over(latest(held.lastActiveAt, lastActiveAt) ?? lastActiveAt, ttlMs)) return false;
+        // Only what it did is audited and counted: one used since it was listed, or held by another change, is not.
+        await this.#withLease(
+          row.envId,
+          async (held) => {
+            // Used since the reaper listed it: not past its ttl after all.
+            if (held.state === "deleted" || !over(latest(held.lastActiveAt, lastActiveAt) ?? lastActiveAt, ttlMs)) return false;
+            await this.#verb("system", "reap.ttl", held.envId, async () => {
               await (await this.providers.forEnv(held)).call("delete", { envId: held.envId });
               await this.store.markDeleted(held.envId, "system", "ttl", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
-              return true;
-            },
-            { background: true },
-          ),
+            });
+            return true;
+          },
+          { background: true },
         ).then(
           (deleted) => deleted && (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "delete" })),
           (error: unknown) => this.logger.warn("Reaper could not delete an environment; the next pass tries again", { env_id: row.envId, error }),
@@ -1596,15 +1602,20 @@ export class Broker {
         // The first `lifecycle.pause` step, at its level when the provider offers it.
         const first = row.spec.customizations.hangar.lifecycle?.pause?.[0]?.level;
         const offered = first && (await this.#pauseLevels(row)).some((level) => level.level === first) ? first : undefined;
-        // Still idle and running, on the row as it is under the lease (a resume or activity since wins).
+        // Still idle and running, on the row as it is under the lease (a resume or activity since wins). Only a
+        // pause that happened is audited and counted.
         const stillIdle = (held: EnvRow) => held.desiredState === "running" && ACTIVE.has(held.state) && over(latest(held.lastActiveAt, lastActiveAt) ?? lastActiveAt, idleMs);
-        await this.pause("system", row.envId, offered ? { level: offered } : {}, { step: 0, onlyIf: stillIdle }).then(
-          () => (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "pause" })),
-          (error: unknown) => {
-            // Someone else is changing it right now: the next pass looks again.
-            if (error instanceof HangarError && error.code === "conflict") return;
-            this.logger.warn("Reaper could not pause an environment; the next pass tries again", { env_id: row.envId, error });
+        await this.#withLease(
+          row.envId,
+          async (held) => {
+            if (!stillIdle(held)) return false;
+            await this.#verb("system", "pause", held.envId, () => this.#pauseHeld(held, offered, 0));
+            return true;
           },
+          { background: true },
+        ).then(
+          (paused) => paused && (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "pause" })),
+          (error: unknown) => this.logger.warn("Reaper could not pause an environment; the next pass tries again", { env_id: row.envId, error }),
         );
       }
     }

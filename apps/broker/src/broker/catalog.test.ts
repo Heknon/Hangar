@@ -3,6 +3,7 @@ import type { Environment, ImageView, SpecPreviewResponse, TemplateView, VerbReq
 import { defineProvider, inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { readAudit, spyClient, testBroker, TOKENS } from "../testkit.ts";
+import { copyName } from "./catalog.ts";
 
 type Items<T> = { items: T[]; nextOffset?: number };
 
@@ -175,5 +176,9 @@ describe("templates named like an id before that was refused", () => {
     expect((await t.alice("PUT", "/v1/templates/env-legacy", { name: "other", source: SOURCE })).status).toBe(400);
     const copied = await t.bob<TemplateView>("POST", "/v1/catalog/templates/alice/env-legacy:copy", {});
     expect([copied.status, copied.body.name]).toEqual([201, "legacy"]);
+  });
+
+  it("names a copy without its id prefixes, repeated or not, and copy when nothing valid is left", () => {
+    expect(["env-legacy", "env-snap-z-legacy", "z-env-", "snap-", "legacy"].map(copyName)).toEqual(["legacy", "legacy", "copy", "copy", "legacy"]);
   });
 });

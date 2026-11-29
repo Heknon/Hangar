@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { HangarError, ImageInput, TemplateInput, type ImageView, type Spec, type TemplateView } from "@hangar/protocol";
+import { ChosenName, HangarError, ImageInput, TemplateInput, type ImageView, type Spec, type TemplateView } from "@hangar/protocol";
 import { parseOrThrow, parseSpecText, sha256 } from "@hangar/core";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
@@ -23,8 +23,15 @@ export interface TemplateLayers {
  */
 const TemplateUpdate = TemplateInput.extend({ name: z.string().optional() });
 
-/** A copy's name when none is given: the original's, without an id's prefix (env-, snap-, z-) it may have from before. */
-export const copyName = (name: string) => name.replace(/^(env|snap|z)-/, "") || "copy";
+/**
+ * A copy's name when none is given: the original's, without any id prefixes (env-, snap-, z-, repeated) it
+ * may have from before; "copy" when what is left is not a valid name.
+ */
+export function copyName(name: string): string {
+  let bare = name;
+  while (/^(env|snap|z)-/.test(bare)) bare = bare.replace(/^(env|snap|z)-/, "");
+  return ChosenName.safeParse(bare).success ? bare : "copy";
+}
 
 export const CatalogQuery = z.object({
   q: z.string().max(100).optional(),

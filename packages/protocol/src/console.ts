@@ -68,7 +68,7 @@ const ProviderSettings = z.object({
  * A name people give a provider or template: never shaped like an id Hangar gives (env-, snap-, z-), so
  * ids and names never look alike. Names stored before this rule are still read (and kept out of telemetry).
  */
-const ChosenName = z
+export const ChosenName = z
   .string()
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes")
   .max(40)

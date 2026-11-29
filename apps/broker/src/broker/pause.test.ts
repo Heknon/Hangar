@@ -392,5 +392,42 @@ describe("pause levels", () => {
     expect(t.calls("create")).toHaveLength(creates + 1);
     expect(t.calls("create").at(-1)!.request).toMatchObject({ envId: env.envId });
   });
+
+  it("audits and counts only what the reaper did: an environment another change holds, or used since, is neither", async () => {
+    const t = await setup();
+    const idle = await t.create({ spec: { customizations: { hangar: { lifecycle: { idleTimeout: "1h", ttl: "2h" } } } } });
+    const expired = await t.create({ spec: { customizations: { hangar: { lifecycle: { ttl: "2h" } } } } });
+    t.advance(90 * 60_000);
+    // The expired one was used since the reaper listed it: past its ttl no more.
+    const store = t.broker.store;
+    const candidates = store.reapCandidates.bind(store);
+    store.reapCandidates = async (...args) => {
+      const rows = await candidates(...args);
+      await store.touch([expired.envId], "2026-11-01T11:29:00.000Z");
+      return rows;
+    };
+    t.advance(31 * 60_000);
+    // Someone else holds the idle one (a resume, say): the reaper leaves it for its next pass.
+    await t.broker.store.acquireLease(idle.envId, "someone", 60_000, "2026-11-01T12:01:00.000Z");
+    const before = readAudit(t.dataDir).length;
+    expect(await t.broker.reap()).toEqual([]);
+    expect(readAudit(t.dataDir).slice(before).filter((e) => e.action === "pause" || e.action === "reap.ttl")).toEqual([]);
+    expect([t.calls("pause").length, t.calls("delete").length]).toEqual([0, 0]);
+  });
+
+  it("carries the snapshot of an archive that kept the disk through later pauses", async () => {
+    const t = await setup({ fail: { verb: "delete", times: 1000, before: true } });
+    const env = await t.create();
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    await t.snapshot(env.envId);
+    await t.broker.reap();
+    t.advance(16 * 60_000);
+    await t.broker.reap();
+    const snapshot = (await t.broker.store.getEnv(env.envId))!.pause!.snapshot;
+    expect(snapshot).toMatch(/^snap-/);
+    // Paused again, at another step or by hand: the record it writes still names the snapshot.
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "stop" });
+    expect((await t.broker.store.getEnv(env.envId))!.pause).toMatchObject({ level: "stop", snapshot });
+  });
 });
 
