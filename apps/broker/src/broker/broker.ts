@@ -1730,7 +1730,38 @@ export class Broker {
       });
       if (did) restarted.push(candidate.envId);
     }
+    for (const candidate of await this.store.pausedCandidates()) {
+      await this.#withLease(candidate.envId, (row) => this.#repairDrift(row), { background: true }).catch((error: unknown) => {
+        this.logger.warn("Recovery could not look at a paused environment; the next pass tries again", { env_id: candidate.envId, error });
+        return false;
+      });
+    }
     return restarted;
+  }
+
+  /**
+   * Drift: the user wants it paused, nobody holds its lease, and its provider runs it anyway (a resume whose
+   * holder lost the lease after the provider acted, and never wrote it down). Pause it again, at the level
+   * it is recorded at. An archive in progress or done is left alone: its provider has nothing to run.
+   */
+  async #repairDrift(row: EnvRow): Promise<boolean> {
+    if (row.state === "deleted" || row.desiredState !== "paused" || row.pause?.archive || row.pause?.archived) return false;
+    const provider = await this.providers.forEnv(row);
+    let reported: Status;
+    try {
+      reported = await provider.call("status", { envId: row.envId });
+    } catch (error) {
+      this.logger.warn("Recovery skipped a paused environment because its provider did not answer status", { env_id: row.envId, error });
+      return false;
+    }
+    if (!ACTIVE.has(reported.state)) return false;
+    const level = row.pause?.level && row.pause.level !== "archive" ? row.pause.level : undefined;
+    const { state } = await provider.call("pause", { envId: row.envId, ...(level ? { level } : {}) });
+    await this.store.setState(row.envId, state);
+    this.metrics.reaperActions.add(1, { action: "repause" });
+    this.logger.warn("A paused environment was running on its provider; it is paused again", { env_id: row.envId, state: reported.state });
+    this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "recover.repause", envId: row.envId, specHash: row.specHash, result: "ok" });
+    return true;
   }
 
   /** One recovery candidate, held: whether it was restarted. The clock is read now that it is held. */

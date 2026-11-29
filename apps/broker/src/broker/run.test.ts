@@ -3,7 +3,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { RunEvent, type ControlOpenInput } from "@hangar/protocol";
+import { PROTOCOL, RunEvent, type ControlOpenInput } from "@hangar/protocol";
 import { openControl } from "@hangar/core";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
@@ -167,12 +167,29 @@ describe("POST /v1/environments/{id}:connect", () => {
   });
 });
 
-describe("rename", () => {
+describe("rename and drift", () => {
   it("pushes a rename into the running environment for what starts after it", async () => {
     const envId = await create();
     await broker.broker.connect(alice, envId, { runtime: "control" });
     await broker.broker.rename(alice, envId, { name: "renamed-live" });
     expect(readFileSync(join(dir, envId, "name"), "utf8")).toBe("renamed-live\n");
     expect((await runOver(envId, { argv: ["sh", "-c", "echo $HANGAR_ENV_NAME"] })).stdout).toBe("renamed-live\n");
+  });
+
+  it("pauses again an environment its provider runs while the user wants it paused and its last lease ran out", async () => {
+    const envId = await create();
+    await broker.broker.pause(alice, envId, {});
+    // A resume whose holder lost the lease after the provider acted: the provider runs it, the row says paused.
+    await memory.resume({ protocol: PROTOCOL, envId });
+    await db.query("update environments set lease_token = 'lost', lease_until = now() - interval '1 minute' where env_id = $1", [envId]);
+    expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("ready");
+    await broker.broker.recover();
+    expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("paused");
+    const row = (await db.query("select lease_until, desired_state from environments where env_id = $1", [envId])).rows[0] as { lease_until: unknown; desired_state: string };
+    expect(row).toEqual({ lease_until: null, desired_state: "paused" });
+    // Released as usual, a lease leaves nothing for the next pass to look at.
+    await memory.resume({ protocol: PROTOCOL, envId });
+    await broker.broker.recover();
+    expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("ready");
   });
 });

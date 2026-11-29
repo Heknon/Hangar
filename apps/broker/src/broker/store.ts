@@ -592,6 +592,20 @@ export class Store {
     return (await this.db.query("select * from environments where state <> 'deleted' and desired_state = 'running' order by env_id")).rows.map(envFrom);
   }
 
+  /**
+   * Environments meant to be paused whose last lifecycle lease ran out instead of being released: its holder
+   * died or lost it, maybe after its provider acted. Recovery checks their provider does not run them anyway
+   * (drift). A lease released as usual clears `lease_until`, so this stays a short list.
+   */
+  async pausedCandidates(): Promise<EnvRow[]> {
+    return (
+      await this.db.query(
+        `select * from environments where state <> 'deleted' and desired_state = 'paused' and lease_until is not null and lease_until <= now()
+           and pause->'archive' is null and pause->'archived' is null order by env_id`,
+      )
+    ).rows.map(envFrom);
+  }
+
   async usage(owner: string): Promise<{ running: number; total: number }> {
     const raw = await this.#one(
       "select count(*) filter (where state = any($2::text[])) as running, count(*) as total from environments where owner = $1 and state <> 'deleted'",
