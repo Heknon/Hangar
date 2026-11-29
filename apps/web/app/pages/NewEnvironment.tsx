@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { EnvironmentName, type Environment, type SpecCheckResponse } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { getHello } from "../lib/shared.ts";
@@ -116,6 +116,10 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
       : undefined;
   // An error a field already shows (under Name, Template, Provider or Git URL) is not said again at the bottom.
   const shownAtField = !!error && isApiError(error) && !!error.path && FIELD_PATHS.has(error.path);
+  const bottomError = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error && !shownAtField) bottomError.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [error, shownAtField]);
   const nameCheck = name ? EnvironmentName.safeParse(name) : undefined;
   const issue = nameCheck && !nameCheck.success ? nameCheck.error.issues[0]?.message : undefined;
   const nameProblem = issue ? `${issue[0]!.toUpperCase()}${issue.slice(1)}.` : undefined;
@@ -350,9 +354,12 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
       </fieldset>
 
       {error && !shownAtField && (
-        <Callout tone="bad" title={isApiError(error) && error.code === "quota_exceeded" ? "Quota reached" : isApiError(error) && error.code === "policy_denied" ? "Not allowed by policy" : "Couldn't create the environment"}>
-          {sentence(error.message)}
-        </Callout>
+        // Below the fold on a phone: announced as it appears, and scrolled to.
+        <div ref={bottomError} role="alert">
+          <Callout tone="bad" title={isApiError(error) && error.code === "quota_exceeded" ? "Quota reached" : isApiError(error) && error.code === "policy_denied" ? "Not allowed by policy" : "Couldn't create the environment"}>
+            {sentence(error.message)}
+          </Callout>
+        </div>
       )}
       <div className="form-actions">
         <Button onClick={onCancel}>Cancel</Button>

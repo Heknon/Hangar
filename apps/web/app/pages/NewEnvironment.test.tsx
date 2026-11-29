@@ -7,6 +7,8 @@ import type { SpecCheckResponse } from "@hangar/protocol";
 
 const verdicts: Record<string, Record<string, boolean>> = { default: { local: true, "us-arm": true }, "arm-build": { local: false, "us-arm": true } };
 let failChecks = false;
+/** What the next create answers with. */
+let createError = (ApiError: typeof import("../lib/api.ts").ApiError): Error => new ApiError("conflict", "you already have an environment named my-app", { status: 409, path: "name" });
 const check = vi.fn(async ({ template }: { template: string }): Promise<SpecCheckResponse> => {
   if (failChecks) throw new Error("broker down");
   return {
@@ -31,7 +33,7 @@ vi.mock("../lib/api.ts", async (actual) => {
         ],
       },
       specs: { check: (body: { template: string }) => check(body) },
-      environments: { ...real.api.environments, create: async () => Promise.reject(new real.ApiError("conflict", "you already have an environment named my-app", { status: 409, path: "name" })) },
+      environments: { ...real.api.environments, create: async () => Promise.reject(createError(real.ApiError)) },
     },
   };
 });
@@ -108,4 +110,22 @@ describe("the new environment form and the spec check", () => {
     expect(host.ownerDocument.body.textContent).not.toContain("You already have");
     await act(async () => root.unmount());
   });
+
+  it("announces an error that belongs to no field, and scrolls it into view", async () => {
+    createError = (ApiError) => new ApiError("quota_exceeded", "you already have 10 of 10 environments", { status: 429 });
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<NewEnvironmentDialog open initialTemplate="default" onClose={() => {}} onCreated={() => {}} onConnect={() => {}} />));
+    await settle();
+    await act(async () => host.ownerDocument.querySelector<HTMLFormElement>("form")!.requestSubmit());
+    await settle();
+    const alert = host.ownerDocument.querySelector("[role=alert]");
+    expect(alert?.textContent).toContain("You already have 10 of 10 environments.");
+    expect(scrolled).toHaveBeenCalled();
+    await act(async () => root.unmount());
+  });
 });
+
