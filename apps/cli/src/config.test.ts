@@ -21,6 +21,15 @@ describe("config", () => {
     expect(() => loadConfig(path)).toThrow(/not valid JSON/);
   });
 
+  it("reads an earlier CLI's servers as instances, and keeps what it does not know when it saves", async () => {
+    const path = join(tempDir(), "config.json");
+    writeFileSync(path, JSON.stringify({ current: "old", servers: { old: { url: "http://old", token: "t-old", future: 1 } }, theme: "dark" }), { mode: 0o600 });
+    expect(selectInstance({ HANGAR_CONFIG: path }, undefined).entry as unknown).toEqual({ url: "http://old", token: "t-old", future: 1 });
+    // Any save (here instance use) writes instances, and nothing of the file is lost.
+    expect((await cli(["instance", "use", "old"], { env: { HANGAR_CONFIG: path } })).code).toBe(0);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ current: "old", instances: { old: { url: "http://old", token: "t-old", future: 1 } }, theme: "dark" });
+  });
+
   it("selects instances by flag, variable and current, and HANGAR_URL with HANGAR_TOKEN bypasses the file", () => {
     const dir = tempDir();
     mkdirSync(join(dir, "hangar"));

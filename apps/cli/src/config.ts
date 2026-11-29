@@ -19,10 +19,22 @@ export const InstanceEntry = z.object({
 });
 export type InstanceEntry = z.infer<typeof InstanceEntry>;
 
-export const Config = z.object({
-  current: z.string().optional(),
-  instances: z.record(z.string(), InstanceEntry).default({}),
-});
+/**
+ * The file. Fields this CLI does not know are kept as they are (a newer CLI's, or the user's own) and written
+ * back on save; an entry keeps its unknown fields too. `servers` is what earlier CLIs called `instances`: it is
+ * read as instances, and written back as instances.
+ */
+export const Config = z
+  .looseObject({
+    current: z.string().optional(),
+    instances: z.record(z.string(), InstanceEntry.loose()).default({}),
+  })
+  .transform(({ servers, ...rest }) => {
+    if (servers === undefined) return rest;
+    const old = z.record(z.string(), InstanceEntry.loose()).safeParse(servers);
+    if (!old.success) return { ...rest, servers };
+    return { ...rest, instances: { ...old.data, ...rest.instances } };
+  });
 export type Config = z.infer<typeof Config>;
 
 export function configPath(env: Record<string, string | undefined>): string {
