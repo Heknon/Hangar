@@ -245,17 +245,12 @@ the archive's `under`), which takes the usual pause snapshot; the environment sh
 disk on the provider (a shared storage volume stays) and revokes its credential. A delete whose answer is
 lost is asked again on the next reaper pass, and a provider that no longer has the environment counts as
 done; until the record says archived, an environment gone from its provider is the archive in progress
-(shown pausing, phase `archiving`), never a deletion, whoever looks. Every archive write is a
-compare-and-set on its deadline with the environment still wanted paused and no start holding it, and the
-delete first takes the environment (`archive.deleting`). A start (a user's resume, recovery's restart)
-takes a lease on the row first (`starting_until`, migration 14, five minutes at most) and gives it back
-whatever happens; `desired_state` changes only once the resume worked. So a resume is never deleted or
-overwritten, recovery never starts an environment a resume is starting (and a resume during recovery's
-restart is a retryable `conflict`), as is one while the archive is deleting, and a resume that fails half
-way leaves the archive as it was. A delete its provider keeps failing for 15 minutes ends the archive:
-the disk is kept at the level that ran, with a warning note and a log line. Recovery clears any pause
-record when it restarts an environment, and asking to archive is a no-op only for an archive still
-wanted paused. The
+(shown pausing, phase `archiving`), never a deletion, whoever looks. The archive records
+`archive.deleting` before it asks for the delete: a resume until the archive has finished is a retryable
+`conflict`. A delete its provider keeps failing for 15 minutes ends the archive: the disk is kept at the
+level that ran, with a warning note, a log line, the snapshot's id (a resume whose disk turns out gone
+restores it) and the next lifecycle step scheduled again. Recovery clears any pause record when it
+restarts an environment, and asking to archive is a no-op only for an archive still wanted paused. The
 row stays `paused` at `archive`, nothing asks the provider about it any more, and connect
 refuses it. Asking to archive again while one waits changes nothing. Without a snapshot within three
 minutes (`ARCHIVE_WAIT_MS`) the disk is kept instead: the environment stays paused at the level that ran
@@ -264,6 +259,18 @@ under its own envId (create's `envId`, which every provider honours and conforma
 disk that restores the snapshot; a provider still deleting the last one's pod or disk waits for them, then
 refuses with a retryable `conflict`, and never adopts them. A bundle older than the broker uploads its
 pause snapshot with reason `stop`; the broker takes it as `pause`.
+
+**The lifecycle lease.** One rule keeps lifecycle changes from interleaving: every change to an
+environment's lifecycle (a user's pause, resume and delete, recreate, an archive step, the reaper's
+escalation, idle pause and ttl delete, recovery's restart) holds the environment's lease while it reads
+the row and acts on it. The lease is taken in one conditional update, only while free or expired
+(`lease_until`, `lease_token`, migration 15), by a random token, and the row as it is then comes back:
+the holder decides from current state, never from what it read before. It lasts two minutes and is
+renewed every third of that while the work runs, up to a 15-minute deadline, so a slow provider call
+keeps it and a holder that stops renewing is dead: its lease runs out and the next one takes it.
+Released only by its token, so a dead holder's late release lets go of nothing. Lease times are the
+database's `now()`, never one broker's clock against another's. A user's request that cannot get the
+lease is a retryable 409 `conflict`; background work leaves the environment for its next pass.
 
 **Escalation.** `lifecycle.pause` lists steps: the first pauses `idle` after the last activity, each later
 one goes deeper `after` that long in the previous step, at `level` when the provider offers it (else the
@@ -691,7 +698,8 @@ environments that are not deleted (a partial unique index on `(owner, name)`), 1
 digits and single hyphens, and never starts with `env-` (nor `snap-` or `z-`, the snapshot and zone ids), so
 it cannot be taken for an envId; every envId a provider gives starts with `env-`, and the broker refuses
 (and deletes) one that does not. Provider and template names refuse the same prefixes; ones stored before
-that rule are still accepted, and registered as personal explicitly (`addPersonal(…, { idShaped })`)
+that rule are still accepted (a template update does not check the name it keeps; a copy without a name
+drops the prefix), and registered as personal explicitly (`addPersonal(…, { idShaped })`)
 wherever they are known to be names. A create without one gets a generated name (`brisk-otter`, then with a
 short suffix once several are taken), picked again when another create takes it first, so every client
 shows one; the migration gave existing environments `environment-<hash>`. Without a broker (the CLI's
@@ -707,9 +715,11 @@ recreate copies it), and can be done again once the resumed one is deleted
 too (a retry returns the live one); `:recreate` takes a name too (the caller's newest recently deleted
 environment of it). A repo that cannot be read is said in one sentence with what to do next (no such
 ref, no repository, a sign-in Hangar lacks, an unreachable server), with the request path of the field,
-and never with a user name or token from the URL. A repo URL carrying one (`https://user:token@…`) is
-refused at create with `repo.url`: the token belongs in a repo credential. One stored before that resumes
-without it. `PATCH /v1/environments/{id}` with
+and never with a credential from the URL. A repo URL carrying one (any user name outside ssh, a password,
+or a `private_token`, `access_token` or `token` parameter) is refused with `repo.url`, wherever the resolved
+spec got it (the request, a template, the user's overrides), at create and in the spec check: the token
+belongs in a repo credential. One stored before that is never shown (environments and their spec strip
+it), and resumes and recreates without it. `PATCH /v1/environments/{id}` with
 `{ name }` renames (the owner or an admin only); an event stream resolves the name once, so it follows its
 environment through a rename. Names are personal data in telemetry: they arrive in request bodies and
 paths, both scoped by the request (each part of `owner/name` too), a create scopes the name it gives
