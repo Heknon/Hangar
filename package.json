@@ -2,14 +2,19 @@
   "name": "hangar",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.28.0",
+  "packageManager": "bun@1.4.4",
   "engines": {
-    "node": ">=22.18"
+    "bun": ">=1.4.4"
   },
+  "workspaces": [
+    "packages/*",
+    "providers/*",
+    "apps/*"
+  ],
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "pnpm typecheck && pnpm test"
+    "check": "bun run typecheck && bun run test"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
