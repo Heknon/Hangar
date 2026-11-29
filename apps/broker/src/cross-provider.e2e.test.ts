@@ -10,6 +10,7 @@ import { kubeClient, kubernetesProvider, loadKubeAuth } from "@hangar/provider-k
 import { startBroker, type RunningBroker } from "./server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.ts";
 import { silentLogger } from "@hangar/telemetry";
+import { assertFreshBundle, staleBundleImage } from "../../../packages/bundle/src/source.ts";
 
 /**
  * A Docker environment with a Kubernetes zone: the environment runs on one provider, its zone on another.
@@ -52,6 +53,9 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
   };
 
   it("asks for a namespace from inside the container, deploys, reaches it over the API server, and the zone goes with the environment", async () => {
+    assertFreshBundle(join(import.meta.dirname, "..", "..", "..", "packages", "bundle", "dist", "opt", "hangar"));
+    const stale = staleBundleImage(bundleImage);
+    if (stale) throw new Error(stale);
     const kube = kubeClient(() => loadKubeAuth({ kubeconfig: admin! }));
     const k8s = kubernetesProvider({
       config: {

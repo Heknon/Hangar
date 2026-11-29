@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { WebSocket } from "ws";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
+import { assertFreshBundle } from "../packages/bundle/src/source.ts";
 
 /**
  * The whole system as a user runs it: the `hangar` CLI talks to `hangar-broker`, which drives the
@@ -72,6 +73,8 @@ function hangarJson<T>(...args: string[]): T {
 
 describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixture bundle"})`, () => {
   beforeAll(async () => {
+    // A dist built from another tree fails later in a container, obscurely: refuse it here, saying what to do.
+    if (useRealBundle) assertFreshBundle(REAL_BUNDLE);
     dir = mkdtempSync(join(tmpdir(), "hangar-e2e-"));
     const databaseUrl = await startPostgresContainer(POSTGRES);
     const [brokerPort, gatewayPort] = [await freePort(), await freePort()];

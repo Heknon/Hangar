@@ -11,6 +11,7 @@ import { componentsText, type BundleComponent } from "./components.ts";
 import { GIT_CREDENTIAL_HELPER } from "./forge.ts";
 import { RUNTIME_VARIABLES } from "./image-env.ts";
 import { treeDigest } from "./materialize/skills.ts";
+import { sourceDigest } from "./source.ts";
 
 export const AGENT_PACKAGES: Record<string, string> = {
   "claude-code": "@anthropic-ai/claude-code",
@@ -532,6 +533,9 @@ export async function buildBundle(options: BuildOptions = {}) {
   writeFileSync(join(root, "bin", "hangar-zone"), wrapper("zone"), { mode: 0o755 });
   writeFileSync(join(root, "lib", "hangar"), LAUNCHER, { mode: 0o755 });
   writeFileSync(join(root, "lib", "components.sh"), componentsScript(), { mode: 0o644 });
+  // Which tree it was built from, so tests can refuse a stale bundle with a clear message (source.ts).
+  const source = sourceDigest();
+  writeFileSync(join(root, "source.txt"), `${source}\n`, { mode: 0o644 });
   const program = compileProgram(root);
 
   // A runtime's manifest ships only with what it runs: t3-server with T3 Code, code-server with code-server.
@@ -615,6 +619,7 @@ export async function buildBundle(options: BuildOptions = {}) {
   const manifest = {
     name: "hangar-bundle",
     version: readPackage(packageRoot).version,
+    source,
     digest: treeDigest(root),
     size,
     ...(nodeVersion ? { node: nodeVersion } : {}),
