@@ -24,7 +24,7 @@ const VERSIONS = { node: "v22.20.0", t3: "t3 v0.1.13", claude: "2.1.332 (Claude 
 const BUNDLE_RANGES = "node >=22.18\nt3 =0.1.13-dev.e68da83c\nclaude-code *\ncodex *\nopencode *\npython >=3.10\nuv *\n";
 
 /** A pod's init containers, run with sh on this host: the image is a PATH of fake commands, the bundle a tree of empty components. */
-function runInit(s: ResolvedSpec, image: Record<string, string>, options: { loginPath?: Record<string, string>; c?: typeof config } = {}) {
+function runInit(s: ResolvedSpec, image: Record<string, string>, options: { loginPath?: Record<string, string>; c?: typeof config; platforms?: string[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hangar-k8s-components-"));
   const commands = (path: string, entries: Record<string, string>) => {
     mkdirSync(path, { recursive: true });
@@ -33,7 +33,7 @@ function runInit(s: ResolvedSpec, image: Record<string, string>, options: { logi
   // Only the utilities the script uses, so the host's own node or python cannot leak in.
   const utils = join(dir, "utils");
   mkdirSync(utils);
-  for (const tool of ["cp", "mv", "mkdir", "cat", "uname"]) symlinkSync(execFileSync("/bin/sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim(), join(utils, tool));
+  for (const tool of ["cp", "mv", "mkdir", "cat"]) symlinkSync(execFileSync("/bin/sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim(), join(utils, tool));
   // An image's login shell: what it adds to PATH is LOGIN_PATH.
   writeFileSync(join(utils, "sh"), `#!/bin/sh\nif [ "$1" = -lc ]; then shift; PATH="$PATH\${LOGIN_PATH:+:$LOGIN_PATH}"; export PATH; exec /bin/sh -c "$@"; fi\nexec /bin/sh "$@"\n`);
   chmodSync(join(utils, "sh"), 0o755);
@@ -44,7 +44,7 @@ function runInit(s: ResolvedSpec, image: Record<string, string>, options: { logi
   for (const name of ["node", "t3", "claude-code", "codex", "opencode", "python", "uv"]) mkdirSync(join(bundle, "components", name), { recursive: true });
   mkdirSync(join(bundle, "bin"));
   writeFileSync(join(bundle, "bin", "hangar-init"), "");
-  for (const platform of ["linux-x64", "linux-arm64"]) {
+  for (const platform of options.platforms ?? ["linux-x64"]) {
     mkdirSync(join(bundle, "platform", platform), { recursive: true });
     writeFileSync(join(bundle, "platform", platform, "hangar"), "");
   }
@@ -129,8 +129,9 @@ describe("what the Kubernetes init containers copy", () => {
 });
 
 describe("the bundle's program", () => {
-  it("is copied for this machine only: the pod runs where its init containers do", () => {
-    const machine = execFileSync("uname", ["-m"], { encoding: "utf8" }).trim();
-    expect(runInit(spec(), VERSIONS).platforms).toEqual([machine === "aarch64" || machine === "arm64" ? "linux-arm64" : "linux-x64"]);
+  it("is copied as the bundle image carries it, one per platform, without asking the machine (uname lies under emulation)", () => {
+    // No uname on PATH: the copy must not depend on it.
+    expect(runInit(spec(), VERSIONS, { platforms: ["linux-arm64"] }).platforms).toEqual(["linux-arm64"]);
+    expect(runInit(spec(), VERSIONS).platforms).toEqual(["linux-x64"]);
   });
 });

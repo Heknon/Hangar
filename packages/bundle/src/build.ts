@@ -87,10 +87,12 @@ const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
  * The machines the bundle's program is compiled for (`bun build --compile`), each at platform/<name>/hangar, with
  * Bun's target for each. x64 is the baseline build, which needs no AVX2: init is PID 1's child, and an illegal
  * instruction there is a pod that never starts. The components (Node, Python, uv, the agents, T3 Code) are
- * linux-x64 only for now.
+ * linux-x64 only for now, so the arm64 bundle image carries the core alone.
  */
 export const PLATFORMS = { "linux-x64": "bun-linux-x64-baseline", "linux-arm64": "bun-linux-arm64" } as const;
 export type Platform = keyof typeof PLATFORMS;
+/** The image platform (Docker's name) of each. */
+const IMAGE_PLATFORMS: Record<Platform, string> = { "linux-x64": "linux/amd64", "linux-arm64": "linux/arm64" };
 
 /**
  * Variables an image sets for its own Node and Bun, which Bun reads when Hangar's program starts (a preload, or
@@ -173,6 +175,32 @@ function compileProgram(root: string): Record<Platform, number> {
 }
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+
+/**
+ * The bundle image, one per platform under one tag (a manifest list), so each node pulls its own: busybox plus
+ * /opt/hangar with that platform's program only. The arm64 one carries the core alone (no components, no gh or
+ * glab), as those are linux-x64 builds; its environments take their tools from the image. Only COPY, so building
+ * the arm64 image needs no emulation.
+ */
+function buildImage(root: string, stage: string, tag: string): void {
+  rmSync(stage, { recursive: true, force: true });
+  for (const platform of Object.keys(PLATFORMS) as Platform[]) {
+    const tree = join(stage, IMAGE_PLATFORMS[platform].split("/")[1]!, "hangar");
+    mkdirSync(dirname(tree), { recursive: true });
+    // Hard links: the trees are gigabytes, and nothing below writes to a linked file (it removes, then writes).
+    execFileSync("cp", ["-al", root, tree]);
+    for (const other of Object.keys(PLATFORMS)) if (other !== platform) rmSync(join(tree, "platform", other), { recursive: true, force: true });
+    if (platform !== "linux-x64") {
+      for (const name of ["components", "tools", "components.json", "components.txt"]) rmSync(join(tree, name), { recursive: true, force: true });
+      writeFileSync(join(tree, "components.json"), `${JSON.stringify({ components: [] }, null, 2)}\n`);
+      writeFileSync(join(tree, "components.txt"), "");
+    }
+  }
+  const dockerfile = "FROM mirror.gcr.io/library/busybox\nARG TARGETARCH\nCOPY $TARGETARCH/hangar /opt/hangar\n";
+  const platforms = Object.values(IMAGE_PLATFORMS).join(",");
+  execFileSync("docker", ["buildx", "build", "-q", "--platform", platforms, "--load", "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
+  rmSync(stage, { recursive: true, force: true });
+}
 
 function npmInstall(prefix: string, specs: string[]): void {
   mkdirSync(prefix, { recursive: true });
@@ -475,6 +503,7 @@ export async function buildBundle(options: BuildOptions = {}) {
   writeFileSync(join(root, "components.json"), `${JSON.stringify({ components }, null, 2)}\n`);
   writeFileSync(join(root, "components.txt"), componentsText(components));
   const size = treeSize(root);
+  const shared = size - components.reduce((sum, entry) => sum + entry.size, 0) - Object.values(program).reduce((sum, bytes) => sum + bytes, 0);
   const manifest = {
     name: "hangar-bundle",
     version: readPackage(packageRoot).version,
@@ -482,21 +511,21 @@ export async function buildBundle(options: BuildOptions = {}) {
     size,
     ...(nodeVersion ? { node: nodeVersion } : {}),
     libc: "glibc",
-    /** The compiled program's size per platform; Kubernetes copies only the one for the pod's node. */
+    /** The compiled program's size per platform. */
     program,
     agents: agentVersions,
     ...(t3Info ? { t3: t3Info } : {}),
     ...(options.python ?? true ? { python: PYTHON.version, uv: UV.version } : {}),
     ...(forgeClis ? { tools: forgeClis } : {}),
     ...(options.image ? { image: imageTag } : {}),
-    /** What every environment gets: the program, the wrappers, runtime manifests, sshd and forge bits. */
-    core: { size: size - components.reduce((sum, entry) => sum + entry.size, 0) },
+    /**
+     * What every environment on each platform gets: its program, the wrappers, runtime manifests, sshd and forge
+     * bits. Each platform's bundle image carries only its own program.
+     */
+    core: Object.fromEntries(Object.entries(program).map(([platform, bytes]) => [platform, { size: shared + bytes }])),
     components,
   };
-  if (options.image) {
-    const dockerfile = "FROM mirror.gcr.io/library/busybox\nCOPY hangar /opt/hangar\n";
-    execFileSync("docker", ["build", "-q", "-t", imageTag, "-f", "-", dirname(root)], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
-  }
+  if (options.image) buildImage(root, join(dist, "image"), imageTag);
   writeFileSync(join(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   return { root, manifest };
 }
