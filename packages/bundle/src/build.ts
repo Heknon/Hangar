@@ -59,6 +59,19 @@ export const UV = {
   sha256: "5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2",
 } as const;
 
+/**
+ * The official linux-x64 Node the bundle carries: it needs only glibc 2.28, unlike many distro builds. Pinned,
+ * not the builder's own version (Bun reports a Node version of its own); the archive must match the release's
+ * checksum file and the sha256 here.
+ */
+export const NODE = {
+  version: "22.23.5",
+  base: "https://nodejs.org/dist/v22.23.5",
+  sums: "SHASUMS256.txt",
+  archive: "node-v22.23.5-linux-x64.tar.gz",
+  sha256: "c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1",
+} as const;
+
 /** The oldest image version each component may come from instead of the bundle (`*`: any). */
 const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
   // init.mjs targets node22, and init runs on the image's Node when the bundle's was not copied.
@@ -213,12 +226,12 @@ async function downloadVerified(base: string, sums: string, archive: string, cac
   return data;
 }
 
-/** The official linux-x64 Node of the running version: it needs only glibc 2.28, unlike many distro builds. */
+/** The pinned official Node (NODE), unpacked into the cache. */
 async function officialNode(cacheDir: string): Promise<string> {
-  const name = `node-${process.version}-linux-x64`;
+  const name = NODE.archive.replace(/\.tar\.gz$/, "");
   const binary = join(cacheDir, name, "bin", "node");
   if (existsSync(binary)) return binary;
-  const archive = await downloadVerified(`https://nodejs.org/dist/${process.version}`, "SHASUMS256.txt", `${name}.tar.gz`, cacheDir);
+  const archive = await downloadVerified(NODE.base, NODE.sums, NODE.archive, cacheDir, NODE.sha256);
   execFileSync("tar", ["-xzf", "-", "-C", cacheDir, `${name}/bin/node`], { input: archive });
   return binary;
 }
@@ -320,7 +333,7 @@ async function installUv(binDir: string, cacheDir: string): Promise<void> {
 }
 
 export interface BuildOptions {
-  /** Node binary to ship; default is the official build of the running version. */
+  /** Node binary to ship; default is the pinned official build (NODE). */
   node?: string;
   /** Agent CLIs, as `name` or `name@version`; default every one in AGENT_PACKAGES, `[]` for none. */
   agents?: string[];
