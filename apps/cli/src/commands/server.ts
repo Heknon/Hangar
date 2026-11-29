@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -171,21 +171,77 @@ export function providerEnv(env: Record<string, string | undefined>): Record<str
   return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined && allowed(entry[0])));
 }
 
-/** One `--local` per data directory: a pid file, honoured while that process lives. */
-function lockDataDir(dataDir: string): () => void {
-  const path = join(dataDir, "local.pid");
-  if (existsSync(path)) {
-    const pid = Number(readFileSync(path, "utf8").trim());
-    let alive = false;
-    try {
-      alive = Number.isInteger(pid) && pid > 0 && pid !== process.pid && (process.kill(pid, 0), true);
-    } catch {
-      alive = false;
-    }
-    if (alive) throw new HangarError("conflict", `${dataDir} is in use by another hangar server start --local (pid ${pid}); stop it, or pass --data <dir> for a second one`);
+/**
+ * Whether `pid` is a live `hangar server start --local`. On Linux its command line says so (a reused pid is some
+ * other program); elsewhere, without /proc, a live pid is taken to be one.
+ */
+function isLocalServer(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    // EPERM: it lives, as another user's process: not ours to judge, so it holds the directory.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
-  writeFileSync(path, `${process.pid}\n`, { mode: 0o600 });
-  return () => rmSync(path, { force: true });
+  try {
+    const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    const at = argv.indexOf("server");
+    return at !== -1 && argv[at + 1] === "start" && argv.includes("--local");
+  } catch {
+    return !existsSync("/proc/self");
+  }
+}
+
+const createExclusive = (path: string): boolean => {
+  try {
+    const fd = openSync(path, "wx", 0o600);
+    writeSync(fd, `${process.pid}\n`);
+    closeSync(fd);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+};
+
+const readPid = (path: string): number | undefined => {
+  try {
+    return Number(readFileSync(path, "utf8").trim());
+  } catch {
+    return undefined;
+  }
+};
+
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * One `--local` per data directory. `local.pid` is created exclusively (O_EXCL), so two servers starting at once
+ * cannot both take it. A pid file whose process is gone, or is no longer a local server (the pid was reused), is
+ * stale: it is removed only by the one server holding `local.pid.takeover` (also O_EXCL), after it checks the file
+ * still names that pid, so two servers finding the same stale file cannot both remove it and both start. The
+ * release removes it.
+ */
+export function lockDataDir(dataDir: string): () => void {
+  const path = join(dataDir, "local.pid");
+  const takeover = `${path}.takeover`;
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    if (createExclusive(path)) return () => rmSync(path, { force: true });
+    const pid = readPid(path);
+    if (pid === undefined) continue;
+    if (isLocalServer(pid)) throw new HangarError("conflict", `${dataDir} is in use by another hangar server start --local (pid ${pid}); stop it, or pass --data <dir> for a second one`);
+    if (createExclusive(takeover)) {
+      try {
+        if (readPid(path) === pid) rmSync(path, { force: true });
+      } finally {
+        rmSync(takeover, { force: true });
+      }
+      continue;
+    }
+    // Another server is taking the stale file over; a takeover left by one that crashed goes after a while.
+    if (Date.now() > deadline) rmSync(takeover, { force: true });
+    pause(10);
+  }
 }
 
 async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?: string | undefined; bundle?: string | undefined }): Promise<number> {

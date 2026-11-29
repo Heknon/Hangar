@@ -1,8 +1,9 @@
-import { writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { cli, tempDir } from "../test-helpers.ts";
-import { providerEnv, selfProviders } from "./server.ts";
+import { lockDataDir, providerEnv, selfProviders } from "./server.ts";
 
 const fixtures = join(import.meta.dirname, "..", "fixtures");
 /** A built-in provider is this CLI itself: `hangar provider serve memory`. */
@@ -86,6 +87,44 @@ describe("server start's providers", () => {
     };
     const dropped = { HANGAR_TOKEN: "hgt_x", HANGAR_DOCKER_TOKEN: "t", AWS_SECRET_ACCESS_KEY: "k", GITHUB_TOKEN: "g", HANGAR_DOCKER_BUNDLE_IMAGE: "x:1", HANGAR_DOCKER_NAME_PREFIX: "p", HANGAR_DOCKER_NETWORKS: "{}", NO_PROXY_LIST: "x" };
     expect(providerEnv({ ...kept, ...dropped })).toEqual(kept);
+  });
+
+  it("holds one data directory per local server: exclusive, taken over from a dead or reused pid", async () => {
+    const dir = tempDir();
+    const release = lockDataDir(dir);
+    release();
+    expect(existsSync(join(dir, "local.pid"))).toBe(false);
+    // A pid that is gone, and a live pid that is not a local server (a reused one), are both stale.
+    writeFileSync(join(dir, "local.pid"), "999999999\n");
+    lockDataDir(dir)();
+    writeFileSync(join(dir, "local.pid"), `${process.ppid}\n`);
+    lockDataDir(dir)();
+    // Six servers starting at once on one directory, free or with a stale pid file: exactly one takes it.
+    const racer = join(tempDir(), "race.ts");
+    writeFileSync(racer, `import { lockDataDir } from ${JSON.stringify(join(import.meta.dirname, "server.ts"))};\ntry { lockDataDir(process.env.DIR!); console.log("won"); await new Promise((r) => setTimeout(r, 2000)); } catch { console.log("lost"); }\n`);
+    const race = () =>
+      Promise.all(
+        Array.from({ length: 6 }, () => new Promise<string>((done) => {
+          const child = spawn(process.execPath, [racer, "server", "start", "--local"], { env: { ...process.env, DIR: dir }, stdio: ["ignore", "pipe", "ignore"] });
+          let out = "";
+          child.stdout!.on("data", (chunk: Buffer) => (out += chunk));
+          child.once("exit", () => done(out.trim()));
+        })),
+      );
+    rmSync(join(dir, "local.pid"), { force: true });
+    expect((await race()).filter((r) => r === "won")).toHaveLength(1);
+    writeFileSync(join(dir, "local.pid"), "999999999\n");
+    expect((await race()).filter((r) => r === "won")).toHaveLength(1);
+    expect(existsSync(join(dir, "local.pid.takeover"))).toBe(false);
+    // A live `hangar server start --local` holds it.
+    const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", "server", "start", "--local"], { stdio: "ignore" });
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      writeFileSync(join(dir, "local.pid"), `${holder.pid}\n`);
+      expect(() => lockDataDir(dir)).toThrow(`is in use by another hangar server start --local (pid ${holder.pid})`);
+    } finally {
+      holder.kill("SIGKILL");
+    }
   });
 
   it("runs a provider whose cli is hangar as this same binary", () => {
