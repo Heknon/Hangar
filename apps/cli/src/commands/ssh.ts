@@ -206,9 +206,10 @@ function spawnSsh(ctx: Ctx, args: string[]): Promise<number> {
 
 async function interactive(env: string, ctx: Ctx, client: BrokerClient, port: number, extra: string[]): Promise<number> {
   // A provider's own ssh address, when this machine can reach it.
-  const { endpoints } = await client.json(ConnectResponse, "POST", `/v1/environments/${encodeURIComponent(env)}:connect`, { body: {} });
+  const { endpoints, notes } = await client.json(ConnectResponse, "POST", `/v1/environments/${encodeURIComponent(env)}:connect`, { body: {} });
+  for (const note of notes ?? []) ctx.err(`hangar: ${note}\n`);
   // Only an address that is one: the user and host go into ssh's argv.
-  const direct = endpoints.find((each): each is SshEndpoint => each.kind === "ssh" && SSH_USER.test(each.user) && /^[A-Za-z0-9.:\[\]-]+$/.test(each.host));
+  const direct = endpoints.find((each): each is SshEndpoint => each.kind === "ssh" && SSH_USER.test(each.user) && /^[A-Za-z0-9.:\[\]-]+$/.test(each.host) && !/[\r\n]/.test(each.hostKey ?? ""));
   if (direct && (direct.jump || direct.proxyCommand || (await reachable(direct.host, direct.port)))) {
     const dir = writeSshFiles(direct);
     try {

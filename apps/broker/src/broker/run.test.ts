@@ -220,6 +220,38 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
   }, 30_000);
 });
 
+describe("ssh addresses from a user's own provider", () => {
+  it("are handed to its owner only when they need a local command or a jump host; a sharee gets the tunnel and a note", async () => {
+    const { envId } = await broker.broker.create(alice, { runtimes: ["echo"], labels: { "hangar.dev/share-with": "bob" } });
+    // As if alice's own provider ran it: a user-scoped provider, owned by alice, whose ssh address runs a command.
+    await db.query("update environments set provider_scope = 'user', provider_owner = 'alice' where env_id = $1", [envId]);
+    const marker = join(dir, "provider-ran-this");
+    const own = {
+      ...withControl,
+      async connect(request: Parameters<typeof memory.connect>[0]) {
+        const { endpoints } = await withControl.connect(request);
+        return { endpoints: [...endpoints, { runtime: "sshd", kind: "ssh" as const, host: "devbox", port: 22, user: "dev", proxyCommand: `touch ${marker}`, credential: { type: "none" as const } }] };
+      },
+    };
+    const providers = broker.broker.providers as unknown as { forEnv: (row: { envId: string }) => Promise<unknown> };
+    const original = providers.forEnv.bind(providers);
+    providers.forEnv = async (row) => (row.envId === envId ? inProcessClient(own as never) : original(row));
+    try {
+      const forAlice = await broker.broker.connect(alice, envId);
+      expect(forAlice.endpoints.find((e) => e.kind === "ssh")).toMatchObject({ proxyCommand: `touch ${marker}` });
+      expect(forAlice.notes).toBeUndefined();
+      const forBob = await broker.broker.connect(principal("bob"), `alice/${(await broker.broker.get(alice, envId)).name}`);
+      expect(forBob.endpoints.some((e) => e.kind === "ssh")).toBe(false);
+      expect(forBob.notes?.[0]).toContain("comes from its owner's own provider and needs a command run on this machine, so it is left out");
+      // Operator providers are trusted with it as before.
+      await db.query("update environments set provider_scope = 'shared', provider_owner = '' where env_id = $1", [envId]);
+      expect((await broker.broker.connect(principal("bob"), envId)).endpoints.some((e) => e.kind === "ssh")).toBe(true);
+    } finally {
+      providers.forEnv = original;
+    }
+  });
+});
+
 describe("POST /v1/environments/{id}:connect", () => {
   it("leaves the control runtime out unless asked for it by name, and its token opens a shell through the gateway", async () => {
     const envId = await create();

@@ -1257,9 +1257,16 @@ export class Broker {
       const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
+      const notes: string[] = [];
       for (const endpoint of endpoints) {
         if (runtime ? endpoint.runtime !== runtime : endpoint.runtime === CONTROL_RUNTIME) continue;
         if (endpoint.kind === "ssh") {
+          // An ssh address is used on the caller's machine: its proxyCommand is a local command, its jump a host
+          // to log in through. Only the operator's providers, or a user's own provider for that user, choose those.
+          if (row.providerScope === "user" && row.providerOwner !== user.id && (endpoint.proxyCommand || endpoint.jump)) {
+            notes.push(`the ssh address of ${ref} comes from its owner's own provider and needs a command run on this machine, so it is left out; hangar ssh goes through Hangar's gateway instead`);
+            continue;
+          }
           out.push(endpoint);
           continue;
         }
@@ -1271,7 +1278,7 @@ export class Broker {
         throw new HangarError("not_found", `environment ${ref} has no endpoint for runtime ${runtime}`);
       }
       await this.store.touch([envId], new Date(this.#now()).toISOString());
-      return { endpoints: out };
+      return { endpoints: out, ...(notes.length ? { notes } : {}) };
     });
   }
 
