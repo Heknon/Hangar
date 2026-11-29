@@ -1181,14 +1181,9 @@ stay, so nothing built now closes them off.
 
 Found in review, not blocking, each owned by the phase named:
 
-- Phase 2b: a lost lease after the provider acted leaves the row out of step (a resume that ran
-  while the row still says paused). Recovery or the reaper treats "desired paused, provider active,
-  no lease held" as drift and pauses again. Rename pushed live into running environments.
-- Phase 2b: an environment observed gone keeps its environment credential; clear it as
-  `markDeleted` does, or document it.
-- Phase 2b: `hangar shell` starts the user's shell through `setsid -c`: Bun's terminal does not make
-  the PTY the controlling terminal, and busybox's `setsid` has `-c` but no `--ctty`
-  (`packages/bundle/src/terminal.test.ts`).
+- Phase 2d: the sshd runtime needs root, so a restricted environment has no sshd for `hangar ssh`
+  (phase 2b tests it against an sshd the user starts); sshd also refuses an assigned uid without a
+  passwd entry, which shell, run and tcp do not need.
 - Tests (from phase B): some depend on running in file order and fail under `bun test --randomize`
   (the console's NewEnvironment test, the kubernetes fake-API tests, keys.test); they fail with
   vitest's shuffle on master too. `http.test` and `metrics.test` fail when `apps/web/dist` exists.
