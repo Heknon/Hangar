@@ -167,7 +167,7 @@ describe("POST /v1/environments/{id}:connect", () => {
   });
 });
 
-describe("rename and drift", () => {
+describe("rename, drift and gone environments", () => {
   it("pushes a rename into the running environment for what starts after it", async () => {
     const envId = await create();
     await broker.broker.connect(alice, envId, { runtime: "control" });
@@ -191,5 +191,14 @@ describe("rename and drift", () => {
     await memory.resume({ protocol: PROTOCOL, envId });
     await broker.broker.recover();
     expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("ready");
+  });
+
+  it("revokes the credential of an environment seen gone from its provider", async () => {
+    const envId = await create();
+    await broker.broker.store.setEnvToken(envId, "a".repeat(64));
+    await memory.delete({ protocol: PROTOCOL, envId });
+    expect((await broker.broker.get(alice, envId)).state).toBe("deleted");
+    const row = (await db.query("select env_token_hash, deleted_reason from environments where env_id = $1", [envId])).rows[0];
+    expect(row).toEqual({ env_token_hash: null, deleted_reason: "gone" });
   });
 });

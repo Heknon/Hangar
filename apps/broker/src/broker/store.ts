@@ -635,7 +635,8 @@ export class Store {
    * What a look at the provider saw (a GET, the list, an event stream), written only if it still applies:
    * the row is still in the state the look started from, no other lifecycle change holds the lease (the
    * looker's own does not count), and for `deleted` no archive is in progress or done (an archive deletes
-   * on the provider on purpose). False when it did not apply. `leaseAt` stands in for the database's clock
+   * on the provider on purpose). An environment seen gone loses its credential, as a delete takes it (nothing
+   * of it is left to upload a snapshot). False when it did not apply. `leaseAt` stands in for the database's clock
    * where a test drives it.
    */
   async observeState(envId: string, observed: State, next: State, at: string, leaseAt?: string): Promise<boolean> {
@@ -644,7 +645,8 @@ export class Store {
          desired_state = case when $3 = 'deleted' then 'deleted' else desired_state end,
          deleted_at = case when $3 = 'deleted' then coalesce(deleted_at, $4::timestamptz) else deleted_at end,
          deleted_by = case when $3 = 'deleted' then coalesce(deleted_by, 'system') else deleted_by end,
-         deleted_reason = case when $3 = 'deleted' then coalesce(deleted_reason, 'gone') else deleted_reason end
+         deleted_reason = case when $3 = 'deleted' then coalesce(deleted_reason, 'gone') else deleted_reason end,
+         env_token_hash = case when $3 = 'deleted' then null else env_token_hash end
        where env_id = $1 and state = $2
          and (lease_until is null or lease_until <= coalesce($5::timestamptz, now()) or lease_token = $6)
          and ($3 <> 'deleted' or (pause->'archive' is null and pause->'archived' is null))
