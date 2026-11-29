@@ -31,6 +31,9 @@ const UNION_LISTS = new Set([
   "customizations.hangar.state",
 ]);
 
+/** A union list that the request layer replaces instead. */
+const REPLACED_BY_REQUEST = "customizations.hangar.runtimes";
+
 const HOOKS = new Set(["onCreateCommand", "postCreateCommand", "postStartCommand"]);
 /** Each layer adds its own section; policy joins them after the operator's. */
 const INSTRUCTIONS = "customizations.hangar.instructions";
@@ -51,6 +54,8 @@ export function expandLockPath(path: string): string {
 
 function mergeValue(path: string, base: unknown, next: unknown, layerIndex: number, layerName: string): unknown {
   if (HOOKS.has(path) || path === INSTRUCTIONS) return concatHooks(base, next, layerIndex, layerName);
+  // The runtimes a create asks for are the user's pick: they replace what the template and repo chose.
+  if (path === REPLACED_BY_REQUEST && layerName === "request" && Array.isArray(next)) return [...new Set(next)];
   if (UNION_LISTS.has(path) && Array.isArray(next)) {
     return [...new Set([...(Array.isArray(base) ? base : []), ...next])];
   }
