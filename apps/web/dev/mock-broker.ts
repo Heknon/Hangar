@@ -90,10 +90,12 @@ const DEFAULTS: Spec = {
 };
 
 const RUNTIMES = [
-  { name: "t3-server", version: "0.0.40", kind: "ws" as const },
+  { name: "control", version: "0.1.0", kind: "ws" as const, hidden: true, always: true },
+  { name: "agents", version: "0.1.0", kind: "none" as const, description: "Claude Code, Codex and OpenCode, set up with the environment's MCP servers and skills.", default: true },
+  { name: "t3-server", version: "0.0.40", kind: "ws" as const, description: "T3 Code's server: connect from the T3 Code app." },
+  { name: "code-server", version: "4.146.0", kind: "ws" as const, description: "VS Code in the browser, opened on the workspace." },
   { name: "echo", version: "0.1.0", kind: "ws" as const, hidden: true },
-  { name: "agents", version: "0.1.0", kind: "none" as const },
-  { name: "sshd", version: "0.1.0", kind: "ssh" as const },
+  { name: "sshd", version: "0.1.0", kind: "ssh" as const, description: "The image's OpenSSH server, for hangar ssh and editors' Remote-SSH.", root: true },
 ];
 
 const src = (lines: string) => lines.trim() + "\n";
