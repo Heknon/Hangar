@@ -270,7 +270,10 @@ describe("docker provider with a fake runner", () => {
     expect(status).toMatchObject({ envId, owner: "alice", state: "ready", specHash: "sha256:abc", labels: { team: "a" }, runtimes: [{ name: "echo" }] });
     expect(status.lastActiveAt).toBe("2026-01-02T00:00:00.123Z");
 
-    expect((await client.call("connect", { envId })).endpoints).toEqual([{ runtime: "echo", kind: "ws", url: "http://127.0.0.1:48080" }]);
+    expect((await client.call("connect", { envId })).endpoints).toEqual([
+      { runtime: "control", kind: "ws", url: "http://127.0.0.1:47681" },
+      { runtime: "echo", kind: "ws", url: "http://127.0.0.1:48080" },
+    ]);
     expect((await client.call("list", { owner: "alice", labels: { team: "a" } })).items.map((i) => i.envId)).toEqual([envId]);
     expect((await client.call("list", { labels: { team: "b" } })).items).toEqual([]);
   });
@@ -296,13 +299,13 @@ describe("docker provider with a fake runner", () => {
     expect(failed.diagnostics?.logs[0]!.lines).toEqual(["last line"]);
   });
 
-  it("refuses a ws runtime on Docker's host network, which publishes no ports, before touching Docker", async () => {
+  it("refuses Docker's host network, which publishes no ports for control or any ws runtime, before touching Docker", async () => {
     const { client, calls } = setup({ networks: { open: "host", lan: "bridge" } });
     const onHost = { ...createRequest, spec: { ...spec, customizations: { hangar: { network: "open" } } }, runtimes: [{ name: "t3-server" }] };
     await expect(client.call("create", onHost)).rejects.toMatchObject({ code: "invalid_spec", message: expect.stringMatching(/network profile open is Docker's host network.*t3-server.*bridge/) });
     expect(calls.filter((call) => ["create", "run"].includes(call.argv[0]!))).toEqual([]);
-    // Only ws runtimes are refused; the same runtimes on a bridge profile are fine.
-    await expect(client.call("create", { ...onHost, requestId: "req-2", runtimes: [{ name: "sshd" }] })).resolves.toMatchObject({ envId: expect.any(String) });
+    // Every environment runs control, a ws runtime, so even one asking for sshd alone is refused there; on a bridge profile it is fine.
+    await expect(client.call("create", { ...onHost, requestId: "req-2", runtimes: [{ name: "sshd" }] })).rejects.toMatchObject({ code: "invalid_spec", message: expect.stringMatching(/so control would have no endpoint/) });
     await expect(client.call("create", { ...onHost, requestId: "req-3", spec: { ...spec, customizations: { hangar: { network: "lan" } } } })).resolves.toMatchObject({ envId: expect.any(String) });
   });
 

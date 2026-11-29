@@ -115,9 +115,22 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
       return { code: r.status ?? 1, stdout: r.stdout };
     };
     const results = await runContractConformance(client, { spec, exec, timeoutMs: 120_000 });
-    rmSync(out, { recursive: true, force: true });
     expect(results.filter((r) => !r.ok)).toEqual([]);
-  });
+
+    // No runtime but control: it starts, healthy, as the environment's user, and is the only endpoint.
+    const { envId } = await client.call("create", { requestId: `${prefix}-control-only`, owner: "alice", spec, specHash: "sha256:e2e", runtimes: [] });
+    let status = await client.call("status", { envId });
+    for (let i = 0; i < 90 && !["ready", "failed"].includes(status.state); i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      status = await client.call("status", { envId });
+    }
+    expect(status).toMatchObject({ state: "ready", running: [{ name: "control", kind: "ws", healthy: true }] });
+    expect((await client.call("connect", { envId })).endpoints.map((e) => e.runtime)).toEqual(["control"]);
+    const uid = await exec(envId, ["sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/ha", "ngar control"]);
+    expect(uid.stdout.trim()).toBe((await exec(envId, ["id", "-u", "dev"])).stdout.trim());
+    await client.call("delete", { envId });
+    rmSync(out, { recursive: true, force: true });
+  }, 300_000);
 
   it("lists partially and refuses verbs on an unreachable host", async () => {
     const config = { ...base, hosts: [...base.hosts!, { name: "down", address: "127.0.0.1", port: 1, user: "root", bin: "docker" as const, publishHost: "127.0.0.1" }] };

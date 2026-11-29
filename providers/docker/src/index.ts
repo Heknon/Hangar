@@ -20,7 +20,7 @@ import {
   type State,
   type Status,
 } from "@hangar/protocol";
-import { neededComponents, parseSize, placementFor } from "@hangar/core";
+import { CONTROL_RUNTIME, neededComponents, parseSize, placementFor } from "@hangar/core";
 import { bootstrapProblem, boundDiagnostics, defineProvider, inputsContext, inputsTelemetry, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
@@ -197,7 +197,8 @@ function runtimeKind(name: string, config: DockerConfig): string | undefined {
 export function checkNetwork(spec: Spec, runtimes: readonly RuntimeRequest[], config: DockerConfig, kindOf = (name: string) => runtimeKind(name, config)): void {
   const profile = spec.customizations?.hangar?.network;
   if (profile === undefined || config.networks[profile] !== "host") return;
-  const ws = runtimes.map((runtime) => runtime.name).filter((name) => kindOf(name) === "ws");
+  // Control is in every environment, so the host network can run none: it would have no endpoint either.
+  const ws = [...new Set([CONTROL_RUNTIME, ...runtimes.map((runtime) => runtime.name)])].filter((name) => kindOf(name) === "ws");
   if (ws.length) {
     throw new HangarError(
       "invalid_spec",
@@ -524,7 +525,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
   /** Ports to publish: each requested runtime's manifest from the bundle, else the defaults. */
   const runtimePorts = async (image: string, bundle: string[], runtimes: RuntimeRequest[]): Promise<Published[]> => {
-    const names = [...new Set(runtimes.map((r) => r.name))];
+    // Control is in every environment, asked for or not (a provider called directly may not name it).
+    const names = [...new Set([CONTROL_RUNTIME, ...runtimes.map((r) => r.name)])];
     if (!names.length) return [];
     const script = 'for n do echo "--- $n"; cat "/opt/hangar/runtimes/$n/runtime.json" 2>/dev/null; echo; done';
     const r = await run(["run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh", ...bundle, image, "-c", script, "sh", ...names]);

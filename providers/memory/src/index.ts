@@ -266,8 +266,8 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       const record = get(load(), envId);
       if (view(record).state !== "ready") throw new HangarError("conflict", `environment ${envId} is ${view(record).state}, not ready`);
       return {
-        endpoints: record.status.runtimes
-          .filter((runtime) => runtime.name !== "agents")
+        endpoints: started(record.status.runtimes)
+          .filter((runtime) => runtime.kind !== "none")
           .map((runtime) => ({ runtime: runtime.name, kind: "ws" as const, url: `ws://memory.invalid/${envId}/${runtime.name}` })),
       };
     },

@@ -85,7 +85,10 @@ describe("direct mode against the memory provider", () => {
     expect((await cli(["status", env1.envId], { env })).out).toMatch(/state\s+ready/);
 
     const connect = await cli(["connect", env1.envId, "--json"], { env });
-    expect(JSON.parse(connect.out).endpoints).toEqual([{ runtime: "t3-server", kind: "ws", url: `ws://memory.invalid/${env1.envId}/t3-server` }]);
+    expect(JSON.parse(connect.out).endpoints).toEqual([
+      { runtime: "control", kind: "ws", url: `ws://memory.invalid/${env1.envId}/control` },
+      { runtime: "t3-server", kind: "ws", url: `ws://memory.invalid/${env1.envId}/t3-server` },
+    ]);
 
     expect((await cli(["stop", env1.envId, "--wait"], { env })).out).toBe(`${env1.envId}  paused\n`);
     expect((await cli(["start", env1.envId, "--wait"], { env })).out).toBe(`${env1.envId}  ready\n`);
