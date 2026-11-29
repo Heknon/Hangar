@@ -17,7 +17,14 @@ export interface TemplateLayers {
   counted?: { owner: string; name: string };
 }
 
-const TemplateUpdate = TemplateInput.extend({ name: TemplateInput.shape.name.optional() });
+/**
+ * An update names the template it replaces (`name` may repeat it, never change it): an existing name is not
+ * checked again, so a template named like an id before that was refused can still be saved.
+ */
+const TemplateUpdate = TemplateInput.extend({ name: z.string().optional() });
+
+/** A copy's name when none is given: the original's, without an id's prefix (env-, snap-, z-) it may have from before. */
+export const copyName = (name: string) => name.replace(/^(env|snap|z)-/, "") || "copy";
 
 export const CatalogQuery = z.object({
   q: z.string().max(100).optional(),
@@ -105,7 +112,7 @@ export class Templates {
       const source = await this.#visible(user, author, name);
       const row = await this.#store.insertTemplate({
         owner: user.id,
-        name: target ?? name,
+        name: target ?? copyName(name),
         description: source.description,
         source: source.source,
         visibility: "private",

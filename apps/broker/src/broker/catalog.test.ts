@@ -163,3 +163,17 @@ describe("spec preview", () => {
     expect((await t.alice("POST", "/v1/specs:preview", {})).status).toBe(400);
   });
 });
+
+describe("templates named like an id before that was refused", () => {
+  it("can still be saved under their own name, and copy to a valid one", async () => {
+    const t = await setup();
+    // As stored before the rule, straight into the database.
+    await t.broker.store.insertTemplate({ owner: "alice", name: "env-legacy", description: "old", source: SOURCE, visibility: "public", tags: [] });
+    expect((await t.alice<TemplateView>("POST", "/v1/templates", { name: "env-new", source: SOURCE })).status).toBe(400);
+    const saved = await t.alice<TemplateView>("PUT", "/v1/templates/env-legacy", { name: "env-legacy", description: "kept", source: SOURCE, visibility: "public" });
+    expect([saved.status, saved.body.description]).toEqual([200, "kept"]);
+    expect((await t.alice("PUT", "/v1/templates/env-legacy", { name: "other", source: SOURCE })).status).toBe(400);
+    const copied = await t.bob<TemplateView>("POST", "/v1/catalog/templates/alice/env-legacy:copy", {});
+    expect([copied.status, copied.body.name]).toEqual([201, "legacy"]);
+  });
+});
