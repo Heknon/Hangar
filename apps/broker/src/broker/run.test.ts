@@ -4,7 +4,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { PROTOCOL, RunEvent, type ControlOpenInput } from "@hangar/protocol";
+import { HangarError, PROTOCOL, RunEvent, type ControlOpenInput } from "@hangar/protocol";
 import { openControl } from "@hangar/core";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
@@ -28,8 +28,18 @@ let gateway: RunningGateway;
 let db: Db;
 const memory = memoryProvider({ readyAfterMs: 0 });
 
+/** Failures to switch on: the provider's status, or its pause, throws. */
+const faults = { status: false, pause: false };
 const withControl = {
   ...memory,
+  async status(request: Parameters<typeof memory.status>[0]) {
+    if (faults.status) throw new HangarError("backend_unavailable", "the backend is down");
+    return memory.status(request);
+  },
+  async pause(request: Parameters<typeof memory.pause>[0]) {
+    if (faults.pause) throw new HangarError("backend_unavailable", "the backend is down");
+    return memory.pause(request);
+  },
   async connect(request: Parameters<typeof memory.connect>[0]) {
     const { endpoints } = await memory.connect(request);
     let control = controls.get(request.envId);
@@ -211,6 +221,33 @@ describe("rename, drift and gone environments", () => {
     await broker.broker.recover();
     expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("ready");
   });
+
+  for (const fault of ["status", "pause"] as const) {
+    it(`keeps checking a drifted environment after its provider's ${fault} failed, with backoff, until a healthy pass pauses it`, async () => {
+      const envId = await create();
+      await broker.broker.pause(alice, envId, {});
+      await memory.resume({ protocol: PROTOCOL, envId });
+      await db.query("update environments set lease_token = 'lost', lease_until = now() - interval '1 minute' where env_id = $1", [envId]);
+      faults[fault] = true;
+      try {
+        await broker.broker.recover();
+      } finally {
+        faults[fault] = false;
+      }
+      const drift = async () => (await db.query("select drift_failures, drift_check_at > now() as later, lease_until from environments where env_id = $1", [envId])).rows[0] as { drift_failures: number; later: boolean; lease_until: unknown };
+      // The lease was released (lease_until is null), yet it stays a candidate, for later.
+      expect(await drift()).toEqual({ drift_failures: 1, later: true, lease_until: null });
+      expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("ready");
+      // Not before its backoff.
+      await broker.broker.recover();
+      expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("ready");
+      // Once it is due, a healthy pass pauses it and forgets it.
+      await db.query("update environments set drift_check_at = now() - interval '1 second' where env_id = $1", [envId]);
+      await broker.broker.recover();
+      expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("paused");
+      expect(await drift()).toEqual({ drift_failures: 0, later: null as unknown as boolean, lease_until: null });
+    });
+  }
 
   it("revokes the credential of an environment seen gone from its provider", async () => {
     const envId = await create();

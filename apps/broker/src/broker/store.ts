@@ -600,10 +600,30 @@ export class Store {
   async pausedCandidates(): Promise<EnvRow[]> {
     return (
       await this.db.query(
-        `select * from environments where state <> 'deleted' and desired_state = 'paused' and lease_until is not null and lease_until <= now()
+        `select * from environments where state <> 'deleted' and desired_state = 'paused'
+           and ((lease_until is not null and lease_until <= now()) or drift_check_at <= now())
            and pause->'archive' is null and pause->'archived' is null order by env_id`,
       )
     ).rows.map(envFrom);
+  }
+
+  /**
+   * A drift check that could not finish (the provider's status or pause failed): the environment stays a
+   * candidate, looked at again after a backoff that doubles with each failure, from 15 s up to 10 minutes.
+   * Set before the check acts too, so a broker that dies mid-check leaves it a candidate.
+   */
+  async driftPending(envId: string, failed: boolean): Promise<void> {
+    await this.db.query(
+      `update environments set drift_failures = drift_failures + $2,
+         drift_check_at = now() + make_interval(secs => least(600, 15 * power(2, greatest(0, drift_failures + $2 - 1))))
+       where env_id = $1`,
+      [envId, failed ? 1 : 0],
+    );
+  }
+
+  /** A drift check finished: the provider does not run it, or it is paused again. */
+  async driftDone(envId: string): Promise<void> {
+    await this.db.query("update environments set drift_check_at = null, drift_failures = 0 where env_id = $1", [envId]);
   }
 
   async usage(owner: string): Promise<{ running: number; total: number }> {

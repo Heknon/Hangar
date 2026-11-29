@@ -1745,23 +1745,30 @@ export class Broker {
    * it is recorded at. An archive in progress or done is left alone: its provider has nothing to run.
    */
   async #repairDrift(row: EnvRow): Promise<boolean> {
-    if (row.state === "deleted" || row.desiredState !== "paused" || row.pause?.archive || row.pause?.archived) return false;
-    const provider = await this.providers.forEnv(row);
-    let reported: Status;
-    try {
-      reported = await provider.call("status", { envId: row.envId });
-    } catch (error) {
-      this.logger.warn("Recovery skipped a paused environment because its provider did not answer status", { env_id: row.envId, error });
+    if (row.state === "deleted" || row.desiredState !== "paused" || row.pause?.archive || row.pause?.archived) {
+      await this.store.driftDone(row.envId);
       return false;
     }
-    if (!ACTIVE.has(reported.state)) return false;
-    const level = row.pause?.level && row.pause.level !== "archive" ? row.pause.level : undefined;
-    const { state } = await provider.call("pause", { envId: row.envId, ...(level ? { level } : {}) });
-    await this.store.setState(row.envId, state);
-    this.metrics.reaperActions.add(1, { action: "repause" });
-    this.logger.warn("A paused environment was running on its provider; it is paused again", { env_id: row.envId, state: reported.state });
-    this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "recover.repause", envId: row.envId, specHash: row.specHash, result: "ok" });
-    return true;
+    // Still a candidate until this check finishes, whatever happens to it (or to this broker) meanwhile.
+    await this.store.driftPending(row.envId, false);
+    try {
+      const provider = await this.providers.forEnv(row);
+      const reported = await provider.call("status", { envId: row.envId });
+      if (ACTIVE.has(reported.state)) {
+        const level = row.pause?.level && row.pause.level !== "archive" ? row.pause.level : undefined;
+        const { state } = await provider.call("pause", { envId: row.envId, ...(level ? { level } : {}) });
+        await this.store.setState(row.envId, state);
+        this.metrics.reaperActions.add(1, { action: "repause" });
+        this.logger.warn("A paused environment was running on its provider; it is paused again", { env_id: row.envId, state: reported.state });
+        this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "recover.repause", envId: row.envId, specHash: row.specHash, result: "ok" });
+      }
+      await this.store.driftDone(row.envId);
+      return ACTIVE.has(reported.state);
+    } catch (error) {
+      await this.store.driftPending(row.envId, true);
+      this.logger.warn("Recovery could not check a paused environment for drift; a later pass tries again", { env_id: row.envId, error });
+      return false;
+    }
   }
 
   /** One recovery candidate, held: whether it was restarted. The clock is read now that it is held. */
