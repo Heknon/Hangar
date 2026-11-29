@@ -128,14 +128,16 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
       if (env.state === "failed") throw new Error(`environment failed: ${env.message}`);
       return env.state === "ready" ? env : undefined;
     }, 180_000);
-    // Each process exports in its own batches: wait for the broker's, the provider's and the bootstrap's. A
-    // provider serving HTTP stays up, so its batch can come after the bootstrap's.
+    // Each process exports in its own batches, and a span can come in a later batch than its children: wait for
+    // every span the checks below look up. A provider serving HTTP stays up, so its batch can come after the
+    // bootstrap's.
     const spans = await until(
       "the broker's, the provider's and the bootstrap's spans",
       () => {
         const inTrace = collector!.spans.filter((span) => span.traceId === trace);
         const has = (service: string, name: string) => inTrace.some((span) => span.service === service && span.name === name);
-        return has("hangar-bundle", "bootstrap") && has("hangar-broker", "POST /v1/environments") && has("hangar-provider-docker", "serve create") ? inTrace : undefined;
+        const all = [["hangar-broker", "POST /v1/environments"], ["hangar-broker", "provider create"], ["hangar-provider-docker", "serve create"], ["hangar-bundle", "bootstrap"]] as const;
+        return all.every(([service, name]) => has(service, name)) ? inTrace : undefined;
       },
       60_000,
     );
