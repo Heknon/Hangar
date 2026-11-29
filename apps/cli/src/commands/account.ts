@@ -167,7 +167,7 @@ async function instanceList(argv: string[], ctx: Ctx): Promise<number> {
   const config = loadConfig(configPath(ctx.env));
   const names = Object.keys(config.instances);
   if (values.json) {
-    ctx.out(json(names.map((name) => ({ name, url: config.instances[name]!.url, current: name === config.current, signedIn: !!config.instances[name]!.token }))));
+    ctx.out(json({ items: names.map((name) => ({ name, url: config.instances[name]!.url, current: name === config.current, signedIn: !!config.instances[name]!.token })) }));
     return 0;
   }
   if (!names.length) {
@@ -255,7 +255,7 @@ async function tokenList(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, tokenListUsage);
   positionals(rest, [], tokenListUsage);
   const items = await clientFor(ctx).json(Tokens, "GET", "/v1/me/tokens");
-  if (values.json) ctx.out(json(items));
+  if (values.json) ctx.out(json({ items }));
   else if (!items.length) ctx.err(`no API tokens\n${next("hangar token create <name>")}`);
   else ctx.out(table(["id", "name", "created", "last used", "expires"], items.map((t) => [t.id, t.name, t.createdAt.slice(0, 10), t.lastUsedAt?.slice(0, 10) ?? "never", t.expiresAt?.slice(0, 10) ?? "never"])));
   return 0;
@@ -292,7 +292,7 @@ async function credentialList(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, credentialListUsage);
   positionals(rest, [], credentialListUsage);
   const items = await clientFor(ctx).json(Credentials, "GET", "/v1/me/credentials");
-  if (values.json) ctx.out(json(items));
+  if (values.json) ctx.out(json({ items }));
   else if (!items.length) ctx.err(`no credentials\n${next("hangar credential set <name>")}`);
   else ctx.out(table(["name", "updated"], items.map((c) => [c.name, c.updatedAt ?? "-"])));
   return 0;

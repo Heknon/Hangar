@@ -162,7 +162,7 @@ async function templateList(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, templateListUsage);
   positionals(rest, [], templateListUsage);
   const items = await clientFor(ctx).json(Templates, "GET", "/v1/templates");
-  if (values.json) ctx.out(json(items));
+  if (values.json) ctx.out(json({ items }));
   else if (!items.length) ctx.err(`no templates\n${next("hangar template publish <file>")}`);
   else ctx.out(table(["name", "image", "description"], items.map((t) => [t.ref, templateImage(t.source, t.name), t.description ?? ""])) + next("hangar new <name> --template <template>"));
   return 0;

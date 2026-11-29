@@ -113,7 +113,8 @@ Your environments, newest first.
   --label <key=value>   only those with this label (repeatable)
   --search <text>       a part of the name, the envId, a label or template
   --everyone            everyone's environments (admins)
-  --json                print the environments as a JSON array
+  --json                print the API's { items }; with --all, also its
+                        { resumable } entries (environment, latest snapshot)
 `;
 
 async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
@@ -132,14 +133,15 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
     listUsage,
   );
   positionals(rest, [], listUsage);
-  parseLabels(values.label);
+  const labels = parseLabels(values.label);
+  const states = values.state?.split(",").map((s) => s.trim()).filter(Boolean);
   const api = environments(clientFor(ctx));
   const items: ApiEnvironment[] = [];
   let cursor: string | undefined;
   do {
     const page = await api.list({
       all: values.everyone,
-      state: values.state?.split(",").map((s) => s.trim()).filter(Boolean),
+      state: states,
       template: values.template,
       provider: values.provider,
       label: values.label,
@@ -150,11 +152,21 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
     items.push(...page.items);
     cursor = page.nextCursor;
   } while (cursor);
-  const resumable = values.all ? (await api.resumable()).filter((r) => !r.resumedAs) : [];
+  const search = values.search?.toLowerCase();
+  // The same filters the API applies to the live ones; a deleted one's state is deleted.
+  const resumable = values.all
+    ? (await api.resumable()).filter(({ environment: e, resumedAs }) =>
+        !resumedAs &&
+        (!states?.length || states.includes("deleted")) &&
+        (!values.template || e.template === values.template) &&
+        (!values.provider || e.provider === values.provider) &&
+        Object.entries(labels).every(([key, value]) => e.labels?.[key] === value) &&
+        (!search || [e.name, e.envId, e.template ?? "", JSON.stringify(e.labels ?? {})].some((field) => field.toLowerCase().includes(search))),
+      )
+    : [];
   if (values.json) {
-    // The API's own page, every page in one; with --all the deleted ones that can come back follow, as the API
-    // shows them (state deleted).
-    ctx.out(json({ items: [...items, ...resumable.map((r) => r.environment)] }));
+    // The API's own page, every page in one; with --all the API's resumable entries too, snapshot and all.
+    ctx.out(json(values.all ? { items, resumable } : { items }));
     return 0;
   }
   const me = items.find((e) => e.owner)?.owner;

@@ -18,7 +18,7 @@ async function snapshotList(argv: string[], ctx: Ctx): Promise<number> {
   const api = environments(clientFor(ctx));
   const ref = await envArg(ctx, given, snapshotListUsage, api);
   const items = await api.snapshots(ref);
-  if (values.json) ctx.out(json(items));
+  if (values.json) ctx.out(json({ items }));
   else if (!items.length) ctx.err(`${ref} has no snapshots\n`);
   else ctx.out(table(["id", "taken", "size", "why"], items.map((s) => [s.id, `${age(s.createdAt)} ago`, size(s.size), s.reason])) + next(`hangar resume ${ref}, after a delete, brings back the newest`));
   return 0;

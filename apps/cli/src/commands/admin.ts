@@ -20,7 +20,7 @@ async function providerList(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, providerListUsage);
   positionals(rest, [], providerListUsage);
   const items = await clientFor(ctx).json(Providers, "GET", "/v1/providers");
-  if (values.json) ctx.out(json(items));
+  if (values.json) ctx.out(json({ items }));
   else if (!items.length) ctx.err("this instance has no providers you can use\n");
   else {
     ctx.out(

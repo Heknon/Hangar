@@ -54,7 +54,7 @@ waits for an approver, who reads --reason.
 
 ${ZONE_NOTE}`,
   ),
-  zone("list", "", "this environment's zones", `This environment's zones.\n\n${ZONE_NOTE}`),
+  zone("list", "", "this environment's zones", `This environment's zones, as a JSON array (kinds and apps print one too).\n\n${ZONE_NOTE}`),
   zone("get", "<zone>", "one zone: state, checkpoint, approvals", `One zone: its state, checkpoint and pending approvals.\n\n${ZONE_NOTE}`),
   zone("wait", "<zone> [--timeout 15m]", "wait until it is ready or denied", `Wait until the zone is ready, denied or released. Exits 0 when ready, 1 when\ndenied, released or failed, 3 when the timeout passes.\n\n${ZONE_NOTE}`),
   zone(

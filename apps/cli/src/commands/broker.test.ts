@@ -361,6 +361,7 @@ describe("environments", () => {
     await cli(["new", "my-app"], { env });
     broker.snapshots.set("env-1", [{ id: "snap-1", envId: "env-1", owner: "alice", createdAt: new Date().toISOString(), size: 2_500_000, reason: "stop" }]);
     expect((await cli(["snapshot", "list", "my-app"], { env })).out).toMatch(/^ID\s+TAKEN\s+SIZE\s+WHY\nsnap-1\s+0s ago\s+2\.5 MB\s+stop\n/);
+    expect(JSON.parse((await cli(["snapshot", "list", "my-app", "--json"], { env })).out)).toEqual({ items: [expect.objectContaining({ id: "snap-1" })] });
 
     const noTerminal = await cli(["delete", "my-app"], { env });
     expect(noTerminal).toMatchObject({ code: 2, err: expect.stringContaining("error usage: hangar delete my-app asks you to confirm; pass --yes when there is no terminal") });
@@ -375,6 +376,19 @@ describe("environments", () => {
 
     const all = await cli(["list", "--all"], { env });
     expect(all.out).toMatch(/^Deleted, and a snapshot can bring them back \(hangar resume <name>\):\nNAME\s+DELETED\s+SNAPSHOT\s+ID\nmy-app\s+0s ago\s+0s ago\s+env-1\n$/);
+    // --json is the API's objects: the resumable entries keep their snapshot; --all honours the other filters.
+    const allJson = JSON.parse((await cli(["list", "--all", "--json"], { env })).out);
+    expect(allJson).toMatchObject({ items: [], resumable: [{ environment: { name: "my-app", envId: "env-1" }, latest: { id: "snap-1" }, snapshots: 1 }] });
+    expect(JSON.parse((await cli(["list", "--json"], { env })).out)).toEqual({ items: [] });
+    expect(JSON.parse((await cli(["list", "--all", "--state", "ready", "--json"], { env })).out).resumable).toEqual([]);
+    expect(JSON.parse((await cli(["list", "--all", "--state", "deleted", "--json"], { env })).out).resumable).toHaveLength(1);
+    expect(JSON.parse((await cli(["list", "--all", "--search", "nomatch", "--json"], { env })).out).resumable).toEqual([]);
+    expect(JSON.parse((await cli(["list", "--all", "--search", "MY-A", "--json"], { env })).out).resumable).toHaveLength(1);
+    expect(await cli(["list", "--all", "--search", "nomatch"], { env })).toMatchObject({ out: "", err: expect.stringMatching(/^no environments match\n/) });
+    // Every list prints { items }, as the API does.
+    for (const argv of [["token", "list"], ["credential", "list"], ["instance", "list"], ["provider", "list"], ["template", "list"]]) {
+      expect(Object.keys(JSON.parse((await cli([...argv, "--json"], { env })).out)), argv.join(" ")).toEqual(["items"]);
+    }
     const back = await cli(["resume", "my-app"], { env });
     // Its runtimes are not web ones (the fake resumes it with none): status, not open.
     expect(back.out).toBe("my-app is running again, restored from its snapshot\nnext: hangar status my-app\n");

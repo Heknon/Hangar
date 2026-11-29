@@ -179,6 +179,8 @@ export async function main(argv: string[], io: { out(text: string): void; err(te
     case "help":
       io.out(`${USAGE}\n`);
       return values.help || command === "help" ? 0 : 2;
+    // kinds, list and apps print the API's items as a bare array, unlike the hangar CLI's own lists ({ items }):
+    // agents in environments, and the e2e tests, already read zone output that way, and a zone page is never cut.
     case "kinds":
       return out((await call<{ items: unknown[] }>("GET", ":kinds")).items), 0;
     case "list":
