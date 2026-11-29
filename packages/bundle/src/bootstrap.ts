@@ -10,7 +10,7 @@ import { hookCommands } from "./hooks.ts";
 import { withSpan, type Logger } from "@hangar/telemetry";
 import type { Inputs } from "./inputs.ts";
 import { appendLog, tailLines } from "./step-log.ts";
-import { fillPlaceholders, INSTRUCTIONS_TITLE, joinInstructions, neededComponents } from "@hangar/core";
+import { AGENT_COMPONENTS, COMPONENT_COMMANDS, fillPlaceholders, INSTRUCTIONS_TITLE, joinInstructions, neededComponents } from "@hangar/core";
 import { materialize } from "./materialize/index.ts";
 import { pkgPaths } from "./pkg/config.ts";
 import { configure, placeholderValues, preparePackages } from "./pkg/environment.ts";
@@ -260,6 +260,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     reporter.components(choices.map(componentStatus));
     const t3 = choices.find((choice) => choice.name === "t3");
     if (t3?.source === "missing") throw new HangarError("not_found", `t3-server needs T3 Code, and neither the image (t3 ${t3Request ?? "at the bundle's version"}) nor the bundle has it`);
+    const agents = choices.filter((choice) => (AGENT_COMPONENTS as readonly string[]).includes(choice.name));
+    if (agents.length && agents.every((choice) => choice.source === "missing")) {
+      const which = agents.map((choice) => COMPONENT_COMMANDS[choice.name]).join(", ");
+      throw new HangarError("not_found", `the agents runtime needs an agent CLI, and neither the image nor the bundle has any of ${which} (build the bundle without --no-agents, or use an image that has one)`);
+    }
     if (choices.find((choice) => choice.name === "code-server")?.source === "missing") {
       throw new HangarError("not_found", "the code-server runtime needs code-server, and neither the image nor the bundle has it (build the bundle with --code-server)");
     }

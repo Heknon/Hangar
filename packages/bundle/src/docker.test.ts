@@ -567,6 +567,32 @@ artifactory:
     expect(uidsOf(name, "code-server/lib/node")).toBe(docker(["exec", name, "id", "-u", "dev"]));
   }, 300_000);
 
+  it("leaves agents out of a bundle built without agent CLIs, and fails clearly when no agent CLI is anywhere", async () => {
+    // Built with agents: [], so the bundle carries neither the CLIs nor the runtime's manifest.
+    expect(existsSync(join(bundleRoot, "runtimes", "agents"))).toBe(false);
+    const refused = runContainer(`${prefix}-no-agents`);
+    writeInputs(refused, { ...inputs, runtimes: [{ name: "agents" }] });
+    expect(await waitForReport(refused)).toMatchObject({ state: "failed", step: "inputs", message: expect.stringContaining("runtime agents is not in this bundle") });
+
+    // A bundle that has the manifest but no CLI (an image expected to bring them, and it does not): agents fails, not "healthy".
+    const withManifest = mkdtempSync(join(tmpdir(), "hangar-test-agents-"));
+    execFileSync("cp", ["-a", `${bundleRoot}/.`, withManifest]);
+    execFileSync("cp", ["-a", join(packageRoot, "runtimes", "agents"), join(withManifest, "runtimes", "agents")]);
+    try {
+      containers.push(`${prefix}-agents-missing`);
+      docker(["run", "-d", "--name", `${prefix}-agents-missing`, "-v", `${withManifest}:/opt/hangar:ro`, "--tmpfs", "/run/hangar", "--entrypoint", "/opt/hangar/bin/hangar-init", IMAGE]);
+      writeInputs(`${prefix}-agents-missing`, { ...inputs, runtimes: [{ name: "agents" }] });
+      expect(await waitForReport(`${prefix}-agents-missing`)).toMatchObject({
+        state: "failed",
+        step: "components",
+        message: expect.stringContaining("the agents runtime needs an agent CLI, and neither the image nor the bundle has any of claude, codex, opencode"),
+      });
+    } finally {
+      spawnSync("docker", ["rm", "-f", `${prefix}-agents-missing`], { stdio: "ignore" });
+      rmSync(withManifest, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("fails clearly when the image has no git or a runtime is unknown", async () => {
     const noGit = runContainer(`${prefix}-nogit`);
     const unknown = runContainer(`${prefix}-unknown`);

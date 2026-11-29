@@ -539,7 +539,8 @@ export async function buildBundle(options: BuildOptions = {}) {
   const program = compileProgram(root);
 
   // A runtime's manifest ships only with what it runs: t3-server with T3 Code, code-server with code-server.
-  const runtimeNames = ["control", "agents", "echo", "sshd", ...(t3 ? ["t3-server"] : []), ...(options.codeServer ? ["code-server"] : [])];
+  // agents ships only with agent CLIs; t3-server needs them too.
+  const runtimeNames = ["control", ...(agents.length ? ["agents"] : []), "echo", "sshd", ...(t3 && agents.length ? ["t3-server"] : []), ...(options.codeServer ? ["code-server"] : [])];
   for (const name of runtimeNames) {
     cpSync(join(packageRoot, "runtimes", name), join(root, "runtimes", name), { recursive: true });
   }
