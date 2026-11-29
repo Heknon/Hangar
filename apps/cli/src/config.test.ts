@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { configPath, loadConfig, saveConfig, selectInstance } from "./config.ts";
+import { configPath, loadConfig, saveConfig, selectInstance, updateConfig } from "./config.ts";
 import { cli, tempDir } from "./test-helpers.ts";
 
 describe("config", () => {
@@ -74,5 +75,54 @@ describe("config", () => {
     expect(loadConfig(env.HANGAR_CONFIG)).toEqual({ instances: {} });
     const none = await cli(["list"], { env });
     expect([none.code, none.err]).toEqual([4, "error unauthorized: not signed in to any Hangar instance; run hangar login <url>\n"]);
+  });
+});
+
+describe("config under concurrent CLIs and old files", () => {
+  it("keeps every change when twenty CLIs save at once", async () => {
+    const path = join(tempDir(), "config.json");
+    saveConfig(path, { instances: {} });
+    const script = join(tempDir(), "save.ts");
+    writeFileSync(script, `import { updateConfig } from ${JSON.stringify(join(import.meta.dirname, "config.ts"))};\nupdateConfig(process.argv[2]!, (c) => { c.instances[process.argv[3]!] = { url: "http://" + process.argv[3] }; });\n`);
+    const codes = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => new Promise<number | null>((done) => spawn(process.execPath, [script, path, `i${i}`], { stdio: "ignore" }).once("exit", done))),
+    );
+    expect(codes.every((code) => code === 0)).toBe(true);
+    expect(Object.keys(loadConfig(path).instances).sort()).toEqual(Array.from({ length: 20 }, (_, i) => `i${i}`).sort());
+    expect(existsSync(`${path}.lock`)).toBe(false);
+  });
+
+  it("takes over a crashed CLI's lock", () => {
+    const path = join(tempDir(), "config.json");
+    writeFileSync(`${path}.lock`, "1\n");
+    utimesSync(`${path}.lock`, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+    updateConfig(path, (c) => void (c.current = "a"));
+    expect(loadConfig(path).current).toBe("a");
+  });
+
+  it("keeps an old servers block's valid entries, warns about the rest, and merges it under instances", async () => {
+    const path = join(tempDir(), "config.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        current: "both",
+        instances: { both: { url: "http://both-new" }, mine: { url: "http://mine", token: "t-mine" } },
+        servers: { both: { url: "http://both-old", token: "t-both", refreshToken: "r-both" }, old: { url: "http://old", token: "t-old" }, broken: { token: "no url" } },
+      }),
+      { mode: 0o600 },
+    );
+    const warnings: string[] = [];
+    expect(loadConfig(path, (w) => warnings.push(w))).toEqual({
+      current: "both",
+      // instances' fields win; the token only servers had is kept.
+      instances: { both: { url: "http://both-new", token: "t-both", refreshToken: "r-both" }, mine: { url: "http://mine", token: "t-mine" }, old: { url: "http://old", token: "t-old" } },
+      servers: { broken: { token: "no url" } },
+    });
+    expect(warnings).toEqual([`${path}: servers.broken is not an instance entry (it needs a url); it is kept in the file and not used`]);
+    // A save writes the valid ones as instances and keeps the broken one where it was.
+    expect((await cli(["instance", "use", "old"], { env: { HANGAR_CONFIG: path } })).code).toBe(0);
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    expect(Object.keys(saved.instances).sort()).toEqual(["both", "mine", "old"]);
+    expect(saved.servers).toEqual({ broken: { token: "no url" } });
   });
 });

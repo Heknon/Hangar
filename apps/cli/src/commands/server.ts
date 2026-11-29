@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { HangarError } from "@hangar/protocol";
 import { parse, positionals } from "../args.ts";
-import { configPath, loadConfig, saveConfig } from "../config.ts";
+import { configPath, updateConfig } from "../config.ts";
 import { embeddedConsoleDir } from "../console.ts";
 import { next, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
@@ -319,11 +319,12 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     // One instance entry per local server: `local` for the default port and data, `local-<port>` otherwise.
     const name = port === 7080 && dataDir === resolve(defaultData) ? "local" : `local-${port}`;
     const path = configPath(ctx.env);
-    const cli = loadConfig(path);
-    const before = cli.current;
-    cli.instances[name] = { url: publicUrl, token: state.token };
-    cli.current = name;
-    saveConfig(path, cli);
+    const before = updateConfig(path, (cli) => {
+      const before = cli.current;
+      cli.instances[name] = { url: publicUrl, token: state.token };
+      cli.current = name;
+      return before;
+    });
     const switched = before && before !== name ? `, instead of ${before} (hangar instance use ${before} goes back)` : "";
     ctx.err(
       [

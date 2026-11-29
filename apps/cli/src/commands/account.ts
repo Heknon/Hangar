@@ -7,7 +7,7 @@ import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { deviceLogin, discover } from "../auth.ts";
 import { BrokerClient, errorFrom } from "../broker.ts";
-import { configPath, loadConfig, saveConfig, type InstanceEntry } from "../config.ts";
+import { configPath, loadConfig, updateConfig, type InstanceEntry } from "../config.ts";
 import { fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
 import { confirmByName } from "./common.ts";
@@ -99,10 +99,10 @@ async function login(argv: string[], ctx: Ctx): Promise<number> {
   let saved = entry;
   const client = new BrokerClient({ name, entry, save: (next) => (saved = next) });
   const greeting = await hello(client);
-  const config = loadConfig(path);
-  config.instances[name] = saved;
-  config.current = name;
-  saveConfig(path, config);
+  updateConfig(path, (config) => {
+    config.instances[name!] = saved;
+    config.current = name;
+  });
   const user = greeting.user.name ? `${greeting.user.name} (${greeting.user.id})` : greeting.user.id;
   ctx.out(values.json ? json({ instance: name, url: apiRoot, user: greeting.user }) : `signed in to ${wellKnown.instanceName} as ${user}; this CLI calls it ${name}\n${next("hangar new <name>")}`);
   return 0;
@@ -118,12 +118,13 @@ async function logout(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, logoutUsage);
   const [given] = positionals(rest, ["instance"], logoutUsage, 1);
   const path = configPath(ctx.env);
-  const config = loadConfig(path);
-  const name = given ?? ctx.instance ?? ctx.env.HANGAR_INSTANCE ?? config.current;
-  const entry = name ? config.instances[name] : undefined;
-  if (!name || !entry) throw new HangarError("not_found", name ? `this CLI knows no instance named ${name}` : "not signed in to any instance");
-  config.instances[name] = { url: entry.url };
-  saveConfig(path, config);
+  const { name, entry } = updateConfig(path, (config) => {
+    const name = given ?? ctx.instance ?? ctx.env.HANGAR_INSTANCE ?? config.current;
+    const entry = name ? config.instances[name] : undefined;
+    if (!name || !entry) throw new HangarError("not_found", name ? `this CLI knows no instance named ${name}` : "not signed in to any instance");
+    config.instances[name] = { url: entry.url };
+    return { name, entry };
+  });
   ctx.out(values.json ? json({ instance: name, url: entry.url, signedIn: false }) : `signed out of ${name}\n${next(`hangar login, to sign in to ${name} again`)}`);
   return 0;
 }
@@ -187,12 +188,12 @@ async function instanceUse(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, instanceUseUsage);
   const [name] = positionals(rest, ["name"], instanceUseUsage);
   const path = configPath(ctx.env);
-  const config = loadConfig(path);
-  if (!config.instances[name!]) throw new HangarError("not_found", `this CLI knows no instance named ${name}; hangar instance list shows the ones it knows`);
-  config.current = name;
-  saveConfig(path, config);
-  const url = config.instances[name!]!.url;
-  ctx.out(values.json ? json({ name, url, current: true, signedIn: !!config.instances[name!]!.token }) : `now using ${name} (${url})\n${next("hangar list")}`);
+  const entry = updateConfig(path, (config) => {
+    if (!config.instances[name!]) throw new HangarError("not_found", `this CLI knows no instance named ${name}; hangar instance list shows the ones it knows`);
+    config.current = name;
+    return config.instances[name!]!;
+  });
+  ctx.out(values.json ? json({ name, url: entry.url, current: true, signedIn: !!entry.token }) : `now using ${name} (${entry.url})\n${next("hangar list")}`);
   return 0;
 }
 
@@ -211,14 +212,16 @@ async function instanceRemove(argv: string[], ctx: Ctx): Promise<number> {
   if (!config.instances[name!]) throw new HangarError("not_found", `this CLI knows no instance named ${name}`);
   if (!values.yes && interactive(ctx)) ctx.err(`This forgets ${name} (${config.instances[name!]!.url}) and your sign-in to it.\n`);
   await confirmByName(ctx, name!, values.yes, instanceRemoveUsage, `hangar instance remove ${name}`);
-  delete config.instances[name!];
-  if (config.current === name) {
-    const other = Object.keys(config.instances)[0];
-    if (other) config.current = other;
-    else delete config.current;
-  }
-  saveConfig(path, config);
-  ctx.out(values.json ? json({ name, removed: true, current: config.current ?? null }) : `forgot ${name}\n${next(config.current ? `hangar instance list (now using ${config.current})` : "hangar login <url>")}`);
+  const current = updateConfig(path, (fresh) => {
+    delete fresh.instances[name!];
+    if (fresh.current === name) {
+      const other = Object.keys(fresh.instances)[0];
+      if (other) fresh.current = other;
+      else delete fresh.current;
+    }
+    return fresh.current;
+  });
+  ctx.out(values.json ? json({ name, removed: true, current: current ?? null }) : `forgot ${name}\n${next(current ? `hangar instance list (now using ${current})` : "hangar login <url>")}`);
   return 0;
 }
 

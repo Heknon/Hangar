@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -19,21 +19,31 @@ export const InstanceEntry = z.object({
 });
 export type InstanceEntry = z.infer<typeof InstanceEntry>;
 
+const Entry = InstanceEntry.loose();
+
 /**
  * The file. Fields this CLI does not know are kept as they are (a newer CLI's, or the user's own) and written
- * back on save; an entry keeps its unknown fields too. `servers` is what earlier CLIs called `instances`: it is
- * read as instances, and written back as instances.
+ * back on save; an entry keeps its unknown fields too. `servers` is what earlier CLIs called `instances`: each
+ * valid entry is read as an instance and written back as one, merged under an `instances` entry of the same name
+ * (whose fields win, so a token only `servers` has is kept). An entry that is not one stays under `servers`,
+ * as it was, and `loadConfig` warns about it.
  */
 export const Config = z
   .looseObject({
     current: z.string().optional(),
-    instances: z.record(z.string(), InstanceEntry.loose()).default({}),
+    instances: z.record(z.string(), Entry).default({}),
   })
   .transform(({ servers, ...rest }) => {
     if (servers === undefined) return rest;
-    const old = z.record(z.string(), InstanceEntry.loose()).safeParse(servers);
-    if (!old.success) return { ...rest, servers };
-    return { ...rest, instances: { ...old.data, ...rest.instances } };
+    if (typeof servers !== "object" || servers === null || Array.isArray(servers)) return { ...rest, servers };
+    const instances = { ...rest.instances };
+    const invalid: Record<string, unknown> = {};
+    for (const [name, value] of Object.entries(servers)) {
+      const entry = Entry.safeParse(value);
+      if (entry.success) instances[name] = { ...entry.data, ...rest.instances[name] };
+      else invalid[name] = value;
+    }
+    return { ...rest, instances, ...(Object.keys(invalid).length ? { servers: invalid } : {}) };
   });
 export type Config = z.infer<typeof Config>;
 
@@ -43,7 +53,8 @@ export function configPath(env: Record<string, string | undefined>): string {
   return join(base, "hangar", "config.json");
 }
 
-export function loadConfig(path: string): Config {
+/** Read the file. `warn` hears about what is kept but not used (an old `servers` entry that is not an instance). */
+export function loadConfig(path: string, warn: (message: string) => void = (message) => void process.stderr.write(`warning: ${message}\n`)): Config {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -57,16 +68,61 @@ export function loadConfig(path: string): Config {
   } catch {
     throw new HangarError("invalid_spec", `${path} is not valid JSON`);
   }
-  return parseOrThrow(Config, value, path);
+  const config = parseOrThrow(Config, value, path);
+  const kept = (config as { servers?: unknown }).servers;
+  if (kept && typeof kept === "object") {
+    for (const name of Object.keys(kept)) warn(`${path}: servers.${name} is not an instance entry (it needs a url); it is kept in the file and not used`);
+  }
+  return config;
 }
 
-/** Written atomically with mode 0600: the file holds bearer and refresh tokens. */
+let saves = 0;
+
+/** Written atomically with mode 0600: the file holds bearer and refresh tokens. Changes go through updateConfig. */
 export function saveConfig(path: string, config: Config): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = `${path}.${process.pid}.tmp`;
+  const temp = `${path}.${process.pid}.${++saves}.tmp`;
   writeFileSync(temp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
   chmodSync(temp, 0o600);
   renameSync(temp, path);
+}
+
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Read, change and write the file under `<path>.lock`, so two CLIs saving at once (a login, a token refresh)
+ * both keep their change. The lock is created exclusively; one older than 10s is a crashed CLI's, and is taken.
+ */
+export function updateConfig<T>(path: string, change: (config: Config) => T): T {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const lock = `${path}.lock`;
+  for (let waited = 0; ; waited += 10) {
+    try {
+      const fd = openSync(lock, "wx", 0o600);
+      writeSync(fd, `${process.pid}\n`);
+      closeSync(fd);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      let age = 0;
+      try {
+        age = Date.now() - statSync(lock).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (age > 10_000) rmSync(lock, { force: true });
+      else if (waited > 15_000) throw new HangarError("conflict", `${path} is locked by another hangar (${lock}); try again`);
+      else pause(10);
+    }
+  }
+  try {
+    const config = loadConfig(path);
+    const result = change(config);
+    saveConfig(path, config);
+    return result;
+  } finally {
+    rmSync(lock, { force: true });
+  }
 }
 
 export interface SelectedInstance {
@@ -101,9 +157,9 @@ export function selectInstance(env: Record<string, string | undefined>, name: st
     name: selected,
     entry,
     save(next) {
-      const fresh = loadConfig(path);
-      fresh.instances[selected] = next;
-      saveConfig(path, fresh);
+      updateConfig(path, (fresh) => {
+        fresh.instances[selected] = next;
+      });
     },
   };
 }
