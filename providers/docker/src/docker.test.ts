@@ -1,7 +1,7 @@
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { inProcessClient } from "@hangar/provider-kit";
 import { ARCH_RETRY_MS, configFromArgs, createArgs, dockerProvider, inspectEvents, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
 import { silentLogger } from "@hangar/telemetry";

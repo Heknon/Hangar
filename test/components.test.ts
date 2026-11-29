@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { BootstrapReport, ComponentStatus } from "../packages/protocol/src/index.ts";
 import { resolveSpec } from "../packages/core/src/index.ts";
 import { buildBundle } from "../packages/bundle/src/build.ts";
@@ -89,7 +89,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("a bare debian image gets python, uv, node and the agents from the bundle, and they work offline", { timeout: 5 * 60_000 }, async () => {
+  it("a bare debian image gets python, uv, node and the agents from the bundle, and they work offline", async () => {
     expect(spawnSync("docker", ["run", "--rm", DEBIAN, "sh", "-c", "command -v node python3 uv claude"], { encoding: "utf8" }).stdout.trim()).toBe("");
     const { name, components } = await start("bare", DEBIAN, bundle);
     for (const tool of ["node", "python", "uv", "claude-code", "codex", "opencode", ...(hasT3() ? ["t3"] : [])]) {
@@ -116,9 +116,9 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     const uv = spawnSync("docker", ["exec", "-u", "dev", "-w", "/tmp", name, "sh", "-lc", "printf '[[index]]\\nurl = \"http://127.0.0.1:9/simple\"\\ndefault = true\\n' > /tmp/uv.toml && UV_CONFIG_FILE=/tmp/uv.toml uv pip install --python /tmp/uv-venv/bin/python --dry-run six"], { encoding: "utf8" });
     expect(uv.status).not.toBe(0);
     expect(uv.stderr).toContain("127.0.0.1:9");
-  });
+  }, 5 * 60_000);
 
-  it("an image with node and python keeps its own, first on PATH, and still gets uv from the bundle", { timeout: 5 * 60_000 }, async () => {
+  it("an image with node and python keeps its own, first on PATH, and still gets uv from the bundle", async () => {
     const { name, components } = await start("image", DERIVED, bundle);
     expect(components.get("python")).toMatchObject({ source: "image", version: expect.stringMatching(/^3\.12\./), path: "/usr/local/bin/python3" });
     expect(components.get("node")).toMatchObject({ source: "image", path: "/usr/local/bin/node" });
@@ -129,9 +129,9 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     expect(path.indexOf("/usr/local/bin")).toBeLessThan(path.indexOf("/opt/hangar/components/uv/bin"));
     expect(exec(name, "command -v python3")).toBe("/usr/local/bin/python3");
     expect(exec(name, "uv run --no-project --python 3 python -c 'import sys; print(sys.executable)'")).toMatch(/^\/usr\/local\/bin\/python3/);
-  });
+  }, 5 * 60_000);
 
-  it("the Kubernetes init containers, run on Docker, copy only what the image lacks, and init runs on the image's node", { timeout: 10 * 60_000 }, async () => {
+  it("the Kubernetes init containers, run on Docker, copy only what the image lacks, and init runs on the image's node", async () => {
     const spec = resolveSpec({ defaults: { image: DERIVED, remoteUser: "dev", customizations: { hangar: { agents: ["codex"], runtimes: ["t3-server"] } } } }).spec;
     const config = parseConfig({ namespace: "hangar", bundleImage: "busybox-with-the-bundle" });
     const { initContainers } = podSpec(spec, config, {}) as unknown as { initContainers: { command: string[] }[] };
@@ -155,5 +155,5 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     expect(docker(["exec", name, "sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '"])).toContain("/usr/local/bin/node /opt/hangar/lib/init.mjs");
     expect(exec(name, "codex --version")).toMatch(/codex-cli/);
     expect(readFileSync(join(bundle, "components.txt"), "utf8")).toContain("node >=22.18");
-  });
+  }, 10 * 60_000);
 });

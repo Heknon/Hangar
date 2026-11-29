@@ -1,4 +1,4 @@
-import { describe as group, expect, it } from "vitest";
+import { describe as group, expect, it } from "bun:test";
 import type { Environment } from "@hangar/protocol";
 import { describe, lifecycleLine, renderEnvironment } from "./env.ts";
 

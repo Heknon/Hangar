@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import WebSocket from "ws";
 import type { BootstrapReport, MaterializedReport } from "@hangar/protocol";
 import { inProcessClient, waitForState } from "@hangar/provider-kit";
@@ -121,6 +121,8 @@ ${uv ? "COPY uv /usr/local/bin/uv\n" : "RUN pip install -q uv\n"}`,
   if (built.status !== 0) console.warn(`skipping the Artifactory Docker test: building ${PKG_IMAGE} failed:\n${built.stderr}`);
   return built.status === 0;
 }
+/** Built while the tests are collected: the Artifactory test runs only with it. */
+const pkgImageOk = dockerOk && pkgImage();
 
 const inputs = {
   envId: "env-e2e",
@@ -329,8 +331,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(spawnSync("docker", ["exec", name, "grep", "-rlE", "gho-forge-test|glo-forge-test", "/home/dev", "/workspaces", "/etc"]).stdout.toString()).toBe("");
   }, 180_000);
 
-  it("configures pip, uv, npm and apt for the fake Artifactory, finds packages elsewhere, and limits sudo by policy", async (context) => {
-    if (!pkgImage()) return context.skip();
+  it.skipIf(!pkgImageOk)("configures pip, uv, npm and apt for the fake Artifactory, finds packages elsewhere, and limits sudo by policy", async () => {
     const network = `${prefix}-artifactory`;
     networks.push(network);
     docker(["network", "create", network]);

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import { Policy, type Environment, type Template, type VerbRequest, type Zone } from "@hangar/protocol";
 import { defineZoneProvider, inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";

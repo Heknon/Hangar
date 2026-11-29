@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "bun:test";
 import { Policy, type Environment, type Template, type Zone } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
@@ -19,7 +19,7 @@ import { silentLogger } from "@hangar/telemetry";
  * node's IP, or the bridge gateway given to k3s as a --tls-san), on a bridge network (the docker provider
  * refuses the host network for the echo runtime, whose ports it could not publish):
  *   HANGAR_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_E2E_DOCKER_NETWORK=bridge \
- *   HANGAR_E2E_DOCKER_HOST_IP=192.0.2.2 HANGAR_K8S_REAL_CA="$(cat ca.pem)" vitest run apps/broker/src/cross-provider.e2e.test.ts
+ *   HANGAR_E2E_DOCKER_HOST_IP=192.0.2.2 HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/cross-provider.e2e.test.ts
  * The environment runs packages/bundle/dist (build it first); HANGAR_TEST_BUNDLE_IMAGE names the kubernetes
  * provider's bundle image instead of hangar-bundle:dev.
  */
@@ -51,7 +51,7 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
     }
   };
 
-  it("asks for a namespace from inside the container, deploys, reaches it over the API server, and the zone goes with the environment", { timeout: 600_000 }, async () => {
+  it("asks for a namespace from inside the container, deploys, reaches it over the API server, and the zone goes with the environment", async () => {
     const kube = kubeClient(() => loadKubeAuth({ kubeconfig: admin! }));
     const k8s = kubernetesProvider({
       config: {
@@ -134,5 +134,5 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     await alice("DELETE", `/v1/environments/${env.envId}`);
     expect((await alice<{ items: Zone[] }>("GET", `/v1/environments/${env.envId}/zones`)).body.items[0]).toMatchObject({ state: "released", message: expect.stringContaining("removed site") });
     await until("the namespace gone", async () => ((await kube.request("GET", `/api/v1/namespaces/${zone.handle}`, undefined, { allow404: true })) === undefined ? true : undefined), 120_000);
-  });
+  }, 600_000);
 });

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { tempDir } from "../testkit.ts";
 import { cloneError, gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo } from "./repo.ts";
 

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { currentUser, includeUserProfile, profileScript } from "./bootstrap.ts";
 import { bundlePaths } from "./paths.ts";
 import { planUser } from "./user.ts";

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { artifactoryClient } from "./client.ts";
 import { pkgPaths, type PkgConfig, type PkgCredentials } from "./config.ts";
 import { doctor } from "./doctor.ts";

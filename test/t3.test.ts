@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { WebSocket } from "ws";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 import { buildBundle } from "../packages/bundle/src/build.ts";
@@ -13,7 +13,7 @@ import { buildBundle } from "../packages/bundle/src/build.ts";
  * the bundle provides all of them. Opt in with a T3 Code linux-x64 archive (built from a checkout with
  * `node scripts/build-cli-archive.ts --platform linux --arch x64 ...`, or a release download):
  *
- *   HANGAR_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz npx vitest run test/t3.test.ts
+ *   HANGAR_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz bun test test/t3.test.ts
  *
  * or with a bundle already built with it (`HANGAR_E2E_T3_BUNDLE=packages/bundle/dist/opt/hangar`).
  */
@@ -135,7 +135,7 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("serves T3 Code from the bundle, signs the owner in through the gateway, and reports activity", { timeout: 10 * 60_000 }, async () => {
+  it("serves T3 Code from the bundle, signs the owner in through the gateway, and reports activity", async () => {
     // The image provides none of it.
     const bare = spawnSync("docker", ["run", "--rm", IMAGE, "sh", "-c", "command -v node t3 claude codex opencode"], { encoding: "utf8" });
     expect(bare.stdout.trim()).toBe("");
@@ -228,5 +228,5 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
 
     await api("DELETE", `/environments/${other.envId}`);
     await api("DELETE", `/environments/${env.envId}`);
-  });
+  }, 10 * 60_000);
 });

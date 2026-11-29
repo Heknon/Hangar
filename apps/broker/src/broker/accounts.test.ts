@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import { HangarError, type ApiToken, type LoginResponse, type Me } from "@hangar/protocol";
 import { readAudit, testBroker, TOKENS } from "../testkit.ts";
 import { FailureLimiter } from "./accounts.ts";
@@ -129,7 +129,8 @@ describe("personal API tokens", () => {
 
     const created = await carol<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "laptop", expiresInDays: 30 });
     expect(created.status).toBe(201);
-    expect(created.body).toMatchObject({ id: expect.stringMatching(/^tok_[0-9a-f]{16}$/), name: "laptop", token: expect.stringMatching(/^hgr_/) });
+    // A copy: bun test's toMatchObject writes its asymmetric matchers into the object it checks.
+    expect({ ...created.body }).toMatchObject({ id: expect.stringMatching(/^tok_[0-9a-f]{16}$/), name: "laptop", token: expect.stringMatching(/^hgr_/) });
     expect(Date.parse(created.body.expiresAt!) - Date.now()).toBeGreaterThan(29 * 86_400_000);
     const duplicate = await carol("POST", "/v1/me/tokens", { name: "laptop" });
     expect([duplicate.status, duplicate.body.error?.code]).toEqual([409, "conflict"]);

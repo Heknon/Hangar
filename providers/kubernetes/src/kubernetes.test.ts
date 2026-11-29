@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { componentsScript, resolveSpec } from "@hangar/core";
 import { inProcessClient, runConformance } from "@hangar/provider-kit";
 import type { ResolvedSpec } from "@hangar/protocol";
@@ -128,7 +128,7 @@ describe("manifests", () => {
       capabilities: { drop: ["ALL"] },
       seccompProfile: { type: "RuntimeDefault" },
     });
-    expect(p.containers[0]!.env).toContainEqual({ name: "HOME", value: "/home/hangar" });
+    expect(p.containers[0]!.env as unknown[]).toContainEqual({ name: "HOME", value: "/home/hangar" });
     expect(p.volumes).toContainEqual({ name: DISK, emptyDir: {} });
   });
 

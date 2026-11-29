@@ -1,10 +1,10 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { s3Store } from "./snapshot-store.ts";
 
 /**
  * Against a real S3 (or MinIO, Ceph RGW, moto with auth on) that checks signatures:
  *   HANGAR_S3_E2E_ENDPOINT=http://127.0.0.1:9000 HANGAR_S3_E2E_BUCKET=snaps \
- *   HANGAR_S3_E2E_KEY=… HANGAR_S3_E2E_SECRET=… vitest run apps/broker/src/broker/s3.e2e.test.ts
+ *   HANGAR_S3_E2E_KEY=… HANGAR_S3_E2E_SECRET=… bun test apps/broker/src/broker/s3.e2e.test.ts
  */
 const endpoint = process.env.HANGAR_S3_E2E_ENDPOINT;
 

@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it } from "bun:test";
 import { WebSocket, WebSocketServer } from "ws";
 import type { ConnectResponse, Environment } from "@hangar/protocol";
 import { defineProvider, inProcessClient } from "@hangar/provider-kit";

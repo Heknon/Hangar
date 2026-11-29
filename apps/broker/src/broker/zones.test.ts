@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import { Policy, type Environment, type Template, type VerbRequest, type Zone, type ZoneApproval } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
@@ -229,7 +229,7 @@ describe("zones", () => {
       writeFileSync(manifest, "apiVersion: apps/v1\nkind: Deployment\nmetadata: { name: api }\n---\napiVersion: v1\nkind: Service\nmetadata: { name: api }\n");
       expect((await run("deploy", zoneId, "api", "-f", manifest)).out).toMatchObject({ name: "api", state: "ready", objects: [{ kind: "Deployment", name: "api" }, { kind: "Service", name: "api" }] });
       expect(((await run("apps", zoneId)).out as unknown as { name: string }[]).map((a) => a.name)).toEqual(["api"]);
-      expect((await run("remove", zoneId, "api")).out).toEqual({ removed: ["Deployment/api", "Service/api"] });
+      expect((await run("remove", zoneId, "api")).out as unknown).toEqual({ removed: ["Deployment/api", "Service/api"] });
       expect((await run("touch", zoneId, "--for", "2h")).out.keepUntil).toBeDefined();
       expect((await run("release", zoneId)).out).toMatchObject({ state: "released" });
       expect(((await run("list")).out as unknown as unknown[]).length).toBe(1);

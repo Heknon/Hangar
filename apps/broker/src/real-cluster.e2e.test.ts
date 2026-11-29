@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "bun:test";
 import { Policy, type Environment, type Snapshot, type Template, type Zone } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { kubeClient, kubernetesProvider, loadKubeAuth } from "@hangar/provider-kubernetes";
@@ -10,7 +10,7 @@ import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.
  * and the real bundle in the pods. Snapshots on stop and resume after delete; zones driven from inside an
  * environment with hangar-zone. Needs a cluster whose pods reach this machine at HANGAR_E2E_NODE_IP:
  *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_E2E_NODE_IP=192.0.2.2 HANGAR_K8S_REAL_FIXED_NAMESPACE=team-perf \
- *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" vitest run apps/broker/src/real-cluster.e2e.test.ts
+ *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/real-cluster.e2e.test.ts
  * HANGAR_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
  */
 const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
@@ -40,7 +40,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
     }
   };
 
-  it("snapshots on stop, resumes a deleted environment, and an agent deploys into a zone it requested", { timeout: 900_000 }, async () => {
+  it("snapshots on stop, resumes a deleted environment, and an agent deploys into a zone it requested", async () => {
     const provider = kubernetesProvider({
       config: {
         kubeconfig,
@@ -137,5 +137,5 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     const restoreLog = (await sh(resumed.envId, "cat /run/hangar/logs/restore.log")).stdout;
     expect(restoreLog).toContain("restored ~/notes");
     await alice("DELETE", `/v1/environments/${resumed.envId}`);
-  });
+  }, 900_000);
 });

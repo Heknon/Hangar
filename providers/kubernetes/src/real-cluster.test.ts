@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { resolveSpec } from "@hangar/core";
 import { inProcessClient, runConformance, runContractConformance } from "@hangar/provider-kit";
 import { kubernetesProvider } from "./index.ts";
@@ -12,7 +12,7 @@ import { paths } from "./manifests.ts";
 /**
  * The provider against a real cluster, with the real bundle (`node packages/bundle/src/build.ts --image`,
  * loaded into the cluster as hangar-bundle:dev), as an identity that is admin of one namespace only:
- *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_K8S_REAL_NAMESPACE=hangar-test vitest run providers/kubernetes/src/real-cluster.test.ts
+ *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_K8S_REAL_NAMESPACE=hangar-test bun test providers/kubernetes/src/real-cluster.test.ts
  * (HANGAR_K8S_REAL_BUNDLE_IMAGE names another bundle image, so a branch can test its own)
  */
 const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
@@ -42,16 +42,16 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
   const client = inProcessClient(kubernetesProvider({ config, client: kube }));
   const log = (line: string) => process.stdout.write(`  ${line}\n`);
 
-  it("passes conformance on the cold path", { timeout: 600_000 }, async () => {
+  it("passes conformance on the cold path", async () => {
     const results = await runConformance(client, { spec: spec(), runtimes: [{ name: "echo" }], timeoutMs: 300_000, log });
     expect(results.filter((r) => !r.ok)).toEqual([]);
     // Deleting an environment deletes its disk: the PVC goes once its pod has (pvc-protection).
     const disks = async () => ((await kube.request("GET", `${paths.pvcs(namespace)}`)).items ?? []).filter((p) => p.metadata.labels?.["hangar.dev/role"] === "disk").map((p) => p.metadata.name);
     for (let i = 0; i < 30 && (await disks()).length; i++) await new Promise((r) => setTimeout(r, 2000));
     expect(await disks()).toEqual([]);
-  });
+  }, 600_000);
 
-  it("passes conformance on the warm path", { timeout: 600_000 }, async () => {
+  it("passes conformance on the warm path", async () => {
     // The first create misses and warms the pool; then wait for the warm pod to be ready.
     const first = await client.call("create", { requestId: `warm-up-${Date.now()}`, owner: "e2e", spec: spec("warm"), specHash: "h", runtimes: [{ name: "echo" }] });
     const deadline = Date.now() + 240_000;
@@ -68,9 +68,9 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
       for (const item of (await kube.request("GET", `${kind}?labelSelector=hangar.dev%2Frole%3Dpool`)).items ?? []) await kube.request("DELETE", `${kind}/${item.metadata.name}`);
     }
     for (const item of (await kube.request("GET", `${paths.pvcs(namespace)}?labelSelector=hangar.dev%2Fpool`)).items ?? []) await kube.request("DELETE", `${paths.pvcs(namespace)}/${item.metadata.name}`);
-  });
+  }, 600_000);
 
-  it("meets the environment contract, checked from inside the pod", { timeout: 600_000 }, async () => {
+  it("meets the environment contract, checked from inside the pod", async () => {
     const placed = inProcessClient(kubernetesProvider({ config: { ...config, region: "eu-de", architectures: ["amd64"] }, client: kube }));
     const contractSpec = resolveSpec({ defaults: { image, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } } }).spec;
     const exec = async (envId: string, argv: string[]) => {
@@ -79,9 +79,9 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
     };
     const results = await runContractConformance(placed, { spec: contractSpec, exec, timeoutMs: 300_000, log });
     expect(results.filter((r) => !r.ok)).toEqual([]);
-  });
+  }, 600_000);
 
-  it("meets the environment contract restricted, as an assigned uid with no passwd entry", { timeout: 600_000 }, async () => {
+  it("meets the environment contract restricted, as an assigned uid with no passwd entry", async () => {
     // As OpenShift's restricted SCC or PSA restricted run it: no root anywhere, uid 1000 unknown to the image.
     const placed = inProcessClient(kubernetesProvider({ config: { ...config, region: "eu-de", architectures: ["amd64"], restricted: true, runAsUser: 1000 }, client: kube }));
     const contractSpec = resolveSpec({ defaults: { image, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } } }).spec;
@@ -91,11 +91,11 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
     };
     const results = await runContractConformance(placed, { spec: contractSpec, exec, user: { uid: 1000 }, timeoutMs: 300_000, log });
     expect(results.filter((r) => !r.ok)).toEqual([]);
-  });
+  }, 600_000);
 
   /** A namespace the provider is admin of (and nothing else), shared with a team's own objects. */
   const fixed = process.env.HANGAR_K8S_REAL_FIXED_NAMESPACE;
-  it.runIf(!!fixed)("zones: apps deployed through Hangar, read-and-debug credentials, and release removes exactly the apps", { timeout: 300_000 }, async () => {
+  it.if(!!fixed)("zones: apps deployed through Hangar, read-and-debug credentials, and release removes exactly the apps", async () => {
     const zoneConfig = {
       ...config,
       zones: { fixedNamespaces: [fixed!], apiServer: "https://127.0.0.1:6443", apiServerCa: process.env.HANGAR_K8S_REAL_CA!, apiServerEgress: [{ cidr: "10.0.0.0/8", ports: [6443] }] },
@@ -160,7 +160,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     expect(await kube.request("GET", `/api/v1/namespaces/${fixed}/services/web`, undefined, { allow404: true })).toBeUndefined();
     expect(await kube.request("GET", `/api/v1/namespaces/${fixed}/configmaps/teams-own`, undefined, { allow404: true })).toBeDefined();
     expect(await kube.request("GET", `/apis/rbac.authorization.k8s.io/v1/namespaces/${fixed}/roles/hangar-zone-z-real01`, undefined, { allow404: true })).toBeUndefined();
-  });
+  }, 300_000);
 
   /**
    * Dynamic zones: a namespace of the zone's own, made by a provider that may create namespaces (cluster
@@ -168,7 +168,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
    * the zone is reached through the API server from outside the cluster.
    */
   const admin = process.env.HANGAR_K8S_REAL_ADMIN_KUBECONFIG;
-  it.runIf(!!admin)("dynamic zones: a namespace of its own, isolated, reached from outside the cluster, and deleted whole", { timeout: 300_000 }, async () => {
+  it.if(!!admin)("dynamic zones: a namespace of its own, isolated, reached from outside the cluster, and deleted whole", async () => {
     const adminKube = kubeClient(() => loadKubeAuth({ kubeconfig: admin! }));
     const zoneConfig = {
       ...config,
@@ -247,5 +247,5 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
       if (!gone) await new Promise((r) => setTimeout(r, 2000));
     }
     expect(gone).toBe(true);
-  });
+  }, 300_000);
 });

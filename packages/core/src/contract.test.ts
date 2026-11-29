@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { Verbs, type Capabilities, type Spec } from "@hangar/protocol";
 import { isPortableRegion, pickRegion, placementFor, unmetFields } from "./contract.ts";
 

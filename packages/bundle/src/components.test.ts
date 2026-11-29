@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import type { ComponentName } from "@hangar/protocol";
 import { neededComponents } from "@hangar/core";
 import { profileScript } from "./bootstrap.ts";

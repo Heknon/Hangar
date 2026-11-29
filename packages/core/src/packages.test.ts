@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { HangarError, type ResolvedSpec } from "@hangar/protocol";
 import { DEFAULT_OPERATOR_INSTRUCTIONS, fillPlaceholders, joinInstructions } from "./instructions.ts";
 import { checkPolicy, loadPolicy, parsePolicyText } from "./policy.ts";
@@ -65,7 +65,7 @@ describe("package sources and environment instructions", () => {
     const spec = check(resolved({ instructions: "Run tests with `make test`." }, { instructions: "Answer in French." }));
     const text = spec.customizations.hangar.instructions as string;
     expect(text.indexOf("## From your operator")).toBe(0);
-    expect(text).toContain(DEFAULT_OPERATOR_INSTRUCTIONS.split("\n")[0]);
+    expect(text).toContain(DEFAULT_OPERATOR_INSTRUCTIONS.split("\n")[0]!);
     expect(text).toContain("## From the template\n\nUse the shared build cache.\n\nRun tests with `make test`.");
     expect(text.endsWith("## Your own instructions\n\nAnswer in French.")).toBe(true);
     expect(() => checkUserLayer({ customizations: { hangar: { instructions: "x" } } })).not.toThrow();

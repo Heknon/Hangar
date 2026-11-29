@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import type { Environment, ImageView, SpecPreviewResponse, TemplateView, VerbRequest } from "@hangar/protocol";
 import { defineProvider, inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
@@ -112,7 +112,8 @@ describe("base images", () => {
     expect(shared).toEqual([{ id: expect.stringMatching(/^shared-/), ref: "registry.internal/base:1", label: "Base", defaultUser: "dev", scope: "shared" }]);
     const created = await t.alice<ImageView>("POST", "/v1/images", { ref: "registry.internal/go:1.23", label: "Go" });
     expect(created.status).toBe(201);
-    expect(created.body).toMatchObject({ id: expect.stringMatching(/^img_/), scope: "user", label: "Go" });
+    // A copy: bun test's toMatchObject writes its asymmetric matchers into the object it checks.
+    expect({ ...created.body }).toMatchObject({ id: expect.stringMatching(/^img_/), scope: "user", label: "Go" });
     expect((await t.alice("POST", "/v1/images", { ref: "registry.internal/go:1.23", label: "Again" })).status).toBe(409);
     expect((await t.bob<Items<ImageView>>("GET", "/v1/images")).body.items).toHaveLength(1);
     expect((await t.bob("DELETE", `/v1/images/${created.body.id}`)).status).toBe(404);

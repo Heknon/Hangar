@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { parse, parseLabels, positionals, splitCommand, splitDashDash, wantsHelp } from "./args.ts";
 import { UsageError } from "./io.ts";
 import { cli } from "./test-helpers.ts";

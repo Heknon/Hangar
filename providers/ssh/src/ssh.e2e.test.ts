@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { resolveSpec } from "@hangar/core";
 import { cliClient, inProcessClient, runConformance, runContractConformance, waitForState } from "@hangar/provider-kit";
 import { buildBundle } from "../../../packages/bundle/src/build.ts";
@@ -54,7 +54,10 @@ async function checkConnect({ endpoints }: VerbResponse<"connect">) {
   if (response.status !== 200 || (await response.text()).trim() !== "ok") throw new Error(`GET ${echo.url} → ${response.status}`);
 }
 
-describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", { timeout: 300_000 }, () => {
+// Every test here drives real ssh hosts and containers.
+setDefaultTimeout(300_000);
+
+describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
   beforeAll(async () => {
     if (spawnSync("docker", ["image", "inspect", HOST_IMAGE]).status !== 0) {
       execFileSync("docker", ["build", "-q", "-t", HOST_IMAGE, "-"], { input: HOST_DOCKERFILE, stdio: ["pipe", "ignore", "inherit"], timeout: 600_000 });

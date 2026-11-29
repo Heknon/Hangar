@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll } from "vitest";
+import { afterAll } from "bun:test";
 import type { Environment } from "@hangar/protocol";
 import type { Ctx } from "./io.ts";
 import { run } from "./main.ts";

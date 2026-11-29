@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { configPath, loadConfig, saveConfig, selectServer } from "./config.ts";
 import { cli, tempDir } from "./test-helpers.ts";
 

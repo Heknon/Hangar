@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { parseChallenge, pullOci } from "./oci.ts";
 import { defaultSkillName, discoverSkills, parseSkillSource, treeDigest } from "./skills.ts";
 import { extractTar } from "./tar.ts";

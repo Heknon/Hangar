@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import { decodeJwt } from "jose";
 import type { ConnectResponse, Environment, HelloResponse, Spec, Template, VerbRequest } from "@hangar/protocol";
 import { cliClient, inProcessClient, type ProviderClient } from "@hangar/provider-kit";

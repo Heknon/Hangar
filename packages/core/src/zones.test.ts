@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import type { ZoneCeiling } from "@hangar/protocol";
 import { parsePolicyText } from "./policy.ts";
 import { resolveSpec } from "./resolve.ts";

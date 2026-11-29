@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { pseudonym, telemetryKeyConfigured } from "@hangar/telemetry";
 import { capturingLogger } from "@hangar/telemetry/testing";
 import { GatewayFileConfig } from "./config.ts";

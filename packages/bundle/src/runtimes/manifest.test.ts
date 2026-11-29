@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { loadRuntimes, resolveRuntimes } from "./manifest.ts";
 import { satisfies } from "./semver.ts";
 import { runtimeEnv } from "./supervisor.ts";
@@ -62,7 +62,7 @@ describe("satisfies", () => {
     ["1.0.0", "1.0.0", true],
     ["1.0.0", undefined, true],
     ["1.0.0", "*", true],
-  ])("%s %s → %s", (version, range, expected) => {
+  ])("%s %p → %p", (version, range, expected) => {
     expect(satisfies(version, range)).toBe(expected);
   });
 });

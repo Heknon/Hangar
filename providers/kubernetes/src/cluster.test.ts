@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { resolveSpec } from "@hangar/core";
 import { inProcessClient, runConformance } from "@hangar/provider-kit";
 import { kubernetesProvider } from "./index.ts";
@@ -7,7 +7,7 @@ import { paths } from "./manifests.ts";
 
 /**
  * Against a real cluster, with credentials that are admin of one namespace and nothing more:
- *   HANGAR_K8S_E2E_KUBECONFIG=… vitest run providers/kubernetes/src/cluster.test.ts
+ *   HANGAR_K8S_E2E_KUBECONFIG=… bun test providers/kubernetes/src/cluster.test.ts
  * By default this checks that the API server (schemas, admission) accepts every object the
  * provider writes. HANGAR_K8S_E2E=full also runs conformance; build test/fake-bundle first and load
  * it into the cluster as hangar-test-k8s-bundle:dev.
@@ -59,8 +59,8 @@ describe.skipIf(!kubeconfig)("real cluster", () => {
     for (const item of (await kube.request("GET", `${paths.pvcs(namespace)}?labelSelector=hangar.dev%2Fpool`)).items ?? []) await kube.request("DELETE", `${paths.pvcs(namespace)}/${item.metadata.name}`);
   });
 
-  it.runIf(full)("passes conformance", { timeout: 600_000 }, async () => {
+  it.if(full)("passes conformance", async () => {
     const results = await runConformance(client, { spec: spec(), runtimes: [{ name: "t3-server" }], timeoutMs: 300_000, log: console.log });
     expect(results.filter((r) => !r.ok)).toEqual([]);
-  });
+  }, 600_000);
 });

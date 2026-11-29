@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { HangarError } from "@hangar/protocol";
 import { parseSpecText } from "./parse.ts";
 import { checkPolicy, parsePolicyText, stdioIdentity } from "./policy.ts";

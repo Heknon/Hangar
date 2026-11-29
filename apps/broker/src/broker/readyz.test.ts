@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { Policy, type Readiness } from "@hangar/protocol";
 import { capturingLogger, LEAK_SECRETS } from "@hangar/telemetry/testing";
 import { testBroker, testDb, testPolicy } from "../testkit.ts";

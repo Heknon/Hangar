@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { capturingLogger, LEAK_SECRETS, otlpCollector } from "@hangar/telemetry/testing";
 import { testBroker, TOKENS } from "../testkit.ts";
 import { forgetSecrets, registerSecret } from "@hangar/telemetry";
