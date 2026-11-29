@@ -61,8 +61,8 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
           ended = true;
         },
         error: (error) => {
-          // The control runtime's refusal can repeat what was asked (a directory): the command's words are this request's personal data.
-          broker.logger.info("A run through the control runtime ended without an exit code", { code: error.code, error });
+          // The code only: the runtime's refusal repeats what was asked (a directory), the user's at any length.
+          broker.logger.info("A run through the control runtime ended without an exit code", { code: error.code });
           if (!started) return reject(error);
           line({ channel: "error", code: error.code, message: error.message });
           if (!ended) res.end();

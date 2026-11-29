@@ -68,6 +68,11 @@ const NAMES = {
   socketWord: "lynx-socket-word",
   shellWord: "kestrel-shell-word",
   tcpWord: "osprey-tcp-bytes",
+  rvLongTail: "rvtail-quokka-private",
+  rvQuoteCwd: "rvquote-ibis-private",
+  rvUniCwd: "rvuni-zéphyr-ünï",
+  rvRenamed: "rv-walrus-renamed",
+  rvShortCwd: "rvq",
 } as const;
 const generated: Record<string, string> = {};
 /** Ids the control runtime gave (a shell's session): never telemetry. */
@@ -407,6 +412,11 @@ beforeAll(async () => {
   await call("run", "POST", path(controlEnv, ":run"), { argv: ["sh", "-c", `echo ${said} "$LEAK_VALUE"; ls ${homePath}; exit 3`], env: { LEAK_VALUE: NAMES.envValue } });
   // Refused by the control runtime, repeating the directory asked for: logged, with only this request's scope to keep it out.
   await call("run-bad-cwd", "POST", path(controlEnv, ":run"), { argv: ["true", NAMES.argvWord], cwd: NAMES.runCwd });
+  await call("rv-long-cwd", "POST", path(controlEnv, ":run"), { argv: ["true"], cwd: `/${"a".repeat(260)}/${NAMES.rvLongTail}` });
+  await call("rv-quote-cwd", "POST", path(controlEnv, ":run"), { argv: ["true"], cwd: `/q"${NAMES.rvQuoteCwd}\\x` });
+  await call("rv-uni-cwd", "POST", path(controlEnv, ":run"), { argv: ["true"], cwd: `/u/${NAMES.rvUniCwd}` });
+  await call("rv-short-cwd", "POST", path(controlEnv, ":run"), { argv: ["true"], cwd: NAMES.rvShortCwd });
+  await call("rv-rename-live", "PATCH", path(controlEnv), { name: NAMES.rvRenamed });
   await call("connect-control", "POST", path(controlEnv, ":connect"), { runtime: "control" });
   const endpoint = (JSON.parse(responses["connect-control"]!.slice(responses["connect-control"]!.indexOf("{\"endpoints\""))) as { endpoints: { url: string; token: string }[] }).endpoints[0]!;
   const session = (open: ControlOpenInput, write: string, viaBroker = false) =>
