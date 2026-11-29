@@ -215,7 +215,7 @@ Common to every provider:
   signature failure, replay idempotency, out-of-order `updated` after `canceled`, payment failure,
   grace, downgrade, restore.
 - **Paddle sandbox e2e (opt-in):** the same flows against Paddle's free sandbox, gated by env vars
-  and never run in `pnpm check`. It needs a Paddle sandbox account, not a business.
+  and never run in `bun run check`. It needs a Paddle sandbox account, not a business.
 - **Switching on payments:** an org created during the beta keeps Team features through its notice
   period, then follows the downgrade rules without losing work.
 

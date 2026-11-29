@@ -62,7 +62,7 @@ No request leaves your network at runtime. Nothing pulls `latest` or checks for 
 
 ## Cloud coding environments
 
-- **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/hangar` that brings its own compiled program (no Node or Bun needed in the image), T3 Code's server, the agent CLIs (`claude-code`, `codex`, `opencode`) with the Node they run on, Python and uv. An environment uses its image's own copy of each when it is compatible, and on Kubernetes only what the image lacks is copied. Your image needs only glibc and a POSIX shell.
+- **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/hangar` that brings its own compiled program (no Node or Bun needed in the image), T3 Code's server, the agent CLIs (`claude-code`, `codex`, `opencode`) with the Node they run on, Python and uv. An environment uses its image's own copy of each when it is compatible, and on Kubernetes only what the image lacks is copied. Your image needs only a POSIX shell and glibc 2.17 or later (`libc`, `libpthread`, `libdl`, `libm` and the loader); Alpine and other musl images are not supported yet.
 - **Configure agents once.** Declare HTTP and stdio MCP servers and OCI or Git skills under `customizations.hangar` in `devcontainer.json`. Hangar writes the native config for Claude Code, Codex and OpenCode, so switching agents changes nothing.
 - **Background work that stops when it is done.** Runtimes signal while an agent is working, so the idle reaper stops environments nobody is using without cutting a running turn short.
 - **Snapshots and resume.** With `snapshots.enabled`, Hangar snapshots what a fresh disk cannot rebuild, periodically and on every pause: T3 Code's thread database, agent CLI sessions, `state` paths the spec lists, and uncommitted work as a git bundle. Snapshots go to the broker's disk or S3 (MinIO, Ceph RGW, AWS). A deleted environment comes back with `POST /v1/environments/{id}:resume`, uncommitted changes included.
@@ -271,10 +271,10 @@ bun install
 bun packages/bundle/src/build.ts
 ```
 
-The bundle carries Hangar's program compiled for linux x64 and arm64, T3 Code's server, the agent CLIs with Node, Python and uv. Options:
+The bundle carries Hangar's program compiled for linux x64 and arm64, T3 Code's server, the agent CLIs with Node, Python and uv. Those components are linux x64 builds, so an arm64 environment gets Hangar's program alone and takes its tools from its image. Options:
 - `--t3 <npm range>`, `--t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, such as from an internal mirror), `--t3-from <t3code checkout>` (built from source), or `--no-t3`
 - `--agents claude-code,codex` to narrow the agents, `--no-agents` to drop them (and Node with them), `--no-python` to drop Python and uv
-- `--image` to build the bundle image for Kubernetes and `bundleImage`, tagged `hangar-bundle:dev` unless `--tag` names another
+- `--image` to build the bundle image for Kubernetes and `bundleImage` (linux/amd64 and linux/arm64 under one tag, with `docker buildx`), tagged `hangar-bundle:dev` unless `--tag` names another
 
 ### 2. Start Postgres, the broker and the gateway
 
@@ -283,16 +283,23 @@ docker run -d --name hangar-postgres -p 127.0.0.1:5432:5432 \
   -e POSTGRES_USER=hangar -e POSTGRES_PASSWORD=hangar \
   mirror.gcr.io/library/postgres:16
 
-bun apps/broker/src/bin.ts serve --config examples/local/broker.yaml &
-bun apps/broker/src/bin.ts gateway --config examples/local/broker.yaml &
+bun --no-env-file --config=/dev/null apps/broker/src/bin.ts serve --config examples/local/broker.yaml &
+bun --no-env-file --config=/dev/null apps/broker/src/bin.ts gateway --config examples/local/broker.yaml &
 ```
+
+`bun <script>` reads a `.env` and runs the preloads of a `bunfig.toml` from the directory it starts in; the two
+options keep it from doing either, so configure the broker with its config file and its own environment, never a
+`.env` beside it. Providers the broker or the CLI starts with `bun` get the same options.
 
 Build the console (`bun run --filter @hangar/web build`) and the broker serves it at http://127.0.0.1:8080/.
 
 ### 3. Use the CLI
 
 ```bash
-alias hangar="bun $PWD/apps/cli/src/bin.ts"   # or a compiled one: bun run build:binaries
+bun run build:binaries                       # apps/cli/dist/hangar-<os>-<arch>, one executable each
+alias hangar="$PWD/apps/cli/dist/hangar-linux-x64"
+# or from source, reading nothing from the directory you run it in:
+# alias hangar="bun --no-env-file --config=/dev/null $PWD/apps/cli/src/bin.ts"
 
 hangar login http://127.0.0.1:8080 --token dev-token-change-me-0123456789
 hangar create --runtime echo --wait          # or --repo https://github.com/you/app --runtime t3-server

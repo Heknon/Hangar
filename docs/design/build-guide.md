@@ -113,8 +113,10 @@ UI work is not done until it has been looked at.
   typechecks everything (the console with its own tsconfig) and runs, in order, `bun run test:unit`
   (packages, providers, the broker and the CLI, in parallel), `bun run test:web` (the console, in
   happy-dom) and `bun run test:e2e` (`test/`, which starts real environments). One file:
-  `bun test --timeout 20000 <path>`. Bun is pinned in `package.json` and `.bun-version`.
-- The k3s tests are opt-in: build a bundle image under a tag of your own
+  `bun test --timeout 20000 <path>` from the repository root, except the console's, which run from
+  `apps/web` (`cd apps/web && bun test <path>`) for its happy-dom preload. Bun is pinned in `package.json`
+  and `.bun-version`, and every entry point refuses an older one.
+- The k3s tests are opt-in: build a bundle image under a tag of your own, from the repository root
   (`bun packages/bundle/src/build.ts --image --tag hangar-bundle:<branch>`), import it into the
   cluster, and run `providers/kubernetes/src/real-cluster.test.ts` and the broker's
   `*.e2e.test.ts` with the variables their headers name.

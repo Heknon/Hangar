@@ -1186,6 +1186,15 @@ Found in review, not blocking, each owned by the phase named:
   no lease held" as drift and pauses again. Rename pushed live into running environments.
 - Phase 2b: an environment observed gone keeps its environment credential; clear it as
   `markDeleted` does, or document it.
+- Phase 2b: `hangar shell` starts the user's shell through `setsid -c`: Bun's terminal does not make
+  the PTY the controlling terminal, and busybox's `setsid` has `-c` but no `--ctty`
+  (`packages/bundle/src/terminal.test.ts`).
+- Tests (from phase B): some depend on running in file order and fail under `bun test --randomize`
+  (the console's NewEnvironment test, the kubernetes fake-API tests, keys.test); they fail with
+  vitest's shuffle on master too. `http.test` and `metrics.test` fail when `apps/web/dist` exists.
+- Bundle (from phase B): the components (Node, Python, uv, the agents, T3 Code, gh, glab) are
+  linux-x64 builds, so an arm64 environment gets Hangar's program alone; the arm64 bundle image has
+  been built and inspected but not run on arm64 hardware. musl images (Alpine) are not supported.
 - Phase 4: a per-row lifecycle generation for conditional observation writes (the ABA case);
   `assertLeaseHeld` keyed by envId; reaper and recovery counters under several brokers; audit
   retention; the standalone gateway's `telemetry.hashKey`.

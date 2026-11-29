@@ -47,7 +47,8 @@ entrypoint, as root when the backend allows it.
   bin/hangar-init       POSIX sh: runs `lib/hangar init`, staying in front of it as PID 1 to reap and forward signals
   bin/hangar-pkg, bin/hangar-zone   POSIX sh: `lib/hangar pkg`, `lib/hangar zone`
   bin/git-credential-hangar         POSIX sh
-  lib/hangar            POSIX sh: runs platform/linux-<x64|arm64>/hangar for this machine (uname -m)
+  lib/hangar            POSIX sh: runs platform/linux-<x64|arm64>/hangar for this machine (uname -m), after
+                        checking for glibc's loader and moving BUN_OPTIONS, BUN_BE_BUN and NODE_OPTIONS aside
   platform/<p>/hangar   init, bootstrap, the materializer, hangar-pkg, hangar-zone and the echo runtime,
                         compiled with bun build --compile: no Node or Bun in the image (about 105 MB each)
   lib/components.sh     detects components in the image and copies the missing ones (below)
@@ -57,10 +58,18 @@ entrypoint, as root when the backend allows it.
   components/<name>/    node, t3, claude-code, codex, opencode, python, uv
 ```
 
-**Core and components.** The core (the program for each platform, about 105 MB each, plus a few MB) is
-what every environment needs; Kubernetes copies only the program for the pod's machine. The program reads
-no `.env` or `bunfig.toml` from where it runs. The components are linux-x64 only for now, and the bundle
-is glibc. Everything else is a component: Node (for the agent CLIs), T3 Code's self-contained linux-x64 server, each agent CLI (npm installs, one directory
+**Core and components.** The core (the program, about 105 MB, plus a few MB) is what every environment
+needs. The program reads no `.env` or `bunfig.toml` from where it runs, and lib/hangar starts it without
+the image's `BUN_OPTIONS`, `BUN_BE_BUN` and `NODE_OPTIONS` (a preload, or Bun itself instead of init), which
+it hands back as `HANGAR_IMAGE_<name>` for the program to put back for the hooks, runtimes and shells it
+starts. x64 is Bun's baseline build, so CPUs without AVX2 run it. The program needs glibc 2.17 or later
+(`libc`, `libpthread`, `libdl`, `libm`); lib/hangar says so when the loader is missing (musl images, such
+as Alpine, are not supported yet). The bundle tree (`bundleDir`) carries both programs; the bundle image is
+one image per platform under one tag (linux/amd64 and linux/arm64, built with `docker buildx`), each with
+its own program only, so Kubernetes and Docker's volume copy one program, and nothing asks `uname` while
+copying (it lies under emulation). The components are linux-x64 builds, so the arm64 image carries the
+core alone (no components, no gh or glab) and an arm64 environment takes its tools from its image; the arm64
+image has been built and inspected but not run on arm64 hardware. Everything else is a component: Node (for the agent CLIs), T3 Code's self-contained linux-x64 server, each agent CLI (npm installs, one directory
 each), CPython (python-build-standalone `install_only`, with `python`, `pip` and `venv`) and uv (static
 musl). All are on by default and recorded in `manifest.json` with the core's and each component's size.
 `--agents` narrows the agents, `--no-agents` drops them and Node with them, `--no-python` drops python and uv. T3 Code
@@ -911,8 +920,8 @@ Bun 1.2 cannot run the gateway, because a `node:http` server's upgrade socket ne
 
 - **Install and workspaces.** `bun install` reads the workspaces from the root `package.json`; `bun.lock` is
   the text lockfile. Packages are TypeScript sources run as they are; only the shipped programs are built.
-- **Tests.** `bun test`: the unit tests with `--parallel` (one process per file, as under vitest), the
-  console's in happy-dom (`apps/web/bunfig.toml` preloads its GlobalRegistrator), then `test/`. Bun differs
+- **Tests.** `bun test`: the unit tests with `--parallel` (a worker process per core, each file in a fresh
+  global and module registry), the console's in happy-dom (`apps/web/bunfig.toml` preloads its GlobalRegistrator), then `test/`. Bun differs
   from Node and vitest in ways the code and tests now allow for: `readdir` returns names in the
   filesystem's order (listings whose order shows are sorted); writing to a child's stdin after it exited
   raises EPIPE on the stream (the CLI client and the DevPod worker ignore it, the exit code says what
@@ -927,11 +936,19 @@ Bun 1.2 cannot run the gateway, because a `node:http` server's upgrade socket ne
   one machine; each is 90 to 116 MB, and Bun fetches each target's runtime once (offline, point
   `--compile-executable-path` at one). Neither reads a `.env` or `bunfig.toml` from where it runs.
   `BUN_OPTIONS` in the environment reaches a compiled program's `execArgv`, not its arguments (Bun 1.2
-  passed it into `process.argv`); an image that sets it for its own Bun also sets it for Hangar's program.
+  passed it into `process.argv`); lib/hangar keeps an image's out of the bundle's program (above).
+- **Running from source.** `bun <script>` reads a `.env` and runs the preloads of a `bunfig.toml` in the
+  directory it starts in. The documented commands pass `--no-env-file --config=/dev/null`, and the provider
+  client adds both to any provider command run by `bun` (`isolatedCommand`), so neither a repository the CLI
+  runs in nor the broker's working directory can add variables or code. Configure the broker with its
+  config file and its environment, never a `.env` beside it. The compiled CLI reads neither.
+- **Version.** Every entry point, and the tests' preload, starts with `@hangar/core/require-bun`, which stops
+  with "Hangar needs Bun >=1.4.4, and this is …" on anything older (or on Node).
 - **Terminals.** `Bun.Terminal` gives a PTY of a given size, resizes it, and passes the shell's exit status
   back, but does not make the PTY the child's controlling terminal: without one the shell has no job
   control and Ctrl-C does not reach the foreground job. `hangar shell` (phase 2) starts the shell through
-  `setsid --ctty` (util-linux and busybox), so no native PTY add-on is needed;
+  `setsid -c` (util-linux and busybox both take `-c`; busybox has no `--ctty`), so no native PTY add-on is
+  needed;
   `packages/bundle/src/terminal.test.ts` holds both facts.
 
 **On Vercel's Bun runtime** (the hosted broker, next.md sections 11 and 16), what the broker does today that

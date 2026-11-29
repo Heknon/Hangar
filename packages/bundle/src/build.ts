@@ -552,8 +552,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const t3Flags = (["t3", "t3-archive", "t3-from", "no-t3"] as const).filter((flag) => values[flag] !== undefined);
   if (t3Flags.length > 1) throw new Error(`pass one of --${t3Flags.join(", --")}`);
   if (values.agents && values["no-agents"]) throw new Error("pass --agents or --no-agents, not both");
-  // Paths are relative to where the command was typed: INIT_CWD when npm runs the script, else the working directory.
-  const path = (value: string) => resolve(process.env.INIT_CWD ?? process.cwd(), value);
+  // Paths are relative to the working directory: run it as `bun packages/bundle/src/build.ts` from where they are
+  // relative to (`bun run build` runs in packages/bundle, and Bun, unlike npm, sets no INIT_CWD).
+  const path = (value: string) => resolve(process.cwd(), value);
   const t3: T3Source | false | undefined = values["no-t3"]
     ? false
     : values["t3-archive"]
