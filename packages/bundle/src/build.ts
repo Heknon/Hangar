@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, closeSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -176,15 +176,50 @@ function compileProgram(root: string): Record<Platform, number> {
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
+/** What the Docker in use can build: buildx, and the containerd image store, which holds a multi-platform image. */
+export interface DockerBuild {
+  buildx: boolean;
+  containerdStore: boolean;
+  /** The daemon's own platform. */
+  native: Platform;
+}
+
+/** Which platforms the bundle image is built for, and when it cannot be both, why and what to do about it. */
+export function imagePlan(requested: Platform | undefined, docker: DockerBuild): { platforms: Platform[]; note?: string } {
+  if (requested) return { platforms: [requested] };
+  if (docker.buildx && docker.containerdStore) return { platforms: Object.keys(PLATFORMS) as Platform[] };
+  const why = !docker.buildx
+    ? "docker buildx is not installed (install the buildx plugin)"
+    : 'Docker\'s image store cannot hold an image for several platforms (turn on the containerd image store: "features": { "containerd-snapshotter": true } in daemon.json)';
+  return {
+    platforms: [docker.native],
+    note: `building the bundle image for ${IMAGE_PLATFORMS[docker.native]} only: ${why}, or pass --platform for each platform you need`,
+  };
+}
+
+function dockerBuild(): DockerBuild {
+  const run = (args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
+  const info = run(["info", "--format", "{{.Architecture}} {{json .DriverStatus}}"]);
+  if (info.status !== 0) throw new Error(`docker info failed, so no bundle image can be built: ${(info.stderr || info.stdout).trim()}`);
+  return {
+    buildx: run(["buildx", "version"]).status === 0,
+    containerdStore: info.stdout.includes("io.containerd.snapshotter"),
+    native: /aarch64|arm64/.test(info.stdout.split(" ")[0] ?? "") ? "linux-arm64" : "linux-x64",
+  };
+}
+
 /**
- * The bundle image, one per platform under one tag (a manifest list), so each node pulls its own: busybox plus
- * /opt/hangar with that platform's program only. The arm64 one carries the core alone (no components, no gh or
- * glab), as those are linux-x64 builds; its environments take their tools from the image. Only COPY, so building
- * the arm64 image needs no emulation.
+ * The bundle image, busybox plus /opt/hangar with one platform's program only. Built for both platforms, it is one
+ * image per platform under one tag (a manifest list, with buildx), so each node pulls its own; built for one
+ * (`--platform`, or when this Docker cannot hold both), plain `docker build`. The arm64 one carries the core alone
+ * (no components, no gh or glab), as those are linux-x64 builds; its environments take their tools from the image.
+ * Only COPY, so building the arm64 image needs no emulation.
  */
-function buildImage(root: string, stage: string, tag: string): void {
+function buildImage(root: string, stage: string, tag: string, requested: Platform | undefined): Platform[] {
+  const { platforms, note } = imagePlan(requested, dockerBuild());
+  if (note) process.stderr.write(`hangar: ${note}\n`);
   rmSync(stage, { recursive: true, force: true });
-  for (const platform of Object.keys(PLATFORMS) as Platform[]) {
+  for (const platform of platforms) {
     const tree = join(stage, IMAGE_PLATFORMS[platform].split("/")[1]!, "hangar");
     mkdirSync(dirname(tree), { recursive: true });
     // Hard links: the trees are gigabytes, and nothing below writes to a linked file (it removes, then writes).
@@ -196,10 +231,23 @@ function buildImage(root: string, stage: string, tag: string): void {
       writeFileSync(join(tree, "components.txt"), "");
     }
   }
-  const dockerfile = "FROM mirror.gcr.io/library/busybox\nARG TARGETARCH\nCOPY $TARGETARCH/hangar /opt/hangar\n";
-  const platforms = Object.values(IMAGE_PLATFORMS).join(",");
-  execFileSync("docker", ["buildx", "build", "-q", "--platform", platforms, "--load", "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
-  rmSync(stage, { recursive: true, force: true });
+  const arch = (platform: Platform) => IMAGE_PLATFORMS[platform].split("/")[1]!;
+  try {
+    if (platforms.length === 1) {
+      // Named, not $TARGETARCH: the legacy builder does not set it.
+      const dockerfile = `FROM mirror.gcr.io/library/busybox\nCOPY ${arch(platforms[0]!)}/hangar /opt/hangar\n`;
+      execFileSync("docker", ["build", "-q", "--platform", IMAGE_PLATFORMS[platforms[0]!], "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
+    } else {
+      const dockerfile = "FROM mirror.gcr.io/library/busybox\nARG TARGETARCH\nCOPY $TARGETARCH/hangar /opt/hangar\n";
+      const list = platforms.map((platform) => IMAGE_PLATFORMS[platform]).join(",");
+      execFileSync("docker", ["buildx", "build", "-q", "--platform", list, "--load", "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
+    }
+  } catch (error) {
+    throw new Error(`building the bundle image ${tag} for ${platforms.map((platform) => IMAGE_PLATFORMS[platform]).join(" and ")} failed (${(error as Error).message.split("\n")[0]}); for one platform, pass --platform linux/amd64 or linux/arm64`);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+  return platforms;
 }
 
 function npmInstall(prefix: string, specs: string[]): void {
@@ -410,6 +458,8 @@ export interface BuildOptions {
   image?: boolean;
   /** The bundle image's tag; default hangar-bundle:dev. */
   imageTag?: string;
+  /** Build the image for this platform only; default both, when this Docker can (see imagePlan). */
+  imagePlatform?: Platform;
   /** CPython and uv; on by default, `false` for neither. */
   python?: boolean;
   /** gh and glab in tools/bin; on by default for image builds. */
@@ -517,7 +567,6 @@ export async function buildBundle(options: BuildOptions = {}) {
     ...(t3Info ? { t3: t3Info } : {}),
     ...(options.python ?? true ? { python: PYTHON.version, uv: UV.version } : {}),
     ...(forgeClis ? { tools: forgeClis } : {}),
-    ...(options.image ? { image: imageTag } : {}),
     /**
      * What every environment on each platform gets: its program, the wrappers, runtime manifests, sshd and forge
      * bits. Each platform's bundle image carries only its own program.
@@ -525,9 +574,17 @@ export async function buildBundle(options: BuildOptions = {}) {
     core: Object.fromEntries(Object.entries(program).map(([platform, bytes]) => [platform, { size: shared + bytes }])),
     components,
   };
-  if (options.image) buildImage(root, join(dist, "image"), imageTag);
+  const image = options.image ? { tag: imageTag, platforms: buildImage(root, join(dist, "image"), imageTag, options.imagePlatform).map((platform) => IMAGE_PLATFORMS[platform]) } : undefined;
+  Object.assign(manifest, image ? { image } : {});
   writeFileSync(join(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   return { root, manifest };
+}
+
+/** `--platform`: Docker's name for a platform (linux/amd64, linux/arm64). */
+function imagePlatformOf(value: string): Platform {
+  const found = (Object.keys(IMAGE_PLATFORMS) as Platform[]).find((platform) => IMAGE_PLATFORMS[platform] === value);
+  if (!found) throw new Error(`--platform ${value}: the bundle image is built for ${Object.values(IMAGE_PLATFORMS).join(" or ")}`);
+  return found;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -545,6 +602,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       out: { type: "string" },
       image: { type: "boolean", default: false },
       tag: { type: "string" },
+      platform: { type: "string" },
       "forge-clis": { type: "boolean" },
       "no-forge-clis": { type: "boolean" },
     },
@@ -571,6 +629,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ...(values.out ? { outDir: path(values.out) } : {}),
     image: values.image,
     ...(values.tag ? { imageTag: values.tag } : {}),
+    ...(values.platform ? { imagePlatform: imagePlatformOf(values.platform) } : {}),
     ...(values["no-python"] ? { python: false } : {}),
     ...(values["forge-clis"] || values["no-forge-clis"] ? { forgeClis: !!values["forge-clis"] && !values["no-forge-clis"] } : {}),
   });

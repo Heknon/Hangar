@@ -65,8 +65,9 @@ it hands back as `HANGAR_IMAGE_<name>` for the program to put back for the hooks
 starts. x64 is Bun's baseline build, so CPUs without AVX2 run it. The program needs glibc 2.17 or later
 (`libc`, `libpthread`, `libdl`, `libm`); lib/hangar says so when the loader is missing (musl images, such
 as Alpine, are not supported yet). The bundle tree (`bundleDir`) carries both programs; the bundle image is
-one image per platform under one tag (linux/amd64 and linux/arm64, built with `docker buildx`), each with
-its own program only, so Kubernetes and Docker's volume copy one program, and nothing asks `uname` while
+one image per platform under one tag (linux/amd64 and linux/arm64, built with `docker buildx`; a Docker
+without buildx or the containerd image store builds its own platform's, and `--platform` picks one), each
+with its own program only, so Kubernetes and Docker's volume copy one program, and nothing asks `uname` while
 copying (it lies under emulation). The components are linux-x64 builds, so the arm64 image carries the
 core alone (no components, no gh or glab) and an arm64 environment takes its tools from its image; the arm64
 image has been built and inspected but not run on arm64 hardware. Everything else is a component: Node (for the agent CLIs), T3 Code's self-contained linux-x64 server, each agent CLI (npm installs, one directory

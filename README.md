@@ -274,7 +274,7 @@ bun packages/bundle/src/build.ts
 The bundle carries Hangar's program compiled for linux x64 and arm64, T3 Code's server, the agent CLIs with Node, Python and uv. Those components are linux x64 builds, so an arm64 environment gets Hangar's program alone and takes its tools from its image. Options:
 - `--t3 <npm range>`, `--t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, such as from an internal mirror), `--t3-from <t3code checkout>` (built from source), or `--no-t3`
 - `--agents claude-code,codex` to narrow the agents, `--no-agents` to drop them (and Node with them), `--no-python` to drop Python and uv
-- `--image` to build the bundle image for Kubernetes and `bundleImage` (linux/amd64 and linux/arm64 under one tag, with `docker buildx`), tagged `hangar-bundle:dev` unless `--tag` names another
+- `--image` to build the bundle image for Kubernetes and `bundleImage`, tagged `hangar-bundle:dev` unless `--tag` names another. It is linux/amd64 and linux/arm64 under one tag when Docker has buildx and the containerd image store; otherwise it is built for Docker's own platform, and the build says why. `--platform linux/amd64` (or `linux/arm64`) builds that one with plain `docker build`
 
 ### 2. Start Postgres, the broker and the gateway
 
