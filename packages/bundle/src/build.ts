@@ -648,14 +648,16 @@ export async function buildBundle(options: BuildOptions = {}) {
 
 /**
  * What a console shows for each runtime: its manifest's kind, version and description, whether it needs root, and
- * `size`, the bytes of the components choosing it ships, with those of the runtimes it requires (t3-server brings
- * the agents'). python and uv go to every environment, so they count for none.
+ * `size`, the bytes of its own components (t3-server's is T3 Code's; the agents it requires count under agents, listed
+ * in `requires`). python and uv go to every environment, so they count for none.
  */
 export function runtimeSummaries(root: string, names: readonly string[], components: readonly BundleComponent[]) {
   const base = new Set<string>(neededComponents({}, []));
   return names.map((name) => {
     const manifest = RuntimeManifest.parse(JSON.parse(readFileSync(join(root, "runtimes", name, "runtime.json"), "utf8")));
-    const own = neededComponents({}, [name]).filter((component) => !base.has(component));
+    // Its own components only: what a runtime it requires ships is that runtime's size, so a sum counts it once.
+    const inherited = new Set<string>(neededComponents({}, manifest.requires));
+    const own = neededComponents({}, [name]).filter((component) => !base.has(component) && !inherited.has(component));
     const size = components.filter((component) => own.includes(component.name)).reduce((sum, component) => sum + component.size, 0);
     return {
       name,
@@ -665,6 +667,7 @@ export function runtimeSummaries(root: string, names: readonly string[], compone
       ...(manifest.always ? { always: true } : {}),
       root: !!manifest.start?.root,
       size,
+      ...(manifest.requires.length ? { requires: manifest.requires } : {}),
     };
   });
 }

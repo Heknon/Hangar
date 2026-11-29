@@ -134,6 +134,8 @@ export const RuntimeInfo = z
     root: z.boolean().optional(),
     /** Bytes its components add to an environment whose image lacks them (the bundle manifest's runtimes). */
     size: z.number().int().nonnegative().optional(),
+    /** Runtimes it starts with it (t3-server: agents). */
+    requires: z.array(z.string()).optional(),
   })
   .transform((runtime) => ({
     ...runtime,
@@ -148,7 +150,7 @@ export const DEFAULT_RUNTIMES: RuntimeInfo[] = [
   { name: "control", version: "0.1.0", kind: "ws", description: "Hangar's own channel into the environment (run, shell, tcp).", hidden: true, always: true, root: false },
   { name: "echo", version: "0.1.0", kind: "ws", hidden: true, always: false, root: false },
   { name: "agents", version: "0.1.0", kind: "none", description: "Claude Code, Codex and OpenCode, set up with the environment's MCP servers and skills.", hidden: false, always: false, root: false },
-  { name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server: connect from the T3 Code app.", hidden: false, always: false, root: false },
+  { name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server: connect from the T3 Code app.", hidden: false, always: false, root: false, requires: ["agents"] },
   { name: "code-server", version: "4.146.0", kind: "ws", description: "VS Code in the browser, opened on the workspace.", hidden: false, always: false, root: false },
   { name: "sshd", version: "0.1.0", kind: "ssh", description: "The image's OpenSSH server, for hangar ssh and editors' Remote-SSH.", hidden: false, always: false, root: true },
 ];
