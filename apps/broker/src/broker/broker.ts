@@ -46,6 +46,8 @@ import {
   chosenRuntimes,
   CONTROL_RUNTIME,
   DEFAULT_RUNTIMES as DEFAULT_RUNTIME_SET,
+  globAny,
+  satisfies,
   isPortableRegion,
   placementFor,
   unmetFields,
@@ -527,9 +529,8 @@ export class Broker {
       throw new HangarError("unsupported_protocol", `this broker speaks ${PROTOCOL}; client offered ${request.protocols.join(", ")}`);
     }
     const wanted = request.runtimes.map((ref) => parseRuntimeRef(ref));
-    const runtimes = wanted.length
-      ? this.runtimes.filter((r) => wanted.some((w) => w.name === r.name && versionSatisfies(r.version, w.version)))
-      : this.runtimes;
+    const runtimes = wanted.length ? this.runtimes.filter((r) => wanted.some((w) => w.name === r.name && satisfies(r.version, w.version))) : this.runtimes;
+    const defaults = this.#defaultRuntimes();
     return {
       protocol: PROTOCOL,
       user: { id: user.id, ...(user.name ? { name: user.name } : {}) },
@@ -538,7 +539,7 @@ export class Broker {
         ...runtime,
         ...(hidden ? { hidden } : {}),
         ...(always ? { always } : {}),
-        ...(DEFAULT_RUNTIME_SET.includes(runtime.name) ? { default: true } : {}),
+        ...(defaults.includes(runtime.name) ? { default: true } : {}),
         ...(root ? { root } : {}),
       })),
     };
@@ -1832,13 +1833,28 @@ export class Broker {
    * any. A name this broker does not offer is refused with the ones it does.
    */
   #runtimes(spec: ResolvedSpec): RuntimeRequest[] {
-    const chosen = chosenRuntimes(spec.customizations.hangar.runtimes);
+    const chosen = chosenRuntimes(spec.customizations.hangar.runtimes, this.#defaultRuntimes());
     for (const runtime of chosen) {
-      if (runtime.name === CONTROL_RUNTIME || this.runtimes.some((r) => r.name === runtime.name)) continue;
-      const known = this.runtimes.filter((r) => !r.always && !r.hidden).map((r) => r.name);
-      throw new HangarError("invalid_spec", `runtime ${runtime.name} is not available on this broker; it offers ${known.join(", ") || "none"}`, { path: "runtimes" });
+      const offered = this.runtimes.find((r) => r.name === runtime.name);
+      if (!offered) {
+        if (runtime.name === CONTROL_RUNTIME && !runtime.version) continue;
+        const known = this.runtimes.filter((r) => !r.always && !r.hidden).map((r) => r.name);
+        throw new HangarError("invalid_spec", `runtime ${runtime.name} is not available on this broker; it offers ${known.join(", ") || "none"}`, { path: "runtimes" });
+      }
+      // The same rule bootstrap applies, so a range nothing here meets is refused now, not at boot.
+      if (!satisfies(offered.version, runtime.version)) {
+        throw new HangarError("invalid_spec", `runtime ${runtime.name}@${runtime.version} was requested, and this broker offers ${runtime.name} ${offered.version}`, { path: "runtimes" });
+      }
     }
     return chosen;
+  }
+
+  /**
+   * What runs when no layer names runtimes: the default set (agents), narrowed to what this broker offers and policy
+   * allows, so a broker without agents, or a policy that does not allow them, runs control alone instead of refusing.
+   */
+  #defaultRuntimes(): string[] {
+    return DEFAULT_RUNTIME_SET.filter((name) => this.runtimes.some((r) => r.name === name) && globAny(this.policy.runtimes.allow, name));
   }
 
   /** Runtimes that start only as root, for unmetFields: refused where the provider's entrypoint is not root. */
@@ -2061,16 +2077,3 @@ function runtimeRef(runtime: RuntimeRequest): string {
   return runtime.version ? `${runtime.name}@${runtime.version}` : runtime.name;
 }
 
-/** Exact versions and `>=x.y.z`; any other range is treated as satisfied. */
-export function versionSatisfies(version: string, range: string | undefined): boolean {
-  if (!range || range === "*" || range === "latest") return true;
-  const parts = (v: string) => v.replace(/^v/, "").split(/[.-]/).map((p) => Number.parseInt(p, 10) || 0);
-  const compare = (a: string, b: string) => {
-    const [x, y] = [parts(a), parts(b)];
-    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
-    return 0;
-  };
-  if (range.startsWith(">=")) return compare(version, range.slice(2).trim()) >= 0;
-  if (/^=?v?\d/.test(range)) return compare(version, range.replace(/^=/, "")) === 0;
-  return true;
-}

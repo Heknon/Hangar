@@ -115,21 +115,33 @@ const ProviderConfig = z.union([
   z.strictObject({ http: z.url(), token: z.string().optional() }),
 ]);
 
-export const RuntimeInfo = z.strictObject({
-  name: z.string(),
-  version: z.string(),
-  kind: z.enum(["ws", "ssh", "none"]),
-  description: z.string().optional(),
-  /** Still requestable, but the console doesn't offer it (test runtimes such as echo). */
-  hidden: z.boolean().default(false),
-  /** In every environment whatever is asked (control): never offered, never listed by connect. */
-  always: z.boolean().default(false),
-  /** It starts only where the environment's entrypoint is root (sshd). */
-  root: z.boolean().default(false),
-  /** Bytes its components add to an environment whose image lacks them (the bundle manifest's runtimes). */
-  size: z.number().int().nonnegative().optional(),
-});
-export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
+/**
+ * One runtime the broker offers. A list written by hand that leaves out `root`, `always` or `hidden` gets the
+ * built-in runtimes' own values by name (sshd needs root; control is always on; control and echo are hidden), so
+ * the refusal before create is not lost.
+ */
+export const RuntimeInfo = z
+  .strictObject({
+    name: z.string(),
+    version: z.string(),
+    kind: z.enum(["ws", "ssh", "none"]),
+    description: z.string().optional(),
+    /** Still requestable, but the console doesn't offer it (test runtimes such as echo). */
+    hidden: z.boolean().optional(),
+    /** In every environment whatever is asked (control): never offered, never listed by connect. */
+    always: z.boolean().optional(),
+    /** It starts only where the environment's entrypoint is root (sshd). */
+    root: z.boolean().optional(),
+    /** Bytes its components add to an environment whose image lacks them (the bundle manifest's runtimes). */
+    size: z.number().int().nonnegative().optional(),
+  })
+  .transform((runtime) => ({
+    ...runtime,
+    hidden: runtime.hidden ?? (runtime.name === "control" || runtime.name === "echo"),
+    always: runtime.always ?? runtime.name === "control",
+    root: runtime.root ?? runtime.name === "sshd",
+  }));
+export type RuntimeInfo = z.output<typeof RuntimeInfo>;
 
 /** What a bundle built with every runtime carries; `bundleManifest` takes the list from the bundle itself instead. */
 export const DEFAULT_RUNTIMES: RuntimeInfo[] = [

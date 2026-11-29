@@ -22,7 +22,9 @@ describe("choosing runtimes", () => {
     expect(names(chosenRuntimes(undefined))).toEqual(["control", "agents"]);
     expect(names(chosenRuntimes([]))).toEqual(["control"]);
     expect(names(chosenRuntimes(["control"]))).toEqual(["control"]);
-    expect(chosenRuntimes(["t3-server@>=0.1", "code-server", "t3-server@>=0.2"])).toEqual([{ name: "control" }, { name: "t3-server", version: ">=0.2" }, { name: "code-server" }]);
+    expect(chosenRuntimes(["t3-server@>=0.1", "code-server", "t3-server@>=0.2"])).toEqual([{ name: "control" }, { name: "t3-server", version: ">=0.1 >=0.2" }, { name: "code-server" }]);
+    // A default set narrowed by the broker: none left is control alone.
+    expect(names(chosenRuntimes(undefined, []))).toEqual(["control"]);
   });
 
   it("unions the template's and the repo's runtimes, and lets the request replace them", () => {

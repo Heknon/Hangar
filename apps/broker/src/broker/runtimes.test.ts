@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, type Template } from "@hangar/protocol";
+import { HangarError, Policy, type Template } from "@hangar/protocol";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { silentLogger } from "@hangar/telemetry";
@@ -115,6 +115,38 @@ describe("runtimes made opt-in", () => {
     expect(by["code-server"]).toMatchObject({ kind: "ws" });
     expect(by["code-server"]!.default).toBeUndefined();
     expect(by.echo).toMatchObject({ hidden: true });
+  });
+
+  it("refuses a version range nothing it offers meets, control's included, as bootstrap would", async () => {
+    const { broker } = await setup();
+    expect(await refusal(broker.create(alice, { template: "default", runtimes: ["agents@>=9"] }))).toEqual({
+      code: "invalid_spec",
+      message: "runtime agents@>=9 was requested, and this broker offers agents 0.1.0",
+      path: "runtimes",
+    });
+    expect(await refusal(broker.create(alice, { template: "default", runtimes: ["control@>=9"] }))).toMatchObject({ message: "runtime control@>=9 was requested, and this broker offers control 0.1.0" });
+    expect((await broker.create(alice, { template: "default", runtimes: ["t3-server@>=0.1 <1"] })).runtimes).toEqual([{ name: "control" }, { name: "t3-server", version: ">=0.1 <1" }]);
+  });
+
+  it("falls back to what it offers and policy allows when nothing names runtimes: control alone when that is nothing", async () => {
+    const noAgents = await setup({ runtimes: [{ name: "control", version: "0.1.0", kind: "ws" }, { name: "t3-server", version: "0.1.13", kind: "ws" }] });
+    expect(names((await noAgents.broker.create(alice, { template: "default" })).runtimes)).toEqual(["control"]);
+    const hello = await noAgents.broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["hangar/1"] });
+    expect(hello.runtimes.filter((r) => r.default)).toEqual([]);
+
+    const local = inProcessClient(memoryProvider({ readyAfterMs: 0 }));
+    const policy = Policy.parse({ ...testPolicy({ running: 50, total: 50 }), runtimes: { allow: ["t3-server"] } });
+    const started = await startBroker(testConfig(tempDir()), { db: testDb(), providers: { local }, policy, templates: testTemplates(), reaper: false, logger: silentLogger });
+    running.push(started);
+    expect(names((await started.broker.create(alice, { template: "default" })).runtimes)).toEqual(["control"]);
+  });
+
+  it("knows the built-in runtimes' needs in a list written by hand that leaves them out", async () => {
+    const { broker } = await setup({ runtimes: [{ name: "control", version: "0.1.0", kind: "ws" }, { name: "agents", version: "0.1.0", kind: "none" }, { name: "sshd", version: "0.1.0", kind: "ssh" }] });
+    const hello = await broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["hangar/1"] });
+    expect(hello.runtimes.find((r) => r.name === "sshd")).toMatchObject({ root: true });
+    expect(hello.runtimes.find((r) => r.name === "control")).toMatchObject({ always: true, hidden: true });
+    expect(await refusal(broker.create(alice, { template: "default", runtimes: ["sshd"], provider: "cluster" }))).toMatchObject({ code: "unsupported_field" });
   });
 
   it("offers what the bundle carries, with sizes, when given its manifest", async () => {
