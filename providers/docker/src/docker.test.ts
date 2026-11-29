@@ -131,7 +131,7 @@ describe("createArgs", () => {
       createArgs({ ...base, spec, runtimes, bundleComponents: all })
         .filter((arg) => arg.startsWith("type=tmpfs,dst=/opt/hangar/components/"))
         .map((arg) => arg.split("/").at(-1)!.split(",")[0]);
-    expect(hidden([{ name: "echo" }])).toEqual(["t3", "claude-code", "codex", "opencode"]);
+    expect(hidden([{ name: "echo" }])).toEqual(["node", "t3", "claude-code", "codex", "opencode"]);
     expect(hidden([{ name: "t3-server" }])).toEqual([]);
     expect(createArgs({ ...base, spec }).join(" ")).not.toContain("components/");
   });

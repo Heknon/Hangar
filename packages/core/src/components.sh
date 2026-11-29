@@ -1,8 +1,8 @@
 # hangar-components: which bundle components the environment image already provides.
 #   detect <out|-> <name>=<command>...  "<name> <version|-> <path|->" for each; the login shell's PATH counts, the bundle's dirs do not
 #   copy <bundle> <dst> <name>[=image|=bundle]...
-#                                       the bundle's core, then each named component the image lacks (per <dst>/.image)
-#   node                                the Node to run init with: the bundle's, else the image's if compatible
+#                                       the bundle's core (with only this machine's program), then each named
+#                                       component the image lacks (per <dst>/.image)
 set -f
 home=${HANGAR_HOME:-/opt/hangar}
 
@@ -100,10 +100,19 @@ copy() {
   fi
   set +f
   for entry in "$src"/* "$src"/.[!.]*; do
-    [ -e "$entry" ] && [ "${entry##*/}" != components ] || continue
+    [ -e "$entry" ] && [ "${entry##*/}" != components ] && [ "${entry##*/}" != platform ] || continue
     cp -R "$entry" "$dst/" || exit 1
   done
   set -f
+  # The program is compiled per machine, and the pod runs on this one.
+  case $(uname -m) in
+    x86_64 | amd64) platform=linux-x64 ;;
+    aarch64 | arm64) platform=linux-arm64 ;;
+    *) platform= ;;
+  esac
+  if [ -n "$platform" ] && [ -d "$src/platform/$platform" ]; then
+    mkdir -p "$dst/platform" && cp -R "$src/platform/$platform" "$dst/platform/" || exit 1
+  fi
   mkdir -p "$dst/components"
   : > "$dst/.copied"
   for want do
@@ -116,21 +125,10 @@ copy() {
   echo "hangar: copied the bundle's core and: $(echo $(cat "$dst/.copied"))"
 }
 
-node_path() {
-  if [ -x "$home/components/node/bin/node" ]; then
-    printf '%s\n' "$home/components/node/bin/node"
-    return
-  fi
-  set -- $(detect - node=node)
-  range=$(lookup "$home/components.txt" node) || range=">=22.18"
-  [ "$3" != - ] && fits "$2" "$range" && printf '%s\n' "$3"
-}
-
 command=$1
 shift
 case $command in
   detect) detect "$@" ;;
   copy) copy "$@" ;;
-  node) node_path ;;
-  *) echo "usage: hangar-components detect|copy|node ..." >&2; exit 2 ;;
+  *) echo "usage: hangar-components detect|copy ..." >&2; exit 2 ;;
 esac

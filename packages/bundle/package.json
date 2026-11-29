@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "node src/build.ts"
+    "build": "bun src/build.ts"
   },
   "dependencies": {
     "@hangar/protocol": "workspace:*",
@@ -19,7 +19,6 @@
   "devDependencies": {
     "@hangar/provider-docker": "workspace:*",
     "@hangar/provider-kit": "workspace:*",
-    "@types/ws": "^8.18.1",
-    "esbuild": "^0.25.12"
+    "@types/ws": "^8.18.1"
   }
 }

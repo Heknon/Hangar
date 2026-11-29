@@ -13,7 +13,7 @@ import { podSpec } from "../providers/kubernetes/src/manifests.ts";
  * Image first, bundle as fallback: which tools an environment takes from its image and which from the
  * bundle, with no network at all. Opt in, as the bundle is large to build:
  *
- *   HANGAR_E2E_COMPONENTS=1 [HANGAR_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz] npx vitest run test/components.test.ts
+ *   HANGAR_E2E_COMPONENTS=1 [HANGAR_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz] bun test test/components.test.ts
  *
  * or with a bundle already built (`HANGAR_E2E_COMPONENTS_BUNDLE=<out>/opt/hangar`).
  */
@@ -131,7 +131,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     expect(exec(name, "uv run --no-project --python 3 python -c 'import sys; print(sys.executable)'")).toMatch(/^\/usr\/local\/bin\/python3/);
   }, 5 * 60_000);
 
-  it("the Kubernetes init containers, run on Docker, copy only what the image lacks, and init runs on the image's node", async () => {
+  it("the Kubernetes init containers, run on Docker, copy only what the image lacks, and the agents run on the image's node", async () => {
     const spec = resolveSpec({ defaults: { image: DERIVED, remoteUser: "dev", customizations: { hangar: { agents: ["codex"], runtimes: ["t3-server"] } } } }).spec;
     const config = parseConfig({ namespace: "hangar", bundleImage: "busybox-with-the-bundle" });
     const { initContainers } = podSpec(spec, config, {}) as unknown as { initContainers: { command: string[] }[] };
@@ -151,8 +151,8 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     expect(components.get("python")).toMatchObject({ source: "image" });
     expect(components.get("codex")).toMatchObject({ source: "bundle" });
     expect([...components.keys()]).not.toContain("claude-code");
-    // PID 1's sh started init with the image's node, as the bundle carries none here.
-    expect(docker(["exec", name, "sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '"])).toContain("/usr/local/bin/node /opt/hangar/lib/init.mjs");
+    // PID 1's sh started init, the bundle's compiled program, with no Node at all.
+    expect(docker(["exec", name, "sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '"])).toMatch(/\/opt\/hangar\/platform\/linux-(x64|arm64)\/hangar init/);
     expect(exec(name, "codex --version")).toMatch(/codex-cli/);
     expect(readFileSync(join(bundle, "components.txt"), "utf8")).toContain("node >=22.18");
   }, 10 * 60_000);

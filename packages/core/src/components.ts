@@ -17,19 +17,20 @@ export const AGENT_COMPONENTS = ["claude-code", "codex", "opencode"] as const sa
 export const ALL_COMPONENTS = Object.keys(COMPONENT_COMMANDS) as ComponentName[];
 
 /**
- * What an environment needs from its image or the bundle: node (init runs on it), python and uv always;
- * a runtime's components only when it is requested: t3 for t3-server, the agent CLIs for the agents
- * runtime (which t3-server requires), narrowed to the agents the spec names.
+ * What an environment needs from its image or the bundle: python and uv always; a runtime's components
+ * only when it is requested: t3 for t3-server, the agent CLIs for the agents runtime (which t3-server
+ * requires), narrowed to the agents the spec names, and node with any of them (the agent CLIs run on it).
+ * Hangar's own program is compiled and needs none of them.
  */
 export function neededComponents(hangar: Pick<HangarCustomizations, "agents">, runtimes: readonly string[]): ComponentName[] {
   const agentsRun = runtimes.includes("agents") || runtimes.includes("t3-server");
   const agents = !agentsRun ? [] : hangar.agents ? AGENT_COMPONENTS.filter((agent) => hangar.agents!.includes(agent)) : AGENT_COMPONENTS;
-  return ["node", ...(runtimes.includes("t3-server") ? (["t3"] as const) : []), ...agents, "python", "uv"];
+  return [...(agents.length ? (["node"] as const) : []), ...(runtimes.includes("t3-server") ? (["t3"] as const) : []), ...agents, "python", "uv"];
 }
 
 /**
  * components.sh: POSIX sh, run as `sh -c "$script" hangar-components <command> …` in Kubernetes init
- * containers and from the bundle as lib/components.sh (hangar-init, bootstrap), so every place decides alike.
+ * containers and from the bundle as lib/components.sh (bootstrap), so every place decides alike.
  */
 let script: string | undefined;
 export const componentsScript = () => (script ??= readFileSync(new URL("./components.sh", import.meta.url), "utf8"));

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -22,6 +22,8 @@ const packageRoot = join(import.meta.dirname, "..");
 // Built apart from packages/bundle/dist, which a developer's own environments may be using.
 const bundleOut = mkdtempSync(join(tmpdir(), "hangar-test-bundle-"));
 const bundleRoot = join(bundleOut, "opt", "hangar");
+/** The fake servers (TypeScript) run in containers on the Bun running these tests: the bundle carries no runtime for them. */
+const FIXTURE_RUNTIME = ["-v", `${realpathSync(process.execPath)}:/opt/fixture-bun:ro`, "--entrypoint", "/opt/fixture-bun"];
 const prefix = `hangar-test-bundle-${process.pid}`;
 const containers: string[] = [];
 const networks: string[] = [];
@@ -187,7 +189,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(JSON.parse(docker(["exec", name, "cat", "/home/dev/.claude.json"])).mcpServers.tools.env.KEY).toBe("sk-e2e-secret");
     expect(docker(["exec", name, "stat", "-c", "%a %U", "/run/hangar/secrets/llm-key"])).toBe("400 dev");
     expect(docker(["exec", name, "cat", "/run/hangar/inputs.json"])).not.toContain("sk-e2e-secret");
-    // The agent's zone client starts though the image has no Node: on the bundle's (there is no bin/node).
+    // The agent's zone client starts though the image has no Node or Bun: the bundle's program is compiled.
     const zone = spawnSync("docker", ["exec", name, "/opt/hangar/bin/hangar-zone", "help"], { encoding: "utf8" });
     expect([zone.status, zone.stdout]).toEqual([0, expect.stringContaining("usage: hangar-zone")]);
 
@@ -294,7 +296,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       "-v", `${bundleRoot}:/opt/hangar:ro`,
       "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`,
       "-v", `${certs}:/certs:ro`,
-      "--entrypoint", "/opt/hangar/components/node/bin/node", SCM, "/opt/hangar-fixtures/forge/fake-forge.ts",
+      ...FIXTURE_RUNTIME, SCM, "/opt/hangar-fixtures/forge/fake-forge.ts",
     ]);
     for (let i = 0; !docker(["logs", forge]).includes("fake forge ready"); i++) {
       if (i > 100) throw new Error(`the fake forge did not start:\n${docker(["logs", forge])}`);
@@ -343,7 +345,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     docker([
       "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test", "--network-alias", "hangar.test",
       "-v", `${bundleRoot}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certs}:/certs:ro`,
-      "--entrypoint", "/opt/hangar/components/node/bin/node", IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
+      ...FIXTURE_RUNTIME, IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
     ]);
     for (let i = 0; !docker(["logs", server]).includes("fake artifactory ready"); i++) {
       if (i > 100) throw new Error(`the fake Artifactory did not start:\n${docker(["logs", server])}`);
@@ -451,7 +453,7 @@ artifactory:
     docker([
       "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test",
       "-v", `${bundleRoot}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certificates(["artifactory.test"])}:/certs:ro`,
-      "--entrypoint", "/opt/hangar/components/node/bin/node", IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
+      ...FIXTURE_RUNTIME, IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
     ]);
     for (let i = 0; !docker(["logs", server]).includes("fake artifactory ready"); i++) {
       if (i > 100) throw new Error(`the fake Artifactory did not start:\n${docker(["logs", server])}`);

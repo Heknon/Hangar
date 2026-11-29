@@ -111,7 +111,9 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
       return apps[0]?.state === "ready" ? true : undefined;
     });
     const reached = await until("the environment reaching the zone's service", async () => {
-      const r = await sh(env.envId, `"$(/bin/sh /opt/hangar/lib/components.sh node)" -e "fetch('http://web.${fixed}.svc.cluster.local:8080/').then(r=>r.text()).then(t=>console.log(t.trim()))"`);
+      // A GET with bash alone: the image has no HTTP client, and the bundle carries no runtime to script one.
+      const host = `web.${fixed}.svc.cluster.local`;
+      const r = await sh(env.envId, `bash -c 'exec 3<>/dev/tcp/${host}/8080 && printf "GET / HTTP/1.0\\r\\nHost: ${host}\\r\\n\\r\\n" >&3 && tail -n 1 <&3'`);
       return r.stdout.trim() === "zone-ok" ? r.stdout.trim() : undefined;
     }, 60_000);
     expect(reached).toBe("zone-ok");

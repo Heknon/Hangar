@@ -74,7 +74,7 @@ export const NODE = {
 
 /** The oldest image version each component may come from instead of the bundle (`*`: any). */
 const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
-  // init.mjs targets node22, and init runs on the image's Node when the bundle's was not copied.
+  // The agent CLIs run on it; Hangar's own programs do not.
   node: ">=22.18",
   "claude-code": "*",
   codex: "*",
@@ -82,34 +82,44 @@ const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
   python: ">=3.10",
   uv: "*",
 };
+
 /**
- * The agent's zone client; the broker credential file is written by bootstrap. It runs on the Node init
- * picked (the image's, or the bundle's component): there is no bin/node in the bundle.
+ * The machines the bundle's program is compiled for (`bun build --compile`), each at platform/<name>/hangar. The
+ * components (Node, Python, uv, the agents, T3 Code) are linux-x64 only for now.
  */
-const HANGAR_ZONE = `#!/bin/sh
+export const PLATFORMS = ["linux-x64", "linux-arm64"] as const;
+
+/**
+ * lib/hangar: runs the bundle's program for this machine with the given command. It needs only a shell:
+ * no Node or Bun in the image.
+ */
+const LAUNCHER = `#!/bin/sh
 HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
-node=$(/bin/sh "$HANGAR_HOME/lib/components.sh" node)
-if [ -z "$node" ]; then
-  echo "hangar-zone: no Node.js: the image has none >= 22.18 on PATH and the bundle carries none" >&2
-  exit 127
-fi
-exec "$node" "$HANGAR_HOME/lib/zone.mjs" "$@"
+export HANGAR_HOME
+case $(uname -m) in
+  x86_64 | amd64) arch=x64 ;;
+  aarch64 | arm64) arch=arm64 ;;
+  *) echo "hangar: the bundle has no program for this machine ($(uname -m)); it has linux x64 and arm64" >&2; exit 126 ;;
+esac
+exec "$HANGAR_HOME/platform/linux-$arch/hangar" "$@"
+`;
+
+/** A bin/ command that runs the program's `command`, resolving its bundle from its own location (on PATH, under sudo, from /usr/local/sbin). */
+const wrapper = (command: string) => `#!/bin/sh
+HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
+export HANGAR_HOME
+exec /bin/sh "$HANGAR_HOME/lib/hangar" ${command} "$@"
 `;
 
 const HANGAR_INIT = `#!/bin/sh
 HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
 export HANGAR_HOME
-node=$(/bin/sh "$HANGAR_HOME/lib/components.sh" node)
-if [ -z "$node" ]; then
-  echo "hangar: no Node.js to run init: the image has none >= 22.18 on PATH and the bundle carries none" >&2
-  exit 127
-fi
 if [ "$$" != 1 ]; then
-  exec "$node" "$HANGAR_HOME/lib/init.mjs" "$@"
+  exec /bin/sh "$HANGAR_HOME/lib/hangar" init "$@"
 fi
-# As PID 1, stay in front of node: wait in sh reaps orphaned processes (node cannot), and the trap forwards signals.
+# As PID 1, stay in front of init: wait in sh reaps orphaned processes (init cannot), and the trap forwards signals.
 trap 'kill -TERM "$child" 2>/dev/null' TERM INT
-"$node" "$HANGAR_HOME/lib/init.mjs" "$@" &
+/bin/sh "$HANGAR_HOME/lib/hangar" init "$@" &
 child=$!
 while :; do
   wait "$child"
@@ -123,15 +133,24 @@ exit "$status"
 const pickNode = (home: string) => `node="${home}/components/node/bin/node"
 [ -x "$node" ] || node=node`;
 
-/** Resolves its bundle from its own location, so it works on PATH, under sudo and from the /usr/local/sbin wrappers. */
-const HANGAR_PKG = `#!/bin/sh
-HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
-${pickNode("$HANGAR_HOME")}
-exec "$node" "$HANGAR_HOME/lib/pkg.mjs" "$@"
-`;
-
-// ESM bundles of CommonJS deps (ws) need a real `require` for node builtins.
-const REQUIRE_BANNER = `import { createRequire as __hangarCreateRequire } from "node:module"; const require = __hangarCreateRequire(import.meta.url);`;
+/**
+ * Compiles src/main.ts (init, pkg, zone and the echo runtime) into platform/<name>/hangar for each of PLATFORMS.
+ * A .env or bunfig.toml in the directory it runs in is never read: hangar-pkg and hangar-zone run in the user's repo.
+ */
+function compileProgram(root: string): Record<string, number> {
+  const sizes: Record<string, number> = {};
+  for (const platform of PLATFORMS) {
+    const outfile = join(root, "platform", platform, "hangar");
+    mkdirSync(dirname(outfile), { recursive: true });
+    execFileSync(
+      process.execPath,
+      ["build", "--compile", "--minify", `--target=bun-${platform}`, "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", join(packageRoot, "src", "main.ts"), "--outfile", outfile],
+      { stdio: ["ignore", "ignore", "inherit"] },
+    );
+    sizes[platform] = lstatSync(outfile).size;
+  }
+  return sizes;
+}
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -339,7 +358,10 @@ export interface BuildOptions {
   agents?: string[];
   /** T3 Code's server (the t3-server runtime); default the latest release, `false` for none. */
   t3?: T3Source | false;
+  /** Build the bundle image (busybox plus /opt/hangar), tagged `imageTag`. */
   image?: boolean;
+  /** The bundle image's tag; default hangar-bundle:dev. */
+  imageTag?: string;
   /** CPython and uv; on by default, `false` for neither. */
   python?: boolean;
   /** gh and glab in tools/bin; on by default for image builds. */
@@ -354,34 +376,21 @@ export async function buildBundle(options: BuildOptions = {}) {
   const root = join(dist, "opt", "hangar");
   const t3 = options.t3 ?? { range: "latest" };
   const agents = options.agents ?? Object.keys(AGENT_PACKAGES);
+  const imageTag = options.imageTag ?? "hangar-bundle:dev";
   rmSync(root, { recursive: true, force: true });
   for (const dir of ["bin", "lib", "runtimes"]) mkdirSync(join(root, dir), { recursive: true });
 
   writeFileSync(join(root, "bin", "hangar-init"), HANGAR_INIT, { mode: 0o755 });
   writeFileSync(join(root, "bin", "git-credential-hangar"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
-  writeFileSync(join(root, "bin", "hangar-pkg"), HANGAR_PKG, { mode: 0o755 });
+  writeFileSync(join(root, "bin", "hangar-pkg"), wrapper("pkg"), { mode: 0o755 });
+  writeFileSync(join(root, "bin", "hangar-zone"), wrapper("zone"), { mode: 0o755 });
+  writeFileSync(join(root, "lib", "hangar"), LAUNCHER, { mode: 0o755 });
   writeFileSync(join(root, "lib", "components.sh"), componentsScript(), { mode: 0o644 });
-  writeFileSync(join(root, "bin", "hangar-zone"), HANGAR_ZONE, { mode: 0o755 });
-
-  const { build } = await import("esbuild");
-  const common: import("esbuild").BuildOptions = {
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    target: "node22",
-    mainFields: ["module", "main"],
-    banner: { js: REQUIRE_BANNER },
-    logLevel: "warning",
-  };
-  // init carries the telemetry SDK (loaded only when inputs name an endpoint); minified, it stays small.
-  await build({ ...common, minify: true, entryPoints: [join(packageRoot, "src", "init.ts")], outfile: join(root, "lib", "init.mjs") });
-  await build({ ...common, entryPoints: [join(packageRoot, "src", "pkg", "bin.ts")], outfile: join(root, "lib", "pkg.mjs") });
-  await build({ ...common, entryPoints: [join(packageRoot, "src", "zone-cli.ts")], outfile: join(root, "lib", "zone.mjs") });
+  const program = compileProgram(root);
 
   for (const name of ["agents", "echo", "sshd", ...(t3 ? ["t3-server"] : [])]) {
     cpSync(join(packageRoot, "runtimes", name), join(root, "runtimes", name), { recursive: true });
   }
-  await build({ ...common, entryPoints: [join(packageRoot, "src", "echo-server.ts")], outfile: join(root, "runtimes", "echo", "server.mjs") });
   const forgeClis = (options.forgeClis ?? options.image) ? await installForgeClis(join(root, "tools", "bin"), cacheDir) : undefined;
 
   const components: BundleComponent[] = [];
@@ -398,12 +407,16 @@ export async function buildBundle(options: BuildOptions = {}) {
       detect: { command: COMPONENT_COMMANDS[name], range },
     });
 
-  const nodeBinary = join(component("node"), "bin", "node");
-  mkdirSync(dirname(nodeBinary), { recursive: true });
-  copyFileSync(options.node ?? (await officialNode(cacheDir)), nodeBinary);
-  chmodSync(nodeBinary, 0o755);
-  const nodeVersion = execFileSync(nodeBinary, ["--version"], { encoding: "utf8" }).trim();
-  record("node", nodeVersion.replace(/^v/, ""), "bin/node", RANGES.node, "bin");
+  // Node is for the agent CLIs alone: without them the bundle carries none.
+  let nodeVersion: string | undefined;
+  if (agents.length) {
+    const nodeBinary = join(component("node"), "bin", "node");
+    mkdirSync(dirname(nodeBinary), { recursive: true });
+    copyFileSync(options.node ?? (await officialNode(cacheDir)), nodeBinary);
+    chmodSync(nodeBinary, 0o755);
+    nodeVersion = execFileSync(nodeBinary, ["--version"], { encoding: "utf8" }).trim();
+    record("node", nodeVersion.replace(/^v/, ""), "bin/node", RANGES.node, "bin");
+  }
 
   let t3Info: Omit<T3Archive, "data"> | undefined;
   if (t3) {
@@ -447,20 +460,22 @@ export async function buildBundle(options: BuildOptions = {}) {
     version: readPackage(packageRoot).version,
     digest: treeDigest(root),
     size,
-    node: nodeVersion,
+    ...(nodeVersion ? { node: nodeVersion } : {}),
     libc: "glibc",
+    /** The compiled program's size per platform; Kubernetes copies only the one for the pod's node. */
+    program,
     agents: agentVersions,
     ...(t3Info ? { t3: t3Info } : {}),
     ...(options.python ?? true ? { python: PYTHON.version, uv: UV.version } : {}),
     ...(forgeClis ? { tools: forgeClis } : {}),
-    ...(options.image ? { image: "hangar-bundle:dev" } : {}),
-    /** What every environment gets: init, pkg, runtime manifests, sshd and forge bits. */
+    ...(options.image ? { image: imageTag } : {}),
+    /** What every environment gets: the program, the wrappers, runtime manifests, sshd and forge bits. */
     core: { size: size - components.reduce((sum, entry) => sum + entry.size, 0) },
     components,
   };
   if (options.image) {
     const dockerfile = "FROM mirror.gcr.io/library/busybox\nCOPY hangar /opt/hangar\n";
-    execFileSync("docker", ["build", "-q", "-t", "hangar-bundle:dev", "-f", "-", dirname(root)], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
+    execFileSync("docker", ["build", "-q", "-t", imageTag, "-f", "-", dirname(root)], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
   }
   writeFileSync(join(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   return { root, manifest };
@@ -480,6 +495,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       "no-t3": { type: "boolean" },
       out: { type: "string" },
       image: { type: "boolean", default: false },
+      tag: { type: "string" },
       "forge-clis": { type: "boolean" },
       "no-forge-clis": { type: "boolean" },
     },
@@ -487,7 +503,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const t3Flags = (["t3", "t3-archive", "t3-from", "no-t3"] as const).filter((flag) => values[flag] !== undefined);
   if (t3Flags.length > 1) throw new Error(`pass one of --${t3Flags.join(", --")}`);
   if (values.agents && values["no-agents"]) throw new Error("pass --agents or --no-agents, not both");
-  // pnpm runs this in packages/bundle; paths are relative to where the command was typed.
+  // Paths are relative to where the command was typed: INIT_CWD when npm runs the script, else the working directory.
   const path = (value: string) => resolve(process.env.INIT_CWD ?? process.cwd(), value);
   const t3: T3Source | false | undefined = values["no-t3"]
     ? false
@@ -504,6 +520,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ...(t3 !== undefined ? { t3 } : {}),
     ...(values.out ? { outDir: path(values.out) } : {}),
     image: values.image,
+    ...(values.tag ? { imageTag: values.tag } : {}),
     ...(values["no-python"] ? { python: false } : {}),
     ...(values["forge-clis"] || values["no-forge-clis"] ? { forgeClis: !!values["forge-clis"] && !values["no-forge-clis"] } : {}),
   });
