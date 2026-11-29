@@ -1,4 +1,4 @@
-# What `hangar mirror` fetches for an air-gapped install, each artifact pinned by sha256.
+# What `hangar airgap mirror` fetches for an air-gapped install, each artifact pinned by sha256.
 # The forge CLIs match the pins in packages/bundle/src/build.ts (FORGE_CLIS); an image build
 # (`bun packages/bundle/src/build.ts --image`) ships them in /opt/hangar/tools/bin.
 # CPython and uv match PYTHON and UV there: the bundle's python and uv components.

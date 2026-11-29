@@ -104,7 +104,11 @@ UI work is not done until it has been looked at.
   verb, one obvious command per intent, a next step in every result. Read `hangar help` and the
   command's own help as a first-time user would, and fix anything that needs the docs to understand.
 - Do the same for the CLI. Record real terminal output at 80 columns, with and without colour, for
-  the success, slow and failure paths. Check that `--json` output parses.
+  the success, slow and failure paths. Check that `--json` output parses. `hangar server start --local`
+  is a real broker with the Docker provider to drive (`--data <dir>` and `HANGAR_CONFIG` keep it apart
+  from your own); `script -qc "<command>" /dev/null` shows what a terminal sees. A new command is one
+  entry in the registry (`apps/cli/src/registry.ts`), whose test fails any help or usage line over 80
+  columns, a short flag other than `-h`, `-f` and `-y`, and a group that acts without its verb.
 - Keep the final screenshots in the pull request, not in the repo.
 
 ## 6. Verification
