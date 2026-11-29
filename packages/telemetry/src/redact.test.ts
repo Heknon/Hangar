@@ -239,6 +239,14 @@ describe("scrubText", () => {
     expect(scrubText("host example.com:8080 refused")).toBe("host example.com:8080 refused");
   });
 
+  it("keeps an image reference's registry and drops its repository and tag, as for a repository URL", () => {
+    expect(scrubText("pulling registry.invalid/analytical-lab/private-larch:1 failed")).toBe("pulling registry.invalid/[image] failed");
+    expect(scrubText("pulling localhost:5000/team/app@sha256:" + "a".repeat(64) + " failed")).toBe("pulling localhost:5000/[image] failed");
+    expect(scrubText("cannot pull analytical-lab/private-larch:1.2: denied")).toBe("cannot pull [image]: denied");
+    // A route, a version and a plain word with a slash stay readable.
+    expect(scrubText("GET /v1/environments/{id} at node 22.18.0 and/or later")).toBe("GET /v1/environments/{id} at node 22.18.0 and/or later");
+  });
+
   it("replaces home directories and addresses, but not times or versions", () => {
     expect(scrubText("/home/ada/.claude and /Users/ada/x")).toBe("/home/~/.claude and /Users/~/x");
     expect(scrubText("at 14:01:48, node 22.18.0")).toBe("at 14:01:48, node 22.18.0");

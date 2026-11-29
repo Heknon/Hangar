@@ -61,6 +61,9 @@ const NAMES = {
   userProvider: "spare-cluster-own",
   /** An environment asked for on hangar server start --local. */
   local: "quiet-larch-local",
+  /** A private image: its organisation and its name, at a registry policy allows. */
+  privateOrg: "analytical-lab",
+  privateImage: "private-larch-image",
 } as const;
 const generated: Record<string, string> = {};
 /** Requests come from this address, on the socket itself (nothing reads X-Forwarded-For): it must never appear. */
@@ -253,6 +256,8 @@ beforeAll(async () => {
   await call("template-create", "POST", "/v1/templates", { name: environmentName, description: `${email} ${homePath}`, spec: { image: `registry.internal/${username}/img:1` } });
   await call("create-from-repo", "POST", "/v1/environments", { repo: { url: repoUrl } });
   await call("provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes", owner: displayName } });
+  // A create on a private image, failing at the provider with an error that names it.
+  await call("private-image-fails", "POST", "/v1/environments", { template: "default", spec: { image: `registry.internal/${NAMES.privateOrg}/${NAMES.privateImage}:1.2` }, labels: { fail: "yes" } });
   await call("bad-json", "POST", "/v1/me/tokens", undefined, { "content-type": "application/json" });
   await call("login", "POST", "/v1/auth/login", { username, password: LEAK_SECRETS.secretValue });
   await call("wrong-token", "GET", "/v1/me", undefined, { authorization: `Bearer ${LEAK_SECRETS.personalToken}` });
@@ -436,6 +441,7 @@ describe("leak test: secrets and personal data", () => {
   it("exercised every path (so a clean result means something)", async () => {
     expect(Object.keys(responses).length).toBeGreaterThanOrEqual(16);
     expect(responses["provider-error"]).toMatch(/^503/);
+    expect(responses["private-image-fails"]).toMatch(/^503/);
     expect(responses["user-cluster"]).toMatch(/^201/);
     expect(responses["user-cluster-create"]).toMatch(/^5\d\d/);
     expect(brokerLogger.text()).toMatch(/kubernetes 500 on [A-Z]+ \/api\/v1\/namespaces\/\[name\]\//);
