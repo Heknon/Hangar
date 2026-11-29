@@ -2,7 +2,7 @@ import { createInterface } from "node:readline";
 import { Ecosystem } from "@hangar/protocol";
 import { z } from "zod";
 
-/** The MCP tools hangar-pkg serves; `call` gets validated arguments and returns JSON-able results. */
+/** The MCP tools hangar package serves; `call` gets validated arguments and returns JSON-able results. */
 export const TOOLS = {
   find_package: {
     description:
@@ -22,7 +22,7 @@ export const TOOLS = {
     input: z.object({ ecosystem: Ecosystem.optional() }),
   },
   configure: {
-    description: "Write or repair a package manager's config for Artifactory (same as `hangar-pkg setup`). Use when a tool can't reach an index or was installed after the environment started.",
+    description: "Write or repair a package manager's config for Artifactory (same as `hangar package setup`). Use when a tool can't reach an index or was installed after the environment started.",
     input: z.object({ ecosystem: z.union([Ecosystem, z.literal("all")]) }),
   },
   doctor: {

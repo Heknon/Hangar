@@ -45,9 +45,9 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
   });
 
   it("passes conformance over the CLI transport", async () => {
-    const bin = join(import.meta.dirname, "bin.ts");
+    const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
     const env = { ...process.env, HANGAR_DOCKER_BUNDLE_DIR: bundleDir, HANGAR_DOCKER_NAME_PREFIX: prefix };
-    await expectConformant(cliClient([process.execPath, bin], { env, timeoutMs: 120_000 }));
+    await expectConformant(cliClient([process.execPath, bin, "provider", "serve", "docker"], { env, timeoutMs: 120_000 }));
   });
 
   it("passes conformance in-process with background provisioning", async () => {

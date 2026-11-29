@@ -1,5 +1,5 @@
 #!/bin/sh
-# Test stand-in for the real hangar-init: honors the bundle contract with busybox only.
+# Test stand-in for the bundle's hangar environment boot: honors the bundle contract with busybox only.
 R=/run/hangar
 child=
 term() { [ -n "$child" ] && kill "$child" 2>/dev/null; exit 0; }

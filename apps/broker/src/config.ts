@@ -111,7 +111,12 @@ export type ForgeConfig = z.infer<typeof ForgeConfig>;
 const Base64Key = z.string().refine((v) => Buffer.from(v, "base64").length === 32, "must be 32 bytes, base64-encoded");
 
 const ProviderConfig = z.union([
-  z.strictObject({ cli: z.array(z.string()).min(1), env: z.record(z.string(), z.string()).default({}) }),
+  z.strictObject({
+    cli: z.array(z.string()).min(1),
+    env: z.record(z.string(), z.string()).default({}),
+    /** The broker's own environment under `env` (default). False: `env` alone, for a provider that should see nothing else. */
+    inheritEnv: z.boolean().default(true),
+  }),
   z.strictObject({ http: z.url(), token: z.string().optional() }),
 ]);
 

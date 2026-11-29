@@ -32,14 +32,14 @@ describe("environment instructions", () => {
       log: () => {},
       runGit: async () => 1,
       instructions: "# Environment instructions (from Hangar)\n\nPackages come only from Artifactory (https://a.corp/artifactory).",
-      extraMcp: { artifactory: { type: "stdio", command: "/opt/hangar/bin/hangar-pkg", args: ["mcp"], env: {} } },
+      extraMcp: { artifactory: { type: "stdio", command: "/opt/hangar/bin/hangar", args: ["package", "mcp"], env: {} } },
     });
     const files = [join(home, ".claude/CLAUDE.md"), join(home, ".codex/AGENTS.md"), join(home, ".config/opencode/AGENTS.md")];
     expect(report.instructions).toEqual(files);
     for (const file of files) expect(readFileSync(file, "utf8")).toContain("Packages come only from Artifactory (https://a.corp/artifactory).");
     expect(readFileSync(files[0]!, "utf8").endsWith(`${END}\n\n# Mine\n\nAlways use tabs.\n`)).toBe(true);
     expect(report.mcp.map((server) => server.name)).toEqual(["artifactory"]);
-    expect(JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")).mcpServers.artifactory).toEqual({ type: "stdio", command: "/opt/hangar/bin/hangar-pkg", args: ["mcp"], env: {} });
-    expect(readFileSync(join(home, ".codex/config.toml"), "utf8")).toContain('[mcp_servers.artifactory]\ncommand = "/opt/hangar/bin/hangar-pkg"');
+    expect(JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")).mcpServers.artifactory).toEqual({ type: "stdio", command: "/opt/hangar/bin/hangar", args: ["package", "mcp"], env: {} });
+    expect(readFileSync(join(home, ".codex/config.toml"), "utf8")).toContain('[mcp_servers.artifactory]\ncommand = "/opt/hangar/bin/hangar"');
   });
 });

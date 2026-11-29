@@ -65,7 +65,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
-import { addEnvironmentNames, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
+import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -161,11 +161,12 @@ function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImp
   });
 }
 
-function providerClients(providers: BrokerConfig["providers"]): Record<string, ProviderClient> {
+/** A client per configured provider; a CLI one gets the broker's environment under its own `env`, or `env` alone (`inheritEnv: false`). */
+export function providerClients(providers: BrokerConfig["providers"]): Record<string, ProviderClient> {
   return Object.fromEntries(
     Object.entries(providers).map(([name, p]) => [
       name,
-      "cli" in p ? cliClient(p.cli, { env: { ...process.env, ...p.env } }) : httpClient(p.http, p.token),
+      "cli" in p ? cliClient(p.cli, { env: p.inheritEnv === false ? { ...p.env } : { ...process.env, ...p.env } }) : httpClient(p.http, p.token),
     ]),
   );
 }
@@ -691,6 +692,8 @@ export class Broker {
     addPersonal([input.name, ...Object.values(labels)]);
     if (provider.scope === "user") addPersonal([provider.name], { idShaped: true });
     addEnvironmentNames([input.name]);
+    // The resolved image (from the template, the repo or the request) may come back in the provider's error.
+    addImageReferences([spec.image]);
     const used = await this.store.usage(user.id);
     const limits = this.policy.limits.perUser;
     if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);

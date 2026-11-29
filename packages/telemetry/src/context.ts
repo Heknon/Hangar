@@ -123,6 +123,37 @@ export function addPersonal(values: Iterable<string | undefined>, options: { idS
   }
 }
 
+/** Public registries and the parts every public image shares: naming them is not naming anyone's image. */
+const PUBLIC_IMAGE_PARTS = new Set(["docker.io", "index.docker.io", "registry-1.docker.io", "mirror.gcr.io", "ghcr.io", "quay.io", "gcr.io", "registry.k8s.io", "mcr.microsoft.com", "public.ecr.aws", "library", "latest"]);
+
+/**
+ * The image references a call carries (a spec's image), as personal data: the reference, the reference without
+ * its tag or digest, the repository without its registry, its registry (with and without a port), each path
+ * segment and the digest, so each is scrubbed exactly wherever it appears (a daemon's "pull access denied for
+ * <repo>", a provider's echo of the request), and nothing is guessed from the shape of other text.
+ */
+export function addImageReferences(refs: Iterable<string | undefined>): void {
+  const parts: string[] = [];
+  for (const ref of refs) {
+    if (!ref || ref.length > 512) continue;
+    const at = ref.indexOf("@");
+    const digest = at === -1 ? undefined : ref.slice(at + 1);
+    const named = at === -1 ? ref : ref.slice(0, at);
+    const lastSlash = named.lastIndexOf("/");
+    const tagAt = named.lastIndexOf(":");
+    const repo = tagAt > lastSlash ? named.slice(0, tagAt) : named;
+    const segments = repo.split("/");
+    // The first segment is a registry when it has a dot or a port, or is localhost (Docker's own rule).
+    const registry = segments.length > 1 && /[.:]|^localhost$/.test(segments[0]!) ? segments[0]! : undefined;
+    // An image at a public registry is the world's, not anyone's own.
+    if (registry && PUBLIC_IMAGE_PARTS.has(registry.toLowerCase())) continue;
+    const path = registry ? segments.slice(1) : segments;
+    parts.push(ref, named, repo, path.join("/"), ...path, ...(digest ? [digest, digest.replace(/^sha256:/, "")] : []));
+    if (registry) parts.push(registry, registry.replace(/:\d+$/, ""));
+  }
+  addPersonal(parts.filter((part) => part && !PUBLIC_IMAGE_PARTS.has(part.toLowerCase())));
+}
+
 /**
  * Environment names in the current call (next.md section 1). A name is a token users chose, and a valid one
  * can be as short as `ml`, so each is scrubbed wherever it stands alone, at any length: bounded by anything

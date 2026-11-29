@@ -207,7 +207,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
           }
         >
           <p>
-            Create one here, or from a terminal with <code>hangar create --template default --wait</code>.
+            Create one here, or from a terminal with <code>hangar new my-app</code>.
           </p>
           <p className="muted">
             Nowhere to run it? <Link href="/providers/new">Add a Kubernetes or OpenShift namespace</Link> as a provider.

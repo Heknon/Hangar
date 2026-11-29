@@ -7,6 +7,7 @@ import { canonicalJson, parseOrThrow, sha256 } from "@hangar/core";
 import { parse, positionals } from "../args.ts";
 import { json, table, UsageError, type Ctx } from "../io.ts";
 import { mustExec, sha256File } from "./exec.ts";
+import { importUsage, mirrorUsage } from "./usage.ts";
 import {
   blobPath,
   BundleIndex,
@@ -147,27 +148,12 @@ async function mirrorArtifact(artifact: ReleaseArtifact, { ctx, work, plainHttp 
   }
 }
 
-export const mirrorUsage = `usage: hangar mirror --manifest <hangar-release.yaml> --out <bundle.tar> [--plain-http] [--json]
-
-Connected side of an air-gapped install: fetch every artifact in the release manifest by digest,
-verify it, and write one tar with the manifest, an index of sha256 digests, and the blobs.
-
-  image          docker pull <ref>@<digest> + docker save (needs the containerd image store)
-  oci-artifact   fetched from the registry API; every manifest and blob verified
-  npm            npm pack <name>@<version>; the tarball's sha256 must equal digest
-  file           downloaded (https/http/file URL); its sha256 must equal digest
-`;
-
 export async function mirror(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(
-    argv,
-    { manifest: { type: "string" }, out: { type: "string" }, "plain-http": { type: "boolean" }, json: { type: "boolean" } },
-    mirrorUsage,
-  );
-  positionals(rest, [], mirrorUsage);
-  if (!values.manifest || !values.out) throw new UsageError("mirror needs --manifest and --out", mirrorUsage);
-  const text = await readFile(resolve(ctx.cwd, values.manifest), "utf8");
-  const manifest = parseManifest(text, values.manifest);
+  const { values, positionals: rest } = parse(argv, { out: { type: "string" }, "plain-http": { type: "boolean" }, json: { type: "boolean" } }, mirrorUsage);
+  const [manifestPath] = positionals(rest, ["hangar-release.yaml"], mirrorUsage);
+  if (!values.out) throw new UsageError("missing --out <bundle.tar>", mirrorUsage);
+  const text = await readFile(resolve(ctx.cwd, manifestPath!), "utf8");
+  const manifest = parseManifest(text, manifestPath!);
   const out = resolve(ctx.cwd, values.out);
   const work = mkdtempSync(join(dirname(out), ".hangar-mirror-"));
   try {
@@ -253,19 +239,6 @@ export async function verifyBundle(work: string, manifest: ReleaseManifest, inde
 
 const BUNDLE_PATH = (path: string) => path === MANIFEST_FILE || path === INDEX_FILE || path === "blobs" || path === "blobs/sha256" || /^blobs\/sha256\/[0-9a-f]{64}$/.test(path);
 
-export const importUsage = `usage: hangar import <bundle.tar> [--registry <host[/prefix]>] [--npm-registry <url>] [--out <dir>] [--manifest <trusted.yaml>] [--verify-only] [--plain-http] [--json]
-
-Inside the air gap: verify every artifact in a bundle from hangar mirror against the digests in its
-manifest, and only if all of them match, publish them:
-
-  image          docker load + docker tag + docker push to <registry>/<name>:<tag>
-  oci-artifact   pushed to <registry>/<name>:<tag> over the registry API
-  npm            npm publish to --npm-registry, or copied to --out
-  file           copied to --out (default ./hangar-import)
-
-<tag> is the tag in the artifact's ref, else the release version. --manifest compares the bundle's
-manifest with a copy carried separately (recommended). Any mismatch exits 1 with nothing imported.
-`;
 
 export async function importBundle(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(

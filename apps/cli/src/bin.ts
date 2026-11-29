@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import "@hangar/core/require-bun";
-import { nodeCtx, run } from "./main.ts";
+import { fullTree } from "./commands/full.ts";
+import { processCtx, run } from "./main.ts";
 
-process.exitCode = await run(process.argv.slice(2), nodeCtx());
+process.exitCode = await run(fullTree, process.argv.slice(2), processCtx());

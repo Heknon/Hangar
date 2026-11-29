@@ -48,7 +48,8 @@ describe("mirror and import of files", () => {
 
   it("writes a verifiable bundle and imports it into a directory", async () => {
     const { dir, manifest, bundle } = setup();
-    const mirrored = await cli(["mirror", "--manifest", manifest, "--out", bundle]);
+    const mirrored = await cli(["airgap", "mirror", manifest, "--out", bundle, "--json"]);
+    expect(JSON.parse(mirrored.out)).toMatchObject({ out: bundle, artifacts: [{ name: "install.sh" }, { name: "docs/notes.txt" }] });
     expect(mirrored.err).toBe(`mirroring install.sh (file) ${url}/tools/install.sh\nmirroring docs/notes.txt (file) file://${join(dir, "notes.txt")}\n`);
     expect(mirrored.code).toBe(0);
     expect(tar("-tf", bundle).split("\n").filter(Boolean).sort()).toEqual(
@@ -57,7 +58,7 @@ describe("mirror and import of files", () => {
     expect(readdirSync(dir).filter((f) => f.startsWith(".hangar"))).toEqual([]);
 
     const out = join(dir, "imported");
-    const imported = await cli(["import", bundle, "--out", out, "--manifest", manifest, "--json"]);
+    const imported = await cli(["airgap", "import", bundle, "--out", out, "--manifest", manifest, "--json"]);
     expect(imported.code).toBe(0);
     expect(imported.err).toMatch(/^verified 2 artifacts of release 0\.1\.0\n/);
     expect(JSON.parse(imported.out).artifacts.map((a: { result: string }) => a.result)).toEqual([`wrote ${join(out, "install.sh")}`, `wrote ${join(out, "docs/notes.txt")}`]);
@@ -69,7 +70,7 @@ describe("mirror and import of files", () => {
     const dir = tempDir();
     const manifest = join(dir, "m.yaml");
     writeFileSync(manifest, manifestYaml(`  - { name: install.sh, kind: file, ref: "${url}/tools/install.sh", digest: "sha256:${"0".repeat(64)}" }\n`));
-    const result = await cli(["mirror", "--manifest", manifest, "--out", join(dir, "b.tar")]);
+    const result = await cli(["airgap", "mirror", manifest, "--out", join(dir, "b.tar")]);
     expect(result.code).toBe(1);
     expect(result.err).toContain(`error invalid_spec: install.sh: ${url}/tools/install.sh has sha256:${sha(content)}, but the manifest pins sha256:${"0".repeat(64)}`);
     expect(existsSync(join(dir, "b.tar"))).toBe(false);
@@ -77,10 +78,10 @@ describe("mirror and import of files", () => {
 
   it("refuses tampered bundles and imports nothing", async () => {
     const { dir, manifest, bundle } = setup();
-    expect((await cli(["mirror", "--manifest", manifest, "--out", bundle])).code).toBe(0);
+    expect((await cli(["airgap", "mirror", manifest, "--out", bundle])).code).toBe(0);
     const out = join(dir, "imported");
     const expectRefused = async (tampered: string, message: RegExp, extra: string[] = []) => {
-      const result = await cli(["import", tampered, "--out", out, ...extra]);
+      const result = await cli(["airgap", "import", tampered, "--out", out, ...extra]);
       expect(result.code).toBe(1);
       expect(result.err).toMatch(message);
       expect(existsSync(out)).toBe(false);
@@ -121,13 +122,13 @@ describe.skipIf(!npmAvailable)("mirror and import of npm packages", () => {
     const dir = tempDir();
     const manifest = join(dir, "m.yaml");
     writeFileSync(manifest, manifestYaml(`  - { name: is-number, kind: npm, ref: "is-number@7.0.0", digest: "sha256:7b75c1057198cf97696909a9bee176c9c5e9bcb5b03bf3ecef2f484defadd51e" }\n`));
-    expect((await cli(["mirror", "--manifest", manifest, "--out", join(dir, "b.tar")], { env: { ...process.env } })).code).toBe(0);
-    const imported = await cli(["import", join(dir, "b.tar"), "--out", join(dir, "out")]);
+    expect((await cli(["airgap", "mirror", manifest, "--out", join(dir, "b.tar")], { env: { ...process.env } })).code).toBe(0);
+    const imported = await cli(["airgap", "import", join(dir, "b.tar"), "--out", join(dir, "out")]);
     expect(imported.code).toBe(0);
     expect(sha(readFileSync(join(dir, "out", "is-number-7.0.0.tgz")))).toBe("7b75c1057198cf97696909a9bee176c9c5e9bcb5b03bf3ecef2f484defadd51e");
 
     writeFileSync(manifest, manifestYaml(`  - { name: is-number, kind: npm, ref: "is-number@7.0.0", digest: "sha256:${"1".repeat(64)}" }\n`));
-    const wrong = await cli(["mirror", "--manifest", manifest, "--out", join(dir, "c.tar")], { env: { ...process.env } });
+    const wrong = await cli(["airgap", "mirror", manifest, "--out", join(dir, "c.tar")], { env: { ...process.env } });
     expect(wrong.err).toMatch(/error invalid_spec: is-number: is-number@7\.0\.0 has sha256:7b75c105\w+, but the manifest pins/);
   }, 120_000);
 });
@@ -197,7 +198,8 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
 `),
     );
     const bundle = join(dir, "bundle.tar");
-    const mirrored = await cli(["mirror", "--manifest", manifest, "--out", bundle]);
+    const mirrored = await cli(["airgap", "mirror", manifest, "--out", bundle, "--json"]);
+    expect(JSON.parse(mirrored.out)).toMatchObject({ out: bundle, artifacts: [{ name: "busybox", kind: "image" }, { name: "skills/conventions", kind: "oci-artifact" }] });
     expect(mirrored.err).not.toMatch(/error/);
     expect(mirrored.code).toBe(0);
 
@@ -219,7 +221,7 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
       Object.assign(entry, { blob: `blobs/sha256/${hex}`, sha256: hex, size: readFileSync(join(d, "blobs", "sha256", hex)).length });
       writeFileSync(join(d, "index.json"), JSON.stringify(index));
     });
-    const refused = await cli(["import", tampered, "--registry", `${registry}/hangar-test-cli-tampered`]);
+    const refused = await cli(["airgap", "import", tampered, "--registry", `${registry}/hangar-test-cli-tampered`]);
     expect(refused.code).toBe(1);
     expect(refused.err).toMatch(/refused: busybox \(image\): content sha256:\w+ does not match its digest/);
     expect(refused.err).toMatch(/nothing was imported\n$/);
@@ -228,15 +230,15 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
       const path = join(d, index.artifacts[1].blob);
       writeFileSync(path, readFileSync(path, "utf8").replace("hangar.skill", "hangar.evil"));
     });
-    expect((await cli(["import", flipped, "--registry", `${registry}/hangar-test-cli-tampered`])).err).toMatch(/refused: skills\/conventions \(oci-artifact\): blob hashes to/);
+    expect((await cli(["airgap", "import", flipped, "--registry", `${registry}/hangar-test-cli-tampered`])).err).toMatch(/refused: skills\/conventions \(oci-artifact\): blob hashes to/);
     expect((await catalog()).filter((r) => r.startsWith("hangar-test-cli-tampered"))).toEqual([]);
 
-    const missingRegistry = await cli(["import", bundle]);
+    const missingRegistry = await cli(["airgap", "import", bundle]);
     expect(missingRegistry.err).toMatch(/^error usage: the bundle has 2 image\(s\) or OCI artifact\(s\); pass --registry/);
 
     const target = `${registry}/hangar-test-cli-imported`;
     pushedTags.push(`${target}/busybox:1.36`);
-    const imported = await cli(["import", bundle, "--registry", target, "--manifest", manifest]);
+    const imported = await cli(["airgap", "import", bundle, "--registry", target, "--manifest", manifest]);
     expect(imported.err).not.toMatch(/error/);
     expect(imported.code).toBe(0);
     expect(imported.out).toMatch(new RegExp(`busybox\\s+image\\s+pushed ${target}/busybox:1\\.36`));

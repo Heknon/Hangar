@@ -59,7 +59,7 @@ function disableOthers(ctx: SetupContext, dir: string, keep: string, match: RegE
 
 const notRoot = (ctx: SetupContext, ecosystem: "apt" | "rpm"): SetupResult => {
   const os = ctx.config.osPackages;
-  const message = os.state === "allowed" ? `needs root: run \`sudo hangar-pkg setup ${ecosystem}\`` : `OS packages: ${os.reason}`;
+  const message = os.state === "allowed" ? `needs root: run \`sudo hangar package setup ${ecosystem}\`` : `OS packages: ${os.reason}`;
   return { ecosystem, ok: false, message, wrote: [] };
 };
 
@@ -147,7 +147,7 @@ async function setupOne(ecosystem: Ecosystem, ctx: SetupContext, distro: Distro 
   }
 }
 
-/** `hangar-pkg setup <ecosystem|all>`: writes or merges each tool's config. Idempotent; never touches the repo or the user's own files. */
+/** `hangar package setup <ecosystem|all>`: writes or merges each tool's config. Idempotent; never touches the repo or the user's own files. */
 export async function setup(which: Ecosystem | "all", ctx: SetupContext): Promise<SetupResult[]> {
   const wanted = which === "all" ? ECOSYSTEMS.filter((ecosystem) => configured(ctx.config, ecosystem)) : [which];
   const client = ctx.client ?? artifactoryClient({ url: ctx.config.url, credentials: ctx.credentials, ca: ctx.config.ca ? readText(ctx.paths.ca) : undefined });

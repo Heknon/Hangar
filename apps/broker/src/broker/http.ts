@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
-import { addContext, addEnvironmentNames, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
+import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
@@ -42,6 +42,9 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     addPersonal([record.template, record.provider].filter((value): value is string => typeof value === "string"), { idShaped: true });
     // An environment's name can be as short as `ml`: scrubbed as an exact token at any length.
     if (typeof record.name === "string") addEnvironmentNames([record.name]);
+    // An image named in the body (a spec's, a catalog entry's) is someone's: scrubbed exactly, with its parts.
+    const spec = record.spec && typeof record.spec === "object" ? (record.spec as { image?: unknown }) : undefined;
+    addImageReferences([spec?.image, record.ref].filter((value): value is string => typeof value === "string"));
   }
   return body;
 }

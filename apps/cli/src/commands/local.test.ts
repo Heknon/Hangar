@@ -1,17 +1,18 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import type { ProviderClient } from "@hangar/provider-kit";
-import { directBackend, localOwner } from "../backend.ts";
 import { cli, tempDir } from "../test-helpers.ts";
+import { lockDataDir, providerEnv, selfProviders } from "./server.ts";
 
 const fixtures = join(import.meta.dirname, "..", "fixtures");
-const memoryBin = join(import.meta.dirname, "..", "..", "..", "..", "providers", "memory", "src", "bin.ts");
+/** A built-in provider is this CLI itself: `hangar provider serve memory`. */
+const memory = [process.execPath, join(import.meta.dirname, "..", "bin.ts"), "provider", "serve", "memory"];
 
-describe("hangar resolve", () => {
+describe("hangar spec --offline", () => {
   it("resolves defaults, template, repo and request layers and checks policy", async () => {
     const result = await cli(
-      ["resolve", "--defaults", "defaults.jsonc", "--template-dir", "templates", "--template", "python", "-f", "repo.devcontainer.json", "--policy", "policy.yaml", "--user", "alice", "--repo", "https://git.internal/a.git", "--json"],
+      ["spec", "--offline", "--defaults", "defaults.jsonc", "--template-dir", "templates", "--template", "python", "--file", "repo.devcontainer.json", "--policy", "policy.yaml", "--user", "alice", "--repo", "https://git.internal/a.git", "--json"],
       { cwd: fixtures },
     );
     expect(result.err).toBe("");
@@ -37,94 +38,110 @@ describe("hangar resolve", () => {
       },
     });
 
-    const human = await cli(["resolve", "--template-dir", "templates"], { cwd: fixtures });
+    const human = await cli(["spec", "--offline", "--template-dir", "templates"], { cwd: fixtures });
     expect(human.out).toMatch(/"image": "registry\.internal\/base:1"[\s\S]*\nspecHash: sha256:[0-9a-f]{64}\n$/);
     expect(human.out).toContain('"template": "default"');
     expect(human.err).toMatch(/permissive policy/);
   });
 
-  it("reports locked fields and policy denials with their path", async () => {
-    const locked = await cli(["resolve", "--template-dir", "templates", "--template", "python", "-f", "repo-open-network.json"], { cwd: fixtures });
+  it("reports locked fields and policy denials with their path, and offline flags need --offline", async () => {
+    const locked = await cli(["spec", "--offline", "--template-dir", "templates", "--template", "python", "--file", "repo-open-network.json"], { cwd: fixtures });
     expect(locked.code).toBe(1);
     expect(locked.err).toBe("error locked_field: customizations.hangar.network is locked by template python and cannot be changed by the repo layer (at customizations.hangar.network)\n");
 
-    const denied = await cli(["resolve", "--template-dir", "templates", "--template", "python", "-f", "repo.devcontainer.json", "--policy", "policy.yaml", "--user", "bob"], { cwd: fixtures });
-    expect(denied.err).toBe("error policy_denied: user bob may not use secret llm-key (at customizations.hangar.secrets)\n");
+    const denied = await cli(["spec", "--offline", "--template-dir", "templates", "--template", "python", "--file", "repo.devcontainer.json", "--policy", "policy.yaml", "--user", "bob"], { cwd: fixtures });
+    expect([denied.code, denied.err]).toEqual([4, "error policy_denied: user bob may not use secret llm-key (at customizations.hangar.secrets)\n"]);
 
     const dir = tempDir();
     writeFileSync(join(dir, "bad.json"), `{ "image": "docker.io/evil:1" }`);
-    const image = await cli(["resolve", "-f", join(dir, "bad.json"), "--policy", join(fixtures, "policy.yaml")]);
+    const image = await cli(["spec", "--offline", "--file", join(dir, "bad.json"), "--policy", join(fixtures, "policy.yaml")]);
     expect(image.err).toBe("error policy_denied: image docker.io/evil:1 is not allowed by policy (at image)\n");
 
     writeFileSync(join(dir, "typo.json"), `{ "image": "x", "customizations": { "hangar": { "agentz": [] } } }`);
-    expect((await cli(["resolve", "-f", join(dir, "typo.json")])).err).toBe(
+    expect((await cli(["spec", "--offline", "--file", join(dir, "typo.json")])).err).toBe(
       `error invalid_spec: ${join(dir, "typo.json")}: unknown key customizations.hangar.agentz (at customizations.hangar.agentz)\n`,
     );
-    expect((await cli(["resolve", "--template-dir", "templates", "--template", "nope"], { cwd: fixtures })).err).toMatch(/^error not_found: template nope not found/);
+    expect(await cli(["spec", "--offline", "--template-dir", "templates", "--template", "nope"], { cwd: fixtures })).toMatchObject({ code: 3, err: expect.stringMatching(/^error not_found: template nope not found/) });
+    expect(await cli(["spec", "--policy", "policy.yaml"], { cwd: fixtures })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: --policy needs --offline\nusage: hangar spec \[options\]\n/) });
   });
 });
 
-describe("direct mode against the memory provider", () => {
-  const setup = () => {
-    const env = { HANGAR_MEMORY_STATE: join(tempDir(), "state.json"), HANGAR_PROVIDER: `${process.execPath} ${memoryBin}` };
-    return env;
-  };
+describe("server start's providers", () => {
+  it("gives --local's provider only what docker needs of the shell's environment", () => {
+    const kept = {
+      PATH: "/bin",
+      HOME: "/home/a",
+      DOCKER_HOST: "unix:///x.sock",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel",
+      HANGAR_LOG_LEVEL: "debug",
+      HANGAR_DOCKER_BIN: "podman",
+      HANGAR_DOCKER_PUBLISH_HOST: "0.0.0.0",
+      HANGAR_DOCKER_ALLOW_RUN_ARGS: "--shm-size",
+      HANGAR_DOCKER_PULL_POLICY: "always",
+      HTTPS_PROXY: "http://proxy:3128",
+      http_proxy: "http://proxy:3128",
+      NO_PROXY: "localhost",
+      no_proxy: "localhost",
+      SSL_CERT_FILE: "/etc/ssl/ca.pem",
+      NODE_EXTRA_CA_CERTS: "/etc/ssl/ca.pem",
+    };
+    const dropped = { HANGAR_TOKEN: "hgt_x", HANGAR_DOCKER_TOKEN: "t", AWS_SECRET_ACCESS_KEY: "k", GITHUB_TOKEN: "g", HANGAR_DOCKER_BUNDLE_IMAGE: "x:1", HANGAR_DOCKER_NAME_PREFIX: "p", HANGAR_DOCKER_NETWORKS: "{}", NO_PROXY_LIST: "x" };
+    expect(providerEnv({ ...kept, ...dropped })).toEqual(kept);
+  });
 
-  it("creates, waits, lists, connects, stops, starts and deletes", async () => {
-    const env = setup();
+  it("holds one data directory per local server: exclusive, taken over from a dead or reused pid", async () => {
     const dir = tempDir();
-    writeFileSync(join(dir, "devcontainer.json"), `{ "image": "alpine:3.20", /* jsonc */ }`);
-    const created = await cli(["create", "-f", join(dir, "devcontainer.json"), "--runtime", "t3-server", "--label", "team=core", "--wait", "--json"], { env });
-    expect(created.err).toMatch(/ ready\n$/);
-    expect(created.code).toBe(0);
-    const env1 = JSON.parse(created.out);
-    expect(env1).toMatchObject({ state: "ready", owner: localOwner({}), labels: { team: "core" }, runtimes: [{ name: "t3-server" }], provider: "direct" });
-
-    const list = await cli(["list"], { env });
-    expect(list.out).toMatch(new RegExp(`^NAME\\s+ENV\\s+STATE\\s+OWNER\\s+PROVIDER\\s+TEMPLATE\\s+AGE\\n${env1.envId}\\s+${env1.envId}\\s+ready\\s+${localOwner({})}\\s+direct\\s+-`));
-    expect((await cli(["status", env1.envId], { env })).out).toMatch(/state\s+ready/);
-
-    const connect = await cli(["connect", env1.envId, "--json"], { env });
-    expect(JSON.parse(connect.out).endpoints).toEqual([{ runtime: "t3-server", kind: "ws", url: `ws://memory.invalid/${env1.envId}/t3-server` }]);
-
-    expect((await cli(["stop", env1.envId, "--wait"], { env })).out).toBe(`${env1.envId}  paused\n`);
-    expect((await cli(["start", env1.envId, "--wait"], { env })).out).toBe(`${env1.envId}  ready\n`);
-    expect((await cli(["delete", env1.envId], { env })).out).toBe(`${env1.envId}  deleted\n`);
-    expect((await cli(["status", env1.envId], { env })).err).toBe(`error not_found: environment ${env1.envId} not found\n`);
-    expect(JSON.parse((await cli(["list", "--all", "--json"], { env })).out)).toEqual([]);
+    const release = lockDataDir(dir);
+    release();
+    expect(existsSync(join(dir, "local.pid"))).toBe(false);
+    // A pid that is gone, and a live pid that is not a local server (a reused one), are both stale.
+    writeFileSync(join(dir, "local.pid"), "999999999\n");
+    lockDataDir(dir)();
+    writeFileSync(join(dir, "local.pid"), `${process.ppid}\n`);
+    lockDataDir(dir)();
+    // Six servers starting at once on one directory, free or with a stale pid file: exactly one takes it.
+    const racer = join(tempDir(), "race.ts");
+    writeFileSync(racer, `import { lockDataDir } from ${JSON.stringify(join(import.meta.dirname, "server.ts"))};\ntry { lockDataDir(process.env.DIR!); console.log("won"); await new Promise((r) => setTimeout(r, 2000)); } catch { console.log("lost"); }\n`);
+    const race = () =>
+      Promise.all(
+        Array.from({ length: 6 }, () => new Promise<string>((done) => {
+          const child = spawn(process.execPath, [racer, "server", "start", "--local"], { env: { ...process.env, DIR: dir }, stdio: ["ignore", "pipe", "ignore"] });
+          let out = "";
+          child.stdout!.on("data", (chunk: Buffer) => (out += chunk));
+          child.once("exit", () => done(out.trim()));
+        })),
+      );
+    rmSync(join(dir, "local.pid"), { force: true });
+    expect((await race()).filter((r) => r === "won")).toHaveLength(1);
+    writeFileSync(join(dir, "local.pid"), "999999999\n");
+    expect((await race()).filter((r) => r === "won")).toHaveLength(1);
+    expect(existsSync(join(dir, "local.pid.takeover"))).toBe(false);
+    // A live `hangar server start --local` holds it.
+    const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", "server", "start", "--local"], { stdio: "ignore" });
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      writeFileSync(join(dir, "local.pid"), `${holder.pid}\n`);
+      expect(() => lockDataDir(dir)).toThrow(`is in use by another hangar server start --local (pid ${holder.pid})`);
+    } finally {
+      holder.kill("SIGKILL");
+    }
   });
 
-  it("tells the environment its envId is its name when it starts", async () => {
-    const calls: { verb: string; request: unknown }[] = [];
-    const client = { description: "fake", call: async (verb: string, request: unknown) => (calls.push({ verb, request }), { state: "bootstrapping" }) } as unknown as ProviderClient;
-    await directBackend({ command: [], env: {}, client }).start("env-abc");
-    expect(calls).toEqual([{ verb: "resume", request: { envId: "env-abc", context: { name: "env-abc" } } }]);
-  });
-
-  it("accepts --provider as a global option and refuses broker-only commands", async () => {
-    const env = { HANGAR_MEMORY_STATE: join(tempDir(), "state.json") };
-    const created = await cli(["--provider", `${process.execPath} ${memoryBin}`, "create", "--image", "alpine:3.20"], { env });
-    expect(created.code).toBe(0);
-    expect(created.out).toMatch(/^name\s+env-\w+\nenvId\s+env-\w+\nstate\s+\w+/);
-    expect(readFileSync(env.HANGAR_MEMORY_STATE, "utf8")).toContain(`"owner":"${localOwner({})}"`);
-    const hello = await cli(["--provider", "x", "hello"], { env });
-    expect(hello.err).toMatch(/^error usage: hello needs a broker/);
-    const noImage = await cli(["--provider", "x", "create"], { env });
-    expect(noImage.err).toMatch(/^error usage: direct mode needs -f devcontainer.json or --image/);
-    const template = await cli(["--provider", "x", "create", "--image", "a", "--template", "t"], { env });
-    expect(template.err).toMatch(/--template needs a broker/);
-    const missing = await cli(["--provider", "/nonexistent/provider", "list"], { env });
-    expect(missing.err).toMatch(/^error backend_unavailable: could not run provider \/nonexistent\/provider/);
+  it("runs a provider whose cli is hangar as this same binary", () => {
+    const providers = selfProviders({ docker: { cli: ["hangar", "provider", "serve", "docker"], env: {} }, other: { cli: ["/opt/p"], env: {} }, remote: { http: "https://p.example" } });
+    expect(providers.docker.cli).toEqual([process.execPath, join(import.meta.dirname, "..", "bin.ts"), "provider", "serve", "docker"]);
+    expect(providers.other.cli).toEqual(["/opt/p"]);
+    expect(providers.remote).toEqual({ http: "https://p.example" });
   });
 });
 
-describe("hangar provider conformance", () => {
-  it("passes the memory provider and prints a table", async () => {
+describe("hangar provider test", () => {
+  it("passes the memory provider, run as hangar provider serve memory, and prints a table", async () => {
     const env = { HANGAR_MEMORY_STATE: join(tempDir(), "state.json") };
-    const result = await cli(["provider", "conformance", "--runtime", "echo", "--timeout", "30", "--", process.execPath, memoryBin], { env });
+    const result = await cli(["provider", "test", "--runtime", "echo", "--timeout", "30", "--", ...memory], { env });
     expect(result.code).toBe(0);
     expect(result.out).toMatch(/^RESULT\s+STEP\s+MS\s+ERROR\npass\s+capabilities speaks hangar\/1/);
-    expect(result.out).toMatch(/\n16\/16 passed\n$/);
+    expect(result.out).toMatch(/\n16 of 16 passed\n$/);
     expect(result.err).toMatch(/ok {3}environment becomes ready/);
   });
 
@@ -137,18 +154,22 @@ describe("hangar provider conformance", () => {
       `import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 const input = readFileSync(0, "utf8");
-const result = spawnSync(process.execPath, [${JSON.stringify(memoryBin)}, process.argv[2]], { input, env: process.env, encoding: "utf8" });
+const result = spawnSync(${JSON.stringify(memory[0])}, [...${JSON.stringify(memory.slice(1))}, process.argv[2]], { input, env: process.env, encoding: "utf8" });
 let out = result.stdout;
 if (process.argv[2] === "status") out = out.replace('"owner":"conformance"', '"owner":"someone-else"');
 process.stdout.write(out);
 `,
     );
     const env = { HANGAR_MEMORY_STATE: join(dir, "state.json") };
-    const result = await cli(["provider", "conformance", "--json", "--", process.execPath, wrapper], { env });
+    const result = await cli(["provider", "test", "--json", "--", process.execPath, wrapper], { env });
     expect(result.code).toBe(1);
     const report = JSON.parse(result.out);
     expect(report.ok).toBe(false);
     expect(report.results.find((r: { name: string }) => r.name === "status reports specHash and owner")).toMatchObject({ ok: false, error: "owner someone-else" });
-    expect((await cli(["provider", "conformance"])).err).toMatch(/missing provider command after --/);
+    expect(await cli(["provider", "test"])).toMatchObject({ code: 2, err: expect.stringMatching(/missing the provider command after --/) });
+  });
+
+  it("serves only the kinds it has", async () => {
+    expect(await cli(["provider", "serve", "aws"])).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: no provider kind aws; the kinds are docker, kubernetes, ssh, devpod, memory/) });
   });
 });

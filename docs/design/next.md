@@ -1195,6 +1195,31 @@ Found in review, not blocking, each owned by the phase named:
 - Bundle (from phase B): the components (Node, Python, uv, the agents, T3 Code, gh, glab) are
   linux-x64 builds, so an arm64 environment gets Hangar's program alone; the arm64 bundle image has
   been built and inspected but not run on arm64 hardware. musl images (Alpine) are not supported.
+- Phase 2b (from 2c): `shell`, `run`, `ssh`, `logs` and the `port` verbs are `planned(...)` lines in
+  `apps/cli/src/commands/planned.ts`; each is replaced by its command in place, and `new`, `resume` and
+  `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
+  (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
+  `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
+- CLI (from 2c), not built yet, each with its phase: the hourly rate in `new` and `pause` (7);
+  `delete --keep-snapshots` (3: today every snapshot is kept for the retention period); `token create
+  --scope --template` (4); `provider add` (6a); `fork` (3), `move` (4b), `share`, `network`, `cost`,
+  `storage`, `budget`, `webhook`, `identity token`. `hangar init` asks only for the image and the user.
+  `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console
+  keep it. `list --everyone` (admins) is not in section 2.
+- `hangar server start --local` (from 2c) uses PGlite: one connection, so one person on one machine. Outside
+  a checkout it mounts the published bundle image, which is not published yet (it says so and stops before
+  serving; `--bundle` names another). Each CLI provider call now loads the CLI's command tree first, about
+  25 ms more per verb than the old provider binary. Its Docker provider has no egress control, so only the
+  `open` network profile is mapped: a spec asking for `restricted` is refused before create, not run open.
+- `hangar list --all` (from 2c) adds the deleted environments a snapshot can bring back; section 2 also
+  lists environments shared with you there, which come with sharing (phase 4).
+- Phase 2b (from 2c review): inside an environment the user CLI cannot sign in by itself. HANGAR_URL is in
+  hooks', runtimes' and login shells' environments (not `docker exec`'s), and the environment credential
+  only reaches `/v1/environment/*`; `hangar status` there needs `hangar login`, or a route that lets the
+  environment read itself.
+- Contract (found in the 2c review, same on master, not reproduced in 2c): on Docker, a remoteUser uid with no passwd entry (uid 1000 in
+  a plain image) gets HOME=/ and boot fails with EACCES on `mkdir /.local`; Kubernetes restricted passes.
+  Bootstrap should give such a user `/home/<user>` as the contract says.
 - Phase 4: a per-row lifecycle generation for conditional observation writes (the ABA case);
   `assertLeaseHeld` keyed by envId; reaper and recovery counters under several brokers; audit
   retention; the standalone gateway's `telemetry.hashKey`.
