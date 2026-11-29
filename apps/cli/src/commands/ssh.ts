@@ -130,22 +130,23 @@ const alias = (env: string) => `hangar-${env.replaceAll("/", "-")}`;
 const START = (env: string) => `# hangar ssh setup ${env}: begin`;
 const END = (env: string) => `# hangar ssh setup ${env}: end`;
 
-/** The Host block for `env`, replacing the one an earlier setup wrote. */
-export function writeHostBlock(file: string, env: string, block: string): void {
+/** The Host block for the environment `envId`, replacing the one an earlier setup wrote for it (a rename too). */
+export function writeHostBlock(file: string, envId: string, block: string): void {
   const current = existsSync(file) ? readFileSync(file, "utf8") : "";
-  const start = current.indexOf(START(env));
-  const end = current.indexOf(END(env));
-  const kept = start !== -1 && end > start ? `${current.slice(0, start)}${current.slice(end + END(env).length).replace(/^\n/, "")}` : current;
+  const start = current.indexOf(START(envId));
+  const end = current.indexOf(END(envId));
+  const kept = start !== -1 && end > start ? `${current.slice(0, start)}${current.slice(end + END(envId).length).replace(/^\n/, "")}` : current;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   // A Host block lasts until the next Host line: ours goes first, so it cannot swallow what follows.
   writeFileSync(file, `${block}\n${kept.replace(/^\n+/, "")}`, { mode: 0o600 });
 }
 
-export function hostBlock(options: { env: string; envId: string; user: string; identity: string; proxy: string[] }): string {
-  const { env, envId } = options;
+/** `host` is what follows hangar- in the Host line: the name, or owner-name for someone else's environment. */
+export function hostBlock(options: { host: string; envId: string; user: string; identity: string; proxy: string[] }): string {
+  const { host, envId } = options;
   return [
-    START(env),
-    `Host ${alias(env)}`,
+    START(envId),
+    `Host ${alias(host)}`,
     `  HostName ${alias(envId)}`,
     `  User ${options.user}`,
     `  ProxyCommand ${options.proxy.map(quoteWord).join(" ")}`,
@@ -154,16 +155,23 @@ export function hostBlock(options: { env: string; envId: string; user: string; i
     `  UserKnownHostsFile ~/.ssh/hangar_known_hosts`,
     `  StrictHostKeyChecking accept-new`,
     `  ServerAliveInterval 30`,
-    END(env),
+    END(envId),
     "",
   ].join("\n");
 }
 
-async function resolveEnv(client: BrokerClient, env: string): Promise<{ envId: string; name: string }> {
+async function resolveEnv(client: BrokerClient, env: string): Promise<{ envId: string; name: string; owner: string }> {
   const response = await client.fetch("GET", `/v1/environments/${encodeURIComponent(env)}`);
-  const body = (await response.json()) as { envId: string; name: string };
+  const body = (await response.json()) as { envId: string; name: string; owner: string };
   if (!ENV_ID.test(body.envId) || !ENV_NAME.test(body.name)) throw new HangarError("internal", `the broker answered with an envId or name that is not one for ${env}`);
-  return { envId: body.envId, name: body.name };
+  return { envId: body.envId, name: body.name, owner: body.owner };
+}
+
+/** The Host alias after hangar-: the name for your own environment, owner-name for someone else's (their dev is not yours). */
+async function hostFor(client: BrokerClient, found: { envId: string; name: string; owner: string }): Promise<string> {
+  const me = (await (await client.fetch("GET", "/v1/me")).json()) as { id?: string };
+  if (found.owner === me.id) return found.name;
+  return /^[A-Za-z0-9._-]{1,64}$/.test(found.owner) ? `${found.owner}-${found.name}` : found.envId;
 }
 
 function proxyFor(client: BrokerClient, envId: string, port: number): string[] {
@@ -174,13 +182,15 @@ function proxyFor(client: BrokerClient, envId: string, port: number): string[] {
 async function setup(env: string, ctx: Ctx, client: BrokerClient, options: { port: number; key?: string; config?: string }): Promise<number> {
   const home = ctx.env.HOME || homedir();
   const keyFile = publicKeyFile(options.key, home);
-  const { envId, name } = await resolveEnv(client, env);
+  const found = await resolveEnv(client, env);
+  const { envId } = found;
+  const host = await hostFor(client, found);
   const user = await prepare(client, envId, readFileSync(keyFile, "utf8"));
   const config = options.config ?? join(home, ".ssh", "config");
   const identity = keyFile.replace(/\.pub$/, "");
-  writeHostBlock(config, name, hostBlock({ env: name, envId, user, identity, proxy: proxyFor(client, envId, options.port) }));
-  ctx.out(`added ${alias(name)} to ${config}, logging in as ${user} with ${identity}\n`);
-  ctx.out(`next: ssh ${alias(name)}, or in VS Code or Cursor: Remote-SSH: Connect to Host… > ${alias(name)}\n`);
+  writeHostBlock(config, envId, hostBlock({ host, envId, user, identity, proxy: proxyFor(client, envId, options.port) }));
+  ctx.out(`added ${alias(host)} to ${config}, logging in as ${user} with ${identity}\n`);
+  ctx.out(`next: ssh ${alias(host)}, or in VS Code or Cursor: Remote-SSH: Connect to Host… > ${alias(host)}\n`);
   return 0;
 }
 

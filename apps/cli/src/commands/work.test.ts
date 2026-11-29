@@ -327,13 +327,28 @@ describe("hangar ssh", () => {
     expect(loginUser("e", "dev")).toBe("dev");
   });
 
-  it("writes blocks for two environments side by side", () => {
+  it("keeps your dev and alice's dev apart, and follows a rename, keyed by envId", () => {
     const config = join(dir, "two_config");
-    writeHostBlock(config, "a", hostBlock({ env: "a", envId: "env-a", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-a", "--stdio"] }));
-    writeHostBlock(config, "b", hostBlock({ env: "b", envId: "env-b", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-b", "--stdio"] }));
-    writeHostBlock(config, "a", hostBlock({ env: "a", envId: "env-a", user: "root", identity: "/k", proxy: ["hangar", "ssh", "env-a", "--stdio"] }));
+    writeHostBlock(config, "env-mine", hostBlock({ host: "dev", envId: "env-mine", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-mine", "--stdio"] }));
+    writeHostBlock(config, "env-hers", hostBlock({ host: "alice-dev", envId: "env-hers", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-hers", "--stdio"] }));
+    // Mine renamed to devbox: its block is replaced, hers stays.
+    writeHostBlock(config, "env-mine", hostBlock({ host: "devbox", envId: "env-mine", user: "root", identity: "/k", proxy: ["hangar", "ssh", "env-mine", "--stdio"] }));
     const text = readFileSync(config, "utf8");
     expect(text.match(/^Host /gm)).toHaveLength(2);
-    expect(text).toContain("Host hangar-a\n  HostName hangar-env-a\n  User root\n");
+    expect(text).toContain("Host hangar-devbox\n  HostName hangar-env-mine\n  User root\n");
+    expect(text).toContain("Host hangar-alice-dev\n  HostName hangar-env-hers\n");
+    expect(text).not.toContain("Host hangar-dev\n");
+  });
+
+  it("names someone else's environment in its Host line with its owner", async () => {
+    const theirs = await broker.broker.create(principal("bob"), { name: envName, runtimes: ["echo"], labels: { "hangar.dev/share-with": "alice" } });
+    const config = join(dir, "shared_config");
+    const key = join(dir, "id_test.pub");
+    const mine = await hangar(["ssh", "setup", envName, "--key", key, "--config", config]);
+    const shared = await hangar(["ssh", "setup", `bob/${envName}`, "--key", key, "--config", config]);
+    expect([mine.code, shared.code], mine.err + shared.err).toEqual([0, 0]);
+    const text = readFileSync(config, "utf8");
+    expect(text).toContain(`Host hangar-${envName}\n  HostName hangar-${envId}\n`);
+    expect(text).toContain(`Host hangar-bob-${envName}\n  HostName hangar-${theirs.envId}\n`);
   });
 });
