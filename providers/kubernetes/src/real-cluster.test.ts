@@ -10,7 +10,7 @@ import { kubeClient, loadKubeAuth } from "./kube.ts";
 import { paths } from "./manifests.ts";
 
 /**
- * The provider against a real cluster, with the real bundle (`node packages/bundle/src/build.ts --image`,
+ * The provider against a real cluster, with the real bundle (`bun packages/bundle/src/build.ts --image`,
  * loaded into the cluster as hangar-bundle:dev), as an identity that is admin of one namespace only:
  *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_K8S_REAL_NAMESPACE=hangar-test bun test providers/kubernetes/src/real-cluster.test.ts
  * (HANGAR_K8S_REAL_BUNDLE_IMAGE names another bundle image, so a branch can test its own)

@@ -505,7 +505,7 @@ Every provider below is first-class once built. Each one:
 - creates a snapshot bucket in one click where its cloud has object storage;
 - ships a fake API for tests, passes the conformance suite (including its cross-provider part,
   section 19), and has an opt-in real-cloud e2e test that is gated by env vars, runs paired with
-  `docker`, and never runs in `pnpm check`;
+  `docker`, and never runs in `bun run check`;
 - tags or labels everything it creates with `hangar-managed`, `hangar-env`, `hangar-owner` and
   `hangar-template` (in each cloud's own label syntax), so cleanup and cost reports find it.
 
@@ -1147,7 +1147,7 @@ The conformance suite grows a cross-provider part that runs every pair of provid
   ports do not, and a relay reconnect leaves an open connection working;
 - a workload identity token, verified against the fake clouds' federation endpoints.
 
-`pnpm check` runs it on `memory`, `docker` and `ssh`. Each cloud provider's opt-in e2e runs it paired
+`bun run check` runs it on `memory`, `docker` and `ssh`. Each cloud provider's opt-in e2e runs it paired
 with `docker`.
 
 ## Phases

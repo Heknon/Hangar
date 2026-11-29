@@ -11,7 +11,7 @@ import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 /**
  * The whole system as a user runs it: the `hangar` CLI talks to `hangar-broker`, which drives the
  * docker provider over its CLI transport; traffic reaches the environment through `hangar-broker gateway`.
- * Uses the real bundle when it has been built (`pnpm --filter @hangar/bundle build`), else the docker
+ * Uses the real bundle when it has been built (`bun packages/bundle/src/build.ts`), else the docker
  * provider's fixture bundle.
  */
 
