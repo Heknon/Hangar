@@ -74,7 +74,8 @@ function hangarJson<T>(...args: string[]): T {
 describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixture bundle"})`, () => {
   beforeAll(async () => {
     // A dist built from another tree fails later in a container, obscurely: refuse it here, saying what to do.
-    if (useRealBundle) assertFreshBundle(REAL_BUNDLE);
+    // The default create runs agents, so the bundle must carry them (t3-server and code-server parts say when it does not).
+    if (useRealBundle) assertFreshBundle(REAL_BUNDLE, { runtimes: ["control", "agents", "echo"] });
     dir = mkdtempSync(join(tmpdir(), "hangar-e2e-"));
     const databaseUrl = await startPostgresContainer(POSTGRES);
     const [brokerPort, gatewayPort] = [await freePort(), await freePort()];

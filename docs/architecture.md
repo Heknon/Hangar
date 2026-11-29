@@ -122,9 +122,12 @@ one), `--t3-from <checkout>` (runs that checkout's own `build-cli-archive.ts`), 
 runtime out; the broker's `runtimes` must then not list it (with `bundleManifest` it does not).
 `--code-server` adds code-server's pinned standalone release (about 740 MB: it carries its own Node 24, built
 for glibc 2.28) and the code-server runtime; it is off by default, as its manifest is then left out.
-Every build records `source` in `manifest.json` and `source.txt`: a digest of the bundle's program, its
-runtimes, core, protocol, telemetry and the lockfile. Tests that run `packages/bundle/dist` (or a bundle
-image Docker holds) compare it with the tree and fail with the command that rebuilds it.
+Every build records `source` in `manifest.json` and `source.txt`: a digest of the files git tracks in the
+bundle's program, its runtimes, core, protocol and telemetry (tests and test helpers left out), and of the
+lockfile entries those packages resolve to; and the options it was built with. Tests that run
+`packages/bundle/dist` compare it with the tree and name the runtimes they need, failing with the command
+that rebuilds it. For a bundle image they check the one Docker holds, and say nothing was checked when the
+image was imported into a cluster alone.
 
 **Image first, bundle as fallback.** A plain `debian:bookworm-slim` must work, but an image built with
 everything it needs should not get a second copy of it. An environment needs python and uv always.

@@ -4,7 +4,7 @@ import { inProcessClient } from "@hangar/provider-kit";
 import { kubeClient, kubernetesProvider, loadKubeAuth } from "@hangar/provider-kubernetes";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.ts";
-import { staleBundleImage } from "../../../packages/bundle/src/source.ts";
+import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 
 /**
  * Everything together on a real cluster: the broker, the kubernetes provider as a namespace-only admin,
@@ -42,8 +42,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
   };
 
   it("snapshots on stop, resumes a deleted environment, and an agent deploys into a zone it requested", async () => {
-    const stale = staleBundleImage(bundleImage);
-    if (stale) throw new Error(stale);
+    assertFreshBundleImage(bundleImage);
     const provider = kubernetesProvider({
       config: {
         kubeconfig,

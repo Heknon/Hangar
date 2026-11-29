@@ -8,7 +8,7 @@ import { inProcessClient, runConformance, runContractConformance } from "@hangar
 import { kubernetesProvider } from "./index.ts";
 import { kubeClient, loadKubeAuth } from "./kube.ts";
 import { paths } from "./manifests.ts";
-import { staleBundleImage } from "../../../packages/bundle/src/source.ts";
+import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 
 /**
  * The provider against a real cluster, with the real bundle (`bun packages/bundle/src/build.ts --image`,
@@ -44,7 +44,7 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
   const log = (line: string) => process.stdout.write(`  ${line}\n`);
 
   it("runs a bundle image built from this tree", () => {
-    expect(staleBundleImage(config.bundleImage)).toBeUndefined();
+    assertFreshBundleImage(config.bundleImage, log);
   });
 
   it("passes conformance on the cold path", async () => {

@@ -89,7 +89,7 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "hangar-t3-e2e-"));
-    if (PREBUILT) assertFreshBundle(PREBUILT);
+    if (PREBUILT) assertFreshBundle(PREBUILT, { runtimes: ["t3-server"] });
     bundle = PREBUILT ?? (await buildBundle({ t3: { archive: resolve(ARCHIVE!) }, outDir: join(dir, "bundle") })).root;
     const databaseUrl = await startPostgresContainer(POSTGRES);
     const [brokerPort, gatewayPort] = [await freePort(), await freePort()];

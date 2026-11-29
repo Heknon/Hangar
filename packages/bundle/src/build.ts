@@ -535,7 +535,6 @@ export async function buildBundle(options: BuildOptions = {}) {
   writeFileSync(join(root, "lib", "components.sh"), componentsScript(), { mode: 0o644 });
   // Which tree it was built from, so tests can refuse a stale bundle with a clear message (source.ts).
   const source = sourceDigest();
-  writeFileSync(join(root, "source.txt"), `${source}\n`, { mode: 0o644 });
   const program = compileProgram(root);
 
   // A runtime's manifest ships only with what it runs: t3-server with T3 Code, code-server with code-server.
@@ -614,6 +613,9 @@ export async function buildBundle(options: BuildOptions = {}) {
   }
 
   writeFileSync(join(root, "components.json"), `${JSON.stringify({ components }, null, 2)}\n`);
+  // The sources and the options it was built with: a test can tell a stale bundle, or one that leaves out what it runs.
+  const built = { agents: Object.keys(agentVersions), t3: t3Info?.version ?? false, codeServer: !!options.codeServer, python: options.python ?? true, forgeClis: !!forgeClis };
+  writeFileSync(join(root, "source.txt"), `${source}\n${JSON.stringify(built)}\n`, { mode: 0o644 });
   writeFileSync(join(root, "components.txt"), componentsText(components));
   const size = treeSize(root);
   const shared = size - components.reduce((sum, entry) => sum + entry.size, 0) - Object.values(program).reduce((sum, bytes) => sum + bytes, 0);
@@ -621,6 +623,7 @@ export async function buildBundle(options: BuildOptions = {}) {
     name: "hangar-bundle",
     version: readPackage(packageRoot).version,
     source,
+    options: built,
     digest: treeDigest(root),
     size,
     ...(nodeVersion ? { node: nodeVersion } : {}),
