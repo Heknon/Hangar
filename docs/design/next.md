@@ -901,8 +901,11 @@ bundle ships that compiled binary instead of a Node runtime plus scripts.
 
 - Shared environments are addressed as `owner/name` (section 1).
 - Granting `user` or `admin` lets that person run commands as the environment's Linux user, so
-  they can read the owner's secrets on its disk. The share API returns that as a warning note, and
-  clients show it verbatim when sharing.
+  they can read the owner's secrets on its disk, and read, write into and kill the owner's shells
+  (one uid: a shell's session id keeps only reattaching to its own user). The share API returns that as
+  a warning note, and clients show it verbatim when sharing.
+- Open for phase 4: whether a share can leave out the control runtime (previews and runtimes only, no
+  shell, run, ssh or port), for sharing without sharing the account.
 - Inside the environment, the forge credential agent serves each person's *own* forge token to the
   shells they open. The control runtime tags each shell and command with the gateway's verified user. So
   bob's `git push` is bob's, even in alice's environment.
