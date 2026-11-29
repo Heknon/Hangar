@@ -53,17 +53,21 @@ A runtime is a process the bundle supervises in the environment, described by
 | `sshd` | ssh, 2222 | yes | none (the image's OpenSSH) | skipped with a reason where the entrypoint is not root |
 | `echo` | ws, 8080 | no | none | tests; hidden from consoles |
 
-**Choosing.** `chosenRuntimes` (core) gives `control` first, then the resolved spec's runtimes, or `agents`
-when no layer names any; an empty list is control alone (`runtimes: ["control"]` from a create says the
-same). The broker sends that list to the provider, so the provider publishes control's port like any
+**Choosing.** `chosenRuntimes` (core) gives `control` first, then the resolved spec's runtimes, or the
+default set when no layer names any: `agents`, narrowed to what the broker offers and policy allows (control
+alone when that leaves nothing). An empty list is control alone (`runtimes: ["control"]` from a create says
+the same). A runtime named by two layers must meet both version ranges, joined (`>=0.1 >=0.2`), and the
+broker checks every range against what it offers with the rules bootstrap uses (core's `satisfies`). The broker sends that list to the provider, so the provider publishes control's port like any
 runtime's, and stores it as the environment's `runtimes`. Bootstrap also starts every `always` runtime when a
 provider called directly does not name it, and the docker provider publishes control's port regardless.
 A name the broker does not offer is refused with the ones it does (`invalid_spec`, path `runtimes`).
 Policy's `runtimes.allow` never applies to control.
 
 **What the broker offers.** Its config's `runtimes`, else the runtimes in `bundleManifest` (the built
-bundle's `manifest.json`, which lists each runtime's kind, version, description, `root` and `size`: the
-bytes of the components choosing it ships), else a built-in list. `hello` passes them on, marking `always`,
+bundle's `manifest.json`, which lists each runtime's kind, version, description, `root`, `requires` and
+`size`: the bytes of its own components, so t3-server's leaves out the agents it requires), else a
+built-in list. A hand-written list that leaves out `root`, `always` or `hidden` gets the built-in runtimes'
+values by name (sshd needs root). `hello` passes them on, marking `always`,
 `default` and `root`, for consoles' pickers.
 
 **Root.** Capabilities say whether the entrypoint is root (`root`, absent meaning yes; Kubernetes
