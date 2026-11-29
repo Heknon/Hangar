@@ -182,7 +182,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     expect(hangar("status", env.envId).code).not.toBe(0);
   }, 10 * 60_000);
 
-  type Created = { envId: string; state: string; runtimes: { name: string }[]; running?: { name: string; healthy: boolean }[] };
+  type Created = { envId: string; state: string; runtimes: { name: string }[]; running?: { name: string; kind: string; healthy: boolean }[] };
   type Report = { components?: { name: string; source: string }[] };
   const report = (envId: string): Report => JSON.parse(spawnSync("docker", ["exec", `${PREFIX}-${envId}`, "cat", "/run/hangar/bootstrap.json"], { encoding: "utf8" }).stdout) as Report;
   const endpoints = (envId: string) => hangarJson<{ endpoints: { runtime: string; url: string; token: string }[] }>("connect", envId).endpoints;
