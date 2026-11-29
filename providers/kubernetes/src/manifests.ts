@@ -251,7 +251,7 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
         name: MAIN,
         image: pod.image,
         imagePullPolicy: config.imagePullPolicy,
-        command: ["/opt/hangar/bin/hangar-init"],
+        command: ["/opt/hangar/bin/hangar", "environment", "boot"],
         env,
         resources,
         securityContext: containerSecurity,

@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 
 /**
- * `hangar-zone`: how an agent inside an environment asks for zones (extra namespaces to deploy into, test
+ * `hangar zone`: how an agent inside an environment asks for zones (extra namespaces to deploy into, test
  * against or spread across). Requests within policy's limits are granted at once; beyond them they wait
  * for an approver. Output is JSON, one document per command.
  */
 
-const USAGE = `usage: hangar-zone <command> [options]
+const USAGE = `usage: hangar zone <command> [options]
 
 Deploy into a zone through Hangar, and Hangar removes everything you deployed when you remove the app or the
 zone goes: it is the only writer there, so it knows every object. Your zone credentials can read, follow logs,
@@ -23,8 +23,8 @@ exec and port-forward, but not write.
                                          --duration declares long work up front, so it is approved before it starts
   get ID                                 one zone: state, checkpoint, pending approvals
   wait ID [--timeout 15m]                until the zone is ready, denied or released
-  deploy ID APP -f FILE                  deploy (create or update) an app: Kubernetes manifests for a namespace zone,
-                                         a compose file for a compose zone; -f - reads stdin (e.g. helm template … |)
+  deploy ID APP --file FILE              deploy (create or update) an app: Kubernetes manifests for a namespace zone,
+                                         a compose file for a compose zone; --file - reads stdin (e.g. helm template … |)
                                          objects a redeploy no longer lists are removed
   apps ID                                the zone's apps and the state of each object
   logs ID APP [--tail 200]               the app's logs
@@ -124,7 +124,8 @@ export async function main(argv: string[]): Promise<number> {
       for: { type: "string" },
       timeout: { type: "string" },
       out: { type: "string" },
-      file: { type: "string", short: "f" },
+      file: { type: "string" },
+      json: { type: "boolean" },
       tail: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -147,7 +148,7 @@ export async function main(argv: string[]): Promise<number> {
       ...(values.pods ? { pods: Number(values.pods) } : {}),
       ...(Object.keys(units).length ? { units } : {}),
     };
-    if (!Object.keys(out).length) throw new Error("a size needs --cpus and --memory, or --unit NAME=N (see hangar-zone kinds)");
+    if (!Object.keys(out).length) throw new Error("a size needs --cpus and --memory, or --unit NAME=N (see hangar zone kinds)");
     return out;
   };
   const needId = () => {
@@ -195,7 +196,7 @@ export async function main(argv: string[]): Promise<number> {
     case "kubeconfig":
       return out(connect(needId(), await call<Credentials>("GET", `/${needId()}/credentials`), values.out)), 0;
     case "deploy": {
-      if (!app || !values.file) throw new Error("deploy needs a zone id, an app name and -f FILE (or -f - for stdin)");
+      if (!app || !values.file) throw new Error("deploy needs a zone id, an app name and --file FILE (or --file - for stdin)");
       const manifest = values.file === "-" ? readFileSync(0, "utf8") : readFileSync(values.file, "utf8");
       return out(await call("POST", `/${needId()}/apps`, { app, manifest })), 0;
     }
@@ -226,12 +227,3 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-if (process.argv[1] && /zone(-cli)?\.(m?js|ts)$/.test(process.argv[1])) {
-  main(process.argv.slice(2)).then(
-    (code) => process.exit(code),
-    (error: unknown) => {
-      process.stderr.write(`hangar-zone: ${(error as Error).message}\n`);
-      process.exit(1);
-    },
-  );
-}

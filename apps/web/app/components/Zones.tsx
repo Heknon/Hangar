@@ -83,7 +83,7 @@ export function ZonesSection({ envId, ceiling, envActive, refresh }: { envId: st
       ) : !current.length ? (
         <p className="muted small zone-empty">
           {ceiling
-            ? "None right now. The agent asks for a place to deploy, load-test or debug with hangar-zone; small requests are granted at once, larger ones wait for an approver."
+            ? "None right now. The agent asks for a place to deploy, load-test or debug with hangar zone; small requests are granted at once, larger ones wait for an approver."
             : "This environment's template does not allow zones."}
         </p>
       ) : (
@@ -230,7 +230,7 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
             {zone.expiresAt && zone.state === "ready" && <span className="muted small" title={absoluteTime(zone.expiresAt)}>Checkpoint {relativeTime(zone.expiresAt, now)}</span>}
           </div>
           <p className="muted small">
-            The agent reaches it with <code>hangar-zone connect {zone.zoneId}</code>
+            The agent reaches it with <code>hangar zone connect {zone.zoneId}</code>
             {zone.provider ? <>, from the {zone.provider} zone provider</> : null}.
           </p>
           <p className="zone-promise">
@@ -251,7 +251,7 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
           ) : !apps.data ? (
             <Loading label="Loading apps" />
           ) : appList.length === 0 ? (
-            <p className="muted small">Nothing deployed yet. The agent deploys with <code>hangar-zone deploy</code>.</p>
+            <p className="muted small">Nothing deployed yet. The agent deploys with <code>hangar zone deploy</code>.</p>
           ) : (
             <ul className="app-list">
               {appList.map((app) => (

@@ -298,7 +298,7 @@ export function createArgs(input: {
     "--name", containerName(config.namePrefix, envId),
     "--hostname", envId,
     ...Object.entries(labels).flatMap(([k, v]) => ["--label", `${k}=${v}`]),
-    "--entrypoint", "/opt/hangar/bin/hangar-init",
+    "--entrypoint", "/opt/hangar/bin/hangar",
     "--user", "0:0",
     "--security-opt", "no-new-privileges",
     "--cap-drop", "ALL",
@@ -318,6 +318,8 @@ export function createArgs(input: {
     ...[...new Set(ports)].flatMap((port) => ["-p", `${host}::${port}`]),
     ...(spec.runArgs === undefined ? [] : checkRunArgs(spec.runArgs, config.allowRunArgs)),
     input.image,
+    // The entrypoint is the bundle's hangar; its first arguments name what it runs.
+    "environment", "boot",
   ];
 }
 
@@ -372,7 +374,7 @@ export function mapState(info: Inspect, report: unknown, logTail: string | undef
     case "removing":
       return { state: "pausing" };
     case "exited":
-      // hangar-init exits 0 on SIGTERM; 143/137 are SIGTERM/SIGKILL from `docker stop`.
+      // hangar environment boot exits 0 on SIGTERM; 143/137 are SIGTERM/SIGKILL from `docker stop`.
       if (!s.OOMKilled && [0, 137, 143].includes(s.ExitCode)) return { state: "paused" };
       return {
         state: "failed",
@@ -447,7 +449,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const mapped = mapState(info, report, logs?.slice(-20).join("\n") || undefined);
     const unhealthy = mapped.state === "failed" || mapped.phase === "degraded";
     if (unhealthy && logs === undefined) logs = await containerLogs();
-    const diagnostics = unhealthy ? boundDiagnostics({ events: inspectEvents(info), logs: logs?.length ? [{ source: `${name}/hangar-init`, lines: logs }] : [] }) : undefined;
+    const diagnostics = unhealthy ? boundDiagnostics({ events: inspectEvents(info), logs: logs?.length ? [{ source: `${name}/boot`, lines: logs }] : [] }) : undefined;
     const createdAt = time(labels[LABEL.createdAt]) ?? time(info.Created) ?? new Date(0).toISOString();
     const activeAt = BootstrapReport.safeParse(report).data?.activeAt;
     const active = info.State.Status === "running" ? latest(info.State.StartedAt, activeAt) : info.State.FinishedAt;

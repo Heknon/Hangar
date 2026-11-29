@@ -25,7 +25,7 @@ export interface Packages {
   osPackages: OsPackages;
 }
 
-/** Bootstrap's packages step: the CA, the OS package rule (sudo), and hangar-pkg's config. Tool configs follow in `configure`. */
+/** Bootstrap's packages step: the CA, the OS package rule (sudo), and hangar package's config. Tool configs follow in `configure`. */
 export function preparePackages(options: PackagesOptions): Packages {
   const { operator, user, isRoot, paths, log } = options;
   const owner = { uid: user.uid, gid: user.gid };

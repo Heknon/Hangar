@@ -12,18 +12,18 @@ import { checkOsCommand } from "./sudo.ts";
 
 export const VERSION = "0.1.0";
 
-const USAGE = `hangar-pkg: packages from Artifactory, the only package source in this environment
+const USAGE = `hangar package: packages from Artifactory, the only package source in this environment
 
-  hangar-pkg setup <ecosystem|all>       write or repair tool configs (${ECOSYSTEMS.join(", ")})
-  hangar-pkg doctor                      what is configured, and how to fix what isn't
-  hangar-pkg find <ecosystem> <name> [version]
+  hangar package setup <ecosystem|all>       write or repair tool configs (${ECOSYSTEMS.join(", ")})
+  hangar package doctor                      what is configured, and how to fix what isn't
+  hangar package find <ecosystem> <name> [version]
                                          the default repository first, then every repository of that type
-  sudo hangar-pkg install <apt|rpm> <package>… --repo <repository>
+  sudo hangar package install <apt|rpm> <package>… --repo <repository>
                                          an OS package from a repository that isn't this environment's source
-  hangar-pkg search <ecosystem> <query>  package names across every repository of that type
-  hangar-pkg tags <image>                an image's tags in every docker repository
-  hangar-pkg repos [ecosystem]           repositories, with each ecosystem's default
-  hangar-pkg mcp                         the same as MCP tools over stdio
+  hangar package search <ecosystem> <query>  package names across every repository of that type
+  hangar package tags <image>                an image's tags in every docker repository
+  hangar package repos [ecosystem]           repositories, with each ecosystem's default
+  hangar package mcp                         the same as MCP tools over stdio
 
 Add --json for machine-readable output.`;
 
@@ -173,27 +173,27 @@ export async function main(argv: string[], io: Io): Promise<number> {
     }
     case "find": {
       const [eco, name, version] = rest;
-      if (!name) throw new HangarError("invalid_spec", "usage: hangar-pkg find <ecosystem> <name> [version]");
+      if (!name) throw new HangarError("invalid_spec", "usage: hangar package find <ecosystem> <name> [version]");
       const result = (await call("find_package", { ecosystem: ecosystemArg(eco), name, ...(version ? { version } : {}) })) as FindResult;
       print(result, formatFind(result));
       return result.found.length ? 0 : 1;
     }
     case "install": {
       const [eco, ...installArgs] = rest;
-      if (eco !== "apt" && eco !== "rpm") throw new HangarError("invalid_spec", "usage: sudo hangar-pkg install <apt|rpm> <package>… --repo <repository>");
+      if (eco !== "apt" && eco !== "rpm") throw new HangarError("invalid_spec", "usage: sudo hangar package install <apt|rpm> <package>… --repo <repository>");
       const installed = await installFromRepo(eco, installArgs, { config: rt.config, paths, credentials: rt.credentials, client: rt.client, isRoot, ...(io.sysRoot ? { sysRoot: io.sysRoot } : {}) });
       (installed.code === 0 ? io.out : io.err)(installed.message);
       return installed.code;
     }
     case "search": {
       const [eco, query] = rest;
-      if (!query) throw new HangarError("invalid_spec", "usage: hangar-pkg search <ecosystem> <query>");
+      if (!query) throw new HangarError("invalid_spec", "usage: hangar package search <ecosystem> <query>");
       const found = (await call("search_packages", { ecosystem: ecosystemArg(eco), query })) as { name: string; repos: string[] }[];
       print(found, found.length ? table([["NAME", "REPOSITORIES"], ...found.map((f) => [f.name, f.repos.join(", ")])]) : `nothing matches ${query}`);
       return 0;
     }
     case "tags": {
-      if (!rest[0]) throw new HangarError("invalid_spec", "usage: hangar-pkg tags <image>");
+      if (!rest[0]) throw new HangarError("invalid_spec", "usage: hangar package tags <image>");
       const tags = (await call("docker_tags", { image: rest[0] })) as { repo: string; tags: string[] }[];
       print(tags, tags.length ? table([["REPOSITORY", "TAGS"], ...tags.map((t) => [t.repo, t.tags.join(", ")])]) : `${rest[0]} is in no docker repository`);
       return tags.length ? 0 : 1;

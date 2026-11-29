@@ -53,7 +53,7 @@ export const lastLines = (text: string, n = 3) =>
     .slice(-n)
     .join(" | ");
 
-/** Inputs are written atomically into the workspace's /run/hangar tmpfs, where hangar-init waits. */
+/** Inputs are written atomically into the workspace's /run/hangar tmpfs, where hangar environment boot waits. */
 export const DELIVER_INPUTS = "umask 077; cat > /run/hangar/.inputs.tmp && mv /run/hangar/.inputs.tmp /run/hangar/inputs.json";
 export const READ_BOOTSTRAP = "cat /run/hangar/bootstrap.json 2>/dev/null || true";
 

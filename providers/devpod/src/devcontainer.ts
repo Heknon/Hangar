@@ -8,7 +8,7 @@ const localFeature = (ref: string) => ref.startsWith("/") || ref.startsWith(".")
 /**
  * The devcontainer.json DevPod builds: the resolved spec minus what bootstrap owns (Hangar settings,
  * lifecycle hooks, the workspace folder), plus the bundle Feature and a tmpfs at /run/hangar.
- * The Feature installs /opt/hangar and declares an entrypoint that starts hangar-init as root.
+ * The Feature installs /opt/hangar and declares an entrypoint that starts hangar environment boot as root.
  */
 export function devcontainerFor(spec: ResolvedSpec, config: DevpodConfig): Record<string, unknown> {
   if (spec.build) throw new HangarError("unsupported_field", "the devpod provider has no build context for the repo's Dockerfile; set `image`", { path: "build" });

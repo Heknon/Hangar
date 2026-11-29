@@ -18,7 +18,7 @@ export function bundlePaths(env: NodeJS.ProcessEnv = process.env) {
     runtimes: join(home, "runtimes"),
     toolsBin: join(home, "tools", "bin"),
     gitHelper: join(home, "bin", "git-credential-hangar"),
-    /** The environment's broker credential, readable by remoteUser: hangar-zone uses it. Rewritten every start. */
+    /** The environment's broker credential, readable by remoteUser: hangar zone uses it. Rewritten every start. */
     access: join(run, "hangar-access.json"),
   };
 }

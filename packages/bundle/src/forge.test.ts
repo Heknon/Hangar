@@ -80,7 +80,7 @@ describe("forge files", () => {
     writeFileSync(path, "[core]\n\tautocrlf = false");
     includeInSystemGitconfig(path, "/run/hangar/forge/gitconfig");
     includeInSystemGitconfig(path, "/run/hangar/forge/gitconfig");
-    expect(readFileSync(path, "utf8")).toBe("[core]\n\tautocrlf = false\n# Added by hangar-init: forge credentials from the credential agent.\n[include]\n\tpath = /run/hangar/forge/gitconfig\n");
+    expect(readFileSync(path, "utf8")).toBe("[core]\n\tautocrlf = false\n# Added by Hangar: forge credentials from the credential agent.\n[include]\n\tpath = /run/hangar/forge/gitconfig\n");
   });
 
   it("the git credential helper answers get over https for known hosts only", () => {

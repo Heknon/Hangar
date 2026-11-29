@@ -105,5 +105,5 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
 /** In a source checkout, default to the bundle built by `bun packages/bundle/src/build.ts`. */
 function localBundle(): string | undefined {
   const dir = resolve(import.meta.dirname, "../../../packages/bundle/dist/opt/hangar");
-  return existsSync(resolve(dir, "bin/hangar-init")) ? dir : undefined;
+  return existsSync(resolve(dir, "bin/hangar")) ? dir : undefined;
 }

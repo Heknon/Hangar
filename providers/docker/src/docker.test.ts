@@ -140,7 +140,7 @@ describe("createArgs", () => {
     const argv = createArgs({ ...base, spec });
     const joined = argv.join(" ");
     expect(argv.slice(0, 3)).toEqual(["create", "--name", "hangar-env-abc"]);
-    expect(joined).toContain("--entrypoint /opt/hangar/bin/hangar-init --user 0:0");
+    expect(joined).toContain("--entrypoint /opt/hangar/bin/hangar --user 0:0");
     expect(joined).toContain("--security-opt no-new-privileges --cap-drop ALL");
     expect(argv.filter((_, i) => argv[i - 1] === "--cap-add")).toEqual(["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER", "KILL"]);
     expect(joined).toContain("--tmpfs /run/hangar:");
@@ -148,7 +148,7 @@ describe("createArgs", () => {
     expect(joined).toContain("-v hangar-env-abc-workspace:/workspaces/app");
     expect(joined).toContain("-v hangar-env-abc-home:/home/dev");
     expect(joined).toContain("-p 127.0.0.1::8080");
-    expect(argv.at(-1)).toBe("img");
+    expect(argv.slice(-3)).toEqual(["img", "environment", "boot"]);
   });
 
   it("maps resources, network, forwardPorts and env, but never passes secret references", () => {
@@ -275,7 +275,7 @@ describe("docker provider with a fake runner", () => {
     const degraded = await client.call("status", { envId });
     expect(degraded).toMatchObject({ state: "ready", phase: "degraded", message: "unhealthy runtime: echo (boom)" });
     expect(degraded.lastActiveAt).toBe("2026-01-02T00:00:00.123Z");
-    expect(degraded.diagnostics).toEqual({ events: [], logs: [{ source: `hangar-${envId}/hangar-init`, lines: ["last line"] }] });
+    expect(degraded.diagnostics).toEqual({ events: [], logs: [{ source: `hangar-${envId}/boot`, lines: ["last line"] }] });
 
     Object.assign(container, { status: "exited", exitCode: 1 });
     const failed = await client.call("status", { envId });
@@ -430,7 +430,7 @@ describe("docker provider with a fake runner", () => {
     await expect(client.call("create", { ...createRequest, spec: { ...spec, runArgs: ["--privileged"] } })).rejects.toMatchObject({ path: "runArgs.0" });
     const { envId } = await client.call("create", { ...createRequest, spec: { ...spec, runArgs: ["--shm-size=1g"] } });
     const argv = containers.get(`hangar-${envId}`)!.argv;
-    expect(argv.slice(-2)).toEqual(["--shm-size=1g", spec.image]);
+    expect(argv.slice(-4)).toEqual(["--shm-size=1g", spec.image, "environment", "boot"]);
   });
 
   it("builds only inside the build root", async () => {
