@@ -50,6 +50,8 @@ export interface MemoryProviderOptions {
   regions?: string[];
   /** The architectures it says it runs; none by default, so a spec asking for one is refused. */
   arch?: Arch[];
+  /** Whether its environments' entrypoint is root (default true); false, it reports root-only runtimes (sshd) skipped. */
+  root?: boolean;
 }
 
 /**
@@ -81,8 +83,14 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
   };
 
   /** What a bundle would start: control first, then each requested runtime, all healthy. */
+  /** As bootstrap does where the entrypoint is not root: sshd is not started, and says why. */
+  const skips = (name: string) => options.root === false && name === "sshd";
   const started = (runtimes: readonly { name: string }[]) =>
-    [...new Set([CONTROL_RUNTIME, ...runtimes.map((runtime) => runtime.name)])].map((name) => ({ name, kind: name === "agents" ? ("none" as const) : name === "sshd" ? ("ssh" as const) : ("ws" as const), healthy: true }));
+    [...new Set([CONTROL_RUNTIME, ...runtimes.map((runtime) => runtime.name)])]
+      .filter((name) => !skips(name))
+      .map((name) => ({ name, kind: name === "agents" ? ("none" as const) : name === "sshd" ? ("ssh" as const) : ("ws" as const), healthy: true }));
+  const skipped = (runtimes: readonly { name: string }[]) =>
+    runtimes.filter((runtime) => skips(runtime.name)).map((runtime) => ({ name: runtime.name, reason: "it needs root, and this environment's entrypoint runs as uid 1000" }));
 
   const view = (record: Record_): Status => {
     if (record.crash) {
@@ -100,7 +108,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     } else if (record.target === "paused") {
       state = elapsed >= readyAfter / 3 ? "paused" : "pausing";
     }
-    return { ...record.status, state, ...(phase ? { phase } : {}), ...(state === "ready" ? { running: started(record.status.runtimes) } : {}) };
+    return { ...record.status, state, ...(phase ? { phase } : {}), ...(state === "ready" ? { running: started(record.status.runtimes), ...(skipped(record.status.runtimes).length ? { skipped: skipped(record.status.runtimes) } : {}) } : {}) };
   };
 
   const get = (store: Store, envId: string): Record_ => {
@@ -119,7 +127,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     connectKinds: ["ws"],
     maxResources: {},
     persistentDisk: true,
-    root: true,
+    root: options.root ?? true,
     zoneKinds: options.zones === false ? [] : ["namespace"],
     zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
     zoneKindInfo: {},
