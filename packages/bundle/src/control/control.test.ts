@@ -281,8 +281,8 @@ describe("shell", () => {
     // Output while away, more than the 4 KiB ring: printed by a shell nobody watches.
     const writer = await open({ type: "shell", cols: 80, rows: 24, session: first.opened!.session!, offset: first.bytes });
     await until("reattached", () => !!writer.opened);
-    writer.connection.write("head -c 9000 /dev/zero | tr '\\0' y; echo; echo done-writing\n");
-    await until("the output", () => writer.stdout.includes("done-writing"));
+    writer.connection.write("head -c 9000 /dev/zero | tr '\\0' y; echo; echo done-$((1+1))\n");
+    await until("the output", () => writer.stdout.includes("done-2"));
     const seenUpTo = first.bytes;
     writer.connection.close();
     await writer.closed;
