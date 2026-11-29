@@ -586,7 +586,7 @@ artifactory:
     const ready = await waitForState(client, envId, ["ready"], { timeoutMs: 60_000 });
     expect(ready.phase).toBeUndefined();
     expect(docker(["exec", name, "stat", "-c", "%U", "/run/hangar/activity"])).toBe("root");
-    const endpoint = (await client.call("connect", { envId })).endpoints[0]!;
+    const endpoint = (await client.call("connect", { envId })).endpoints.find((e) => e.runtime === "echo")!;
     if (endpoint.kind !== "ws") throw new Error("expected a ws endpoint");
 
     await sleep(1100);
