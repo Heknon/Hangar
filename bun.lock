@@ -52,6 +52,10 @@
         "yaml": "^2.8.1",
         "zod": "^4.1.12",
       },
+      "devDependencies": {
+        "@hangar/provider-memory": "workspace:*",
+        "@hangar/telemetry": "workspace:*",
+      },
     },
     "apps/web": {
       "name": "@hangar/web",

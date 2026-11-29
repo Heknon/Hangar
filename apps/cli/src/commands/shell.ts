@@ -1,0 +1,102 @@
+import { HangarError, type ControlExit } from "@hangar/protocol";
+import type { ControlConnection } from "@hangar/core";
+import { parse, positionals } from "../args.ts";
+import type { BrokerClient } from "../broker.ts";
+import { UsageError, type Ctx } from "../io.ts";
+import { openSession } from "./control.ts";
+
+export const shellUsage = `usage: hangar shell <env>
+
+Open a login shell in the environment, as its user, in the workspace. Job control and Ctrl-C work as
+in a local terminal. If the connection drops (a laptop sleeps, a network changes), it reconnects on
+its own to the same shell and shows what you missed, for up to 10 minutes. Leave with exit or Ctrl-D.
+
+To run one command without a terminal: hangar run <env> -- <command…>
+`;
+
+const BACKOFF_MS = [250, 500, 1000, 2000, 4000, 5000];
+
+export async function shell(argv: string[], ctx: Ctx, client: BrokerClient): Promise<number> {
+  const { positionals: rest } = parse(argv, {}, shellUsage);
+  const [env] = positionals(rest, ["env"], shellUsage);
+  const stdin = process.stdin;
+  const stdout = process.stdout;
+  if (!stdin.isTTY || !stdout.isTTY) throw new UsageError(`hangar shell needs a terminal; to run one command, use hangar run ${env} -- <command…>`, shellUsage);
+  const size = () => ({ cols: stdout.columns || 80, rows: stdout.rows || 24 });
+
+  let session: string | undefined;
+  let received = 0;
+  let reattachMs = 10 * 60_000;
+  let exit: ControlExit | undefined;
+  let connection: ControlConnection | undefined;
+  /** The last attempt got the shell back, so a later drop starts its own wait. */
+  let reattached = false;
+
+  /** One connection: resolves with why it ended (exit, a refusal, or a drop worth reconnecting after). */
+  const attach = async (): Promise<{ error?: HangarError }> => {
+    let error: HangarError | undefined;
+    const current = await openSession(client, env!, { type: "shell", ...size(), ...(session ? { session, offset: received } : {}) }, {
+      opened: (message) => {
+        if (session) {
+          reattached = true;
+          ctx.err(`\r\x1b[2Khangar: reconnected to ${env}\r\n`);
+        }
+        session = message.session ?? session;
+        if (message.truncated) stdout.write("\r\n[hangar: some output from while you were away no longer fits the buffer]\r\n");
+        received = message.offset ?? received;
+        if (message.reattachSeconds) reattachMs = message.reattachSeconds * 1000;
+      },
+      stdout: (data) => {
+        received += data.length;
+        stdout.write(data);
+      },
+      exit: (value) => (exit = value),
+      error: (value) => (error = value),
+    });
+    connection = current;
+    await current.closed;
+    connection = undefined;
+    return error ? { error } : {};
+  };
+
+  const onData = (chunk: Buffer) => connection?.write(chunk);
+  const onResize = () => connection?.resize(size().cols, size().rows);
+  stdin.setRawMode(true);
+  stdin.resume();
+  stdin.on("data", onData);
+  stdout.on("resize", onResize);
+  let lostSince: number | undefined;
+  let attempt = 0;
+  try {
+    for (;;) {
+      let error: HangarError | undefined;
+      try {
+        // Each attempt asks for a fresh token: the last one may have expired while away.
+        ({ error } = await attach());
+      } catch (cause) {
+        // The broker could not hand out a token (unreachable, or the environment is restarting).
+        error = HangarError.wrap(cause);
+        if (!session || !["backend_unavailable", "conflict"].includes(error.code)) throw error;
+        error = new HangarError("backend_unavailable", error.message);
+      }
+      if (exit) return exit.code;
+      // Gone for good: refused, the shell ended, or another client took it. Only a dropped connection is worth another try.
+      if (!session || !error || error.code !== "backend_unavailable") throw error ?? new HangarError("backend_unavailable", `the shell in ${env} closed without an exit code`);
+      if (reattached) {
+        lostSince = undefined;
+        attempt = 0;
+        reattached = false;
+      }
+      lostSince ??= Date.now();
+      const waited = Math.round((Date.now() - lostSince) / 1000);
+      if (Date.now() - lostSince > reattachMs) throw new HangarError("backend_unavailable", `could not reach ${env} again within ${Math.round(reattachMs / 60_000)} minutes, so that shell is gone; hangar shell ${env} opens a new one`);
+      ctx.err(`\r\x1b[2Khangar: connection lost; reconnecting to ${env}${waited >= 3 ? ` (${waited}s)` : ""}…`);
+      await Bun.sleep(BACKOFF_MS[Math.min(attempt++, BACKOFF_MS.length - 1)]!);
+    }
+  } finally {
+    stdin.off("data", onData);
+    stdout.off("resize", onResize);
+    stdin.setRawMode(false);
+    stdin.pause();
+  }
+}

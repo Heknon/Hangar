@@ -7,6 +7,9 @@ import * as account from "./commands/account.ts";
 import { conformance, conformanceUsage } from "./commands/conformance.ts";
 import * as envs from "./commands/env.ts";
 import { resolveCommand, resolveUsage } from "./commands/resolve.ts";
+import { run as runCommand, runUsage } from "./commands/run.ts";
+import { shell as shellCommand, shellUsage } from "./commands/shell.ts";
+import { ssh as sshCommand, sshUsage } from "./commands/ssh.ts";
 import { selectServer } from "./config.ts";
 import { renderError, UsageError, type Ctx } from "./io.ts";
 import { importBundle, importUsage, mirror, mirrorUsage } from "./supply/bundle.ts";
@@ -31,6 +34,11 @@ Environments
   delete <env>         delete an environment
   recreate <envId>     a new environment from a recently deleted one
   connect <env>        print endpoints; --ssh to open a shell, --open for a browser
+
+Work inside
+  shell <env>          a login shell in the environment; reconnects on its own
+  run <env> -- <cmd…>  run one command and exit with its code
+  ssh <env>            SSH through the gateway; ssh setup <env> adds a Host entry for VS Code and Cursor
 
   <env> is a name, owner/name for someone else's, or an envId.
 
@@ -74,6 +82,10 @@ const BROKER_COMMANDS: Record<string, { run: BrokerCommand; usage: string }> = {
   templates: { run: account.templates, usage: account.templatesUsage },
   overrides: { run: account.overrides, usage: account.overridesUsage },
   credentials: { run: account.credentials, usage: account.credentialsUsage },
+  // The control runtime's commands (phase 2b); the CLI's command tree (2c) rehomes them.
+  run: { run: runCommand, usage: runUsage },
+  shell: { run: shellCommand, usage: shellUsage },
+  ssh: { run: sshCommand, usage: sshUsage },
 };
 
 const LOCAL_COMMANDS: Record<string, { run: (argv: string[], ctx: Ctx, globals: Globals) => Promise<number>; usage: string }> = {

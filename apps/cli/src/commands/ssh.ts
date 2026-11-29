@@ -1,0 +1,212 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { ConnectResponse, HangarError, type SshEndpoint } from "@hangar/protocol";
+import { parse, positionals, splitCommand, splitDashDash } from "../args.ts";
+import type { BrokerClient } from "../broker.ts";
+import { UsageError, type Ctx } from "../io.ts";
+import { openSession, quoteWord, selfCommand } from "./control.ts";
+import { sshArgs, writeSshFiles } from "./env.ts";
+
+/** The sshd runtime's port inside every environment. */
+export const SSHD_PORT = 2222;
+
+export const sshUsage = `usage: hangar ssh <env> [--port <n>] [-- <ssh arguments…>]
+       hangar ssh setup <env> [--key <public key>] [--config <file>]
+
+SSH into the environment's sshd through Hangar's gateway, so nothing else needs to be reachable. A
+provider that gives an ssh address of its own is used directly when this machine can reach it.
+
+  setup              add a Host entry for <env> to ~/.ssh/config, for ssh, scp, VS Code and Cursor
+                     Remote-SSH, and install your public key in the environment
+  --key <file>       the public key to install (default ~/.ssh/id_ed25519.pub, id_ecdsa.pub or id_rsa.pub)
+  --config <file>    the ssh config file to write (default ~/.ssh/config)
+  --port <n>         the sshd port inside the environment (default ${SSHD_PORT}, the sshd runtime's)
+
+The environment needs an sshd: the sshd runtime, or one of its own on --port.
+`;
+
+export async function ssh(argv: string[], ctx: Ctx, client: BrokerClient): Promise<number> {
+  const { before, after } = splitDashDash(argv);
+  const { values, positionals: rest } = parse(before, { stdio: { type: "boolean" }, port: { type: "string" }, key: { type: "string" }, config: { type: "string" } }, sshUsage);
+  const port = values.port === undefined ? SSHD_PORT : Number(values.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new UsageError(`--port takes a port number, not ${values.port}`, sshUsage);
+  if (rest[0] === "setup") {
+    const [, env] = positionals(rest, ["setup", "env"], sshUsage);
+    return setup(env!, ctx, client, { port, ...(values.key ? { key: values.key } : {}), ...(values.config ? { config: values.config } : {}) });
+  }
+  const [env] = positionals(rest, ["env"], sshUsage);
+  if (values.stdio) return stdio(env!, port, client);
+  return interactive(env!, ctx, client, port, after ?? []);
+}
+
+/**
+ * The ProxyCommand: ssh's bytes on stdin and stdout, carried by the control runtime's tcp channel to sshd
+ * inside the environment. Errors go to stderr, where ssh shows them.
+ */
+async function stdio(env: string, port: number, client: BrokerClient): Promise<number> {
+  let failure: HangarError | undefined;
+  const connection = await openSession(client, env, { type: "tcp", port }, {
+    stdout: (data) => process.stdout.write(data),
+    error: (error) => (failure = error),
+  });
+  const stdin = process.stdin;
+  const onData = (chunk: Buffer) => connection.write(chunk);
+  const onEnd = () => connection.closeStdin();
+  stdin.on("data", onData);
+  stdin.once("end", onEnd);
+  await connection.closed;
+  stdin.off("data", onData);
+  stdin.off("end", onEnd);
+  stdin.pause();
+  if (failure && failure.code === "not_found" && /nothing listens/.test(failure.message)) {
+    throw new HangarError("not_found", `${failure.message}: the environment has no sshd there; add the sshd runtime to its template (customizations.hangar.runtimes), or start one and pass --port`);
+  }
+  if (failure) throw failure;
+  return 0;
+}
+
+/** What `ssh setup` and `ssh` do inside first: install the key, and say which user to log in as. */
+const PREPARE = `umask 077
+mkdir -p "$HOME/.ssh"
+key=$(cat)
+touch "$HOME/.ssh/authorized_keys"
+if [ -n "$key" ] && ! grep -qxF "$key" "$HOME/.ssh/authorized_keys"; then printf '%s\\n' "$key" >> "$HOME/.ssh/authorized_keys"; fi
+id -un 2>/dev/null || printf '%s\\n' "\${USER:-$(id -u)}"`;
+
+async function prepare(client: BrokerClient, env: string, publicKey: string): Promise<string> {
+  let out = "";
+  let err = "";
+  let code: number | undefined;
+  let failure: HangarError | undefined;
+  const connection = await openSession(client, env, { type: "run", argv: ["sh", "-c", PREPARE] }, {
+    stdout: (data) => (out += Buffer.from(data).toString()),
+    stderr: (data) => (err += Buffer.from(data).toString()),
+    exit: (exit) => (code = exit.code),
+    error: (error) => (failure = error),
+  });
+  connection.write(`${publicKey.trim()}\n`);
+  connection.closeStdin();
+  await connection.closed;
+  if (failure) throw failure;
+  if (code !== 0) throw new HangarError("internal", `installing your key in ${env} failed (exit ${code}): ${err.trim() || "no output"}`);
+  const user = out.trim().split("\n").at(-1);
+  if (!user) throw new HangarError("internal", `${env} did not say which user to log in as`);
+  return user;
+}
+
+function publicKeyFile(given: string | undefined, home: string): string {
+  if (given) {
+    if (!existsSync(given)) throw new UsageError(`no public key at ${given}`, sshUsage);
+    return given;
+  }
+  const found = ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"].map((name) => join(home, ".ssh", name)).find(existsSync);
+  if (!found) throw new HangarError("not_found", "no ssh key found in ~/.ssh; create one with ssh-keygen -t ed25519, or pass --key <public key>");
+  return found;
+}
+
+const alias = (env: string) => `hangar-${env.replaceAll("/", "-")}`;
+const START = (env: string) => `# hangar ssh setup ${env}: begin`;
+const END = (env: string) => `# hangar ssh setup ${env}: end`;
+
+/** The Host block for `env`, replacing the one an earlier setup wrote. */
+export function writeHostBlock(file: string, env: string, block: string): void {
+  const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const start = current.indexOf(START(env));
+  const end = current.indexOf(END(env));
+  const kept = start !== -1 && end > start ? `${current.slice(0, start)}${current.slice(end + END(env).length).replace(/^\n/, "")}` : current;
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  // A Host block lasts until the next Host line: ours goes first, so it cannot swallow what follows.
+  writeFileSync(file, `${block}\n${kept.replace(/^\n+/, "")}`, { mode: 0o600 });
+}
+
+export function hostBlock(options: { env: string; envId: string; user: string; identity: string; proxy: string[] }): string {
+  const { env, envId } = options;
+  return [
+    START(env),
+    `Host ${alias(env)}`,
+    `  HostName ${alias(envId)}`,
+    `  User ${options.user}`,
+    `  ProxyCommand ${options.proxy.map(quoteWord).join(" ")}`,
+    `  IdentityFile ${quoteWord(options.identity)}`,
+    `  HostKeyAlias ${alias(envId)}`,
+    `  UserKnownHostsFile ~/.ssh/hangar_known_hosts`,
+    `  StrictHostKeyChecking accept-new`,
+    `  ServerAliveInterval 30`,
+    END(env),
+    "",
+  ].join("\n");
+}
+
+async function resolveEnv(client: BrokerClient, env: string): Promise<{ envId: string; name: string }> {
+  const response = await client.fetch("GET", `/v1/environments/${encodeURIComponent(env)}`);
+  const body = (await response.json()) as { envId: string; name: string };
+  return { envId: body.envId, name: body.name };
+}
+
+function proxyFor(client: BrokerClient, envId: string, port: number): string[] {
+  const server = client.server.name;
+  return [...selfCommand(), ...(server && server !== "env" ? ["--server", server] : []), "ssh", envId, "--stdio", ...(port === SSHD_PORT ? [] : ["--port", String(port)])];
+}
+
+async function setup(env: string, ctx: Ctx, client: BrokerClient, options: { port: number; key?: string; config?: string }): Promise<number> {
+  const home = ctx.env.HOME || homedir();
+  const keyFile = publicKeyFile(options.key, home);
+  const { envId, name } = await resolveEnv(client, env);
+  const user = await prepare(client, envId, readFileSync(keyFile, "utf8"));
+  const config = options.config ?? join(home, ".ssh", "config");
+  const identity = keyFile.replace(/\.pub$/, "");
+  writeHostBlock(config, name, hostBlock({ env: name, envId, user, identity, proxy: proxyFor(client, envId, options.port) }));
+  ctx.out(`added ${alias(name)} to ${config}, logging in as ${user} with ${identity}\n`);
+  ctx.out(`next: ssh ${alias(name)}, or in VS Code or Cursor: Remote-SSH: Connect to Host… > ${alias(name)}\n`);
+  return 0;
+}
+
+/** Whether this machine reaches host:port within `ms`. */
+function reachable(host: string, port: number, ms = 2000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port });
+    const done = (ok: boolean) => (socket.destroy(), resolve(ok));
+    socket.setTimeout(ms, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
+function spawnSsh(ctx: Ctx, args: string[]): Promise<number> {
+  const command = ctx.env.HANGAR_SSH ? splitCommand(ctx.env.HANGAR_SSH) : ["ssh"];
+  return new Promise((resolve, reject) => {
+    const child = spawn(command[0]!, [...command.slice(1), ...args], { stdio: "inherit", env: ctx.env as NodeJS.ProcessEnv });
+    child.on("error", () => reject(new HangarError("not_found", `could not run ${command[0]}; install OpenSSH's client`)));
+    child.on("close", (code) => resolve(code ?? 255));
+  });
+}
+
+async function interactive(env: string, ctx: Ctx, client: BrokerClient, port: number, extra: string[]): Promise<number> {
+  // A provider's own ssh address, when this machine can reach it.
+  const { endpoints } = await client.json(ConnectResponse, "POST", `/v1/environments/${encodeURIComponent(env)}:connect`, { body: {} });
+  const direct = endpoints.find((each): each is SshEndpoint => each.kind === "ssh");
+  if (direct && (direct.jump || direct.proxyCommand || (await reachable(direct.host, direct.port)))) {
+    const dir = writeSshFiles(direct);
+    try {
+      return await spawnSsh(ctx, sshArgs(direct, dir, extra));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const home = ctx.env.HOME || homedir();
+  const keyFile = publicKeyFile(undefined, home);
+  const { envId } = await resolveEnv(client, env);
+  const user = await prepare(client, envId, readFileSync(keyFile, "utf8"));
+  return spawnSsh(ctx, [
+    "-o", `ProxyCommand=${proxyFor(client, envId, port).map(quoteWord).join(" ")}`,
+    "-o", `HostKeyAlias=${alias(envId)}`,
+    "-o", `UserKnownHostsFile=${join(home, ".ssh", "hangar_known_hosts")}`,
+    "-o", "StrictHostKeyChecking=accept-new",
+    "-i", keyFile.replace(/\.pub$/, ""),
+    `${user}@${alias(envId)}`,
+    ...extra,
+  ]);
+}

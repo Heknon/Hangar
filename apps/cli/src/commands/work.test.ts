@@ -1,0 +1,267 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo, type Server as NetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { inProcessClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { silentLogger } from "@hangar/telemetry";
+import { assertionVerifier, startControl, type ControlServer } from "../../../../packages/bundle/src/control/server.ts";
+import { GatewayFileConfig } from "../../../broker/src/config.ts";
+import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../../../broker/src/server.ts";
+import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
+import { hostBlock, writeHostBlock } from "./ssh.ts";
+
+/**
+ * hangar run, shell and ssh as a person runs them: the CLI as its own process (in a real PTY for shell),
+ * against a real broker and gateway, and for each environment the bundle's own control server.
+ */
+
+const BIN = join(import.meta.dirname, "..", "bin.ts");
+const hasSetsid = Bun.spawnSync(["setsid", "--help"]).exitCode === 0;
+const dir = mkdtempSync(join(tmpdir(), "hangar-work-"));
+const controls = new Map<string, ControlServer>();
+let broker: RunningBroker;
+let gateway: RunningGateway;
+let gatewayPort = 0;
+let envId = "";
+let envName = "";
+const memory = memoryProvider({ readyAfterMs: 0 });
+const provider = {
+  ...memory,
+  async connect(request: Parameters<typeof memory.connect>[0]) {
+    const { endpoints } = await memory.connect(request);
+    let control = controls.get(request.envId);
+    if (!control) {
+      control = startControl({
+        port: 0,
+        hostname: "127.0.0.1",
+        verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, PS1: "$ " },
+        cwd: dir,
+        shell: "/bin/sh",
+        setsid: hasSetsid ? "setsid" : undefined,
+      });
+      controls.set(request.envId, control);
+    }
+    return { endpoints: [...endpoints.filter((e) => e.runtime !== "control"), { runtime: "control", kind: "ws" as const, url: `http://127.0.0.1:${control.port}` }] };
+  },
+};
+
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const probe = createServer();
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+
+const startTheGateway = async () =>
+  startGateway(GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }), { logger: silentLogger });
+
+beforeAll(async () => {
+  gatewayPort = await freePort();
+  broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
+    db: testDb(),
+    providers: { local: inProcessClient(provider) },
+    policy: testPolicy({ running: 10, total: 10 }),
+    templates: testTemplates(),
+    reaper: false,
+    logger: silentLogger,
+  });
+  gateway = await startTheGateway();
+  const created = await broker.broker.create(principal("alice"), { name: "work-env", runtimes: ["echo"] });
+  envId = created.envId;
+  envName = created.name;
+});
+
+afterAll(async () => {
+  for (const control of controls.values()) await control.stop();
+  await gateway.close();
+  await broker.close();
+});
+
+const cliEnv = () => ({ ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HOME: dir, HANGAR_CONFIG: join(dir, "config.json") });
+
+/** The CLI as a process of its own, with pipes. */
+function hangar(args: string[], options: { stdin?: string; signalAfterMs?: number } = {}) {
+  return new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+    const child = spawn(process.execPath, [BIN, ...args], { env: cliEnv(), stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    child.stderr.on("data", (chunk) => (err += chunk));
+    if (options.stdin !== undefined) child.stdin.end(options.stdin);
+    if (options.signalAfterMs !== undefined) setTimeout(() => child.kill("SIGINT"), options.signalAfterMs);
+    child.on("close", (code) => resolve({ code, out, err }));
+  });
+}
+
+/** The CLI in a real terminal, as a person runs hangar shell. */
+function terminal(args: string[]) {
+  let output = "";
+  const decoder = new TextDecoder();
+  const pty = new Bun.Terminal({ cols: 90, rows: 30, data: (_t, data) => (output += decoder.decode(data)) });
+  // Through setsid -c, so the PTY is the CLI's controlling terminal and a resize reaches it as SIGWINCH, as in a real terminal.
+  const proc = Bun.spawn([...(hasSetsid ? ["setsid", "-c"] : []), process.execPath, BIN, ...args], { terminal: pty, env: cliEnv() });
+  return {
+    pty,
+    proc,
+    seen: () => output,
+    async until(pattern: RegExp, what: string, ms = 15_000) {
+      const deadline = Date.now() + ms;
+      while (!pattern.test(output)) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; got ${JSON.stringify(output.slice(-600))}`);
+        await Bun.sleep(25);
+      }
+    },
+  };
+}
+
+describe("hangar run", () => {
+  it("streams stdout and stderr apart and exits with the command's own code", async () => {
+    const result = await hangar(["run", envName, "--", "sh", "-c", "echo out; echo err >&2; exit 5"]);
+    expect(result).toEqual({ code: 5, out: "out\n", err: "err\n" });
+  });
+
+  it("feeds piped input to the command, with the directory and variables asked for", async () => {
+    writeFileSync(join(dir, "marker"), "");
+    const result = await hangar(["run", envId, "--cwd", ".", "--env", "GREETING=hi there", "--", "sh", "-c", 'tr a-z A-Z; echo "$GREETING"; ls marker'], { stdin: "piped in\n" });
+    expect(result).toMatchObject({ code: 0, out: "PIPED IN\nhi there\nmarker\n" });
+  });
+
+  it("sends Ctrl-C to the command, and stops one at its timeout", async () => {
+    const interrupted = await hangar(["run", envName, "--", "sleep", "30"], { signalAfterMs: 1500 });
+    expect(interrupted.code).toBe(130);
+    const timed = await hangar(["run", envName, "--timeout", "1s", "--", "sleep", "30"]);
+    expect(timed.code).toBe(143);
+    expect(timed.err).toContain("ran past its timeout (1s)");
+  }, 30_000);
+
+  it("prints the same lines as the API with --json, and says what is missing", async () => {
+    const result = await hangar(["run", envName, "--json", "--", "sh", "-c", "printf hi; exit 2"]);
+    const lines = result.out.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines).toEqual([{ channel: "stdout", data: Buffer.from("hi").toString("base64") }, { channel: "exit", code: 2 }]);
+    expect(result.code).toBe(2);
+    const missing = await hangar(["run", envName]);
+    expect(missing.err).toContain("missing the command: put it after --");
+    const nowhere = await hangar(["run", "no-such-env", "--", "true"]);
+    expect(nowhere.err).toContain("environment no-such-env not found");
+  });
+});
+
+describe("hangar shell", () => {
+  it("opens a login shell on a terminal of the window's size, follows a resize, and exits with the shell's code", async () => {
+    const t = terminal(["shell", envName]);
+    await t.until(/[$#] $/, "the prompt");
+    t.pty.write("stty size; tty\r");
+    await t.until(/30 90[\s\S]*\/dev\/pts\//, "the window's size");
+    t.pty.resize(120, 40);
+    // SIGWINCH reaches the CLI, which tells the environment.
+    await Bun.sleep(300);
+    t.pty.write("stty size\r");
+    await t.until(/40 120/, "the new size");
+    t.pty.write("exit 4\r");
+    expect(await t.proc.exited).toBe(4);
+    t.pty.close();
+  }, 30_000);
+
+  it.skipIf(!hasSetsid)("passes Ctrl-C to the foreground job and keeps job control", async () => {
+    const t = terminal(["shell", envName]);
+    await t.until(/[$#] $/, "the prompt");
+    t.pty.write("sleep 30; echo slept\r");
+    await Bun.sleep(500);
+    t.pty.write("\x03");
+    t.pty.write("echo alive-$((40+2))\r");
+    await t.until(/alive-42/, "the shell after Ctrl-C", 5000);
+    t.pty.write("sleep 30 &\rjobs\r");
+    await t.until(/\[1\]\s*\+?\s*Running/, "a background job");
+    t.pty.write("kill %1; exit\r");
+    expect(await t.proc.exited).toBe(0);
+    expect(t.seen()).not.toMatch(/\nslept/);
+    t.pty.close();
+  }, 30_000);
+
+  it("survives the gateway going away: it reconnects to the same shell and shows what it missed", async () => {
+    const t = terminal(["shell", envName]);
+    await t.until(/[$#] $/, "the prompt");
+    t.pty.write("echo pid=$$\r");
+    await t.until(/pid=\d+/, "the shell's pid");
+    const pid = /pid=(\d+)/.exec(t.seen())![1];
+    t.pty.write("sleep 2; echo missed-$((6*7))\r");
+    await Bun.sleep(300);
+    await gateway.close();
+    await t.until(/connection lost; reconnecting/, "the CLI noticing");
+    await Bun.sleep(2500);
+    gateway = await startTheGateway();
+    await t.until(/reconnected to/, "the reconnect");
+    await t.until(/missed-42/, "the output from while it was away");
+    t.pty.write("echo pid=$$\r");
+    await t.until(new RegExp(`pid=${pid}[\\s\\S]*pid=${pid}`), "the same shell");
+    t.pty.write("exit\r");
+    expect(await t.proc.exited).toBe(0);
+    t.pty.close();
+  }, 40_000);
+
+  it("refuses to start without a terminal and names the command for that", async () => {
+    const result = await hangar(["shell", envName]);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(`hangar shell needs a terminal; to run one command, use hangar run ${envName} -- <command…>`);
+  });
+});
+
+describe("hangar ssh", () => {
+  let echo: NetServer;
+  let echoPort = 0;
+  beforeAll(async () => {
+    echo = createServer((socket) => socket.on("data", (chunk) => socket.write(Buffer.from(String(chunk).toUpperCase()))));
+    await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+    echoPort = (echo.address() as AddressInfo).port;
+  });
+  afterAll(() => echo.close());
+
+  it("--stdio carries bytes both ways to a port inside the environment, as ssh's ProxyCommand", async () => {
+    const result = await hangar(["ssh", envName, "--stdio", "--port", String(echoPort)], { stdin: "ssh-2.0-hello\n" });
+    expect(result).toMatchObject({ code: 0, out: "SSH-2.0-HELLO\n" });
+  });
+
+  it("--stdio says when no sshd listens, and what to do", async () => {
+    const closed = await freePort();
+    const result = await hangar(["ssh", envName, "--stdio", "--port", String(closed)], { stdin: "" });
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(`nothing listens on port ${closed} inside the environment: the environment has no sshd there; add the sshd runtime`);
+  });
+
+  it("setup installs the key in the environment and writes a Host block that replaces its earlier one", async () => {
+    const config = join(dir, "ssh_config");
+    writeFileSync(config, "Host other\n  User someone\n");
+    const key = join(dir, "id_test.pub");
+    writeFileSync(key, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHangarTestKeyHangarTestKeyHangarTestKey0 test@laptop\n");
+    for (let i = 0; i < 2; i++) {
+      const result = await hangar(["ssh", "setup", envName, "--key", key, "--config", config]);
+      expect(result.code).toBe(0);
+      expect(result.out).toContain(`added hangar-${envName} to ${config}`);
+      expect(result.out).toContain(`next: ssh hangar-${envName}`);
+    }
+    const text = readFileSync(config, "utf8");
+    expect(text.match(/^Host hangar-/gm)).toHaveLength(1);
+    expect(text).toContain("Host other\n  User someone\n");
+    expect(text).toContain(`  HostName hangar-${envId}\n`);
+    expect(text).toMatch(new RegExp(`  ProxyCommand \\S+ \\S*bin\\.ts ssh ${envId} --stdio\\n`));
+    expect(text).toContain(`  IdentityFile ${join(dir, "id_test")}\n`);
+    const authorized = readFileSync(join(dir, ".ssh", "authorized_keys"), "utf8");
+    expect(authorized.match(/test@laptop/g)).toHaveLength(1);
+  });
+
+  it("writes blocks for two environments side by side", () => {
+    const config = join(dir, "two_config");
+    writeHostBlock(config, "a", hostBlock({ env: "a", envId: "env-a", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-a", "--stdio"] }));
+    writeHostBlock(config, "b", hostBlock({ env: "b", envId: "env-b", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-b", "--stdio"] }));
+    writeHostBlock(config, "a", hostBlock({ env: "a", envId: "env-a", user: "root", identity: "/k", proxy: ["hangar", "ssh", "env-a", "--stdio"] }));
+    const text = readFileSync(config, "utf8");
+    expect(text.match(/^Host /gm)).toHaveLength(2);
+    expect(text).toContain("Host hangar-a\n  HostName hangar-env-a\n  User root\n");
+  });
+});
