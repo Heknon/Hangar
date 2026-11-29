@@ -1,5 +1,5 @@
 /**
- * `pnpm --filter @hangar/web dev:mock`: the mock broker plus Vite, proxying the API to it.
+ * `bun run --filter @hangar/web dev:mock`: the mock broker plus Vite, proxying the API to it.
  * Open the printed URL and sign in as alice / hangar.
  */
 import { createServer } from "vite";

@@ -1,6 +1,6 @@
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, mock, spyOn } from "bun:test";
 import { Button, OverflowMenu, useKeepFocus } from "./ui.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,7 +15,7 @@ const mount = async (element: React.ReactElement) => {
 
 describe("focus while controls are busy or replaced", () => {
   it("keeps a busy button focusable and deaf to clicks, instead of disabling it", async () => {
-    const click = vi.fn();
+    const click = mock();
     function Busy() {
       const [busy, setBusy] = useState(false);
       return (
@@ -68,7 +68,7 @@ describe("focus while controls are busy or replaced", () => {
     const button = host.querySelector<HTMLButtonElement>('button[aria-label="Pause my-app"]')!;
     // Opened from the right half, it grows leftwards; the menu is wider than the room it has there.
     button.getBoundingClientRect = () => ({ left: 200, right: 260, top: 100, bottom: 130, width: 60, height: 30, x: 200, y: 100, toJSON: () => ({}) }) as DOMRect;
-    const measure = vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLDivElement) {
+    const measure = spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLDivElement) {
       const left = this.style.left === "8px" ? 8 : -45;
       return { left, right: left + 320, top: 134, bottom: 200, width: 320, height: 66, x: left, y: 134, toJSON: () => ({}) } as DOMRect;
     });

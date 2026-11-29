@@ -4,7 +4,7 @@
  * with realistic data, and uses the real resolver and policy checks from @hangar/core for
  * `POST /v1/specs:preview`, so builder errors look exactly like the broker's.
  *
- *   node apps/web/dev/mock-broker.ts            # listens on 127.0.0.1:8787 (MOCK_BROKER_PORT)
+ *   bun apps/web/dev/mock-broker.ts             # listens on 127.0.0.1:8787 (MOCK_BROKER_PORT)
  *
  * Sign in as alice / hangar. Username `ldap-down` simulates an unreachable LDAP server; five bad
  * passwords in a minute trigger the rate limit.

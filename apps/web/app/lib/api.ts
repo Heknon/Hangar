@@ -73,7 +73,8 @@ export function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-type Fetch = typeof fetch;
+/** fetch's call signature only: runtimes add statics of their own (Bun's fetch.preconnect) that a stand-in need not have. */
+export type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export interface ClientOptions {
   fetch?: Fetch;

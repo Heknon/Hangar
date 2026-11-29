@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, mock } from "bun:test";
 import type { SpecCheckResponse } from "@hangar/protocol";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -9,16 +9,17 @@ const verdicts: Record<string, Record<string, boolean>> = { default: { local: tr
 let failChecks = false;
 /** What the next create answers with. */
 let createError = (ApiError: typeof import("../lib/api.ts").ApiError): Error => new ApiError("conflict", "you already have an environment named my-app", { status: 409, path: "name" });
-const check = vi.fn(async ({ template }: { template: string }): Promise<SpecCheckResponse> => {
+const check = mock(async ({ template }: { template: string }): Promise<SpecCheckResponse> => {
   if (failChecks) throw new Error("broker down");
   return {
     providers: Object.entries(verdicts[template]!).map(([provider, ok]) => ({ provider, ok, unsupported: ok ? [] : [{ field: "customizations.hangar.arch", reason: "local runs amd64 only" }] })),
     notes: [],
   } as unknown as SpecCheckResponse;
 });
-vi.mock("../lib/shared.ts", () => ({ getHello: async () => ({ runtimes: [{ name: "t3-server", kind: "ws", version: "1" }] }) }));
-vi.mock("../lib/api.ts", async (actual) => {
-  const real = await actual<typeof import("../lib/api.ts")>();
+mock.module("../lib/shared.ts", () => ({ getHello: async () => ({ runtimes: [{ name: "t3-server", kind: "ws", version: "1" }] }) }));
+const realApi = { ...(await import("../lib/api.ts")) };
+mock.module("../lib/api.ts", () => {
+  const real = realApi;
   const shared = (name: string) => ({ ref: name, name, scope: "shared", description: "" });
   return {
     ...real,
@@ -72,7 +73,7 @@ describe("the new environment form and the spec check", () => {
     await act(async () => use.click());
     await settle();
     expect(providerSelect!.value).toBe("us-arm");
-    expect(host.ownerDocument.activeElement).toBe(providerSelect);
+    expect(host.ownerDocument.activeElement).toBe(providerSelect!);
 
     // A check that fails says so quietly, and the last template's verdict is gone; where the provider runs,
     // from the provider list, stays where it was.
@@ -113,7 +114,7 @@ describe("the new environment form and the spec check", () => {
 
   it("announces an error that belongs to no field, and scrolls it into view", async () => {
     createError = (ApiError) => new ApiError("quota_exceeded", "you already have 10 of 10 environments", { status: 429 });
-    const scrolled = vi.fn();
+    const scrolled = mock();
     Element.prototype.scrollIntoView = scrolled;
     const host = document.createElement("div");
     document.body.append(host);

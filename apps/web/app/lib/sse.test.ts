@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
+import type { Fetch } from "./api.ts";
 import { createSseParser, readSse, watchEnvironment, type SseMessage } from "./sse.ts";
 
 function collect(chunks: string[]) {
@@ -75,18 +76,18 @@ function streamResponse(parts: string[], init: ResponseInit = { status: 200 }) {
 describe("readSse / watchEnvironment", () => {
   it("sends the bearer token and parses a fetched stream", async () => {
     let auth: string | null = null;
-    const fetchImpl: typeof fetch = async (_url, init) => {
+    const fetchImpl: Fetch = async (_url, init) => {
       auth = new Headers(init?.headers).get("authorization");
       return streamResponse([`event: status\nda`, `ta: 1\n\n`]);
     };
     const seen: string[] = [];
     await readSse("/x", { signal: new AbortController().signal, token: "tok", fetch: fetchImpl, onMessage: (m) => seen.push(m.data) });
-    expect(auth).toBe("Bearer tok");
+    expect(auth as string | null).toBe("Bearer tok");
     expect(seen).toEqual(["1"]);
   });
 
   it("follows an environment until it is deleted", async () => {
-    const fetchImpl: typeof fetch = async () =>
+    const fetchImpl: Fetch = async () =>
       streamResponse([`event: status\ndata: ${JSON.stringify(env("pausing"))}\n\n`, `event: status\ndata: ${JSON.stringify(env("deleted"))}\n\n`]);
     const states: string[] = [];
     await new Promise<void>((resolve) => {
@@ -101,7 +102,7 @@ describe("readSse / watchEnvironment", () => {
 
   it("stops on not_found instead of reconnecting forever", async () => {
     let calls = 0;
-    const fetchImpl: typeof fetch = async () => {
+    const fetchImpl: Fetch = async () => {
       calls++;
       return new Response(JSON.stringify({ error: { code: "not_found", message: "gone", retryable: false } }), { status: 404 });
     };

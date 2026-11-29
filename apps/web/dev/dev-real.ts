@@ -1,5 +1,5 @@
 /**
- * `pnpm --filter @hangar/web dev:real`: the real broker (embedded Postgres, the memory provider, and with
+ * `bun run --filter @hangar/web dev:real`: the real broker (embedded Postgres, the memory provider, and with
  * HANGAR_DEV_KUBECONFIG a real cluster too) behind Vite, seeded with environments, zones, apps, approvals
  * and snapshots. Sign in as alice, bob (an approver) or root (admin); the password is `hangar`.
  */
