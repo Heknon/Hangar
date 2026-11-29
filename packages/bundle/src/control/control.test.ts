@@ -451,6 +451,15 @@ describe("context", () => {
     await seen.closed;
     expect(seen.stdout).toBe("after\n");
   });
+
+  it("keeps the newest name when pushes arrive out of order", async () => {
+    const push = async (name: string, version: number) => (await open({ type: "context", name, version }, await token({ control: "context" }))).closed;
+    await push("fifth", 5);
+    await push("third", 3);
+    expect(readFileSync(join(dir, "state", "name"), "utf8")).toBe("fifth\n");
+    await push("sixth", 6);
+    expect(readFileSync(join(dir, "state", "name"), "utf8")).toBe("sixth\n");
+  });
 });
 
 describe("pieces", () => {

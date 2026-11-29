@@ -782,7 +782,9 @@ export class Broker {
       if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can rename ${ref}`);
       if (name !== row.name) {
         await this.store.rename(row.envId, name);
-        await this.#pushName(row, name);
+        // What the row says after the rename (another may have come between), and how many renames it has had.
+        const renamed = (await this.store.getEnv(row.envId)) ?? row;
+        await this.#pushName(renamed, renamed.name, renamed.formerNames?.length ?? 0);
       }
       return this.#view((await this.store.getEnv(row.envId))!);
     });
@@ -793,7 +795,7 @@ export class Broker {
    * commands started after it; one that is not running (or does not answer within 5 s) gets it at its next
    * start, with the rest of its context.
    */
-  async #pushName(row: EnvRow, name: string): Promise<void> {
+  async #pushName(row: EnvRow, name: string, version: number): Promise<void> {
     if (!ACTIVE.has(row.state) || row.pause?.archived) return;
     try {
       const access = await this.#controlAccess(row, "system", "context");
@@ -802,7 +804,7 @@ export class Broker {
         const connection = openControl({
           url: access.url,
           token: access.token,
-          open: { type: "context", name },
+          open: { type: "context", name, version },
           handlers: { exit: () => (clearTimeout(timer), resolve()), error: (error) => (clearTimeout(timer), reject(error)) },
         });
       });

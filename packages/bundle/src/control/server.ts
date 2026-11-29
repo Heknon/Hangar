@@ -498,7 +498,14 @@ export function startControl(options: ControlOptions) {
     if (ws.data.caller.scope !== "context") return void refuse(ws, "forbidden", "only the broker sets the environment's name", CONTROL_CLOSE.refused);
     if (options.stateDir) {
       mkdirSync(options.stateDir, { recursive: true });
-      writeFileSync(join(options.stateDir, "name"), `${open.name}\n`);
+      // Pushes can arrive out of order (two renames close together): one older than the last is ignored.
+      const versionFile = join(options.stateDir, "version");
+      const have = existsSync(versionFile) ? Number(readFileSync(versionFile, "utf8")) : -1;
+      const version = open.version ?? 0;
+      if (version >= have) {
+        writeFileSync(join(options.stateDir, "name"), `${open.name}\n`);
+        writeFileSync(versionFile, `${version}\n`);
+      }
     }
     message(ws, { type: "opened" });
     finish(ws, { code: 0 });

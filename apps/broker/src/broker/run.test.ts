@@ -227,6 +227,16 @@ describe("rename, drift and gone environments", () => {
     expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("ready");
   });
 
+  it("ends on the last name when renames race", async () => {
+    const envId = await create();
+    await broker.broker.connect(alice, envId, { runtime: "control" });
+    for (let round = 0; round < 5; round++) {
+      await Promise.all(Array.from({ length: 6 }, (_, i) => broker.broker.rename(alice, envId, { name: `race-${round}-${i}` }).catch(() => undefined)));
+      const { name } = await broker.broker.get(alice, envId);
+      expect(readFileSync(join(dir, envId, "name"), "utf8")).toBe(`${name}\n`);
+    }
+  });
+
   for (const fault of ["status", "pause"] as const) {
     it(`keeps checking a drifted environment after its provider's ${fault} failed, with backoff, until a healthy pass pauses it`, async () => {
       const envId = await create();
