@@ -98,6 +98,36 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
     expect(results.filter((r) => !r.ok)).toEqual([]);
   }, 600_000);
 
+  it("starts control alone restricted, as uid 1000, and skips sshd with the reason", async () => {
+    const restricted = inProcessClient(kubernetesProvider({ config: { ...config, restricted: true, runAsUser: 1000 }, client: kube }));
+    expect((await restricted.call("capabilities", {})).root).toBe(false);
+    const created = await Promise.all(
+      [[], [{ name: "sshd" }]].map((runtimes, i) => restricted.call("create", { requestId: `control-only-${i}-${Date.now()}`, owner: "e2e", spec: spec(undefined, false), specHash: "h", runtimes })),
+    );
+    try {
+      const ready = await Promise.all(
+        created.map(async ({ envId }) => {
+          for (let i = 0; i < 150; i++) {
+            const status = await restricted.call("status", { envId });
+            if (status.state === "ready" || status.state === "failed") return status;
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+          throw new Error(`${envId} did not become ready`);
+        }),
+      );
+      const [bare, withSshd] = ready;
+      expect(bare).toMatchObject({ state: "ready", running: [{ name: "control", kind: "ws", healthy: true }] });
+      expect(bare!.skipped).toBeUndefined();
+      expect(withSshd).toMatchObject({ state: "ready", running: [{ name: "control", healthy: true }], skipped: [{ name: "sshd", reason: "it needs root, and this environment's entrypoint runs as uid 1000" }] });
+      // The provider gives the gateway control's endpoint (the broker's connect lists none of it).
+      expect((await restricted.call("connect", { envId: created[0]!.envId })).endpoints.map((e) => e.runtime)).toEqual(["control"]);
+      const uid = await kube.exec(namespace, `hangar-${created[0]!.envId}`, "workspace", ["/bin/sh", "-c", "id -u"]);
+      expect(uid.stdout.trim()).toBe("1000");
+    } finally {
+      await Promise.all(created.map(({ envId }) => restricted.call("delete", { envId }).catch(() => undefined)));
+    }
+  }, 600_000);
+
   /** A namespace the provider is admin of (and nothing else), shared with a team's own objects. */
   const fixed = process.env.HANGAR_K8S_REAL_FIXED_NAMESPACE;
   it.if(!!fixed)("zones: apps deployed through Hangar, read-and-debug credentials, and release removes exactly the apps", async () => {
