@@ -67,8 +67,25 @@ describe("hangar spec --offline", () => {
 
 describe("server start's providers", () => {
   it("gives --local's provider only what docker needs of the shell's environment", () => {
-    const shell = { PATH: "/bin", HOME: "/home/a", DOCKER_HOST: "unix:///x.sock", OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel", HANGAR_TOKEN: "hgt_x", AWS_SECRET_ACCESS_KEY: "k", GITHUB_TOKEN: "g", HANGAR_LOG_LEVEL: "debug" };
-    expect(providerEnv(shell)).toEqual({ PATH: "/bin", HOME: "/home/a", DOCKER_HOST: "unix:///x.sock", OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel", HANGAR_LOG_LEVEL: "debug" });
+    const kept = {
+      PATH: "/bin",
+      HOME: "/home/a",
+      DOCKER_HOST: "unix:///x.sock",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel",
+      HANGAR_LOG_LEVEL: "debug",
+      HANGAR_DOCKER_BIN: "podman",
+      HANGAR_DOCKER_PUBLISH_HOST: "0.0.0.0",
+      HANGAR_DOCKER_ALLOW_RUN_ARGS: "--shm-size",
+      HANGAR_DOCKER_PULL_POLICY: "always",
+      HTTPS_PROXY: "http://proxy:3128",
+      http_proxy: "http://proxy:3128",
+      NO_PROXY: "localhost",
+      no_proxy: "localhost",
+      SSL_CERT_FILE: "/etc/ssl/ca.pem",
+      NODE_EXTRA_CA_CERTS: "/etc/ssl/ca.pem",
+    };
+    const dropped = { HANGAR_TOKEN: "hgt_x", HANGAR_DOCKER_TOKEN: "t", AWS_SECRET_ACCESS_KEY: "k", GITHUB_TOKEN: "g", HANGAR_DOCKER_BUNDLE_IMAGE: "x:1", HANGAR_DOCKER_NAME_PREFIX: "p", HANGAR_DOCKER_NETWORKS: "{}", NO_PROXY_LIST: "x" };
+    expect(providerEnv({ ...kept, ...dropped })).toEqual(kept);
   });
 
   it("runs a provider whose cli is hangar as this same binary", () => {

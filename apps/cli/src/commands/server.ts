@@ -158,10 +158,17 @@ function portFree(port: number): Promise<boolean> {
 }
 
 /** What the provider child gets of this shell's environment: what docker needs, and nothing else (no tokens, no cloud keys). */
-const PROVIDER_ENV = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR", "XDG_RUNTIME_DIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "HANGAR_LOG_LEVEL"];
+const PROVIDER_ENV = new Set([
+  "PATH", "HOME", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR", "XDG_RUNTIME_DIR",
+  "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "HANGAR_LOG_LEVEL",
+  // A proxy and the CAs that trust it, as the docker CLI and the daemon's clients read them, in either case.
+  "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+]);
+/** The docker provider's own settings (Podman's bin, the publish host, allowed runArgs, the pull policy); never its token, nor what --local sets itself (the bundle, the name prefix, the networks). */
+const DOCKER_SETTING = /^HANGAR_DOCKER_(?!TOKEN$|BUNDLE_|NAME_PREFIX$|NETWORKS$)[A-Z_]+$/;
 export function providerEnv(env: Record<string, string | undefined>): Record<string, string> {
-  const kept = Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined && (PROVIDER_ENV.includes(entry[0]) || entry[0].startsWith("OTEL_EXPORTER_OTLP_")));
-  return Object.fromEntries(kept);
+  const allowed = (name: string) => PROVIDER_ENV.has(name) || PROVIDER_ENV.has(name.toUpperCase()) && /proxy$/i.test(name) || name.startsWith("OTEL_EXPORTER_OTLP_") || DOCKER_SETTING.test(name);
+  return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined && allowed(entry[0])));
 }
 
 /** One `--local` per data directory: a pid file, honoured while that process lives. */
