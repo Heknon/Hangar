@@ -90,18 +90,35 @@ const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
 export const PLATFORMS = ["linux-x64", "linux-arm64"] as const;
 
 /**
- * lib/hangar: runs the bundle's program for this machine with the given command. It needs only a shell:
+ * Variables an image sets for its own Node and Bun, which Bun reads when Hangar's program starts (a preload, or
+ * BUN_BE_BUN turning it into Bun itself). lib/hangar moves each to HANGAR_IMAGE_<name> before it starts the
+ * program, and the program puts them back for what it runs (src/image-env.ts).
+ */
+export const RUNTIME_VARIABLES = ["BUN_OPTIONS", "BUN_BE_BUN", "NODE_OPTIONS"] as const;
+
+/**
+ * lib/hangar: runs the bundle's program for this machine with the given command. It needs only a shell and glibc:
  * no Node or Bun in the image.
  */
-const LAUNCHER = `#!/bin/sh
+export const LAUNCHER = `#!/bin/sh
 HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
 export HANGAR_HOME
 case $(uname -m) in
-  x86_64 | amd64) arch=x64 ;;
-  aarch64 | arm64) arch=arm64 ;;
+  x86_64 | amd64) arch=x64 loader=/lib64/ld-linux-x86-64.so.2 ;;
+  aarch64 | arm64) arch=arm64 loader=/lib/ld-linux-aarch64.so.1 ;;
   *) echo "hangar: the bundle has no program for this machine ($(uname -m)); it has linux x64 and arm64" >&2; exit 126 ;;
 esac
-exec "$HANGAR_HOME/platform/linux-$arch/hangar" "$@"
+program="$HANGAR_HOME/platform/linux-$arch/hangar"
+if [ ! -x "$program" ]; then
+  echo "hangar: this bundle has no program for linux-$arch (it has: $(ls "$HANGAR_HOME/platform" 2>/dev/null | tr '\\n' ' '))" >&2
+  exit 126
+fi
+if [ ! -e "$loader" ]; then
+  echo "hangar: this image has no glibc ($loader is missing; musl, as on Alpine?). The bundle needs glibc 2.17 or later" >&2
+  exit 126
+fi
+${RUNTIME_VARIABLES.map((name) => `if [ -n "\${${name}+x}" ]; then HANGAR_IMAGE_${name}=$${name}; export HANGAR_IMAGE_${name}; unset ${name}; fi`).join("\n")}
+exec "$program" "$@"
 `;
 
 /** A bin/ command that runs the program's `command`, resolving its bundle from its own location (on PATH, under sudo, from /usr/local/sbin). */

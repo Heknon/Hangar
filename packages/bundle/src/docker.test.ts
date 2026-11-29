@@ -165,6 +165,19 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     rmSync(bundleOut, { recursive: true, force: true });
   });
 
+  it("boots whatever the image sets for its own Bun and Node, hands those back to hooks, and refuses an image without glibc", async () => {
+    // A preload that would stop boot, and BUN_BE_BUN, which would turn init into Bun itself.
+    const image = ["-e", "BUN_OPTIONS=--preload /nonexistent/preload.ts", "-e", "BUN_BE_BUN=1", "-e", "NODE_OPTIONS=--max-old-space-size=300"];
+    const name = runContainer(`${prefix}-image-env`, image);
+    writeInputs(name, { ...inputs, spec: { ...inputs.spec, postStartCommand: 'printf "%s|%s|%s|%s" "$BUN_OPTIONS" "$BUN_BE_BUN" "$NODE_OPTIONS" "${HANGAR_IMAGE_BUN_OPTIONS-none}" > ~/image-env' } });
+    const report = await waitForReport(name);
+    expect(report.state, JSON.stringify(report)).toBe("ready");
+    expect(docker(["exec", name, "cat", "/home/dev/image-env"])).toBe("--preload /nonexistent/preload.ts|1|--max-old-space-size=300|none");
+
+    const alpine = spawnSync("docker", ["run", "--rm", "-v", `${bundleRoot}:/opt/hangar:ro`, "mirror.gcr.io/library/alpine:3.20", "/opt/hangar/bin/hangar-zone", "help"], { encoding: "utf8" });
+    expect([alpine.status, alpine.stderr]).toEqual([126, expect.stringMatching(/this image has no glibc \(\/lib(64)?\/ld-linux/)]);
+  }, 120_000);
+
   it("bootstraps, serves the echo runtime, stops fast and skips postCreate on restart", async () => {
     const name = runContainer(`${prefix}-echo`);
     writeInputs(name, inputs);

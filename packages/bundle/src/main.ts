@@ -4,6 +4,10 @@
  * command: `init` (hangar-init), `pkg` (hangar-pkg), `zone` (hangar-zone), and `echo-server` (the echo runtime).
  * Each command's module is loaded only when it runs: init starts on import.
  */
+import { restoreImageEnv } from "./image-env.ts";
+
+// Bun has read its own variables by now; what the program starts gets the image's back.
+restoreImageEnv(process.env);
 const [command, ...args] = process.argv.slice(2);
 const USAGE = "usage: hangar init | pkg <command> | zone <command> | echo-server";
 
