@@ -1177,6 +1177,19 @@ Deferred, not scheduled: the `gcp` and `azure` providers with their modules, `he
 `digitalocean`, `fly` and `boat`, and the GCS and Azure Blob snapshot adapters. Their designs above
 stay, so nothing built now closes them off.
 
+## Known follow-ups
+
+Found in review, not blocking, each owned by the phase named:
+
+- Phase 2b: a lost lease after the provider acted leaves the row out of step (a resume that ran
+  while the row still says paused). Recovery or the reaper treats "desired paused, provider active,
+  no lease held" as drift and pauses again. Rename pushed live into running environments.
+- Phase 2b: an environment observed gone keeps its environment credential; clear it as
+  `markDeleted` does, or document it.
+- Phase 4: a per-row lifecycle generation for conditional observation writes (the ABA case);
+  `assertLeaseHeld` keyed by envId; reaper and recovery counters under several brokers; audit
+  retention; the standalone gateway's `telemetry.hashKey`.
+
 ## Open questions
 
 None right now. Billing questions are in billing.md.
