@@ -32,6 +32,8 @@ import { Ring } from "./ring.ts";
 export interface ControlLimits {
   /** Shells open at once, attached or waiting for their client to come back. */
   shells: number;
+  /** What one user (the assertion's sub) may hold of each, so one user cannot take every slot. */
+  perUser: { shells: number; runs: number; tcp: number };
   runs: number;
   tcp: number;
   /** Connections that have not yet said what they open. */
@@ -50,6 +52,7 @@ export interface ControlLimits {
 
 export const DEFAULT_LIMITS: ControlLimits = {
   shells: 16,
+  perUser: { shells: 8, runs: 16, tcp: 32 },
   runs: 32,
   tcp: 64,
   pending: 32,
@@ -127,6 +130,8 @@ type Ws = ServerWebSocket<SocketData>;
 
 interface Session {
   kind: "run" | "shell" | "tcp" | "context";
+  /** The user who opened it (the assertion's sub). */
+  owner: string;
   frame(ws: Ws, channel: string, payload: Uint8Array): void;
   drain(ws: Ws): void;
   closed(ws: Ws): void;
@@ -185,11 +190,12 @@ export function startControl(options: ControlOptions) {
     for (let at = 0; at < data.length; at += CONTROL_MAX_FRAME - 1) ws.send(encodeFrame(channel, data.subarray(at, at + CONTROL_MAX_FRAME - 1)));
     return ws.getBufferedAmount() < limits.highWaterBytes;
   };
-  const count = (kind: Session["kind"]) => [...live].filter((session) => session.kind === kind).length;
+  const count = (kind: Session["kind"], owner?: string) => [...live].filter((session) => session.kind === kind && (owner === undefined || session.owner === owner)).length;
 
   // ---- run: one command, no terminal ----
   const run = (ws: Ws, open: ControlRun): Session | undefined => {
     if (count("run") >= limits.runs) return void refuse(ws, "quota_exceeded", `this environment already runs ${limits.runs} commands`, CONTROL_CLOSE.limit);
+    if (count("run", ws.data.caller.sub) >= limits.perUser.runs) return void refuse(ws, "quota_exceeded", `you already run ${limits.perUser.runs} commands in this environment`, CONTROL_CLOSE.limit);
     const cwd = open.cwd ? (isAbsolute(open.cwd) ? open.cwd : resolve(options.cwd, open.cwd)) : options.cwd;
     if (!isDirectory(cwd)) return void refuse(ws, "invalid_spec", `the working directory ${open.cwd} does not exist in the environment`);
     let child: ChildProcess;
@@ -239,6 +245,7 @@ export function startControl(options: ControlOptions) {
     });
     const session: Session = {
       kind: "run",
+      owner: ws.data.caller.sub,
       frame(socket, channel, payload) {
         if (channel === "stdin") {
           if (!child.stdin || child.stdin.destroyed) return;
@@ -427,6 +434,7 @@ export function startControl(options: ControlOptions) {
       return existing;
     }
     if (shells.size >= limits.shells) return void refuse(ws, "quota_exceeded", `this environment already has ${limits.shells} shells open; close one first`, CONTROL_CLOSE.limit);
+    if (count("shell", ws.data.caller.sub) >= limits.perUser.shells) return void refuse(ws, "quota_exceeded", `you already have ${limits.perUser.shells} shells open in this environment; close one first`, CONTROL_CLOSE.limit);
     const session = new ShellSession(ws.data.caller.sub, open);
     shells.set(session.id, session);
     session.attach(ws, open);
@@ -436,6 +444,7 @@ export function startControl(options: ControlOptions) {
   // ---- tcp: bytes to and from a port inside the environment ----
   const tcp = (ws: Ws, open: ControlTcp): Session | undefined => {
     if (count("tcp") >= limits.tcp) return void refuse(ws, "quota_exceeded", `this environment already has ${limits.tcp} tcp channels open`, CONTROL_CLOSE.limit);
+    if (count("tcp", ws.data.caller.sub) >= limits.perUser.tcp) return void refuse(ws, "quota_exceeded", `you already have ${limits.perUser.tcp} tcp channels open in this environment`, CONTROL_CLOSE.limit);
     if (open.port === server.port) return void refuse(ws, "forbidden", "the control runtime's own port cannot be tunnelled");
     let client: Ws | undefined = ws;
     let connected = false;
@@ -463,6 +472,7 @@ export function startControl(options: ControlOptions) {
     });
     const session: Session = {
       kind: "tcp",
+      owner: ws.data.caller.sub,
       frame(socketWs, channel, payload) {
         if (channel !== "stdin" || socket.destroyed) return;
         if (!payload.length) return void socket.end();
@@ -510,7 +520,8 @@ export function startControl(options: ControlOptions) {
     const session = open.type === "run" ? run(ws, open) : open.type === "shell" ? shell(ws, open) : open.type === "tcp" ? tcp(ws, open) : context(ws, open);
     if (!session) return;
     ws.data.session = session;
-    live.add(session);
+    // A shell that ended while away gives its exit at once and is gone already: it is not live again.
+    if (!(session instanceof ShellSession) || shells.has(session.id)) live.add(session);
   };
 
   const server: Server<SocketData> = Bun.serve<SocketData>({

@@ -85,7 +85,7 @@ beforeAll(async () => {
     setsid: hasSetsid ? "setsid" : undefined,
     activityFile,
     stateDir: join(dir, "state"),
-    limits: { shells: 3, reattachMs: 1500, ringBytes: 4096 },
+    limits: { shells: 3, perUser: { shells: 2, runs: 16, tcp: 32 }, reattachMs: 1500, ringBytes: 4096 },
     activityIntervalMs: 200,
   });
   url = `ws://127.0.0.1:${server.port}/`;
@@ -356,6 +356,8 @@ describe("shell", () => {
   }, 30_000);
 
   it("lets go of a client that sends a shell more input than it reads, holding a bounded amount", async () => {
+    // One user may hold two shells: wait for the other tests' to go.
+    await until("the other tests' shells to go", () => server.sessions().shells === 0);
     const seen = await open({ type: "shell", cols: 80, rows: 24 });
     await until("opened", () => !!seen.opened?.session);
     seen.connection.write("sleep 30\n");
@@ -364,9 +366,11 @@ describe("shell", () => {
     const before = process.memoryUsage().rss;
     // 64 MiB at a shell running sleep: nothing reads it.
     const chunk = new Uint8Array(1 << 20).fill(120);
-    for (let i = 0; i < 64 && seen.error === undefined; i++) {
+    let closed = false;
+    void seen.closed.then(() => (closed = true));
+    for (let i = 0; i < 64 && !closed; i++) {
       seen.connection.write(chunk);
-      while (seen.connection.buffered > 4 << 20) await Bun.sleep(5);
+      while (seen.connection.buffered > 4 << 20 && !closed) await Bun.sleep(5);
     }
     await seen.closed;
     expect(seen.error).toContain("not reading its input");
@@ -376,15 +380,22 @@ describe("shell", () => {
     expect(server.sessions().shells).toBeGreaterThan(0);
   }, 30_000);
 
-  it("allows only so many shells", async () => {
+  it("allows only so many shells, and only so many to one user", async () => {
     await until("the other tests' shells to go", () => server.sessions().shells === 0);
-    const open3 = await Promise.all([0, 1, 2].map(() => open({ type: "shell", cols: 80, rows: 24 })));
-    await until("three shells", () => open3.every((seen) => !!seen.opened));
-    const fourth = await open({ type: "shell", cols: 80, rows: 24 });
-    await fourth.closed;
-    expect(fourth.error).toContain("already has 3 shells open");
-    for (const seen of open3) seen.connection.write("exit\n");
-    await Promise.all(open3.map((seen) => seen.closed));
+    const alices = await Promise.all([0, 1].map(() => open({ type: "shell", cols: 80, rows: 24 })));
+    await until("two shells", () => alices.every((seen) => !!seen.opened || !!seen.error));
+    expect(alices.map((seen) => seen.error)).toEqual([undefined, undefined]);
+    const third = await open({ type: "shell", cols: 80, rows: 24 });
+    await third.closed;
+    expect(third.error).toContain("you already have 2 shells open");
+    // Someone else still gets one, up to the environment's limit.
+    const bobs = await open({ type: "shell", cols: 80, rows: 24 }, await token({}, "bob"));
+    await until("bob's shell", () => !!bobs.opened);
+    const carol = await open({ type: "shell", cols: 80, rows: 24 }, await token({}, "carol"));
+    await carol.closed;
+    expect(carol.error).toContain("already has 3 shells open");
+    for (const seen of [...alices, bobs]) seen.connection.write("exit\n");
+    await Promise.all([...alices, bobs].map((seen) => seen.closed));
   });
 });
 
