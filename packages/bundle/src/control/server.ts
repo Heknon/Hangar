@@ -311,6 +311,8 @@ export function startControl(options: ControlOptions) {
       if (!ws) return;
       while (this.sent < this.ring.end && ws.getBufferedAmount() < limits.highWaterBytes) {
         const chunk = this.ring.read(this.sent, 64 * 1024);
+        // The client fell further behind than the ring holds (Bun's terminal cannot be paused): say what it lost.
+        if (chunk.offset > this.sent) message(ws, { type: "dropped", from: this.sent, offset: chunk.offset });
         ws.send(encodeFrame("stdout", chunk.data));
         this.sent = chunk.offset + chunk.data.length;
       }

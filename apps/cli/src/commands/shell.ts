@@ -50,6 +50,10 @@ export async function shell(argv: string[], ctx: Ctx, client: BrokerClient): Pro
         received += data.length;
         stdout.write(data);
       },
+      dropped: (message) => {
+        received = message.offset;
+        stdout.write(`\r\n[hangar: ${message.offset - message.from} bytes of output were dropped: this connection fell behind]\r\n`);
+      },
       exit: (value) => (exit = value),
       error: (value) => (error = value),
     });

@@ -321,6 +321,39 @@ describe("shell", () => {
     expect(again.exit?.code).toBe(5);
   });
 
+  it("tells an attached client that falls behind the ring buffer what it lost", async () => {
+    let dropped: { from: number; offset: number } | undefined;
+    let received = 0;
+    let offset = 0;
+    // The ws package's client, which can stop reading, as a slow network does.
+    const { WebSocket: Ws } = await import("ws");
+    const socket = new Ws(url, { headers: { "x-hangar-assertion": await token() } });
+    socket.on("message", (data: Buffer, binary: boolean) => {
+      if (!binary) return;
+      if (data[0] === 2) received += data.length - 1;
+      if (data[0] === 0) {
+        const body = JSON.parse(data.subarray(1).toString()) as { type: string; from: number; offset: number };
+        if (body.type === "dropped") dropped = body;
+        if (body.type === "opened") offset = body.offset;
+      }
+    });
+    await new Promise((resolve) => socket.once("open", resolve));
+    socket.send(JSON.stringify({ type: "shell", cols: 80, rows: 24 }));
+    await Bun.sleep(300);
+    socket.pause();
+    // 2 MB of output while the client reads nothing; the ring holds 4 KiB.
+    socket.send(encodeFrame("stdin", "head -c 2000000 /dev/zero | tr '\\0' z; echo; echo end-$((1+1))\n"));
+    await Bun.sleep(2500);
+    socket.resume();
+    await until("the notice", () => dropped !== undefined, 15_000);
+    expect(dropped!.offset).toBeGreaterThan(dropped!.from);
+    // What it got plus what it was told it lost add up to the stream's position.
+    socket.send(encodeFrame("stdin", "exit\n"));
+    await new Promise((resolve) => socket.once("close", resolve));
+    expect(received + (dropped!.offset - dropped!.from)).toBeLessThanOrEqual(2_100_000);
+    expect(offset).toBe(0);
+  }, 30_000);
+
   it("lets go of a client that sends a shell more input than it reads, holding a bounded amount", async () => {
     const seen = await open({ type: "shell", cols: 80, rows: 24 });
     await until("opened", () => !!seen.opened?.session);
