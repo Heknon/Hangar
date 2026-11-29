@@ -48,7 +48,8 @@ describe("mirror and import of files", () => {
 
   it("writes a verifiable bundle and imports it into a directory", async () => {
     const { dir, manifest, bundle } = setup();
-    const mirrored = await cli(["airgap", "mirror", manifest, "--out", bundle]);
+    const mirrored = await cli(["airgap", "mirror", manifest, "--out", bundle, "--json"]);
+    expect(JSON.parse(mirrored.out)).toMatchObject({ out: bundle, artifacts: [{ name: "install.sh" }, { name: "docs/notes.txt" }] });
     expect(mirrored.err).toBe(`mirroring install.sh (file) ${url}/tools/install.sh\nmirroring docs/notes.txt (file) file://${join(dir, "notes.txt")}\n`);
     expect(mirrored.code).toBe(0);
     expect(tar("-tf", bundle).split("\n").filter(Boolean).sort()).toEqual(
@@ -197,7 +198,8 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
 `),
     );
     const bundle = join(dir, "bundle.tar");
-    const mirrored = await cli(["airgap", "mirror", manifest, "--out", bundle]);
+    const mirrored = await cli(["airgap", "mirror", manifest, "--out", bundle, "--json"]);
+    expect(JSON.parse(mirrored.out)).toMatchObject({ out: bundle, artifacts: [{ name: "busybox", kind: "image" }, { name: "skills/conventions", kind: "oci-artifact" }] });
     expect(mirrored.err).not.toMatch(/error/);
     expect(mirrored.code).toBe(0);
 

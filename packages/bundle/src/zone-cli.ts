@@ -124,7 +124,8 @@ export function connect(zoneId: string, credentials: Credentials, outDir?: strin
 
 const durationMs = (d: string) => Number(d.slice(0, -1)) * ({ s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as Record<string, number>)[d.slice(-1)]!;
 
-export async function main(argv: string[]): Promise<number> {
+/** Output goes through `io` (the hangar CLI passes its own), so a caller can capture it. */
+export async function main(argv: string[], io: { out(text: string): void; err(text: string): void } = { out: (t) => void process.stdout.write(t), err: (t) => void process.stderr.write(t) }): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -149,7 +150,7 @@ export async function main(argv: string[]): Promise<number> {
     },
   });
   const [command, id, app] = positionals;
-  const out = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+  const out = (value: unknown) => io.out(`${JSON.stringify(value, null, 2)}\n`);
   const pairs = (list: string[] | undefined, flag: string) =>
     Object.fromEntries(
       (list ?? []).map((pair) => {
@@ -176,7 +177,7 @@ export async function main(argv: string[]): Promise<number> {
   switch (command) {
     case undefined:
     case "help":
-      process.stdout.write(`${USAGE}\n`);
+      io.out(`${USAGE}\n`);
       return values.help || command === "help" ? 0 : 2;
     case "kinds":
       return out((await call<{ items: unknown[] }>("GET", ":kinds")).items), 0;
@@ -222,8 +223,10 @@ export async function main(argv: string[]): Promise<number> {
       return out((await call<{ items: unknown[] }>("GET", `/${needId()}/apps`)).items), 0;
     case "logs": {
       if (!app) throw new ZoneUsageError("logs needs a zone id and an app name");
-      const { sources } = await call<{ sources: { source: string; lines: string[] }[] }>("GET", `/${needId()}/apps/${app}/logs?tail=${Number(values.tail ?? 200)}`);
-      for (const source of sources) process.stdout.write(`==> ${source.source} <==\n${source.lines.join("\n")}\n`);
+      const logs = await call<{ sources: { source: string; lines: string[] }[] }>("GET", `/${needId()}/apps/${app}/logs?tail=${Number(values.tail ?? 200)}`);
+      // People read the sources one after another; --json is the API's own object, as every other verb prints.
+      if (values.json) return out(logs), 0;
+      for (const source of logs.sources) io.out(`==> ${source.source} <==\n${source.lines.join("\n")}\n`);
       return 0;
     }
     case "remove":
@@ -240,7 +243,7 @@ export async function main(argv: string[]): Promise<number> {
     case "release":
       return out(await call("DELETE", `/${needId()}`)), 0;
     default:
-      process.stderr.write(`unknown command ${command}\n${USAGE}\n`);
+      io.err(`unknown command ${command}\n${USAGE}\n`);
       return 2;
   }
 }

@@ -96,7 +96,9 @@ export async function run(tree: Tree, argv: string[], ctx: Ctx): Promise<number>
       ctx.err(asJson ? `${JSON.stringify({ error: { code: "not_available", message: error.message, retryable: false } })}\n` : `error: ${error.message}\n`);
       return EXIT.failure;
     }
-    if (asJson && !(error instanceof UsageError)) ctx.err(`${JSON.stringify({ error: HangarError.wrap(error).toBody() })}\n`);
+    // Under --json every failure is one JSON object on stderr, a usage error too (exit 2 tells them apart).
+    if (asJson && error instanceof UsageError) ctx.err(`${JSON.stringify({ error: { code: "usage", message: error.message, retryable: false } })}\n`);
+    else if (asJson) ctx.err(`${JSON.stringify({ error: HangarError.wrap(error).toBody() })}\n`);
     else {
       ctx.err(renderError(error));
       const step = nextStep(error);

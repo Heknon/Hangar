@@ -16,10 +16,10 @@ const zone = (verb: string, args: string, summary: string, body: string): Comman
     section: "Inside an environment",
     inside: true,
     usage,
-    run: async (argv) => {
+    run: async (argv, ctx) => {
       const { main } = await import("@hangar/bundle/zone");
       try {
-        return await main([verb, ...argv]);
+        return await main([verb, ...argv], { out: ctx.out, err: ctx.err });
       } catch (error) {
         // The zone verbs' own argument errors, and parseArgs's, are usage errors here (exit 2).
         const code = (error as { code?: unknown }).code;
@@ -69,7 +69,7 @@ Objects a redeploy no longer lists are removed.
 ${ZONE_NOTE}`,
   ),
   zone("apps", "<zone>", "the zone's apps and their objects", `The zone's apps, and the state of each object.\n\n${ZONE_NOTE}`),
-  zone("logs", "<zone> <app> [--tail 200]", "an app's logs", "An app's logs, the last --tail lines of each source.\n"),
+  zone("logs", "<zone> <app> [--tail 200]", "an app's logs", "An app's logs, the last --tail lines of each source. --json prints the\nAPI's { sources: [{ source, lines }] }.\n"),
   zone("remove", "<zone> <app>", "remove an app: exactly what was deployed", `Remove an app: exactly the objects Hangar deployed for it.\n\n${ZONE_NOTE}`),
   zone(
     "connect",

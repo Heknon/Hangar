@@ -431,7 +431,7 @@ describe("--json", () => {
     "provider serve": "speaks the provider protocol, JSON by definition",
     "provider worker": "hidden: the devpod worker",
     "provider test": "local.test.ts runs it with --json",
-    "airgap mirror": "supply/bundle.test.ts",
+    "airgap mirror": "supply/bundle.test.ts runs it with --json",
     "airgap import": "supply/bundle.test.ts runs it with --json",
     login: "signing in above runs it",
     init: "writes into a repository; below",
@@ -477,32 +477,75 @@ describe("--json", () => {
       ["provider list", ["provider", "list"]],
       ["provider check", ["provider", "check", "mine"]],
       ["provider remove", ["provider", "remove", "mine", "--yes"]],
-      ["zone list", ["zone", "list"]],
       ["package doctor", ["package", "doctor"]],
       ["logout", ["logout"]],
     ];
+    // Every zone verb, against a zones API that answers each one.
+    const zone = { id: "z-1", state: "ready", kind: "namespace" };
+    const zones = await serve((req, res) => {
+      const path = req.path.replace("/v1/environment/zones", "");
+      if (path === ":kinds" || (path === "" && req.method === "GET") || (path === "/z-1/apps" && req.method === "GET")) return sendJson(res, 200, { items: path === "" ? [zone] : [] });
+      if (path === "/z-1/credentials") return sendJson(res, 200, { kind: "network", network: "zone-net", message: "join zone-net" });
+      if (path === "/z-1/apps/web/logs") return sendJson(res, 200, { sources: [{ source: "pod/web", lines: ["up"] }] });
+      if (path.startsWith("/z-1/apps")) return sendJson(res, 200, { app: "web", objects: [] });
+      if (path === "" || path.startsWith("/z-1")) return sendJson(res, 200, { ...zone, ...(req.method === "DELETE" ? { state: "released" } : {}) });
+      return sendError(res, 404, "not_found", `no route ${path}`);
+    });
+    closers.push(zones.close);
+    const access = join(dir, "access.json");
+    writeFileSync(access, JSON.stringify({ url: zones.url, token: "t" }));
+    writeFileSync(join(dir, "app.yaml"), "kind: ConfigMap\n");
+    runs.push(
+      ["zone kinds", ["zone", "kinds"]],
+      ["zone request", ["zone", "request", "--reason", "tests", "--cpus", "2", "--memory", "4gb"]],
+      ["zone list", ["zone", "list"]],
+      ["zone get", ["zone", "get", "z-1"]],
+      ["zone wait", ["zone", "wait", "z-1", "--timeout", "5s"]],
+      ["zone deploy", ["zone", "deploy", "z-1", "web", "--file", join(dir, "app.yaml")]],
+      ["zone apps", ["zone", "apps", "z-1"]],
+      ["zone logs", ["zone", "logs", "z-1", "web"]],
+      ["zone remove", ["zone", "remove", "z-1", "web"]],
+      ["zone connect", ["zone", "connect", "z-1", "--out", join(dir, "zone")]],
+      ["zone resize", ["zone", "resize", "z-1", "--cpus", "4", "--memory", "8gb", "--reason", "more"]],
+      ["zone extend", ["zone", "extend", "z-1", "--by", "4h", "--reason", "still testing"]],
+      ["zone touch", ["zone", "touch", "z-1"]],
+      ["zone release", ["zone", "release", "z-1"]],
+    );
     const { fullTree } = await import("./full.ts");
-    // Zone verbs always print JSON (zone list runs here); package verbs pass --json to the package tool (doctor runs here).
-    const passThrough = fullTree.commands.filter((c) => c.path[0] === "zone" || c.path[0] === "package").map((c) => c.path.join(" "));
+    // Package verbs pass --json to the package tool, which needs Artifactory (doctor runs here; packages/bundle tests the rest).
+    const passThrough = fullTree.commands.filter((c) => c.path[0] === "package").map((c) => c.path.join(" "));
     const covered = new Set([...runs.map(([name]) => name), ...Object.keys(ELSEWHERE), ...passThrough]);
     const missing = fullTree.commands.filter((c) => !c.planned && !covered.has(c.path.join(" "))).map((c) => c.path.join(" "));
     expect(missing, "every command's --json is run here, or the list says where").toEqual([]);
-    for (const [name, argv, extra, stdin] of runs) {
-      // A person at a terminal: --json still asks nothing.
-      const result = await cli([...argv, "--json"], { env: { ...instances, ...extra }, ...(stdin === undefined ? { answers: [] } : { stdin }) });
-      if (result.code === 0) expect(() => JSON.parse(result.out), `${name}: ${result.out}`).not.toThrow();
-      else {
-        expect(result.out, name).toBe("");
-        expect(JSON.parse(result.err).error.code, `${name}: ${result.err}`).toBeString();
+    // The zone verbs read the process's own environment, as they do inside an environment.
+    const before = process.env.HANGAR_ACCESS_FILE;
+    process.env.HANGAR_ACCESS_FILE = access;
+    try {
+      for (const [name, argv, extra, stdin] of runs) {
+        // A person at a terminal: --json still asks nothing. Every one of these succeeds against the fakes.
+        const result = await cli([...argv, "--json"], { env: { ...instances, ...extra }, ...(stdin === undefined ? { answers: [] } : { stdin }) });
+        expect([name, result.code], result.err).toEqual([name, 0]);
+        expect(() => JSON.parse(result.out), `${name}: ${result.out}`).not.toThrow();
+        expect(result.out, name).not.toMatch(/^next: /m);
       }
-      expect(result.out, name).not.toMatch(/^next: /m);
+    } finally {
+      if (before === undefined) delete process.env.HANGAR_ACCESS_FILE;
+      else process.env.HANGAR_ACCESS_FILE = before;
     }
+  });
+
+  it("prints a usage error as an error object", async () => {
+    const usage = await cli(["list", "--stat", "ready", "--json"]);
+    expect([usage.code, usage.out]).toEqual([2, ""]);
+    expect(JSON.parse(usage.err)).toEqual({ error: { code: "usage", message: "unknown option --stat. Did you mean --state?", retryable: false } });
+    const unknown = await cli(["frobnicate", "--json"]);
+    expect([unknown.code, JSON.parse(unknown.err).error.code]).toEqual([2, "usage"]);
   });
 
   it("asks nothing in a terminal, and a planned command answers with an error object", async () => {
     const { env } = await loggedIn();
     await cli(["new", "one"], { env });
-    expect(await cli(["status", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: missing <env>/) });
+    expect(await cli(["status", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringMatching(/^\{"error":\{"code":"usage","message":"missing <env>/) });
     expect(await cli(["delete", "one", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
     const planned = await cli(["fork", "one", "two", "--json"], { env });
     expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar fork is not available yet (phase 3: forking an environment)", retryable: false } }]);
