@@ -253,5 +253,19 @@ describe("snapshots", () => {
     const again = (await t.alice<Environment>("POST", `/v1/environments/${made.envId}:recreate`)).body;
     expect(JSON.stringify((await t.broker.store.getEnv(again.envId))!.spec)).not.toContain("glpat-s3cr3t");
   });
+
+  it("keeps an ssh repo URL's user name through views, a snapshot resume and a recreate", async () => {
+    const reads: string[] = [];
+    const t = await setup({ repoReader: { read: async (repo) => (reads.push(repo.url), undefined) } });
+    const url = "ssh://git@github.com/acme/app.git";
+    const made = (await t.alice<Environment & { spec: { customizations: { hangar: { repo: { url: string } } } } }>("POST", "/v1/environments", { template: "default", repo: { url } })).body;
+    expect([made.repo?.url, made.spec.customizations.hangar.repo.url]).toEqual([url, url]);
+    await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+    await t.alice("DELETE", `/v1/environments/${made.envId}`);
+    const resumed = await t.alice<Environment>("POST", `/v1/environments/${made.envId}:resume`, {});
+    expect([resumed.status, resumed.body.repo?.url, reads.at(-1)]).toEqual([202, url, url]);
+    const again = (await t.alice<Environment>("POST", `/v1/environments/${made.envId}:recreate`)).body;
+    expect((await t.broker.store.getEnv(again.envId))!.spec.customizations.hangar.repo?.url).toBe(url);
+  });
 });
 

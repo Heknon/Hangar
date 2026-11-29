@@ -50,5 +50,8 @@ it("never puts a credential from the URL into a clone error, and refuses a URL t
   for (const fine of ["https://gitlab.internal/a/b.git", "git@github.com:a/b.git", "ssh://git@host/a.git", "git+ssh://git@host/a.git", "https://host/a.git?ref=main"]) expect(() => refuseRepoCredentials(fine), fine).not.toThrow();
   expect(withoutUserinfo("https://u:p@h/x.git")).toBe("https://h/x.git");
   expect(withoutUserinfo("https://h/x.git?private_token=glpat-x&ref=main")).toBe("https://h/x.git?ref=main");
+  // Over ssh the user name is who to log in as: kept, the URL does not work without it.
+  for (const ssh of ["ssh://git@github.com/a/b.git", "git+ssh://git@host/a.git", "git@github.com:a/b.git"]) expect(withoutUserinfo(ssh), ssh).toBe(ssh);
+  expect(withoutUserinfo("ssh://git:pw@host/a.git")).toBe("ssh://git@host/a.git");
 });
 

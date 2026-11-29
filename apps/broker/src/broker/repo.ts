@@ -79,15 +79,18 @@ const TOKEN_PARAMS = ["private_token", "access_token", "token"];
 const SSH_SCHEME = /^(ssh|git\+ssh|ssh\+git):$/;
 
 /**
- * `url` without a credential in it: no user name or password, and no token query parameter. As far as it
- * parses as a URL; anything else (`git@host:path`) as it is.
+ * `url` without a credential in it, by the same rule `refuseRepoCredentials` refuses one: no password, no
+ * token query parameter, and no user name outside ssh (over ssh, `git@` is who to log in as, not a secret,
+ * and the URL does not work without it). As far as it parses as a URL; anything else (`git@host:path`) as
+ * it is.
  */
 export function withoutUserinfo(url: string): string {
   try {
     const parsed = new URL(url);
     const tokens = TOKEN_PARAMS.filter((name) => parsed.searchParams.has(name));
-    if (!parsed.username && !parsed.password && !tokens.length) return url;
-    parsed.username = "";
+    const user = parsed.username && !SSH_SCHEME.test(parsed.protocol);
+    if (!user && !parsed.password && !tokens.length) return url;
+    if (user) parsed.username = "";
     parsed.password = "";
     for (const name of tokens) parsed.searchParams.delete(name);
     return parsed.toString();
