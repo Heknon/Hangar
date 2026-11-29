@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { ErrorBody, HangarError, type ErrorCode } from "@hangar/protocol";
 
 /**
  * `hangar zone`: how an agent inside an environment asks for zones (extra namespaces to deploy into, test
@@ -44,25 +45,42 @@ interface Access {
   token: string;
 }
 
+/** A command line the zone verbs cannot use; the hangar CLI shows it as a usage error (exit 2). */
+export class ZoneUsageError extends Error {
+  override name = "UsageError";
+}
+
 function access(): Access {
   const file = process.env.HANGAR_ACCESS_FILE ?? "/run/hangar/hangar-access.json";
   try {
     return JSON.parse(readFileSync(file, "utf8")) as Access;
   } catch {
-    throw new Error(`no broker credential at ${file}: zones are not available in this environment`);
+    throw new HangarError("unauthorized", `no broker credential at ${file}: zones are not available in this environment`);
   }
 }
 
+const BY_STATUS: Record<number, ErrorCode> = { 400: "invalid_spec", 401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict", 429: "quota_exceeded" };
+
 async function call<T = Record<string, unknown>>(method: string, path: string, body?: unknown): Promise<T> {
   const { url, token } = access();
-  const response = await fetch(`${url.replace(/\/$/, "")}/v1/environment/zones${path}`, {
-    method,
-    headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(60_000),
-  });
-  const parsed = (await response.json()) as T & { error?: { code: string; message: string } };
-  if (!response.ok) throw new Error(`${parsed.error?.code ?? response.status}: ${parsed.error?.message ?? "request failed"}`);
+  let response: Response;
+  try {
+    response = await fetch(`${url.replace(/\/$/, "")}/v1/environment/zones${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch (error) {
+    throw new HangarError("backend_unavailable", `cannot reach Hangar at ${url}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const parsed = (await response.json().catch(() => ({}))) as T & { error?: unknown };
+  if (!response.ok) {
+    // The API's error, with its code, so the CLI exits as for any other command (3 not found, 4 denied, 5 unavailable).
+    const error = ErrorBody.safeParse(parsed.error);
+    if (error.success) throw HangarError.from(error.data);
+    throw new HangarError(BY_STATUS[response.status] ?? (response.status >= 500 ? "backend_unavailable" : "internal"), `${method} ${path} returned HTTP ${response.status}`);
+  }
   return parsed;
 }
 
@@ -136,7 +154,7 @@ export async function main(argv: string[]): Promise<number> {
     Object.fromEntries(
       (list ?? []).map((pair) => {
         const at = pair.indexOf("=");
-        if (at < 1) throw new Error(`--${flag} takes NAME=VALUE, not ${pair}`);
+        if (at < 1) throw new ZoneUsageError(`--${flag} takes NAME=VALUE, not ${pair}`);
         return [pair.slice(0, at), pair.slice(at + 1)];
       }),
     );
@@ -148,11 +166,11 @@ export async function main(argv: string[]): Promise<number> {
       ...(values.pods ? { pods: Number(values.pods) } : {}),
       ...(Object.keys(units).length ? { units } : {}),
     };
-    if (!Object.keys(out).length) throw new Error("a size needs --cpus and --memory, or --unit NAME=N (see hangar zone kinds)");
+    if (!Object.keys(out).length) throw new ZoneUsageError("a size needs --cpus and --memory, or --unit NAME=N (see hangar zone kinds)");
     return out;
   };
   const needId = () => {
-    if (!id) throw new Error(`${command} needs a zone id`);
+    if (!id) throw new ZoneUsageError(`${command} needs a zone id`);
     return id;
   };
   switch (command) {
@@ -165,7 +183,7 @@ export async function main(argv: string[]): Promise<number> {
     case "list":
       return out((await call<{ items: unknown[] }>("GET", "")).items), 0;
     case "request":
-      if (!values.reason) throw new Error("--reason is required: an approver may read it");
+      if (!values.reason) throw new ZoneUsageError("--reason is required: an approver may read it");
       return (
         out(
           await call("POST", "", {
@@ -196,26 +214,26 @@ export async function main(argv: string[]): Promise<number> {
     case "kubeconfig":
       return out(connect(needId(), await call<Credentials>("GET", `/${needId()}/credentials`), values.out)), 0;
     case "deploy": {
-      if (!app || !values.file) throw new Error("deploy needs a zone id, an app name and --file FILE (or --file - for stdin)");
+      if (!app || !values.file) throw new ZoneUsageError("deploy needs a zone id, an app name and --file FILE (or --file - for stdin)");
       const manifest = values.file === "-" ? readFileSync(0, "utf8") : readFileSync(values.file, "utf8");
       return out(await call("POST", `/${needId()}/apps`, { app, manifest })), 0;
     }
     case "apps":
       return out((await call<{ items: unknown[] }>("GET", `/${needId()}/apps`)).items), 0;
     case "logs": {
-      if (!app) throw new Error("logs needs a zone id and an app name");
+      if (!app) throw new ZoneUsageError("logs needs a zone id and an app name");
       const { sources } = await call<{ sources: { source: string; lines: string[] }[] }>("GET", `/${needId()}/apps/${app}/logs?tail=${Number(values.tail ?? 200)}`);
       for (const source of sources) process.stdout.write(`==> ${source.source} <==\n${source.lines.join("\n")}\n`);
       return 0;
     }
     case "remove":
-      if (!app) throw new Error("remove needs a zone id and an app name");
+      if (!app) throw new ZoneUsageError("remove needs a zone id and an app name");
       return out(await call("DELETE", `/${needId()}/apps/${app}`)), 0;
     case "resize":
-      if (!values.reason) throw new Error("--reason is required");
+      if (!values.reason) throw new ZoneUsageError("--reason is required");
       return out(await call("POST", `/${needId()}:resize`, { size: size(), reason: values.reason })), 0;
     case "extend":
-      if (!values.by || !values.reason) throw new Error("--by and --reason are required");
+      if (!values.by || !values.reason) throw new ZoneUsageError("--by and --reason are required");
       return out(await call("POST", `/${needId()}:extend`, { by: values.by, reason: values.reason })), 0;
     case "touch":
       return out(await call("POST", `/${needId()}:touch`, { for: values.for ?? "1h" })), 0;

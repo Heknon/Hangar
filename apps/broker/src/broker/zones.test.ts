@@ -233,7 +233,9 @@ describe("zones", () => {
       expect((await run("touch", zoneId, "--for", "2h")).out.keepUntil).toBeDefined();
       expect((await run("release", zoneId)).out).toMatchObject({ state: "released" });
       expect(((await run("list")).out as unknown as unknown[]).length).toBe(1);
-      await expect(zoneCli(["request", "--cpus", "2", "--memory", "4gb"])).rejects.toThrow(/--reason is required/);
+      await expect(zoneCli(["request", "--cpus", "2", "--memory", "4gb"])).rejects.toMatchObject({ name: "UsageError", message: expect.stringMatching(/--reason is required/) });
+      // The API's own error, with its code: the CLI exits 3 for it.
+      await expect(zoneCli(["get", "z-nope00"])).rejects.toMatchObject({ code: "not_found" });
     } finally {
       delete process.env.HANGAR_ACCESS_FILE;
     }
