@@ -64,6 +64,11 @@ const NAMES = {
   /** A private image: its organisation and its name, at a registry policy allows. */
   privateOrg: "analytical-lab",
   privateImage: "private-larch-image",
+  hubOrg: "quarry-works",
+  hubRepo: "secret-ledger-svc",
+  portRegistry: "myregbox",
+  singleImage: "private-orchid-app",
+  digest: "c".repeat(64),
 } as const;
 const generated: Record<string, string> = {};
 /** Requests come from this address, on the socket itself (nothing reads X-Forwarded-For): it must never appear. */
@@ -166,6 +171,8 @@ function call(name: string, method: string, path: string, body?: unknown, header
 const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { hangar: { secrets: ["motd"] } } } }]]);
 const policy = testPolicy({ running: 20, total: 30 });
 policy.secrets.motd = { from: "user:motd", allow: ["*"] };
+// The image shapes the leak cases use: a Docker Hub repository, a registry with a port, single names.
+policy.images.allow.push(`${NAMES.hubOrg}/**`, `${NAMES.portRegistry}:5999/**`, `${NAMES.singleImage}*`);
 // Snapshots on, so environments can be archived (the store itself is unreachable).
 policy.snapshots.enabled = true;
 /** The broker's clock runs ahead by this much: an archive's wait for its snapshot can run out. */
@@ -258,6 +265,16 @@ beforeAll(async () => {
   await call("provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes", owner: displayName } });
   // A create on a private image, failing at the provider with an error that names it.
   await call("private-image-fails", "POST", "/v1/environments", { template: "default", spec: { image: `registry.internal/${NAMES.privateOrg}/${NAMES.privateImage}:1.2` }, labels: { fail: "yes" } });
+  // Every shape Docker prints a reference in, each failing at the provider with the daemon's own words: an
+  // untagged Docker Hub repository, a registry with a port and no dot, a single name with a tag and a digest.
+  for (const [name, image] of [
+    ["pull-hub-untagged", `${NAMES.hubOrg}/${NAMES.hubRepo}`],
+    ["pull-port-registry", `${NAMES.portRegistry}:5999/${NAMES.privateOrg}/img:1`],
+    ["pull-single-tagged", `${NAMES.singleImage}:1.2`],
+    ["pull-single-digest", `${NAMES.singleImage}@sha256:${NAMES.digest}`],
+  ] as const) {
+    await call(name, "POST", "/v1/environments", { template: "default", spec: { image }, labels: { fail: "pull" } });
+  }
   await call("bad-json", "POST", "/v1/me/tokens", undefined, { "content-type": "application/json" });
   await call("login", "POST", "/v1/auth/login", { username, password: LEAK_SECRETS.secretValue });
   await call("wrong-token", "GET", "/v1/me", undefined, { authorization: `Bearer ${LEAK_SECRETS.personalToken}` });
@@ -442,6 +459,7 @@ describe("leak test: secrets and personal data", () => {
     expect(Object.keys(responses).length).toBeGreaterThanOrEqual(16);
     expect(responses["provider-error"]).toMatch(/^503/);
     expect(responses["private-image-fails"]).toMatch(/^503/);
+    for (const name of ["pull-hub-untagged", "pull-port-registry", "pull-single-tagged", "pull-single-digest"]) expect(responses[name], name).toMatch(/^503 .*pull access denied for/);
     expect(responses["user-cluster"]).toMatch(/^201/);
     expect(responses["user-cluster-create"]).toMatch(/^5\d\d/);
     expect(brokerLogger.text()).toMatch(/kubernetes 500 on [A-Z]+ \/api\/v1\/namespaces\/\[name\]\//);

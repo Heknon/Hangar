@@ -123,6 +123,15 @@ export const volumeNames = (prefix: string, envId: string) => ({ workspace: `${p
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const tail = (r: RunResult, lines = 5) => (r.stderr.trim() || r.stdout.trim()).split("\n").slice(-lines).join(" | ");
+
+/**
+ * A daemon's reason with the image reference taken out (the reference, and the repository without its tag or
+ * digest, as "pull access denied for <repo>" prints it): the reference is the user's, and the error travels.
+ */
+export function withoutRef(reason: string, ref: string): string {
+  const repo = ref.replace(/@.*$/, "").replace(/:[^/:]+$/, "");
+  return [ref, repo].filter(Boolean).reduce((text, value) => text.split(value).join("the image"), reason);
+}
 const isNoSuch = (r: RunResult) => /no such (container|object|image|volume)|no container with name/i.test(r.stderr);
 const isConflict = (r: RunResult) => /already in use|name is in use|conflict/i.test(r.stderr);
 const time = (value: string | undefined) => {
@@ -474,7 +483,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
   const ensureImage = async (ref: string, path: string) => {
     if (config.pullPolicy !== "always" && (await imageExists(ref))) return;
-    if (config.pullPolicy === "never") throw new HangarError("invalid_spec", `image ${ref} is not present and pullPolicy is never`, { path });
+    if (config.pullPolicy === "never") throw new HangarError("invalid_spec", "the image is not on the docker host, and pullPolicy is never", { path });
     // The image comes from the user's spec: telemetry carries a keyed hash of it, never the reference.
     logger.info("Pulling the environment's image", { image_hash: ref });
     const r = await run(["pull", ref], { timeoutMs: config.pullTimeoutMs });
@@ -482,9 +491,9 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     // The bundle image is the operator's, not the user's spec: whatever stops it is the provider being unusable.
     if (path === "bundleImage") throw new HangarError("backend_unavailable", `the provider's bundle image ${ref} cannot be pulled (${tail(r)}); point the provider at a bundle that exists (bundleDir or bundleImage)`);
     if (/not found|manifest unknown|denied|invalid reference|repository does not exist/i.test(tail(r))) {
-      throw new HangarError("invalid_spec", `cannot pull ${ref}: ${tail(r)}`, { path });
+      throw new HangarError("invalid_spec", `cannot pull the image: ${withoutRef(tail(r), ref)}`, { path });
     }
-    throw new HangarError("backend_unavailable", `pulling ${ref} failed: ${tail(r)}`);
+    throw new HangarError("backend_unavailable", `pulling the image failed: ${withoutRef(tail(r), ref)}`);
   };
 
   const resolveImage = async (spec: Spec, specHash: string): Promise<string> => {

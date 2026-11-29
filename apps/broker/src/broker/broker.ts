@@ -65,7 +65,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
-import { addEnvironmentNames, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
+import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -692,6 +692,8 @@ export class Broker {
     addPersonal([input.name, ...Object.values(labels)]);
     if (provider.scope === "user") addPersonal([provider.name], { idShaped: true });
     addEnvironmentNames([input.name]);
+    // The resolved image (from the template, the repo or the request) may come back in the provider's error.
+    addImageReferences([spec.image]);
     const used = await this.store.usage(user.id);
     const limits = this.policy.limits.perUser;
     if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);

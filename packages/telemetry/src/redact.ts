@@ -174,13 +174,7 @@ const SCP_REMOTE = /(?<![\w./:@-])(?:[\w.-]{1,64}@)?([A-Za-z0-9-]{1,63}(?:\.[A-Z
 /** Go-module style `github.com/ada/engine`: a host with a public suffix, then a path. */
 const MODULE_PATH = /(?<![\w./@:-])([a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,4}\.(?:com|org|net|io|dev|app|cloud|co|ai|sh|me|xyz|edu|gov|[a-z]{2}))\/[\w.~-]{1,100}(?:\/[\w.~/-]{0,256})?/gi;
 /** Emails, also quoted (`"ada"@x`), percent-encoded (`ada%40x.org`) and on a host without a dot (`ada@localhost`); not `image@sha256:`. */
-/**
- * An image reference names a person's or a team's private image as a repository URL names their code: at a
- * registry (a host with a dot or a port, or localhost) the path goes; without one, `org/name:tag` goes whole.
- */
-const IMAGE_AT_REGISTRY = /(?<![\w./:@-])((?:[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,8}|localhost)(?::\d{1,5})?)\/[a-z0-9][\w.-]{0,127}(?:\/[a-z0-9][\w.-]{0,127}){0,8}(?::[\w][\w.-]{0,127})?(?:@sha256:[a-f0-9]{64})?/gi;
-const IMAGE_WITH_TAG = /(?<![\w./:@-])[a-z0-9][\w.-]{0,127}(?:\/[a-z0-9][\w.-]{0,127}){1,8}(?::[\w][\w.-]{0,127}|@sha256:[a-f0-9]{64})(?![\w./-])/gi;
-const EMAIL =/(?<![\w.%+-])(?:"[^"\s]{1,64}"|[\w.%+-]{1,64})(?:@|%40)(?!sha(?:256|384|512):)[A-Za-z][A-Za-z0-9-]{0,62}(?:\.[A-Za-z0-9-]{1,63}){0,8}(?![\w-])/gi;
+const EMAIL = /(?<![\w.%+-])(?:"[^"\s]{1,64}"|[\w.%+-]{1,64})(?:@|%40)(?!sha(?:256|384|512):)[A-Za-z][A-Za-z0-9-]{0,62}(?:\.[A-Za-z0-9-]{1,63}){0,8}(?![\w-])/gi;
 /** An LDAP DN, with spaces around `=` and escaped commas (`cn=Lovelace\, Ada`). */
 const DN_PART = "(?:uid|cn|ou|dc|o|l|st|c|mail|sn|givenName)\\s{0,4}=\\s{0,4}(?:\\\\.|[^,;\"'()|<>\\\\\\n]){1,64}";
 const LDAP_DN = new RegExp(`\\b${DN_PART}(?:\\s{0,4},\\s{0,4}${DN_PART}){0,16}`, "gi");
@@ -219,8 +213,6 @@ export function scrubText(text: string, limit = ERROR_LIMIT, options: { personal
   let out = redactSecrets(scrubWindow(text));
   out = out.replace(URL_WITH_PATH, (_, scheme: string, host: string, path: string | undefined) => `${scheme}${scrubHost(host)}${path && path !== "/" ? "/[path]" : (path ?? "")}`);
   out = out.replace(SCP_REMOTE, (_, host: string) => `${host}:[path]`);
-  out = out.replace(IMAGE_AT_REGISTRY, (_, host: string) => `${host}/[image]`);
-  out = out.replace(IMAGE_WITH_TAG, "[image]");
   out = out.replace(MODULE_PATH, (_, host: string) => `${host}/[path]`);
   out = out.replace(USER_AGENT, "[user-agent]");
   out = out.replace(HOME, "$1/~");

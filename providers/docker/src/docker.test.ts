@@ -463,7 +463,11 @@ describe("docker provider with a fake runner", () => {
       const bundle = image.includes("bundle") ? { bundleImage: image } : { bundleDir: "/b" };
       const client = inProcessClient(dockerProvider(bundle, { runner, ...silent }));
       const create = client.call("create", { ...createRequest, spec: { ...spec, ...(image.includes("bundle") ? {} : { image }) } });
-      await expect(create).rejects.toMatchObject({ code, message: expect.stringContaining(image) });
+      const error = (await create.catch((e: unknown) => e)) as { code: string; message: string };
+      expect(error.code).toBe(code);
+      // The operator's bundle image is named; a spec's own image is not, and the daemon's reason keeps its words.
+      if (image.includes("bundle")) expect(error.message).toContain(image);
+      else expect([error.message.includes("registry.internal/app"), error.message]).toEqual([false, "cannot pull the image: Error response from daemon: manifest unknown: the image"]);
     }
   });
 
