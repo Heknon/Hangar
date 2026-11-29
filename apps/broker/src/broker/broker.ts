@@ -77,7 +77,7 @@ import { postgresDb, tracedDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
 import { ldapBackend, type PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
-import { gitRepoReader, repoHost, type RepoReader } from "./repo.ts";
+import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRecord, type RecoveryRecord } from "./store.ts";
@@ -551,6 +551,7 @@ export class Broker {
     user: Principal,
     request: { template?: string | undefined; spec?: Spec | undefined; repo?: { url: string; ref?: string | undefined } | undefined; useRepoConfig?: boolean | undefined; runtimes?: (string | RuntimeRequest)[] | undefined },
   ) {
+    if (request.repo) refuseRepoCredentials(request.repo.url);
     const repoSpec = request.spec ?? (request.repo && request.useRepoConfig !== false ? await this.#readRepo(user.id, request.repo) : undefined);
     const layers = await this.templates.layers(user, request.template ?? repoSpec?.customizations?.hangar?.template);
     const { defaults, template } = layers;
@@ -640,6 +641,8 @@ export class Broker {
       const generatedName = await this.store.nameTaken(user.id, row.name);
       const name = generatedName ? await this.#freeName(user.id) : row.name;
       const created = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
+      // Made as the deleted one was: a resume of this one reads the repo's own config only if that one did.
+      if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
       return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
     }, { from: ref });
   }
@@ -1404,7 +1407,10 @@ export class Broker {
     const snapshots = await this.snapshots.list(row.envId);
     const chosen = typeof options.snapshot === "string" ? snapshots.find((s) => s.id === options.snapshot) : snapshots[0];
     if (!chosen) throw new HangarError("not_found", typeof options.snapshot === "string" ? `snapshot ${options.snapshot} is not one of ${envId}'s` : `environment ${envId} has no snapshot to resume from`);
-    const repo = row.spec.customizations.hangar.repo;
+    // A URL stored with a credential in it (before those were refused) resumes without it: the repo
+    // credential for its host clones instead.
+    const stored = row.spec.customizations.hangar.repo;
+    const repo = stored && { ...stored, url: withoutUserinfo(stored.url) };
     // Its old name, unless a live environment has it now (then resume by name found that one instead).
     const name = row.owner === user.id && !(await this.store.nameTaken(user.id, row.name)) ? row.name : undefined;
     // The same request resumes once (a retry gets the same environment back); once that one is deleted

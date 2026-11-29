@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { tempDir } from "../testkit.ts";
-import { cloneError, gitRepoReader, repoHost } from "./repo.ts";
+import { cloneError, gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo } from "./repo.ts";
 
 it("reads the first devcontainer file at a ref with the git CLI", async () => {
   const dir = tempDir();
@@ -35,3 +35,15 @@ it("says a clone that needs a sign-in needs one, and where to give it", () => {
   expect([error.code, error.path]).toEqual(["forbidden", "repo.url"]);
   expect(error.message).toBe("Hangar could not read https://gitlab.internal/a/b.git: it needs a sign-in Hangar does not have for that host. Connect your account for it under Account, or check that you can open the repository.");
 });
+
+it("never puts a credential from the URL into a clone error, and refuses a URL that carries one", () => {
+  const error = cloneError("https://alice:glpat-s3cr3t@gitlab.internal/a/b.git", undefined, "fatal: repository not found");
+  expect(error.message).not.toMatch(/alice|glpat-s3cr3t/);
+  expect(error.message).toContain("https://gitlab.internal/a/b.git");
+  expect(() => refuseRepoCredentials("https://oauth2:glpat-s3cr3t@gitlab.internal/a/b.git")).toThrow(expect.objectContaining({ code: "invalid_spec", path: "repo.url", message: expect.stringContaining("repo credential") }));
+  expect(() => refuseRepoCredentials("https://alice@gitlab.internal/a/b.git")).toThrow(/user name or token/);
+  expect(() => refuseRepoCredentials("ssh://git:pw@host/a.git")).toThrow(/user name or token/);
+  for (const fine of ["https://gitlab.internal/a/b.git", "git@github.com:a/b.git", "ssh://git@host/a.git"]) expect(() => refuseRepoCredentials(fine), fine).not.toThrow();
+  expect(withoutUserinfo("https://u:p@h/x.git")).toBe("https://h/x.git");
+});
+

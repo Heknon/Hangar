@@ -212,4 +212,32 @@ describe("snapshots", () => {
     expect((await t.alice("POST", `/v1/environments/${withConfig.envId}:resume`, {})).status).toBe(202);
     expect(reads).toEqual(["https://git.internal/a.git", "https://git.internal/a.git"]);
   });
+
+  it("keeps useRepoConfig through a recreate, and refuses a repo URL with a credential in it", async () => {
+    const reads: string[] = [];
+    const t = await setup({ repoReader: { read: async (repo) => (reads.push(repo.url), undefined) } });
+    const made = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", repo: { url: "https://git.internal/a.git" }, useRepoConfig: false })).body;
+    await t.alice("DELETE", `/v1/environments/${made.envId}`);
+    const again = (await t.alice<Environment>("POST", `/v1/environments/${made.envId}:recreate`)).body;
+    expect((await t.broker.store.getEnv(again.envId))!.useRepoConfig).toBe(false);
+
+    const refused = await t.alice<{ error: { code: string; path: string; message: string } }>("POST", "/v1/environments", { template: "default", repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } });
+    expect([refused.status, refused.body.error.code, refused.body.error.path]).toEqual([400, "invalid_spec", "repo.url"]);
+    expect(refused.body.error.message).not.toContain("glpat-s3cr3t");
+    expect(reads).toEqual([]);
+  });
+
+  it("resumes an environment whose stored repo URL has a credential, without it", async () => {
+    const reads: string[] = [];
+    const t = await setup({ repoReader: { read: async (repo) => (reads.push(repo.url), undefined) } });
+    const made = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", repo: { url: "https://git.internal/a.git" } })).body;
+    // As stored before such URLs were refused.
+    const row = (await t.broker.store.getEnv(made.envId))!;
+    await t.broker.store.db.query("update environments set spec = $2 where env_id = $1", [made.envId, JSON.stringify({ ...row.spec, customizations: { ...row.spec.customizations, hangar: { ...row.spec.customizations.hangar, repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } } } })]);
+    await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+    await t.alice("DELETE", `/v1/environments/${made.envId}`);
+    expect((await t.alice("POST", `/v1/environments/${made.envId}:resume`, {})).status).toBe(202);
+    expect(reads.at(-1)).toBe("https://git.internal/a.git");
+  });
 });
+

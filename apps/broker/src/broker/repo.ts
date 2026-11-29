@@ -56,7 +56,8 @@ export function gitRepoReader(): RepoReader {
  * which is for git's users, not the console's. The path points the form at the field to fix.
  */
 export function cloneError(url: string, ref: string | undefined, stderr: string): HangarError {
-  const what = `Hangar could not read ${url}`;
+  // A user name or token in the URL never goes into a message.
+  const what = `Hangar could not read ${withoutUserinfo(url)}`;
   if (ref && /Remote branch .* not found|couldn't find remote ref/i.test(stderr)) {
     return new HangarError("not_found", `${what}: it has no branch or tag ${ref}. Check the ref, or leave it empty for the default branch.`, { path: "repo.ref" });
   }
@@ -70,6 +71,42 @@ export function cloneError(url: string, ref: string | undefined, stderr: string)
     return new HangarError("backend_unavailable", `${what}: its Git server did not answer. Check the URL, or try again in a moment.`, { path: "repo.url" });
   }
   return new HangarError("backend_unavailable", `${what}: Git refused the clone. Check the URL and ref, or create it without the repo's own config.`, { path: "repo.url" });
+}
+
+/** `url` without a user name or password in it, as far as it parses as a URL; anything else as it is. */
+export function withoutUserinfo(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.username && !parsed.password) return url;
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * A repo URL with a credential in it (`https://user:token@host/…`, or a password in any scheme) is refused:
+ * it would be stored with the environment and shown wherever the repo is. The token belongs in a repo
+ * credential, which Hangar keeps secret and uses for that host. `git@host:` and `ssh://git@host/` (a user
+ * name only, over ssh) are fine.
+ */
+export function refuseRepoCredentials(url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return;
+  }
+  const http = parsed.protocol === "http:" || parsed.protocol === "https:";
+  if (parsed.password || (http && parsed.username)) {
+    throw new HangarError(
+      "invalid_spec",
+      "The Git URL has a user name or token in it. Remove it, and save the token as a repo credential for that host under Account instead; Hangar uses it to clone.",
+      { path: "repo.url" },
+    );
+  }
 }
 
 /** The credential name a repo URL's host is looked up under, e.g. `gitlab.internal`. */
