@@ -4,6 +4,7 @@ import type { Duplex } from "node:stream";
 import { HangarError, RunRequest, type RunEvent } from "@hangar/protocol";
 import { openControl, parseOrThrow } from "@hangar/core";
 import { addPersonal } from "@hangar/telemetry";
+import { WebSocket as WsWebSocket } from "ws";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 
@@ -13,6 +14,9 @@ import type { Broker } from "./broker.ts";
  * from, the command's stdin is closed at once; a client that needs stdin or signals upgrades the same route
  * to a WebSocket (`runUpgrade`) and speaks the control protocol itself.
  */
+/** Output queued for a caller that does not read it, before the command is hung up. */
+export const RUN_QUEUE_LIMIT = 8 << 20;
+
 export async function streamRun(broker: Broker, user: Principal, ref: string, body: unknown, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const run = parseOrThrow(RunRequest, body, "run");
   // What the user runs is theirs: an error that echoes it stays out of this request's telemetry.
@@ -20,11 +24,29 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
   const access = await broker.runAccess(user, ref);
   await new Promise<void>((resolve, reject) => {
     let started = false;
-    const line = (event: RunEvent) => res.write(`${JSON.stringify(event)}\n`);
+    let ended = false;
+    let paused = false;
+    // Output goes no faster than the caller reads it: reading from the runtime pauses while the response is
+    // full (TCP backpressure then reaches the runtime, which pauses the command), and resumes on drain.
+    const line = (event: RunEvent) => {
+      if (ended) return;
+      if (!res.write(`${JSON.stringify(event)}\n`) && !paused) {
+        paused = true;
+        connection.pause();
+        res.once("drain", () => ((paused = false), connection.resume()));
+      }
+      // A WebSocket that cannot pause still has a bound: past it the command is hung up, and the caller told why.
+      if (res.writableLength > RUN_QUEUE_LIMIT) {
+        ended = true;
+        connection.close();
+        res.end(`${JSON.stringify({ channel: "error", code: "quota_exceeded", message: `the command's output was not read: more than ${RUN_QUEUE_LIMIT >> 20} MiB queued, so it was hung up` } satisfies RunEvent)}\n`);
+      }
+    };
     const connection = openControl({
       url: access.url,
       token: access.token,
       open: { type: "run", ...run },
+      WebSocket: WsWebSocket as unknown as typeof WebSocket,
       handlers: {
         opened: () => {
           started = true;
@@ -35,14 +57,16 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
         stderr: (data) => line({ channel: "stderr", data: Buffer.from(data).toString("base64") }),
         exit: (exit) => {
           line({ channel: "exit", ...exit });
-          res.end();
+          if (!ended) res.end();
+          ended = true;
         },
         error: (error) => {
           // The control runtime's refusal can repeat what was asked (a directory): the command's words are this request's personal data.
           broker.logger.info("A run through the control runtime ended without an exit code", { code: error.code, error });
           if (!started) return reject(error);
           line({ channel: "error", code: error.code, message: error.message });
-          res.end();
+          if (!ended) res.end();
+          ended = true;
         },
         close: () => resolve(),
       },

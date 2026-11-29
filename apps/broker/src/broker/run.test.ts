@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -117,6 +118,24 @@ describe("POST /v1/environments/{id}:run", () => {
     const nowhere = await runOver(envId, { argv: ["true"], cwd: "/no/such/place" });
     expect(nowhere.error?.message).toContain("does not exist");
   });
+
+  it("holds output for a caller that does not read it to a bound, and the command waits", async () => {
+    const envId = await create();
+    Bun.gc(true);
+    const before = process.memoryUsage().rss;
+    // 1.5 GB of output, and a caller that reads none of it for four seconds.
+    const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+      const req = httpRequest(`${broker.url}/v1/environments/${envId}:run`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.alice}`, "content-type": "application/json" } }, resolve);
+      req.on("error", reject);
+      req.end(JSON.stringify({ argv: ["sh", "-c", "head -c 1500000000 /dev/zero"] }));
+    });
+    response.pause();
+    await Bun.sleep(4000);
+    Bun.gc(true);
+    const grown = process.memoryUsage().rss - before;
+    response.destroy();
+    expect(grown).toBeLessThan(200 << 20);
+  }, 20_000);
 
   it("upgrades to a WebSocket that runs with stdin and signals, and nothing but run", async () => {
     const envId = await create();

@@ -73,6 +73,9 @@ export interface ControlConnection {
   resize(cols: number, rows: number): void;
   signal(name: string): void;
   close(): void;
+  /** Stop reading from the socket (TCP backpressure reaches the runtime, which pauses the command), where the WebSocket can; and go on. */
+  pause(): void;
+  resume(): void;
   /** Bytes queued on the socket and not yet sent. */
   readonly buffered: number;
   /** Resolves when the socket has closed. */
@@ -86,11 +89,20 @@ export const CONTROL_CLOSE = { replaced: 4001, limit: 4008, refused: 4003 } as c
  * Open a control session over a WebSocket (Bun's, which takes headers): `url` is the control runtime's
  * gateway URL, `token` the gateway token for it.
  */
-export function openControl(options: { url: string; token?: string | undefined; open: ControlOpenInput; handlers: ControlHandlers; headers?: Record<string, string> }): ControlConnection {
+export function openControl(options: {
+  url: string;
+  token?: string | undefined;
+  open: ControlOpenInput;
+  handlers: ControlHandlers;
+  headers?: Record<string, string>;
+  /** Another WebSocket class with the same API (the `ws` package's, which can pause reading). */
+  WebSocket?: typeof WebSocket;
+}): ControlConnection {
   const { handlers } = options;
   const url = options.url.replace(/^http/, "ws");
   const headers = { ...options.headers, ...(options.token ? { "x-hangar-token": options.token } : {}) };
-  const socket = new WebSocket(url, { headers } as unknown as string[]);
+  const Impl = options.WebSocket ?? WebSocket;
+  const socket = new Impl(url, { headers } as unknown as string[]);
   socket.binaryType = "arraybuffer";
   let finished = false;
   let resolveClosed: () => void = () => {};
@@ -144,6 +156,8 @@ export function openControl(options: { url: string; token?: string | undefined; 
     resize: (cols, rows) => send(encodeResize(cols, rows)),
     signal: (name) => send(encodeFrame("signal", name)),
     close: () => socket.close(1000),
+    pause: () => (socket as unknown as { pause?: () => void }).pause?.(),
+    resume: () => (socket as unknown as { resume?: () => void }).resume?.(),
     get buffered() {
       return socket.bufferedAmount;
     },
