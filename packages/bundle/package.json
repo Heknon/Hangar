@@ -4,7 +4,12 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./init": "./src/init.ts",
+    "./zone": "./src/zone-cli.ts",
+    "./pkg": "./src/pkg/cli.ts",
+    "./echo-server": "./src/echo-server.ts",
+    "./image-env": "./src/image-env.ts"
   },
   "scripts": {
     "build": "bun src/build.ts"

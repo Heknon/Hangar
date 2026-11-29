@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Environment, ErrorResponse, HangarError, type ErrorCode } from "@hangar/protocol";
 import { discover, refreshTokens } from "./auth.ts";
-import type { SelectedServer, ServerEntry } from "./config.ts";
+import type { SelectedInstance, InstanceEntry } from "./config.ts";
 
 const REFRESH_EARLY_MS = 30_000;
 
@@ -16,26 +16,26 @@ export interface RequestOptions {
 
 /** The Hangar API over fetch: bearer auth with automatic OIDC refresh, and `{error}` bodies turned into HangarErrors. */
 export class BrokerClient {
-  private selected: SelectedServer | undefined;
-  private readonly select: () => SelectedServer;
-  private current: ServerEntry | undefined;
+  private selected: SelectedInstance | undefined;
+  private readonly select: () => SelectedInstance;
+  private current: InstanceEntry | undefined;
 
   /** `server` may be a thunk so that commands parse their arguments before the config is read. */
-  constructor(server: SelectedServer | (() => SelectedServer)) {
+  constructor(server: SelectedInstance | (() => SelectedInstance)) {
     this.select = typeof server === "function" ? server : () => server;
   }
 
-  get server(): SelectedServer {
+  get instance(): SelectedInstance {
     this.selected ??= this.select();
     return this.selected;
   }
 
-  private get entry(): ServerEntry {
-    this.current ??= this.server.entry;
+  private get entry(): InstanceEntry {
+    this.current ??= this.instance.entry;
     return this.current;
   }
 
-  private set entry(next: ServerEntry) {
+  private set entry(next: InstanceEntry) {
     this.current = next;
   }
 
@@ -56,7 +56,7 @@ export class BrokerClient {
     const tokens = await refreshTokens(issuer, clientId, refreshToken);
     const { expiresAt: _old, ...rest } = this.entry;
     this.entry = { ...rest, ...tokens, issuer, clientId };
-    this.server.save(this.entry);
+    this.instance.save(this.entry);
     return true;
   }
 
@@ -92,7 +92,9 @@ export class BrokerClient {
       });
     } catch (error) {
       if (options.signal?.aborted) throw error;
-      throw new HangarError("backend_unavailable", `cannot reach broker at ${this.url}: ${error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : String(error)}`);
+      const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+      const why = (cause as { code?: unknown }).code ?? (cause instanceof Error ? cause.message : String(cause));
+      throw new HangarError("backend_unavailable", `cannot reach the Hangar instance at ${this.url} (${String(why)})`);
     }
   }
 
@@ -149,7 +151,7 @@ function parseEventData(data: string): Environment | undefined {
     return undefined;
   }
   const wrapped = z.object({ environment: z.unknown() }).safeParse(value);
-  const parsed = Environment.safeParse(wrapped.success ? wrapped.data.environment : value);
+  const parsed = Environment.loose().safeParse(wrapped.success ? wrapped.data.environment : value);
   return parsed.success ? parsed.data : undefined;
 }
 

@@ -65,11 +65,11 @@ describe("trace context across provider transports", () => {
   });
 
   it("answers a CLI verb at once when the collector does not answer: the provider flushes for at most a second, after it has replied", async () => {
-    const bin = join(import.meta.dirname, "..", "..", "..", "providers", "memory", "src", "bin.ts");
+    const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
     const env = { ...process.env, HANGAR_MEMORY_STATE: join(mkdtempSync(join(tmpdir(), "hangar-trace-")), "state.json") };
     const time = async (extra: Record<string, string>) => {
       const started = performance.now();
-      await withSpan("api", {}, () => cliClient([process.execPath, bin], { env: { ...env, ...extra } }).call("capabilities", {}));
+      await withSpan("api", {}, () => cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...env, ...extra } }).call("capabilities", {}));
       return performance.now() - started;
     };
     const baseline = await time({});

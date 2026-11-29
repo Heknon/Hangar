@@ -9,8 +9,9 @@ import { WebSocket } from "ws";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 
 /**
- * The whole system as a user runs it: the `hangar` CLI talks to `hangar-broker`, which drives the
- * docker provider over its CLI transport; traffic reaches the environment through `hangar-broker gateway`.
+ * The whole system as a user runs it: the `hangar` CLI talks to `hangar server start`, which drives the
+ * docker provider (`hangar provider serve docker`) over its CLI transport; traffic reaches the environment
+ * through the gateway inside the same process.
  * Uses the real bundle when it has been built (`bun packages/bundle/src/build.ts`), else the docker
  * provider's fixture bundle.
  */
@@ -18,7 +19,7 @@ import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 const ROOT = resolve(import.meta.dirname, "..");
 const REAL_BUNDLE = join(ROOT, "packages/bundle/dist/opt/hangar");
 const FIXTURE_BUNDLE = join(ROOT, "providers/docker/test/fixture-bundle");
-const useRealBundle = process.env.HANGAR_E2E_BUNDLE !== "fixture" && existsSync(join(REAL_BUNDLE, "bin/hangar-init"));
+const useRealBundle = process.env.HANGAR_E2E_BUNDLE !== "fixture" && existsSync(join(REAL_BUNDLE, "bin/hangar"));
 const BUNDLE = useRealBundle ? REAL_BUNDLE : FIXTURE_BUNDLE;
 const IMAGE = useRealBundle ? "mirror.gcr.io/library/debian:bookworm-slim" : "mirror.gcr.io/library/busybox:1.36";
 const PREFIX = `hangar-test-e2e-${process.pid}`;
@@ -99,7 +100,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
         auth: { tokens: { [TOKEN]: { user: "alice" } } },
         providers: {
           docker: {
-            cli: [process.execPath, join(ROOT, "providers/docker/src/bin.ts")],
+            cli: [process.execPath, join(ROOT, "apps/cli/src/bin.ts"), "provider", "serve", "docker"],
             env: { HANGAR_DOCKER_BUNDLE_DIR: BUNDLE, HANGAR_DOCKER_NAME_PREFIX: PREFIX, HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" },
           },
         },
@@ -108,8 +109,8 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
         gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, activityIntervalSeconds: 1 },
       }),
     );
-    start([join(ROOT, "apps/broker/src/bin.ts"), "serve", "--config", join(dir, "broker.yaml")]);
-    start([join(ROOT, "apps/broker/src/bin.ts"), "gateway", "--config", join(dir, "broker.yaml")]);
+    // One process: the broker, with the gateway inside it (broker.yaml has a gateway section).
+    start([join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--config", join(dir, "broker.yaml")]);
     await waitHealthy(`${brokerUrl}/healthz`);
     await waitHealthy(`http://127.0.0.1:${gatewayPort}/healthz`);
   }, 120_000);
@@ -125,14 +126,14 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("logs in, creates, connects through the gateway, stops, starts and deletes", async () => {
+  it("signs in, creates with hangar new, opens through the gateway, pauses, resumes, renames and deletes", async () => {
     expect(hangar("login", brokerUrl, "--token", TOKEN).code).toBe(0);
-    expect(hangarJson<{ user: { id: string } }>("hello").user.id).toBe("alice");
+    expect(hangarJson<{ id: string }>("whoami").id).toBe("alice");
 
     const connected = await fetch(`${brokerUrl}/v1/forges/github.test/token`, { method: "PUT", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ token: "pat-e2e" }) });
     expect(await connected.json()).toMatchObject({ connected: true, account: "alice-gh", via: "token" });
 
-    const env = hangarJson<{ envId: string; state: string }>("create", "--runtime", "echo", "--wait");
+    const env = hangarJson<{ envId: string; name: string; state: string }>("new", "e2e-app", "--runtime", "echo");
     expect(env.state).toBe("ready");
     if (useRealBundle && bridgeGateway) {
       const container = `${PREFIX}-${env.envId}`;
@@ -142,8 +143,8 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     }
 
     const connect = async () => {
-      const { endpoints } = hangarJson<{ endpoints: { runtime: string; kind: string; url: string; token: string }[] }>("connect", env.envId);
-      const echo = endpoints.find((e) => e.runtime === "echo")!;
+      // open --json prints the endpoint it would open, its gateway token included.
+      const echo = hangarJson<{ runtime: string; kind: string; url: string; token: string }>("open", "e2e-app", "echo");
       expect(echo.url).toContain(`/e/${env.envId}/echo/`);
       return echo;
     };
@@ -165,8 +166,8 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
       expect(reply).toContain("hello hangar");
     }
 
-    expect(hangarJson<{ state: string }>("stop", env.envId, "--wait").state).toBe("paused");
-    expect(hangarJson<{ state: string }>("start", env.envId, "--wait").state).toBe("ready");
+    expect(hangarJson<{ state: string }>("pause", "e2e-app").state).toBe("paused");
+    expect(hangarJson<{ state: string }>("resume", "e2e-app").state).toBe("ready");
     if (useRealBundle && bridgeGateway) {
       // The restart rotated the environment's credential; the new one works.
       const report = JSON.parse(spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "cat", "/run/hangar/bootstrap.json"], { encoding: "utf8" }).stdout);
@@ -175,7 +176,10 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     echo = await connect();
     expect((await fetch(echo.url.replace(/^ws/, "http"), { headers: { "x-hangar-token": echo.token } })).status).toBeLessThan(500);
 
-    expect(hangar("delete", env.envId).code).toBe(0);
-    expect(hangar("status", env.envId).code).not.toBe(0);
+    expect(hangarJson<{ name: string }>("rename", "e2e-app", "e2e-api").name).toBe("e2e-api");
+    expect(hangarJson<{ name: string }[]>("list").map((e) => e.name)).toEqual(["e2e-api"]);
+    expect(hangar("delete", "e2e-api", "--yes").code).toBe(0);
+    expect(hangar("delete", env.envId).code).toBe(3);
+    expect(hangar("status", env.envId).code).toBe(3);
   }, 10 * 60_000);
 });

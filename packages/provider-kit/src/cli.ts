@@ -16,7 +16,7 @@ const CLI_FLUSH_MS = 1000;
 export async function runCli(provider: Provider, argv = process.argv.slice(2)): Promise<void> {
   const verb = argv[0];
   if (!verb || verb === "--help" || verb === "-h") {
-    process.stderr.write(`usage: hangar-provider-${provider.name} <${VERBS.join("|")}> < request.json\n`);
+    process.stderr.write(`usage: hangar provider serve ${provider.name} [options] <${VERBS.join("|")}> < request.json\n`);
     process.exitCode = verb ? 0 : 2;
     return;
   }

@@ -1,13 +1,16 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { HangarError, HelloResponse, LoginResponse, PROTOCOL, Template } from "@hangar/protocol";
+import { ApiToken, HangarError, HelloResponse, LoginResponse, Me, PROTOCOL } from "@hangar/protocol";
 import { parseSpecText } from "@hangar/core";
+import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { deviceLogin, discover } from "../auth.ts";
 import { BrokerClient, errorFrom } from "../broker.ts";
-import { configPath, loadConfig, saveConfig, type ServerEntry } from "../config.ts";
-import { fields, json, table, UsageError, type Ctx } from "../io.ts";
+import { configPath, loadConfig, saveConfig, type InstanceEntry } from "../config.ts";
+import { fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
+import type { Command } from "../registry.ts";
+import { confirmByName } from "./common.ts";
 
 export const CLIENT = { name: "hangar-cli", version: "0.1.0" };
 
@@ -15,14 +18,22 @@ export function hello(client: BrokerClient, runtimes: string[] = []) {
   return client.json(HelloResponse, "POST", "/v1/hello", { body: { client: CLIENT, protocols: [PROTOCOL], runtimes } });
 }
 
-export const loginUsage = `usage: hangar login <url> [--token <token> | --username <user> [--password-stdin]] [--name <name>]
+const loginUsage = `usage: hangar login [<url>] [options]
 
-Discover the broker at <url> and sign in. Token brokers take --token (or read it from stdin or a prompt);
-OIDC brokers run the device authorization flow and print a code to enter in your browser.
---username signs in with a password (LDAP); it is prompted for, or read from stdin with --password-stdin.
+Sign in. With a URL, Hangar adds that instance and makes it the current one;
+without one, it signs in to the current instance again.
+
+An instance that signs in through your company's identity provider prints a
+code to enter in your browser. Others take a token or a password:
+
+  --token <token>    sign in with an API token (or give it on stdin)
+  --username <user>  sign in with a password, asked for on the terminal
+  --password-stdin   read the password from stdin
+  --name <name>      what to call the instance here (default: its host)
+  --json             print the instance and user as JSON
 `;
 
-async function passwordLogin(apiRoot: string, username: string, password: string): Promise<ServerEntry> {
+async function passwordLogin(apiRoot: string, username: string, password: string): Promise<InstanceEntry> {
   let response: Response;
   try {
     response = await fetch(`${apiRoot}/v1/auth/login`, {
@@ -44,18 +55,26 @@ async function readSecret(ctx: Ctx, prompt: string): Promise<string> {
   return value;
 }
 
-export async function login(argv: string[], ctx: Ctx): Promise<number> {
+async function login(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(
     argv,
     { token: { type: "string" }, username: { type: "string" }, "password-stdin": { type: "boolean" }, name: { type: "string" }, json: { type: "boolean" } },
     loginUsage,
   );
-  const [url] = positionals(rest, ["url"], loginUsage);
-  const { wellKnown, apiRoot } = await discover(url!);
-  if (!wellKnown.protocols.includes(PROTOCOL)) {
-    throw new HangarError("unsupported_protocol", `broker speaks ${wellKnown.protocols.join(", ")}; this CLI speaks ${PROTOCOL}`);
+  let [url] = positionals(rest, ["url"], loginUsage, 1);
+  const path = configPath(ctx.env);
+  let name = values.name;
+  if (!url) {
+    const config = loadConfig(path);
+    name ??= ctx.instance ?? ctx.env.HANGAR_INSTANCE ?? config.current;
+    url = name ? config.instances[name]?.url : undefined;
+    if (!url) throw new UsageError(name ? `this CLI knows no instance named ${name}` : "missing <url>: this CLI knows no instance yet", loginUsage);
   }
-  let entry: ServerEntry;
+  const { wellKnown, apiRoot } = await discover(url);
+  if (!wellKnown.protocols.includes(PROTOCOL)) {
+    throw new HangarError("unsupported_protocol", `the instance speaks ${wellKnown.protocols.join(", ")}; this CLI speaks ${PROTOCOL}`);
+  }
+  let entry: InstanceEntry;
   if (values.username !== undefined) {
     const password = values["password-stdin"] ? (await ctx.readStdin()).replace(/\r?\n$/, "") : await readSecret(ctx, "password: ");
     if (!password) throw new UsageError("no password given");
@@ -64,170 +83,305 @@ export async function login(argv: string[], ctx: Ctx): Promise<number> {
     entry = { url: apiRoot, token: values.token ?? (await readSecret(ctx, "token: ")) };
   } else {
     const { issuer, clientId } = wellKnown.auth;
-    if (!issuer || !clientId) throw new HangarError("backend_unavailable", "the broker uses OIDC but does not publish auth.issuer and auth.clientId");
+    if (!issuer || !clientId) throw new HangarError("backend_unavailable", "the instance signs in with OIDC but does not publish auth.issuer and auth.clientId");
     const tokens = await deviceLogin(issuer, clientId, {
       onCode: (a) => {
         ctx.err(`To sign in, open ${a.verification_uri} and enter the code ${a.user_code}\n`);
         if (a.verification_uri_complete) ctx.err(`(or open ${a.verification_uri_complete})\n`);
-        ctx.err("waiting for approval…\n");
+        ctx.err("waiting for you to approve it in the browser…\n");
       },
     });
     entry = { url: apiRoot, ...tokens, issuer, clientId };
   }
 
-  const name = values.name ?? new URL(url!).host;
+  name ??= new URL(url).host;
   let saved = entry;
   const client = new BrokerClient({ name, entry, save: (next) => (saved = next) });
   const greeting = await hello(client);
-  const path = configPath(ctx.env);
   const config = loadConfig(path);
-  config.servers[name] = saved;
+  config.instances[name] = saved;
   config.current = name;
   saveConfig(path, config);
   const user = greeting.user.name ? `${greeting.user.name} (${greeting.user.id})` : greeting.user.id;
-  ctx.out(values.json ? json({ server: name, url: apiRoot, user: greeting.user }) : `logged in to ${wellKnown.instanceName} as ${user} (server ${name})\n`);
+  ctx.out(values.json ? json({ instance: name, url: apiRoot, user: greeting.user }) : `signed in to ${wellKnown.instanceName} as ${user}; this CLI calls it ${name}\n${next("hangar new <name>")}`);
   return 0;
 }
 
-export const logoutUsage = `usage: hangar logout [<name>]
+const logoutUsage = `usage: hangar logout [<instance>]
 
-Forget the stored tokens for a server (default: the current one).
+Forget your sign-in to an instance (default: the current one). The instance
+stays known: hangar login signs in again, hangar instance remove forgets it.
 `;
 
-export async function logout(argv: string[], ctx: Ctx, serverName: string | undefined): Promise<number> {
-  const { positionals: rest } = parse(argv, {}, logoutUsage);
-  const [given] = positionals(rest, ["name"], logoutUsage, 1);
+async function logout(argv: string[], ctx: Ctx): Promise<number> {
+  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, logoutUsage);
+  const [given] = positionals(rest, ["instance"], logoutUsage, 1);
   const path = configPath(ctx.env);
   const config = loadConfig(path);
-  const name = given ?? serverName ?? ctx.env.HANGAR_SERVER ?? config.current;
-  if (!name || !config.servers[name]) throw new HangarError("not_found", name ? `no server named ${name}` : "not logged in");
-  delete config.servers[name];
+  const name = given ?? ctx.instance ?? ctx.env.HANGAR_INSTANCE ?? config.current;
+  const entry = name ? config.instances[name] : undefined;
+  if (!name || !entry) throw new HangarError("not_found", name ? `this CLI knows no instance named ${name}` : "not signed in to any instance");
+  config.instances[name] = { url: entry.url };
+  saveConfig(path, config);
+  ctx.out(`signed out of ${name}\n${next(`hangar login, to sign in to ${name} again`)}`);
+  return 0;
+}
+
+const whoamiUsage = `usage: hangar whoami [--json]
+
+Who you are on the current instance, and how many environments you may run.
+`;
+
+async function whoami(argv: string[], ctx: Ctx): Promise<number> {
+  const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, whoamiUsage);
+  positionals(rest, [], whoamiUsage);
+  const client = clientFor(ctx);
+  const me = await client.json(Me.loose(), "GET", "/v1/me");
+  if (values.json) {
+    ctx.out(json(me));
+    return 0;
+  }
+  const { quotas } = await hello(client);
+  ctx.out(
+    fields([
+      ["user", me.name ? `${me.name} (${me.id})` : me.id],
+      ["instance", `${client.instance.name} (${client.url})`],
+      ["admin", me.admin ? "yes" : undefined],
+      ["running", `${quotas.used.running} of ${quotas.running}`],
+      ["total", `${quotas.used.total} of ${quotas.total}`],
+    ]),
+  );
+  return 0;
+}
+
+const instanceListUsage = `usage: hangar instance list [--json]
+
+The Hangar instances this CLI knows, and which one commands use.
+`;
+
+async function instanceList(argv: string[], ctx: Ctx): Promise<number> {
+  const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, instanceListUsage);
+  positionals(rest, [], instanceListUsage);
+  const config = loadConfig(configPath(ctx.env));
+  const names = Object.keys(config.instances);
+  if (values.json) {
+    ctx.out(json(names.map((name) => ({ name, url: config.instances[name]!.url, current: name === config.current, signedIn: !!config.instances[name]!.token }))));
+    return 0;
+  }
+  if (!names.length) {
+    ctx.err(`this CLI knows no instance yet\n${next("hangar login <url>")}`);
+    return 0;
+  }
+  ctx.out(table(["", "name", "url", "signed in"], names.map((name) => [name === config.current ? "*" : "", name, config.instances[name]!.url, config.instances[name]!.token ? "yes" : "no"])));
+  return 0;
+}
+
+const instanceUseUsage = `usage: hangar instance use <name>
+
+Make <name> the instance commands use. --instance <name> picks one for a
+single command.
+`;
+
+async function instanceUse(argv: string[], ctx: Ctx): Promise<number> {
+  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, instanceUseUsage);
+  const [name] = positionals(rest, ["name"], instanceUseUsage);
+  const path = configPath(ctx.env);
+  const config = loadConfig(path);
+  if (!config.instances[name!]) throw new HangarError("not_found", `this CLI knows no instance named ${name}; hangar instance list shows the ones it knows`);
+  config.current = name;
+  saveConfig(path, config);
+  ctx.out(`now using ${name} (${config.instances[name!]!.url})\n${next("hangar list")}`);
+  return 0;
+}
+
+const instanceRemoveUsage = `usage: hangar instance remove <name> [-y]
+
+Forget an instance and your sign-in to it. Nothing on the instance changes.
+
+  -y, --yes   do not ask (needed without a terminal)
+`;
+
+async function instanceRemove(argv: string[], ctx: Ctx): Promise<number> {
+  const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, instanceRemoveUsage);
+  const [name] = positionals(rest, ["name"], instanceRemoveUsage);
+  const path = configPath(ctx.env);
+  const config = loadConfig(path);
+  if (!config.instances[name!]) throw new HangarError("not_found", `this CLI knows no instance named ${name}`);
+  if (!values.yes && interactive(ctx)) ctx.err(`This forgets ${name} (${config.instances[name!]!.url}) and your sign-in to it.\n`);
+  await confirmByName(ctx, name!, values.yes, instanceRemoveUsage, `hangar instance remove ${name}`);
+  delete config.instances[name!];
   if (config.current === name) {
-    const next = Object.keys(config.servers)[0];
-    if (next) config.current = next;
+    const other = Object.keys(config.instances)[0];
+    if (other) config.current = other;
     else delete config.current;
   }
   saveConfig(path, config);
-  ctx.out(`logged out of ${name}\n`);
+  ctx.out(`forgot ${name}\n${next(config.current ? `hangar instance list (now using ${config.current})` : "hangar login <url>")}`);
   return 0;
 }
 
-export const helloUsage = `usage: hangar hello [--runtime <name>…] [--json]
+const Tokens = z.union([z.array(ApiToken.loose()), z.object({ items: z.array(ApiToken.loose()) }).transform((v) => v.items)]);
 
-Show the broker's protocol, who you are, your quotas and the runtimes it offers.
+const tokenCreateUsage = `usage: hangar token create <name> [--expires <days>d] [--json]
+
+Create an API token for scripts and CI. It is printed once; store it then.
+
+  --expires <n>d   it stops working after n days (default: never)
+  --json           print the token and its details as JSON
 `;
 
-export async function helloCommand(argv: string[], ctx: Ctx, client: BrokerClient): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { runtime: { type: "string", multiple: true }, json: { type: "boolean" } }, helloUsage);
-  positionals(rest, [], helloUsage);
-  const response = await hello(client, values.runtime ?? []);
-  if (values.json) {
-    ctx.out(json(response));
-    return 0;
-  }
-  const { quotas } = response;
-  ctx.out(
-    fields([
-      ["server", client.url],
-      ["protocol", response.protocol],
-      ["user", response.user.name ? `${response.user.name} (${response.user.id})` : response.user.id],
-      ["running", `${quotas.used.running}/${quotas.running}`],
-      ["total", `${quotas.used.total}/${quotas.total}`],
-    ]),
-  );
-  if (response.runtimes.length) ctx.out(`\n${table(["runtime", "version", "kind"], response.runtimes.map((r) => [r.name, r.version, r.kind]))}`);
+async function tokenCreate(argv: string[], ctx: Ctx): Promise<number> {
+  const { values, positionals: rest } = parse(argv, { expires: { type: "string" }, json: { type: "boolean" } }, tokenCreateUsage);
+  const [name] = positionals(rest, ["name"], tokenCreateUsage);
+  const days = values.expires === undefined ? undefined : /^(\d+)d$/.exec(values.expires)?.[1];
+  if (values.expires !== undefined && !days) throw new UsageError("--expires is a number of days, like 7d", tokenCreateUsage);
+  const created = await clientFor(ctx).json(ApiToken.extend({ token: z.string() }).loose(), "POST", "/v1/me/tokens", { body: { name, ...(days ? { expiresInDays: Number(days) } : {}) } });
+  if (values.json) ctx.out(json(created));
+  else ctx.out(`${created.token}\n`), ctx.err(`token ${created.id} created${created.expiresAt ? `, works until ${created.expiresAt}` : ""}; it is not shown again\n${next("HANGAR_URL=<url> HANGAR_TOKEN=<token> hangar list, in your script")}`);
   return 0;
 }
 
-/** TemplateView items (current brokers carry `source`; older ones only `spec`). */
-const TemplateItem = z.looseObject({ name: z.string(), description: z.string().optional(), ref: z.string().optional(), source: z.string().optional(), spec: Template.shape.spec.optional() });
-const Templates = z.union([z.array(TemplateItem), z.object({ items: z.array(TemplateItem) }).transform((v) => v.items)]);
+const tokenListUsage = `usage: hangar token list [--json]
 
-function templateImage(template: z.infer<typeof TemplateItem>): string {
-  let spec = template.spec;
-  if (!spec && template.source) {
-    try {
-      spec = parseSpecText(template.source, template.name);
-    } catch {
-      return "(invalid)";
-    }
-  }
-  return spec?.image ?? (spec?.build ? "(build)" : "-");
-}
+Your API tokens. Their values are never shown again.
+`;
 
-export const templatesUsage = `usage: hangar templates [--json]\n`;
-
-export async function templates(argv: string[], ctx: Ctx, client: BrokerClient): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, templatesUsage);
-  positionals(rest, [], templatesUsage);
-  const items = await client.json(Templates, "GET", "/v1/templates");
+async function tokenList(argv: string[], ctx: Ctx): Promise<number> {
+  const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, tokenListUsage);
+  positionals(rest, [], tokenListUsage);
+  const items = await clientFor(ctx).json(Tokens, "GET", "/v1/me/tokens");
   if (values.json) ctx.out(json(items));
-  else if (!items.length) ctx.err("no templates\n");
-  else ctx.out(table(["name", "image", "description"], items.map((t) => [t.ref ?? t.name, templateImage(t), t.description ?? ""])));
+  else if (!items.length) ctx.err(`no API tokens\n${next("hangar token create <name>")}`);
+  else ctx.out(table(["id", "name", "created", "last used", "expires"], items.map((t) => [t.id, t.name, t.createdAt.slice(0, 10), t.lastUsedAt?.slice(0, 10) ?? "never", t.expiresAt?.slice(0, 10) ?? "never"])));
   return 0;
 }
 
-export const overridesUsage = `usage: hangar overrides get [--json]
-       hangar overrides set -f <file>
-       hangar overrides clear
+const tokenRevokeUsage = `usage: hangar token revoke <id>
 
-Per-user overrides are a devcontainer partial applied after the repo layer. They may only change
-customizations.hangar.mcp, customizations.hangar.skills and remoteEnv.
+Revoke an API token: it stops working at once.
 `;
 
-export async function overrides(argv: string[], ctx: Ctx, client: BrokerClient): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { file: { type: "string", short: "f" }, json: { type: "boolean" } }, overridesUsage);
-  const [action] = positionals(rest, ["get|set|clear"], overridesUsage);
-  if (action === "get") {
-    ctx.out(json(await client.json(z.unknown(), "GET", "/v1/me/overrides")));
-  } else if (action === "set") {
-    if (!values.file) throw new UsageError("overrides set needs -f <file>", overridesUsage);
-    const spec = parseSpecText(await readFile(resolve(ctx.cwd, values.file), "utf8"), values.file);
-    const saved = await client.json(z.unknown(), "PUT", "/v1/me/overrides", { body: spec });
-    ctx.out(values.json ? json(saved) : "overrides saved\n");
-  } else if (action === "clear") {
-    await client.json(z.unknown(), "DELETE", "/v1/me/overrides");
-    ctx.out("overrides cleared\n");
-  } else {
-    throw new UsageError(`unknown overrides action ${action}`, overridesUsage);
-  }
+async function tokenRevoke(argv: string[], ctx: Ctx): Promise<number> {
+  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, tokenRevokeUsage);
+  const [id] = positionals(rest, ["id"], tokenRevokeUsage);
+  await clientFor(ctx).json(z.unknown(), "DELETE", `/v1/me/tokens/${encodeURIComponent(id!)}`);
+  ctx.out(`token ${id} revoked\n${next("hangar token list")}`);
   return 0;
 }
 
 const Credential = z.looseObject({ name: z.string(), updatedAt: z.string().optional() });
 const Credentials = z.union([z.array(Credential), z.object({ items: z.array(Credential) }).transform((v) => v.items)]);
+const credentialPath = (name: string) => `/v1/me/credentials/${encodeURIComponent(name)}`;
 
-export const credentialsUsage = `usage: hangar credentials list [--json]
-       hangar credentials set <name> [--value-stdin]
-       hangar credentials delete <name>
+const credentialListUsage = `usage: hangar credential list [--json]
 
-Per-user credentials (policy secrets with from: user:<name>). Values are write-only.
-set prompts for the value on a terminal, or reads it from stdin.
+Your credentials: secrets your environments get when policy names them
+(from: user:<name>). Their values are never shown.
 `;
 
-export async function credentials(argv: string[], ctx: Ctx, client: BrokerClient): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { "value-stdin": { type: "boolean" }, json: { type: "boolean" } }, credentialsUsage);
-  const action = rest[0];
-  const path = (name: string) => `/v1/me/credentials/${encodeURIComponent(name)}`;
-  if (action === "list") {
-    positionals(rest, ["list"], credentialsUsage);
-    const items = await client.json(Credentials, "GET", "/v1/me/credentials");
-    if (values.json) ctx.out(json(items));
-    else if (!items.length) ctx.err("no credentials\n");
-    else ctx.out(table(["name", "updated"], items.map((c) => [c.name, c.updatedAt ?? "-"])));
-  } else if (action === "set") {
-    const [, name] = positionals(rest, ["set", "name"], credentialsUsage);
-    const value = values["value-stdin"] ? (await ctx.readStdin()).replace(/\r?\n$/, "") : await readSecret(ctx, `${name}: `);
-    if (!value) throw new UsageError("the credential value is empty");
-    await client.json(z.unknown(), "PUT", path(name!), { body: { value } });
-    ctx.out(`credential ${name} saved\n`);
-  } else if (action === "delete") {
-    const [, name] = positionals(rest, ["delete", "name"], credentialsUsage);
-    await client.json(z.unknown(), "DELETE", path(name!));
-    ctx.out(`credential ${name} deleted\n`);
-  } else {
-    throw new UsageError(action ? `unknown credentials action ${action}` : "missing action", credentialsUsage);
-  }
+async function credentialList(argv: string[], ctx: Ctx): Promise<number> {
+  const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, credentialListUsage);
+  positionals(rest, [], credentialListUsage);
+  const items = await clientFor(ctx).json(Credentials, "GET", "/v1/me/credentials");
+  if (values.json) ctx.out(json(items));
+  else if (!items.length) ctx.err(`no credentials\n${next("hangar credential set <name>")}`);
+  else ctx.out(table(["name", "updated"], items.map((c) => [c.name, c.updatedAt ?? "-"])));
   return 0;
 }
 
+const credentialSetUsage = `usage: hangar credential set <name> [--value-stdin]
+
+Save a credential. The value is asked for on the terminal, or read from stdin.
+
+  --value-stdin   read the value from stdin
+`;
+
+async function credentialSet(argv: string[], ctx: Ctx): Promise<number> {
+  const { values, positionals: rest } = parse(argv, { "value-stdin": { type: "boolean" }, json: { type: "boolean" } }, credentialSetUsage);
+  const [name] = positionals(rest, ["name"], credentialSetUsage);
+  const value = values["value-stdin"] ? (await ctx.readStdin()).replace(/\r?\n$/, "") : await readSecret(ctx, `${name}: `);
+  if (!value) throw new UsageError("the credential value is empty");
+  await clientFor(ctx).json(z.unknown(), "PUT", credentialPath(name!), { body: { value } });
+  ctx.out(`credential ${name} saved; environments created from now on get it\n`);
+  return 0;
+}
+
+const credentialDeleteUsage = `usage: hangar credential delete <name>
+
+Delete a credential. Running environments keep the value they have.
+`;
+
+async function credentialDelete(argv: string[], ctx: Ctx): Promise<number> {
+  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, credentialDeleteUsage);
+  const [name] = positionals(rest, ["name"], credentialDeleteUsage);
+  await clientFor(ctx).json(z.unknown(), "DELETE", credentialPath(name!));
+  ctx.out(`credential ${name} deleted\n`);
+  return 0;
+}
+
+const overrideShowUsage = `usage: hangar override show
+
+Your overrides: a devcontainer partial applied over every environment you
+create, after the repository's. It may set customizations.hangar.mcp,
+customizations.hangar.skills and remoteEnv. Printed as JSON.
+`;
+
+async function overrideShow(argv: string[], ctx: Ctx): Promise<number> {
+  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, overrideShowUsage);
+  positionals(rest, [], overrideShowUsage);
+  ctx.out(json(await clientFor(ctx).json(z.unknown(), "GET", "/v1/me/overrides")));
+  return 0;
+}
+
+const overrideSetUsage = `usage: hangar override set --file <path> [--json]
+
+Replace your overrides with a devcontainer partial (JSONC).
+`;
+
+async function overrideSet(argv: string[], ctx: Ctx): Promise<number> {
+  const { values, positionals: rest } = parse(argv, { file: { type: "string" }, json: { type: "boolean" } }, overrideSetUsage);
+  positionals(rest, [], overrideSetUsage);
+  if (!values.file) throw new UsageError("missing --file <path>", overrideSetUsage);
+  const spec = parseSpecText(await readFile(resolve(ctx.cwd, values.file), "utf8"), values.file);
+  const saved = await clientFor(ctx).json(z.unknown(), "PUT", "/v1/me/overrides", { body: spec });
+  ctx.out(values.json ? json(saved) : `overrides saved; environments created from now on get them\n`);
+  return 0;
+}
+
+const overrideClearUsage = `usage: hangar override clear
+
+Remove your overrides.
+`;
+
+async function overrideClear(argv: string[], ctx: Ctx): Promise<number> {
+  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, overrideClearUsage);
+  positionals(rest, [], overrideClearUsage);
+  await clientFor(ctx).json(z.unknown(), "DELETE", "/v1/me/overrides");
+  ctx.out("overrides cleared\n");
+  return 0;
+}
+
+export const accountGroups = {
+  instance: "the instances this CLI knows",
+  token: "API tokens for scripts and CI",
+  credential: "secrets your environments get",
+  override: "your additions to every spec",
+};
+
+export const accountCommands: Command[] = [
+  { path: ["login"], args: "[<url>]", section: "Account", summary: "sign in; with a URL, add that instance", usage: loginUsage, run: login },
+  { path: ["logout"], section: "Account", summary: "forget your sign-in to this instance", usage: logoutUsage, run: logout },
+  { path: ["whoami"], section: "Account", summary: "who you are here, and your quotas", usage: whoamiUsage, run: whoami },
+  { path: ["instance", "list"], section: "Account", summary: "the instances this CLI knows", usage: instanceListUsage, run: instanceList },
+  { path: ["instance", "use"], args: "<name>", section: "Account", summary: "make one the current instance", usage: instanceUseUsage, run: instanceUse },
+  { path: ["instance", "remove"], args: "<name>", section: "Account", summary: "forget an instance", usage: instanceRemoveUsage, run: instanceRemove },
+  { path: ["token", "create"], args: "<name>", section: "Account", summary: "create an API token", usage: tokenCreateUsage, run: tokenCreate },
+  { path: ["token", "list"], section: "Account", summary: "your API tokens", usage: tokenListUsage, run: tokenList },
+  { path: ["token", "revoke"], args: "<id>", section: "Account", summary: "revoke an API token", usage: tokenRevokeUsage, run: tokenRevoke },
+  { path: ["credential", "list"], section: "Account", summary: "your credentials", usage: credentialListUsage, run: credentialList },
+  { path: ["credential", "set"], args: "<name>", section: "Account", summary: "save a credential", usage: credentialSetUsage, run: credentialSet },
+  { path: ["credential", "delete"], args: "<name>", section: "Account", summary: "delete a credential", usage: credentialDeleteUsage, run: credentialDelete },
+  { path: ["override", "show"], section: "Account", summary: "show your overrides", usage: overrideShowUsage, run: overrideShow },
+  { path: ["override", "set"], section: "Account", summary: "replace your overrides from a file", usage: overrideSetUsage, run: overrideSet },
+  { path: ["override", "clear"], section: "Account", summary: "remove your overrides", usage: overrideClearUsage, run: overrideClear },
+];

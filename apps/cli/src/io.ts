@@ -12,7 +12,14 @@ export interface Ctx {
   readStdin(): Promise<string>;
   /** Read a line from the terminal without echoing it. */
   promptSecret(prompt: string): Promise<string>;
+  /** Ask a question on the terminal and read one line of answer. */
+  prompt(question: string): Promise<string>;
+  /** `--instance`: the Hangar instance commands talk to, when the command line names one. */
+  instance?: string | undefined;
 }
+
+/** A person is at a terminal: missing arguments are asked for and destructive commands confirm. */
+export const interactive = (ctx: Ctx) => ctx.isTTY && ctx.stdinIsTTY;
 
 export class UsageError extends Error {
   readonly usage: string | undefined;
@@ -23,8 +30,15 @@ export class UsageError extends Error {
   }
 }
 
+/** The usage lines of a command's help: everything before its first blank line. */
+export const usageLines = (usage: string) => usage.split("\n\n")[0]!.trimEnd();
+
+/** What a command prints for an error: what failed, and when known, the next step. */
 export function renderError(error: unknown): string {
-  if (error instanceof UsageError) return `error usage: ${error.message}\n${error.usage ? `\n${error.usage}` : ""}`;
+  if (error instanceof UsageError) {
+    const command = error.usage ? /^usage: (hangar(?: [a-z][a-z-]*)*)/.exec(error.usage)?.[1] : undefined;
+    return `error usage: ${error.message}\n${error.usage ? `${usageLines(error.usage)}\n${command ? `Run ${command} --help for more.\n` : ""}` : ""}`;
+  }
   const hangar = HangarError.wrap(error);
   return `error ${hangar.code}: ${hangar.message}${hangar.path ? ` (at ${hangar.path})` : ""}\n`;
 }
@@ -44,6 +58,9 @@ export function fields(entries: readonly (readonly [string, string | undefined])
 }
 
 export const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+
+/** `next: <command>` lines: every result names the next step. */
+export const next = (...steps: (string | undefined)[]) => steps.filter(Boolean).map((step) => `next: ${step}\n`).join("");
 
 export function age(iso: string, now = Date.now()): string {
   const seconds = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));

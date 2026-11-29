@@ -5,9 +5,11 @@ import { z } from "zod";
 import { HangarError } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 
-export const ServerEntry = z.object({
+/** One Hangar instance this CLI knows: its URL and, while signed in, its tokens. */
+export const InstanceEntry = z.object({
   url: z.string(),
-  token: z.string(),
+  /** Absent after `hangar logout`: the instance stays known, signed out. */
+  token: z.string().optional(),
   refreshToken: z.string().optional(),
   /** ISO time the access token expires; refreshed shortly before. */
   expiresAt: z.string().optional(),
@@ -15,11 +17,11 @@ export const ServerEntry = z.object({
   issuer: z.string().optional(),
   clientId: z.string().optional(),
 });
-export type ServerEntry = z.infer<typeof ServerEntry>;
+export type InstanceEntry = z.infer<typeof InstanceEntry>;
 
 export const Config = z.object({
   current: z.string().optional(),
-  servers: z.record(z.string(), ServerEntry).default({}),
+  instances: z.record(z.string(), InstanceEntry).default({}),
 });
 export type Config = z.infer<typeof Config>;
 
@@ -34,7 +36,7 @@ export function loadConfig(path: string): Config {
   try {
     text = readFileSync(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { servers: {} };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { instances: {} };
     throw error;
   }
   let value: unknown;
@@ -55,39 +57,40 @@ export function saveConfig(path: string, config: Config): void {
   renameSync(temp, path);
 }
 
-export interface SelectedServer {
+export interface SelectedInstance {
   name: string;
-  entry: ServerEntry;
-  /** Persist a changed entry (after a token refresh); a no-op for env-provided servers. */
-  save(entry: ServerEntry): void;
+  entry: InstanceEntry;
+  /** Persist a changed entry (after a token refresh); a no-op for instances given by variables. */
+  save(entry: InstanceEntry): void;
 }
 
 /**
- * `--server` names a server from the config file and always wins. Without it, `HANGAR_URL` and
- * `HANGAR_TOKEN`, both set, bypass the file (CI); otherwise `HANGAR_SERVER`, then `current`.
- * `HANGAR_URL` alone does not: every environment sets it (the contract), and a user logged in
- * there keeps their config.
+ * `--instance` names an instance from the config file and always wins. Without it, `HANGAR_URL` and
+ * `HANGAR_TOKEN`, both set, bypass the file (CI); otherwise `HANGAR_INSTANCE`, then `current`.
+ * `HANGAR_URL` alone does not: every environment sets it (the contract), and a user signed in there
+ * keeps their config.
  */
-export function selectServer(env: Record<string, string | undefined>, name: string | undefined): SelectedServer {
+export function selectInstance(env: Record<string, string | undefined>, name: string | undefined): SelectedInstance {
   if (name === undefined && env.HANGAR_URL && env.HANGAR_TOKEN) {
     return { name: "env", entry: { url: env.HANGAR_URL, token: env.HANGAR_TOKEN }, save: () => {} };
   }
   const path = configPath(env);
   const config = loadConfig(path);
-  const selected = name ?? env.HANGAR_SERVER ?? config.current;
-  const entry = selected === undefined ? undefined : config.servers[selected];
+  const selected = name ?? env.HANGAR_INSTANCE ?? config.current;
+  const entry = selected === undefined ? undefined : config.instances[selected];
   if (!selected || !entry) {
     throw new HangarError(
       "unauthorized",
-      selected ? `no server named ${selected} in ${path}; run hangar login <url>` : "not logged in; run hangar login <url>",
+      selected ? `this CLI knows no instance named ${selected}; hangar instance list shows the ones it knows` : "not signed in to any Hangar instance; run hangar login <url>",
     );
   }
+  if (!entry.token) throw new HangarError("unauthorized", `signed out of ${selected}; run hangar login to sign in again`);
   return {
     name: selected,
     entry,
     save(next) {
       const fresh = loadConfig(path);
-      fresh.servers[selected] = next;
+      fresh.instances[selected] = next;
       saveConfig(path, fresh);
     },
   };
