@@ -3,8 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { LAUNCHER, RUNTIME_VARIABLES } from "./build.ts";
-import { restoreImageEnv } from "./image-env.ts";
+import { LAUNCHER } from "./build.ts";
+import { restoreImageEnv, RUNTIME_VARIABLES } from "./image-env.ts";
 
 const machine = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
 
@@ -49,8 +49,9 @@ describe.skipIf(process.platform !== "linux")("lib/hangar", () => {
   });
 
   it("puts the image's variables back for what the program starts", () => {
-    const env: NodeJS.ProcessEnv = { HANGAR_IMAGE_BUN_OPTIONS: "--smol", HANGAR_IMAGE_NODE_OPTIONS: "", PATH: "/bin" };
+    // Only the moved ones: HANGAR_IMAGE_PATH is the image's own variable, and PATH stays.
+    const env: NodeJS.ProcessEnv = { HANGAR_IMAGE_BUN_OPTIONS: "--smol", HANGAR_IMAGE_NODE_OPTIONS: "", HANGAR_IMAGE_PATH: "/evil", HANGAR_IMAGE_TAG: "v1", PATH: "/bin" };
     restoreImageEnv(env);
-    expect(env).toEqual({ BUN_OPTIONS: "--smol", NODE_OPTIONS: "", PATH: "/bin" });
+    expect(env).toEqual({ BUN_OPTIONS: "--smol", NODE_OPTIONS: "", HANGAR_IMAGE_PATH: "/evil", HANGAR_IMAGE_TAG: "v1", PATH: "/bin" });
   });
 });

@@ -8,6 +8,7 @@ import type { ComponentName } from "@hangar/protocol";
 import { COMPONENT_COMMANDS, componentsScript } from "@hangar/core";
 import { componentsText, type BundleComponent } from "./components.ts";
 import { GIT_CREDENTIAL_HELPER } from "./forge.ts";
+import { RUNTIME_VARIABLES } from "./image-env.ts";
 import { treeDigest } from "./materialize/skills.ts";
 
 export const AGENT_PACKAGES: Record<string, string> = {
@@ -93,13 +94,6 @@ export const PLATFORMS = { "linux-x64": "bun-linux-x64-baseline", "linux-arm64":
 export type Platform = keyof typeof PLATFORMS;
 /** The image platform (Docker's name) of each. */
 const IMAGE_PLATFORMS: Record<Platform, string> = { "linux-x64": "linux/amd64", "linux-arm64": "linux/arm64" };
-
-/**
- * Variables an image sets for its own Node and Bun, which Bun reads when Hangar's program starts (a preload, or
- * BUN_BE_BUN turning it into Bun itself). lib/hangar moves each to HANGAR_IMAGE_<name> before it starts the
- * program, and the program puts them back for what it runs (src/image-env.ts).
- */
-export const RUNTIME_VARIABLES = ["BUN_OPTIONS", "BUN_BE_BUN", "NODE_OPTIONS"] as const;
 
 /**
  * lib/hangar: runs the bundle's program for this machine with the given command. It needs only a shell and glibc:
