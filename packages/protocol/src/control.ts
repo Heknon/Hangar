@@ -67,7 +67,12 @@ export const ControlTcp = z.object({ type: z.literal("tcp"), port: z.number().in
 export type ControlTcp = z.infer<typeof ControlTcp>;
 
 /** The broker telling a running environment its new name (a rename), for login shells started after it. */
-export const ControlContext = z.object({ type: z.literal("context"), name: z.string().min(1).max(64) });
+export const ControlContext = z.object({
+  type: z.literal("context"),
+  name: z.string().min(1).max(64),
+  /** Grows with each rename: a push older than the one the environment has is ignored, so concurrent renames end on the last. */
+  version: z.number().int().min(0).optional(),
+});
 export type ControlContext = z.infer<typeof ControlContext>;
 
 export const ControlOpen = z.discriminatedUnion("type", [ControlRun, ControlShell, ControlTcp, ControlContext]);
