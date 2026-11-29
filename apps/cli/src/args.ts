@@ -1,5 +1,6 @@
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { UsageError } from "./io.ts";
+import { closest } from "./registry.ts";
 
 /** Split at the first `--`: options before it, a passthrough command after it. */
 export function splitDashDash(argv: readonly string[]): { before: string[]; after: string[] | undefined } {
@@ -16,8 +17,23 @@ export function parse<const O extends ParseArgsOptionsConfig>(argv: readonly str
   try {
     return parseArgs({ args: [...argv], options, allowPositionals: true, strict: true });
   } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error), usage);
+    throw new UsageError(optionError(error, Object.keys(options)), usage);
   }
+}
+
+/** parseArgs's error in Hangar's words: the option, what is wrong, and the option meant when it is a typo. */
+function optionError(error: unknown, known: readonly string[]): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = (error as { code?: unknown }).code;
+  const flag = /'(-{1,2}[^' ]+)/.exec(message)?.[1];
+  if (code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" && flag) {
+    const meant = closest(flag.replace(/^-+/, ""), known);
+    return `unknown option ${flag}${meant ? `. Did you mean --${meant}?` : ""}`;
+  }
+  if (code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE" && flag) {
+    return /argument missing/.test(message) ? `${flag} needs a value` : `${flag} takes no value`;
+  }
+  return message;
 }
 
 export function positionals(values: readonly string[], names: readonly string[], usage: string, optional = 0): string[] {

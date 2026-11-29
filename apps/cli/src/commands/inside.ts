@@ -1,4 +1,4 @@
-import type { Ctx } from "../io.ts";
+import { UsageError, type Ctx } from "../io.ts";
 import { planned, type Command } from "../registry.ts";
 
 /**
@@ -7,18 +7,28 @@ import { planned, type Command } from "../registry.ts";
  * agents (zone always; package with --json).
  */
 
-const zone = (verb: string, args: string, summary: string, body: string): Command => ({
-  path: ["zone", verb],
-  args,
-  summary,
-  section: "Inside an environment",
-  inside: true,
-  usage: `usage: hangar zone ${verb}${args ? ` ${args}` : ""}\n\n${body}`,
-  run: async (argv) => {
-    const { main } = await import("@hangar/bundle/zone");
-    return main([verb, ...argv]);
-  },
-});
+const zone = (verb: string, args: string, summary: string, body: string): Command => {
+  const usage = `usage: hangar zone ${verb}${args ? ` ${args}` : ""}\n\n${body}`;
+  return {
+    path: ["zone", verb],
+    args,
+    summary,
+    section: "Inside an environment",
+    inside: true,
+    usage,
+    run: async (argv) => {
+      const { main } = await import("@hangar/bundle/zone");
+      try {
+        return await main([verb, ...argv]);
+      } catch (error) {
+        // The zone verbs' own argument errors, and parseArgs's, are usage errors here (exit 2).
+        const code = (error as { code?: unknown }).code;
+        if (error instanceof Error && (error.name === "UsageError" || (typeof code === "string" && code.startsWith("ERR_PARSE_ARGS")))) throw new UsageError(error.message, usage);
+        throw error;
+      }
+    },
+  };
+};
 
 const ZONE_NOTE = "Prints JSON. Zones are extra places to deploy into, test against or spread\nacross; Hangar removes what you deployed when the app or the zone goes.\n";
 

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { HangarError, parseRuntimeRef, PauseLevel, type Spec, type WsEndpoint } from "@hangar/protocol";
+import { EnvironmentName, HangarError, parseRuntimeRef, PauseLevel, type Spec, type WsEndpoint } from "@hangar/protocol";
 import { parseSpecText } from "@hangar/core";
 import { clientFor, environments, type ApiEnvironment } from "../api.ts";
 import { parse, parseLabels, parseSeconds, positionals, splitCommand } from "../args.ts";
@@ -60,6 +60,7 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
     newUsage,
   );
   const [name] = positionals(rest, ["name"], newUsage, 1);
+  if (name !== undefined) checkName(name, newUsage);
   if (values.ref && !values.repo) throw new UsageError("--ref needs --repo", newUsage);
   const timeoutMs = parseSeconds(values.timeout, 600, "timeout");
   const cpus = values.cpus === undefined ? undefined : Number(values.cpus);
@@ -96,7 +97,7 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
   if (values.json) ctx.out(json(env));
   else {
     const size = madeLine(env);
-    ctx.out(`${env.name} is ready on ${env.provider}${size ? ` (${size})` : ""}\n${next(workNext(env))}`);
+    ctx.out(`${env.name} is ready on ${env.provider}${size ? ` (${size})` : ""}\n${next(await workNext(env, api.client))}`);
   }
   return 0;
 }
@@ -151,7 +152,9 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
   } while (cursor);
   const resumable = values.all ? (await api.resumable()).filter((r) => !r.resumedAs) : [];
   if (values.json) {
-    ctx.out(json(values.all ? { items, resumable } : items));
+    // The API's own page, every page in one; with --all the deleted ones that can come back follow, as the API
+    // shows them (state deleted).
+    ctx.out(json({ items: [...items, ...resumable.map((r) => r.environment)] }));
     return 0;
   }
   const me = items.find((e) => e.owner)?.owner;
@@ -190,7 +193,7 @@ async function statusCommand(argv: string[], ctx: Ctx): Promise<number> {
   const ref = await envArg(ctx, given, statusUsage, api);
   if (!values.watch) {
     const env = await api.get(ref);
-    ctx.out(values.json ? json(env) : `${renderEnvironment(env)}${next(nextForState(env))}`);
+    ctx.out(values.json ? json(env) : `${renderEnvironment(env)}${next(await nextForState(env, api.client))}`);
     return 0;
   }
   let previous = "";
@@ -258,7 +261,7 @@ async function resumeCommand(argv: string[], ctx: Ctx): Promise<number> {
   }
   const restored = !before || before.envId !== env.envId || before.pause?.survives === "snapshot";
   const how = restored ? "restored from its snapshot" : before?.pause?.survives === "memory" ? "where it left off" : "same files";
-  ctx.out(`${env.state === "ready" ? `${env.name} is running again, ${how}` : describe(env)}\n${next(env.state === "ready" ? workNext(env) : `hangar status ${env.name} --watch`)}`);
+  ctx.out(`${env.state === "ready" ? `${env.name} is running again, ${how}` : describe(env)}\n${next(env.state === "ready" ? await workNext(env, api.client) : `hangar status ${env.name} --watch`)}`);
   return 0;
 }
 
@@ -267,11 +270,24 @@ const renameUsage = `usage: hangar rename <env> <new-name> [--json]
 Rename an environment. Its envId stays the same, so links keep working.
 `;
 
+/** A name the broker would refuse, refused here as a usage error with the rule. */
+function checkName(name: string, usage: string): void {
+  const parsed = EnvironmentName.safeParse(name);
+  if (!parsed.success) throw new UsageError(`${name} is not a name: ${parsed.error.issues[0]!.message}`, usage);
+}
+
 async function renameCommand(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, renameUsage);
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
-  const [ref, name] = positionals(rest, ["env", "new-name"], renameUsage);
   const api = environments(clientFor(ctx));
+  // One argument is the new name: of this environment inside one, else of one picked at a terminal.
+  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  else if (rest.length === 1 && interactive(ctx)) rest.unshift(await envArg(ctx, undefined, renameUsage, api));
+  else if (rest.length === 0 && interactive(ctx)) {
+    rest.push(await envArg(ctx, undefined, renameUsage, api));
+    rest.push((await ctx.prompt(`New name for ${rest[0]}: `)).trim());
+  }
+  const [ref, name] = positionals(rest, ["env", "new-name"], renameUsage);
+  checkName(name!, renameUsage);
   const before = await api.get(ref!);
   const env = await api.rename(before.envId, name!);
   ctx.out(values.json ? json(env) : `${before.name} is now ${env.name}\n${next(`hangar status ${env.name}`)}`);

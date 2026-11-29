@@ -107,9 +107,9 @@ describe("the command tree", () => {
     expect(exitCode(new HangarError("backend_unavailable", "x"))).toBe(5);
     expect(exitCode(new HangarError("conflict", "x"))).toBe(1);
     expect(exitCode(new Error("x"))).toBe(1);
-    expect(await cli(["list", "--nope"])).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: Unknown option '--nope'/) });
+    expect(await cli(["list", "--nope"])).toMatchObject({ code: 2, err: "error usage: unknown option --nope\nusage: hangar list [--all] [options]\nRun hangar list --help for more.\n" });
     expect(await cli(["--nope", "list"])).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: --nope goes after a command/) });
-    expect((await cli([])).code).toBe(2);
+    expect(await cli([])).toMatchObject({ code: 0, out: expect.stringMatching(/^usage: hangar <command>/) });
     expect((await cli(["--help"])).code).toBe(0);
   });
 });

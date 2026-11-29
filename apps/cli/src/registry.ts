@@ -174,18 +174,33 @@ export function find(tree: Tree, words: readonly string[]): { command: Command; 
 }
 
 /** `Did you mean "hangar snapshot"?` for an unknown first word, from what this tree lists. */
+/** What can be suggested: every command this build runs, inside-only ones too (they run anywhere). */
+const suggestible = (tree: Tree) => tree.commands.filter((c) => !c.planned && !c.hidden);
+
 export function suggestTop(tree: Tree, ctx: Ctx, word: string): string | undefined {
-  const listed = runnable(tree, ctx);
-  const names = [...new Set(listed.map((c) => c.path[0]!))];
+  void ctx;
+  const names = [...new Set(suggestible(tree).map((c) => c.path[0]!))];
   const synonym = SYNONYMS[word];
   if (synonym && names.includes(synonym.split(" ")[0]!)) return synonym;
   return closest(word, names);
 }
 
+/** Verbs people type for a group's verb of another name, in the order they are tried. */
+const VERB_SYNONYMS: Record<string, string[]> = {
+  rm: ["remove", "delete", "revoke"],
+  del: ["delete", "remove", "revoke"],
+  ls: ["list"],
+  add: ["create", "set", "request"],
+  get: ["show"],
+  new: ["create"],
+  unset: ["delete", "clear"],
+};
+
 export function suggestVerb(tree: Tree, ctx: Ctx, noun: string, word: string): string | undefined {
-  const verbs = runnable(tree, ctx).filter((c) => c.path.length === 2 && c.path[0] === noun).map((c) => c.path[1]!);
-  const synonym = SYNONYMS[word];
-  if (synonym && verbs.includes(synonym)) return synonym;
+  void ctx;
+  const verbs = suggestible(tree).filter((c) => c.path.length === 2 && c.path[0] === noun).map((c) => c.path[1]!);
+  const synonym = [SYNONYMS[word], ...(VERB_SYNONYMS[word] ?? [])].find((s) => s && verbs.includes(s));
+  if (synonym) return synonym;
   return closest(word, verbs);
 }
 
@@ -264,11 +279,12 @@ export function renderHelp(tree: Tree, ctx: Ctx): string {
 export function renderGroupHelp(tree: Tree, noun: string): string {
   const summary = tree.groups[noun];
   const verbs = groupVerbs(tree, noun).filter((c) => !c.planned && !c.hidden);
-  const out = [`usage: hangar ${noun} <verb> [options]`, ""];
-  if (summary) out.push(...wrap(`${summary[0]!.toUpperCase()}${summary.slice(1)}.`, WIDTH, 0), "");
-  for (const verb of verbs) out.push(entry(`${verb.path[1]}${verb.args ? ` ${verb.args}` : ""}`, verb.summary));
   const later = groupVerbs(tree, noun).filter((c) => c.planned);
-  if (later.length) out.push("", ...wrap(`Not available yet: ${later.map((c) => `${c.path[1]} (phase ${c.planned!.phase})`).join(", ")}.`, WIDTH, 0));
-  out.push("", `Run hangar ${noun} <verb> --help for a verb's options.`);
-  return `${out.join("\n")}\n`;
+  const blocks: string[][] = [[`usage: hangar ${noun} <verb> [options]`]];
+  if (summary) blocks.push(wrap(`${summary[0]!.toUpperCase()}${summary.slice(1)}.`, WIDTH, 0));
+  if (verbs.length) blocks.push(verbs.map((verb) => entry(`${verb.path[1]}${verb.args ? ` ${verb.args}` : ""}`, verb.summary)));
+  if (later.length) blocks.push(wrap(`Not available yet: ${later.map((c) => `${c.path[1]} (phase ${c.planned!.phase})`).join(", ")}.`, WIDTH, 0));
+  if (verbs.length) blocks.push([`Run hangar ${noun} <verb> --help for a verb's options.`]);
+  else if (!later.length) blocks.push(["Hangar runs these itself: the entrypoint and a test runtime."]);
+  return `${blocks.map((block) => block.join("\n")).join("\n\n")}\n`;
 }

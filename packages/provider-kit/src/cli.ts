@@ -7,7 +7,7 @@ import { dispatch, type Provider } from "./provider.ts";
 const CLI_FLUSH_MS = 1000;
 
 /**
- * The stdio contract: `hangar-provider-<name> <verb>` reads one JSON request on stdin and writes one
+ * The stdio contract: `<provider> <verb>` (`hangar provider serve <kind> <verb>` for Hangar's own) reads one JSON request on stdin and writes one
  * JSON response on stdout. Logs go to stderr. Exit 0 means a response was written, even an error.
  * The call continues the caller's trace from TRACEPARENT, and records nothing without one (the broker
  * chose not to trace it); spans are exported only when OTEL_EXPORTER_OTLP_ENDPOINT is set, after the

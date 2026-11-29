@@ -131,10 +131,15 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
       else credentials.delete(decodeURIComponent(cred[1]!));
       return res.writeHead(204).end();
     }
+    const own = { name: "mine", kind: "kubernetes", scope: "user", environments: 0 };
+    if (req.path === "/v1/providers") return sendJson(res, 200, { items: [{ name: "docker", kind: "operator", scope: "shared", environments: 1 }, own] });
+    if (req.path === "/v1/providers/mine:test") return sendJson(res, 200, { ok: true, testedAt: "2026-01-01T00:00:00Z", checks: [{ name: "reach", ok: true, message: "reached the API server" }] });
+    if (req.path === "/v1/providers/mine") return sendJson(res, 200, req.method === "DELETE" ? {} : own);
     if (req.path === "/v1/environments" && req.method === "POST") {
       const body = req.body as { name?: string; template?: string; labels: Record<string, string>; runtimes: (string | { name: string })[]; spec?: { image?: string; hostRequirements?: Record<string, unknown> }; provider?: string };
       if (body.spec?.image === "evil:1") return sendError(res, 403, "policy_denied", "image evil:1 is not allowed by policy", "image");
       if (body.provider === "down") return sendError(res, 503, "backend_unavailable", "provider down is not answering");
+      if (body.name && [...envs.values()].some((e) => e.name === body.name)) return sendError(res, 409, "conflict", `you already have an environment named ${body.name}`, "name");
       const env = environment(`env-${++counter}`, {
         labels: body.labels,
         runtimes: body.runtimes.map((r) => (typeof r === "string" ? { name: r } : r)),
@@ -329,7 +334,7 @@ describe("environments", () => {
     await cli(["new", "my-app", "--runtime", "t3-server"], { env });
     const list = await cli(["list"], { env });
     expect(list.out).toMatch(/^NAME\s+STATE\s+PROVIDER\s+TEMPLATE\s+AGE\s+ID\nmy-app\s+ready\s+docker\s+default\s+\d+s\s+env-1\n$/);
-    expect(JSON.parse((await cli(["list", "--json"], { env })).out)).toHaveLength(1);
+    expect(JSON.parse((await cli(["list", "--json"], { env })).out).items).toHaveLength(1);
     await cli(["list", "--state", "ready,paused", "--everyone", "--label", "team=core", "--search", "my"], { env });
     const query = broker.requests.filter((r) => r.path === "/v1/environments" && r.method === "GET").at(-1)!.query;
     expect([query.get("state"), query.get("all"), query.getAll("label"), query.get("q")]).toEqual(["ready,paused", "1", ["team=core"], "my"]);
@@ -371,7 +376,8 @@ describe("environments", () => {
     const all = await cli(["list", "--all"], { env });
     expect(all.out).toMatch(/^Deleted, and a snapshot can bring them back \(hangar resume <name>\):\nNAME\s+DELETED\s+SNAPSHOT\s+ID\nmy-app\s+0s ago\s+0s ago\s+env-1\n$/);
     const back = await cli(["resume", "my-app"], { env });
-    expect(back.out).toBe("my-app is running again, restored from its snapshot\nnext: hangar open my-app\n");
+    // Its runtimes are not web ones (the fake resumes it with none): status, not open.
+    expect(back.out).toBe("my-app is running again, restored from its snapshot\nnext: hangar status my-app\n");
 
     await cli(["new", "other"], { env });
     const yes = await cli(["delete", "other", "-y", "--keep-disk", "--json"], { env });
@@ -391,7 +397,7 @@ describe("environments", () => {
     expect(await cli(["status"], { env })).toMatchObject({ code: 2, err: "error usage: missing <env>: name the environment\nusage: hangar status [<env>] [--watch] [--json]\nRun hangar status --help for more.\n" });
     const inside = await cli(["status"], { env: { ...env, HANGAR_ENV_ID: "env-2" } });
     expect(inside.out).toMatch(/^name\s+two\n/);
-    expect(broker.requests.at(-1)?.path).toBe("/v1/environments/env-2");
+    expect(broker.requests.filter((r) => r.path.startsWith("/v1/environments/")).at(-1)?.path).toBe("/v1/environments/env-2");
   });
 
   it("status --watch prints each change until the environment is deleted", async () => {
@@ -417,6 +423,140 @@ describe("environments", () => {
   });
 });
 
+describe("--json", () => {
+  /** Commands that cannot run against the fake broker here, and where their --json is covered instead. */
+  const ELSEWHERE: Record<string, string> = {
+    "server start": "runs a server (build.test.ts runs --local)",
+    "gateway start": "runs a server",
+    "provider serve": "speaks the provider protocol, JSON by definition",
+    "provider worker": "hidden: the devpod worker",
+    "provider test": "local.test.ts runs it with --json",
+    "airgap mirror": "supply/bundle.test.ts",
+    "airgap import": "supply/bundle.test.ts runs it with --json",
+    login: "signing in above runs it",
+    init: "writes into a repository; below",
+    "environment boot": "the container's entrypoint",
+    "environment echo": "the test runtime",
+  };
+
+  it("prints only JSON on stdout for every command, the API's object or a small result", async () => {
+    const { env } = await loggedIn();
+    const dir = tempDir();
+    const spec = join(dir, "t.jsonc");
+    writeFileSync(spec, `{ "image": "alpine:3.20" }`);
+    const instances = { ...env };
+    saveConfig(env.HANGAR_CONFIG, { ...loadConfig(env.HANGAR_CONFIG), instances: { ...loadConfig(env.HANGAR_CONFIG).instances, spare: { url: "http://127.0.0.1:1", token: "x" } } });
+    const host = loadConfig(env.HANGAR_CONFIG).current!;
+    const runs: [string, string[], Record<string, string | undefined>?, string?][] = [
+      ["new", ["new", "json-app", "--runtime", "t3-server"]],
+      ["list", ["list", "--all"]],
+      ["status", ["status", "json-app"]],
+      ["pause", ["pause", "json-app"]],
+      ["resume", ["resume", "json-app"]],
+      ["open", ["open", "json-app"]],
+      ["rename", ["rename", "json-app", "json-api"]],
+      ["snapshot list", ["snapshot", "list", "json-api"]],
+      ["delete", ["delete", "json-api", "--yes"]],
+      ["whoami", ["whoami"]],
+      ["instance list", ["instance", "list"]],
+      ["instance use", ["instance", "use", host]],
+      ["instance remove", ["instance", "remove", "spare", "--yes"]],
+      ["token create", ["token", "create", "ci"]],
+      ["token list", ["token", "list"]],
+      ["token revoke", ["token", "revoke", "tok_1", "--yes"]],
+      ["credential set", ["credential", "set", "k", "--value-stdin"], undefined, "v\n"],
+      ["credential list", ["credential", "list"]],
+      ["credential delete", ["credential", "delete", "k", "--yes"]],
+      ["override set", ["override", "set", "--file", spec]],
+      ["override show", ["override", "show"]],
+      ["override clear", ["override", "clear", "--yes"]],
+      ["spec", ["spec", "--template", "default"]],
+      ["template list", ["template", "list"]],
+      ["template show", ["template", "show", "default"]],
+      ["template publish", ["template", "publish", spec, "--name", "tjson"]],
+      ["provider list", ["provider", "list"]],
+      ["provider check", ["provider", "check", "mine"]],
+      ["provider remove", ["provider", "remove", "mine", "--yes"]],
+      ["zone list", ["zone", "list"]],
+      ["package doctor", ["package", "doctor"]],
+      ["logout", ["logout"]],
+    ];
+    const { fullTree } = await import("./full.ts");
+    // Zone verbs always print JSON (zone list runs here); package verbs pass --json to the package tool (doctor runs here).
+    const passThrough = fullTree.commands.filter((c) => c.path[0] === "zone" || c.path[0] === "package").map((c) => c.path.join(" "));
+    const covered = new Set([...runs.map(([name]) => name), ...Object.keys(ELSEWHERE), ...passThrough]);
+    const missing = fullTree.commands.filter((c) => !c.planned && !covered.has(c.path.join(" "))).map((c) => c.path.join(" "));
+    expect(missing, "every command's --json is run here, or the list says where").toEqual([]);
+    for (const [name, argv, extra, stdin] of runs) {
+      // A person at a terminal: --json still asks nothing.
+      const result = await cli([...argv, "--json"], { env: { ...instances, ...extra }, ...(stdin === undefined ? { answers: [] } : { stdin }) });
+      if (result.code === 0) expect(() => JSON.parse(result.out), `${name}: ${result.out}`).not.toThrow();
+      else {
+        expect(result.out, name).toBe("");
+        expect(JSON.parse(result.err).error.code, `${name}: ${result.err}`).toBeString();
+      }
+      expect(result.out, name).not.toMatch(/^next: /m);
+    }
+  });
+
+  it("asks nothing in a terminal, and a planned command answers with an error object", async () => {
+    const { env } = await loggedIn();
+    await cli(["new", "one"], { env });
+    expect(await cli(["status", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: missing <env>/) });
+    expect(await cli(["delete", "one", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
+    const planned = await cli(["fork", "one", "two", "--json"], { env });
+    expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar fork is not available yet (phase 3: forking an environment)", retryable: false } }]);
+  });
+});
+
+describe("next steps, names and suggestions", () => {
+  it("suggests open only for a web runtime, refuses a bad name, and names the next step for a taken one", async () => {
+    const { env } = await loggedIn();
+    expect((await cli(["new", "plain"], { env })).out).toBe("plain is ready on docker (2 CPUs, 4gb memory)\nnext: hangar status plain\n");
+    expect((await cli(["new", "web", "--runtime", "t3-server"], { env })).out).toMatch(/next: hangar open web\n$/);
+    expect(await cli(["new", "Bad_Name"], { env })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: Bad_Name is not a name: a name is 1 to 39 lowercase letters/) });
+    expect(await cli(["new", "plain"], { env })).toMatchObject({ code: 1, err: "error conflict: you already have an environment named plain (at name)\nnext: another name, or hangar status plain to see the one you have\n" });
+    // rename asks for what is missing at a terminal.
+    const renamed = await cli(["rename"], { env, answers: ["plain", "plainer"] });
+    expect(renamed.out).toBe("plain is now plainer\nnext: hangar status plainer\n");
+    expect(renamed.err).toContain("New name for plain: plainer\n");
+  });
+
+  it("suggests the verb meant for rm, the inside commands outside, and the option meant", async () => {
+    expect((await cli(["token", "rm"])).err).toMatch(/^error usage: hangar token has no verb rm\. Did you mean "hangar token revoke"\?/);
+    expect((await cli(["instance", "rm"])).err).toMatch(/Did you mean "hangar instance remove"\?/);
+    expect((await cli(["pkg"])).err).toBe('error usage: unknown command pkg. Did you mean "hangar package"?\n');
+    expect((await cli(["list", "--stat", "ready"])).err).toMatch(/^error usage: unknown option --stat\. Did you mean --state\?\n/);
+    expect((await cli(["new", "--template"])).err).toMatch(/^error usage: --template needs a value\n/);
+    const group = await cli(["environment"]);
+    expect(group.err).toBe("usage: hangar environment <verb> [options]\n\nThe environment's own commands.\n\nHangar runs these itself: the entrypoint and a test runtime.\n");
+  });
+
+  it("maps zone errors to the CLI's exit codes", async () => {
+    let status = 404;
+    const server = await serve((_req, res) => sendError(res, status, status === 404 ? "not_found" : status === 403 ? "forbidden" : "backend_unavailable", `zone answer ${status}`));
+    closers.push(server.close);
+    const access = join(tempDir(), "access.json");
+    writeFileSync(access, JSON.stringify({ url: server.url, token: "t" }));
+    // The zone verbs read the process's own environment, as they do inside an environment.
+    const before = process.env.HANGAR_ACCESS_FILE;
+    process.env.HANGAR_ACCESS_FILE = access;
+    try {
+      for (const [code, exit] of [[404, 3], [403, 4], [503, 5]] as const) {
+        status = code;
+        expect(await cli(["zone", "get", "z-1"])).toMatchObject({ code: exit, err: expect.stringContaining(`zone answer ${code}`) });
+      }
+      expect(await cli(["zone", "get"])).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: get needs a zone id\nusage: hangar zone get <zone>\n/) });
+      expect((await cli(["zone", "list", "--bogus"])).code).toBe(2);
+      process.env.HANGAR_ACCESS_FILE = join(tempDir(), "none.json");
+      expect(await cli(["zone", "list"])).toMatchObject({ code: 4, err: expect.stringMatching(/^error unauthorized: no broker credential at .*zones are not available in this environment\n$/) });
+    } finally {
+      if (before === undefined) delete process.env.HANGAR_ACCESS_FILE;
+      else process.env.HANGAR_ACCESS_FILE = before;
+    }
+  });
+});
+
 describe("account and project", () => {
   it("creates, lists and revokes API tokens; the value goes to stdout once", async () => {
     const { env } = await loggedIn();
@@ -425,8 +565,9 @@ describe("account and project", () => {
     expect(created.err).toMatch(/^token tok_1 created, works until 2026-01-08T00:00:00Z; it is not shown again\n/);
     expect(await cli(["token", "create", "ci", "--expires", "soon"], { env })).toMatchObject({ code: 2 });
     expect((await cli(["token", "list"], { env })).out).toMatch(/^ID\s+NAME\s+CREATED\s+LAST USED\s+EXPIRES\ntok_1\s+ci\s+2026-01-01\s+never\s+2026-01-08\n$/);
-    expect((await cli(["token", "revoke", "tok_1"], { env })).out).toBe("token tok_1 revoked\nnext: hangar token list\n");
-    expect((await cli(["token", "revoke", "tok_9"], { env })).code).toBe(3);
+    expect(await cli(["token", "revoke", "tok_1"], { env })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
+    expect((await cli(["token", "revoke", "tok_1", "--yes"], { env })).out).toBe("token tok_1 revoked\nnext: hangar token list\n");
+    expect((await cli(["token", "revoke", "tok_9", "-y"], { env })).code).toBe(3);
   });
 
   it("manages overrides and credentials", async () => {
@@ -436,13 +577,13 @@ describe("account and project", () => {
     expect((await cli(["override", "set", "--file", file], { env })).out).toBe("overrides saved; environments created from now on get them\n");
     expect(broker.overrides).toEqual({ remoteEnv: { EDITOR: "vim" } });
     expect(JSON.parse((await cli(["override", "show"], { env })).out)).toEqual({ remoteEnv: { EDITOR: "vim" } });
-    expect((await cli(["override", "clear"], { env })).out).toBe("overrides cleared\n");
+    expect((await cli(["override", "clear", "--yes"], { env })).out).toBe("overrides cleared\n");
     expect(broker.overrides).toEqual({});
 
     expect((await cli(["credential", "set", "gitlab-token", "--value-stdin"], { env, stdin: "s3cret\n" })).out).toBe("credential gitlab-token saved; environments created from now on get it\n");
     expect(broker.credentials.get("gitlab-token")).toBe("s3cret");
     expect((await cli(["credential", "list"], { env })).out).toMatch(/NAME\s+UPDATED\ngitlab-token\s+2026-01-01T00:00:00Z/);
-    expect((await cli(["credential", "delete", "gitlab-token"], { env })).out).toBe("credential gitlab-token deleted\n");
+    expect((await cli(["credential", "delete", "gitlab-token"], { env, answers: ["gitlab-token"] })).out).toBe("credential gitlab-token deleted\nnext: hangar credential set gitlab-token, to set it again\n");
     expect(broker.credentials.size).toBe(0);
   });
 

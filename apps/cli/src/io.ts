@@ -16,10 +16,12 @@ export interface Ctx {
   prompt(question: string): Promise<string>;
   /** `--instance`: the Hangar instance commands talk to, when the command line names one. */
   instance?: string | undefined;
+  /** `--json` was given: output is for a script, so nothing is asked. */
+  json?: boolean;
 }
 
 /** A person is at a terminal: missing arguments are asked for and destructive commands confirm. */
-export const interactive = (ctx: Ctx) => ctx.isTTY && ctx.stdinIsTTY;
+export const interactive = (ctx: Ctx) => ctx.isTTY && ctx.stdinIsTTY && !ctx.json;
 
 export class UsageError extends Error {
   readonly usage: string | undefined;

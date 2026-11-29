@@ -68,7 +68,7 @@ async function providerRemove(argv: string[], ctx: Ctx): Promise<number> {
   }
   await confirmByName(ctx, name!, values.yes, providerRemoveUsage, `hangar provider remove ${name}`);
   await client.json(z.unknown(), "DELETE", providerPath(name!));
-  ctx.out(`provider ${name} removed\n`);
+  ctx.out(values.json ? json({ name, removed: true }) : `provider ${name} removed\n`);
   return 0;
 }
 

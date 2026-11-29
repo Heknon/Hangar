@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { text } from "node:stream/consumers";
 import { HangarError } from "@hangar/protocol";
-import { wantsHelp } from "./args.ts";
+import { splitDashDash, wantsHelp } from "./args.ts";
 import { setAvailable } from "./available.ts";
 import { renderError, UsageError, type Ctx } from "./io.ts";
 import { exitCode, EXIT, find, NotAvailable, renderGroupHelp, renderHelp, suggestTop, suggestVerb, type Tree } from "./registry.ts";
@@ -41,7 +41,7 @@ async function dispatch(tree: Tree, argv: string[], ctx: Ctx): Promise<number> {
     const topic = rest.slice(1);
     if (topic.length) return dispatch(tree, [...topic, "--help"], ctx);
     ctx.out(renderHelp(tree, ctx));
-    return rest.length || help ? EXIT.ok : EXIT.usage;
+    return EXIT.ok;
   }
   const found = find(tree, rest);
   if (!found && tree.variant === "environment" && FULL_ONLY.includes(rest[0]!)) {
@@ -75,20 +75,25 @@ async function dispatch(tree: Tree, argv: string[], ctx: Ctx): Promise<number> {
 
 const nextStep = (error: unknown): string | undefined => {
   if (!(error instanceof HangarError)) return undefined;
-  if (error.code === "unauthorized" && !/hangar (login|instance)/.test(error.message)) return "hangar login, to sign in again";
+  if (error.code === "unauthorized" && !/hangar (login|instance)|broker credential/.test(error.message)) return "hangar login, to sign in again";
   if (error.code === "backend_unavailable" && /cannot reach the Hangar instance/.test(error.message)) return "hangar instance list, to check the URL; or try again shortly";
   if (error.code === "not_found" && /^environment \S+ not found$/.test(error.message)) return "hangar list --all, to see yours and the ones that can be brought back";
+  const taken = /^you already have an environment named (\S+)$/.exec(error.message);
+  if (error.code === "conflict" && taken) return `another name, or hangar status ${taken[1]} to see the one you have`;
   return undefined;
 };
 
 /** Run the CLI; returns the exit code. Errors are rendered on stderr, never thrown. */
 export async function run(tree: Tree, argv: string[], ctx: Ctx): Promise<number> {
-  const asJson = argv.includes("--json");
+  const asJson = splitDashDash(argv).before.includes("--json");
+  // --json is for scripts: nothing asks a question then (section 2).
+  ctx.json = asJson;
   try {
     return await dispatch(tree, argv, ctx);
   } catch (error) {
     if (error instanceof NotAvailable) {
-      ctx.err(`error: ${error.message}\n`);
+      // Not one of the API's error codes: the CLI has no backend to ask yet.
+      ctx.err(asJson ? `${JSON.stringify({ error: { code: "not_available", message: error.message, retryable: false } })}\n` : `error: ${error.message}\n`);
       return EXIT.failure;
     }
     if (asJson && !(error instanceof UsageError)) ctx.err(`${JSON.stringify({ error: HangarError.wrap(error).toBody() })}\n`);

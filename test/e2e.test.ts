@@ -177,7 +177,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     expect((await fetch(echo.url.replace(/^ws/, "http"), { headers: { "x-hangar-token": echo.token } })).status).toBeLessThan(500);
 
     expect(hangarJson<{ name: string }>("rename", "e2e-app", "e2e-api").name).toBe("e2e-api");
-    expect(hangarJson<{ name: string }[]>("list").map((e) => e.name)).toEqual(["e2e-api"]);
+    expect(hangarJson<{ items: { name: string }[] }>("list").items.map((e) => e.name)).toEqual(["e2e-api"]);
     expect(hangar("delete", "e2e-api", "--yes").code).toBe(0);
     expect(hangar("delete", env.envId).code).toBe(3);
     expect(hangar("status", env.envId).code).toBe(3);

@@ -50,6 +50,7 @@ async function passwordLogin(apiRoot: string, username: string, password: string
 }
 
 async function readSecret(ctx: Ctx, prompt: string): Promise<string> {
+  if (ctx.stdinIsTTY && ctx.json) throw new UsageError(`--json asks nothing: give the ${prompt.replace(/: $/, "")} on stdin`);
   const value = ctx.stdinIsTTY ? await ctx.promptSecret(prompt) : (await ctx.readStdin()).replace(/\r?\n$/, "");
   if (!value) throw new UsageError("no value given");
   return value;
@@ -114,7 +115,7 @@ stays known: hangar login signs in again, hangar instance remove forgets it.
 `;
 
 async function logout(argv: string[], ctx: Ctx): Promise<number> {
-  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, logoutUsage);
+  const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, logoutUsage);
   const [given] = positionals(rest, ["instance"], logoutUsage, 1);
   const path = configPath(ctx.env);
   const config = loadConfig(path);
@@ -123,7 +124,7 @@ async function logout(argv: string[], ctx: Ctx): Promise<number> {
   if (!name || !entry) throw new HangarError("not_found", name ? `this CLI knows no instance named ${name}` : "not signed in to any instance");
   config.instances[name] = { url: entry.url };
   saveConfig(path, config);
-  ctx.out(`signed out of ${name}\n${next(`hangar login, to sign in to ${name} again`)}`);
+  ctx.out(values.json ? json({ instance: name, url: entry.url, signedIn: false }) : `signed out of ${name}\n${next(`hangar login, to sign in to ${name} again`)}`);
   return 0;
 }
 
@@ -183,14 +184,15 @@ single command.
 `;
 
 async function instanceUse(argv: string[], ctx: Ctx): Promise<number> {
-  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, instanceUseUsage);
+  const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, instanceUseUsage);
   const [name] = positionals(rest, ["name"], instanceUseUsage);
   const path = configPath(ctx.env);
   const config = loadConfig(path);
   if (!config.instances[name!]) throw new HangarError("not_found", `this CLI knows no instance named ${name}; hangar instance list shows the ones it knows`);
   config.current = name;
   saveConfig(path, config);
-  ctx.out(`now using ${name} (${config.instances[name!]!.url})\n${next("hangar list")}`);
+  const url = config.instances[name!]!.url;
+  ctx.out(values.json ? json({ name, url, current: true, signedIn: !!config.instances[name!]!.token }) : `now using ${name} (${url})\n${next("hangar list")}`);
   return 0;
 }
 
@@ -216,7 +218,7 @@ async function instanceRemove(argv: string[], ctx: Ctx): Promise<number> {
     else delete config.current;
   }
   saveConfig(path, config);
-  ctx.out(`forgot ${name}\n${next(config.current ? `hangar instance list (now using ${config.current})` : "hangar login <url>")}`);
+  ctx.out(values.json ? json({ name, removed: true, current: config.current ?? null }) : `forgot ${name}\n${next(config.current ? `hangar instance list (now using ${config.current})` : "hangar login <url>")}`);
   return 0;
 }
 
@@ -256,16 +258,20 @@ async function tokenList(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const tokenRevokeUsage = `usage: hangar token revoke <id>
+const tokenRevokeUsage = `usage: hangar token revoke <id> [-y] [--json]
 
-Revoke an API token: it stops working at once.
+Revoke an API token: it stops working at once, for every script using it.
+
+  -y, --yes   do not ask (needed without a terminal)
 `;
 
 async function tokenRevoke(argv: string[], ctx: Ctx): Promise<number> {
-  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, tokenRevokeUsage);
+  const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, tokenRevokeUsage);
   const [id] = positionals(rest, ["id"], tokenRevokeUsage);
+  if (!values.yes && interactive(ctx)) ctx.err(`This revokes the API token ${id}: every script that uses it stops working.\n`);
+  await confirmByName(ctx, id!, values.yes, tokenRevokeUsage, `hangar token revoke ${id}`);
   await clientFor(ctx).json(z.unknown(), "DELETE", `/v1/me/tokens/${encodeURIComponent(id!)}`);
-  ctx.out(`token ${id} revoked\n${next("hangar token list")}`);
+  ctx.out(values.json ? json({ id, revoked: true }) : `token ${id} revoked\n${next("hangar token list")}`);
   return 0;
 }
 
@@ -302,22 +308,28 @@ async function credentialSet(argv: string[], ctx: Ctx): Promise<number> {
   const value = values["value-stdin"] ? (await ctx.readStdin()).replace(/\r?\n$/, "") : await readSecret(ctx, `${name}: `);
   if (!value) throw new UsageError("the credential value is empty");
   await clientFor(ctx).json(z.unknown(), "PUT", credentialPath(name!), { body: { value } });
-  ctx.out(`credential ${name} saved; environments created from now on get it\n`);
+  ctx.out(values.json ? json({ name, saved: true }) : `credential ${name} saved; environments created from now on get it\n`);
   return 0;
 }
 
-const credentialDeleteUsage = `usage: hangar credential delete <name>
+const credentialDeleteUsage = `usage: hangar credential delete <name> [-y] [--json]
 
-Delete a credential. Running environments keep the value they have.
+Delete a credential. Running environments keep the value they have; new ones
+that need it fail to start until it is set again.
+
+  -y, --yes   do not ask (needed without a terminal)
 `;
 
 async function credentialDelete(argv: string[], ctx: Ctx): Promise<number> {
-  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, credentialDeleteUsage);
+  const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, credentialDeleteUsage);
   const [name] = positionals(rest, ["name"], credentialDeleteUsage);
+  if (!values.yes && interactive(ctx)) ctx.err(`This deletes the credential ${name}; its value cannot be shown or brought back.\n`);
+  await confirmByName(ctx, name!, values.yes, credentialDeleteUsage, `hangar credential delete ${name}`);
   await clientFor(ctx).json(z.unknown(), "DELETE", credentialPath(name!));
-  ctx.out(`credential ${name} deleted\n`);
+  ctx.out(values.json ? json({ name, deleted: true }) : `credential ${name} deleted\n${next(`hangar credential set ${name}, to set it again`)}`);
   return 0;
 }
+
 
 const overrideShowUsage = `usage: hangar override show
 
@@ -348,18 +360,23 @@ async function overrideSet(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const overrideClearUsage = `usage: hangar override clear
+const overrideClearUsage = `usage: hangar override clear [-y] [--json]
 
-Remove your overrides.
+Remove your overrides. Environments that exist keep what they got.
+
+  -y, --yes   do not ask (needed without a terminal)
 `;
 
 async function overrideClear(argv: string[], ctx: Ctx): Promise<number> {
-  const { positionals: rest } = parse(argv, { json: { type: "boolean" } }, overrideClearUsage);
+  const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, overrideClearUsage);
   positionals(rest, [], overrideClearUsage);
+  if (!values.yes && interactive(ctx)) ctx.err("This removes your overrides; hangar override show prints them first if you want a copy.\n");
+  await confirmByName(ctx, "overrides", values.yes, overrideClearUsage, "hangar override clear");
   await clientFor(ctx).json(z.unknown(), "DELETE", "/v1/me/overrides");
-  ctx.out("overrides cleared\n");
+  ctx.out(values.json ? json({ cleared: true }) : "overrides cleared\n");
   return 0;
 }
+
 
 export const accountGroups = {
   instance: "the instances this CLI knows",

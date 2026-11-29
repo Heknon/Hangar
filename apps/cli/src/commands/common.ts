@@ -1,4 +1,5 @@
-import { HangarError, type Environment, type State } from "@hangar/protocol";
+import { HangarError, HelloResponse, PROTOCOL, type Environment, type State } from "@hangar/protocol";
+import type { BrokerClient } from "../broker.ts";
 import type { ApiEnvironment, Environments } from "../api.ts";
 import { isAvailable } from "../available.ts";
 import { age, fields, interactive, UsageError, type Ctx } from "../io.ts";
@@ -100,10 +101,17 @@ export async function waitFor(ctx: Ctx, api: Environments, ref: string, targets:
   }
 }
 
-/** What to run next to work in a ready environment: a shell when this build has one, else the browser. */
-export function workNext(env: Environment): string {
+/**
+ * What to run next to work in a ready environment: a shell when this build has one; else the browser when one of
+ * its runtimes is a web runtime (the broker's runtime list says which are); else its status.
+ */
+export async function workNext(env: Environment, client: BrokerClient): Promise<string> {
   if (isAvailable("shell")) return `hangar shell ${env.name}`;
-  return `hangar open ${env.name}`;
+  const known = await client
+    .json(HelloResponse, "POST", "/v1/hello", { body: { client: { name: "hangar-cli", version: "0.1.0" }, protocols: [PROTOCOL], runtimes: [] } })
+    .then((hello) => hello.runtimes, () => []);
+  const web = env.runtimes.some((runtime) => known.find((k) => k.name === runtime.name)?.kind === "ws");
+  return web ? `hangar open ${env.name}` : `hangar status ${env.name}`;
 }
 
 const UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -208,10 +216,10 @@ export function renderEnvironment(env: ApiEnvironment, now = Date.now()): string
 }
 
 /** The step that follows from an environment's state, for `hangar status`. */
-export function nextForState(env: Environment): string | undefined {
+export async function nextForState(env: Environment, client: BrokerClient): Promise<string | undefined> {
   switch (env.state) {
     case "ready":
-      return workNext(env);
+      return (await workNext(env, client)).replace(/^hangar status .*/, "") || undefined;
     case "paused":
       return `hangar resume ${env.name}`;
     case "failed":
