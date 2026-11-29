@@ -52,7 +52,7 @@ export function dispatch(provider: ProviderHandlers & { name?: string }, verb: s
     // Its owner, name and labels are names people chose: they stay out of this call's telemetry, even inside an error.
     const labels = raw.labels && typeof raw.labels === "object" ? Object.values(raw.labels as Record<string, unknown>) : [];
     const name = (raw.context as { name?: unknown } | undefined)?.name;
-    addPersonal([raw.owner, name, ...labels].filter((value): value is string => typeof value === "string"));
+    addPersonal([raw.owner, name, ...labels, ...userTemplate(raw.spec)].filter((value): value is string => typeof value === "string"));
     if (typeof name === "string") addEnvironmentNames([name]);
     // The span's name is fixed text: never a name a user chose, nor a verb a caller made up.
     return withSpan(`serve ${isVerb(verb) ? verb : "unknown"}`, { attributes: { "hangar.verb": verb, ...(envId ? { "hangar.env_id": envId } : {}), ...(zoneId ? { "hangar.zone_id": zoneId } : {}) } }, (span) =>
@@ -62,6 +62,15 @@ export function dispatch(provider: ProviderHandlers & { name?: string }, verb: s
       }),
     );
   });
+}
+
+/**
+ * A user's or the catalog's template (`owner/name`) in a spec: its ref and its name are names people chose. An
+ * operator's shared template (a bare name) is the operator's, like a policy's names, and stays readable.
+ */
+export function userTemplate(spec: unknown): string[] {
+  const ref = (spec as { customizations?: { hangar?: { template?: unknown } } } | undefined)?.customizations?.hangar?.template;
+  return typeof ref === "string" && ref.includes("/") ? [ref, ...ref.split("/")] : [];
 }
 
 async function handle(provider: ProviderHandlers, verb: string, raw: Record<string, unknown>): Promise<unknown | ErrorResponse> {
