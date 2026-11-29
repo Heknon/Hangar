@@ -465,6 +465,33 @@ li code,
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
   gap: 8px 16px;
 }
+.runtime-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px 20px;
+}
+.runtime-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.runtime-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.runtime-list .state {
+  gap: 6px;
+}
+.runtime-list .state .mono {
+  color: var(--text);
+}
+.runtime-why {
+  white-space: normal;
+}
 .runtime-kind {
   color: var(--muted);
   font-size: 12px;

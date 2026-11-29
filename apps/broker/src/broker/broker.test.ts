@@ -176,7 +176,7 @@ describe("broker over HTTP", () => {
       protocol: "hangar/1",
       user: { id: "alice" },
       quotas: { running: 2, total: 3, used: { running: 0, total: 0 } },
-      runtimes: [{ name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server" }],
+      runtimes: [{ name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server: connect from the T3 Code app." }],
     });
     const bad = await t.alice("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["hangar/2"] });
     expect([bad.status, bad.body.error?.code]).toEqual([400, "unsupported_protocol"]);

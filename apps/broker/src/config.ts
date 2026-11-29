@@ -133,12 +133,12 @@ export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
 
 /** What a bundle built with every runtime carries; `bundleManifest` takes the list from the bundle itself instead. */
 export const DEFAULT_RUNTIMES: RuntimeInfo[] = [
-  { name: "control", version: "0.1.0", kind: "ws", description: "Hangar's own channel into the environment (run, shell, tcp)", hidden: true, always: true, root: false },
+  { name: "control", version: "0.1.0", kind: "ws", description: "Hangar's own channel into the environment (run, shell, tcp).", hidden: true, always: true, root: false },
   { name: "echo", version: "0.1.0", kind: "ws", hidden: true, always: false, root: false },
-  { name: "agents", version: "0.1.0", kind: "none", description: "The Claude Code, Codex and OpenCode CLIs", hidden: false, always: false, root: false },
-  { name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server", hidden: false, always: false, root: false },
-  { name: "code-server", version: "4.146.0", kind: "ws", description: "VS Code in the browser", hidden: false, always: false, root: false },
-  { name: "sshd", version: "0.1.0", kind: "ssh", description: "The image's OpenSSH server, for hangar ssh", hidden: false, always: false, root: true },
+  { name: "agents", version: "0.1.0", kind: "none", description: "Claude Code, Codex and OpenCode, set up with the environment's MCP servers and skills.", hidden: false, always: false, root: false },
+  { name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server: connect from the T3 Code app.", hidden: false, always: false, root: false },
+  { name: "code-server", version: "4.146.0", kind: "ws", description: "VS Code in the browser, opened on the workspace.", hidden: false, always: false, root: false },
+  { name: "sshd", version: "0.1.0", kind: "ssh", description: "The image's OpenSSH server, for hangar ssh and editors' Remote-SSH.", hidden: false, always: false, root: true },
 ];
 
 /** Test runtimes a bundle carries that consoles do not offer. */

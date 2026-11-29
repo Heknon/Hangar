@@ -16,7 +16,14 @@ const check = mock(async ({ template }: { template: string }): Promise<SpecCheck
     notes: [],
   } as unknown as SpecCheckResponse;
 });
-mock.module("../lib/shared.ts", () => ({ getHello: async () => ({ runtimes: [{ name: "t3-server", kind: "ws", version: "1" }] }) }));
+const RUNTIMES = [
+  { name: "control", kind: "ws", version: "0.1.0", hidden: true, always: true },
+  { name: "agents", kind: "none", version: "0.1.0", description: "The agent CLIs", default: true, size: 1_400_000_000 },
+  { name: "t3-server", kind: "ws", version: "1", description: "T3 Code's server" },
+  { name: "code-server", kind: "ws", version: "4.146.0", description: "VS Code in the browser", size: 750_000_000 },
+  { name: "sshd", kind: "ssh", version: "0.1.0", description: "OpenSSH", root: true },
+];
+mock.module("../lib/shared.ts", () => ({ getHello: async () => ({ runtimes: RUNTIMES }) }));
 const realApi = { ...(await import("../lib/api.ts")) };
 mock.module("../lib/api.ts", () => {
   const real = realApi;
@@ -47,6 +54,37 @@ const choose = (select: HTMLSelectElement, value: string) => {
   select.value = value;
   select.dispatchEvent(new Event("change", { bubbles: true }));
 };
+
+describe("the runtime picker", () => {
+  it("starts on the default set, never offers control, says what each needs, and sends exactly what is picked", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<NewEnvironmentDialog open initialTemplate="default" onClose={() => {}} onCreated={() => {}} onConnect={() => {}} />));
+    await settle();
+    const boxes = () => Object.fromEntries([...host.querySelectorAll<HTMLLabelElement>(".runtime-grid label")].map((label) => [label.querySelector(".mono")!.textContent!, label]));
+    expect(Object.keys(boxes())).toEqual(["agents", "t3-server", "code-server", "sshd"]);
+    const checked = () => Object.entries(boxes()).filter(([, label]) => label.querySelector("input")!.checked).map(([name]) => name);
+    expect(checked()).toEqual(["agents"]);
+    expect(boxes().agents!.textContent).toContain("Adds 1.3 GB when the image lacks it.");
+    expect(boxes().sshd!.textContent).toContain("Needs root");
+    // Untouched, the check leaves the choice to the template.
+    expect(check.mock.calls.at(-1)![0]).toMatchObject({ template: "default", runtimes: [] });
+
+    await act(async () => boxes().agents!.querySelector("input")!.click());
+    await settle();
+    expect(checked()).toEqual([]);
+    expect(check.mock.calls.at(-1)![0]).toMatchObject({ runtimes: ["control"] });
+    expect(host.textContent).toContain("Nothing here takes connections from the console");
+
+    await act(async () => boxes()["code-server"]!.querySelector("input")!.click());
+    await settle();
+    expect(check.mock.calls.at(-1)![0]).toMatchObject({ runtimes: ["code-server"] });
+    expect(host.textContent).not.toContain("Nothing here takes connections");
+    act(() => root.unmount());
+    host.remove();
+  });
+});
 
 describe("the new environment form and the spec check", () => {
   it("picks a provider that can run the template until the user picks one, and starts each template's check afresh", async () => {

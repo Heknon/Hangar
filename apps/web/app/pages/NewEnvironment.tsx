@@ -6,6 +6,7 @@ import { useResource } from "../lib/hooks.ts";
 import { watchEnvironment } from "../lib/sse.ts";
 import { parse as parseJsonc } from "jsonc-parser";
 import { sizeText } from "../components/Zones.tsx";
+import { bytes } from "../components/Snapshots.tsx";
 import { Link } from "../lib/router.tsx";
 import { KeyValueRows, type Pairs } from "../components/KeyValueRows.tsx";
 import { Button, Callout, Checkbox, Dialog, Field, Select, StateBadge, TextInput } from "../components/ui.tsx";
@@ -15,6 +16,16 @@ import { FailureCallout, Progress } from "./Environments.tsx";
 const FIELD_PATHS = new Set(["name", "template", "provider", "repo.url", "repo.ref", "customizations.hangar.repo.url"]);
 /** The input each of those paths belongs to (its id suffix), to put the keyboard on the one to fix. */
 const FIELD_INPUTS: Record<string, string> = { name: "name", template: "tpl", provider: "prov", "repo.url": "repo", "customizations.hangar.repo.url": "repo", "repo.ref": "ref" };
+
+/** What a runtime is and what it costs: its description, whether it needs root, and the space it adds. */
+function runtimeHint(runtime: { description?: string | undefined; root?: boolean | undefined; size?: number | undefined; version: string }): string {
+  const parts = [
+    runtime.description ?? `Version ${runtime.version}`,
+    runtime.root ? "Needs root, so it does not start where environments run as a regular user." : undefined,
+    runtime.size ? `Adds ${bytes(runtime.size)} when the image lacks it.` : undefined,
+  ];
+  return parts.filter(Boolean).join(" ");
+}
 
 /** A broker message ("you already have …") as a sentence. */
 const sentence = (text: string) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : text);
@@ -75,7 +86,8 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const [repoUrl, setRepoUrl] = useState("");
   const [repoRef, setRepoRef] = useState("");
   const [useRepoConfig, setUseRepoConfig] = useState(true);
-  const [runtimes, setRuntimes] = useState<string[] | undefined>();
+  // The runtimes the user picked; until they touch the list it follows the template (or the default set).
+  const [picked, setPicked] = useState<string[] | undefined>();
   const [labels, setLabels] = useState<Pairs>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | Error>();
@@ -91,10 +103,15 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
     const max = spec?.customizations?.hangar?.zones?.max;
     return max ? { max: { ...max, count: max.count ?? 1 } } : undefined;
   }, [chosen?.source]);
+  const templateRuntimes = useMemo(() => {
+    if (!chosen?.source) return undefined;
+    const runtimes = (parseJsonc(chosen.source) as { customizations?: { hangar?: { runtimes?: unknown } } } | undefined)?.customizations?.hangar?.runtimes;
+    return Array.isArray(runtimes) ? runtimes.filter((r): r is string => typeof r === "string").map((r) => r.split("@")[0]!) : undefined;
+  }, [chosen?.source]);
   const knownRefs = useMemo(() => new Set([...(templates.data ?? []), ...(catalog.data ?? [])].map((t) => t.ref)), [templates.data, catalog.data]);
   const customRef = template && !knownRefs.has(template) && templates.data && catalog.data;
 
-  // Sensible defaults once the lists arrive: the first shared template, the first ready provider, t3-server.
+  // Sensible defaults once the lists arrive: the first shared template, the first ready provider.
   if (!template && templates.data && !initialTemplate) {
     const first = shared.find((t) => t.name === "default") ?? shared[0] ?? own[0];
     if (first) setTemplate(first.ref);
@@ -102,14 +119,20 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   // Prefer the user's own providers that last tested fine, then shared ones.
   const usable = (providers.data ?? []).filter((p) => p.lastTest?.ok !== false).sort((a, b) => Number(a.scope !== "user") - Number(b.scope !== "user"));
   if (!provider && providers.data?.length) setProvider((usable[0] ?? providers.data[0])!.name);
-  if (runtimes === undefined && hello.data) setRuntimes(hello.data.runtimes.some((r) => r.name === "t3-server") ? ["t3-server"] : []);
 
   const chosenProvider = providers.data?.find((p) => p.name === provider);
-  // Hidden runtimes (test ones like echo) stay requestable by API and CLI; offer them only once chosen.
-  const offered = (hello.data?.runtimes ?? []).filter((r) => !r.hidden || runtimes?.includes(r.name));
+  const defaults = (hello.data?.runtimes ?? []).filter((r) => r.default).map((r) => r.name);
+  // What will run besides control: the user's pick, else the template's, else the default set.
+  const runtimes = picked ?? templateRuntimes ?? defaults;
+  // Untouched, the request leaves the choice to the template and repo; picked, it says exactly what runs.
+  const requested = picked === undefined ? [] : picked.length ? picked : ["control"];
+  // Hidden runtimes (test ones like echo) stay requestable by API and CLI; offer them only once chosen. Control is in
+  // every environment, so it is never offered.
+  const ORDER = { none: 0, ws: 1, ssh: 2 } as const;
+  const offered = (hello.data?.runtimes ?? []).filter((r) => !r.always && (!r.hidden || runtimes.includes(r.name))).sort((a, b) => ORDER[a.kind] - ORDER[b.kind]);
   const connectable = offered.filter((r) => r.kind !== "none");
-  const noConnection = !!hello.data && connectable.length > 0 && !connectable.some((r) => runtimes?.includes(r.name));
-  const KIND: Record<string, string> = { ws: "WebSocket", ssh: "SSH", none: "background" };
+  const noConnection = !!hello.data && connectable.length > 0 && !connectable.some((r) => runtimes.includes(r.name));
+  const KIND: Record<string, string> = { ws: "web", ssh: "SSH", none: "in the shell" };
   const fieldError = (path: string) =>
     error && isApiError(error) && error.path === path
       ? `${sentence(error.message)}${error.code === "conflict" && path === "name" ? " Pick another, or leave it empty for a generated one." : ""}`
@@ -130,15 +153,15 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const [check, setCheck] = useState<SpecCheckResponse>();
   const [checkFailed, setCheckFailed] = useState(false);
   // Every provider at once, so a refusal can point at one that would run it.
-  const checkKey = JSON.stringify([template, runtimes]);
+  const checkKey = JSON.stringify([template, requested]);
   useEffect(() => {
     // The last template's verdict is not this one's: none until the check answers.
     setCheck(undefined);
     setCheckFailed(false);
-    if (!template || runtimes === undefined) return;
+    if (!template) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      api.specs.check({ template, runtimes }, controller.signal).then(
+      api.specs.check({ template, runtimes: requested }, controller.signal).then(
         (answer) => setCheck(answer),
         () => !controller.signal.aborted && setCheckFailed(true),
       );
@@ -164,7 +187,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         ...(template ? { template } : {}),
         ...(provider ? { provider } : {}),
         ...(repoUrl.trim() ? { repo: { url: repoUrl.trim(), ...(repoRef.trim() ? { ref: repoRef.trim() } : {}) }, useRepoConfig } : {}),
-        runtimes: runtimes ?? [],
+        runtimes: requested,
         labels: Object.fromEntries(Object.entries(labels).filter((entry): entry is [string, string] => entry[1] !== null)),
       });
       onCreated(env);
@@ -316,10 +339,14 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
 
       <fieldset className="fieldset">
         <legend>Runtimes</legend>
+        <p className="muted small">
+          What runs in the environment. Hangar's own control channel is always there, so <code>hangar shell</code> and <code>hangar run</code> work with none of these.
+          {picked === undefined && templateRuntimes ? " The template chose these." : ""}
+        </p>
         {!hello.data ? (
           <p className="muted small">{hello.error ? "Couldn't load the broker's runtimes." : "Loading…"}</p>
         ) : (
-          <div className="check-grid">
+          <div className="runtime-grid">
             {offered.map((r) => (
               <Checkbox
                 key={r.name}
@@ -329,23 +356,24 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
                     <span className="runtime-kind">{KIND[r.kind] ?? r.kind}</span>
                   </>
                 }
-                hint={`v${r.version}`}
-                checked={runtimes?.includes(r.name) ?? false}
-                onChange={(on) => setRuntimes((list = []) => (on ? [...list, r.name] : list.filter((x) => x !== r.name)))}
+                hint={runtimeHint(r)}
+                checked={runtimes.includes(r.name)}
+                onChange={(on) => setPicked(on ? [...runtimes.filter((x) => x !== r.name), r.name] : runtimes.filter((x) => x !== r.name))}
               />
             ))}
           </div>
         )}
         {noConnection && (
-          <Callout tone="warn" title="You won't be able to connect">
-            No runtime that accepts connections is selected. Pick {connectable.map((r, i) => (
+          <p className="small muted">
+            Nothing here takes connections from the console. To work in it from T3 Code, a browser or an editor, pick{" "}
+            {connectable.map((r, i) => (
               <span key={r.name}>
                 {i > 0 && (i === connectable.length - 1 ? " or " : ", ")}
                 <code>{r.name}</code>
               </span>
-            ))}{" "}
-            to connect from T3 Code or a terminal. Without one, the environment only runs background work.
-          </Callout>
+            ))}
+            .
+          </p>
         )}
       </fieldset>
 
@@ -365,7 +393,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
       <div className="form-actions">
         <Button onClick={onCancel}>Cancel</Button>
         <Button type="submit" variant="primary" busy={busy} disabled={!template || !provider || !!nameProblem || !!cannot}>
-          {noConnection ? "Create without a connection" : "Create environment"}
+          Create environment
         </Button>
       </div>
     </form>
@@ -411,7 +439,13 @@ function CreateProgress({ initial, onDone, onConnect, onUpdate }: { initial: Env
           )}
         </FailureCallout>
       )}
-      {env.state === "ready" && <Callout tone="ok" title="Ready">Agents, MCP servers and skills are set up. Connect to start a session.</Callout>}
+      {env.state === "ready" && (
+        <Callout tone="ok" title="Ready">
+          {env.runtimes.some((r) => r.name === "agents" || r.name === "t3-server")
+            ? "Agents, MCP servers and skills are set up. Connect to start a session."
+            : <>It is running. Connect to what it runs, or reach it with <code>hangar shell {env.name}</code>.</>}
+        </Callout>
+      )}
       {stream === "retrying" && <p className="muted small">Reconnecting to the status stream…</p>}
       <div className="form-actions">
         <Link href={`/environments/${encodeURIComponent(env.envId)}`} className="btn btn-ghost" onClick={onDone}>

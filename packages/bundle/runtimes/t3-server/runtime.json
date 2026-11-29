@@ -1,7 +1,7 @@
 {
   "name": "t3-server",
   "version": "0.0.0",
-  "description": "T3 Code's server, headless.",
+  "description": "T3 Code's server: connect from the T3 Code app.",
   "kind": "ws",
   "port": 3773,
   "start": {

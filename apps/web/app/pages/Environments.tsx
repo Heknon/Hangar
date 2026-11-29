@@ -693,7 +693,7 @@ function RecreateSummary({ env }: { env: EnvironmentDetail }) {
           </>
         )}
         <dt>Runtimes</dt>
-        <dd className="mono small">{env.runtimes.length ? env.runtimes.map((r) => (r.version ? `${r.name}@${r.version}` : r.name)).join(", ") : "none"}</dd>
+        <dd className="mono small">{runtimeRefs(env.runtimes) || <span className="muted">none besides control</span>}</dd>
         <dt>Labels</dt>
         <dd>
           {Object.keys(env.labels).length ? (
@@ -731,7 +731,6 @@ function EnvironmentDrawer({
   const now = useNow(30_000);
   const spec = detail.data?.spec;
   const specText = useMemo(() => (spec ? JSON.stringify(spec, null, 2) : ""), [spec]);
-  const hasRuntime = (env?.runtimes.length ?? 0) > 0;
   const deadlines = env ? lifecycleDeadlines(env, now) : {};
 
   return (
@@ -792,7 +791,9 @@ function EnvironmentDrawer({
               </>
             )}
             <dt>Runtimes</dt>
-            <dd className="mono small">{hasRuntime ? env.runtimes.map((r) => (r.version ? `${r.name}@${r.version}` : r.name)).join(", ") : <span className="muted">none</span>}</dd>
+            <dd>
+              <RuntimeList env={env} />
+            </dd>
             <dt>Labels</dt>
             <dd>
               {Object.keys(env.labels).length ? (
@@ -1017,6 +1018,53 @@ export function Progress({ env }: { env: Environment }) {
   );
 }
 
+/** The runtimes a create asked for, without control (every environment runs it). */
+const runtimeRefs = (runtimes: Environment["runtimes"]) =>
+  runtimes
+    .filter((r) => r.name !== "control")
+    .map((r) => (r.version ? `${r.name}@${r.version}` : r.name))
+    .join(", ");
+
+/**
+ * What runs in the environment: once it is ready, each runtime it started with its health (a dot and a word) and
+ * each it skipped with why; before that, what it asked for. Control is in every environment and is not listed.
+ */
+export function RuntimeList({ env }: { env: Pick<Environment, "state" | "runtimes" | "running" | "skipped"> }) {
+  if (env.state !== "ready" || !env.running) {
+    const refs = runtimeRefs(env.runtimes);
+    return refs ? <span className="mono small">{refs}</span> : <span className="muted small">None besides control</span>;
+  }
+  const running = env.running.filter((r) => r.name !== "control");
+  const skipped = env.skipped ?? [];
+  if (!running.length && !skipped.length) return <span className="muted small">None besides control: reach it with <code>hangar shell</code> or <code>hangar run</code></span>;
+  return (
+    <ul className="runtime-list">
+      {running.map((r) => (
+        <li key={r.name}>
+          <span className={`state tone-${r.healthy ? "ok" : "bad"}`}>
+            <span className="dot" aria-hidden="true" />
+            <span className="mono">{r.name}</span>
+            <span>{r.healthy ? "running" : "down"}</span>
+          </span>
+          {!r.healthy && r.error && <span className="muted small runtime-why">{r.error}</span>}
+        </li>
+      ))}
+      {skipped.map((r) => (
+        <li key={r.name}>
+          <span className="state tone-warn">
+            <span className="dot" aria-hidden="true" />
+            <span className="mono">{r.name}</span>
+            <span>skipped</span>
+          </span>
+          <span className="muted small runtime-why">{sentenceCase(r.reason)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const sentenceCase = (text: string) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : text);
+
 function ConnectDialog({ envId, onClose }: { envId: string | undefined; onClose: () => void }) {
   const result = useResource(() => (envId ? api.environments.connect(envId) : Promise.resolve(undefined)), [envId]);
   return (
@@ -1026,8 +1074,8 @@ function ConnectDialog({ envId, onClose }: { envId: string | undefined; onClose:
       ) : !result.data ? (
         <Loading label="Minting connection tokens" />
       ) : result.data.endpoints.length === 0 ? (
-        <Callout tone="info" title="Nothing to connect to">
-          This environment runs no runtime that accepts connections. Create it with a runtime such as <code>t3-server</code> or <code>sshd</code>.
+        <Callout tone="info" title="Nothing to connect to from here">
+          This environment runs nothing that takes connections, such as <code>t3-server</code>, <code>code-server</code> or <code>sshd</code>. Reach it from a terminal with <code>hangar shell</code>, or create one that runs them.
         </Callout>
       ) : (
         <div className="stack">
