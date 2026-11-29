@@ -6,6 +6,7 @@ import { registerTracing } from "./tracing-sdk.ts";
 import type { Tracing } from "./tracing.ts";
 
 export type { ReadableSpan };
+export { forgetTelemetryKey } from "./key.ts";
 
 /**
  * The leak tests' fixtures. Every phase that adds a log line, span attribute, metric, error or API

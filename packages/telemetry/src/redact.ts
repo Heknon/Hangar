@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { scopedSecrets, scrubPersonal } from "./context.ts";
+import { telemetryKey } from "./key.ts";
 
 /**
  * What may leave the process. Two levels, both decided here and nowhere else:
@@ -139,25 +140,7 @@ export function redactForTelemetry(text: string, limit: number): string {
 
 // ---- Telemetry keys: one deployment key for pseudonyms; a random key per UTC day for addresses ----
 
-let baseKey: Buffer = randomBytes(32);
-let keySource: "random" | "configured" = "random";
-
-/** The deployment's telemetry key (`telemetry.hashKey`, or one derived from the encryption key). Never logged. */
-export function setTelemetryKey(key: Buffer | string): void {
-  baseKey = typeof key === "string" ? Buffer.from(key, "utf8") : Buffer.from(key);
-  keySource = "configured";
-}
-
-/** Back to a random key of the process's own, as at start (for tests that share a process). */
-export function forgetTelemetryKey(): void {
-  baseKey = randomBytes(32);
-  keySource = "random";
-}
-
-/** Whether this process has a deployment key, rather than a random one of its own. */
-export function telemetryKeyConfigured(): boolean {
-  return keySource === "configured";
-}
+export { setTelemetryKey, telemetryKeyConfigured } from "./key.ts";
 
 /** The telemetry key a deployment gets from its encryption key when `telemetry.hashKey` is unset. */
 export function deriveTelemetryKey(encryptionKey: Buffer): Buffer {
@@ -168,7 +151,7 @@ const hmac16 = (key: Buffer, value: string) => createHmac("sha256", key).update(
 
 /** A user or org id as telemetry carries it: the same id always gives the same value, and the id cannot be read back without the key. */
 export function pseudonym(id: string): string {
-  return hmac16(baseKey, `id\0${id}`);
+  return hmac16(telemetryKey(), `id\0${id}`);
 }
 
 // The address key is random, held in memory for one UTC day and then discarded: nobody, the operator
@@ -336,7 +319,7 @@ function apply(rule: Rule, value: unknown): unknown {
     case "pseudonym":
       return pseudonym(String(value));
     case "hash":
-      return hmac16(baseKey, `value\0${safeString(value)}`);
+      return hmac16(telemetryKey(), `value\0${safeString(value)}`);
     case "route":
       return typeof value === "string" && ROUTE.test(value) ? value : "other";
     case "method":
