@@ -29,8 +29,24 @@ export const HelloResponse = z.object({
   protocol: z.string(),
   user: z.object({ id: z.string(), name: z.string().optional() }),
   quotas: z.object({ running: z.number(), total: z.number(), used: z.object({ running: z.number(), total: z.number() }) }),
-  /** `hidden` runtimes (test runtimes like echo) stay requestable but consoles don't offer them. */
-  runtimes: z.array(z.object({ name: z.string(), version: z.string(), kind: z.enum(["ws", "ssh", "none"]), hidden: z.boolean().optional() })),
+  /**
+   * `hidden` runtimes (test runtimes like echo) stay requestable, but consoles don't offer them. `always` ones
+   * (control) run in every environment; `default` ones run when nothing chooses runtimes; `root` ones start only
+   * where the entrypoint is root. `size`: the bytes its components add to an environment whose image lacks them.
+   */
+  runtimes: z.array(
+    z.object({
+      name: z.string(),
+      version: z.string(),
+      kind: z.enum(["ws", "ssh", "none"]),
+      description: z.string().optional(),
+      hidden: z.boolean().optional(),
+      always: z.boolean().optional(),
+      default: z.boolean().optional(),
+      root: z.boolean().optional(),
+      size: z.number().int().nonnegative().optional(),
+    }),
+  ),
 });
 export type HelloResponse = z.infer<typeof HelloResponse>;
 
@@ -70,6 +86,10 @@ export const CreateEnvironmentRequest = z.object({
   repo: z.object({ url: z.string(), ref: z.string().optional() }).optional(),
   /** Read the repo's own devcontainer file at `ref` (default true when `repo` is set). */
   useRepoConfig: z.boolean().optional(),
+  /**
+   * The runtimes to run, in place of what the template and repo choose; empty leaves it to them (`agents` when
+   * none does). The control runtime always runs, so `["control"]` asks for nothing else.
+   */
   runtimes: z.array(z.union([z.string(), RuntimeRequest])).default([]),
   labels: Labels.default({}),
   provider: z.string().optional(),

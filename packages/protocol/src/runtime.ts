@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /** What the bundle can supply when the environment image lacks it (`/opt/hangar/components/<name>`). */
-export const COMPONENT_NAMES = ["node", "t3", "claude-code", "codex", "opencode", "python", "uv"] as const;
+export const COMPONENT_NAMES = ["node", "t3", "claude-code", "codex", "opencode", "python", "uv", "code-server"] as const;
 export const ComponentName = z.enum(COMPONENT_NAMES);
 export type ComponentName = z.infer<typeof ComponentName>;
 
@@ -40,6 +40,11 @@ export const RuntimeManifest = z.object({
   health: z
     .union([z.object({ http: z.string() }), z.object({ tcp: z.literal(true) })])
     .optional(),
+  /**
+   * Started in every environment, first, whether requested or not, and never listed by `connect` (the control
+   * runtime): Hangar's own clients reach it through the gateway.
+   */
+  always: z.boolean().default(false),
   /** Other runtimes this one needs, e.g. t3-server needs agents. */
   requires: z.array(z.string()).default([]),
   /** Paths (`~/…` or absolute) holding this runtime's state, kept by snapshots, e.g. a thread database. */
@@ -66,6 +71,8 @@ export const BootstrapReport = z.object({
       }),
     )
     .default([]),
+  /** Runtimes that were requested but not started, and why (sshd when the entrypoint is not root). */
+  skipped: z.array(z.object({ name: z.string(), reason: z.string() })).optional(),
   /** The forge credential agent: never fails bootstrap, only notes its last refresh and error. */
   forge: z.object({ lastRefreshAt: z.string().optional(), hosts: z.array(z.string()).default([]), error: z.string().optional() }).optional(),
   /** Each component the environment needs, and where it came from. */

@@ -10,6 +10,7 @@ export const COMPONENT_COMMANDS: Record<ComponentName, string> = {
   opencode: "opencode",
   python: "python3",
   uv: "uv",
+  "code-server": "code-server",
 };
 
 export const AGENT_COMPONENTS = ["claude-code", "codex", "opencode"] as const satisfies readonly ComponentName[];

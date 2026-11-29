@@ -83,6 +83,8 @@ const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
   opencode: "*",
   python: ">=3.10",
   uv: "*",
+  // A runtime, like T3 Code, but any version the image has will do.
+  "code-server": "*",
 };
 
 /**
