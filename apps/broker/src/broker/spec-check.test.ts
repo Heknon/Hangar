@@ -86,5 +86,30 @@ describe("checking a spec against the environment contract", () => {
     expect(body.items.find((p) => p.name === "us")?.placement).toMatchObject({ regions: ["us-east", "use1"], arch: ["arm64"] });
     expect(body.items.find((p) => p.name === "eu")?.placement).toMatchObject({ regions: ["eu-de"], arch: ["amd64"] });
   });
+
+  it("waits for a slow provider's placement once, then lists it without waiting, and keeps its late answer", async () => {
+    const eu = inProcessClient(memoryProvider({ readyAfterMs: 0, regions: ["eu-de"], arch: ["amd64"] }));
+    const slow = inProcessClient(memoryProvider({ readyAfterMs: 0, regions: ["us-east"], arch: ["arm64"] }));
+    let answer = () => {};
+    const gate = new Promise<void>((resolve) => (answer = resolve));
+    const hanging = { description: slow.description, call: (async (verb, request) => (verb === "capabilities" && (await gate), slow.call(verb, request))) as typeof slow.call };
+    const broker = await startBroker(testConfig(tempDir(), { defaultProvider: "eu" }), { db: testDb(), providers: { eu, slow: hanging }, policy: testPolicy({ running: 5, total: 10 }), templates: testTemplates(), reaper: false });
+    running.push(broker);
+    const alice = api(broker.url, TOKENS.alice);
+    const timed = async () => {
+      const started = performance.now();
+      const { body } = await alice<{ items: { name: string; placement?: { regions: string[] } }[] }>("GET", "/v1/providers");
+      return { ms: performance.now() - started, slow: body.items.find((p) => p.name === "slow")?.placement };
+    };
+    const first = await timed();
+    expect(first.ms).toBeGreaterThan(1000);
+    expect(first.slow).toBeUndefined();
+    const second = await timed();
+    expect(second.ms).toBeLessThan(1000);
+    // Its answer, once it comes, is there for the next list.
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((await timed()).slow).toMatchObject({ regions: ["us-east"] });
+  });
 });
 

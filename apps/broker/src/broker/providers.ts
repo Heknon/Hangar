@@ -25,6 +25,8 @@ export type ProviderListItem = Omit<ProviderView, "namespace"> & { namespace?: s
 
 /** How long the provider list waits for a provider's placement before listing it without. */
 const PLACEMENT_WAIT_MS = 1500;
+/** After a provider took longer than that, how long the list does not wait for it again (its answer still lands). */
+const PLACEMENT_SLOW_MS = 30_000;
 
 type Definition = Pick<ProviderRow, "kind" | "settings" | "auth">;
 
@@ -134,6 +136,8 @@ export class Providers {
   readonly #onCall: OnProviderCall | undefined;
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
+  /** Per provider: the placement it last gave, and until when not to wait for it because it was slow. */
+  readonly #placements = new Map<string, { value?: Capabilities["placement"] | undefined; slowUntil?: number | undefined }>();
 
   constructor(options: ProvidersOptions) {
     this.#onCall = options.onCall;
@@ -207,21 +211,41 @@ export class Providers {
     const counts = await this.#store.envCountsByProvider(user.id);
     const own = this.#enabled ? await this.#store.listProviders(user.id) : [];
     return Promise.all([
-      ...own.map((row) => this.#placed(this.#view(row, counts.get(`user/${row.owner}/${row.name}`) ?? 0), () => this.#instance(row))),
-      ...Object.keys(this.shared).map((name) => this.#placed(this.#sharedView(name, counts.get(`shared//${name}`) ?? 0), () => this.shared[name]!)),
+      ...own.map((row) => this.#placed(this.#view(row, counts.get(`user/${row.owner}/${row.name}`) ?? 0), `user/${row.owner}/${row.name}`, () => this.#instance(row))),
+      ...Object.keys(this.shared).map((name) => this.#placed(this.#sharedView(name, counts.get(`shared//${name}`) ?? 0), `shared//${name}`, () => this.shared[name]!)),
     ]);
   }
 
   /**
    * A provider's view with where it can run environments, from its (cached) capabilities, so a form can say
-   * so without waiting for a spec check. A provider slow or failing to answer is listed without it.
+   * so without waiting for a spec check. One that takes longer than PLACEMENT_WAIT_MS is listed with what it
+   * last said (or nothing), and not waited for again for PLACEMENT_SLOW_MS; its answer, when it comes, is
+   * kept for the next list, so a hanging provider costs the wait once, not every time.
    */
-  async #placed(view: ProviderListItem, client: () => ProviderClient): Promise<ProviderListItem> {
+  async #placed(view: ProviderListItem, key: string, client: () => ProviderClient): Promise<ProviderListItem> {
+    const known = this.#placements.get(key) ?? {};
+    this.#placements.set(key, known);
+    const placed = (placement: Capabilities["placement"] | undefined) => (placement ? { ...view, placement } : view);
+    const asked = Promise.resolve()
+      .then(() => this.capabilities(client()))
+      .then(
+        (capabilities) => {
+          known.value = capabilities.placement;
+          known.slowUntil = undefined;
+          return capabilities.placement;
+        },
+        () => known.value,
+      );
+    if (known.slowUntil !== undefined && this.#now() < known.slowUntil) return placed(known.value);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), PLACEMENT_WAIT_MS)));
-    const capabilities = await Promise.race([Promise.resolve().then(() => this.capabilities(client())), late]).catch(() => undefined);
+    const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), PLACEMENT_WAIT_MS)));
+    const answer = await Promise.race([asked, late]);
     clearTimeout(timer);
-    return capabilities?.placement ? { ...view, placement: capabilities.placement } : view;
+    if (answer === "late") {
+      known.slowUntil = this.#now() + PLACEMENT_SLOW_MS;
+      return placed(known.value);
+    }
+    return placed(answer);
   }
 
   async get(user: Principal, name: string): Promise<ProviderListItem> {
