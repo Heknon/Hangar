@@ -442,11 +442,14 @@ built-in manifests are:
 | `control` | no | always on, section 3; never listed in `connect` |
 | `agents` | no | Claude Code, Codex and OpenCode CLIs, with config materialized as today |
 | `sshd` | yes | skipped with a message when the entrypoint is not root; `hangar ssh` reaches it |
-| `code-server` | no | browser VS Code at `<envId>--code.<suffix>` |
+| `code-server` | no | browser VS Code at `<envId>--code-server.<suffix>` (one name in the URL and the runtime, so the gateway needs no alias); its component is opt-in at bundle build (`--code-server`, about 740 MB) |
 | `t3-server` | no | T3 Code; opt-in, no longer a default |
 
 The default runtime set for a new environment is `agents` (plus `control`). Templates and
-`customizations.hangar.runtimes` choose others.
+`customizations.hangar.runtimes` choose others; a create's `runtimes` replaces what they chose, and
+`["control"]` is control alone. A runtime needing root is refused before create where the provider's
+entrypoint is not root (`capabilities.root`), and skipped with a reason where a provider cannot tell. Built in
+phase 2d; [architecture.md](../architecture.md#runtimes) has the details.
 
 ## 8. Auth providers
 
