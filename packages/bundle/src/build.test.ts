@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { FORGE_CLIS, imagePlan, localT3Archive, PYTHON, UV } from "./build.ts";
+import { coreSizes, FORGE_CLIS, imagePlan, localT3Archive, PYTHON, UV } from "./build.ts";
 
 describe("forge CLIs", () => {
   it("the example release manifest pins the same archives the bundle build verifies", () => {
@@ -37,6 +37,15 @@ describe("a local T3 Code archive", () => {
     const { path } = archive("t3-0.1.13-linux-x64.tar.gz", () => `${"0".repeat(64)}  t3-0.1.13-linux-x64.tar.gz\n`);
     expect(() => localT3Archive(path)).toThrow("does not match");
     expect(() => localT3Archive(archive("t3-0.1.13-darwin-arm64.tar.gz").path)).toThrow("is not named t3-<version>-linux-x64.tar.gz");
+  });
+});
+
+describe("the core's size per platform", () => {
+  it("counts each platform's own program, and gh and glab only where the image carries them (x64)", () => {
+    expect(coreSizes(5_000_000, { "linux-x64": 110_000_000, "linux-arm64": 109_000_000 }, 4_000_000)).toEqual({
+      "linux-x64": { size: 115_000_000 },
+      "linux-arm64": { size: 110_000_000 },
+    });
   });
 });
 

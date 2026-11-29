@@ -170,6 +170,18 @@ function compileProgram(root: string): Record<Platform, number> {
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
+/**
+ * The core's size on each platform, as its bundle image carries it: what every platform shares (wrappers, runtime
+ * manifests, sshd, components.sh), its own program, and on x64 also gh and glab (tools/), which are x64 builds
+ * the arm64 image leaves out.
+ */
+export function coreSizes(shared: number, program: Record<Platform, number>, tools: number): Record<Platform, { size: number }> {
+  return {
+    "linux-x64": { size: shared + program["linux-x64"] },
+    "linux-arm64": { size: shared - tools + program["linux-arm64"] },
+  };
+}
+
 /** What the Docker in use can build: buildx, and the containerd image store, which holds a multi-platform image. */
 export interface DockerBuild {
   buildx: boolean;
@@ -561,11 +573,8 @@ export async function buildBundle(options: BuildOptions = {}) {
     ...(t3Info ? { t3: t3Info } : {}),
     ...(options.python ?? true ? { python: PYTHON.version, uv: UV.version } : {}),
     ...(forgeClis ? { tools: forgeClis } : {}),
-    /**
-     * What every environment on each platform gets: its program, the wrappers, runtime manifests, sshd and forge
-     * bits. Each platform's bundle image carries only its own program.
-     */
-    core: Object.fromEntries(Object.entries(program).map(([platform, bytes]) => [platform, { size: shared + bytes }])),
+    /** What every environment on each platform gets, as its bundle image carries it (coreSizes). */
+    core: coreSizes(shared, program, forgeClis ? treeSize(join(root, "tools")) : 0),
     components,
   };
   const image = options.image ? { tag: imageTag, platforms: buildImage(root, join(dist, "image"), imageTag, options.imagePlatform).map((platform) => IMAGE_PLATFORMS[platform]) } : undefined;
