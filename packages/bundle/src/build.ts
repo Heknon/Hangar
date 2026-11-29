@@ -84,10 +84,13 @@ const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
 };
 
 /**
- * The machines the bundle's program is compiled for (`bun build --compile`), each at platform/<name>/hangar. The
- * components (Node, Python, uv, the agents, T3 Code) are linux-x64 only for now.
+ * The machines the bundle's program is compiled for (`bun build --compile`), each at platform/<name>/hangar, with
+ * Bun's target for each. x64 is the baseline build, which needs no AVX2: init is PID 1's child, and an illegal
+ * instruction there is a pod that never starts. The components (Node, Python, uv, the agents, T3 Code) are
+ * linux-x64 only for now.
  */
-export const PLATFORMS = ["linux-x64", "linux-arm64"] as const;
+export const PLATFORMS = { "linux-x64": "bun-linux-x64-baseline", "linux-arm64": "bun-linux-arm64" } as const;
+export type Platform = keyof typeof PLATFORMS;
 
 /**
  * Variables an image sets for its own Node and Bun, which Bun reads when Hangar's program starts (a preload, or
@@ -154,14 +157,14 @@ const pickNode = (home: string) => `node="${home}/components/node/bin/node"
  * Compiles src/main.ts (init, pkg, zone and the echo runtime) into platform/<name>/hangar for each of PLATFORMS.
  * A .env or bunfig.toml in the directory it runs in is never read: hangar-pkg and hangar-zone run in the user's repo.
  */
-function compileProgram(root: string): Record<string, number> {
-  const sizes: Record<string, number> = {};
-  for (const platform of PLATFORMS) {
+function compileProgram(root: string): Record<Platform, number> {
+  const sizes = {} as Record<Platform, number>;
+  for (const [platform, target] of Object.entries(PLATFORMS) as [Platform, string][]) {
     const outfile = join(root, "platform", platform, "hangar");
     mkdirSync(dirname(outfile), { recursive: true });
     execFileSync(
       process.execPath,
-      ["build", "--compile", "--minify", `--target=bun-${platform}`, "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", join(packageRoot, "src", "main.ts"), "--outfile", outfile],
+      ["build", "--compile", "--minify", `--target=${target}`, "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", join(packageRoot, "src", "main.ts"), "--outfile", outfile],
       { stdio: ["ignore", "ignore", "inherit"] },
     );
     sizes[platform] = lstatSync(outfile).size;

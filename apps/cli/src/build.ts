@@ -13,6 +13,8 @@ import { parseArgs } from "node:util";
  */
 export const TARGETS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "windows-x64"] as const;
 export type Target = (typeof TARGETS)[number];
+/** Bun's target for each: x64 linux is the baseline build, which runs on CPUs without AVX2 (older servers, some VMs). */
+const BUN_TARGETS: Record<Target, string> = { "linux-x64": "bun-linux-x64-baseline", "linux-arm64": "bun-linux-arm64", "darwin-x64": "bun-darwin-x64", "darwin-arm64": "bun-darwin-arm64", "windows-x64": "bun-windows-x64" };
 
 const ENTRY = join(import.meta.dirname, "bin.ts");
 
@@ -25,7 +27,7 @@ export function compileCli(target: Target, outDir: string): string {
   mkdirSync(dirname(outfile), { recursive: true });
   execFileSync(
     process.execPath,
-    ["build", "--compile", "--minify", `--target=bun-${target}`, "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", ENTRY, "--outfile", outfile],
+    ["build", "--compile", "--minify", `--target=${BUN_TARGETS[target]}`, "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", ENTRY, "--outfile", outfile],
     { stdio: ["ignore", "ignore", "inherit"] },
   );
   return outfile;
