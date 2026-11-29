@@ -246,9 +246,16 @@ disk on the provider (a shared storage volume stays) and revokes its credential.
 lost is asked again on the next reaper pass, and a provider that no longer has the environment counts as
 done; until the record says archived, an environment gone from its provider is the archive in progress
 (shown pausing, phase `archiving`), never a deletion, whoever looks. Every archive write is a
-compare-and-set on its deadline with the environment still wanted paused, and the delete first takes the
-environment (`archive.deleting`); a resume takes it first in turn (wanted running), and one that comes
-while the archive is deleting is a retryable `conflict`, so a resume is never deleted or overwritten. The
+compare-and-set on its deadline with the environment still wanted paused and no start holding it, and the
+delete first takes the environment (`archive.deleting`). A start (a user's resume, recovery's restart)
+takes a lease on the row first (`starting_until`, migration 14, five minutes at most) and gives it back
+whatever happens; `desired_state` changes only once the resume worked. So a resume is never deleted or
+overwritten, recovery never starts an environment a resume is starting (and a resume during recovery's
+restart is a retryable `conflict`), as is one while the archive is deleting, and a resume that fails half
+way leaves the archive as it was. A delete its provider keeps failing for 15 minutes ends the archive:
+the disk is kept at the level that ran, with a warning note and a log line. Recovery clears any pause
+record when it restarts an environment, and asking to archive is a no-op only for an archive still
+wanted paused. The
 row stays `paused` at `archive`, nothing asks the provider about it any more, and connect
 refuses it. Asking to archive again while one waits changes nothing. Without a snapshot within three
 minutes (`ARCHIVE_WAIT_MS`) the disk is kept instead: the environment stays paused at the level that ran
@@ -363,7 +370,8 @@ overrides, policy) and answers for one provider (`provider`) or every provider t
 it cannot meet and why, and where it would place it; a region that is not portable gets a note. Nothing is
 created. `hangar spec --provider/--portable` (phase 2c) prints it. The builder's preview reports the same
 reasons. `GET /v1/providers` carries each provider's `placement` (regions, architectures) from its cached
-capabilities, when it answers within 1.5 s, so a form can say where it runs before any check.
+capabilities, so a form can say where it runs before any check. A provider that takes longer than 1.5 s
+is listed with what it last said and not waited for again for 30 s; its late answer is kept.
 
 **Inside.** create and resume carry `context` (the environment's name and the Hangar URL it can reach);
 providers add the region they picked and write it to inputs.json. Bootstrap gives hooks, runtimes and login
@@ -682,7 +690,9 @@ audit trail all use it. A name is how people address an environment. It is uniqu
 environments that are not deleted (a partial unique index on `(owner, name)`), 1 to 39 lowercase letters,
 digits and single hyphens, and never starts with `env-` (nor `snap-` or `z-`, the snapshot and zone ids), so
 it cannot be taken for an envId; every envId a provider gives starts with `env-`, and the broker refuses
-(and deletes) one that does not. A create without one gets a generated name (`brisk-otter`, then with a
+(and deletes) one that does not. Provider and template names refuse the same prefixes; ones stored before
+that rule are still accepted, and registered as personal explicitly (`addPersonal(…, { idShaped })`)
+wherever they are known to be names. A create without one gets a generated name (`brisk-otter`, then with a
 short suffix once several are taken), picked again when another create takes it first, so every client
 shows one; the migration gave existing environments `environment-<hash>`. Without a broker (the CLI's
 direct mode) an environment's name is its envId, and it is told so.
@@ -692,10 +702,14 @@ environment of that name; `owner/name` (its slash percent-encoded), the owner's 
 is shared with the caller or the caller is an admin; and for `resume` only, the caller's newest deleted
 environment of that name that has a snapshot. Deleting an environment frees its name; resuming a deleted
 one gives the new environment the old name when no live one has it, reads the repo's own config only if
-the deleted one's create did (`use_repo_config`), and can be done again once the resumed one is deleted
+the deleted one's create did (`use_repo_config`, migration 13; rows from before it count as `true`, and a
+recreate copies it), and can be done again once the resumed one is deleted
 too (a retry returns the live one); `:recreate` takes a name too (the caller's newest recently deleted
 environment of it). A repo that cannot be read is said in one sentence with what to do next (no such
-ref, no repository, a sign-in Hangar lacks, an unreachable server), with the request path of the field. `PATCH /v1/environments/{id}` with
+ref, no repository, a sign-in Hangar lacks, an unreachable server), with the request path of the field,
+and never with a user name or token from the URL. A repo URL carrying one (`https://user:token@…`) is
+refused at create with `repo.url`: the token belongs in a repo credential. One stored before that resumes
+without it. `PATCH /v1/environments/{id}` with
 `{ name }` renames (the owner or an admin only); an event stream resolves the name once, so it follows its
 environment through a rename. Names are personal data in telemetry: they arrive in request bodies and
 paths, both scoped by the request (each part of `owner/name` too), a create scopes the name it gives
@@ -703,8 +717,8 @@ paths, both scoped by the request (each part of `owner/name` too), a create scop
 (`former_names`, which a rename appends to, since a provider may still say the old one) and a user
 provider's own name in the call's scope. Names are scrubbed as whole tokens at any length (`addEnvironmentNames`), in
 their own case (they are lowercase: the name `api` leaves "API error" alone), also right after an encoded
-slash (`alice%2Fml`); other personal values from four characters, in any case. Request paths never
-register route words or Hangar's ids (`env-`, `snap-`, `z-`) as names. The matchers are built once per
+slash (`alice%2Fml`); a name of four characters or more is personal too, and that goes in any case.
+Request paths never register route words, or Hangar's ids where a route puts one, as names. The matchers are built once per
 change, when something is next scrubbed, so a call over hundreds of environments stays linear. A log
 line's `msg` is a fixed sentence and is never searched for names. Logs and spans name environments by
 `env_id` only.
