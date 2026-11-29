@@ -472,7 +472,7 @@ function RowActions({
   const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
   return (
     <div className="actions" {...focus}>
-      {env.state === "ready" && (
+      {canConnect(env) && (
         <Button size="sm" onClick={onConnect}>
           Connect
         </Button>
@@ -493,7 +493,7 @@ function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy
   const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
   return (
     <div className="actions" {...focus}>
-      {env.state === "ready" && (
+      {canConnect(env) && (
         <Button size="sm" variant="primary" onClick={onConnect}>
           Connect
         </Button>
@@ -1018,6 +1018,15 @@ export function Progress({ env }: { env: Environment }) {
   );
 }
 
+/**
+ * Whether a ready environment runs something a client connects to (a web or SSH runtime besides control). A broker
+ * that does not report what runs leaves the answer to connect.
+ */
+export function canConnect(env: Pick<Environment, "state" | "running">): boolean {
+  if (env.state !== "ready") return false;
+  return !env.running || env.running.some((r) => r.kind !== "none" && r.name !== "control");
+}
+
 /** The runtimes a create asked for, without control (every environment runs it). */
 const runtimeRefs = (runtimes: Environment["runtimes"]) =>
   runtimes
@@ -1075,7 +1084,15 @@ function ConnectDialog({ envId, onClose }: { envId: string | undefined; onClose:
         <Loading label="Minting connection tokens" />
       ) : result.data.endpoints.length === 0 ? (
         <Callout tone="info" title="Nothing to connect to from here">
-          This environment runs nothing that takes connections, such as <code>t3-server</code>, <code>code-server</code> or <code>sshd</code>. Reach it from a terminal with <code>hangar shell</code>, or create one that runs them.
+          <p>
+            This environment runs nothing that takes connections, such as <code>t3-server</code>, <code>code-server</code> or <code>sshd</code>. Reach it from a terminal with{" "}
+            <code>hangar shell</code>, or create one that runs them.
+          </p>
+          <p>
+            <Button size="sm" onClick={() => (onClose(), setQuery({ new: "1" }))}>
+              New environment
+            </Button>
+          </p>
         </Callout>
       ) : (
         <div className="stack">

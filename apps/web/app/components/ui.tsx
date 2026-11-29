@@ -115,12 +115,19 @@ export function Select({ className, children, ...rest }: SelectHTMLAttributes<HT
 }
 
 export function Checkbox({ label, hint, checked, onChange, disabled }: { label: ReactNode; hint?: ReactNode; checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean }) {
+  // The label names the box; the hint describes it, so a screen reader reads the name first and the detail after.
+  const labelId = useId();
+  const hintId = useId();
   return (
     <label className={cx("check", disabled && "check-disabled")}>
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} aria-labelledby={labelId} aria-describedby={hint ? hintId : undefined} />
       <span className="check-text">
-        <span>{label}</span>
-        {hint && <span className="check-hint">{hint}</span>}
+        <span id={labelId}>{label}</span>
+        {hint && (
+          <span className="check-hint" id={hintId}>
+            {hint}
+          </span>
+        )}
       </span>
     </label>
   );

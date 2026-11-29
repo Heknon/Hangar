@@ -82,6 +82,8 @@ const policy = Policy.parse({
 const templates = new Map<string, Template>([
   ["arm-build", { name: "arm-build", description: "Builds arm64 images natively", spec: { image: "registry.internal/base:1", customizations: { hangar: { arch: "arm64", region: "us" } } } }],
   ["default", { name: "default", description: "Debian with git", spec: { image: "registry.internal/base:1", customizations: { hangar: { lifecycle: { idleTimeout: "2h" } } } } }],
+  ["t3-code", { name: "t3-code", description: "Debian with T3 Code", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["t3-server"] } } } }],
+  ["kiosk", { name: "kiosk", description: "VS Code only, set by the operator", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["code-server"], locked: ["runtimes"] } } } }],
   [
     "perf",
     {
