@@ -1242,6 +1242,7 @@ export class Broker {
     return this.#verb(user, "connect", ref, async (row) => {
       const envId = row.envId;
       if (row.pause?.archived) throw new HangarError("conflict", `environment ${envId} is archived; resume it first`);
+      if (runtime === CONTROL_RUNTIME && row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
       const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
@@ -1270,7 +1271,7 @@ export class Broker {
    */
   async runAccess(user: Principal, ref: string): Promise<{ envId: string; url: string; token: string }> {
     return this.#verb(user, "run", ref, async (row) => {
-      if (row.pause?.archived) throw new HangarError("conflict", `environment ${row.envId} is archived; resume it first`);
+      if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
       const access = await this.#controlAccess(row, user.id, "run");
       await this.store.touch([row.envId], new Date(this.#now()).toISOString());
       return { envId: row.envId, ...access };

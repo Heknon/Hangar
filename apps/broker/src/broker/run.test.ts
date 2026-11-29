@@ -263,6 +263,15 @@ describe("rename, drift and gone environments", () => {
     expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("ready");
   });
 
+  it("names the next step for a paused environment", async () => {
+    const envId = await create();
+    const { name } = await broker.broker.get(alice, envId);
+    await broker.broker.pause(alice, envId, {});
+    const result = await runOver(name, { argv: ["true"] });
+    expect([result.status, result.error?.message]).toEqual([409, `${name} is paused; resume it first: hangar resume ${name}`]);
+    await expect(broker.broker.connect(alice, name, { runtime: "control" })).rejects.toThrow(`${name} is paused; resume it first: hangar resume ${name}`);
+  });
+
   it("ends on the last name when renames race", async () => {
     const envId = await create();
     await broker.broker.connect(alice, envId, { runtime: "control" });
