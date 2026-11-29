@@ -1,0 +1,115 @@
+import { z } from "zod";
+
+/**
+ * The control runtime (`control`): built into every bundle, run as the environment's user, reached through
+ * the gateway like any runtime. One WebSocket per session. The first message is a text frame holding one
+ * `ControlOpen`; everything after is binary frames whose first byte is the channel (`CONTROL_CHANNELS`) and
+ * the rest the payload. docs/architecture.md, "The control runtime", has the whole protocol.
+ */
+export const CONTROL_RUNTIME = "control";
+/** Its port inside every environment. */
+export const CONTROL_PORT = 7022;
+
+/** The first byte of every binary frame. */
+export const CONTROL_CHANNELS = {
+  /** Server to client: a JSON `ControlMessage` (opened, error). */
+  control: 0,
+  /** Client to server: bytes for the process's stdin (run, shell) or the port (tcp). An empty payload closes stdin. */
+  stdin: 1,
+  /** Server to client: the process's stdout (run), the terminal's output (shell), bytes from the port (tcp). */
+  stdout: 2,
+  /** Server to client: the process's stderr (run only; a terminal has one stream). */
+  stderr: 3,
+  /** Client to server: the terminal's size, cols then rows, each a big-endian uint16. */
+  resize: 4,
+  /** Client to server: a signal for the process group, by name (`INT`, `TERM`, `HUP`, `KILL`, `QUIT`). */
+  signal: 5,
+  /** Server to client, last: a JSON `ControlExit`. The server then closes the socket. */
+  exit: 6,
+} as const;
+export type ControlChannel = keyof typeof CONTROL_CHANNELS;
+
+/** The largest frame either side sends or accepts, payload and channel byte together. */
+export const CONTROL_MAX_FRAME = 1 << 20;
+export const CONTROL_SIGNALS = ["INT", "TERM", "HUP", "KILL", "QUIT", "TSTP", "CONT", "WINCH", "USR1", "USR2"] as const;
+
+const Size = z.number().int().min(1).max(10_000);
+
+/** Run one command, without a terminal, as the environment's user. */
+export const ControlRun = z.object({
+  type: z.literal("run"),
+  argv: z.array(z.string()).min(1).max(4096),
+  /** Absolute, or relative to the workspace; default the workspace. */
+  cwd: z.string().max(4096).optional(),
+  /** Added to the environment the user's shells get. */
+  env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "a variable name"), z.string()).optional(),
+  tty: z.literal(false).default(false),
+  /** Seconds; past it the process group gets SIGTERM, then SIGKILL 5 s later, and the exit says `timedOut`. */
+  timeout: z.number().positive().max(7 * 24 * 3600).optional(),
+});
+export type ControlRun = z.infer<typeof ControlRun>;
+
+/** A login shell on a terminal; `session` (with `offset`) reattaches to one that is still there. */
+export const ControlShell = z.object({
+  type: z.literal("shell"),
+  tty: z.literal(true).default(true),
+  cols: Size.default(80),
+  rows: Size.default(24),
+  /** Reattach: the id `opened` gave. */
+  session: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/).optional(),
+  /** Reattach: how many output bytes the client already has; the server sends what follows from its ring buffer. */
+  offset: z.number().int().min(0).optional(),
+});
+export type ControlShell = z.infer<typeof ControlShell>;
+
+/** A raw byte stream to `127.0.0.1:<port>` inside the environment. */
+export const ControlTcp = z.object({ type: z.literal("tcp"), port: z.number().int().min(1).max(65_535) });
+export type ControlTcp = z.infer<typeof ControlTcp>;
+
+/** The broker telling a running environment its new name (a rename), for login shells started after it. */
+export const ControlContext = z.object({ type: z.literal("context"), name: z.string().min(1).max(64) });
+export type ControlContext = z.infer<typeof ControlContext>;
+
+export const ControlOpen = z.discriminatedUnion("type", [ControlRun, ControlShell, ControlTcp, ControlContext]);
+export type ControlOpen = z.infer<typeof ControlOpen>;
+export type ControlOpenInput = z.input<typeof ControlOpen>;
+
+/** On the control channel. */
+export const ControlMessage = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("opened"),
+    /** A shell's id, for reattaching within `reattachSeconds`. */
+    session: z.string().optional(),
+    /** The output position the stream continues from (a shell's ring buffer). */
+    offset: z.number().int().min(0).optional(),
+    /** Some output between the client's offset and `offset` is no longer in the ring buffer. */
+    truncated: z.boolean().optional(),
+    reattachSeconds: z.number().optional(),
+  }),
+  z.object({ type: z.literal("error"), code: z.string(), message: z.string() }),
+]);
+export type ControlMessage = z.infer<typeof ControlMessage>;
+
+/** The last frame of a session: the exit code (signals as 128 + n), or why there is none. */
+export const ControlExit = z.object({
+  code: z.number().int(),
+  signal: z.string().optional(),
+  /** The run's `timeout` passed. */
+  timedOut: z.boolean().optional(),
+});
+export type ControlExit = z.infer<typeof ControlExit>;
+
+/** POST /v1/environments/{id}:run */
+export const RunRequest = ControlRun.omit({ type: true, tty: true });
+export type RunRequest = z.infer<typeof RunRequest>;
+
+/**
+ * One line of POST /v1/environments/{id}:run's streaming response (`application/x-ndjson`): output, base64,
+ * as it comes, then the exit.
+ */
+export const RunEvent = z.discriminatedUnion("channel", [
+  z.object({ channel: z.enum(["stdout", "stderr"]), data: z.string() }),
+  ControlExit.extend({ channel: z.literal("exit") }),
+  z.object({ channel: z.literal("error"), code: z.string(), message: z.string() }),
+]);
+export type RunEvent = z.infer<typeof RunEvent>;

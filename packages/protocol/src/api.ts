@@ -210,6 +210,13 @@ export type Readiness = z.infer<typeof Readiness>;
 export const EnvironmentPage = z.object({ items: z.array(Environment), nextCursor: z.string().optional() });
 export type EnvironmentPage = z.infer<typeof EnvironmentPage>;
 
+/**
+ * POST /v1/environments/{id}:connect. Without `runtime`, every runtime but the control runtime (which
+ * `hangar shell`, `run` and `ssh` ask for by name); with it, that runtime's endpoint only.
+ */
+export const ConnectRequest = z.object({ runtime: z.string().min(1).optional() });
+export type ConnectRequest = z.infer<typeof ConnectRequest>;
+
 export const ConnectResponse = z.object({ endpoints: z.array(Endpoint) });
 export type ConnectResponse = z.infer<typeof ConnectResponse>;
 
