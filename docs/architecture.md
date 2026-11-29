@@ -938,10 +938,14 @@ Bun 1.2 cannot run the gateway, because a `node:http` server's upgrade socket ne
   `BUN_OPTIONS` in the environment reaches a compiled program's `execArgv`, not its arguments (Bun 1.2
   passed it into `process.argv`); lib/hangar keeps an image's out of the bundle's program (above).
 - **Running from source.** `bun <script>` reads a `.env` and runs the preloads of a `bunfig.toml` in the
-  directory it starts in. The documented commands pass `--no-env-file --config=/dev/null`, and the provider
-  client adds both to any provider command run by `bun` (`isolatedCommand`), so neither a repository the CLI
-  runs in nor the broker's working directory can add variables or code. Configure the broker with its
-  config file and its environment, never a `.env` beside it. The compiled CLI reads neither.
+  directory it starts in. The documented commands pass `--no-env-file --config=/dev/null` (`NUL` on
+  Windows). The provider client (`isolatedCommand`) adds whichever of the two is missing when a provider is
+  started as Bun itself (`bun`, `bun.exe`, `bun-1.4.4`, in any case) or as a script Bun would run (a `.ts` or
+  `.js` file, or one whose `#!` line names bun, given as a path or found on PATH), so neither a repository
+  the CLI runs in nor the broker's working directory can add variables or code to it. It does not look
+  inside wrappers (`env bun …`, `sh -c "bun …"`): start a provider as `bun <script>`, the script itself, or
+  a compiled executable. `bun x` and bunx take no runtime options and are left as they are. Configure the
+  broker with its config file and its environment, never a `.env` beside it. The compiled CLI reads neither.
 - **Version.** Every entry point, and the tests' preload, starts with `@hangar/core/require-bun`, which stops
   with "Hangar needs Bun >=1.4.4, and this is …" on anything older (or on Node).
 - **Terminals.** `Bun.Terminal` gives a PTY of a given size, resizes it, and passes the shell's exit status
