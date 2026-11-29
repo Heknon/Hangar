@@ -224,6 +224,12 @@ describe("snapshots", () => {
     const refused = await t.alice<{ error: { code: string; path: string; message: string } }>("POST", "/v1/environments", { template: "default", repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } });
     expect([refused.status, refused.body.error.code, refused.body.error.path]).toEqual([400, "invalid_spec", "repo.url"]);
     expect(refused.body.error.message).not.toContain("glpat-s3cr3t");
+    // Wherever the URL comes from: here a spec given whole, which no request field carries. And the check says so too.
+    const whole = { template: "default", spec: { customizations: { hangar: { repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } } } } };
+    const fromSpec = await t.alice<{ error: { code: string; path: string } }>("POST", "/v1/environments", whole);
+    expect([fromSpec.status, fromSpec.body.error.code, fromSpec.body.error.path]).toEqual([400, "invalid_spec", "repo.url"]);
+    const checked = await t.alice<{ error?: { code: string; path?: string } }>("POST", "/v1/specs:check", whole);
+    expect(checked.body.error).toMatchObject({ code: "invalid_spec", path: "repo.url" });
     expect(reads).toEqual([]);
   });
 
@@ -235,9 +241,17 @@ describe("snapshots", () => {
     const row = (await t.broker.store.getEnv(made.envId))!;
     await t.broker.store.db.query("update environments set spec = $2 where env_id = $1", [made.envId, JSON.stringify({ ...row.spec, customizations: { ...row.spec.customizations, hangar: { ...row.spec.customizations.hangar, repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } } } })]);
     await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+    // Never shown with it, in the environment or its spec.
+    const shown = await t.alice<Environment & { spec: unknown }>("GET", `/v1/environments/${made.envId}`);
+    expect(JSON.stringify(shown.body)).not.toContain("glpat-s3cr3t");
+    expect(shown.body.repo?.url).toBe("https://git.internal/a.git");
     await t.alice("DELETE", `/v1/environments/${made.envId}`);
+    expect(JSON.stringify((await t.alice("GET", "/v1/environments?deleted=1")).body)).not.toContain("glpat-s3cr3t");
     expect((await t.alice("POST", `/v1/environments/${made.envId}:resume`, {})).status).toBe(202);
     expect(reads.at(-1)).toBe("https://git.internal/a.git");
+    // A recreate of it is made without it.
+    const again = (await t.alice<Environment>("POST", `/v1/environments/${made.envId}:recreate`)).body;
+    expect(JSON.stringify((await t.broker.store.getEnv(again.envId))!.spec)).not.toContain("glpat-s3cr3t");
   });
 });
 

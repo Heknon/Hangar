@@ -73,13 +73,23 @@ export function cloneError(url: string, ref: string | undefined, stderr: string)
   return new HangarError("backend_unavailable", `${what}: Git refused the clone. Check the URL and ref, or create it without the repo's own config.`, { path: "repo.url" });
 }
 
-/** `url` without a user name or password in it, as far as it parses as a URL; anything else as it is. */
+/** Query parameters forges take a token in. */
+const TOKEN_PARAMS = ["private_token", "access_token", "token"];
+/** Schemes over ssh, where a user name (`git@`) is no secret. */
+const SSH_SCHEME = /^(ssh|git\+ssh|ssh\+git):$/;
+
+/**
+ * `url` without a credential in it: no user name or password, and no token query parameter. As far as it
+ * parses as a URL; anything else (`git@host:path`) as it is.
+ */
 export function withoutUserinfo(url: string): string {
   try {
     const parsed = new URL(url);
-    if (!parsed.username && !parsed.password) return url;
+    const tokens = TOKEN_PARAMS.filter((name) => parsed.searchParams.has(name));
+    if (!parsed.username && !parsed.password && !tokens.length) return url;
     parsed.username = "";
     parsed.password = "";
+    for (const name of tokens) parsed.searchParams.delete(name);
     return parsed.toString();
   } catch {
     return url;
@@ -99,8 +109,9 @@ export function refuseRepoCredentials(url: string): void {
   } catch {
     return;
   }
-  const http = parsed.protocol === "http:" || parsed.protocol === "https:";
-  if (parsed.password || (http && parsed.username)) {
+  // Any user name outside ssh (https, git+https, http) is a credential, as is any password or token parameter.
+  const token = TOKEN_PARAMS.some((name) => parsed.searchParams.has(name));
+  if (parsed.password || token || (parsed.username && !SSH_SCHEME.test(parsed.protocol))) {
     throw new HangarError(
       "invalid_spec",
       "The Git URL has a user name or token in it. Remove it, and save the token as a repo credential for that host under Account instead; Hangar uses it to clone.",

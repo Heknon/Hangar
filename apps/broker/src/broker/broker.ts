@@ -251,6 +251,13 @@ export const ARCHIVE: PauseDescriptor = {
 const ARCHIVE_WAIT_MS = 3 * 60_000;
 /** How soon the reaper looks again at a pause step that is due while the environment is still pausing. */
 const ESCALATION_RETRY_MS = 60_000;
+/** A spec with any credential taken out of its repo URL (rows stored before such URLs were refused). */
+function withoutRepoCredentials<S extends { customizations: { hangar: { repo?: { url: string } | undefined } } }>(spec: S): S {
+  const repo = spec.customizations.hangar.repo;
+  if (!repo || withoutUserinfo(repo.url) === repo.url) return spec;
+  return { ...spec, customizations: { ...spec.customizations, hangar: { ...spec.customizations.hangar, repo: { ...repo, url: withoutUserinfo(repo.url) } } } };
+}
+
 /** How long the lifecycle lease lasts unless its holder renews it (every third of it, while it works). */
 const LEASE_MS = 2 * 60_000;
 /** The longest a holder renews its lease: work past this (a provider call that never answers) is a dead holder's. */
@@ -575,6 +582,9 @@ export class Broker {
     };
     const overrides = await this.store.getOverrides(user.id);
     const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults, template, repo: repoSpec, user: overrides, request: requestLayer }));
+    // Whichever layer named the repo (a template, the user's overrides, a spec given whole), not only the request.
+    const resolvedRepo = resolved.spec.customizations?.hangar?.repo?.url;
+    if (resolvedRepo) refuseRepoCredentials(resolvedRepo);
     const runtimes = this.#runtimes(resolved.spec);
     const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes }));
     return { layers, spec, runtimes };
@@ -651,7 +661,7 @@ export class Broker {
       }
       const provider = await this.providers.resolve(user, row.provider);
       if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
-      const resolved = unstamp(row.spec, this.policy);
+      const resolved = withoutRepoCredentials(unstamp(row.spec, this.policy));
       const runtimes = this.#runtimes(resolved);
       const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
       audit(specHash(spec));
@@ -1906,14 +1916,15 @@ export class Broker {
       runtimes: row.runtimes,
       provider: row.provider,
       ...(row.template ? { template: row.template } : {}),
-      ...(row.spec.customizations.hangar.repo ? { repo: row.spec.customizations.hangar.repo } : {}),
+      // Stored before credentials in repo URLs were refused: never shown with one.
+      ...(row.spec.customizations.hangar.repo ? { repo: { ...row.spec.customizations.hangar.repo, url: withoutUserinfo(row.spec.customizations.hangar.repo.url) } } : {}),
       ...(row.deletedAt ? { deletedAt: row.deletedAt } : {}),
       ...(row.deletedBy ? { deletedBy: row.deletedBy } : {}),
       ...(row.deletedReason ? { deletedReason: row.deletedReason } : {}),
       ...(row.pause && (state === "paused" || state === "pausing") ? { pause } : {}),
       pauseLevels,
-      // Beyond the contract's fields: the resolved spec, for the console's details view.
-      spec: row.spec,
+      // Beyond the contract's fields: the resolved spec, for the console's details view (its repo URL bare).
+      spec: withoutRepoCredentials(row.spec),
     };
   }
 

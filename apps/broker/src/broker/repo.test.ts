@@ -43,7 +43,12 @@ it("never puts a credential from the URL into a clone error, and refuses a URL t
   expect(() => refuseRepoCredentials("https://oauth2:glpat-s3cr3t@gitlab.internal/a/b.git")).toThrow(expect.objectContaining({ code: "invalid_spec", path: "repo.url", message: expect.stringContaining("repo credential") }));
   expect(() => refuseRepoCredentials("https://alice@gitlab.internal/a/b.git")).toThrow(/user name or token/);
   expect(() => refuseRepoCredentials("ssh://git:pw@host/a.git")).toThrow(/user name or token/);
-  for (const fine of ["https://gitlab.internal/a/b.git", "git@github.com:a/b.git", "ssh://git@host/a.git"]) expect(() => refuseRepoCredentials(fine), fine).not.toThrow();
+  // Any user name outside ssh is a credential (git+https too), as is a token query parameter.
+  for (const bad of ["git+https://alice@host/a.git", "http://ci@host/a.git", "https://host/a.git?private_token=glpat-x", "https://host/a.git?access_token=x", "https://host/a.git?token=x"]) {
+    expect(() => refuseRepoCredentials(bad), bad).toThrow(/user name or token/);
+  }
+  for (const fine of ["https://gitlab.internal/a/b.git", "git@github.com:a/b.git", "ssh://git@host/a.git", "git+ssh://git@host/a.git", "https://host/a.git?ref=main"]) expect(() => refuseRepoCredentials(fine), fine).not.toThrow();
   expect(withoutUserinfo("https://u:p@h/x.git")).toBe("https://h/x.git");
+  expect(withoutUserinfo("https://h/x.git?private_token=glpat-x&ref=main")).toBe("https://h/x.git?ref=main");
 });
 
