@@ -182,6 +182,42 @@ describe("POST /v1/environments/{id}:run", () => {
   });
 });
 
+describe("a broker that cannot reach the public gateway name (host routing)", () => {
+  it("dials gatewayInternalUrl, and without it says what to set", async () => {
+    const port = await freePort();
+    const closed = await freePort();
+    const start = (internal: boolean) =>
+      startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${closed}`, gatewayHostSuffix: "envs.invalid", ...(internal ? { gatewayInternalUrl: `http://127.0.0.1:${port}` } : {}) }), {
+        db: testDb(),
+        providers: { local: inProcessClient(withControl) },
+        policy: testPolicy({ running: 5, total: 5 }),
+        templates: testTemplates(),
+        reaper: false,
+        logger: silentLogger,
+      });
+    for (const internal of [true, false]) {
+      const other = await start(internal);
+      const gw = await startGateway(
+        GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: other.url } }),
+        { logger: silentLogger },
+      );
+      try {
+        const { envId } = await other.broker.create(alice, { runtimes: ["echo"] });
+        // The control servers here verify against the first broker's keys: give this environment its own.
+        const control = startControl({ port: 0, hostname: "127.0.0.1", verify: assertionVerifier({ issuer: "https://hangar.test", audience: envId, keys: other.broker.signer.jwks.keys }), env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: dir, shell: "/bin/sh" });
+        controls.set(envId, control);
+        const response = await fetch(`${other.url}/v1/environments/${envId}:run`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.alice}`, "content-type": "application/json" }, body: JSON.stringify({ argv: ["echo", "inside"] }) });
+        const text = await response.text();
+        if (internal) expect(text).toContain('"channel":"exit","code":0');
+        else expect([response.status, text]).toEqual([503, expect.stringContaining(`the broker could not reach the environment through the gateway at ${envId}--control.envs.invalid:${closed}; if the broker cannot reach the gateway there, set gatewayInternalUrl`)]);
+      } finally {
+        await gw.close();
+        await other.close();
+      }
+    }
+  }, 30_000);
+});
+
 describe("POST /v1/environments/{id}:connect", () => {
   it("leaves the control runtime out unless asked for it by name, and its token opens a shell through the gateway", async () => {
     const envId = await create();

@@ -63,7 +63,13 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
         error: (error) => {
           // The code only: the runtime's refusal repeats what was asked (a directory), the user's at any length.
           broker.logger.info("A run through the control runtime ended without an exit code", { code: error.code });
-          if (!started) return reject(error);
+          if (!started) {
+            // Never connected: say where the broker tried, and what to set, rather than a bare close code.
+            if (error.code !== "backend_unavailable") return reject(error);
+            const at = new URL(access.url.replace(/^ws/, "http")).host;
+            const hint = broker.config.gatewayInternalUrl ? "" : "; if the broker cannot reach the gateway there, set gatewayInternalUrl in its config";
+            return reject(new HangarError("backend_unavailable", `the broker could not reach the environment through the gateway at ${at}${hint}`));
+          }
           line({ channel: "error", code: error.code, message: error.message });
           if (!ended) res.end();
           ended = true;

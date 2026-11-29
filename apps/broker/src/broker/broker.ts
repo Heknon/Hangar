@@ -1283,7 +1283,8 @@ export class Broker {
     const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
     if (!endpoint) throw new HangarError("not_found", `environment ${row.envId} has no control runtime (it may still be starting, or its bundle predates it)`);
     const token = await this.signer.sign({ envId: row.envId, user: sub, upstream: endpoint.url, runtime: CONTROL_RUNTIME, control: scope }, new Date(this.#now() + TOKEN_TTL_MS));
-    return { url: this.#gatewayUrl(row.envId, CONTROL_RUNTIME), token };
+    const internal = this.config.gatewayInternalUrl;
+    return { url: internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME), token };
   }
 
   /** What the environment needs to verify the gateway's assertion: the issuer, its JWKS URL and, so it need not fetch them, the keys. */
