@@ -275,6 +275,8 @@ export function startControl(options: ControlOptions) {
     readonly ring = new Ring(limits.ringBytes);
     attached: Ws | undefined;
     sent = 0;
+    /** Input written since the shell last printed anything. */
+    unanswered = 0;
     exit: ControlExit | undefined;
     expiry: ReturnType<typeof setTimeout> | undefined;
     terminal: Bun.Terminal;
@@ -298,6 +300,7 @@ export function startControl(options: ControlOptions) {
     }
 
     output(data: Uint8Array) {
+      this.unanswered = 0;
       this.ring.write(data);
       this.flush();
     }
@@ -341,10 +344,21 @@ export function startControl(options: ControlOptions) {
       this.expiry.unref?.();
     }
 
-    frame(_ws: Ws, channel: string, payload: Uint8Array) {
+    frame(ws: Ws, channel: string, payload: Uint8Array) {
       if (this.exit) return;
-      if (channel === "stdin" && payload.length) this.terminal.write(payload);
-      else if (channel === "resize") {
+      if (channel === "stdin" && payload.length) {
+        // Bun's terminal takes every write and queues what the PTY does not; it says nothing of how much. Input
+        // the shell answers with no output at all (not even the terminal's echo) past the limit is input nobody
+        // reads: the client is told and let go, and the shell stays for a reattach.
+        this.unanswered += payload.length;
+        if (this.unanswered > limits.stdinBufferBytes) {
+          if (this.attached === ws) this.attached = undefined;
+          refuse(ws, "quota_exceeded", "the shell is not reading its input; closing this connection", CONTROL_CLOSE.limit);
+          this.expire(limits.reattachMs);
+          return;
+        }
+        this.terminal.write(payload);
+      } else if (channel === "resize") {
         const size = decodeResize(payload);
         if (size) this.terminal.resize(size.cols, size.rows);
       } else if (channel === "signal") {

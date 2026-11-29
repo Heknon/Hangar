@@ -321,6 +321,27 @@ describe("shell", () => {
     expect(again.exit?.code).toBe(5);
   });
 
+  it("lets go of a client that sends a shell more input than it reads, holding a bounded amount", async () => {
+    const seen = await open({ type: "shell", cols: 80, rows: 24 });
+    await until("opened", () => !!seen.opened?.session);
+    seen.connection.write("sleep 30\n");
+    await Bun.sleep(300);
+    Bun.gc(true);
+    const before = process.memoryUsage().rss;
+    // 64 MiB at a shell running sleep: nothing reads it.
+    const chunk = new Uint8Array(1 << 20).fill(120);
+    for (let i = 0; i < 64 && seen.error === undefined; i++) {
+      seen.connection.write(chunk);
+      while (seen.connection.buffered > 4 << 20) await Bun.sleep(5);
+    }
+    await seen.closed;
+    expect(seen.error).toContain("not reading its input");
+    Bun.gc(true);
+    expect(process.memoryUsage().rss - before).toBeLessThan(100 << 20);
+    // The shell is still there for a reattach.
+    expect(server.sessions().shells).toBeGreaterThan(0);
+  }, 30_000);
+
   it("allows only so many shells", async () => {
     await until("the other tests' shells to go", () => server.sessions().shells === 0);
     const open3 = await Promise.all([0, 1, 2].map(() => open({ type: "shell", cols: 80, rows: 24 })));
