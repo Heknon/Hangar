@@ -1,7 +1,7 @@
 import { chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { HangarError, MaterializedReport, type EnvironmentArtifactory } from "@hangar/protocol";
+import { CONTROL_RUNTIME, HangarError, MaterializedReport, type EnvironmentArtifactory } from "@hangar/protocol";
 import { cloneRepo } from "./clone.ts";
 import { componentDirs, componentPath, componentStatus, detectImage, loadComponents, selectComponents, type Found } from "./components.ts";
 import { userEnv } from "./env.ts";
@@ -91,15 +91,24 @@ export function baseEnv(inputs: Inputs, imageEnv: Record<string, string | undefi
   return { ...userEnv(imageEnv, inputs.spec, inputs.secrets, user), ...contractEnv(inputs, imageEnv) };
 }
 
-/** Who the environment belongs to, and how to verify the gateway's X-Hangar-Assertion. */
+/**
+ * Who the environment belongs to, and how to verify the gateway's X-Hangar-Assertion (the broker's public
+ * keys too when inputs carry them, so a runtime can verify without reaching the broker).
+ */
 export function identityEnv(inputs: Inputs): Record<string, string> {
+  const assertion = inputs.assertion;
   return {
     HANGAR_ENV_ID: inputs.envId,
     HANGAR_OWNER: inputs.owner,
-    ...(inputs.assertion
-      ? { HANGAR_ASSERTION_ISSUER: inputs.assertion.issuer, HANGAR_ASSERTION_JWKS_URL: inputs.assertion.jwksUrl }
-      : {}),
+    ...(assertion ? { HANGAR_ASSERTION_ISSUER: assertion.issuer, HANGAR_ASSERTION_JWKS_URL: assertion.jwksUrl } : {}),
+    ...(assertion?.keys?.length ? { HANGAR_ASSERTION_KEYS: JSON.stringify(assertion.keys) } : {}),
   };
+}
+
+/** The control runtime runs in every environment whose bundle has it, first, whatever was requested. */
+export function withControl(requests: Inputs["runtimes"], catalog: ReadonlyMap<string, unknown>): Inputs["runtimes"] {
+  if (!catalog.has(CONTROL_RUNTIME) || requests.some((request) => request.name === CONTROL_RUNTIME)) return requests;
+  return [{ name: CONTROL_RUNTIME }, ...requests];
 }
 
 /**
@@ -148,8 +157,14 @@ export HANGAR_ACCESS_FILE=${shellQuote(paths.access)}
 ` : ""}${Object.entries(options.env ?? {})
     .filter(([key]) => SHELL_NAME.test(key))
     .map(([key, value]) => `export ${key}=${shellQuote(value)}\n`)
-    .join("")}`;
+    .join("")}${options.env?.HANGAR_ENV_NAME === undefined ? "" : renamedScript(paths)}`;
 }
+
+/** A rename the broker pushed into the running environment (the control runtime writes it) wins over the name it started with. */
+const renamedScript = (paths: BundlePaths) => {
+  const file = shellQuote(join(paths.control, "name"));
+  return `if [ -r ${file} ]; then HANGAR_ENV_NAME=$(cat ${file}); export HANGAR_ENV_NAME; fi\n`;
+};
 
 const INCLUDE_MARK = "# hangar: the environment's variables for login shells";
 
@@ -200,7 +215,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     });
 
   const runtimes = await step("inputs", (log) => {
-    const resolved = resolveRuntimes(inputs.runtimes, loadRuntimes(paths.runtimes));
+    const catalog = loadRuntimes(paths.runtimes);
+    const resolved = resolveRuntimes(withControl(inputs.runtimes, catalog), catalog);
     log(`env ${inputs.envId} for ${inputs.owner}; runtimes: ${resolved.map((entry) => entry.manifest.name).join(", ") || "none"}`);
     return resolved;
   });
@@ -237,6 +253,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       ensureOwnedDir(user.home, user);
       ensureOwnedDir(workspace, user);
       chownSync(paths.activity, user.uid, user.gid);
+      if (existsSync(paths.control)) chownSync(paths.control, user.uid, user.gid);
       chownSync(paths.secrets, user.uid, user.gid);
       for (const name of Object.keys(inputs.secrets)) chownSync(join(paths.secrets, name), user.uid, user.gid);
     }

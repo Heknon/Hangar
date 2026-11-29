@@ -182,7 +182,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     const name = runContainer(`${prefix}-echo`);
     writeInputs(name, inputs);
     const report = await waitForReport(name);
-    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "echo", kind: "ws", port: 8080, healthy: true }] });
+    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "control", kind: "ws", port: 7022, healthy: true }, { name: "echo", kind: "ws", port: 8080, healthy: true }] });
 
     const address = docker(["port", name, "8080/tcp"]).split("\n")[0]!;
     expect(await echo(`ws://${address}/`, "hello hangar")).toBe("hello hangar");

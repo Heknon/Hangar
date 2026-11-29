@@ -1,0 +1,417 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type Server as NetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from "jose";
+import { CONTROL_MAX_FRAME, type ControlExit, type ControlOpenInput } from "@hangar/protocol";
+import { encodeFrame, openControl, type ControlConnection } from "@hangar/core";
+import { Ring } from "./ring.ts";
+import { assertionVerifier, startControl, type ControlServer } from "./server.ts";
+import { loginShell } from "./shell.ts";
+
+const ISSUER = "https://hangar.test";
+const ENV_ID = "env-control1";
+const decoder = new TextDecoder();
+const hasSetsid = spawnSync("setsid", ["--help"], { stdio: "ignore" }).status === 0;
+
+let key: CryptoKey;
+let jwk: JWK;
+let server: ControlServer;
+let url: string;
+const dir = mkdtempSync(join(tmpdir(), "hangar-control-"));
+const activityFile = join(dir, "activity-control");
+
+const token = (claims: Record<string, unknown> = {}, sub = "alice", audience = ENV_ID) =>
+  new SignJWT({ runtime: "control", upstream: "http://x", ...claims })
+    .setProtectedHeader({ alg: "ES256", kid: "k1" })
+    .setIssuer(ISSUER)
+    .setAudience(audience)
+    .setSubject(sub)
+    .setExpirationTime("5m")
+    .sign(key);
+
+interface Seen {
+  stdout: string;
+  stderr: string;
+  exit?: ControlExit;
+  error?: string;
+  opened?: { session?: string | undefined; offset?: number | undefined; truncated?: boolean | undefined };
+  closed: Promise<void>;
+  connection: ControlConnection;
+  bytes: number;
+}
+
+/** A session straight to the server, the assertion in the header the gateway sets. */
+async function open(request: ControlOpenInput, assertion?: string, at = url): Promise<Seen> {
+  const seen = { stdout: "", stderr: "", bytes: 0 } as Seen;
+  const headers: Record<string, string> = assertion === "" ? {} : { "x-hangar-assertion": assertion ?? (await token()) };
+  seen.connection = openControl({
+    url: at,
+    open: request,
+    headers,
+    handlers: {
+      opened: (message) => (seen.opened = message),
+      stdout: (data) => ((seen.bytes += data.length), (seen.stdout += decoder.decode(data))),
+      stderr: (data) => (seen.stderr += decoder.decode(data)),
+      exit: (exit) => (seen.exit = exit),
+      error: (error) => (seen.error = error.message),
+    },
+  });
+  seen.closed = seen.connection.closed;
+  return seen;
+}
+
+async function until(what: string, check: () => boolean, ms = 10_000) {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(20);
+  }
+}
+
+beforeAll(async () => {
+  const pair = await generateKeyPair("ES256", { extractable: true });
+  key = pair.privateKey;
+  jwk = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "ES256" };
+  server = startControl({
+    port: 0,
+    hostname: "127.0.0.1",
+    verify: assertionVerifier({ issuer: ISSUER, audience: ENV_ID, keys: [jwk] }),
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, PS1: "$ ", PORT: "7022", HANGAR_ACTIVITY_FILE: activityFile, HANGAR_ENV_NAME: "before" },
+    cwd: dir,
+    shell: "/bin/sh",
+    setsid: hasSetsid ? "setsid" : undefined,
+    activityFile,
+    stateDir: join(dir, "state"),
+    limits: { shells: 3, reattachMs: 1500, ringBytes: 4096 },
+    activityIntervalMs: 200,
+  });
+  url = `ws://127.0.0.1:${server.port}/`;
+});
+afterAll(() => server.stop());
+
+describe("the control runtime's front door", () => {
+  it("answers its health check without a token, and nothing else", async () => {
+    expect(await (await fetch(`http://127.0.0.1:${server.port}/healthz`)).text()).toBe("ok\n");
+    expect((await fetch(`http://127.0.0.1:${server.port}/`)).status).toBe(426);
+  });
+
+  it("refuses a connection without the gateway's assertion, or one for another runtime, environment or issuer", async () => {
+    const other = await new SignJWT({ runtime: "control" }).setProtectedHeader({ alg: "ES256", kid: "k1" }).setIssuer("https://evil.test").setAudience(ENV_ID).setSubject("alice").setExpirationTime("5m").sign(key);
+    for (const assertion of ["", "not-a-jwt", await token({ runtime: "echo" }), await token({}, "alice", "env-other"), other]) {
+      const seen = await open({ type: "run", argv: ["echo", "hi"] }, assertion);
+      await seen.closed;
+      expect(seen.exit).toBeUndefined();
+      expect(seen.stdout).toBe("");
+      expect(seen.error).toBeDefined();
+    }
+    expect(server.sessions()).toEqual({ shells: 0, runs: 0, tcp: 0 });
+  });
+
+  it("refuses a first message that opens nothing, and frames over the limit", async () => {
+    const bad = await open({ type: "nope" } as unknown as ControlOpenInput);
+    await bad.closed;
+    expect(bad.error).toContain("must open a run, shell or tcp session");
+    // One byte over (the client splits its writes, so a raw socket): the server closes rather than buffer it.
+    const raw = new Uint8Array(CONTROL_MAX_FRAME + 1);
+    raw[0] = 1;
+    const socket = new WebSocket(url, { headers: { "x-hangar-assertion": await token() } } as unknown as string[]);
+    await new Promise((resolve) => socket.addEventListener("open", resolve));
+    socket.send(JSON.stringify({ type: "run", argv: ["cat"] }));
+    socket.send(raw);
+    const code = await new Promise<number>((resolve) => socket.addEventListener("close", (event) => resolve(event.code)));
+    expect(code).not.toBe(1000);
+    await until("the run to end", () => server.sessions().runs === 0);
+  });
+});
+
+describe("run", () => {
+  it("streams stdout and stderr apart and ends with the exit code", async () => {
+    const seen = await open({ type: "run", argv: ["sh", "-c", "echo out; echo err >&2; exit 3"] });
+    await seen.closed;
+    expect(seen.stdout).toBe("out\n");
+    expect(seen.stderr).toBe("err\n");
+    expect(seen.exit).toEqual({ code: 3 });
+  });
+
+  it("feeds stdin until it is closed, in the working directory and with the variables asked for", async () => {
+    writeFileSync(join(dir, "here.txt"), "");
+    const seen = await open({ type: "run", argv: ["sh", "-c", "cat; pwd; echo \"$GREETING\"; echo \"${PORT:-no port}\"; ls here.txt"], env: { GREETING: "hello" }, cwd: "." });
+    seen.connection.write("from stdin\n");
+    seen.connection.closeStdin();
+    await seen.closed;
+    expect(seen.stdout).toBe(`from stdin\n${dir}\nhello\nno port\nhere.txt\n`);
+    expect(seen.exit?.code).toBe(0);
+  });
+
+  it("says when a command or directory does not exist", async () => {
+    const missing = await open({ type: "run", argv: ["no-such-command-hangar"] });
+    await missing.closed;
+    expect(missing.exit?.code).toBe(127);
+    expect(missing.stderr).toContain("no-such-command-hangar");
+    const nowhere = await open({ type: "run", argv: ["true"], cwd: "/no/such/dir" });
+    await nowhere.closed;
+    expect(nowhere.error).toContain("/no/such/dir does not exist");
+  });
+
+  it("delivers a signal to the whole process group, and reports it as 128 + n", async () => {
+    const seen = await open({ type: "run", argv: ["sh", "-c", "sleep 30; echo after"] });
+    await until("opened", () => !!seen.opened);
+    await Bun.sleep(200);
+    seen.connection.signal("INT");
+    await seen.closed;
+    expect(seen.exit?.code).toBe(130);
+  });
+
+  it("stops a command at its timeout, and says so", async () => {
+    const started = Date.now();
+    const seen = await open({ type: "run", argv: ["sleep", "30"], timeout: 0.5 });
+    await seen.closed;
+    expect(seen.exit).toMatchObject({ code: 143, signal: "TERM", timedOut: true });
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it("stops the command when the client goes away", async () => {
+    const marker = join(dir, "hung-up");
+    const seen = await open({ type: "run", argv: ["sh", "-c", `trap 'echo hup > ${marker}; exit 1' HUP; sleep 30 & wait`] });
+    await until("opened", () => !!seen.opened);
+    await Bun.sleep(200);
+    seen.connection.close();
+    await until("the command to get SIGHUP", () => {
+      try {
+        return readFileSync(marker, "utf8") === "hup\n";
+      } catch {
+        return false;
+      }
+    });
+    await until("the run to end", () => server.sessions().runs === 0);
+  });
+
+  it("passes a large output through intact", async () => {
+    const seen = await open({ type: "run", argv: ["sh", "-c", "head -c 3000000 /dev/zero | tr '\\0' x"] });
+    await seen.closed;
+    expect(seen.bytes).toBe(3_000_000);
+    expect(seen.exit?.code).toBe(0);
+  });
+
+  it("touches the activity file while a command runs", async () => {
+    writeFileSync(activityFile, "");
+    const before = statSync(activityFile).mtimeMs;
+    await Bun.sleep(20);
+    const seen = await open({ type: "run", argv: ["sleep", "0.6"] });
+    await seen.closed;
+    expect(statSync(activityFile).mtimeMs).toBeGreaterThan(before);
+  });
+
+  it("refuses everything but run to a token minted for run only", async () => {
+    const seen = await open({ type: "shell", cols: 80, rows: 24 }, await token({ control: "run" }));
+    await seen.closed;
+    expect(seen.error).toContain("may only run commands");
+    const ok = await open({ type: "run", argv: ["true"] }, await token({ control: "run" }));
+    await ok.closed;
+    expect(ok.exit?.code).toBe(0);
+  });
+});
+
+describe("shell", () => {
+  it("is a login shell on a terminal of the size asked for, follows a resize and ends with the shell's code", async () => {
+    const seen = await open({ type: "shell", cols: 100, rows: 30 });
+    await until("opened", () => !!seen.opened?.session);
+    seen.connection.write("tty; stty size\n");
+    await until("the size", () => /\/dev\/pts\/\d+[\s\S]*30 100/.test(seen.stdout));
+    seen.connection.resize(132, 40);
+    seen.connection.write("stty size\n");
+    await until("the new size", () => /40 132/.test(seen.stdout));
+    seen.connection.write("exit 7\n");
+    await seen.closed;
+    expect(seen.exit?.code).toBe(7);
+  });
+
+  it.skipIf(!hasSetsid)("has job control: Ctrl-C stops the foreground job and the shell stays", async () => {
+    const seen = await open({ type: "shell", cols: 80, rows: 24 });
+    await until("opened", () => !!seen.opened?.session);
+    seen.connection.write("ps -o tty= -p $$\n");
+    await until("a controlling terminal", () => /pts\/\d+/.test(seen.stdout));
+    seen.connection.write("sleep 30; echo slept\n");
+    await Bun.sleep(300);
+    const sent = Date.now();
+    seen.connection.write("\x03");
+    seen.connection.write("echo alive-$((1+1))\n");
+    await until("the shell after Ctrl-C", () => /alive-2\r\n/.test(seen.stdout));
+    expect(Date.now() - sent).toBeLessThan(5000);
+    seen.connection.write("sleep 30 &\njobs\n");
+    await until("a background job", () => /\[1\]/.test(seen.stdout));
+    seen.connection.write("kill %1; exit 0\n");
+    await seen.closed;
+    expect(seen.stdout).not.toContain("\nslept");
+    expect(seen.exit?.code).toBe(0);
+  }, 20_000);
+
+  it("keeps the shell for a reconnect, and replays what the client missed", async () => {
+    const first = await open({ type: "shell", cols: 80, rows: 24 });
+    await until("opened", () => !!first.opened?.session);
+    first.connection.write("echo pid=$$\n");
+    await until("the pid", () => /pid=\d+/.test(first.stdout));
+    const pid = /pid=(\d+)/.exec(first.stdout)![1];
+    first.connection.write("sleep 0.5; echo missed-$((1+1))\n");
+    await Bun.sleep(100);
+    first.connection.close();
+    await first.closed;
+    const had = first.bytes;
+    expect(first.stdout).not.toContain("missed-2");
+    await Bun.sleep(800);
+    const again = await open({ type: "shell", cols: 80, rows: 24, session: first.opened!.session!, offset: had });
+    await until("the missed output", () => again.stdout.includes("missed-2"));
+    expect(again.opened).toMatchObject({ session: first.opened!.session, offset: had });
+    expect(again.opened?.truncated).toBeUndefined();
+    again.connection.write("echo pid=$$\n");
+    await until("the same shell", () => again.stdout.includes(`pid=${pid}`));
+    again.connection.write("exit\n");
+    await again.closed;
+  });
+
+  it("says when what was missed no longer fits the ring buffer", async () => {
+    const first = await open({ type: "shell", cols: 80, rows: 24 });
+    await until("opened", () => !!first.opened?.session);
+    first.connection.close();
+    await first.closed;
+    await Bun.sleep(50);
+    // Output while away, more than the 4 KiB ring: printed by a shell nobody watches.
+    const writer = await open({ type: "shell", cols: 80, rows: 24, session: first.opened!.session!, offset: first.bytes });
+    await until("reattached", () => !!writer.opened);
+    writer.connection.write("head -c 9000 /dev/zero | tr '\\0' y; echo; echo done-writing\n");
+    await until("the output", () => writer.stdout.includes("done-writing"));
+    const seenUpTo = first.bytes;
+    writer.connection.close();
+    await writer.closed;
+    const late = await open({ type: "shell", cols: 80, rows: 24, session: first.opened!.session!, offset: seenUpTo });
+    await until("reattached", () => !!late.opened);
+    expect(late.opened?.truncated).toBe(true);
+    late.connection.write("exit\n");
+    await late.closed;
+  });
+
+  it("is no one else's to reattach, and is gone once nobody came back in time", async () => {
+    const first = await open({ type: "shell", cols: 80, rows: 24 });
+    await until("opened", () => !!first.opened?.session);
+    const id = first.opened!.session!;
+    const bob = await open({ type: "shell", cols: 80, rows: 24, session: id }, await token({}, "bob"));
+    await bob.closed;
+    expect(bob.error).toContain("that shell is gone");
+    first.connection.close();
+    await first.closed;
+    await Bun.sleep(1800);
+    const late = await open({ type: "shell", cols: 80, rows: 24, session: id });
+    await late.closed;
+    expect(late.error).toContain("that shell is gone");
+  });
+
+  it("gives a shell that ended while its client was away its exit code on reattach", async () => {
+    const first = await open({ type: "shell", cols: 80, rows: 24 });
+    await until("opened", () => !!first.opened?.session);
+    first.connection.write("sleep 0.3; exit 5\n");
+    await Bun.sleep(50);
+    first.connection.close();
+    await first.closed;
+    await Bun.sleep(600);
+    const again = await open({ type: "shell", cols: 80, rows: 24, session: first.opened!.session!, offset: first.bytes });
+    await again.closed;
+    expect(again.exit?.code).toBe(5);
+  });
+
+  it("allows only so many shells", async () => {
+    await until("the other tests' shells to go", () => server.sessions().shells === 0);
+    const open3 = await Promise.all([0, 1, 2].map(() => open({ type: "shell", cols: 80, rows: 24 })));
+    await until("three shells", () => open3.every((seen) => !!seen.opened));
+    const fourth = await open({ type: "shell", cols: 80, rows: 24 });
+    await fourth.closed;
+    expect(fourth.error).toContain("already has 3 shells open");
+    for (const seen of open3) seen.connection.write("exit\n");
+    await Promise.all(open3.map((seen) => seen.closed));
+  });
+});
+
+describe("tcp", () => {
+  let echo: NetServer;
+  let echoPort = 0;
+  beforeAll(async () => {
+    echo = createServer((socket) => socket.on("data", (chunk) => socket.write(Buffer.from(chunk.toString("utf8").toUpperCase()))));
+    await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+    echoPort = (echo.address() as { port: number }).port;
+  });
+  afterAll(() => echo.close());
+
+  it("moves bytes both ways to a port inside the environment", async () => {
+    const seen = await open({ type: "tcp", port: echoPort });
+    await until("opened", () => !!seen.opened);
+    seen.connection.write("hello, port\n");
+    await until("the echo", () => seen.stdout === "HELLO, PORT\n");
+    const big = "z".repeat(2_000_000);
+    seen.connection.write(big);
+    await until("two million bytes back", () => seen.bytes === 12 + 2_000_000, 20_000);
+    seen.connection.closeStdin();
+    seen.connection.close();
+    await seen.closed;
+  });
+
+  it("says when nothing listens on the port, and never tunnels to itself", async () => {
+    const closedPort = await new Promise<number>((resolve) => {
+      const probe = createServer();
+      probe.listen(0, "127.0.0.1", () => {
+        const { port } = probe.address() as { port: number };
+        probe.close(() => resolve(port));
+      });
+    });
+    const seen = await open({ type: "tcp", port: closedPort });
+    await seen.closed;
+    expect(seen.error).toBe(`nothing listens on port ${closedPort} inside the environment`);
+    const self = await open({ type: "tcp", port: server.port });
+    await self.closed;
+    expect(self.error).toContain("own port");
+  });
+});
+
+describe("context", () => {
+  it("lets only the broker's context token write the environment's new name, which later runs see", async () => {
+    const user = await open({ type: "context", name: "after" });
+    await user.closed;
+    expect(user.error).toContain("only the broker");
+    const broker = await open({ type: "context", name: "after" }, await token({ control: "context" }));
+    await broker.closed;
+    expect(broker.exit?.code).toBe(0);
+    const seen = await open({ type: "run", argv: ["sh", "-c", "echo $HANGAR_ENV_NAME"] });
+    await seen.closed;
+    expect(seen.stdout).toBe("after\n");
+  });
+});
+
+describe("pieces", () => {
+  it("the ring keeps the newest bytes by absolute offset", () => {
+    const ring = new Ring(8);
+    ring.write(new TextEncoder().encode("abcdef"));
+    expect(decoder.decode(ring.read(2).data)).toBe("cdef");
+    ring.write(new TextEncoder().encode("ghijk"));
+    expect(ring.start).toBe(3);
+    expect(ring.end).toBe(11);
+    const old = ring.read(0);
+    expect(old.offset).toBe(3);
+    expect(decoder.decode(old.data)).toBe("defghijk");
+    ring.write(new TextEncoder().encode("0123456789"));
+    expect(decoder.decode(ring.read(0).data)).toBe("23456789");
+    expect(decoder.decode(ring.read(19, 2).data)).toBe("89");
+  });
+
+  it("frames carry their channel in the first byte", () => {
+    expect([...encodeFrame("exit", "{}")]).toEqual([6, 123, 125]);
+  });
+
+  it("a uid with no passwd entry gets bash or sh as its login shell", () => {
+    const passwd = join(dir, "passwd");
+    writeFileSync(passwd, "root:x:0:0:root:/root:/bin/bash\n");
+    expect(["/bin/bash", "/usr/bin/bash", "/bin/sh"]).toContain(loginShell({}, passwd, 4242));
+    writeFileSync(passwd, "dev:x:4242:4242::/home/dev:/bin/sh\n");
+    expect(loginShell({}, passwd, 4242)).toBe("/bin/sh");
+  });
+});

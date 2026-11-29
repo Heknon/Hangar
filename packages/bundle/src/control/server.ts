@@ -1,0 +1,581 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { connect, type Socket } from "node:net";
+import { constants } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import type { Server, ServerWebSocket } from "bun";
+import { createLocalJWKSet, createRemoteJWKSet, errors as joseErrors, jwtVerify, type JWK } from "jose";
+import {
+  CONTROL_MAX_FRAME,
+  CONTROL_RUNTIME,
+  CONTROL_SIGNALS,
+  ControlOpen,
+  type ControlContext,
+  type ControlExit,
+  type ControlMessage,
+  type ControlRun,
+  type ControlShell,
+  type ControlTcp,
+} from "@hangar/protocol";
+import { CONTROL_CLOSE, decodeFrame, decodeResize, encodeFrame } from "@hangar/core";
+import { Ring } from "./ring.ts";
+
+/**
+ * The control runtime: `hangar shell`, `hangar run` and `hangar ssh` on every provider, with no root and no
+ * sshd. It listens on one port inside the environment, which the gateway proxies like any runtime, and
+ * accepts only connections that carry the gateway's assertion (a broker-signed JWT for this environment and
+ * this runtime). It runs as the environment's user, so everything it starts does too. The protocol is in
+ * docs/architecture.md, "The control runtime".
+ */
+
+export interface ControlLimits {
+  /** Shells open at once, attached or waiting for their client to come back. */
+  shells: number;
+  runs: number;
+  tcp: number;
+  /** Connections that have not yet said what they open. */
+  pending: number;
+  /** A shell's output kept for a reconnect. */
+  ringBytes: number;
+  /** How long a shell without a client lives on for one to reattach. */
+  reattachMs: number;
+  /** Input queued for a process or port that does not read it, before the session is closed. */
+  stdinBufferBytes: number;
+  /** Output queued for a client before the source is paused. */
+  highWaterBytes: number;
+  /** How long a connection may take to send its open message. */
+  openTimeoutMs: number;
+}
+
+export const DEFAULT_LIMITS: ControlLimits = {
+  shells: 16,
+  runs: 32,
+  tcp: 64,
+  pending: 32,
+  ringBytes: 256 * 1024,
+  reattachMs: 10 * 60_000,
+  stdinBufferBytes: 8 << 20,
+  highWaterBytes: 1 << 20,
+  openTimeoutMs: 10_000,
+};
+
+/** Who connected, from the assertion: the user, and what the token was minted for (`run` only, or `context` for the broker). */
+export interface Caller {
+  sub: string;
+  scope?: "run" | "context" | undefined;
+}
+export type Verifier = (token: string) => Promise<Caller>;
+
+/**
+ * Checks the gateway's X-Hangar-Assertion: signed by the broker (its keys from inputs, else its JWKS URL),
+ * issued by it, for this environment, and for the control runtime.
+ */
+export function assertionVerifier(options: { issuer: string; audience: string; jwksUrl?: string | undefined; keys?: JWK[] | undefined }): Verifier {
+  const local = options.keys?.length ? createLocalJWKSet({ keys: options.keys }) : undefined;
+  const remote = options.jwksUrl ? createRemoteJWKSet(new URL(options.jwksUrl)) : undefined;
+  const check = { issuer: options.issuer, audience: options.audience, algorithms: ["ES256"] };
+  return async (token) => {
+    let result;
+    try {
+      if (!local) throw new joseErrors.JWKSNoMatchingKey();
+      result = await jwtVerify(token, local, check);
+    } catch (error) {
+      // A key the inputs do not have yet (the broker rotated it): the broker's JWKS knows it.
+      if (!(error instanceof joseErrors.JWKSNoMatchingKey) || !remote) throw error;
+      result = await jwtVerify(token, remote, check);
+    }
+    const { payload } = result;
+    if (payload.runtime !== CONTROL_RUNTIME) throw new Error("the token is for another runtime");
+    if (typeof payload.sub !== "string" || !payload.sub) throw new Error("the token names no user");
+    const scope = payload.control === "run" || payload.control === "context" ? payload.control : undefined;
+    return { sub: payload.sub, scope };
+  };
+}
+
+export interface ControlOptions {
+  port: number;
+  hostname?: string;
+  verify: Verifier;
+  /** What runs and shells start with (the environment's variables, as login shells get them). */
+  env: Record<string, string>;
+  /** The workspace: where runs and shells start, and what a relative `cwd` is relative to. */
+  cwd: string;
+  /** The user's login shell. */
+  shell: string;
+  /** `setsid`, so the shell gets the PTY as its controlling terminal; without it, no job control. */
+  setsid?: string | undefined;
+  /** HANGAR_ACTIVITY_FILE: touched while a run runs, a shell is attached or a tcp channel moves bytes. */
+  activityFile?: string | undefined;
+  /** Where a rename pushed by the broker is written (`name`), for login shells started after it. */
+  stateDir?: string | undefined;
+  limits?: Partial<ControlLimits>;
+  activityIntervalMs?: number;
+  /** The runtime's log (its own lines only; never what users run or see). */
+  log?: (line: string) => void;
+}
+
+interface SocketData {
+  caller: Caller;
+  session?: Session;
+  timer?: ReturnType<typeof setTimeout>;
+}
+type Ws = ServerWebSocket<SocketData>;
+
+interface Session {
+  kind: "run" | "shell" | "tcp" | "context";
+  frame(ws: Ws, channel: string, payload: Uint8Array): void;
+  drain(ws: Ws): void;
+  closed(ws: Ws): void;
+  /** Counts as activity for the idle reaper right now. */
+  busy(): boolean;
+  stop(): void;
+}
+
+const signalNumber = (name: string) => constants.signals[`SIG${name}` as keyof typeof constants.signals] ?? 0;
+const exitOf = (code: number | null, signal: NodeJS.Signals | string | number | null): ControlExit =>
+  code !== null ? { code } : { code: 128 + signalNumber(String(signal).replace(/^SIG/, "")), ...(signal ? { signal: String(signal).replace(/^SIG/, "") } : {}) };
+
+/** Variables that are the control runtime's own, not the user's. */
+const OWN = ["PORT", "HOST", "HANGAR_RUNTIME", "HANGAR_ACTIVITY_FILE", "HANGAR_ASSERTION_KEYS"];
+
+export function startControl(options: ControlOptions) {
+  const limits: ControlLimits = { ...DEFAULT_LIMITS, ...options.limits };
+  const log = options.log ?? (() => {});
+  const shells = new Map<string, ShellSession>();
+  const live = new Set<Session>();
+  let pending = 0;
+  let lastBytes = 0;
+
+  const childEnv = (extra: Record<string, string> = {}) => {
+    const env: Record<string, string> = { ...options.env };
+    for (const name of OWN) delete env[name];
+    const renamed = options.stateDir ? readName(options.stateDir) : undefined;
+    if (renamed) env.HANGAR_ENV_NAME = renamed;
+    return { ...env, ...extra };
+  };
+
+  const touch = () => {
+    if (!options.activityFile) return;
+    try {
+      writeFileSync(options.activityFile, `${new Date().toISOString()}\n`);
+    } catch (error) {
+      log(`hangar: could not touch the activity file: ${(error as Error).message}`);
+    }
+  };
+  const activity = setInterval(() => {
+    if ([...live].some((session) => session.busy()) || Date.now() - lastBytes < (options.activityIntervalMs ?? 30_000)) touch();
+  }, options.activityIntervalMs ?? 30_000);
+  activity.unref();
+
+  const message = (ws: Ws, body: ControlMessage) => ws.send(encodeFrame("control", JSON.stringify(body)));
+  const refuse = (ws: Ws, code: string, text: string, close: number = 1008) => {
+    message(ws, { type: "error", code, message: text });
+    ws.close(close, text.slice(0, 120));
+  };
+  const finish = (ws: Ws, exit: ControlExit) => {
+    ws.send(encodeFrame("exit", JSON.stringify(exit)));
+    ws.close(1000);
+  };
+  /** Send, splitting what does not fit one frame; true while the client keeps up. */
+  const output = (ws: Ws, channel: "stdout" | "stderr", data: Uint8Array): boolean => {
+    for (let at = 0; at < data.length; at += CONTROL_MAX_FRAME - 1) ws.send(encodeFrame(channel, data.subarray(at, at + CONTROL_MAX_FRAME - 1)));
+    return ws.getBufferedAmount() < limits.highWaterBytes;
+  };
+  const count = (kind: Session["kind"]) => [...live].filter((session) => session.kind === kind).length;
+
+  // ---- run: one command, no terminal ----
+  const run = (ws: Ws, open: ControlRun): Session | undefined => {
+    if (count("run") >= limits.runs) return void refuse(ws, "quota_exceeded", `this environment already runs ${limits.runs} commands`, CONTROL_CLOSE.limit);
+    const cwd = open.cwd ? (isAbsolute(open.cwd) ? open.cwd : resolve(options.cwd, open.cwd)) : options.cwd;
+    if (!isDirectory(cwd)) return void refuse(ws, "invalid_spec", `the working directory ${open.cwd} does not exist in the environment`);
+    let child: ChildProcess;
+    let client: Ws | undefined = ws;
+    let timedOut = false;
+    let done = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const group = (signal: string) => {
+      if (child.pid === undefined) return;
+      try {
+        process.kill(-child.pid, `SIG${signal}` as NodeJS.Signals);
+      } catch {
+        // gone already
+      }
+    };
+    const end = (signal: string, graceMs: number) => {
+      group(signal);
+      killTimer ??= setTimeout(() => group("KILL"), graceMs);
+      killTimer.unref?.();
+    };
+    try {
+      // Its own session and process group, so a signal or a timeout reaches everything it started.
+      child = spawn(open.argv[0]!, open.argv.slice(1), { cwd, env: childEnv(open.env), stdio: ["pipe", "pipe", "pipe"], detached: true });
+    } catch (error) {
+      output(ws, "stderr", new TextEncoder().encode(`hangar: cannot start ${open.argv[0]}: ${(error as Error).message}\n`));
+      finish(ws, { code: 127 });
+      return undefined;
+    }
+    const timeout = open.timeout ? setTimeout(() => ((timedOut = true), end("TERM", 5000)), open.timeout * 1000) : undefined;
+    const pause = () => (child.stdout?.pause(), child.stderr?.pause());
+    child.stdout?.on("data", (chunk: Buffer) => client && !output(client, "stdout", chunk) && pause());
+    child.stderr?.on("data", (chunk: Buffer) => client && !output(client, "stderr", chunk) && pause());
+    child.stdin?.on("error", () => {});
+    let spawnError: Error | undefined;
+    child.on("error", (error) => (spawnError = error));
+    child.on("close", (code, signal) => {
+      done = true;
+      clearTimeout(timeout);
+      clearTimeout(killTimer);
+      live.delete(session);
+      if (!client) return;
+      if (spawnError) {
+        output(client, "stderr", new TextEncoder().encode(`hangar: cannot start ${open.argv[0]}: ${spawnError.message}\n`));
+        return finish(client, { code: (spawnError as NodeJS.ErrnoException).code === "ENOENT" ? 127 : 126 });
+      }
+      finish(client, { ...exitOf(code, signal), ...(timedOut ? { timedOut } : {}) });
+    });
+    const session: Session = {
+      kind: "run",
+      frame(socket, channel, payload) {
+        if (channel === "stdin") {
+          if (!child.stdin || child.stdin.destroyed) return;
+          if (!payload.length) return void child.stdin.end();
+          child.stdin.write(payload);
+          if (child.stdin.writableLength > limits.stdinBufferBytes) {
+            refuse(socket, "quota_exceeded", "the command does not read its input; closing", CONTROL_CLOSE.limit);
+            end("HUP", 5000);
+          }
+        } else if (channel === "signal") {
+          const name = new TextDecoder().decode(payload);
+          if ((CONTROL_SIGNALS as readonly string[]).includes(name)) group(name);
+        }
+      },
+      drain() {
+        child.stdout?.resume();
+        child.stderr?.resume();
+      },
+      closed() {
+        // The client went away: the command goes too, as with a hung-up ssh session.
+        client = undefined;
+        if (!done) end("HUP", 5000);
+      },
+      busy: () => !done,
+      stop: () => end("TERM", 2000),
+    };
+    message(ws, { type: "opened" });
+    touch();
+    return session;
+  };
+
+  // ---- shell: a login shell on a PTY, kept for a reconnect ----
+  class ShellSession implements Session {
+    readonly kind = "shell";
+    readonly id = randomBytes(18).toString("base64url");
+    readonly owner: string;
+    readonly ring = new Ring(limits.ringBytes);
+    attached: Ws | undefined;
+    sent = 0;
+    exit: ControlExit | undefined;
+    expiry: ReturnType<typeof setTimeout> | undefined;
+    terminal: Bun.Terminal;
+    proc: Bun.Subprocess;
+
+    constructor(owner: string, open: ControlShell) {
+      this.owner = owner;
+      this.terminal = new Bun.Terminal({ cols: open.cols, rows: open.rows, data: (_terminal, data) => this.output(data) });
+      const login = [options.shell, "-l"];
+      const argv = options.setsid ? [options.setsid, "-c", ...login] : login;
+      this.proc = Bun.spawn(argv, { terminal: this.terminal, cwd: options.cwd, env: childEnv({ TERM: "xterm-256color", SHELL: options.shell }) });
+      void this.proc.exited.then(() => {
+        // What the shell printed last can still be on its way from the PTY.
+        setTimeout(() => {
+          this.exit = exitOf(this.proc.exitCode, this.proc.signalCode);
+          this.terminal.close();
+          this.flush();
+          if (!this.attached) this.expire(limits.reattachMs);
+        }, 50);
+      });
+    }
+
+    output(data: Uint8Array) {
+      this.ring.write(data);
+      this.flush();
+    }
+
+    /** Send what the client has not had yet, as far as it keeps up; then, once the shell is gone, the exit. */
+    flush() {
+      const ws = this.attached;
+      if (!ws) return;
+      while (this.sent < this.ring.end && ws.getBufferedAmount() < limits.highWaterBytes) {
+        const chunk = this.ring.read(this.sent, 64 * 1024);
+        ws.send(encodeFrame("stdout", chunk.data));
+        this.sent = chunk.offset + chunk.data.length;
+      }
+      if (this.exit && this.sent >= this.ring.end) {
+        this.attached = undefined;
+        finish(ws, this.exit);
+        this.remove();
+      }
+    }
+
+    attach(ws: Ws, open: ControlShell) {
+      const previous = this.attached;
+      if (previous && previous !== ws) {
+        previous.data.session = undefined;
+        refuse(previous, "conflict", "another client attached to this shell", CONTROL_CLOSE.replaced);
+      }
+      clearTimeout(this.expiry);
+      this.attached = ws;
+      const wanted = open.offset ?? this.ring.start;
+      const from = Math.min(Math.max(wanted, this.ring.start), this.ring.end);
+      this.sent = from;
+      if (!this.exit) this.terminal.resize(open.cols, open.rows);
+      message(ws, { type: "opened", session: this.id, offset: from, ...(wanted < from ? { truncated: true } : {}), reattachSeconds: Math.round(limits.reattachMs / 1000) });
+      touch();
+      this.flush();
+    }
+
+    expire(ms: number) {
+      clearTimeout(this.expiry);
+      this.expiry = setTimeout(() => this.stop(), ms);
+      this.expiry.unref?.();
+    }
+
+    frame(_ws: Ws, channel: string, payload: Uint8Array) {
+      if (this.exit) return;
+      if (channel === "stdin" && payload.length) this.terminal.write(payload);
+      else if (channel === "resize") {
+        const size = decodeResize(payload);
+        if (size) this.terminal.resize(size.cols, size.rows);
+      } else if (channel === "signal") {
+        const name = new TextDecoder().decode(payload);
+        if ((CONTROL_SIGNALS as readonly string[]).includes(name) && this.proc.pid) {
+          try {
+            process.kill(-this.proc.pid, `SIG${name}` as NodeJS.Signals);
+          } catch {
+            this.proc.kill(`SIG${name}` as NodeJS.Signals);
+          }
+        }
+      }
+    }
+
+    drain() {
+      this.flush();
+    }
+
+    closed(ws: Ws) {
+      if (this.attached !== ws) return;
+      this.attached = undefined;
+      this.expire(limits.reattachMs);
+    }
+
+    busy() {
+      return !!this.attached && !this.exit;
+    }
+
+    stop() {
+      clearTimeout(this.expiry);
+      if (!this.exit) {
+        // Hang up, as a terminal closing does; then make sure.
+        try {
+          if (this.proc.pid) process.kill(-this.proc.pid, "SIGHUP");
+        } catch {
+          // gone
+        }
+        this.proc.kill("SIGHUP");
+        setTimeout(() => this.proc.kill("SIGKILL"), 2000).unref?.();
+      }
+      if (this.attached) {
+        const ws = this.attached;
+        this.attached = undefined;
+        refuse(ws, "conflict", "the shell was closed");
+      }
+      this.remove();
+    }
+
+    remove() {
+      shells.delete(this.id);
+      live.delete(this);
+    }
+  }
+
+  const shell = (ws: Ws, open: ControlShell): Session | undefined => {
+    if (open.session) {
+      const existing = shells.get(open.session);
+      // Someone else's session id is no session at all.
+      if (!existing || existing.owner !== ws.data.caller.sub) return void refuse(ws, "not_found", "that shell is gone (it ended, or nobody reattached within the time allowed); open a new one");
+      existing.attach(ws, open);
+      return existing;
+    }
+    if (shells.size >= limits.shells) return void refuse(ws, "quota_exceeded", `this environment already has ${limits.shells} shells open; close one first`, CONTROL_CLOSE.limit);
+    const session = new ShellSession(ws.data.caller.sub, open);
+    shells.set(session.id, session);
+    session.attach(ws, open);
+    return session;
+  };
+
+  // ---- tcp: bytes to and from a port inside the environment ----
+  const tcp = (ws: Ws, open: ControlTcp): Session | undefined => {
+    if (count("tcp") >= limits.tcp) return void refuse(ws, "quota_exceeded", `this environment already has ${limits.tcp} tcp channels open`, CONTROL_CLOSE.limit);
+    if (open.port === server.port) return void refuse(ws, "forbidden", "the control runtime's own port cannot be tunnelled");
+    let client: Ws | undefined = ws;
+    let connected = false;
+    let ended = false;
+    const socket: Socket = connect({ host: "127.0.0.1", port: open.port });
+    socket.on("connect", () => {
+      connected = true;
+      if (client) message(client, { type: "opened" });
+    });
+    socket.on("data", (chunk: Buffer) => {
+      lastBytes = Date.now();
+      if (client && !output(client, "stdout", chunk)) socket.pause();
+    });
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      if (!client || connected) return;
+      const text = error.code === "ECONNREFUSED" ? `nothing listens on port ${open.port} inside the environment` : `cannot reach port ${open.port} inside the environment: ${error.code ?? error.message}`;
+      const ws2 = client;
+      client = undefined;
+      refuse(ws2, "not_found", text);
+    });
+    socket.on("close", () => {
+      ended = true;
+      live.delete(session);
+      if (client) finish(client, { code: 0 });
+    });
+    const session: Session = {
+      kind: "tcp",
+      frame(socketWs, channel, payload) {
+        if (channel !== "stdin" || socket.destroyed) return;
+        if (!payload.length) return void socket.end();
+        lastBytes = Date.now();
+        socket.write(payload);
+        if (socket.writableLength > limits.stdinBufferBytes) {
+          refuse(socketWs, "quota_exceeded", `port ${open.port} does not read what is sent; closing`, CONTROL_CLOSE.limit);
+          socket.destroy();
+        }
+      },
+      drain: () => void socket.resume(),
+      closed() {
+        client = undefined;
+        socket.destroy();
+      },
+      busy: () => !ended && Date.now() - lastBytes < 60_000,
+      stop: () => void socket.destroy(),
+    };
+    return session;
+  };
+
+  const context = (ws: Ws, open: ControlContext): undefined => {
+    if (ws.data.caller.scope !== "context") return void refuse(ws, "forbidden", "only the broker sets the environment's name", CONTROL_CLOSE.refused);
+    if (options.stateDir) {
+      mkdirSync(options.stateDir, { recursive: true });
+      writeFileSync(join(options.stateDir, "name"), `${open.name}\n`);
+    }
+    message(ws, { type: "opened" });
+    finish(ws, { code: 0 });
+    return undefined;
+  };
+
+  const begin = (ws: Ws, text: string) => {
+    let parsed;
+    try {
+      parsed = ControlOpen.safeParse(JSON.parse(text));
+    } catch {
+      parsed = undefined;
+    }
+    if (!parsed?.success) return refuse(ws, "invalid_spec", `the first message must open a run, shell or tcp session${parsed?.error ? `: ${parsed.error.issues[0]?.path.join(".")} ${parsed.error.issues[0]?.message}` : ""}`);
+    const open = parsed.data;
+    const scope = ws.data.caller.scope;
+    if (scope === "run" && open.type !== "run") return refuse(ws, "forbidden", "this token may only run commands", CONTROL_CLOSE.refused);
+    if (scope === "context" && open.type !== "context") return refuse(ws, "forbidden", "this token may only set the environment's name", CONTROL_CLOSE.refused);
+    const session = open.type === "run" ? run(ws, open) : open.type === "shell" ? shell(ws, open) : open.type === "tcp" ? tcp(ws, open) : context(ws, open);
+    if (!session) return;
+    ws.data.session = session;
+    live.add(session);
+  };
+
+  const server: Server<SocketData> = Bun.serve<SocketData>({
+    port: options.port,
+    hostname: options.hostname ?? "0.0.0.0",
+    async fetch(request, srv) {
+      const url = new URL(request.url);
+      if (url.pathname === "/healthz") return new Response("ok\n");
+      if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("the control runtime speaks WebSocket only\n", { status: 426 });
+      const assertion = request.headers.get("x-hangar-assertion");
+      let caller: Caller;
+      try {
+        if (!assertion) throw new Error("no assertion");
+        caller = await options.verify(assertion);
+      } catch (error) {
+        log(`hangar: refused a connection without a valid gateway assertion (${(error as Error).name})`);
+        return new Response("the control runtime takes connections through Hangar's gateway only\n", { status: 401 });
+      }
+      if (pending >= limits.pending) return new Response("too many connections are opening at once\n", { status: 503 });
+      if (srv.upgrade(request, { data: { caller } })) return undefined;
+      return new Response("upgrade failed\n", { status: 400 });
+    },
+    websocket: {
+      maxPayloadLength: CONTROL_MAX_FRAME,
+      idleTimeout: 0,
+      open(ws) {
+        pending++;
+        ws.data.timer = setTimeout(() => refuse(ws, "invalid_spec", "no session was opened in time"), limits.openTimeoutMs);
+      },
+      message(ws, data) {
+        const session = ws.data.session;
+        if (!session) {
+          if (ws.data.timer === undefined) return;
+          clearTimeout(ws.data.timer);
+          ws.data.timer = undefined;
+          pending--;
+          if (typeof data !== "string") return refuse(ws, "invalid_spec", "the first message must be a text frame that opens a session");
+          return begin(ws, data);
+        }
+        if (typeof data === "string") return;
+        const frame = decodeFrame(data);
+        if (frame) session.frame(ws, frame.channel, frame.payload);
+      },
+      drain(ws) {
+        ws.data.session?.drain(ws);
+      },
+      close(ws) {
+        if (ws.data.timer !== undefined) {
+          clearTimeout(ws.data.timer);
+          ws.data.timer = undefined;
+          pending--;
+        }
+        ws.data.session?.closed(ws);
+      },
+    },
+  });
+
+  return {
+    port: server.port!,
+    /** Open sessions by kind, for tests and the runtime's log. */
+    sessions: () => ({ shells: shells.size, runs: count("run"), tcp: count("tcp") }),
+    async stop() {
+      clearInterval(activity);
+      for (const session of [...live]) session.stop();
+      await server.stop(true);
+    },
+  };
+}
+export type ControlServer = ReturnType<typeof startControl>;
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function readName(dir: string): string | undefined {
+  const path = join(dir, "name");
+  if (!existsSync(path)) return undefined;
+  try {
+    return readFileSync(path, "utf8").trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}

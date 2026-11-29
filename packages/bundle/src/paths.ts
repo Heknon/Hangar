@@ -10,6 +10,8 @@ export function bundlePaths(env: NodeJS.ProcessEnv = process.env) {
     secrets: join(run, "secrets"),
     logs: join(run, "logs"),
     activity: join(run, "activity"),
+    /** The control runtime's own files, owned by remoteUser: the name a rename pushed (`name`). */
+    control: join(run, "control"),
     report: join(run, "bootstrap.json"),
     materialized: join(run, "materialized.json"),
     tmp: join(run, "tmp"),

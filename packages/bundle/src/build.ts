@@ -499,7 +499,7 @@ export async function buildBundle(options: BuildOptions = {}) {
   writeFileSync(join(root, "lib", "components.sh"), componentsScript(), { mode: 0o644 });
   const program = compileProgram(root);
 
-  for (const name of ["agents", "echo", "sshd", ...(t3 ? ["t3-server"] : [])]) {
+  for (const name of ["control", "agents", "echo", "sshd", ...(t3 ? ["t3-server"] : [])]) {
     cpSync(join(packageRoot, "runtimes", name), join(root, "runtimes", name), { recursive: true });
   }
   const forgeClis = (options.forgeClis ?? options.image) ? await installForgeClis(join(root, "tools", "bin"), cacheDir) : undefined;

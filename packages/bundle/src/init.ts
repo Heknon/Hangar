@@ -127,7 +127,7 @@ function traceOf(inputs: Inputs) {
 }
 
 async function main(): Promise<void> {
-  for (const dir of [paths.run, paths.logs, paths.activity]) mkdirSync(dir, { recursive: true });
+  for (const dir of [paths.run, paths.logs, paths.activity, paths.control]) mkdirSync(dir, { recursive: true });
   pollActivity({ dir: paths.activity, onActive: (at) => ((lastActive = at), reporter.activity(at)), intervalMs: Number(process.env.HANGAR_ACTIVITY_POLL_MS ?? ACTIVITY_POLL_MS) });
   reporter.step("inputs");
   let inputs: Inputs;

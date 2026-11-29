@@ -84,6 +84,7 @@
         "@hangar/core": "workspace:*",
         "@hangar/protocol": "workspace:*",
         "@hangar/telemetry": "workspace:*",
+        "jose": "^6.1.0",
         "ws": "^8.18.3",
         "zod": "^4.1.12",
       },
