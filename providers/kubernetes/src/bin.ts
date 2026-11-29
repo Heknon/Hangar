@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import "@hangar/core/require-bun";
 import { parseArgs } from "node:util";
 import { runCli, serveProvider } from "@hangar/provider-kit";
 import { createLogger } from "@hangar/telemetry";

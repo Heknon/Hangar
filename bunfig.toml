@@ -1,0 +1,4 @@
+# Read by bun test when it runs from the repository root.
+[test]
+# Stops at once on a Bun older than Hangar needs.
+preload = ["./packages/core/src/require-bun.ts"]
