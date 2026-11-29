@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { join, resolve } from "node:path";
 import { BootstrapReport, HangarError, REQUIRED_FIELDS, type Capabilities, type EnvironmentContext, type EnvironmentTelemetry, type PauseDescriptor, type HangarAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
 import { sha256 } from "@hangar/core";
-import { bootstrapProblem, defineProvider, inputsContext, inputsTelemetry, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@hangar/provider-kit";
+import { bootstrapProblem, defineProvider, inputsContext, inputsTelemetry, isolatedCommand, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DevpodConfig, type DevpodConfigInput } from "./config.ts";
 import { devcontainerFor, FEATURE_DIR, isLocalFeature } from "./devcontainer.ts";
 import { invocation, lastLines, READ_BOOTSTRAP, runDevpod, sshArgs } from "./devpod.ts";
@@ -90,7 +90,8 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
     const opFile = join(envDir(sidecar.envId), "op.json");
     const inputs = JSON.stringify({ envId: sidecar.envId, owner: sidecar.owner, spec: sidecar.spec, runtimes: sidecar.runtimes, secrets, ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) });
     const request: OpRequest = { invocation: inv, ...ctx, upArgs, workspace: workspaceOf(sidecar.envId), user: config.adminUser, inputs, opFile, timeoutMs: 30 * 60_000 };
-    const child = spawn(process.execPath, [OP_SCRIPT], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+    const [runtime, ...script] = isolatedCommand([process.execPath, OP_SCRIPT]);
+    const child = spawn(runtime!, script, { detached: true, stdio: ["pipe", "ignore", "ignore"] });
     writeFileSync(opFile, JSON.stringify({ kind: "up", pid: child.pid!, startedAt: new Date().toISOString() } satisfies OpRecord));
     // A worker that has already read its request may be gone before the pipe closes; its op.json says how it went.
     child.stdin.on("error", () => {});

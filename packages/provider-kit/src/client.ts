@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { basename } from "node:path";
 import { HangarError, PROTOCOL, Verbs, type Verb, type VerbRequest, type VerbResponse } from "@hangar/protocol";
 import { carrierEnv, currentContext, injectHeaders, SpanKind, withSpan } from "@hangar/telemetry";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
@@ -38,9 +39,23 @@ export function inProcessClient(provider: Provider): ProviderClient {
   };
 }
 
-/** Runs `command... <verb>` with the request on stdin, the DevPod-style contract. */
-export function cliClient(command: readonly string[], options: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): ProviderClient {
+/** Bun's own options that keep a program it runs from reading the working directory's `.env` and `bunfig.toml`. */
+export const BUN_ISOLATION = ["--no-env-file", "--config=/dev/null"] as const;
+
+/**
+ * `bun <script>` loads a `.env` from the directory it starts in and runs the preloads of a `bunfig.toml` there.
+ * A provider starts wherever the broker or the CLI was started, which can be someone's repository, so a command
+ * run by Bun gets BUN_ISOLATION ahead of its own arguments.
+ */
+export function isolatedCommand(command: readonly string[]): string[] {
   const [bin, ...args] = command;
+  if (!bin || !/^bun(\.exe)?$/.test(basename(bin)) || args[0] === BUN_ISOLATION[0]) return [...command];
+  return [bin, ...BUN_ISOLATION, ...args];
+}
+
+/** Runs `command... <verb>` with the request on stdin, the DevPod-style contract. A Bun command is isolated (isolatedCommand). */
+export function cliClient(command: readonly string[], options: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): ProviderClient {
+  const [bin, ...args] = isolatedCommand(command);
   if (!bin) throw new Error("cliClient needs a command");
   return {
     description: `cli:${command.join(" ")}`,
