@@ -479,6 +479,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     logger.info("Pulling the environment's image", { image_hash: ref });
     const r = await run(["pull", ref], { timeoutMs: config.pullTimeoutMs });
     if (r.code === 0) return;
+    // The bundle image is the operator's, not the user's spec: whatever stops it is the provider being unusable.
+    if (path === "bundleImage") throw new HangarError("backend_unavailable", `the provider's bundle image ${ref} cannot be pulled (${tail(r)}); point the provider at a bundle that exists (bundleDir or bundleImage)`);
     if (/not found|manifest unknown|denied|invalid reference|repository does not exist/i.test(tail(r))) {
       throw new HangarError("invalid_spec", `cannot pull ${ref}: ${tail(r)}`, { path });
     }

@@ -452,6 +452,21 @@ describe("docker provider with a fake runner", () => {
     expect(populate.argv.at(-1)).toContain("cp -a /opt/hangar/. /dst/");
   });
 
+  it("says the provider is unavailable when its bundle image cannot be pulled, and the spec is wrong when its own image cannot", async () => {
+    for (const [image, code] of [["ghcr.io/x/no-bundle:1", "backend_unavailable"], ["registry.internal/app:9", "invalid_spec"]] as const) {
+      const docker = fakeDocker();
+      const runner: Runner = async (argv, opts) => {
+        if (argv[0] === "image" && argv.at(-1) === image) return { code: 1, stdout: "", stderr: "No such image" };
+        if (argv[0] === "pull" && argv.at(-1) === image) return { code: 1, stdout: "", stderr: `Error response from daemon: manifest unknown: ${image}` };
+        return docker.runner(argv, opts);
+      };
+      const bundle = image.includes("bundle") ? { bundleImage: image } : { bundleDir: "/b" };
+      const client = inProcessClient(dockerProvider(bundle, { runner, ...silent }));
+      const create = client.call("create", { ...createRequest, spec: { ...spec, ...(image.includes("bundle") ? {} : { image }) } });
+      await expect(create).rejects.toMatchObject({ code, message: expect.stringContaining(image) });
+    }
+  });
+
   it("refuses to provision without a bundle", async () => {
     const { client } = setup({ bundleDir: undefined });
     await expect(client.call("create", createRequest)).rejects.toMatchObject({ code: "internal", message: expect.stringContaining("bundle") });
