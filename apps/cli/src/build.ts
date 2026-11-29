@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 
 /**
@@ -36,6 +37,14 @@ export function compileEntry(entry: string, bunTarget: string, outfile: string):
 }
 
 const WEB = join(import.meta.dirname, "..", "..", "web");
+
+/** The workspace's own vite, the version bun.lock pins for apps/web, never one `bun x` would fetch. */
+export function viteBin(): string {
+  // vite's exports map has its package.json but not its bin, so find the bin from the package.json.
+  const manifest = createRequire(join(WEB, "package.json")).resolve("vite/package.json");
+  const { bin } = JSON.parse(readFileSync(manifest, "utf8")) as { bin: { vite: string } };
+  return join(dirname(manifest), bin.vite);
+}
 /** Where the full build puts the console it embeds and its generated entry: under apps/cli/dist, which git ignores. */
 const CONSOLE_BUILD = join(import.meta.dirname, "..", "dist", ".console");
 
@@ -50,7 +59,7 @@ export function consoleEntryFile(): string {
   const web = join(CONSOLE_BUILD, "web");
   rmSync(CONSOLE_BUILD, { recursive: true, force: true });
   mkdirSync(CONSOLE_BUILD, { recursive: true });
-  execFileSync(process.execPath, ["x", "vite", "build", "--outDir", web, "--emptyOutDir", "--logLevel", "error"], { cwd: WEB, stdio: ["ignore", "ignore", "inherit"] });
+  execFileSync(process.execPath, [viteBin(), "build", "--outDir", web, "--emptyOutDir", "--logLevel", "error"], { cwd: WEB, stdio: ["ignore", "ignore", "inherit"] });
   const files: string[] = [];
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {

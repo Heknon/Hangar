@@ -1,9 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { readdirSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { compileCli } from "./build.ts";
+import { compileCli, viteBin } from "./build.ts";
 import { tempDir } from "./test-helpers.ts";
 
 const linuxX64 = process.platform === "linux" && process.arch === "x64";
@@ -26,6 +26,15 @@ async function freePair(): Promise<number> {
     if (port < 65000 && (await new Promise<boolean>((done) => createServer().once("error", () => done(false)).listen(port + 1, "127.0.0.1", function (this: Server) { this.close(() => done(true)); })))) return port;
   }
 }
+
+describe("the console build", () => {
+  it("runs the workspace's vite, at the version bun.lock pins", () => {
+    const bin = viteBin();
+    expect(bin.startsWith(join(ROOT, "node_modules"))).toBe(true);
+    const pinned = /"vite": \["vite@([^"]+)"/.exec(readFileSync(join(ROOT, "bun.lock"), "utf8"))![1];
+    expect(JSON.parse(readFileSync(join(dirname(bin), "..", "package.json"), "utf8")).version).toBe(pinned);
+  });
+});
 
 describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
   const out = tempDir();
