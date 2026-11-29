@@ -18,7 +18,7 @@ import { assertFreshBundle, assertFreshBundleImage } from "../../../packages/bun
  * outside the cluster. Needs Docker, and a cluster the provider may make namespaces in, reachable from
  * containers at HANGAR_E2E_DOCKER_HOST_IP (an address of this machine the API server has as a SAN, e.g. the
  * node's IP, or the bridge gateway given to k3s as a --tls-san), on a bridge network (the docker provider
- * refuses the host network for the echo runtime, whose ports it could not publish):
+ * refuses the host network: it could not publish the control runtime's port):
  *   HANGAR_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_E2E_DOCKER_NETWORK=bridge \
  *   HANGAR_E2E_DOCKER_HOST_IP=192.0.2.2 HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/cross-provider.e2e.test.ts
  * The environment runs packages/bundle/dist (build it first); HANGAR_TEST_BUNDLE_IMAGE names the kubernetes
@@ -29,7 +29,7 @@ const admin = process.env.HANGAR_K8S_REAL_ADMIN_KUBECONFIG;
  * Where containers reach this machine: the broker and the cluster's API server (which must have it as a SAN).
  */
 const network = process.env.HANGAR_E2E_DOCKER_NETWORK;
-const nodeIp = process.env.HANGAR_E2E_DOCKER_HOST_IP ?? (network === "host" ? "127.0.0.1" : undefined);
+const nodeIp = process.env.HANGAR_E2E_DOCKER_HOST_IP;
 const exec = promisify(execFile);
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const bundleImage = process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";

@@ -34,6 +34,10 @@ Providers receive only the resolved spec and its `specHash`. `customizations.han
 the layers, except that the request's list replaces it (a console's picker turns a template's runtime off);
 see [Runtimes](#runtimes).
 
+Lifecycle hooks from several layers are merged into the devcontainer object form with keys like
+`1-template` and `2-repo`. The devcontainer spec runs object-form commands in parallel; Hangar's
+bootstrap runs them **in key order**, because a template's hook must finish before the repo's.
+
 ## Runtimes
 
 A runtime is a process the bundle supervises in the environment, described by
@@ -72,9 +76,12 @@ environment's entrypoint runs as uid 1000`).
 and `skipped`, from bootstrap.json, through every provider; the console lists them. `connect` lists every
 started runtime except the `always` ones.
 
-Lifecycle hooks from several layers are merged into the devcontainer object form with keys like
-`1-template` and `2-repo`. The devcontainer spec runs object-form commands in parallel; Hangar's
-bootstrap runs them **in key order**, because a template's hook must finish before the repo's.
+**Upgrade notes (phase 2d).** A create that names no runtime now runs `agents`, where it ran none before;
+the broker falls back to what it offers and policy allows (control alone when that leaves nothing). T3 Code
+is no longer started unless a template or the create asks for it. Every environment runs control, so the
+docker provider refuses Docker's host network for every environment (it published no ports for ws runtimes
+before, and control needs one); map such a profile to a bridge network.
+
 
 ## The bundle contract (provider ↔ environment)
 
