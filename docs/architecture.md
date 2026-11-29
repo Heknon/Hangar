@@ -300,9 +300,13 @@ opened anything yet (which get 10 s), and of those at most 8 shells, 16 runs and
 frames up to 1 MiB; output queued for a slow client pauses its source past 1 MiB. A shell's output cannot be
 paused (Bun's terminal has no way to), so it lives only in the ring buffer, and a client that falls further
 behind is sent `dropped`, which `hangar shell` shows. Input a process or port does not read closes the session
-past 8 MiB; for a shell, whose terminal does not say how much it holds, that is 8 MiB of input it answered
-with no output at all (not even the echo), and the shell stays for a reattach. So no client can make the
-runtime hold more than a few MiB per session.
+past 8 MiB. A shell's terminal does not say how much input it holds and a WebSocket server cannot stop
+reading, so a shell's bound is 64 MiB of input it answered with no output at all (not even the echo; the
+terminal's beep at a full line does not count), counted afresh for each client: past it the client is let go
+and the shell stays, and `hangar shell` says the input since was not delivered and reattaches. Ctrl-C and
+Ctrl-Z alone never count, and behind a backlog they go at once to the terminal's foreground process group as
+SIGINT and SIGTSTP, as the terminal would. So no client can make the runtime hold more than a bounded amount
+per session (64 MiB for a shell, a few MiB otherwise).
 
 **Activity.** While a command runs, a shell has a client or a tcp channel moved bytes in the last minute, the
 runtime touches `HANGAR_ACTIVITY_FILE` every 30 s (and when a session opens), so the busy signal keeps the
@@ -333,15 +337,22 @@ repeats one (a refused directory) is scrubbed; the gateway sees only frames. The
 **ssh.** `hangar ssh <env> --stdio` is an OpenSSH `ProxyCommand` over the tcp channel to port 2222, the sshd
 runtime's (`--port` for another). `hangar ssh setup <env>` installs the user's public key in
 `~/.ssh/authorized_keys` inside, through a run that also says which user to log in as, and writes a `Host
-hangar-<name>` block first in `~/.ssh/config` (replacing its own earlier one), with that ProxyCommand, a
-`HostKeyAlias` of the envId and its own known-hosts file. `hangar ssh <env>` uses a provider's own ssh address
-when this machine reaches it (the ssh provider's certificate endpoint), else the same tunnel. sshd looks the
-user up in passwd, so an assigned uid without an entry can use shell, run and tcp, but not ssh.
+hangar-<name>` block (`hangar-<owner>-<name>` for someone else's environment) first in `~/.ssh/config`, keyed
+by envId so it replaces its own earlier one (a rename too), with that ProxyCommand, a `HostKeyAlias` of the
+envId and its own known-hosts file. `hangar ssh <env>` uses a provider's own ssh address when this machine
+reaches it (the ssh provider's certificate endpoint), else the same tunnel. An ssh address is used on the
+caller's machine, and its `proxyCommand` is a command run there and its `jump` a host logged in through: the
+broker hands one that has either only to the operator's providers' callers or to the owner of the user
+provider it came from; anyone else it is shared with gets a note in `:connect`'s `notes` instead, which
+`hangar ssh` prints, and the tunnel. sshd looks the user up in passwd, so an assigned uid without an entry can
+use shell, run and tcp, but not ssh.
 
 **Renames.** A rename is pushed into a running environment at once (a `context` session): commands and login
 shells started after it see the new `HANGAR_ENV_NAME` (the profile reads `/run/hangar/control/name`). The
-broker pushes the name the row has after its rename, with the number of renames so far as the version, and
-the runtime ignores a push older than the last, so renames close together end on the last name. One that is
+broker pushes the name the row has after its rename, versioned by the time it read it (microseconds, strictly
+increasing within the broker, so a database restored to an older state still pushes forward), and the runtime
+ignores a push older than the last, so renames close together end on the last name. Brokers whose clocks
+disagree by more than the time between two renames can still push out of order (several brokers: phase 4). One that is
 not running, or does not answer in 5 s, gets it at its next start as before.
 
 **Older environments.** One created before every environment had a control runtime has no endpoint for it
@@ -475,7 +486,9 @@ looked at again after a backoff that doubles from 15 s to 10 minutes. Archives a
 
 **Gone.** An environment is deleted by observation only when its provider says not_found: one a provider's list
 leaves out (the ssh provider's list skips a host that does not answer) is asked about with its own status, and
-keeps its last known state when that fails. Seen gone, it loses its environment credential in the same update,
+keeps its last known state when that fails. A list gives those checks one 3 s budget, 16 at a time; one that
+fails, times out or is not reached is not asked again by a list for a minute (a GET of it asks at once), and the
+list logs one warning with the count. Seen gone, it loses its environment credential in the same update,
 as a delete does.
 
 ## The kubernetes provider
