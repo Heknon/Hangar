@@ -96,10 +96,25 @@ async function prepare(client: BrokerClient, env: string, publicKey: string): Pr
   await connection.closed;
   if (failure) throw failure;
   if (code !== 0) throw new HangarError("internal", `installing your key in ${env} failed (exit ${code}): ${err.trim() || "no output"}`);
-  const user = out.trim().split("\n").at(-1);
-  if (!user) throw new HangarError("internal", `${env} did not say which user to log in as`);
-  return user;
+  return loginUser(env, out.trim().split("\n").at(-1));
 }
+
+/**
+ * A POSIX user name, and nothing else: the answer comes from inside the environment, and it goes into ssh's
+ * argv and into ~/.ssh/config on this machine, where `-o…` or a space would be the environment's to choose.
+ */
+export const SSH_USER = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
+
+export function loginUser(env: string, answer: string | undefined): string {
+  if (!answer) throw new HangarError("internal", `${env} did not say which user to log in as`);
+  if (/^\d+$/.test(answer)) throw new HangarError("unsupported_field", `${env} runs as uid ${answer}, which has no user name in its image, and sshd can only log in a user it can look up; use hangar shell ${env} instead`);
+  if (!SSH_USER.test(answer)) throw new HangarError("internal", `${env} answered with a user name that is not one (${JSON.stringify(answer.slice(0, 40))}); nothing was written`);
+  return answer;
+}
+
+/** An environment's envId and name as the broker gives them, checked: both go into ssh's argv and config. */
+const ENV_ID = /^env-[a-z0-9]+(-[a-z0-9]+)*$/;
+const ENV_NAME = /^[a-z0-9]([a-z0-9-]{0,38})$/;
 
 function publicKeyFile(given: string | undefined, home: string): string {
   if (given) {
@@ -147,6 +162,7 @@ export function hostBlock(options: { env: string; envId: string; user: string; i
 async function resolveEnv(client: BrokerClient, env: string): Promise<{ envId: string; name: string }> {
   const response = await client.fetch("GET", `/v1/environments/${encodeURIComponent(env)}`);
   const body = (await response.json()) as { envId: string; name: string };
+  if (!ENV_ID.test(body.envId) || !ENV_NAME.test(body.name)) throw new HangarError("internal", `the broker answered with an envId or name that is not one for ${env}`);
   return { envId: body.envId, name: body.name };
 }
 
@@ -191,7 +207,8 @@ function spawnSsh(ctx: Ctx, args: string[]): Promise<number> {
 async function interactive(env: string, ctx: Ctx, client: BrokerClient, port: number, extra: string[]): Promise<number> {
   // A provider's own ssh address, when this machine can reach it.
   const { endpoints } = await client.json(ConnectResponse, "POST", `/v1/environments/${encodeURIComponent(env)}:connect`, { body: {} });
-  const direct = endpoints.find((each): each is SshEndpoint => each.kind === "ssh");
+  // Only an address that is one: the user and host go into ssh's argv.
+  const direct = endpoints.find((each): each is SshEndpoint => each.kind === "ssh" && SSH_USER.test(each.user) && /^[A-Za-z0-9.:\[\]-]+$/.test(each.host));
   if (direct && (direct.jump || direct.proxyCommand || (await reachable(direct.host, direct.port)))) {
     const dir = writeSshFiles(direct);
     try {
@@ -210,7 +227,10 @@ async function interactive(env: string, ctx: Ctx, client: BrokerClient, port: nu
     "-o", `UserKnownHostsFile=${join(home, ".ssh", "hangar_known_hosts")}`,
     "-o", "StrictHostKeyChecking=accept-new",
     "-i", keyFile.replace(/\.pub$/, ""),
-    `${user}@${alias(envId)}`,
+    // The user as its own option, and -- before the host: nothing from the environment can be read as an ssh option.
+    "-l", user,
+    "--",
+    alias(envId),
     ...extra,
   ]);
 }

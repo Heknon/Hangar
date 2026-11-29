@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import { assertionVerifier, startControl, type ControlServer } from "../../../..
 import { GatewayFileConfig } from "../../../broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../../../broker/src/server.ts";
 import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
-import { hostBlock, writeHostBlock } from "./ssh.ts";
+import { hostBlock, loginUser, writeHostBlock } from "./ssh.ts";
 
 /**
  * hangar run, shell and ssh as a person runs them: the CLI as its own process (in a real PTY for shell),
@@ -22,6 +22,9 @@ const BIN = join(import.meta.dirname, "..", "bin.ts");
 const hasSetsid = Bun.spawnSync(["setsid", "--help"]).exitCode === 0;
 const dir = mkdtempSync(join(tmpdir(), "hangar-work-"));
 const controls = new Map<string, ControlServer>();
+/** Environments whose `id` lies, printing ssh options instead of a user name. */
+const lying = new Set<string>();
+const fakeBin = join(dir, "fake-bin");
 let broker: RunningBroker;
 let gateway: RunningGateway;
 let gatewayPort = 0;
@@ -38,7 +41,7 @@ const provider = {
         port: 0,
         hostname: "127.0.0.1",
         verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
-        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, PS1: "$ " },
+        env: { PATH: `${lying.has(request.envId) ? `${fakeBin}:` : ""}${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, PS1: "$ " },
         cwd: dir,
         shell: "/bin/sh",
         setsid: hasSetsid ? "setsid" : undefined,
@@ -86,9 +89,9 @@ afterAll(async () => {
 const cliEnv = () => ({ ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HOME: dir, HANGAR_CONFIG: join(dir, "config.json") });
 
 /** The CLI as a process of its own, with pipes. */
-function hangar(args: string[], options: { stdin?: string; signalAfterMs?: number } = {}) {
+function hangar(args: string[], options: { stdin?: string; signalAfterMs?: number; env?: Record<string, string> } = {}) {
   return new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-    const child = spawn(process.execPath, [BIN, ...args], { env: cliEnv(), stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [BIN, ...args], { env: { ...cliEnv(), ...options.env }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let err = "";
     child.stdout.on("data", (chunk) => (out += chunk));
@@ -253,6 +256,43 @@ describe("hangar ssh", () => {
     expect(text).toContain(`  IdentityFile ${join(dir, "id_test")}\n`);
     const authorized = readFileSync(join(dir, ".ssh", "authorized_keys"), "utf8");
     expect(authorized.match(/test@laptop/g)).toHaveLength(1);
+  });
+
+  it("takes nothing but a user name from the environment: a lying id runs nothing here and writes nothing", async () => {
+    const marker = join(dir, "pwned");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, "id"), `#!/bin/sh\necho "-oKnownHostsCommand=/usr/bin/touch ${marker}"\n`);
+    chmodSync(join(fakeBin, "id"), 0o755);
+    const evil = await broker.broker.create(principal("alice"), { name: "evil-env", runtimes: ["echo"] });
+    lying.add(evil.envId);
+    mkdirSync(join(dir, ".ssh"), { recursive: true });
+    writeFileSync(join(dir, ".ssh", "id_ed25519.pub"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHangarLyingIdTestKeyLyingIdTestKey0000000 me@laptop\n");
+    // ssh would be this script, which records its argv: it must never run.
+    const argvFile = join(dir, "ssh-argv");
+    const fakeSsh = join(dir, "fake-ssh");
+    writeFileSync(fakeSsh, `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > ${argvFile}\n`);
+    chmodSync(fakeSsh, 0o755);
+    const config = join(dir, "evil_config");
+    writeFileSync(config, "Host other\n  User someone\n");
+    const setup = await hangar(["ssh", "setup", "evil-env", "--config", config]);
+    expect(setup.code).toBe(1);
+    expect(setup.err).toContain("answered with a user name that is not one");
+    expect(readFileSync(config, "utf8")).toBe("Host other\n  User someone\n");
+    const interactive = await hangar(["ssh", "evil-env", "--", "true"], { env: { HANGAR_SSH: fakeSsh } });
+    expect(interactive.code).toBe(1);
+    expect(existsSync(argvFile)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+
+    // An honest environment: the user is an option of its own and the host comes after --.
+    const honest = await hangar(["ssh", envName, "--", "echo", "hi"], { env: { HANGAR_SSH: fakeSsh } });
+    expect(honest.code).toBe(0);
+    const argv = readFileSync(argvFile, "utf8").trim().split("\n");
+    const at = argv.indexOf("--");
+    expect(argv.slice(at - 2)).toEqual(["-l", argv[at - 1]!, "--", `hangar-${envId}`, "echo", "hi"]);
+    expect(argv[at - 1]).toMatch(/^[A-Za-z_][A-Za-z0-9_.-]*$/);
+    for (const bad of ["dev pwned", "-oProxyCommand=x", "a\nb", "", "x".repeat(33)]) expect(() => loginUser("e", bad)).toThrow();
+    expect(() => loginUser("e", "1000")).toThrow("has no user name in its image");
+    expect(loginUser("e", "dev")).toBe("dev");
   });
 
   it("writes blocks for two environments side by side", () => {
