@@ -32,7 +32,7 @@ export const HelloResponse = z.object({
   /**
    * `hidden` runtimes (test runtimes like echo) stay requestable, but consoles don't offer them. `always` ones
    * (control) run in every environment; `default` ones run when nothing chooses runtimes; `root` ones start only
-   * where the entrypoint is root. `size`: the bytes its components add to an environment whose image lacks them.
+   * where the entrypoint is root. `size`: the bytes its own components add to an environment whose image lacks them.
    */
   runtimes: z.array(
     z.object({
@@ -45,6 +45,8 @@ export const HelloResponse = z.object({
       default: z.boolean().optional(),
       root: z.boolean().optional(),
       size: z.number().int().nonnegative().optional(),
+      /** Runtimes it starts with it (t3-server: agents); their `size` is theirs, so a sum counts each once. */
+      requires: z.array(z.string()).optional(),
     }),
   ),
 });
