@@ -58,6 +58,8 @@ export const frameJson = (payload: Uint8Array): unknown => {
 
 export interface ControlHandlers {
   opened?(message: Extract<ControlMessage, { type: "opened" }>): void;
+  /** A shell's output this client fell too far behind to get; the stream goes on at `offset`. */
+  dropped?(message: Extract<ControlMessage, { type: "dropped" }>): void;
   stdout?(data: Uint8Array): void;
   stderr?(data: Uint8Array): void;
   exit?(exit: ControlExit): void;
@@ -130,6 +132,7 @@ export function openControl(options: {
       const message = ControlMessage.safeParse(frameJson(frame.payload));
       if (!message.success) return;
       if (message.data.type === "opened") handlers.opened?.(message.data);
+      else if (message.data.type === "dropped") handlers.dropped?.(message.data);
       else {
         finished = true;
         handlers.error?.(new HangarError(errorCode(message.data.code), message.data.message));

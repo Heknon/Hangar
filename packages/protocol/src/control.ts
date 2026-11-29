@@ -87,6 +87,11 @@ export const ControlMessage = z.discriminatedUnion("type", [
     reattachSeconds: z.number().optional(),
   }),
   z.object({ type: z.literal("error"), code: z.string(), message: z.string() }),
+  /**
+   * A shell's client fell further behind than the ring buffer holds: the output from `from` to `offset` is gone,
+   * and the stream continues at `offset`.
+   */
+  z.object({ type: z.literal("dropped"), from: z.number().int().min(0), offset: z.number().int().min(0) }),
 ]);
 export type ControlMessage = z.infer<typeof ControlMessage>;
 
