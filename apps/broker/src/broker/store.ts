@@ -133,10 +133,12 @@ export type PauseRecord = PauseState & {
   step?: number | undefined;
   /** `under`: the level it paused at on the way (kept if no snapshot comes); `snapshot`: the one it keeps, once in. */
   /**
-   * `deleting` while the archive holds the environment for its delete (since `deletingSince`): a start then
-   * waits (`beginStart`).
+   * `deleting` once the archive has asked its provider to delete (since `deletingSince`): until it is
+   * archived, a resume waits.
    */
   archive?: { until: string; under: PauseState; snapshot?: string | undefined; deleting?: boolean | undefined; deletingSince?: string | undefined } | undefined;
+  /** A snapshot taken for an archive that kept the disk after all: a resume restores it if the disk is gone. */
+  snapshot?: string | undefined;
   archived?: { snapshot: string } | undefined;
 };
 
@@ -644,34 +646,43 @@ export class Store {
    * the environment: a compare-and-set, so a resume landing between a check and this write wins. `state`
    * also sets the row's state. False when the archive is no longer there to write.
    */
-  async updateArchive(envId: string, until: string, pause: PauseRecord, escalateAt: string | undefined, now: string, state?: State): Promise<boolean> {
-    const result = await this.db.query(
-      `update environments set pause = $3, escalate_at = $4${state ? ", state = $6" : ""}
-       where env_id = $1 and desired_state = 'paused' and pause->'archive'->>'until' = $2
-         and (starting_until is null or starting_until <= $5::timestamptz) returning env_id`,
-      [envId, until, jsonb(pause), escalateAt ?? null, now, ...(state ? [state] : [])],
-    );
-    return result.rows.length > 0;
-  }
-
   /**
-   * A start (a user's resume, recovery's restart) takes the environment until `until`, unless another start
-   * holds it or an archive is deleting it; then false. An archive writes nothing while a start holds it
-   * (`updateArchive`), so exactly one of them goes on. A start that dies leaves a lease that runs out.
+   * The lifecycle lease (next.md section 5): every change to an environment's lifecycle (pause, resume, an
+   * archive step, escalation, ttl, recovery, delete, recreate) holds it, so they never interleave. Taken in
+   * one conditional update, only while free or expired, by `token` for `ms`; the row as it is now comes back,
+   * for the holder to decide from. Times are the database's (`now()`), never one broker's clock against
+   * another's; `at` stands in for it where a test drives the clock.
    */
-  async beginStart(envId: string, now: string, until: string): Promise<boolean> {
+  async acquireLease(envId: string, token: string, ms: number, at?: string): Promise<EnvRow | undefined> {
+    const now = at ? "$4::timestamptz" : "now()";
+    const raw = await this.#one(
+      `update environments set lease_token = $2, lease_until = ${now} + make_interval(secs => $3::double precision / 1000)
+       where env_id = $1 and (lease_until is null or lease_until <= ${now}) returning *`,
+      [envId, token, ms, ...(at ? [at] : [])],
+    );
+    return raw && envFrom(raw);
+  }
+
+  /** The holder keeps its lease another `ms`; false when it is not the holder any more (it expired and was taken). */
+  async renewLease(envId: string, token: string, ms: number, at?: string): Promise<boolean> {
+    const now = at ? "$4::timestamptz" : "now()";
     const result = await this.db.query(
-      `update environments set starting_until = $3 where env_id = $1
-         and (starting_until is null or starting_until <= $2::timestamptz)
-         and coalesce(pause->'archive'->>'deleting', 'false') <> 'true' returning env_id`,
-      [envId, now, until],
+      `update environments set lease_until = ${now} + make_interval(secs => $3::double precision / 1000)
+       where env_id = $1 and lease_token = $2 returning env_id`,
+      [envId, token, ms, ...(at ? [at] : [])],
     );
     return result.rows.length > 0;
   }
 
-  /** The start is over, whether it worked or not. */
-  async endStart(envId: string): Promise<void> {
-    await this.db.query("update environments set starting_until = null where env_id = $1", [envId]);
+  /** The holder lets go; a holder whose lease was taken over lets go of nothing. */
+  async releaseLease(envId: string, token: string): Promise<void> {
+    await this.db.query("update environments set lease_token = null, lease_until = null where env_id = $1 and lease_token = $2", [envId, token]);
+  }
+
+  /** Who holds the lease now, if anyone (tests). */
+  async leaseHolder(envId: string): Promise<string | undefined> {
+    const raw = await this.#one("select lease_token from environments where env_id = $1", [envId]);
+    return str(raw?.lease_token);
   }
 
   /** Paused environments whose next pause step, or archive, is due. */

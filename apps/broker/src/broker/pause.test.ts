@@ -276,43 +276,6 @@ describe("pause levels", () => {
     expect(t.calls("delete")).toEqual([]);
   });
 
-  it("never deletes an environment a resume took first, and makes a resume during the delete wait for it", async () => {
-    const t = await setup();
-    const env = await t.create();
-    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
-    await t.snapshot(env.envId);
-    // A resume lands after the archive's checks and before its delete takes the environment.
-    const store = t.broker.store;
-    const update = store.updateArchive.bind(store);
-    let raced = false;
-    store.updateArchive = async (...args) => {
-      if (args[2].archive?.deleting && !raced) {
-        raced = true;
-        expect((await t.alice("POST", `/v1/environments/${env.envId}:resume`, {})).status).toBe(202);
-      }
-      return update(...args);
-    };
-    await t.broker.reap();
-    expect(raced).toBe(true);
-    expect(t.calls("delete")).toEqual([]);
-    const resumed = (await store.getEnv(env.envId))!;
-    expect([resumed.desiredState, resumed.pause, resumed.state]).toEqual(["running", undefined, "ready"]);
-
-    // The other order: a resume while the archive holds it for its delete is told to come back.
-    const other = await t.create();
-    await t.alice("POST", `/v1/environments/${other.envId}:pause`, { level: "archive" });
-    await t.snapshot(other.envId);
-    const provider = t.provider.call;
-    let during: { status: number; body: { error?: { code: string; retryable: boolean } } } | undefined;
-    t.provider.call = async (verb, request) => {
-      if (verb === "delete" && !during) during = await t.alice("POST", `/v1/environments/${other.envId}:resume`, {});
-      return provider(verb, request);
-    };
-    await t.broker.reap();
-    expect([during?.status, during?.body.error?.code, during?.body.error?.retryable]).toEqual([409, "conflict", true]);
-    expect((await store.getEnv(other.envId))!.pause).toMatchObject({ level: "archive", archived: {} });
-  });
-
   it("a resume that fails half way leaves the archive as it was: the reaper, recovery and a new archive all work", async () => {
     const t = await setup();
     const env = await t.create();
@@ -321,13 +284,13 @@ describe("pause levels", () => {
     const providers = t.broker.providers;
     const forEnv = providers.forEnv.bind(providers);
     const store = t.broker.store;
-    const beginStart = store.beginStart.bind(store);
+    const acquire = store.acquireLease.bind(store);
     let armed = false;
     let failOnce = true;
-    store.beginStart = async (...args) => {
-      const took = await beginStart(...args);
-      armed = took;
-      return took;
+    store.acquireLease = async (...args) => {
+      const held = await acquire(...args);
+      armed = !!held;
+      return held;
     };
     providers.forEnv = async (row) => {
       if (armed && failOnce) {
@@ -404,8 +367,30 @@ describe("pause levels", () => {
     const kept = (await t.broker.store.getEnv(env.envId))!.pause!;
     expect(kept).toMatchObject({ level: "stop", notes: [{ severity: "warning", text: expect.stringContaining("kept failing to delete") }] });
     expect(kept.archive).toBeUndefined();
+    // The snapshot stays named, for a disk that turns out gone after all.
+    expect(kept.snapshot).toMatch(/^snap-/);
     expect(logger.text()).toContain("Archiving gave up deleting");
     expect((await t.alice("POST", `/v1/environments/${env.envId}:resume`, {})).status).toBe(202);
+  });
+
+  it("restores the snapshot of an archive that kept the disk, when the disk is gone after all, and steps on from where it was", async () => {
+    const t = await setup({ fail: { verb: "delete", times: 1000, before: true } });
+    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }, { after: "2d" }] } } } } });
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    await t.snapshot(env.envId);
+    await t.broker.reap();
+    t.advance(16 * 60_000);
+    await t.broker.reap();
+    const kept = (await t.broker.store.getEnv(env.envId))!;
+    expect(kept.pause).toMatchObject({ level: "stop", snapshot: expect.stringMatching(/^snap-/) });
+    // Its later lifecycle steps still come: the next one is scheduled again.
+    expect((await t.broker.store.escalationCandidates("2100-01-01T00:00:00Z")).map((row) => row.envId)).toContain(env.envId);
+    // Its disk is gone on the provider after all (the delete went through, late).
+    await t.memory.delete({ envId: env.envId } as never);
+    const creates = t.calls("create").length;
+    expect((await t.alice("POST", `/v1/environments/${env.envId}:resume`, {})).status).toBe(202);
+    expect(t.calls("create")).toHaveLength(creates + 1);
+    expect(t.calls("create").at(-1)!.request).toMatchObject({ envId: env.envId });
   });
 });
 

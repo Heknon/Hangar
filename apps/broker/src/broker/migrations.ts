@@ -274,6 +274,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 14: a start in progress (a user's resume, recovery's restart) holds the row until then, so two never run
   // at once and an archive never deletes under one.
   [`alter table environments add column starting_until timestamptz`],
+  // 15: that lease becomes every lifecycle change's (pause, resume, archive, escalation, ttl, recovery,
+  // delete, recreate), held by one token at a time.
+  [`alter table environments rename column starting_until to lease_until`, `alter table environments add column lease_token text`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"
