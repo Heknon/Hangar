@@ -289,8 +289,9 @@ bun --no-env-file --config=/dev/null apps/broker/src/bin.ts gateway --config exa
 
 `bun <script>` reads a `.env` and runs the preloads of a `bunfig.toml` from the directory it starts in; the two
 options keep it from doing either, so configure the broker with its config file and its own environment, never a
-`.env` beside it. A provider the broker or the CLI starts as `bun <script>` or as the script itself gets the same
-options; one started through a wrapper (`env bun …`, `sh -c …`) does not, so name `bun` or the script directly.
+`.env` beside it. A provider the broker or the CLI starts as `bun <script>`, or as a script whose `#!` line runs bun,
+gets the same options; one started through a wrapper (`env bun …`, `sh -c …`) does not, so name `bun` or the script
+directly.
 
 Build the console (`bun run --filter @hangar/web build`) and the broker serves it at http://127.0.0.1:8080/.
 

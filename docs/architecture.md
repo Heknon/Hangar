@@ -940,13 +940,14 @@ Bun 1.2 cannot run the gateway, because a `node:http` server's upgrade socket ne
   passed it into `process.argv`); lib/hangar keeps an image's out of the bundle's program (above).
 - **Running from source.** `bun <script>` reads a `.env` and runs the preloads of a `bunfig.toml` in the
   directory it starts in. The documented commands pass `--no-env-file --config=/dev/null` (`NUL` on
-  Windows). The provider client (`isolatedCommand`) adds whichever of the two is missing when a provider is
-  started as Bun itself (`bun`, `bun.exe`, `bun-1.4.4`, in any case) or as a script Bun would run (a `.ts` or
-  `.js` file, or one whose `#!` line names bun, given as a path or found on PATH), so neither a repository
-  the CLI runs in nor the broker's working directory can add variables or code to it. It does not look
-  inside wrappers (`env bun …`, `sh -c "bun …"`): start a provider as `bun <script>`, the script itself, or
-  a compiled executable. `bun x` and bunx take no runtime options and are left as they are. Configure the
-  broker with its config file and its environment, never a `.env` beside it. The compiled CLI reads neither.
+  Windows). For a provider the broker or the CLI starts (`isolatedCommand`): if the command is bun by name
+  (`bun`, `bun.exe` or `bun-<version>`, in any case), Hangar adds whichever of the two is missing among
+  bun's own leading options (`bun x` excepted, which takes none). If the command is a script whose `#!`
+  line runs bun (a path, or found on PATH, never in the working directory), Hangar runs it as that bun (by
+  the line's path, or on PATH for `env`, as the line would; so the compiled CLI uses the bun on PATH too)
+  with the two options and the line's own, then the script. Anything else (env or sh wrappers, other
+  interpreters, compiled programs) runs unchanged and is not covered. Configure the broker with its config
+  file and its environment, never a `.env` beside it. The compiled CLI reads neither.
 - **Version.** Every entry point, and the tests' preload, starts with `@hangar/core/require-bun`, which stops
   with "Hangar needs Bun >=1.4.4, and this is …" on anything older (or on Node).
 - **Terminals.** `Bun.Terminal` gives a PTY of a given size, resizes it, and passes the shell's exit status
