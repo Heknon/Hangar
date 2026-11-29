@@ -7,7 +7,7 @@ import { ConnectResponse, HangarError, type SshEndpoint } from "@hangar/protocol
 import { parse, positionals, splitCommand, splitDashDash } from "../args.ts";
 import type { BrokerClient } from "../broker.ts";
 import { UsageError, type Ctx } from "../io.ts";
-import { openSession, quoteWord, selfCommand } from "./control.ts";
+import { openSession, quoteWord, selfCommand, writeOut } from "./control.ts";
 import { sshArgs, writeSshFiles } from "./env.ts";
 
 /** The sshd runtime's port inside every environment. */
@@ -48,8 +48,11 @@ export async function ssh(argv: string[], ctx: Ctx, client: BrokerClient): Promi
  */
 async function stdio(env: string, port: number, client: BrokerClient): Promise<number> {
   let failure: HangarError | undefined;
+  // Whoever reads our output went away (`| head`): hang up, as a pipe would.
+  let readerGone = false;
+  const write = (stream: NodeJS.WriteStream, data: Uint8Array) => writeOut(stream, data, () => ((readerGone = true), connection.close()));
   const connection = await openSession(client, env, { type: "tcp", port }, {
-    stdout: (data) => process.stdout.write(data),
+    stdout: (data) => write(process.stdout, data),
     error: (error) => (failure = error),
   });
   const stdin = process.stdin;
@@ -61,6 +64,7 @@ async function stdio(env: string, port: number, client: BrokerClient): Promise<n
   stdin.off("data", onData);
   stdin.off("end", onEnd);
   stdin.pause();
+  if (readerGone) return 0;
   if (failure && failure.code === "not_found" && /nothing listens/.test(failure.message)) {
     throw new HangarError("not_found", `${failure.message}: the environment has no sshd there; add the sshd runtime to its template (customizations.hangar.runtimes), or start one and pass --port`);
   }

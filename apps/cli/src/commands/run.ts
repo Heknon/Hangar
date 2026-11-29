@@ -2,7 +2,7 @@ import { durationMs, HangarError, type ControlExit, type RunEvent } from "@hanga
 import { parse, splitDashDash, positionals } from "../args.ts";
 import type { BrokerClient } from "../broker.ts";
 import { UsageError, type Ctx } from "../io.ts";
-import { openSession } from "./control.ts";
+import { openSession, writeOut } from "./control.ts";
 
 export const runUsage = `usage: hangar run <env> [--cwd <dir>] [--env NAME=value]… [--timeout <time>] [--json] -- <command…>
 
@@ -48,9 +48,12 @@ export async function run(argv: string[], ctx: Ctx, client: BrokerClient): Promi
 
   let exit: ControlExit | undefined;
   let failure: HangarError | undefined;
+  // Whoever reads our output went away (`| head`): hang up, as a pipe would.
+  let readerGone = false;
+  const write = (stream: NodeJS.WriteStream, data: Uint8Array) => writeOut(stream, data, () => ((readerGone = true), connection.close()));
   const connection = await openSession(client, env!, { type: "run", argv: after, ...(values.cwd ? { cwd: values.cwd } : {}), ...(Object.keys(vars).length ? { env: vars } : {}), ...(timeout ? { timeout } : {}) }, {
-    stdout: (data) => (json ? line({ channel: "stdout", data: Buffer.from(data).toString("base64") }) : process.stdout.write(data)),
-    stderr: (data) => (json ? line({ channel: "stderr", data: Buffer.from(data).toString("base64") }) : process.stderr.write(data)),
+    stdout: (data) => (json ? line({ channel: "stdout", data: Buffer.from(data).toString("base64") }) : write(process.stdout, data)),
+    stderr: (data) => (json ? line({ channel: "stderr", data: Buffer.from(data).toString("base64") }) : write(process.stderr, data)),
     exit: (value) => (exit = value),
     error: (error) => (failure = error),
   });
@@ -97,5 +100,6 @@ export async function run(argv: string[], ctx: Ctx, client: BrokerClient): Promi
     return exit.code;
   }
   if (interrupted > 1) return 130;
+  if (readerGone) return 141;
   throw failure ?? new HangarError("backend_unavailable", `the connection to ${env} closed before the command finished`);
 }

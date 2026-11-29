@@ -28,6 +28,17 @@ export function selfCommand(argv: readonly string[] = process.argv, execPath = p
   return script && /\.(ts|js|mjs)$/.test(script) ? [execPath, script] : [execPath];
 }
 
+/** Write to stdout or stderr; once the reader has gone (`| head`), call `broken` instead of crashing on EPIPE. */
+export function writeOut(stream: NodeJS.WriteStream, data: Uint8Array, broken: () => void): void {
+  // The failure arrives as the stream's error event, after the write returned.
+  if (!stream.listenerCount("error")) stream.on("error", broken);
+  try {
+    stream.write(data);
+  } catch {
+    broken();
+  }
+}
+
 /** A word for an ssh_config line or a shell: quoted when it has to be. */
 export function quoteWord(word: string): string {
   return /^[A-Za-z0-9_./:@%+=-]+$/.test(word) ? word : `"${word.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
