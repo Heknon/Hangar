@@ -46,7 +46,7 @@ describe("hangar resolve", () => {
   it("reports locked fields and policy denials with their path", async () => {
     const locked = await cli(["resolve", "--template-dir", "templates", "--template", "python", "-f", "repo-open-network.json"], { cwd: fixtures });
     expect(locked.code).toBe(1);
-    expect(locked.err).toBe("error locked_field: customizations.hangar.network is locked by template python and cannot be changed by the repo layer (at customizations.hangar.network)\n");
+    expect(locked.err).toBe("error locked_field: customizations.hangar.network is locked by template python and cannot be changed by the repo's config (at customizations.hangar.network)\n");
 
     const denied = await cli(["resolve", "--template-dir", "templates", "--template", "python", "-f", "repo.devcontainer.json", "--policy", "policy.yaml", "--user", "bob"], { cwd: fixtures });
     expect(denied.err).toBe("error policy_denied: user bob may not use secret llm-key (at customizations.hangar.secrets)\n");

@@ -41,7 +41,7 @@ describe("choosing runtimes", () => {
 
   it("refuses a pick that changes runtimes a template locks", () => {
     const template = { name: "locked", spec: { image: "x", customizations: { hangar: { runtimes: ["agents"], locked: ["runtimes"] } } } };
-    expect(() => resolveSpec({ defaults: {}, template, request: { customizations: { hangar: { runtimes: ["code-server"] } } } })).toThrow(/runtimes is locked by template locked/);
+    expect(() => resolveSpec({ defaults: {}, template, request: { customizations: { hangar: { runtimes: ["code-server"] } } } })).toThrow("customizations.hangar.runtimes is locked by template locked and cannot be changed by what this create asks for");
   });
 
   it("finds a root-only runtime unmet only where the entrypoint is not root", () => {

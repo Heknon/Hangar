@@ -31,6 +31,9 @@ const UNION_LISTS = new Set([
   "customizations.hangar.state",
 ]);
 
+/** Who a layer is, in a sentence: what changed a field a template locks. */
+const LAYER_WORDS: Record<LayerName, string> = { defaults: "the operator's defaults", template: "the template", repo: "the repo's config", user: "your overrides", request: "what this create asks for" };
+
 /** A union list that the request layer replaces instead. */
 const REPLACED_BY_REQUEST = "customizations.hangar.runtimes";
 
@@ -175,7 +178,7 @@ export function resolveSpec(input: ResolveInput): Resolved {
         if (canonicalJson(getPath(before, path)) !== canonicalJson(getPath(after, path))) {
           throw new HangarError(
             "locked_field",
-            `${path} is locked by template ${input.template.name} and cannot be changed by the ${layers[i]!.name} layer`,
+            `${path} is locked by template ${input.template.name} and cannot be changed by ${LAYER_WORDS[layers[i]!.name]}`,
             { path },
           );
         }
