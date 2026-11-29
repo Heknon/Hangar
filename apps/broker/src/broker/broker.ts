@@ -861,7 +861,11 @@ export class Broker {
             const levels = row.state === "deleted" ? [] : this.#rowLevels(row, offered);
             // An archived environment is not on its provider any more; what the broker knows is all there is.
             if (row.pause?.archived) return statuses.set(row.envId, this.#toEnvironment(row, { state: "paused" }, levels));
-            const status = this.#archiving(row, reported.get(row.envId) ?? (items ? { state: "deleted" as const } : undefined));
+            // Missing from the list is not gone: a provider may list partially (a host that did not answer).
+            // Only its own status saying not_found makes it deleted; any other failure keeps the last known state.
+            const listed = reported.get(row.envId);
+            const missing = !listed && items && client && row.state !== "deleted" ? await this.#confirmGone(client, row) : undefined;
+            const status = this.#archiving(row, listed ?? missing);
             if (status) await this.#observe(row, status.state);
             statuses.set(row.envId, this.#toEnvironment(row, status ?? { state: row.state }, levels));
           }),
@@ -869,6 +873,17 @@ export class Broker {
       }),
     );
     return rows.map((row) => statuses.get(row.envId)!).filter((env) => env.state !== "deleted");
+  }
+
+  /** An environment its provider's list left out: what its own status says, `deleted` only for not_found, else unknown. */
+  async #confirmGone(client: Awaited<ReturnType<Providers["forEnv"]>>, row: EnvRow): Promise<Pick<Status, "state"> | undefined> {
+    try {
+      return await client.call("status", { envId: row.envId });
+    } catch (error) {
+      if (error instanceof HangarError && error.code === "not_found") return { state: "deleted" };
+      this.logger.warn("A provider's list left out an environment and its status did not answer; it shows its last known state", { env_id: row.envId, error });
+      return undefined;
+    }
   }
 
   /** Every environment `list` shows the caller, page by page. */

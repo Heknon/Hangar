@@ -29,12 +29,17 @@ let db: Db;
 const memory = memoryProvider({ readyAfterMs: 0 });
 
 /** Failures to switch on: the provider's status, or its pause, throws. */
-const faults = { status: false, pause: false };
+const faults = { status: false, pause: false, listOmits: new Set<string>() };
 const withControl = {
   ...memory,
   async status(request: Parameters<typeof memory.status>[0]) {
     if (faults.status) throw new HangarError("backend_unavailable", "the backend is down");
     return memory.status(request);
+  },
+  /** A list that leaves some out, as one over hosts that did not all answer. */
+  async list(request: Parameters<typeof memory.list>[0]) {
+    const { items } = await memory.list(request);
+    return { items: items.filter((item) => !faults.listOmits.has(item.envId)) };
   },
   async pause(request: Parameters<typeof memory.pause>[0]) {
     if (faults.pause) throw new HangarError("backend_unavailable", "the backend is down");
@@ -248,6 +253,32 @@ describe("rename, drift and gone environments", () => {
       expect(await drift()).toEqual({ drift_failures: 0, later: null as unknown as boolean, lease_until: null });
     });
   }
+
+  it("takes an environment a list leaves out for gone only when its own status says not_found", async () => {
+    const envId = await create();
+    await broker.broker.store.setEnvToken(envId, "b".repeat(64));
+    const row = async () => (await db.query("select state, env_token_hash from environments where env_id = $1", [envId])).rows[0] as { state: string; env_token_hash: string | null };
+    const listed = async () => (await broker.broker.list(alice, {})).items.map((env) => env.envId);
+    faults.listOmits.add(envId);
+    try {
+      // A host that did not answer: left out of the list, and its status does not answer either.
+      faults.status = true;
+      expect(await listed()).toContain(envId);
+      expect(await row()).toMatchObject({ env_token_hash: "b".repeat(64) });
+      expect((await row()).state).not.toBe("deleted");
+      faults.status = false;
+      // Left out, but its status answers: it is there.
+      expect(await listed()).toContain(envId);
+      expect((await row()).state).not.toBe("deleted");
+      // Gone for real: its status says not_found.
+      await memory.delete({ protocol: PROTOCOL, envId });
+      expect(await listed()).not.toContain(envId);
+      expect(await row()).toEqual({ state: "deleted", env_token_hash: null });
+    } finally {
+      faults.listOmits.delete(envId);
+      faults.status = false;
+    }
+  });
 
   it("revokes the credential of an environment seen gone from its provider", async () => {
     const envId = await create();
