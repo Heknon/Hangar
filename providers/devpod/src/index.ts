@@ -92,6 +92,8 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
     const request: OpRequest = { invocation: inv, ...ctx, upArgs, workspace: workspaceOf(sidecar.envId), user: config.adminUser, inputs, opFile, timeoutMs: 30 * 60_000 };
     const child = spawn(process.execPath, [OP_SCRIPT], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
     writeFileSync(opFile, JSON.stringify({ kind: "up", pid: child.pid!, startedAt: new Date().toISOString() } satisfies OpRecord));
+    // A worker that has already read its request may be gone before the pipe closes; its op.json says how it went.
+    child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(request));
     child.unref();
   };

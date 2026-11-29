@@ -74,6 +74,8 @@ export function cliClient(command: readonly string[], options: { env?: NodeJS.Pr
             reject(error instanceof HangarError ? error : new HangarError("internal", `provider ${bin} wrote invalid JSON: ${line.slice(0, 200)}`));
           }
         });
+        // A provider that exits without reading its request breaks the pipe; its exit (above) says what failed.
+        child.stdin.on("error", () => {});
         child.stdin.end(JSON.stringify(withProtocol(request)));
       }));
     },
