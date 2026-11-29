@@ -1,11 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createNetServer } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { HangarError } from "@hangar/protocol";
 import { parse, positionals } from "../args.ts";
 import { configPath, loadConfig, saveConfig } from "../config.ts";
+import { embeddedConsoleDir } from "../console.ts";
 import { next, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
 import { localOwner } from "./project.ts";
@@ -47,6 +49,14 @@ interface Running {
   close(): Promise<void>;
 }
 
+/**
+ * A provider whose cli starts with `hangar` (`["hangar", "provider", "serve", "docker"]`) is this same binary, so
+ * broker.yaml works whether hangar is compiled, run from source, or not on the broker's PATH.
+ */
+export function selfProviders<P extends Record<string, { cli: string[] } | { http: string }>>(providers: P): P {
+  return Object.fromEntries(Object.entries(providers).map(([name, p]) => [name, "cli" in p && p.cli[0] === "hangar" ? { ...p, cli: [...selfCommand(), ...p.cli.slice(1)] } : p])) as P;
+}
+
 /** Stop cleanly on Ctrl-C or SIGTERM, then exit 0. */
 function untilSignal(running: Running[], shutdown: () => Promise<void> = async () => {}): Promise<number> {
   return new Promise((done) => {
@@ -74,9 +84,12 @@ async function serverStart(argv: string[], ctx: Ctx): Promise<number> {
   const localOnly = (["port", "data", "bundle"] as const).find((flag) => values[flag] !== undefined);
   if (localOnly) throw new UsageError(`--${localOnly} goes with --local`, serverStartUsage);
   if (!values.config) throw new UsageError("missing --config <broker.yaml> (or --local, to run Hangar on this machine)", serverStartUsage);
-  const { loadBrokerConfig, startBroker, startGateway } = await import("@hangar/broker");
+  const { defaultUiDir, loadBrokerConfig, startBroker, startGateway } = await import("@hangar/broker");
   const { createLogger, initTracing } = await import("@hangar/telemetry");
-  const config = loadBrokerConfig(resolve(ctx.cwd, values.config));
+  const loaded = loadBrokerConfig(resolve(ctx.cwd, values.config));
+  // The compiled binary carries the console: written out under dataDir, unless broker.yaml names one.
+  const ui = loaded.ui.dir ?? defaultUiDir() ?? (await embeddedConsoleDir(loaded.dataDir));
+  const config = { ...loaded, ...(ui ? { ui: { dir: ui } } : {}), providers: selfProviders(loaded.providers), zoneProviders: selfProviders(loaded.zoneProviders) };
   // Exports only when OTEL_EXPORTER_OTLP_ENDPOINT is set; otherwise tracing does nothing.
   const tracing = await initTracing({ service: "hangar-broker" });
   const broker = await startBroker(config);
@@ -96,22 +109,76 @@ function dockerBridge(): string | undefined {
   return r.status === 0 ? r.stdout.trim() || undefined : undefined;
 }
 
-/** The bundle --local mounts: the one given (a directory, else an image), this checkout's, else the published image. */
-function bundleSource(ctx: Ctx, given: string | undefined): Record<string, string> {
+/** The published bundle image, for a CLI that is not in a checkout and is given no --bundle. */
+const PUBLISHED_BUNDLE = "ghcr.io/heknon/hangar-bundle:0.1.0";
+const BUILD_ONE = "build one with bun packages/bundle/src/build.ts (a directory), adding --image for an image";
+
+/**
+ * The bundle --local mounts: the one given (a directory, else an image), this checkout's, else the published
+ * image. An image must be on this machine or pullable before anything starts: a create would fail without it.
+ */
+function bundleSource(ctx: Ctx, given: string | undefined): { env: Record<string, string>; says: string } {
+  const image = (ref: string, why: string) => {
+    const present = spawnSync("docker", ["image", "inspect", "--format", "{{.Id}}", ref], { stdio: "ignore" }).status === 0;
+    if (!present) {
+      ctx.err(`pulling the bundle image ${ref}…\n`);
+      const pulled = spawnSync("docker", ["pull", "-q", ref], { encoding: "utf8" });
+      if (pulled.status !== 0) {
+        const tail = (pulled.stderr || pulled.stdout).trim().split("\n").at(-1) ?? "";
+        throw new HangarError("backend_unavailable", `the bundle image ${ref} (${why}) is not on this machine and cannot be pulled (${tail}); pass --bundle <dir|image>, or ${BUILD_ONE}`);
+      }
+    }
+    return { env: { HANGAR_DOCKER_BUNDLE_IMAGE: ref }, says: `${ref} (image, ${why})` };
+  };
   if (given) {
     const dir = resolve(ctx.cwd, given);
-    if (existsSync(join(dir, "bin", "hangar"))) return { HANGAR_DOCKER_BUNDLE_DIR: dir };
-    if (existsSync(dir)) throw new UsageError(`${dir} is not a bundle (it has no bin/hangar); bun packages/bundle/src/build.ts builds one`, serverStartUsage);
-    return { HANGAR_DOCKER_BUNDLE_IMAGE: given };
+    if (existsSync(join(dir, "bin", "hangar"))) return { env: { HANGAR_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (--bundle)` };
+    if (existsSync(dir) || given.startsWith(".") || given.startsWith("/")) throw new UsageError(`${dir} is not a bundle (it has no bin/hangar); ${BUILD_ONE}`, serverStartUsage);
+    return image(given, "--bundle");
   }
-  const dir = resolve(import.meta.dirname, "../../../../packages/bundle/dist/opt/hangar");
-  if (existsSync(join(dir, "bin", "hangar"))) return { HANGAR_DOCKER_BUNDLE_DIR: dir };
-  return { HANGAR_DOCKER_BUNDLE_IMAGE: "ghcr.io/heknon/hangar-bundle:0.1.0" };
+  // The checkout this runs from (from source), or the one it is run in (the compiled binary, from the repository root).
+  for (const dir of [resolve(import.meta.dirname, "../../../../packages/bundle/dist/opt/hangar"), resolve(ctx.cwd, "packages/bundle/dist/opt/hangar")]) {
+    if (existsSync(join(dir, "bin", "hangar"))) return { env: { HANGAR_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (this checkout's)` };
+  }
+  return image(PUBLISHED_BUNDLE, "the published one");
 }
 
 interface LocalState {
   token: string;
   gatewaySecret: string;
+}
+
+/** Whether a port on 127.0.0.1 can be listened on now. */
+function portFree(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const server = createNetServer();
+    server.once("error", () => done(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => done(true)));
+  });
+}
+
+/** What the provider child gets of this shell's environment: what docker needs, and nothing else (no tokens, no cloud keys). */
+const PROVIDER_ENV = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR", "XDG_RUNTIME_DIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "HANGAR_LOG_LEVEL"];
+export function providerEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const kept = Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined && (PROVIDER_ENV.includes(entry[0]) || entry[0].startsWith("OTEL_EXPORTER_OTLP_")));
+  return Object.fromEntries(kept);
+}
+
+/** One `--local` per data directory: a pid file, honoured while that process lives. */
+function lockDataDir(dataDir: string): () => void {
+  const path = join(dataDir, "local.pid");
+  if (existsSync(path)) {
+    const pid = Number(readFileSync(path, "utf8").trim());
+    let alive = false;
+    try {
+      alive = Number.isInteger(pid) && pid > 0 && pid !== process.pid && (process.kill(pid, 0), true);
+    } catch {
+      alive = false;
+    }
+    if (alive) throw new HangarError("conflict", `${dataDir} is in use by another hangar server start --local (pid ${pid}); stop it, or pass --data <dir> for a second one`);
+  }
+  writeFileSync(path, `${process.pid}\n`, { mode: 0o600 });
+  return () => rmSync(path, { force: true });
 }
 
 async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?: string | undefined; bundle?: string | undefined }): Promise<number> {
@@ -120,69 +187,100 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
   if (spawnSync("docker", ["info"], { stdio: "ignore" }).status !== 0) {
     throw new HangarError("backend_unavailable", "hangar server start --local runs environments on Docker, and docker info failed; start Docker and try again");
   }
-  const bundle = bundleSource(ctx, options.bundle);
-  const dataDir = resolve(ctx.cwd, options.data ?? join(ctx.env.XDG_DATA_HOME || join(ctx.env.HOME || homedir(), ".local", "share"), "hangar", "local"));
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  const statePath = join(dataDir, "local.json");
-  const state: LocalState = existsSync(statePath)
-    ? (JSON.parse(readFileSync(statePath, "utf8")) as LocalState)
-    : { token: `hgl_${randomBytes(24).toString("hex")}`, gatewaySecret: randomBytes(24).toString("hex") };
-  writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-  const templates = join(dataDir, "templates");
-  if (!existsSync(templates)) {
-    mkdirSync(templates, { recursive: true });
-    writeFileSync(join(templates, "default.jsonc"), `// Plain Debian: what hangar new starts from when no template is named.\n${JSON.stringify({ image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev" }, null, 2)}\n`);
+  for (const [p, what] of [[port, "API"], [port + 1, "gateway"]] as const) {
+    if (!(await portFree(p))) throw new HangarError("conflict", `port ${p} (the ${what}) is in use; --local uses --port and the port after it, so pass --port <n> with two free ports`);
   }
-  const user = localOwner(ctx.env);
-  const bridge = dockerBridge();
-  const publicUrl = `http://127.0.0.1:${port}`;
-  const { BrokerConfig, adaptPglite, startBroker, startGateway } = await import("@hangar/broker");
-  const { openLocalDb } = await import("./local-db.ts");
-  const config = BrokerConfig.parse({
-    instanceName: "Hangar on this machine",
-    publicUrl,
-    gatewayUrl: `ws://127.0.0.1:${port + 1}`,
-    listen: { host: "127.0.0.1", port },
-    // Environments reach the broker on Docker's bridge, for their forge tokens.
-    ...(bridge ? { alsoListen: [{ host: bridge }], environmentBrokerUrl: `http://${bridge}:${port}` } : {}),
-    dataDir,
-    auth: { tokens: { [state.token]: { user, admin: true } } },
-    providers: {
-      docker: {
-        cli: [...selfCommand(), "provider", "serve", "docker"],
-        env: { ...bundle, HANGAR_DOCKER_NAME_PREFIX: "hangar-local", HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge", restricted: "bridge" }), PATH: process.env.PATH ?? "" },
+  const defaultData = join(ctx.env.XDG_DATA_HOME || join(ctx.env.HOME || homedir(), ".local", "share"), "hangar", "local");
+  const dataDir = resolve(ctx.cwd, options.data ?? defaultData);
+  // Postgres's files (pg_hba.conf among them) and the token are the owner's alone.
+  process.umask(0o077);
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  chmodSync(dataDir, 0o700);
+  const bundle = bundleSource(ctx, options.bundle);
+  const unlock = lockDataDir(dataDir);
+  const running: Running[] = [];
+  const stop = async () => {
+    await Promise.allSettled(running.map((r) => r.close()));
+    unlock();
+  };
+  try {
+    const statePath = join(dataDir, "local.json");
+    const state: LocalState = existsSync(statePath)
+      ? (JSON.parse(readFileSync(statePath, "utf8")) as LocalState)
+      : { token: `hgl_${randomBytes(24).toString("hex")}`, gatewaySecret: randomBytes(24).toString("hex") };
+    writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    const templates = join(dataDir, "templates");
+    if (!existsSync(templates)) {
+      mkdirSync(templates, { recursive: true });
+      writeFileSync(join(templates, "default.jsonc"), `// Plain Debian: what hangar new starts from when no template is named.\n${JSON.stringify({ image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev" }, null, 2)}\n`);
+    }
+    const user = localOwner(ctx.env);
+    const bridge = dockerBridge();
+    const publicUrl = `http://127.0.0.1:${port}`;
+    const { BrokerConfig, adaptPglite, defaultUiDir, startBroker, startGateway } = await import("@hangar/broker");
+    const { openLocalDb } = await import("./local-db.ts");
+    const uiDir = defaultUiDir() ?? (await embeddedConsoleDir(dataDir));
+    const config = BrokerConfig.parse({
+      instanceName: "Hangar on this machine",
+      publicUrl,
+      gatewayUrl: `ws://127.0.0.1:${port + 1}`,
+      listen: { host: "127.0.0.1", port },
+      // Environments reach the broker on Docker's bridge, for their forge tokens.
+      ...(bridge ? { alsoListen: [{ host: bridge }], environmentBrokerUrl: `http://${bridge}:${port}` } : {}),
+      dataDir,
+      auth: { tokens: { [state.token]: { user, admin: true } } },
+      providers: {
+        docker: {
+          cli: [...selfCommand(), "provider", "serve", "docker"],
+          env: { ...providerEnv(process.env), ...bundle.env, HANGAR_DOCKER_NAME_PREFIX: "hangar-local", HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }) },
+          inheritEnv: false,
+        },
       },
-    },
-    templates,
-    gatewaySecret: state.gatewaySecret,
-    gateway: { listen: { host: "127.0.0.1", port: port + 1 } },
-  });
-  const { createLogger, initTracing } = await import("@hangar/telemetry");
-  const tracing = await initTracing({ service: "hangar-broker" });
-  const db = adaptPglite(await openLocalDb(join(dataDir, "postgres")));
-  const broker = await startBroker(config, { db });
-  const gateway = await startGateway({ ...config, gateway: config.gateway! });
-  // The data directory is a path in the person's home: it goes to their terminal below, never into a log.
-  createLogger({ service: "hangar-broker" }).info("Listening", { url: broker.url });
-  createLogger({ service: "hangar-gateway" }).info("Listening", { url: gateway.url });
+      templates,
+      gatewaySecret: state.gatewaySecret,
+      gateway: { listen: { host: "127.0.0.1", port: port + 1 } },
+      ...(uiDir ? { ui: { dir: uiDir } } : {}),
+    });
+    const { createLogger, initTracing } = await import("@hangar/telemetry");
+    const tracing = await initTracing({ service: "hangar-broker" });
+    running.push({ close: () => tracing.shutdown() });
+    const db = adaptPglite(await openLocalDb(join(dataDir, "postgres")));
+    const broker = await startBroker(config, { db });
+    running.unshift(broker);
+    const gateway = await startGateway({ ...config, gateway: config.gateway! });
+    running.unshift(gateway);
+    // The data directory is a path in the person's home: it goes to their terminal below, never into a log.
+    createLogger({ service: "hangar-broker" }).info("Listening", { url: broker.url });
+    createLogger({ service: "hangar-gateway" }).info("Listening", { url: gateway.url });
 
-  const path = configPath(ctx.env);
-  const cli = loadConfig(path);
-  cli.instances.local = { url: publicUrl, token: state.token };
-  cli.current = "local";
-  saveConfig(path, cli);
-  ctx.err(
-    [
-      "Hangar is running on this machine:",
-      `  API and console  ${publicUrl}`,
-      `  gateway          ws://127.0.0.1:${port + 1}`,
-      `  data             ${dataDir}`,
-      `This CLI now uses it (instance local). Ctrl-C stops it; environments keep their disks.`,
-      next("hangar new my-app, in another terminal").trimEnd(),
-      "",
-    ].join("\n"),
-  );
-  return untilSignal([gateway, broker], () => tracing.shutdown());
+    // One instance entry per local server: `local` for the default port and data, `local-<port>` otherwise.
+    const name = port === 7080 && dataDir === resolve(defaultData) ? "local" : `local-${port}`;
+    const path = configPath(ctx.env);
+    const cli = loadConfig(path);
+    const before = cli.current;
+    cli.instances[name] = { url: publicUrl, token: state.token };
+    cli.current = name;
+    saveConfig(path, cli);
+    const switched = before && before !== name ? `, instead of ${before} (hangar instance use ${before} goes back)` : "";
+    ctx.err(
+      [
+        "Hangar is running on this machine:",
+        `  ${uiDir ? "API and console" : "API            "}  ${publicUrl}`,
+        `  gateway          ws://127.0.0.1:${port + 1}`,
+        `  data             ${dataDir}`,
+        `  bundle           ${bundle.says}`,
+        ...(uiDir ? [] : ["  console          not built: bun run --filter @hangar/web build, then start again"]),
+        `This CLI now uses it (instance ${name}${switched}).`,
+        "Ctrl-C stops it; environments keep their disks.",
+        next("hangar new my-app, in another terminal").trimEnd(),
+        "",
+      ].join("\n"),
+    );
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return untilSignal([{ close: stop }]);
 }
 
 const gatewayStartUsage = `usage: hangar gateway start --config <gateway.yaml>
@@ -206,7 +304,7 @@ async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
 
 const KINDS = ["docker", "kubernetes", "ssh", "devpod", "memory"] as const;
 type Kind = (typeof KINDS)[number];
-const MAINS: Record<Kind, () => Promise<{ main(argv: string[]): Promise<void> }>> = {
+const MAINS: Record<Kind, () => Promise<{ main(argv: string[], options?: { self?: string[] }): Promise<void> }>> = {
   docker: () => import("@hangar/provider-docker/main"),
   kubernetes: () => import("@hangar/provider-kubernetes/main"),
   ssh: () => import("@hangar/provider-ssh/main"),
@@ -232,9 +330,20 @@ async function providerServe(argv: string[], ctx: Ctx): Promise<number> {
   if (!KINDS.includes(kind as Kind)) throw new UsageError(`no provider kind ${kind}; the kinds are ${KINDS.join(", ")}`, providerServeUsage);
   void ctx;
   const { main } = await MAINS[kind as Kind]();
-  await main(rest);
+  // A provider that starts processes of its own (devpod's worker) starts this same binary.
+  await main(rest, { self: selfCommand() });
   // A verb sets process.exitCode itself; --serve keeps running until it is stopped.
   return (process.exitCode as number | undefined) ?? 0;
+}
+
+const providerWorkerUsage = "usage: hangar provider worker devpod < request.json\n\nThe devpod provider's detached worker (devpod up, then the inputs). The\nprovider starts it.\n";
+
+async function providerWorker(argv: string[]): Promise<number> {
+  const [kind] = positionals(argv, ["kind"], providerWorkerUsage);
+  if (kind !== "devpod") throw new UsageError(`no worker for ${kind}; only devpod has one`, providerWorkerUsage);
+  const { worker } = await import("@hangar/provider-devpod/main");
+  await worker();
+  return 0;
 }
 
 export const serverGroups = {
@@ -246,4 +355,5 @@ export const serverCommands: Command[] = [
   { path: ["server", "start"], section: "Administration", summary: "run the broker and gateway (--local: here)", usage: serverStartUsage, run: serverStart },
   { path: ["gateway", "start"], section: "Administration", summary: "run a gateway on its own", usage: gatewayStartUsage, run: gatewayStart },
   { path: ["provider", "serve"], args: "<kind>", section: "Administration", summary: "run a built-in provider on its own", usage: providerServeUsage, run: providerServe },
+  { path: ["provider", "worker"], args: "<kind>", section: "Administration", summary: "a provider's own background worker", usage: providerWorkerUsage, hidden: true, run: providerWorker },
 ];

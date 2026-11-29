@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { cli, tempDir } from "../test-helpers.ts";
+import { providerEnv, selfProviders } from "./server.ts";
 
 const fixtures = join(import.meta.dirname, "..", "fixtures");
 /** A built-in provider is this CLI itself: `hangar provider serve memory`. */
@@ -61,6 +62,20 @@ describe("hangar spec --offline", () => {
     );
     expect(await cli(["spec", "--offline", "--template-dir", "templates", "--template", "nope"], { cwd: fixtures })).toMatchObject({ code: 3, err: expect.stringMatching(/^error not_found: template nope not found/) });
     expect(await cli(["spec", "--policy", "policy.yaml"], { cwd: fixtures })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: --policy needs --offline\nusage: hangar spec \[options\]\n/) });
+  });
+});
+
+describe("server start's providers", () => {
+  it("gives --local's provider only what docker needs of the shell's environment", () => {
+    const shell = { PATH: "/bin", HOME: "/home/a", DOCKER_HOST: "unix:///x.sock", OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel", HANGAR_TOKEN: "hgt_x", AWS_SECRET_ACCESS_KEY: "k", GITHUB_TOKEN: "g", HANGAR_LOG_LEVEL: "debug" };
+    expect(providerEnv(shell)).toEqual({ PATH: "/bin", HOME: "/home/a", DOCKER_HOST: "unix:///x.sock", OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel", HANGAR_LOG_LEVEL: "debug" });
+  });
+
+  it("runs a provider whose cli is hangar as this same binary", () => {
+    const providers = selfProviders({ docker: { cli: ["hangar", "provider", "serve", "docker"], env: {} }, other: { cli: ["/opt/p"], env: {} }, remote: { http: "https://p.example" } });
+    expect(providers.docker.cli).toEqual([process.execPath, join(import.meta.dirname, "..", "bin.ts"), "provider", "serve", "docker"]);
+    expect(providers.other.cli).toEqual(["/opt/p"]);
+    expect(providers.remote).toEqual({ http: "https://p.example" });
   });
 });
 

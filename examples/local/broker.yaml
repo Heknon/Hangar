@@ -32,8 +32,8 @@ auth:
 providers:
   docker:
     # Run by Bun with --no-env-file and --config=/dev/null (the broker adds them): nothing from the working directory.
-    # Hangar's own docker provider; with the compiled CLI: ["hangar", "provider", "serve", "docker"].
-    cli: ["bun", "apps/cli/src/bin.ts", "provider", "serve", "docker"]
+    # Hangar's own docker provider: "hangar" here is the binary running the broker.
+    cli: ["hangar", "provider", "serve", "docker"]
     env:
       HANGAR_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/hangar
       HANGAR_DOCKER_NETWORKS: '{"open": "bridge"}'

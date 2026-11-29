@@ -398,14 +398,15 @@ beforeAll(async () => {
   if (dockerOk) {
     const localPort = await freePort();
     const cliConfig = join(dir, "local-cli.json");
-    local = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--local", "--port", String(localPort), "--data", join(dir, homePath)], {
+    local = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--local", "--port", String(localPort), "--data", join(dir, homePath), "--bundle", join(ROOT, "providers/docker/test/fixture-bundle")], {
       env: { ...process.env, USER: username, LOGNAME: username, HANGAR_CONFIG: cliConfig, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
       stdio: ["ignore", "ignore", "pipe"],
     });
     local.stderr!.on("data", (chunk: Buffer) => localLines.push(...String(chunk).split("\n").filter(Boolean)));
     const localUrl = `http://127.0.0.1:${localPort}`;
     for (let i = 0; i < 300 && !(await fetch(`${localUrl}/healthz`).then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
-    localToken = (JSON.parse(readFileSync(cliConfig, "utf8")) as { instances: { local: { token: string } } }).instances.local.token;
+    const instances = (JSON.parse(readFileSync(cliConfig, "utf8")) as { instances: Record<string, { url: string; token: string }> }).instances;
+    localToken = Object.values(instances).find((entry) => entry.url === localUrl)!.token;
     const headers = { authorization: `Bearer ${localToken}`, "user-agent": userAgent, "x-forwarded-for": ipv4, "content-type": "application/json" };
     for (const [name, method, path, body] of [
       ["local-me", "GET", "/v1/me", undefined],
