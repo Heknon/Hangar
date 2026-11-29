@@ -784,14 +784,20 @@ group help and usage within 80 columns.
   `environment echo` (the test runtime) are hidden. Inside, `<env>` defaults to the environment itself.
 - **`<env>`** is a name, `owner/name` or an envId, passed to the broker, which resolves it. Missing, a
   terminal (stdin and stderr both) gets a numbered pick list; without one it is a usage error.
-- **Results and errors.** `--json` prints the API's own object (environments keep fields the CLI does not
-  model, such as the resolved spec), and with `--json` an error is the API's `{ error }` object on stderr.
-  Every result ends with `next: <command>`; errors that have a known fix name it too (`hangar login`,
-  `hangar list --all`). Waits print one progress line, rewritten in place on a terminal with the elapsed
-  time after 3 s, one line per change otherwise. Destructive commands (`delete`, `instance remove`,
-  `provider remove`) say what goes and ask for the name; `--yes` skips the question, and without a
-  terminal it is required.
-- **Exit codes:** 0 success, 1 failure (and planned commands), 2 usage, 3 `not_found`, 4 `unauthorized`,
+- **Results and errors.** With `--json`, stdout carries only JSON: the API's own object (environments keep
+  fields the CLI does not model, such as the resolved spec; `list` prints the API's `{ items }`, every page
+  in one, with `--all` adding the deleted ones a snapshot can bring back), or for a command the API answers
+  with nothing, a small result object (`{ id, revoked: true }`). An error is the API's `{ error }` object on
+  stderr (`not_available` for a planned command). `--json` is non-interactive: nothing is asked, so a missing
+  `<env>` is a usage error and a destructive command needs `--yes`. Without `--json`, every result ends with
+  `next: <command>` (`hangar open` only when the environment has a web runtime, by the broker's runtime
+  list; else `hangar status`), and errors with a known fix name it (`hangar login`, `hangar list --all`,
+  another name for a taken one). Waits print one progress line on stderr, rewritten in place on a terminal
+  with the elapsed time after 3 s, one line per change otherwise. Destructive commands (`delete`, `instance
+  remove`, `provider remove`, `token revoke`, `credential delete`, `override clear`) say what goes and ask
+  for the name; `--yes` skips the question, and without a terminal it is required. A config file from an
+  earlier CLI (`servers`) is read as instances, and nothing in the file the CLI does not know is dropped.
+- **Exit codes** (the zone verbs too): 0 success, 1 failure (and planned commands), 2 usage, 3 `not_found`, 4 `unauthorized`,
   `forbidden`, `policy_denied` and `quota_exceeded`, 5 `backend_unavailable`. `hangar run` (2b) exits with
   its command's code.
 - **Typos** are matched by Damerau-Levenshtein distance against what this build lists, plus the names
@@ -812,10 +818,27 @@ group help and usage within 80 columns.
 
 `--local` uses PGlite (Postgres compiled to WebAssembly, one connection, through the adapter the tests use)
 rather than a Postgres server: nothing to install, and its data survives a restart. Its WebAssembly and data
-files are embedded in the compiled binary with Bun's file imports. The local instance's token and gateway
-secret are generated once into `local.json` in the data directory; the default template there is plain
-Debian with user `dev`. Environments reach the broker on Docker's bridge address. In a source checkout it
-mounts the bundle `bun packages/bundle/src/build.ts` built; otherwise it uses the published bundle image.
+files are embedded in the compiled binary with Bun's file imports. Before it starts anything it checks that
+both ports (`--port` and the next) are free, that the data directory is not in use (a `local.pid` honoured
+while that process lives), and that the bundle is usable: `--bundle` (a directory or an image), else a
+checkout's `packages/bundle/dist`, else the published image, which must be present or pullable; it prints
+which one it uses. A failure while starting closes what started and exits non-zero. The data directory is
+0700 under umask 077, and what PGlite writes is made owner-only (its file system writes 0666). The local
+instance's token and gateway secret are generated once into `local.json`; the default template is plain
+Debian with user `dev`. The CLI's instance is `local` for the default port and data directory, `local-<port>`
+otherwise, and the banner says when the current instance changed. The provider child gets an allowlist of
+the shell's environment (PATH, HOME, the Docker and OTLP variables; `inheritEnv: false` in its provider
+config), never its tokens or cloud keys. Only the `open` network profile is mapped, to Docker's bridge:
+there is no egress control, so `restricted` is refused rather than run open. Environments reach the broker
+on Docker's bridge address.
+
+**The console** is embedded in the full build: `build.ts` builds apps/web into `apps/cli/dist/.console`
+and compiles a generated entry that registers each file (a Bun file import) before bin.ts runs. `server start`
+writes it out once into `<dataDir>/console-<hash>` and serves it, unless broker.yaml names `ui.dir` or a
+checkout has `apps/web/dist`. **Self as provider.** A provider whose `cli` starts with `hangar` is this same
+binary, so `["hangar", "provider", "serve", "docker"]` in broker.yaml works compiled or from source. A
+provider that starts processes of its own gets the same command: devpod's detached `devpod up` worker is
+`hangar provider worker devpod` (hidden).
 
 **The slim build** (`apps/cli/src/environment-bin.ts`) is the same tree without the server, gateway,
 provider and airgap commands, and without their code (the broker, PGlite and the providers), so the

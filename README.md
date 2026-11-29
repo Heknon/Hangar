@@ -288,7 +288,9 @@ hangar server start --local
 ```
 
 `hangar server start --local` runs the broker and the gateway on localhost with the Docker provider and an
-embedded Postgres (PGlite) in `~/.local/share/hangar/local`, and signs this CLI in as you. In another terminal:
+embedded Postgres (PGlite) in `~/.local/share/hangar/local`, serves the console at the same address, and signs
+this CLI in as you. Run in the repository, it mounts the bundle step 1 built; elsewhere `--bundle <dir|image>`
+names one. In another terminal:
 
 ```bash
 hangar new my-app --runtime echo             # or --repo https://github.com/you/app --runtime t3-server
