@@ -377,6 +377,24 @@ describe("rename, drift and gone environments", () => {
     });
   }
 
+  it("forgets a drift check and its backoff on resume, pause, archive or delete", async () => {
+    const envId = await create();
+    const mark = async () => {
+      await db.query("update environments set drift_check_at = now() + interval '10 minutes', drift_failures = 6 where env_id = $1", [envId]);
+    };
+    const marked = async () => (await db.query("select drift_check_at, drift_failures from environments where env_id = $1", [envId])).rows[0] as { drift_check_at: unknown; drift_failures: number };
+    await broker.broker.pause(alice, envId, {});
+    await mark();
+    await broker.broker.resume(alice, envId, {});
+    expect(await marked()).toEqual({ drift_check_at: null, drift_failures: 0 });
+    await mark();
+    await broker.broker.pause(alice, envId, {});
+    expect(await marked()).toEqual({ drift_check_at: null, drift_failures: 0 });
+    await mark();
+    await broker.broker.delete(alice, envId);
+    expect(await marked()).toEqual({ drift_check_at: null, drift_failures: 0 });
+  });
+
   it("takes an environment a list leaves out for gone only when its own status says not_found", async () => {
     const envId = await create();
     await broker.broker.store.setEnvToken(envId, "b".repeat(64));

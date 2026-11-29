@@ -643,7 +643,7 @@ export class Store {
     const keep = reason === "gone";
     await this.#updateEnv(
       envId,
-      `update environments set state = 'deleted', desired_state = 'deleted'${options.keepToken ? "" : ", env_token_hash = null"},
+      `update environments set state = 'deleted', desired_state = 'deleted', drift_check_at = null, drift_failures = 0${options.keepToken ? "" : ", env_token_hash = null"},
          deleted_at = ${keep ? "coalesce(deleted_at, $4)" : "$4"}, deleted_by = ${keep ? "coalesce(deleted_by, $2)" : "$2"},
          deleted_reason = ${keep ? "coalesce(deleted_reason, $3)" : "$3"}
        where env_id = $1`,
@@ -772,7 +772,8 @@ export class Store {
   }
 
   async setDesired(envId: string, desired: DesiredState): Promise<void> {
-    await this.#updateEnv(envId, "update environments set desired_state = $2 where env_id = $1", [envId, desired]);
+    // A user's (or the reaper's) lifecycle change starts afresh: a drift check left from before goes, with its backoff.
+    await this.#updateEnv(envId, "update environments set desired_state = $2, drift_check_at = null, drift_failures = 0 where env_id = $1", [envId, desired]);
   }
 
   /** A create or start is waiting for the environment to be ready. */
