@@ -217,7 +217,11 @@ export type EnvironmentPage = z.infer<typeof EnvironmentPage>;
 export const ConnectRequest = z.object({ runtime: z.string().min(1).optional() });
 export type ConnectRequest = z.infer<typeof ConnectRequest>;
 
-export const ConnectResponse = z.object({ endpoints: z.array(Endpoint) });
+export const ConnectResponse = z.object({
+  endpoints: z.array(Endpoint),
+  /** What the broker left out and why, in its own words, for clients to show as they are. */
+  notes: z.array(z.string()).optional(),
+});
 export type ConnectResponse = z.infer<typeof ConnectResponse>;
 
 /** One server-sent event on GET /v1/environments/{id}/events. */
