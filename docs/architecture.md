@@ -249,7 +249,7 @@ done; until the record says archived, an environment gone from its provider is t
 `archive.deleting` before it asks for the delete: a resume until the archive has finished is a retryable
 `conflict`. A delete its provider keeps failing for 15 minutes ends the archive: the disk is kept at the
 level that ran, with a warning note, a log line, the snapshot's id (a resume whose disk turns out gone
-restores it) and the next lifecycle step scheduled again. Recovery clears any pause record when it
+restores it; every later pause record carries it on) and the next lifecycle step scheduled again. Recovery clears any pause record when it
 restarts an environment, and asking to archive is a no-op only for an archive still wanted paused. The
 row stays `paused` at `archive`, nothing asks the provider about it any more, and connect
 refuses it. Asking to archive again while one waits changes nothing. Without a snapshot within three
@@ -266,11 +266,18 @@ escalation, idle pause and ttl delete, recovery's restart) holds the environment
 the row and acts on it. The lease is taken in one conditional update, only while free or expired
 (`lease_until`, `lease_token`, migration 15), by a random token, and the row as it is then comes back:
 the holder decides from current state, never from what it read before. It lasts two minutes and is
-renewed every third of that while the work runs, up to a 15-minute deadline, so a slow provider call
-keeps it and a holder that stops renewing is dead: its lease runs out and the next one takes it.
-Released only by its token, so a dead holder's late release lets go of nothing. Lease times are the
-database's `now()`, never one broker's clock against another's. A user's request that cannot get the
-lease is a retryable 409 `conflict`; background work leaves the environment for its next pass.
+renewed every third of that while the work runs, up to a 40-minute deadline (the longest chain of
+provider calls a holder makes, recovery's status, pause and resume at the CLI client's 10 minutes each),
+so a slow provider call keeps it and a holder that stops renewing is dead: its lease runs out and the
+next one takes it. Released only by its token, so a dead holder's late release lets go of nothing, and
+every lifecycle write made under the lease is fenced by it (`and lease_token = …`, the lease travelling
+with the work): a holder that lost its lease writes nothing, and stops with a retryable 409 `conflict`,
+as it does before a provider call once renewal found another holder or the deadline passed. Lease times
+are the database's `now()`, never one broker's clock against another's. A user's request that cannot get
+the lease is a retryable 409 `conflict`; background work leaves the environment for its next pass, and
+the reaper audits and counts only what it did. What a look at the provider saw (a GET, the list, an event
+stream) is written only if it still applies: the row is in the state the look read, no other change holds
+the lease, and a deletion never lands on an archive in progress or done.
 
 **Escalation.** `lifecycle.pause` lists steps: the first pauses `idle` after the last activity, each later
 one goes deeper `after` that long in the previous step, at `level` when the provider offers it (else the
@@ -699,7 +706,7 @@ digits and single hyphens, and never starts with `env-` (nor `snap-` or `z-`, th
 it cannot be taken for an envId; every envId a provider gives starts with `env-`, and the broker refuses
 (and deletes) one that does not. Provider and template names refuse the same prefixes; ones stored before
 that rule are still accepted (a template update does not check the name it keeps; a copy without a name
-drops the prefix), and registered as personal explicitly (`addPersonal(…, { idShaped })`)
+drops every id prefix, or is called `copy` if nothing valid is left), and registered as personal explicitly (`addPersonal(…, { idShaped })`)
 wherever they are known to be names. A create without one gets a generated name (`brisk-otter`, then with a
 short suffix once several are taken), picked again when another create takes it first, so every client
 shows one; the migration gave existing environments `environment-<hash>`. Without a broker (the CLI's
@@ -719,7 +726,8 @@ and never with a credential from the URL. A repo URL carrying one (any user name
 or a `private_token`, `access_token` or `token` parameter) is refused with `repo.url`, wherever the resolved
 spec got it (the request, a template, the user's overrides), at create and in the spec check: the token
 belongs in a repo credential. One stored before that is never shown (environments and their spec strip
-it), and resumes and recreates without it. `PATCH /v1/environments/{id}` with
+it), and resumes and recreates without it; an ssh URL keeps its user name (`ssh://git@…`), which is who to
+log in as, not a secret. `PATCH /v1/environments/{id}` with
 `{ name }` renames (the owner or an admin only); an event stream resolves the name once, so it follows its
 environment through a rename. Names are personal data in telemetry: they arrive in request bodies and
 paths, both scoped by the request (each part of `owner/name` too), a create scopes the name it gives
