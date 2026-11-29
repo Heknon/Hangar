@@ -29,11 +29,12 @@ let db: Db;
 const memory = memoryProvider({ readyAfterMs: 0 });
 
 /** Failures to switch on: the provider's status, or its pause, throws. */
-const faults = { status: false, pause: false, listOmits: new Set<string>(), noControl: new Set<string>() };
+const faults = { status: false, pause: false, listOmits: new Set<string>(), noControl: new Set<string>(), slowStatus: new Set<string>() };
 const withControl = {
   ...memory,
   async status(request: Parameters<typeof memory.status>[0]) {
     if (faults.status) throw new HangarError("backend_unavailable", "the backend is down");
+    if (faults.slowStatus.has(request.envId)) await Bun.sleep(30_000);
     return memory.status(request);
   },
   /** A list that leaves some out, as one over hosts that did not all answer. */
@@ -81,7 +82,7 @@ beforeAll(async () => {
   broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
     db,
     providers: { local: inProcessClient(withControl) },
-    policy: testPolicy({ running: 50, total: 50 }),
+    policy: testPolicy({ running: 100, total: 100 }),
     templates: testTemplates(),
     reaper: false,
     logger: silentLogger,
@@ -381,8 +382,11 @@ describe("rename, drift and gone environments", () => {
       // Left out, but its status answers: it is there.
       expect(await listed()).toContain(envId);
       expect((await row()).state).not.toBe("deleted");
-      // Gone for real: its status says not_found.
+      // Gone for real: its status says not_found. The list asks it again only a minute after its status failed;
+      // looking at the environment itself asks at once.
       await memory.delete({ protocol: PROTOCOL, envId });
+      expect(await listed()).toContain(envId);
+      expect((await broker.broker.get(alice, envId)).state).toBe("deleted");
       expect(await listed()).not.toContain(envId);
       expect(await row()).toEqual({ state: "deleted", env_token_hash: null });
     } finally {
@@ -390,6 +394,34 @@ describe("rename, drift and gone environments", () => {
       faults.status = false;
     }
   });
+
+  it("keeps the list fast when twenty environments it leaves out have a status that hangs", async () => {
+    const envIds = await Promise.all(Array.from({ length: 20 }, () => create()));
+    for (const envId of envIds) {
+      faults.listOmits.add(envId);
+      faults.slowStatus.add(envId);
+    }
+    try {
+      let started = performance.now();
+      const first = (await broker.broker.list(alice, { limit: 200 })).items.map((env) => env.envId);
+      const firstMs = performance.now() - started;
+      // One 3 s budget for all of them, whatever each status takes (here 30 s).
+      expect(firstMs).toBeLessThan(4500);
+      for (const envId of envIds) expect(first).toContain(envId);
+      // Asked again at once, none is waited for: the failed ones are not asked again for a minute.
+      started = performance.now();
+      const second = (await broker.broker.list(alice, { limit: 200 })).items.map((env) => env.envId);
+      expect(performance.now() - started).toBeLessThan(1500);
+      for (const envId of envIds) expect(second).toContain(envId);
+      const states = (await db.query("select state from environments where env_id = any($1)", [envIds])).rows as { state: string }[];
+      expect(states.every((row) => row.state !== "deleted")).toBe(true);
+    } finally {
+      for (const envId of envIds) {
+        faults.listOmits.delete(envId);
+        faults.slowStatus.delete(envId);
+      }
+    }
+  }, 40_000);
 
   it("revokes the credential of an environment seen gone from its provider", async () => {
     const envId = await create();

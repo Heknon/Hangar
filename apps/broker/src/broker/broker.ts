@@ -94,6 +94,10 @@ import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
 export { SHARE_LABEL };
 const TOKEN_TTL_MS = 15 * 60_000;
+/** Asking the environments a list left out: how long a list waits for all of them, how many at once, and how long a failed one is not asked again. */
+const GONE_TIMEOUT_MS = 3000;
+const GONE_CONCURRENCY = 16;
+const GONE_RETRY_MS = 60_000;
 
 /**
  * What a provider is asked to start: the runtimes requested, and the control runtime (`hangar shell`, `run`,
@@ -323,6 +327,8 @@ export class Broker {
   readonly #leaseMs: number;
   readonly #env: NodeJS.ProcessEnv;
   readonly logger: Logger;
+  /** Environments a list left out whose status then failed, and until when not to ask again. */
+  readonly #goneUnknownUntil = new Map<string, number>();
   readonly metrics: BrokerMetrics;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
   #readiness: { at: number; answer: Promise<Readiness> } | undefined;
@@ -877,17 +883,17 @@ export class Broker {
           : undefined;
         const offered = await this.#providerLevels(client);
         const reported = new Map(items?.map((s) => [s.envId, s]));
+        // Missing from the list is not gone: a provider may list partially (a host that did not answer). Each is
+        // asked its own status, briefly; only not_found makes it deleted, anything else keeps its last state.
+        const missing = items && client ? group.filter((row) => !row.pause?.archived && row.state !== "deleted" && !reported.has(row.envId)) : [];
+        const confirmed = client ? await this.#confirmGone(client, missing) : new Map<string, Pick<Status, "state">>();
         await Promise.all(
           group.map(async (row) => {
             // Per row only the notes: they depend on the environment's own spec (a disk wiped on pause).
             const levels = row.state === "deleted" ? [] : this.#rowLevels(row, offered);
             // An archived environment is not on its provider any more; what the broker knows is all there is.
             if (row.pause?.archived) return statuses.set(row.envId, this.#toEnvironment(row, { state: "paused" }, levels));
-            // Missing from the list is not gone: a provider may list partially (a host that did not answer).
-            // Only its own status saying not_found makes it deleted; any other failure keeps the last known state.
-            const listed = reported.get(row.envId);
-            const missing = !listed && items && client && row.state !== "deleted" ? await this.#confirmGone(client, row) : undefined;
-            const status = this.#archiving(row, listed ?? missing);
+            const status = this.#archiving(row, reported.get(row.envId) ?? confirmed.get(row.envId));
             if (status) await this.#observe(row, status.state);
             statuses.set(row.envId, this.#toEnvironment(row, status ?? { state: row.state }, levels));
           }),
@@ -898,14 +904,46 @@ export class Broker {
   }
 
   /** An environment its provider's list left out: what its own status says, `deleted` only for not_found, else unknown. */
-  async #confirmGone(client: Awaited<ReturnType<Providers["forEnv"]>>, row: EnvRow): Promise<Pick<Status, "state"> | undefined> {
-    try {
-      return await client.call("status", { envId: row.envId });
-    } catch (error) {
-      if (error instanceof HangarError && error.code === "not_found") return { state: "deleted" };
-      this.logger.warn("A provider's list left out an environment and its status did not answer; it shows its last known state", { env_id: row.envId, error });
-      return undefined;
+  async #confirmGone(client: Awaited<ReturnType<Providers["forEnv"]>>, rows: EnvRow[]): Promise<Map<string, Pick<Status, "state">>> {
+    const out = new Map<string, Pick<Status, "state">>();
+    const now = this.#now();
+    // One whose status just failed is not asked again for a while: a list never waits on the same blip twice.
+    const due = rows.filter((row) => (this.#goneUnknownUntil.get(row.envId) ?? 0) <= now);
+    let failed = 0;
+    let lastError: unknown;
+    let next = 0;
+    // One budget for the whole list, not one per environment: past it, the rest keep their last state.
+    const deadline = performance.now() + GONE_TIMEOUT_MS;
+    const worker = async () => {
+      while (next < due.length && performance.now() < deadline) {
+        const row = due[next++]!;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const left = Math.max(0, deadline - performance.now());
+          const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new HangarError("backend_unavailable", `status did not answer within ${GONE_TIMEOUT_MS / 1000} s`)), left)));
+          out.set(row.envId, await Promise.race([client.call("status", { envId: row.envId }), timeout]));
+          this.#goneUnknownUntil.delete(row.envId);
+        } catch (error) {
+          if (error instanceof HangarError && error.code === "not_found") {
+            out.set(row.envId, { state: "deleted" });
+            continue;
+          }
+          failed++;
+          lastError = error;
+          this.#goneUnknownUntil.set(row.envId, this.#now() + GONE_RETRY_MS);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(GONE_CONCURRENCY, due.length) }, worker));
+    // Those the budget ran out before: as unknown as a failed one, so the next list does not wait on them either.
+    for (const row of due.slice(next)) {
+      failed++;
+      this.#goneUnknownUntil.set(row.envId, this.#now() + GONE_RETRY_MS);
     }
+    if (failed) this.logger.warn("A provider's list left out environments whose status did not answer; they show their last known state", { count: failed, error: lastError });
+    return out;
   }
 
   /** Every environment `list` shows the caller, page by page. */
