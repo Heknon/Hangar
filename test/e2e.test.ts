@@ -181,4 +181,64 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     expect(hangar("delete", env.envId).code).toBe(0);
     expect(hangar("status", env.envId).code).not.toBe(0);
   }, 10 * 60_000);
+
+  type Created = { envId: string; state: string; runtimes: { name: string }[]; running?: { name: string; healthy: boolean }[] };
+  type Report = { components?: { name: string; source: string }[] };
+  const report = (envId: string): Report => JSON.parse(spawnSync("docker", ["exec", `${PREFIX}-${envId}`, "cat", "/run/hangar/bootstrap.json"], { encoding: "utf8" }).stdout) as Report;
+  const endpoints = (envId: string) => hangarJson<{ endpoints: { runtime: string; url: string; token: string }[] }>("connect", envId).endpoints;
+  const names = (list: { name: string }[] | undefined) => (list ?? []).map((r) => r.name);
+
+  it.skipIf(!useRealBundle)("starts an environment with control alone: healthy, nothing to connect to, nothing but python and uv", async () => {
+    expect(hangar("login", brokerUrl, "--token", TOKEN).code).toBe(0);
+    const env = hangarJson<Created>("create", "--runtime", "control", "--wait");
+    expect(env.state).toBe("ready");
+    expect(names(env.runtimes)).toEqual(["control"]);
+    expect(hangarJson<Created>("status", env.envId).running).toEqual([{ name: "control", kind: "ws", healthy: true }]);
+    expect(endpoints(env.envId)).toEqual([]);
+    expect(names(report(env.envId).components)).toEqual(["python", "uv"]);
+    // The control runtime runs as the environment's user, not root.
+    const uid = spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/ha", "ngar control"], { encoding: "utf8" }).stdout.trim();
+    expect(uid).toBe(spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "id", "-u", "dev"], { encoding: "utf8" }).stdout.trim());
+    expect(hangar("delete", env.envId).code).toBe(0);
+  }, 5 * 60_000);
+
+  it.skipIf(!useRealBundle)("runs the agent CLIs by default, and T3 Code and VS Code only when chosen", async () => {
+    expect(hangar("login", brokerUrl, "--token", TOKEN).code).toBe(0);
+    const plain = hangarJson<Created>("create", "--wait");
+    expect(names(plain.runtimes)).toEqual(["control", "agents"]);
+    expect(names(report(plain.envId).components)).toEqual(["node", "claude-code", "codex", "opencode", "python", "uv"]);
+    // What no chosen runtime needs is hidden from the container: T3 Code's and code-server's directories are empty.
+    const listed = spawnSync("docker", ["exec", `${PREFIX}-${plain.envId}`, "sh", "-c", "ls -A /opt/hangar/components/t3 /opt/hangar/components/code-server 2>/dev/null | grep -v : | grep -c . || true"], { encoding: "utf8" }).stdout.trim();
+    expect(listed).toBe("0");
+    expect(endpoints(plain.envId)).toEqual([]);
+    expect(hangar("delete", plain.envId).code).toBe(0);
+
+    if (existsSync(join(BUNDLE, "components/t3/t3"))) {
+      const t3 = hangarJson<Created>("create", "--runtime", "t3-server", "--wait");
+      expect(names(t3.runtimes)).toEqual(["control", "t3-server"]);
+      expect(hangarJson<Created>("status", t3.envId).running).toEqual([
+        { name: "control", kind: "ws", healthy: true },
+        { name: "agents", kind: "none", healthy: true },
+        { name: "t3-server", kind: "ws", healthy: true },
+      ]);
+      expect(endpoints(t3.envId).map((e) => e.runtime)).toEqual(["t3-server"]);
+      expect(hangar("delete", t3.envId).code).toBe(0);
+    } else console.warn("this bundle has no T3 Code: the t3-server part is not run");
+
+    if (existsSync(join(BUNDLE, "components/code-server/bin/code-server"))) {
+      const code = hangarJson<Created>("create", "--runtime", "code-server", "--wait");
+      expect(names(code.runtimes)).toEqual(["control", "code-server"]);
+      expect(names(report(code.envId).components)).toEqual(["python", "uv", "code-server"]);
+      const listed = endpoints(code.envId);
+      expect(listed.map((e) => e.runtime)).toEqual(["code-server"]);
+      const { url, token } = listed[0]!;
+      expect(url).toContain(`/e/${code.envId}/code-server/`);
+      const base = url.replace(/^ws/, "http");
+      const health = await fetch(`${base}healthz`, { headers: { "x-hangar-token": token } });
+      expect(health.status).toBe(200);
+      const page = await fetch(`${base}?folder=/workspace`, { headers: { "x-hangar-token": token } });
+      expect([page.status, (await page.text()).includes("vscode")]).toEqual([200, true]);
+      expect(hangar("delete", code.envId).code).toBe(0);
+    } else console.warn("this bundle has no code-server (build it with --code-server): the code-server part is not run");
+  }, 10 * 60_000);
 });
