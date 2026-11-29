@@ -249,6 +249,10 @@ export const ARCHIVE: PauseDescriptor = {
 const ARCHIVE_WAIT_MS = 3 * 60_000;
 /** How soon the reaper looks again at a pause step that is due while the environment is still pausing. */
 const ESCALATION_RETRY_MS = 60_000;
+/** How long a start (a resume, recovery's restart) holds its environment at most; a start that died lets go then. */
+const START_LEASE_MS = 5 * 60_000;
+/** How long an archive keeps trying a delete its provider keeps failing before it keeps the disk instead. */
+const ARCHIVE_DELETE_GIVE_UP_MS = 15 * 60_000;
 
 /** The Hangar API as a service: HTTP handlers, the CLI and MCP tools all call these methods. */
 export class Broker {
@@ -834,27 +838,32 @@ export class Broker {
           throw new HangarError("quota_exceeded", `user ${row.owner} already has ${used.running} running environments`);
         }
       }
-      // Take the environment first, so an archive cannot delete it under this resume; while one is deleting
-      // it, wait for that to finish (it then resumes from the snapshot).
-      if (!(await this.store.beginResume(envId))) throw new HangarError("conflict", `environment ${row.name} is being archived; resume it again in a moment`, { retryable: true });
-      const provider = await this.providers.forEnv(row);
-      // A running environment keeps its inputs (start is a no-op there), so its credential must keep working.
-      const live = await provider.call("status", { envId }).then((s) => s.state, () => row.state);
-      const since = new Date(this.#now()).toISOString();
-      const { state } = await provider.call("resume", await this.#startRequest(row, !ACTIVE.has(live))).catch(async (error: unknown) => {
-        // Not resumed after all: as it was, so a waiting archive or pause step goes on.
-        if (row.desiredState !== "running") await this.store.setDesired(envId, row.desiredState);
-        throw error;
-      });
-      if (!ACTIVE.has(live)) await this.store.awaitReady(envId, "resume", since);
-      await this.store.setState(envId, state);
-      await this.store.setDesired(envId, "running");
-      await this.store.setRecovery(envId, undefined);
-      // Resuming cancels an archive still waiting for its snapshot, and any escalation.
-      await this.store.setPause(envId, undefined, undefined);
-      await this.store.touch([envId], new Date(this.#now()).toISOString());
-      const resumed = (await this.store.getEnv(envId))!;
-      return this.#toEnvironment(resumed, { state }, await this.#pauseLevels(resumed));
+      // Take the environment first, so an archive cannot delete it under this resume and recovery does not
+      // start it a second time; while an archive is deleting it, or another start runs, come back shortly.
+      const at = this.#now();
+      if (!(await this.store.beginStart(envId, new Date(at).toISOString(), new Date(at + START_LEASE_MS).toISOString()))) {
+        throw new HangarError("conflict", `environment ${row.name} is being started or archived; resume it again in a moment`, { retryable: true });
+      }
+      // Whatever fails from here on leaves the row as it was (still paused, its archive still waiting): only
+      // the lease, which goes either way, was written.
+      try {
+        const provider = await this.providers.forEnv(row);
+        // A running environment keeps its inputs (start is a no-op there), so its credential must keep working.
+        const live = await provider.call("status", { envId }).then((s) => s.state, () => row.state);
+        const since = new Date(this.#now()).toISOString();
+        const { state } = await provider.call("resume", await this.#startRequest(row, !ACTIVE.has(live)));
+        if (!ACTIVE.has(live)) await this.store.awaitReady(envId, "resume", since);
+        await this.store.setState(envId, state);
+        await this.store.setDesired(envId, "running");
+        await this.store.setRecovery(envId, undefined);
+        // Resuming cancels an archive still waiting for its snapshot, and any escalation.
+        await this.store.setPause(envId, undefined, undefined);
+        await this.store.touch([envId], new Date(this.#now()).toISOString());
+        const resumed = (await this.store.getEnv(envId))!;
+        return this.#toEnvironment(resumed, { state }, await this.#pauseLevels(resumed));
+      } finally {
+        await this.store.endStart(envId);
+      }
     });
   }
 
@@ -948,8 +957,9 @@ export class Broker {
       if (level.level === "archive") return;
       throw new HangarError("conflict", `environment ${row.envId} is archived; resume it first`);
     }
-    // An archive already waiting for its snapshot: asking again changes nothing, its clock included.
-    if (row.pause?.archive && level.level === "archive") return;
+    // An archive already waiting for its snapshot: asking again changes nothing, its clock included. One left
+    // over on an environment wanted running (a resume that failed half way) is no archive: a new one starts.
+    if (row.pause?.archive && level.level === "archive" && row.desiredState === "paused") return;
     const since = new Date(this.#now()).toISOString();
     const { default: _, ...descriptor } = level;
     const provider = await this.providers.forEnv(row);
@@ -1018,29 +1028,43 @@ export class Broker {
       if (snapshot && (reported.state === "paused" || reported.state === "deleted")) {
         if (!(await current())) return;
         snapshotId = snapshot.id;
-        if (!(await this.store.updateArchive(row.envId, until, { ...record, archive: { ...record.archive, snapshot: snapshotId } }, new Date(this.#now()).toISOString()))) return;
+        if (!(await this.store.updateArchive(row.envId, until, { ...record, archive: { ...record.archive, snapshot: snapshotId } }, new Date(this.#now()).toISOString(), new Date(this.#now()).toISOString()))) return;
       } else {
         if (this.#now() <= Date.parse(record.archive.until)) return;
         if (!(await current())) return;
         // No snapshot arrived: keep the disk at the level that actually ran rather than lose the work.
         const why = { severity: "warning" as const, text: "Archiving did not finish: no snapshot arrived, so the disk was kept." };
         const under = record.archive.under;
-        if (!(await this.store.updateArchive(row.envId, until, { ...under, notes: [...under.notes, why], step: record.step }, undefined))) return;
+        if (!(await this.store.updateArchive(row.envId, until, { ...under, notes: [...under.notes, why], step: record.step }, undefined, new Date(this.#now()).toISOString()))) return;
         this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "archive", envId: row.envId, specHash: row.specHash, result: "no_snapshot" });
         return;
       }
     }
-    // Take the environment for the delete: a resume that got there first wins, and one that comes after
-    // waits (beginResume) until the archive is written, so it is never deleted under a resume.
-    const holding: PauseRecord = { ...record, archive: { ...record.archive, snapshot: snapshotId, deleting: true } };
-    if (!(await this.store.updateArchive(row.envId, until, holding, new Date(this.#now()).toISOString()))) return;
+    // Take the environment for the delete: a start that got there first wins, and one that comes after waits
+    // (beginStart) until the archive is written, so it is never deleted under a resume.
+    const nowIso = new Date(this.#now()).toISOString();
+    const deletingSince = record.archive.deletingSince ?? nowIso;
+    const holding: PauseRecord = { ...record, archive: { ...record.archive, snapshot: snapshotId, deleting: true, deletingSince } };
+    if (!(await this.store.updateArchive(row.envId, until, holding, nowIso, nowIso))) return;
     const shared = row.spec.customizations.hangar.volume?.scope;
-    await provider.call("delete", { envId: row.envId, ...(shared && shared !== "environment" ? { keepDisk: true } : {}) }).catch((error: unknown) => {
-      if (!(error instanceof HangarError && error.code === "not_found")) throw error;
-    });
+    try {
+      await provider.call("delete", { envId: row.envId, ...(shared && shared !== "environment" ? { keepDisk: true } : {}) }).catch((error: unknown) => {
+        if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+      });
+    } catch (error) {
+      if (this.#now() - Date.parse(deletingSince) < ARCHIVE_DELETE_GIVE_UP_MS) throw error;
+      // Its provider has failed this delete for a long while: keep the disk at the level that ran instead,
+      // so the environment can be resumed rather than wait on a delete that does not come.
+      const why = { severity: "warning" as const, text: "Archiving did not finish: the provider kept failing to delete the disk, so it was kept." };
+      const under = record.archive.under;
+      await this.store.updateArchive(row.envId, until, { ...under, notes: [...under.notes, why], step: record.step }, undefined, new Date(this.#now()).toISOString());
+      this.logger.warn("Archiving gave up deleting an environment's disk; it stays paused with its disk", { env_id: row.envId, error });
+      this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "archive", envId: row.envId, specHash: row.specHash, result: "delete_failed" });
+      return;
+    }
     await this.store.setEnvToken(row.envId, undefined);
     const { archive: _, ...rest } = record;
-    if (!(await this.store.updateArchive(row.envId, until, { ...rest, archived: { snapshot: snapshotId } }, undefined, "paused"))) return;
+    if (!(await this.store.updateArchive(row.envId, until, { ...rest, archived: { snapshot: snapshotId } }, undefined, new Date(this.#now()).toISOString(), "paused"))) return;
     this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "archive", envId: row.envId, specHash: row.specHash, result: "ok" });
   }
 
@@ -1600,6 +1624,8 @@ export class Broker {
         continue;
       }
 
+      // A user's resume (or another replica's restart) running now: it is that start's to finish.
+      if (!(await this.store.beginStart(row.envId, at, new Date(now + START_LEASE_MS).toISOString()))) continue;
       const attempted: RecoveryRecord = { attempts: [...record.attempts, at], maxAttempts, startedAt, lastProblem: problem, lastAttemptAt: at };
       await this.store.setRecovery(row.envId, attempted);
       try {
@@ -1608,6 +1634,8 @@ export class Broker {
         if (reported.state !== "paused") await provider.call("pause", { envId: row.envId });
         const { state } = await provider.call("resume", await this.#startRequest(row));
         await this.store.setState(row.envId, state);
+        // Running again: no pause record (an archive or step left over) applies to it any more.
+        if (row.pause) await this.store.setPause(row.envId, undefined, undefined);
         restarted.push(row.envId);
         this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "restarted" });
         this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: "ok", problem: problem.code });
@@ -1616,6 +1644,8 @@ export class Broker {
         this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "failed" });
         this.logger.warn("Recovery could not restart an environment; it tries again at the next attempt", { env_id: row.envId, error });
         this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: code, problem: problem.code });
+      } finally {
+        await this.store.endStart(row.envId);
       }
     }
     return restarted;

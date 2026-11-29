@@ -271,6 +271,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   ],
   // 13: whether a create read the repo's own devcontainer file, so a resume from a snapshot does the same.
   [`alter table environments add column use_repo_config boolean not null default true`],
+  // 14: a start in progress (a user's resume, recovery's restart) holds the row until then, so two never run
+  // at once and an archive never deletes under one.
+  [`alter table environments add column starting_until timestamptz`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

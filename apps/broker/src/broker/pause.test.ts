@@ -15,7 +15,7 @@ afterEach(async () => {
   running = [];
 });
 
-async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, unknown>; readyAfterMs?: number; fail?: { verb: string; times: number; code?: "backend_unavailable" }; logger?: ReturnType<typeof capturingLogger> } = {}) {
+async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, unknown>; readyAfterMs?: number; fail?: { verb: string; times: number; code?: "backend_unavailable"; before?: boolean }; logger?: ReturnType<typeof capturingLogger> } = {}) {
   const dataDir = tempDir();
   let now = Date.parse("2026-11-01T10:00:00Z");
   const memory = memoryProvider({ readyAfterMs: options.readyAfterMs ?? 0, now: () => now });
@@ -25,6 +25,11 @@ async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, 
   const flaky: typeof inner = {
     description: inner.description,
     call: async (verb, request) => {
+      // `before`: the provider refuses without acting; otherwise it acts and the answer is lost.
+      if (options.fail?.before && options.fail.verb === verb && failures > 0) {
+        failures--;
+        throw new HangarError("backend_unavailable", `${verb} failed`);
+      }
       const out = await inner.call(verb, request);
       if (options.fail?.verb === verb && failures > 0) {
         failures--;
@@ -307,4 +312,100 @@ describe("pause levels", () => {
     expect([during?.status, during?.body.error?.code, during?.body.error?.retryable]).toEqual([409, "conflict", true]);
     expect((await store.getEnv(other.envId))!.pause).toMatchObject({ level: "archive", archived: {} });
   });
+
+  it("a resume that fails half way leaves the archive as it was: the reaper, recovery and a new archive all work", async () => {
+    const t = await setup();
+    const env = await t.create();
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    // The provider lookup fails once, after the resume has taken the environment.
+    const providers = t.broker.providers;
+    const forEnv = providers.forEnv.bind(providers);
+    const store = t.broker.store;
+    const beginStart = store.beginStart.bind(store);
+    let armed = false;
+    let failOnce = true;
+    store.beginStart = async (...args) => {
+      const took = await beginStart(...args);
+      armed = took;
+      return took;
+    };
+    providers.forEnv = async (row) => {
+      if (armed && failOnce) {
+        failOnce = false;
+        throw new HangarError("backend_unavailable", "provider lookup failed");
+      }
+      return forEnv(row);
+    };
+    expect((await t.alice("POST", `/v1/environments/${env.envId}:resume`, {})).status).toBe(503);
+    expect(failOnce).toBe(false);
+    const after = (await t.broker.store.getEnv(env.envId))!;
+    expect([after.desiredState, after.pause?.archive !== undefined]).toEqual(["paused", true]);
+    // Recovery leaves it alone, and the archive finishes once its snapshot is in.
+    expect(await t.broker.recover()).toEqual([]);
+    await t.snapshot(env.envId);
+    await t.broker.reap();
+    expect((await t.broker.store.getEnv(env.envId))!.pause).toMatchObject({ level: "archive", archived: {} });
+  });
+
+  it("archives anew an environment whose old archive record outlived a resume", async () => {
+    const t = await setup();
+    const env = await t.create();
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    // As a resume that failed half way before this fix left it: wanted running, the archive record still there.
+    await t.broker.store.setDesired(env.envId, "running");
+    await t.broker.recover();
+    expect((await t.broker.store.getEnv(env.envId))!.pause).toBeUndefined();
+    await t.broker.store.setPause(env.envId, { ...(await t.broker.store.getEnv(env.envId))!.pause, level: "archive", label: "Archive", billing: "storage", survives: "snapshot", resumeSeconds: { typical: 120 }, notes: [], since: "2026-11-01T09:00:00.000Z", archive: { until: "2026-11-01T09:03:00.000Z", under: { level: "stop", label: "Stop", billing: "none", survives: "disk", resumeSeconds: { typical: 1 }, notes: [], since: "2026-11-01T09:00:00.000Z" } } } as never, undefined);
+    const pauses = t.calls("pause").length;
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    expect(t.calls("pause").length).toBe(pauses + 1);
+    expect((await t.broker.store.getEnv(env.envId))!.pause?.archive?.until).not.toBe("2026-11-01T09:03:00.000Z");
+  });
+
+  it("never starts an environment twice: recovery leaves a user's resume to finish, and a resume waits for recovery's", async () => {
+    const t = await setup();
+    // An environment that stopped on its own (wanted running): recovery restarts it.
+    const env = await t.create();
+    await t.memory.pause({ envId: env.envId } as never);
+    const call = t.provider.call;
+    let recovered: string[] | undefined;
+    t.provider.call = async (verb, request) => {
+      if (verb === "resume" && recovered === undefined) recovered = await t.broker.recover();
+      return call(verb, request);
+    };
+    expect((await t.alice("POST", `/v1/environments/${env.envId}:resume`, {})).status).toBe(202);
+    expect(recovered).toEqual([]);
+    expect(t.calls("resume")).toHaveLength(1);
+
+    // The other way round: recovery's restart is running when the user asks.
+    const other = await t.create();
+    await t.memory.pause({ envId: other.envId } as never);
+    let asked: { status: number; body: { error?: { code: string; retryable: boolean } } } | undefined;
+    t.provider.call = async (verb, request) => {
+      if (verb === "resume" && !asked) asked = await t.alice("POST", `/v1/environments/${other.envId}:resume`, {});
+      return call(verb, request);
+    };
+    expect(await t.broker.recover()).toEqual([other.envId]);
+    expect([asked?.status, asked?.body.error?.code, asked?.body.error?.retryable]).toEqual([409, "conflict", true]);
+    expect(t.calls("resume").filter((c) => (c.request as { envId: string }).envId === other.envId)).toHaveLength(1);
+  });
+
+  it("keeps the disk when the provider keeps failing the archive's delete, and lets a resume through", async () => {
+    const logger = capturingLogger("hangar-broker");
+    const t = await setup({ fail: { verb: "delete", times: 1000, before: true }, logger });
+    const env = await t.create();
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    await t.snapshot(env.envId);
+    await t.broker.reap();
+    expect((await t.broker.store.getEnv(env.envId))!.pause!.archive).toMatchObject({ deleting: true });
+    expect((await t.alice("POST", `/v1/environments/${env.envId}:resume`, {})).status).toBe(409);
+    t.advance(16 * 60_000);
+    await t.broker.reap();
+    const kept = (await t.broker.store.getEnv(env.envId))!.pause!;
+    expect(kept).toMatchObject({ level: "stop", notes: [{ severity: "warning", text: expect.stringContaining("kept failing to delete") }] });
+    expect(kept.archive).toBeUndefined();
+    expect(logger.text()).toContain("Archiving gave up deleting");
+    expect((await t.alice("POST", `/v1/environments/${env.envId}:resume`, {})).status).toBe(202);
+  });
 });
+

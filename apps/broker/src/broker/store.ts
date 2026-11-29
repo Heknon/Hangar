@@ -132,8 +132,11 @@ export type DesiredState = "running" | "paused" | "deleted";
 export type PauseRecord = PauseState & {
   step?: number | undefined;
   /** `under`: the level it paused at on the way (kept if no snapshot comes); `snapshot`: the one it keeps, once in. */
-  /** `deleting` while the archive holds the environment for its delete: a resume then waits (`beginResume`). */
-  archive?: { until: string; under: PauseState; snapshot?: string | undefined; deleting?: boolean | undefined } | undefined;
+  /**
+   * `deleting` while the archive holds the environment for its delete (since `deletingSince`): a start then
+   * waits (`beginStart`).
+   */
+  archive?: { until: string; under: PauseState; snapshot?: string | undefined; deleting?: boolean | undefined; deletingSince?: string | undefined } | undefined;
   archived?: { snapshot: string } | undefined;
 };
 
@@ -641,25 +644,34 @@ export class Store {
    * the environment: a compare-and-set, so a resume landing between a check and this write wins. `state`
    * also sets the row's state. False when the archive is no longer there to write.
    */
-  async updateArchive(envId: string, until: string, pause: PauseRecord, escalateAt: string | undefined, state?: State): Promise<boolean> {
+  async updateArchive(envId: string, until: string, pause: PauseRecord, escalateAt: string | undefined, now: string, state?: State): Promise<boolean> {
     const result = await this.db.query(
-      `update environments set pause = $3, escalate_at = $4${state ? ", state = $5" : ""}
-       where env_id = $1 and desired_state = 'paused' and pause->'archive'->>'until' = $2 returning env_id`,
-      [envId, until, jsonb(pause), escalateAt ?? null, ...(state ? [state] : [])],
+      `update environments set pause = $3, escalate_at = $4${state ? ", state = $6" : ""}
+       where env_id = $1 and desired_state = 'paused' and pause->'archive'->>'until' = $2
+         and (starting_until is null or starting_until <= $5::timestamptz) returning env_id`,
+      [envId, until, jsonb(pause), escalateAt ?? null, now, ...(state ? [state] : [])],
     );
     return result.rows.length > 0;
   }
 
   /**
-   * A resume takes the environment (desired running), unless an archive holds it for its delete right
-   * now; then false, and the caller asks again shortly. Together with `updateArchive` exactly one wins.
+   * A start (a user's resume, recovery's restart) takes the environment until `until`, unless another start
+   * holds it or an archive is deleting it; then false. An archive writes nothing while a start holds it
+   * (`updateArchive`), so exactly one of them goes on. A start that dies leaves a lease that runs out.
    */
-  async beginResume(envId: string): Promise<boolean> {
+  async beginStart(envId: string, now: string, until: string): Promise<boolean> {
     const result = await this.db.query(
-      "update environments set desired_state = 'running' where env_id = $1 and coalesce(pause->'archive'->>'deleting', 'false') <> 'true' returning env_id",
-      [envId],
+      `update environments set starting_until = $3 where env_id = $1
+         and (starting_until is null or starting_until <= $2::timestamptz)
+         and coalesce(pause->'archive'->>'deleting', 'false') <> 'true' returning env_id`,
+      [envId, now, until],
     );
     return result.rows.length > 0;
+  }
+
+  /** The start is over, whether it worked or not. */
+  async endStart(envId: string): Promise<void> {
+    await this.db.query("update environments set starting_until = null where env_id = $1", [envId]);
   }
 
   /** Paused environments whose next pause step, or archive, is due. */
