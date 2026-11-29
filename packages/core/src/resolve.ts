@@ -41,7 +41,7 @@ export const DEFAULT_LOCKED = ["secrets", "network"] as const;
 /** Per-user overrides may only touch these paths. */
 const USER_ALLOWED = ["customizations.hangar.mcp", "customizations.hangar.skills", INSTRUCTIONS, "remoteEnv"];
 
-const HANGAR_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "lifecycle", "mcp", "skills", "forges", "packages", "instructions", "storage", "state", "tools"]);
+const HANGAR_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "arch", "capacity", "region", "lifecycle", "mcp", "skills", "forges", "packages", "instructions", "storage", "state", "tools"]);
 
 /** `network` → `customizations.hangar.network`; `hostRequirements` stays top-level. */
 export function expandLockPath(path: string): string {
@@ -69,9 +69,20 @@ function mergeValue(path: string, base: unknown, next: unknown, layerIndex: numb
         out[key] = value;
       }
     }
+    if (path === "customizations.hangar.lifecycle") lifecycleShorthand(out, next);
     return out;
   }
   return next;
+}
+
+/**
+ * `idleTimeout` is shorthand for the first pause step: a later layer's `idleTimeout` moves an earlier
+ * layer's first step, and a later layer's `pause` replaces an earlier layer's `idleTimeout`.
+ */
+function lifecycleShorthand(out: Record<string, unknown>, next: Record<string, unknown>): void {
+  const steps = Array.isArray(out.pause) ? (out.pause as Record<string, unknown>[]) : undefined;
+  if (typeof next.idleTimeout === "string" && next.pause === undefined && steps?.length) out.pause = [{ ...steps[0], idle: next.idleTimeout }, ...steps.slice(1)];
+  if (next.pause !== undefined && next.idleTimeout === undefined) delete out.idleTimeout;
 }
 
 type HookMap = Record<string, string | string[]>;

@@ -245,6 +245,38 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   ],
   // A create or start waiting to be seen ready, for hangar_environment_ready_seconds: { since, start }.
   [`alter table environments add column ready_wait jsonb`],
+  // Pause replaces stop as the user's verb: paused, pausing, and snapshots taken as an environment pauses.
+  [
+    `alter table environments drop constraint environments_desired_state_check`,
+    `update environments set desired_state = 'paused' where desired_state = 'stopped'`,
+    `alter table environments add constraint environments_desired_state_check check (desired_state in ('running', 'paused', 'deleted'))`,
+    `update environments set state = 'paused' where state = 'stopped'`,
+    `update environments set state = 'pausing' where state = 'stopping'`,
+    `update snapshots set reason = 'pause' where reason = 'stop'`,
+  ],
+  // Pause levels: the level a paused environment is at, and when the reaper next looks at it (an escalation, or an archive finishing).
+  [
+    `alter table environments add column pause jsonb, add column escalate_at timestamptz`,
+    `create index environments_escalate_at on environments (escalate_at) where state <> 'deleted' and escalate_at is not null`,
+  ],
+  // Names: unique per owner among environments that are not deleted; deleted ones keep theirs, for resume by name.
+  [
+    `alter table environments add column name text`,
+    `update environments set name = 'environment-' || left(md5(env_id), 8)`,
+    `alter table environments alter column name set not null`,
+    // Names it had before a rename: a provider told an earlier one may still repeat it, so telemetry keeps it out too.
+    `alter table environments add column former_names jsonb not null default '[]'::jsonb`,
+    `create unique index environments_owner_name on environments (owner, name) where state <> 'deleted'`,
+    `create index environments_owner_name_deleted on environments (owner, name, deleted_at desc) where state = 'deleted'`,
+  ],
+  // 13: whether a create read the repo's own devcontainer file, so a resume from a snapshot does the same.
+  [`alter table environments add column use_repo_config boolean not null default true`],
+  // 14: a start in progress (a user's resume, recovery's restart) holds the row until then, so two never run
+  // at once and an archive never deletes under one.
+  [`alter table environments add column starting_until timestamptz`],
+  // 15: that lease becomes every lifecycle change's (pause, resume, archive, escalation, ttl, recovery,
+  // delete, recreate), held by one token at a time.
+  [`alter table environments rename column starting_until to lease_until`, `alter table environments add column lease_token text`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

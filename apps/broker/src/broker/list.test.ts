@@ -81,11 +81,11 @@ describe("environment list", () => {
     const python = await t.create(alice, { template: "python", labels: { repo: "payments/billing", team: "core" } });
     const plain = await t.create(alice, { labels: { repo: "web/site", team: "core" } });
     const stopped = await t.create(alice);
-    await t.broker.stop(alice, stopped);
+    await t.broker.pause(alice, stopped);
     await t.broker.list(alice);
 
-    expect(t.ids(await t.broker.list(alice, { state: "stopped" }))).toEqual([stopped]);
-    expect(t.ids(await t.broker.list(alice, { state: "ready,stopped" }))).toEqual([stopped, plain, python]);
+    expect(t.ids(await t.broker.list(alice, { state: "paused" }))).toEqual([stopped]);
+    expect(t.ids(await t.broker.list(alice, { state: "ready,paused" }))).toEqual([stopped, plain, python]);
     expect(t.ids(await t.broker.list(alice, { template: "python" }))).toEqual([python]);
     expect(t.ids(await t.broker.list(alice, { provider: "local" }))).toHaveLength(3);
     expect(t.ids(await t.broker.list(alice, { provider: "elsewhere" }))).toEqual([]);
@@ -213,7 +213,7 @@ describe("reaper and recovery candidates", () => {
     const soon = await t.create(alice, lifecycle("1h"));
     const later = await t.create(alice, lifecycle("1d"));
     const stopped = await t.create(alice, lifecycle("1h", "7d"));
-    await t.broker.stop(alice, stopped);
+    await t.broker.pause(alice, stopped);
     const statusFor = () => t.provider.calls.filter((c) => c.verb === "status").map((c) => (c.request as { envId: string }).envId);
 
     t.clock.now += 2 * 3_600_000;

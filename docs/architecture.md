@@ -156,7 +156,7 @@ A ready report with any runtime `healthy: false` (one crash-looping after it fir
 `ready` with `phase: "degraded"` and a message naming the runtimes and their last log line: the state
 stays `ready` so connect keeps working for the healthy ones. Providers read the report while ready too.
 
-**Busy signal.** The idle reaper must not stop an environment while an agent works for a user who has
+**Busy signal.** The idle reaper must not pause an environment while an agent works for a user who has
 closed their laptop. Init creates `/run/hangar/activity/` (owned by `remoteUser`) and gives every
 runtime `HANGAR_ACTIVITY_FILE=/run/hangar/activity/<runtime>`. A runtime doing work on a user's behalf
 touches that file at least every 60 s; init stats the directory every 30 s and records the newest
@@ -164,8 +164,8 @@ mtime as `activeAt` in bootstrap.json. Providers report `lastActiveAt` as the la
 start and `activeAt`. Runtimes that never touch the file count only client traffic, as before.
 
 **Persistence.** `workspaceFolder` and the user's home directory live on the environment's disk,
-which survives a stop unless the spec sets `lifecycle.persistent: false` (then the disk is wiped on
-stop). Persistence is the default because an idle stop must not destroy the workspace or a harness's
+which survives a pause unless the spec sets `lifecycle.persistent: false` (then the disk is wiped on
+pause). Persistence is the default because an idle pause must not destroy the workspace or a harness's
 state in the home directory (T3 Code's thread database, for one); `/run/hangar` is always fresh.
 
 ## Connect, the gateway and tokens
@@ -211,22 +211,85 @@ continues after the client leaves).
 **Gateway verdicts.** Responses the gateway writes itself carry `X-Hangar-Gateway` (exposed to browser
 clients through `Access-Control-Expose-Headers`): `token-rejected` on a 401 for a missing, expired,
 tampered or mismatched token, and `upstream-unavailable` on a 502 when the runtime's port does not
-answer (typically a stopped environment). A client that sees the first connects again for a fresh
-token; the second, starts the environment and connects again (a restart can change the upstream, so
+answer (typically a paused environment). A client that sees the first connects again for a fresh
+token; the second, resumes the environment and connects again (a restart can change the upstream, so
 old tokens never revive). A response without the header came from the app.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
 
 ## Lifecycle, problems and recovery
 
-`lifecycle.idleTimeout` stops an environment and `lifecycle.ttl` deletes it and its disk; both run
-from the last activity, so `idleTimeout: 2h, ttl: 14d` means "stopped 2 h after you leave, deleted 14
+`lifecycle.idleTimeout` pauses an environment and `lifecycle.ttl` deletes it and its disk; both run
+from the last activity, so `idleTimeout: 2h, ttl: 14d` means "paused 2 h after you leave, deleted 14
 days after you last used it", and `ttl` must be the longer. There is no cap from creation. Activity is
-the later of the broker's own record (gateway traffic, connect, start) and the provider's
+the later of the broker's own record (gateway traffic, connect, resume) and the provider's
 `lastActiveAt` (the busy signal). The reaper therefore asks the provider's `status` for each candidate
 before acting, persists the newer time, and skips the environment when the provider does not answer:
-it never stops or deletes on missing information. Policy can default and cap both durations; the
+it never pauses or deletes on missing information. Policy can default and cap both durations; the
 resolved spec shows the effective values.
+
+**Pause levels.** Each provider describes the levels it can pause at in `capabilities.pause`: the level
+(`suspend`, `stop`, `park`), a label and notes in its own words, what it bills (`none`, `storage`,
+`compute`), what survives (`memory`, `disk`) and a typical resume time. memory, docker, ssh, kubernetes
+and devpod have `stop`. The broker adds `archive` when snapshots are on, and every environment lists its
+levels in `pauseLevels`, with a warning on the ones that keep a disk when the spec sets
+`persistent: false`; clients build the pause menu from that alone. `POST …:pause` takes `{ level }`;
+without one the broker takes policy's `lifecycle.defaultPauseLevel`, then the provider's default, then the
+cheapest level that keeps memory or the disk (by billing, then hourly cost). `archive` is never picked
+unless asked for or set by policy. A paused environment's `pause` is the descriptor it paused at, with
+`since`; the broker keeps it, so it is the same whatever the provider reports.
+
+**Archive.** The environment pauses at its provider's level (the one the usual choice picks, recorded as
+the archive's `under`), which takes the usual pause snapshot; the environment shows `pausing` (phase
+`archiving`) until that snapshot is in, then the broker records the snapshot's id, deletes its compute and
+disk on the provider (a shared storage volume stays) and revokes its credential. A delete whose answer is
+lost is asked again on the next reaper pass, and a provider that no longer has the environment counts as
+done; until the record says archived, an environment gone from its provider is the archive in progress
+(shown pausing, phase `archiving`), never a deletion, whoever looks. The archive records
+`archive.deleting` before it asks for the delete: a resume until the archive has finished is a retryable
+`conflict`. A delete its provider keeps failing for 15 minutes ends the archive: the disk is kept at the
+level that ran, with a warning note, a log line, the snapshot's id (a resume whose disk turns out gone
+restores it; every later pause record carries it on) and the next lifecycle step scheduled again. Recovery clears any pause record when it
+restarts an environment, and asking to archive is a no-op only for an archive still wanted paused. The
+row stays `paused` at `archive`, nothing asks the provider about it any more, and connect
+refuses it. Asking to archive again while one waits changes nothing. Without a snapshot within three
+minutes (`ARCHIVE_WAIT_MS`) the disk is kept instead: the environment stays paused at the level that ran
+with a note saying archiving did not finish, unless it was resumed meanwhile. Resume creates it again
+under its own envId (create's `envId`, which every provider honours and conformance checks) on a fresh
+disk that restores the snapshot; a provider still deleting the last one's pod or disk waits for them, then
+refuses with a retryable `conflict`, and never adopts them. A bundle older than the broker uploads its
+pause snapshot with reason `stop`; the broker takes it as `pause`.
+
+**The lifecycle lease.** One rule keeps lifecycle changes from interleaving: every change to an
+environment's lifecycle (a user's pause, resume and delete, recreate, an archive step, the reaper's
+escalation, idle pause and ttl delete, recovery's restart) holds the environment's lease while it reads
+the row and acts on it. The lease is taken in one conditional update, only while free or expired
+(`lease_until`, `lease_token`, migration 15), by a random token, and the row as it is then comes back:
+the holder decides from current state, never from what it read before. It lasts two minutes and is
+renewed every third of that while the work runs, up to a 40-minute deadline (the longest chain of
+provider calls a holder makes, recovery's status, pause and resume at the CLI client's 10 minutes each),
+so a slow provider call keeps it and a holder that stops renewing is dead: its lease runs out and the
+next one takes it. Released only by its token, so a dead holder's late release lets go of nothing, and
+every lifecycle write made under the lease is fenced by it (`and lease_token = …`, the lease travelling
+with the work): a holder that lost its lease writes nothing, and stops with a retryable 409 `conflict`,
+as it does before a provider call once renewal found another holder or the deadline passed. Lease times
+are the database's `now()`, never one broker's clock against another's. A user's request that cannot get
+the lease is a retryable 409 `conflict`; background work leaves the environment for its next pass, and
+the reaper audits and counts only what it did. What a look at the provider saw (a GET, the list, an event
+stream) is written only if it still applies: the row is in the state the look read, no other change holds
+the lease, and a deletion never lands on an archive in progress or done.
+
+**Escalation.** `lifecycle.pause` lists steps: the first pauses `idle` after the last activity, each later
+one goes deeper `after` that long in the previous step, at `level` when the provider offers it (else the
+usual choice): `[{ idle: 2h }, { after: 3d, level: archive }]`. `idleTimeout` is shorthand for the first
+step's `idle`, in a layer and in policy (`defaultIdleTimeout` for `defaultPause`): a later layer's steps
+replace an earlier `idleTimeout`, a later `idleTimeout` moves the first step, and the resolved spec has
+both, equal. A user's own pause counts as the first step, so later steps still apply. The reaper takes a
+due step from `escalate_at`, `pausing` counting as paused (it asks the provider's status first, since
+nothing else may be looking); a step it cannot take while the environment is still pausing is tried again
+a minute later, the pause keeping its own `since`; one that failed or is otherwise not paused drops the
+step, with a warning. `ttl` still deletes, archived environments
+included. The list computes each row's levels from its own spec.
 
 Unhealthy environments carry two things. `problem` is provider-neutral and stable: a code from a fixed
 list, one human line, and whether retrying plausibly helps. `diagnostics` is the provider's evidence
@@ -252,17 +315,17 @@ Harnesses should branch on `problem.code`, never on messages or diagnostics. The
 | `unknown` | nothing more specific applies | no (one restart is tried) |
 
 **Recovery.** The broker records what the user asked for (`desiredState`: running after create and
-start, stopped after stop or an idle stop, deleted). Every 15 s it checks environments meant to run;
-one that reports `failed`, `stopped`, or `degraded` for over 90 s is restarted (stop then start, with
+resume, paused after a pause or an idle pause, deleted). Every 15 s it checks environments meant to run;
+one that reports `failed`, `paused`, or `degraded` for over 90 s is restarted (pause then resume, with
 secrets re-resolved), at 0 s, 30 s, 2 min and 10 min after it was first seen down. Retryable problems
 get four attempts, `out_of_memory`, `environment_crashed` and `unknown` at least one, and deterministic
 ones (`bootstrap_failed`, `image_unavailable`, `admission_denied`, `quota_exceeded`, `out_of_disk`)
 none: the next attempt would fail the same way. Fifteen minutes of healthy `ready` resets the count;
 after the last attempt the environment shows `failed` with "gave up". `recovery` on the environment
 shows the attempt, and `problem` the cause, while it comes back. Restarts are not user activity, the
-reaper leaves an environment alone mid-recovery, and an environment the user stopped is never
+reaper leaves an environment alone mid-recovery, and an environment the user paused is never
 recovered. Recovery lives in the broker rather than in providers because only the broker knows intent. A restart
-is a provider `stop` then `start`; the kubernetes provider's `start` waits for the old pod to be gone
+is a provider `pause` then `resume`; the kubernetes provider's `resume` waits for the old pod to be gone
 before creating the new one, so the new pod mounts the disk alone and reads fresh inputs.
 
 ## The kubernetes provider
@@ -274,8 +337,8 @@ it needs, and the broker's provider test checks each one with an access review.
 
 | Object | Name | Lives |
 | --- | --- | --- |
-| Secret (the **anchor**) | `hangar-<envId>-inputs` | create → delete. Holds inputs.json, the identity, and annotations naming the environment's pod and disk and its desired state (`running`/`stopped`). |
-| Pod | `hangar-<envId>`, or a claimed warm pod's own name | start → stop. A bare pod: stop deletes it, start creates a new one. |
+| Secret (the **anchor**) | `hangar-<envId>-inputs` | create → delete. Holds inputs.json, the identity, and annotations naming the environment's pod and disk and its desired state (`running`/`paused`). |
+| Pod | `hangar-<envId>`, or a claimed warm pod's own name | resume → pause. A bare pod: pause deletes it, resume creates a new one. |
 | PersistentVolumeClaim | `<pod>-disk` | create → delete, unless `persistent: false` (then an emptyDir). `keepDisk` detaches it instead of deleting it. |
 | NetworkPolicy | `hangar-<envId>` | create → delete. Default deny: DNS, the broker, the network profile, and the gateway in. |
 | Service | `hangar-<envId>` | first connect → delete. |
@@ -291,8 +354,63 @@ per template and pod shape, each with its own disk when the template is persiste
 NetworkPolicy. A create claims the oldest ready one by relabelling the pod and its disk, a patch that
 carries the pod's `resourceVersion` so two creates cannot win the same pod; the environment's own
 NetworkPolicy is written first, so the pod is never unselected. Inputs reach a claimed pod through
-`exec`. A miss (no ready pod) falls back to a cold pod, and every create tops the pool up. A stopped
-warm environment restarts as an ordinary pod on the same disk.
+`exec`. A miss (no ready pod) falls back to a cold pod, and every create tops the pool up. A paused
+warm environment resumes as an ordinary pod on the same disk.
+
+## The environment contract
+
+An environment is the same on every provider (next.md section 19); a provider may do less, never
+differently, and says what it cannot do before anything is created.
+
+**Placement.** A spec asks for `customizations.hangar.arch` (`amd64`, `arm64`), `capacity` (`on-demand`,
+`spot`, `spot-with-fallback`) and `region`: portable (`eu`, `us`, `asia`, narrowed as `eu-de`, `us-east`) or a
+provider's own location name, which works only there. Each provider describes what it can give in
+`capabilities.placement` (regions, architectures, capacity) and `maxResources`; core's `unmetFields` compares a
+spec with them and gives each field it cannot meet with a reason. The broker refuses such a create with
+`unsupported_field` before asking the provider, every provider refuses it again itself (`refuseUnmet`), and
+status reports `placement`: the region it picked (`eu` is met by `eu-de`), the architecture and the capacity
+(`spot-with-fallback` is met by on-demand). docker takes its region from config and its architecture from
+the daemon (`info`: `{{.Architecture}}` for docker, `{{.Host.Arch}}` for podman, mapped from x86_64 and
+aarch64; an answer it cannot use is retried after 30 s); ssh offers every answering host's placement
+together and puts a new environment on the least full host that meets its spec; kubernetes from config
+(`region`, `architectures`), and pins the pod with a `kubernetes.io/arch` node selector to the architecture
+status reports (the spec's, or the cluster's only one); devpod and memory promise neither unless told.
+The spec check (`/v1/specs:check`) says only "could not reach this provider" when a provider cannot answer
+for its capabilities, and logs its error, which can name the operator's hosts. Fields Hangar does not know are still the
+provider's to take or refuse at create.
+
+**Checking first.** `POST /v1/specs:check` resolves what a create would (template, repo, spec, runtimes,
+overrides, policy) and answers for one provider (`provider`) or every provider the caller can use: `ok`, what
+it cannot meet and why, and where it would place it; a region that is not portable gets a note. Nothing is
+created. `hangar spec --provider/--portable` (phase 2c) prints it. The builder's preview reports the same
+reasons. `GET /v1/providers` carries each provider's `placement` (regions, architectures) from its cached
+capabilities, so a form can say where it runs before any check. A provider that takes longer than 1.5 s
+is listed with what it last said and not waited for again for 30 s; its late answer is kept.
+
+**Inside.** create and resume carry `context` (the environment's name and the Hangar URL it can reach);
+providers add the region they picked and write it to inputs.json. Bootstrap gives hooks, runtimes and login
+shells `HANGAR_ENV_ID`, `HANGAR_ENV_NAME`, `HANGAR_OWNER`, `HANGAR_URL`, `HANGAR_REGION` (empty when the
+provider names none) and `TZ=UTC` unless the spec or the image's own `ENV TZ` sets `TZ`; nothing names the
+provider. They go over the spec's env layers: `TZ` is the only one a template may choose. Login shells read
+them from `/etc/profile.d/hangar.sh` when init is root, else from `/run/hangar/profile.sh`, which the user's
+`~/.profile` (and bash's `~/.bash_profile` or `~/.bash_login` when there) includes; every value is
+single-quoted and a key sh cannot export is left out. Without root and without a passwd entry for its uid
+(a platform-assigned uid), init takes the uid, `$HOME` (or `/tmp`) and the spec's `remoteUser` as the name.
+`HANGAR_NETWORKS` comes with environment networks (phase 4b). A rename reaches `HANGAR_ENV_NAME` at the next
+resume; a resume keeps every context field it is not given (docker keeps the create's in a container label,
+since `/run/hangar` is a tmpfs; kubernetes merges into its inputs Secret). A provider that wraps another (ssh over docker) tells the environment its
+own envId, the one gateway tokens name. User and paths: `remoteUser` (uid 1000 when bootstrap creates it),
+home `/home/<user>`, the workspace at `workspaceFolder`, all writable and the same after a pause.
+
+**Conformance.** `runContractConformance` checks it on one provider: it refuses an architecture, capacity and
+region it cannot meet, before create and leaving nothing behind; it reports where it placed what it can; and
+where the test can run a command inside, a `postStartCommand` records what user code sees (user, uid, home,
+working directory, writability, the variables) and every item is compared, the variables also against a
+login shell started as the user from an empty environment and against the echo runtime's
+`/proc/<pid>/environ`, after create and again after a pause and resume, with `uname -m` against the
+reported architecture. `pnpm check` runs it on memory (from
+outside), docker and ssh with the real bundle; the k3s real-cluster test runs it on kubernetes, as root and
+restricted (uid 1000 with no passwd entry).
 
 ## Storage volumes
 
@@ -327,8 +445,8 @@ manifest's `state` (t3-server: `~/.t3`), the session directories of the spec's a
 committed onto HEAD through a temporary index (the user's index, branches and refs are untouched), plus
 every commit not on a remote. Links and devices are skipped; an archive over `maxSize` is not taken.
 
-**When.** On every stop: init stops the runtimes first, so their state is at rest, then uploads within
-20 s (providers allow 40 s to stop when snapshots are on). And every `interval` while the environment
+**When.** On every pause: init stops the runtimes first, so their state is at rest, then uploads within
+20 s (providers allow 40 s to pause when snapshots are on). And every `interval` while the environment
 saw activity since the last one, so a crash loses little and idle environments cost nothing.
 
 **Where.** The bundle uploads with the environment's own credential (`PUT /v1/environment/snapshot`),
@@ -340,7 +458,7 @@ The reaper deletes snapshots older than `retention` of environments that no long
 environment leaves its credential able to do one thing, upload the snapshot taken as it shuts down; it
 reads no forge tokens.
 
-**Resume.** `POST /v1/environments/{id}:resume` starts a stopped environment. For a deleted one it
+**Resume.** `POST /v1/environments/{id}:resume` brings a paused environment back. For a deleted one it
 creates a new environment with the same template, repo, runtimes, labels and provider, restoring the
 newest snapshot (or `{ "snapshot": "<id>" }`); the request is idempotent. `restoreFrom` on create does
 the same for any of the user's snapshots. Bootstrap's `restore` step runs on a fresh disk only, after
@@ -369,7 +487,7 @@ same rules: within limits immediately, beyond them for an approver, for exactly 
 `duration` up front gets long work approved before it starts.
 
 **Lifetime.** A zone follows its environment: deleting the environment releases its zones first, and an
-environment that is no longer meant to run (stopped by the user or the idle reaper) releases them,
+environment that is no longer meant to run (paused by the user or the idle reaper) releases them,
 except zones `touch`ed to outlive it for an unattended job. `maxLifetime` is a checkpoint, not a
 kill: `agentResponse` before it the zone enters `checkpoint` and the agent must `extend` (granted
 within `maxLifetime` from creation, otherwise sent to an approver on the approver's clock,
@@ -579,6 +697,50 @@ Endpoints on a user cluster are cluster-internal service addresses, so the gatew
 them must be able to reach that cluster's services (typically a gateway running inside it).
 Egress for each policy network profile on user clusters comes from `userProviders.networkProfiles`.
 
+## Environment names
+
+The envId stays the canonical key: provider calls, the gateway's hosts and tokens, share links and the
+audit trail all use it. A name is how people address an environment. It is unique per owner among
+environments that are not deleted (a partial unique index on `(owner, name)`), 1 to 39 lowercase letters,
+digits and single hyphens, and never starts with `env-` (nor `snap-` or `z-`, the snapshot and zone ids), so
+it cannot be taken for an envId; every envId a provider gives starts with `env-`, and the broker refuses
+(and deletes) one that does not. Provider and template names refuse the same prefixes; ones stored before
+that rule are still accepted (a template update does not check the name it keeps; a copy without a name
+drops every id prefix, or is called `copy` if nothing valid is left), and registered as personal explicitly (`addPersonal(…, { idShaped })`)
+wherever they are known to be names. A create without one gets a generated name (`brisk-otter`, then with a
+short suffix once several are taken), picked again when another create takes it first, so every client
+shows one; the migration gave existing environments `environment-<hash>`. Without a broker (the CLI's
+direct mode) an environment's name is its envId, and it is told so.
+
+Every route that takes `{id}` resolves it in this order: an envId the caller may see; the caller's live
+environment of that name; `owner/name` (its slash percent-encoded), the owner's live environment, if it
+is shared with the caller or the caller is an admin; and for `resume` only, the caller's newest deleted
+environment of that name that has a snapshot. Deleting an environment frees its name; resuming a deleted
+one gives the new environment the old name when no live one has it, reads the repo's own config only if
+the deleted one's create did (`use_repo_config`, migration 13; rows from before it count as `true`, and a
+recreate copies it), and can be done again once the resumed one is deleted
+too (a retry returns the live one); `:recreate` takes a name too (the caller's newest recently deleted
+environment of it). A repo that cannot be read is said in one sentence with what to do next (no such
+ref, no repository, a sign-in Hangar lacks, an unreachable server), with the request path of the field,
+and never with a credential from the URL. A repo URL carrying one (any user name outside ssh, a password,
+or a `private_token`, `access_token` or `token` parameter) is refused with `repo.url`, wherever the resolved
+spec got it (the request, a template, the user's overrides), at create and in the spec check: the token
+belongs in a repo credential. One stored before that is never shown (environments and their spec strip
+it), and resumes and recreates without it; an ssh URL keeps its user name (`ssh://git@…`), which is who to
+log in as, not a secret. `PATCH /v1/environments/{id}` with
+`{ name }` renames (the owner or an admin only); an event stream resolves the name once, so it follows its
+environment through a rename. Names are personal data in telemetry: they arrive in request bodies and
+paths, both scoped by the request (each part of `owner/name` too), a create scopes the name it gives
+(generated ones included) and the labels, and a provider call carries its row's name, its former names
+(`former_names`, which a rename appends to, since a provider may still say the old one) and a user
+provider's own name in the call's scope. Names are scrubbed as whole tokens at any length (`addEnvironmentNames`), in
+their own case (they are lowercase: the name `api` leaves "API error" alone), also right after an encoded
+slash (`alice%2Fml`); a name of four characters or more is personal too, and that goes in any case.
+Request paths never register route words, or Hangar's ids where a route puts one, as names. The matchers are built once per
+change, when something is next scrubbed, so a call over hundreds of environments stays linear. A log
+line's `msg` is a fixed sentence and is never searched for names. Logs and spans name environments by
+`env_id` only.
+
 ## Templates and the public catalog
 
 A bare template name means the caller's own template, then a shared one of that name; `author/name`
@@ -678,7 +840,7 @@ otherwise the SDK is not even loaded and spans cost nothing. W3C context is alwa
 | Client to broker, client to gateway | `traceparent` header; a client's `tracestate` is dropped at the edge, never exported or passed on |
 | Broker to a CLI provider | `TRACEPARENT` env var (never inherited from the broker's own env) |
 | Broker to an HTTP provider (`--serve`) | headers |
-| Provider to the environment | `telemetry` in create and start, written to inputs.json with the provider's own span as the parent |
+| Provider to the environment | `telemetry` in create and resume, written to inputs.json with the provider's own span as the parent |
 | Gateway to the app | `traceparent` header (the gateway's span) |
 
 Spans: every API request (with a request id, also returned as `x-request-id`), each Postgres query and
@@ -699,7 +861,7 @@ fails at startup. The broker: `hangar_http_request_duration_seconds` (route, met
 `hangar_provider_request_duration_seconds` (provider, verb, code), `hangar_environments` and `hangar_zones`
 (counted in Postgres every 30 s, untraced, one refresh at a time, on the probe pool described under Health, so
 a scrape never waits on the database; every replica reports the same totals, so take the max),
-`hangar_environment_ready_seconds` (from just before the provider's create or start, recorded in the
+`hangar_environment_ready_seconds` (from just before the provider's create or resume, recorded in the
 environment's row, until first seen ready, by whichever replica sees it; a wait not seen within an hour
 records nothing, and the reaper clears it),
 `hangar_recovery_attempts_total` (problem, result), `hangar_reaper_actions_total`, `hangar_snapshot_size_bytes`,

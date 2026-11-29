@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { HangarError } from "@hangar/protocol";
+import { Arch, HangarError, Region } from "@hangar/protocol";
 
 export const DockerConfig = z.strictObject({
   /** Prefix for containers, volumes and built images, so several providers can share a daemon. */
@@ -28,6 +28,10 @@ export const DockerConfig = z.strictObject({
   pullTimeoutMs: z.number().int().positive().default(15 * 60_000),
   /** Long-lived (HTTP) providers provision in the background so create returns at once. */
   background: z.boolean().default(false),
+  /** Where the docker host is, as a portable region (`eu-de`): environments asking for another region are refused. */
+  region: Region.optional(),
+  /** The host's architecture; detected from the daemon when unset. */
+  arch: Arch.optional(),
 });
 export type DockerConfig = z.output<typeof DockerConfig>;
 export type DockerConfigInput = z.input<typeof DockerConfig>;
@@ -70,6 +74,7 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
       "pull-policy": { type: "string" },
       "build-root": { type: "string" },
       "allow-run-args": { type: "string" },
+      region: { type: "string" },
       serve: { type: "string" },
       host: { type: "string" },
       token: { type: "string" },
@@ -87,6 +92,7 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     pullPolicy: pick(values["pull-policy"], "HANGAR_DOCKER_PULL_POLICY"),
     buildRoot: pick(values["build-root"], "HANGAR_DOCKER_BUILD_ROOT"),
     allowRunArgs: list(pick(values["allow-run-args"], "HANGAR_DOCKER_ALLOW_RUN_ARGS")),
+    region: pick(values.region, "HANGAR_DOCKER_REGION"),
     background: serve !== undefined,
   });
   return {

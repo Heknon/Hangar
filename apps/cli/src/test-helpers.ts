@@ -93,5 +93,5 @@ export const sendError = (res: ServerResponse, status: number, code: string, mes
 
 export function environment(envId: string, overrides: Partial<Environment> = {}): Environment {
   const at = new Date().toISOString();
-  return { envId, owner: "alice", state: "pending", createdAt: at, lastActiveAt: at, specHash: "sha256:abc", labels: {}, runtimes: [], provider: "docker", ...overrides };
+  return { envId, name: envId, owner: "alice", state: "pending", createdAt: at, lastActiveAt: at, specHash: "sha256:abc", labels: {}, runtimes: [], provider: "docker", pauseLevels: [], ...overrides };
 }

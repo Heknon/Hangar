@@ -62,10 +62,10 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", { timeo
     expect(docker("exec", name, "stat", "-c", "%a", "/run/hangar/secrets/inputs")).toBe("400");
 
     docker("exec", name, "sh", "-c", "echo persisted > /workspace/file.txt && echo home > /root/file.txt");
-    await client.call("stop", { envId });
-    expect((await client.call("status", { envId })).state).toBe("stopped");
-    await expect(client.call("start", { envId })).rejects.toMatchObject({ code: "invalid_spec" });
-    await client.call("start", { envId, secrets: { "llm-key": "sk-e2e-never-in-labels" } });
+    await client.call("pause", { envId });
+    expect((await client.call("status", { envId })).state).toBe("paused");
+    await expect(client.call("resume", { envId })).rejects.toMatchObject({ code: "invalid_spec" });
+    await client.call("resume", { envId, secrets: { "llm-key": "sk-e2e-never-in-labels" } });
     await waitForState(client, envId, ["ready"], { timeoutMs: 30_000 });
     expect(docker("exec", name, "cat", "/workspace/file.txt", "/root/file.txt")).toBe("persisted\nhome");
     expect(docker("exec", name, "ls", "/run/hangar")).not.toContain("file.txt");

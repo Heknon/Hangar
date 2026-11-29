@@ -8,7 +8,7 @@ const DURATION = /^\d+[smhd]$/;
 
 type WithLifecycle = Environment & { spec?: { customizations?: { hangar?: { lifecycle?: { idleTimeout?: string; ttl?: string } } } } };
 
-/** "Stops in 1 hour" / "Deleted in 13 days if unused", counted from the last activity. */
+/** "Pauses in 1 hour" / "Deleted in 13 days if unused", counted from the last activity. */
 export function lifecycleDeadlines(env: WithLifecycle, now: number): { stops?: string; deleted?: string } {
   const lifecycle = env.spec?.customizations?.hangar?.lifecycle;
   const last = Date.parse(env.lastActiveAt);
@@ -16,7 +16,7 @@ export function lifecycleDeadlines(env: WithLifecycle, now: number): { stops?: s
   const stopAt = ACTIVE.has(env.state) ? at(lifecycle?.idleTimeout) : undefined;
   const deleteAt = at(lifecycle?.ttl);
   const when = (iso: string) => (Date.parse(iso) <= now ? "soon" : relativeTime(iso, now));
-  return { ...(stopAt ? { stops: `Stops ${when(stopAt)} if idle` } : {}), ...(deleteAt ? { deleted: `Deleted ${when(deleteAt)} if unused` } : {}) };
+  return { ...(stopAt ? { stops: `Pauses ${when(stopAt)} if idle` } : {}), ...(deleteAt ? { deleted: `Deleted ${when(deleteAt)} if unused` } : {}) };
 }
 
 /** A warning badge for degraded runtimes and the provider-neutral problem code. */

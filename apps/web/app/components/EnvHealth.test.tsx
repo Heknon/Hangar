@@ -6,6 +6,7 @@ import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "./EnvHeal
 const NOW = Date.parse("2026-06-01T12:00:00Z");
 const env: Environment = {
   envId: "env-1",
+  name: "my-app",
   owner: "alice",
   state: "ready",
   createdAt: "2026-06-01T10:00:00Z",
@@ -14,6 +15,7 @@ const env: Environment = {
   labels: {},
   runtimes: [],
   provider: "k8s",
+  pauseLevels: [],
 };
 const evicted = { code: "out_of_disk" as const, message: "Ran out of disk", retryable: false, since: env.createdAt, detail: "Evicted: low on ephemeral-storage" };
 
@@ -56,8 +58,8 @@ describe("environment health", () => {
   it("says when an environment stops and is deleted, from its last activity", () => {
     const spec = { customizations: { hangar: { lifecycle: { idleTimeout: "2h", ttl: "14d" } } } };
     const deadlines = lifecycleDeadlines({ ...env, spec }, NOW);
-    expect(deadlines.stops).toMatch(/^Stops in 1 hour if idle$/);
+    expect(deadlines.stops).toMatch(/^Pauses in 1 hour if idle$/);
     expect(deadlines.deleted).toMatch(/^Deleted in (2 weeks|14 days) if unused$/);
-    expect(lifecycleDeadlines({ ...env, state: "stopped", spec }, NOW).stops).toBeUndefined();
+    expect(lifecycleDeadlines({ ...env, state: "paused", spec }, NOW).stops).toBeUndefined();
   });
 });

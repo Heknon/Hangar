@@ -8,16 +8,20 @@ import {
   REQUIRED_FIELDS,
   RuntimeManifest,
   SECRET_REF,
+  type Arch,
+  type Capabilities,
   type Diagnostics,
   type ParsedRequest,
+  type PauseDescriptor,
+  type Placement,
   type Problem,
   type RuntimeRequest,
   type Spec,
   type State,
   type Status,
 } from "@hangar/protocol";
-import { neededComponents, parseSize } from "@hangar/core";
-import { bootstrapProblem, boundDiagnostics, defineProvider, inputsTelemetry, latest, problem, readyStatus, refuseSharedVolume, type Provider } from "@hangar/provider-kit";
+import { neededComponents, parseSize, placementFor } from "@hangar/core";
+import { bootstrapProblem, boundDiagnostics, defineProvider, inputsContext, inputsTelemetry, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
 import { composeZoneHandlers } from "./zones.ts";
@@ -36,6 +40,9 @@ export const LABEL = {
   createdAt: "dev.hangar.created-at",
   spec: "dev.hangar.spec",
   endpoints: "dev.hangar.endpoints",
+  placement: "dev.hangar.placement",
+  /** The create's context (name, URL): a resume that is not given one keeps it, since /run/hangar is a tmpfs. */
+  context: "dev.hangar.context",
 } as const;
 
 const DEFAULT_MANIFESTS: Record<string, { kind: "ws" | "ssh"; port: number }> = {
@@ -53,9 +60,24 @@ const IGNORED_FIELDS = ["$schema", "portsAttributes", "otherPortsAttributes", "s
 
 const ENV_ID = /^env-[a-z0-9]{1,32}$/;
 
+/** Docker's one pause level: the container stops, its volumes stay. */
+export const DOCKER_PAUSE: PauseDescriptor[] = [
+  {
+    level: "stop",
+    default: true,
+    label: "Stop",
+    billing: "none",
+    survives: "disk",
+    resumeSeconds: { typical: 5 },
+    notes: [{ severity: "info", text: "The container stops. Its workspace and home volumes stay on the Docker host." }],
+  },
+];
+
 type Published = { runtime: string; kind: "ws" | "ssh"; port: number };
 
 export interface Inspect {
+  /** The container's id; fakes may leave it out. */
+  Id?: string;
   Name: string;
   Created: string;
   State: { Status: string; ExitCode: number; OOMKilled?: boolean; Error?: string; StartedAt: string; FinishedAt: string };
@@ -75,7 +97,26 @@ export interface DockerProviderOptions {
   name?: string;
   /** Defaults to JSON lines on stderr as `hangar-provider-docker`. */
   logger?: Logger;
+  /**
+   * The envId the environment is known by outside this backend, when a provider wraps it (ssh puts the host
+   * in its ids): what HANGAR_ENV_ID and inputs.json say, so the environment sees the id its gateway tokens name.
+   */
+  publicId?: (envId: string) => string;
+  /** The clock for caching what the daemon could not say (tests). */
+  now?: () => number;
 }
+
+/** How long an architecture the daemon could not report stays unknown before it is asked again. */
+export const ARCH_RETRY_MS = 30_000;
+
+/** The machine names daemons report, as the contract's architectures. */
+const ARCH_NAMES: Record<string, Arch> = { amd64: "amd64", x86_64: "amd64", arm64: "arm64", aarch64: "arm64" };
+
+/**
+ * How to ask the CLI for its host's architecture: `info`, whose field differs. Podman's `version` has no
+ * Server.Arch, and docker's `info` reports the kernel's machine name (x86_64, aarch64).
+ */
+export const archQuery = (bin: string): string[] => ["info", "--format", /podman/.test(posix.basename(bin)) ? "{{.Host.Arch}}" : "{{.Architecture}}"];
 
 export const containerName = (prefix: string, envId: string) => `${prefix}-${envId}`;
 export const volumeNames = (prefix: string, envId: string) => ({ workspace: `${prefix}-${envId}-workspace`, home: `${prefix}-${envId}-home` });
@@ -218,12 +259,17 @@ export function createArgs(input: {
   labels: Record<string, string>;
   runtimes: RuntimeRequest[];
   createdAt: string;
+  placement?: Placement | undefined;
+  /** The create's context, kept for resumes that are not given one. */
+  context?: { name?: string | undefined; url?: string | undefined } | undefined;
   image: string;
   bundle: string[];
   /** Component directories the bundle has, from `ensureBundle`. */
   bundleComponents: string[];
   network: string | undefined;
   published: Published[];
+  /** HANGAR_ENV_ID; defaults to envId. */
+  publicId?: string | undefined;
   config: DockerConfig;
 }): string[] {
   const { envId, spec, config } = input;
@@ -238,6 +284,8 @@ export function createArgs(input: {
     [LABEL.createdAt]: input.createdAt,
     [LABEL.spec]: JSON.stringify(spec),
     [LABEL.endpoints]: JSON.stringify(input.published.filter((p) => p.kind === "ws").map(({ runtime, port }) => ({ runtime, port }))),
+    [LABEL.placement]: JSON.stringify(input.placement ?? {}),
+    ...(input.context ? { [LABEL.context]: JSON.stringify(input.context) } : {}),
   };
   const caps = [...BASE_CAPS, ...(input.runtimes.some((r) => r.name === "sshd") ? SSHD_CAPS : [])];
   const env = Object.entries(spec.containerEnv ?? {}).filter(
@@ -262,7 +310,7 @@ export function createArgs(input: {
     "-v", `${workspace}:${workspaceOf(spec)}`,
     ...(homeOf(spec) === workspaceOf(spec) ? [] : ["-v", `${home}:${homeOf(spec)}`]),
     "-e", "HANGAR_HOME=/opt/hangar",
-    "-e", `HANGAR_ENV_ID=${envId}`,
+    "-e", `HANGAR_ENV_ID=${input.publicId ?? envId}`,
     ...env.flatMap(([k, v]) => ["-e", `${k}=${v}`]),
     ...(spec.hostRequirements?.cpus ? ["--cpus", String(spec.hostRequirements.cpus)] : []),
     ...(spec.hostRequirements?.memory ? ["--memory", String(Math.floor(parseSize(spec.hostRequirements.memory)))] : []),
@@ -320,12 +368,12 @@ export function mapState(info: Inspect, report: unknown, logTail: string | undef
     case "restarting":
       return { state: "bootstrapping", phase: "init" };
     case "paused":
-      return { state: "stopped", message: "container is paused" };
+      return { state: "paused", message: "container is paused" };
     case "removing":
-      return { state: "stopping" };
+      return { state: "pausing" };
     case "exited":
       // hangar-init exits 0 on SIGTERM; 143/137 are SIGTERM/SIGKILL from `docker stop`.
-      if (!s.OOMKilled && [0, 137, 143].includes(s.ExitCode)) return { state: "stopped" };
+      if (!s.OOMKilled && [0, 137, 143].includes(s.ExitCode)) return { state: "paused" };
       return {
         state: "failed",
         message: `container exited with code ${s.ExitCode}${s.OOMKilled ? " (out of memory)" : ""}${s.Error ? `: ${s.Error}` : ""}${logTail ? `\n${logTail}` : ""}`,
@@ -413,6 +461,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       specHash: labels[LABEL.specHash] ?? "",
       labels: (parseJson(labels[LABEL.labels] ?? "{}") ?? {}) as Record<string, string>,
       runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[],
+      ...(labels[LABEL.placement] ? { placement: (parseJson(labels[LABEL.placement] ?? "{}") ?? {}) as Placement } : {}),
     };
   };
 
@@ -506,16 +555,20 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
   const writeInputs = async (
     envId: string,
-    info: { owner: string; spec: Spec; runtimes: RuntimeRequest[] },
+    info: { owner: string; spec: Spec; runtimes: RuntimeRequest[]; placement?: Placement | undefined },
     secrets: Record<string, string>,
-    assertion: ParsedRequest<"start">["assertion"],
-    git: ParsedRequest<"start">["git"],
-    hangar: ParsedRequest<"start">["hangar"],
-    telemetry: ParsedRequest<"start">["telemetry"],
+    assertion: ParsedRequest<"resume">["assertion"],
+    git: ParsedRequest<"resume">["git"],
+    hangar: ParsedRequest<"resume">["hangar"],
+    telemetry: ParsedRequest<"resume">["telemetry"],
+    context: ParsedRequest<"resume">["context"],
+    /** The container to write into: its id when the caller holds one, else by name. */
+    target = containerName(config.namePrefix, envId),
   ) => {
     const trace = inputsTelemetry(telemetry);
+    const about = inputsContext(context, info.placement);
     const inputs = {
-      envId,
+      envId: options.publicId?.(envId) ?? envId,
       owner: info.owner,
       spec: { ...info.spec, workspaceFolder: workspaceOf(info.spec) },
       runtimes: info.runtimes,
@@ -524,9 +577,10 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       ...(git ? { git } : {}),
       ...(hangar ? { hangar } : {}),
       ...(trace ? { telemetry: trace } : {}),
+      ...(about ? { context: about } : {}),
     };
     await must("writing inputs.json", [
-      "exec", "-i", containerName(config.namePrefix, envId), "sh", "-c",
+      "exec", "-i", target, "sh", "-c",
       "umask 077; cat > /run/hangar/.inputs.json.tmp && mv /run/hangar/.inputs.json.tmp /run/hangar/inputs.json",
     ], { stdin: JSON.stringify(inputs), timeoutMs: 30_000 });
   };
@@ -540,7 +594,12 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     if (v.code !== 0 && !isNoSuch(v)) throw runError("docker volume rm", v);
   };
 
-  const provision = async (request: ParsedRequest<"create">, envId: string, createdAt: string, phase: (p: string) => void) => {
+  /**
+   * Make the container, start it and give it its inputs. Returns the id of the container it made (none
+   * when one of the name already existed), and works on that id after `docker create`: a create cancelled
+   * meanwhile, whose envId a new create took, must not start or fill the new one's container.
+   */
+  const provision = async (request: ParsedRequest<"create">, envId: string, createdAt: string, placement: Placement, phase: (p: string) => void): Promise<string | undefined> => {
     const { spec } = request;
     phase("image");
     const image = await resolveImage(spec, request.specHash);
@@ -551,15 +610,53 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     checkNetwork(spec, request.runtimes, config, (name) => published.find((entry) => entry.runtime === name)?.kind);
     const network = await ensureNetwork(spec.customizations?.hangar?.network);
     phase("container");
-    const argv = createArgs({ ...request, envId, createdAt, image, bundle, bundleComponents, network, published, config });
+    const argv = createArgs({ ...request, envId, publicId: options.publicId?.(envId), createdAt, placement, image, bundle, bundleComponents, network, published, config });
     const created = await run(argv);
     if (created.code !== 0) {
-      if (isConflict(created)) return;
+      if (isConflict(created)) return undefined;
       throw runError("docker create", created);
     }
-    await must("docker start", ["start", containerName(config.namePrefix, envId)]);
+    const id = created.stdout.trim().split("\n").at(-1) || containerName(config.namePrefix, envId);
+    await must("docker start", ["start", id]);
     phase("inputs");
-    await writeInputs(envId, request, request.secrets, request.assertion, request.git, request.hangar, request.telemetry);
+    await writeInputs(envId, { ...request, placement }, request.secrets, request.assertion, request.git, request.hangar, request.telemetry, request.context, id);
+    return id;
+  };
+
+  /**
+   * After a cancelled background create: remove the container it made, by id, and its volumes only while no
+   * container holds the envId's name (a create that reused the envId meanwhile owns them now).
+   */
+  const removeCancelled = async (envId: string, id: string | undefined, keepDisk: boolean) => {
+    if (id) {
+      const r = await run(["rm", "-f", id]);
+      if (r.code !== 0 && !isNoSuch(r)) throw runError("docker rm", r);
+    }
+    if (keepDisk || (await find(envId))) return;
+    const { workspace, home } = volumeNames(config.namePrefix, envId);
+    const v = await run(["volume", "rm", "-f", workspace, home]);
+    if (v.code !== 0 && !isNoSuch(v)) throw runError("docker volume rm", v);
+  };
+
+  /**
+   * The daemon's architecture, asked once. When it cannot say (down, an answer that is no architecture),
+   * it is unknown for ARCH_RETRY_MS and then asked again, so a capabilities call does not wait on it each time.
+   */
+  const clock = options.now ?? Date.now;
+  let hostArch: { value: Promise<Arch | undefined>; until: number } | undefined;
+  const archOf = (): Promise<Arch | undefined> => {
+    if (config.arch) return Promise.resolve(config.arch);
+    if (hostArch && clock() < hostArch.until) return hostArch.value;
+    const asked: { value: Promise<Arch | undefined>; until: number } = { value: Promise.resolve(undefined), until: Infinity };
+    asked.value = run(archQuery(config.bin), { timeoutMs: 15_000 })
+      .catch(() => ({ code: 1, stdout: "", stderr: "" }))
+      .then((r) => {
+        const arch = r.code === 0 ? ARCH_NAMES[r.stdout.trim().toLowerCase()] : undefined;
+        if (!arch) asked.until = clock() + ARCH_RETRY_MS;
+        return arch;
+      });
+    hostArch = asked;
+    return asked.value;
   };
 
   const supportedFields = [
@@ -569,23 +666,35 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     ...(config.allowRunArgs.length ? ["runArgs"] : []),
   ];
 
-  return defineProvider(options.name ?? "docker", {
-    capabilities: () => ({
+  const capabilities = async (): Promise<Capabilities> => {
+    const arch = await archOf();
+    return {
       provider: { name: options.name ?? "docker", version: "0.1.0" },
       protocols: ["hangar/1"],
       supportedFields,
       connectKinds: ["ws"],
-      maxResources: {},
+      maxResources: { gpu: false },
       persistentDisk: true,
+      pause: DOCKER_PAUSE,
+      // One host: its region, its architecture, and nothing to buy but what it has.
+      placement: { regions: config.region ? [config.region] : [], arch: arch ? [arch] : [], capacity: ["on-demand"] },
+      zoneKinds: [],
+      zoneTargets: [],
+      zoneKindInfo: {},
       ...(config.zones ? { zoneKinds: ["compose"], zoneTargets: ["dynamic" as const], zoneKindInfo: { compose: { description: "A Docker network with compose projects on it", apps: true, format: "a compose file (YAML)", units: [], options: {} } } } : {}),
-    }),
+    };
+  };
+
+  return defineProvider(options.name ?? "docker", {
+    capabilities,
 
     ...(config.zones ? composeZoneHandlers({ run, prefix: config.namePrefix, containerName: (envId) => containerName(config.namePrefix, envId), now: Date.now }) : {}),
 
     create: async (request) => {
       const { requestId, owner, spec } = request;
       refuseSharedVolume(spec, "docker");
-      const envId = `env-${sha256(`${owner}\0${requestId}`).slice(0, 12)}`;
+      if (request.envId !== undefined && !ENV_ID.test(request.envId)) throw new HangarError("invalid_spec", `envId ${request.envId} is not one this provider gives`, { path: "envId" });
+      const envId = request.envId ?? `env-${sha256(`${owner}\0${requestId}`).slice(0, 12)}`;
       const inFlight = pending.get(envId);
       if (inFlight && !inFlight.cancelled) return { envId, state: pendingStatus(inFlight).state };
       const names = (
@@ -593,34 +702,40 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       ).split("\n").filter((name) => name.startsWith(`${config.namePrefix}-env-`));
       const [existing] = await inspect(names);
       if (existing) return { envId: existing.Config.Labels?.[LABEL.envId] ?? envId, state: (await toStatus(existing)).state };
+      if (request.envId !== undefined && (await find(envId))) throw new HangarError("conflict", `environment ${envId} still exists`);
 
       checkSpec(spec, config);
+      const offered = await capabilities();
+      refuseUnmet(spec, offered);
       checkNetwork(spec, request.runtimes, config);
       checkSecrets(spec, request.secrets);
       const createdAt = new Date().toISOString();
+      const placement = placementFor(spec, offered);
       if (!config.background) {
-        await provision(request, envId, createdAt, () => {});
+        await provision(request, envId, createdAt, placement, () => {});
         return { envId, state: (await toStatus(await get(envId))).state };
       }
       const entry: Pending = {
         status: { envId, owner, state: "provisioning", phase: "image", createdAt, lastActiveAt: createdAt, specHash: request.specHash, labels: request.labels, runtimes: request.runtimes },
       };
       pending.set(envId, entry);
-      provision(request, envId, createdAt, (phase) => (entry.status.phase = phase)).then(
-        async () => {
-          if (entry.cancelled) await removeAll(envId, entry.cancelled.keepDisk).catch((error: unknown) => logger.warn("Cleaning up a cancelled environment failed; delete it again to retry", { env_id: envId, error }));
-          pending.delete(envId);
+      // Only this create's own entry goes: a create that reused the envId after a cancel has its own.
+      const done = () => pending.get(envId) === entry && pending.delete(envId);
+      provision(request, envId, createdAt, placement, (phase) => (entry.status.phase = phase)).then(
+        async (id) => {
+          if (entry.cancelled) await removeCancelled(envId, id, entry.cancelled.keepDisk).catch((error: unknown) => logger.warn("Cleaning up a cancelled environment failed; delete it again to retry", { env_id: envId, error }));
+          done();
         },
         (error: unknown) => {
           logger.warn("Provisioning an environment failed; its status shows why", { env_id: envId, error });
-          if (entry.cancelled) pending.delete(envId);
+          if (entry.cancelled) done();
           else entry.error = error instanceof Error ? error.message : String(error);
         },
       );
       return { envId, state: "provisioning" as const };
     },
 
-    start: async ({ envId, secrets, assertion, git, hangar, telemetry }) => {
+    resume: async ({ envId, secrets, assertion, git, hangar, telemetry, context }) => {
       if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
       const info = await get(envId);
       if (info.State.Status === "running") return { state: (await toStatus(info)).state };
@@ -631,18 +746,23 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       }
       checkSecrets(spec, secrets ?? {});
       await must("docker start", ["start", containerName(config.namePrefix, envId)]);
-      await writeInputs(envId, { owner: labels[LABEL.owner] ?? "", spec, runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[] }, secrets ?? {}, assertion, git, hangar, telemetry);
+      const placement = (parseJson(labels[LABEL.placement] ?? "{}") ?? {}) as Placement;
+      // Each field the resume does not give keeps the create's (a rename changes the name; a CLI may send none).
+      const previous = (parseJson(labels[LABEL.context] ?? "{}") ?? {}) as NonNullable<typeof context>;
+      const merged = { ...previous, ...Object.fromEntries(Object.entries(context ?? {}).filter(([, value]) => value !== undefined)) };
+      await writeInputs(envId, { owner: labels[LABEL.owner] ?? "", spec, runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[], placement }, secrets ?? {}, assertion, git, hangar, telemetry, Object.keys(merged).length ? merged : undefined);
       return { state: "bootstrapping" as const };
     },
 
-    stop: async ({ envId }) => {
+    pause: async ({ envId, level }) => {
+      pauseLevel(level, DOCKER_PAUSE, options.name ?? "docker");
       if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
       const inspect = await get(envId);
       // With snapshots, stopping runs one before init exits: give it the time.
       const spec = (parseJson(inspect.Config.Labels?.[LABEL.spec] ?? "") ?? {}) as Spec;
       const timeout = spec.customizations?.hangar?.snapshots ? Math.max(config.stopTimeoutSec, 40) : config.stopTimeoutSec;
       await must("docker stop", ["stop", "-t", String(timeout), containerName(config.namePrefix, envId)], { timeoutMs: (timeout + 30) * 1000 });
-      return { state: "stopped" as const };
+      return { state: "paused" as const };
     },
 
     delete: async ({ envId, keepDisk }) => {

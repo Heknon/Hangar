@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applySnapshot, downloadSnapshot, takeSnapshot, uploadSnapshot } from "../../../../packages/bundle/src/snapshot.ts";
+import type { RepoReader } from "./repo.ts";
 import { api, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
 type Items<T> = { items: T[] };
@@ -18,12 +19,12 @@ afterEach(async () => {
   running = [];
 });
 
-async function setup(options: { enabled?: boolean } = {}) {
+async function setup(options: { enabled?: boolean; repoReader?: RepoReader } = {}) {
   const dataDir = tempDir();
   const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0 })));
   let now = Date.parse("2026-11-01T10:00:00Z");
   const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: options.enabled ?? true, retention: "7d", keep: 3, maxSize: "1mb" } });
-  const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now });
+  const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now, ...(options.repoReader ? { repoReader: options.repoReader } : {}) });
   running.push(broker);
   const env = (token: string | undefined) => async (method: string, path: string, body?: Buffer) => {
     const response = await fetch(`${broker.url}${path}`, {
@@ -56,7 +57,7 @@ describe("snapshots", () => {
     const token = first!.hangar!.token;
     expect((first!.spec as { customizations: { hangar: { snapshots?: unknown } } }).customizations.hangar.snapshots).toEqual({ interval: "30m", maxSize: "1mb" });
 
-    const put = (archive: string, reason = "stop", as = token) => t.env(as)("PUT", `/v1/environment/snapshot?reason=${reason}`, Buffer.from(archive));
+    const put = (archive: string, reason = "pause", as = token) => t.env(as)("PUT", `/v1/environment/snapshot?reason=${reason}`, Buffer.from(archive));
     const one = await put("archive-1", "periodic");
     expect(one.status).toBe(201);
     expect(one.json()).toMatchObject({ envId: created.envId, owner: "alice", size: 9, reason: "periodic", id: expect.stringMatching(/^snap-/) });
@@ -75,13 +76,13 @@ describe("snapshots", () => {
 
     const listed = (await t.alice<Items<Snapshot>>("GET", `/v1/environments/${created.envId}/snapshots`)).body.items;
     expect(listed.map((s) => [s.reason, s.size])).toEqual([
-      ["stop", 13],
+      ["pause", 13],
       ["periodic", 9],
     ]);
     expect((await t.bob("GET", `/v1/environments/${created.envId}/snapshots`)).status).toBe(404);
 
     const resumable = (await t.alice<Items<{ environment: Environment; latest: Snapshot; snapshots: number; resumedAs?: string }>>("GET", "/v1/environments:resumable")).body.items;
-    expect(resumable).toMatchObject([{ environment: { envId: created.envId, state: "deleted" }, latest: { reason: "stop", size: 13 }, snapshots: 2 }]);
+    expect(resumable).toMatchObject([{ environment: { envId: created.envId, state: "deleted" }, latest: { reason: "pause", size: 13 }, snapshots: 2 }]);
     expect((await t.bob<Items<unknown>>("GET", "/v1/environments:resumable")).body.items).toEqual([]);
 
     const resumed = await t.alice<Environment>("POST", `/v1/environments/${created.envId}:resume`, {});
@@ -91,9 +92,15 @@ describe("snapshots", () => {
     const second = creates(t).at(-1)!;
     const restored = await t.env(second.hangar!.token)("GET", "/v1/environment/snapshot");
     expect([restored.status, restored.buffer.toString()]).toEqual([200, "archive-final"]);
-    expect((await t.alice<Items<{ resumedAs?: string }>>("GET", "/v1/environments:resumable")).body.items[0]!.resumedAs).toBe(resumed.body.envId);
+    expect((await t.alice<Items<{ resumedAs?: string; resumedAsName?: string }>>("GET", "/v1/environments:resumable")).body.items[0]).toMatchObject({ resumedAs: resumed.body.envId, resumedAsName: resumed.body.name });
     // Resuming again is the same request: the same environment, not another one.
     expect((await t.alice<Environment>("POST", `/v1/environments/${created.envId}:resume`, {})).body.envId).toBe(resumed.body.envId);
+    // Once that one is deleted too, the snapshot brings it back again: a new environment, not the deleted one.
+    await t.alice("DELETE", `/v1/environments/${resumed.body.envId}`);
+    const again = await t.alice<Environment>("POST", `/v1/environments/${created.envId}:resume`, {});
+    expect([again.status, again.body.state]).toEqual([202, expect.not.stringMatching(/^deleted$/)]);
+    expect(again.body.envId).not.toBe(resumed.body.envId);
+    expect((await t.alice<Environment>("POST", `/v1/environments/${created.envId}:resume`, {})).body.envId).toBe(again.body.envId);
 
     const audit = readAudit(t.dataDir).map((e) => e.action);
     expect(audit.filter((a) => a.startsWith("snapshots."))).toEqual([expect.stringMatching(/^snapshots\.upload:/), expect.stringMatching(/^snapshots\.upload:/), expect.stringMatching(/^snapshots\.restore:/)]);
@@ -102,12 +109,21 @@ describe("snapshots", () => {
   it("resuming a stopped environment starts it; one without snapshots cannot be resumed once deleted", async () => {
     const t = await setup();
     const env = (await t.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
-    await t.alice("POST", `/v1/environments/${env.envId}:stop`);
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`);
     const started = await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`, {});
     expect([started.status, started.body.envId]).toEqual([202, env.envId]);
     await t.alice("DELETE", `/v1/environments/${env.envId}`);
     const none = await t.alice("POST", `/v1/environments/${env.envId}:resume`, {});
     expect([none.status, (none.body as { error?: { code: string } }).error?.code]).toEqual([404, "not_found"]);
+  });
+
+  it("takes the legacy reason stop from bundles older than the broker, as pause", async () => {
+    const t = await setup();
+    await t.alice<Environment>("POST", "/v1/environments", { template: "default" });
+    const token = creates(t).at(-1)!.hangar!.token;
+    const legacy = await t.env(token)("PUT", "/v1/environment/snapshot?reason=stop", Buffer.from("legacy"));
+    expect([legacy.status, legacy.json().reason]).toEqual([201, "pause"]);
+    expect((await t.env(token)("PUT", "/v1/environment/snapshot?reason=bogus", Buffer.from("x"))).status).toBe(400);
   });
 
   it("keeps the newest `keep` per environment, expires a deleted environment's after retention, and caps size", async () => {
@@ -166,7 +182,7 @@ describe("snapshots", () => {
     mkdirSync(join(home, ".t3"));
     writeFileSync(join(home, ".t3", "state.db"), "thread history");
     const { archive } = await takeSnapshot({ envId: env.envId, home, paths: ["~/.t3"], maxSize: "1mb", scratch: join(home, ".scratch") });
-    await uploadSnapshot(access, archive, "stop");
+    await uploadSnapshot(access, archive, "pause");
     await t.alice("DELETE", `/v1/environments/${env.envId}`);
 
     const resumed = (await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`, {})).body;
@@ -178,4 +194,78 @@ describe("snapshots", () => {
     expect(readFileSync(join(fresh, ".t3", "state.db"), "utf8")).toBe("thread history");
     expect(resumed.envId).not.toBe(env.envId);
   });
+
+  it("resumes a deleted environment as it was made: without the repo's own config when it was made without", async () => {
+    const reads: string[] = [];
+    const t = await setup({ repoReader: { read: async (repo) => (reads.push(repo.url), { path: ".devcontainer/devcontainer.json", text: '{ "image": "registry.internal/repo:1" }' }) } });
+    const make = async (useRepoConfig: boolean) => {
+      const made = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", repo: { url: "https://git.internal/a.git" }, useRepoConfig })).body;
+      await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+      await t.alice("DELETE", `/v1/environments/${made.envId}`);
+      return made;
+    };
+    const without = await make(false);
+    expect(reads).toEqual([]);
+    expect((await t.alice("POST", `/v1/environments/${without.envId}:resume`, {})).status).toBe(202);
+    expect(reads).toEqual([]);
+    const withConfig = await make(true);
+    expect((await t.alice("POST", `/v1/environments/${withConfig.envId}:resume`, {})).status).toBe(202);
+    expect(reads).toEqual(["https://git.internal/a.git", "https://git.internal/a.git"]);
+  });
+
+  it("keeps useRepoConfig through a recreate, and refuses a repo URL with a credential in it", async () => {
+    const reads: string[] = [];
+    const t = await setup({ repoReader: { read: async (repo) => (reads.push(repo.url), undefined) } });
+    const made = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", repo: { url: "https://git.internal/a.git" }, useRepoConfig: false })).body;
+    await t.alice("DELETE", `/v1/environments/${made.envId}`);
+    const again = (await t.alice<Environment>("POST", `/v1/environments/${made.envId}:recreate`)).body;
+    expect((await t.broker.store.getEnv(again.envId))!.useRepoConfig).toBe(false);
+
+    const refused = await t.alice<{ error: { code: string; path: string; message: string } }>("POST", "/v1/environments", { template: "default", repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } });
+    expect([refused.status, refused.body.error.code, refused.body.error.path]).toEqual([400, "invalid_spec", "repo.url"]);
+    expect(refused.body.error.message).not.toContain("glpat-s3cr3t");
+    // Wherever the URL comes from: here a spec given whole, which no request field carries. And the check says so too.
+    const whole = { template: "default", spec: { customizations: { hangar: { repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } } } } };
+    const fromSpec = await t.alice<{ error: { code: string; path: string } }>("POST", "/v1/environments", whole);
+    expect([fromSpec.status, fromSpec.body.error.code, fromSpec.body.error.path]).toEqual([400, "invalid_spec", "repo.url"]);
+    const checked = await t.alice<{ error?: { code: string; path?: string } }>("POST", "/v1/specs:check", whole);
+    expect(checked.body.error).toMatchObject({ code: "invalid_spec", path: "repo.url" });
+    expect(reads).toEqual([]);
+  });
+
+  it("resumes an environment whose stored repo URL has a credential, without it", async () => {
+    const reads: string[] = [];
+    const t = await setup({ repoReader: { read: async (repo) => (reads.push(repo.url), undefined) } });
+    const made = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", repo: { url: "https://git.internal/a.git" } })).body;
+    // As stored before such URLs were refused.
+    const row = (await t.broker.store.getEnv(made.envId))!;
+    await t.broker.store.db.query("update environments set spec = $2 where env_id = $1", [made.envId, JSON.stringify({ ...row.spec, customizations: { ...row.spec.customizations, hangar: { ...row.spec.customizations.hangar, repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } } } })]);
+    await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+    // Never shown with it, in the environment or its spec.
+    const shown = await t.alice<Environment & { spec: unknown }>("GET", `/v1/environments/${made.envId}`);
+    expect(JSON.stringify(shown.body)).not.toContain("glpat-s3cr3t");
+    expect(shown.body.repo?.url).toBe("https://git.internal/a.git");
+    await t.alice("DELETE", `/v1/environments/${made.envId}`);
+    expect(JSON.stringify((await t.alice("GET", "/v1/environments?deleted=1")).body)).not.toContain("glpat-s3cr3t");
+    expect((await t.alice("POST", `/v1/environments/${made.envId}:resume`, {})).status).toBe(202);
+    expect(reads.at(-1)).toBe("https://git.internal/a.git");
+    // A recreate of it is made without it.
+    const again = (await t.alice<Environment>("POST", `/v1/environments/${made.envId}:recreate`)).body;
+    expect(JSON.stringify((await t.broker.store.getEnv(again.envId))!.spec)).not.toContain("glpat-s3cr3t");
+  });
+
+  it("keeps an ssh repo URL's user name through views, a snapshot resume and a recreate", async () => {
+    const reads: string[] = [];
+    const t = await setup({ repoReader: { read: async (repo) => (reads.push(repo.url), undefined) } });
+    const url = "ssh://git@github.com/acme/app.git";
+    const made = (await t.alice<Environment & { spec: { customizations: { hangar: { repo: { url: string } } } } }>("POST", "/v1/environments", { template: "default", repo: { url } })).body;
+    expect([made.repo?.url, made.spec.customizations.hangar.repo.url]).toEqual([url, url]);
+    await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+    await t.alice("DELETE", `/v1/environments/${made.envId}`);
+    const resumed = await t.alice<Environment>("POST", `/v1/environments/${made.envId}:resume`, {});
+    expect([resumed.status, resumed.body.repo?.url, reads.at(-1)]).toEqual([202, url, url]);
+    const again = (await t.alice<Environment>("POST", `/v1/environments/${made.envId}:recreate`)).body;
+    expect((await t.broker.store.getEnv(again.envId))!.spec.customizations.hangar.repo?.url).toBe(url);
+  });
 });
+

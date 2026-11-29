@@ -75,6 +75,9 @@ export async function runConformance(client: ProviderClient, options: Conformanc
   await step("refuses an unknown protocol major", () =>
     expectError("unsupported_protocol", () => client.call("status", { protocol: "hangar/2", envId: "x" })),
   );
+  await step("capabilities describes its pause levels", async () => {
+    if (!capabilities.pause.length) throw new Error("capabilities.pause is empty: every provider has at least one pause level");
+  });
   await step("status of an unknown env is not_found", () => expectError("not_found", () => client.call("status", { envId: "env-does-not-exist" })));
   await step("refuses unsupported fields", async () => {
     const field = ["dockerComposeFile", "runArgs", "mounts", "forwardPorts"].find((f) => !capabilities.supportedFields.includes(f));
@@ -112,13 +115,20 @@ export async function runConformance(client: ProviderClient, options: Conformanc
     }
     await options.checkConnect?.({ endpoints });
   });
-  await step("stop releases compute", async () => {
-    await client.call("stop", { envId });
-    await waitForState(client, envId, ["stopped"], { timeoutMs });
-    await client.call("stop", { envId });
+  await step("pause refuses a level it does not have", async () => {
+    const missing = (["suspend", "stop", "park"] as const).find((level) => !capabilities.pause.some((d) => d.level === level));
+    if (!missing) return;
+    await expectError("unsupported_field", () => client.call("pause", { envId, level: missing }));
+    const { state } = await client.call("status", { envId });
+    if (state !== "ready") throw new Error(`a refused pause changed the state to ${state}`);
   });
-  await step("start brings it back", async () => {
-    await client.call("start", { envId });
+  await step("pause releases compute", async () => {
+    await client.call("pause", { envId });
+    await waitForState(client, envId, ["paused"], { timeoutMs });
+    await client.call("pause", { envId });
+  });
+  await step("resume brings it back", async () => {
+    await client.call("resume", { envId });
     await waitForState(client, envId, ["ready"], { timeoutMs });
   });
   await step("delete removes the environment", async () => {
@@ -132,6 +142,12 @@ export async function runConformance(client: ProviderClient, options: Conformanc
     } catch (error) {
       if (!(error instanceof HangarError && error.code === "not_found")) throw error;
     }
+  });
+  // Resuming an archived environment creates it again under its own id.
+  await step("create reuses a deleted envId it is given", async () => {
+    const again = await client.call("create", { ...create, requestId: randomUUID(), envId });
+    if (again.envId !== envId) throw new Error(`create with envId ${envId} returned ${again.envId}`);
+    await client.call("delete", { envId });
   });
   return results;
 }

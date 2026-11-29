@@ -183,6 +183,35 @@ lifecycle: { defaultIdleTimeout: 2h, defaultTtl: 14d }
     expect(code(() => checkPolicy(crossLayer, policy, ctx))).toBe("invalid_spec:customizations.hangar.lifecycle.ttl");
   });
 
+  it("treats idleTimeout as shorthand for the first pause step, in every layer and in policy's defaults", () => {
+    const steps = `[{ "idle": "4h" }, { "after": "3d", "level": "archive" }]`;
+    const lifecycleOf = (layers: { template?: string; repo?: string }, policyText = "") => {
+      const withDefaults = parsePolicyText(`apiVersion: hangar/1
+kind: Policy
+images: { allow: ["**"] }
+networkProfiles: { open: { egress: [], default: true } }
+limits: { perEnv: { maxIdleTimeout: 8h } }
+${policyText}`);
+      const spec = resolveSpec({
+        defaults,
+        ...(layers.template ? { template: { name: "t", spec: parseSpecText(`{ "customizations": { "hangar": { "lifecycle": ${layers.template} } } }`) } } : {}),
+        ...(layers.repo ? { repo: parseSpecText(`{ "customizations": { "hangar": { "lifecycle": ${layers.repo} } } }`) } : {}),
+      }).spec;
+      return checkPolicy(spec, withDefaults, ctx).customizations.hangar.lifecycle;
+    };
+    // A later layer's steps replace an earlier one's idleTimeout; a later idleTimeout moves the first step.
+    expect(lifecycleOf({ template: `{ "idleTimeout": "1h" }`, repo: `{ "pause": ${steps} }` })).toEqual({ idleTimeout: "4h", pause: [{ idle: "4h" }, { after: "3d", level: "archive" }] });
+    expect(lifecycleOf({ template: `{ "pause": ${steps} }`, repo: `{ "idleTimeout": "30m" }` })).toEqual({ idleTimeout: "30m", pause: [{ idle: "30m" }, { after: "3d", level: "archive" }] });
+    // The cap moves the first step with it.
+    expect(lifecycleOf({ repo: `{ "pause": [{ "idle": "2d" }] }` })).toEqual({ idleTimeout: "8h", pause: [{ idle: "8h" }] });
+    // Policy's default escalation applies only when the spec sets neither.
+    expect(lifecycleOf({}, `lifecycle: { defaultPause: [{ idle: 2h }, { after: 7d, level: archive }] }`)).toEqual({ idleTimeout: "2h", pause: [{ idle: "2h" }, { after: "7d", level: "archive" }] });
+    expect(lifecycleOf({ repo: `{ "idleTimeout": "1h" }` }, `lifecycle: { defaultPause: [{ idle: 2h }] }`)).toEqual({ idleTimeout: "1h" });
+    // One layer may not say two things.
+    expect(() => parseSpecText(`{ "customizations": { "hangar": { "lifecycle": { "idleTimeout": "1h", "pause": ${steps} } } } }`)).toThrow(expect.objectContaining({ code: "invalid_spec" }));
+    expect(() => parseSpecText(`{ "customizations": { "hangar": { "lifecycle": { "pause": [{ "after": "1h" }] } } } }`)).toThrow(/first pause step has idle/);
+  });
+
   it("requires stdio commands to be absolute or pinned", () => {
     expect(stdioIdentity("/opt/mcp/gitlab")).toBe("/opt/mcp/gitlab");
     expect(stdioIdentity("npx", ["-y", "@scope/server@1.2.3"])).toBe("npx:@scope/server");

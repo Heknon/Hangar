@@ -15,17 +15,27 @@ import { silentLogger } from "../../../packages/telemetry/src/index.ts";
 
 const port = Number(process.env.BROKER_PORT ?? 8788);
 const tokens = new Map<string, string>();
-const capture = (inner: ProviderClient): ProviderClient => ({
+/** Set once the broker is up: where a record-only environment's pause snapshot goes. */
+let uploadPauseSnapshot: ((token: string) => Promise<unknown>) | undefined;
+const capture = (inner: ProviderClient, records: boolean): ProviderClient => ({
   description: inner.description,
   async call(verb, request) {
     const response = await inner.call(verb, request);
     if (verb === "create") tokens.set((response as { envId: string }).envId, (request as VerbRequest<"create">).hangar?.token ?? "");
-    if (verb === "start" && (request as VerbRequest<"start">).hangar) tokens.set((request as VerbRequest<"start">).envId, (request as VerbRequest<"start">).hangar!.token);
+    if (verb === "resume" && (request as VerbRequest<"resume">).hangar) tokens.set((request as VerbRequest<"resume">).envId, (request as VerbRequest<"resume">).hangar!.token);
+    // A memory environment has no bundle to take the snapshot a pause takes: upload one for it, as a
+    // real one would on its way down, so archives finish here too.
+    const token = verb === "pause" && records ? tokens.get((request as VerbRequest<"pause">).envId) : undefined;
+    if (token && uploadPauseSnapshot) setTimeout(() => void uploadPauseSnapshot?.(token).catch(() => undefined), 300);
     return response;
   },
 });
 
-const providers: Record<string, ProviderClient> = { local: capture(inProcessClient(memoryProvider({ readyAfterMs: 1500 }))) };
+// Two record-only providers in different places, so the spec check has a yes and a no to show.
+const providers: Record<string, ProviderClient> = {
+  local: capture(inProcessClient(memoryProvider({ readyAfterMs: 1500, regions: ["eu-de"], arch: ["amd64"] })), true),
+  "us-arm": capture(inProcessClient(memoryProvider({ readyAfterMs: 1500, regions: ["us-east"], arch: ["arm64"] })), true),
+};
 if (process.env.HANGAR_DEV_KUBECONFIG) {
   providers.k3s = capture(
     inProcessClient(
@@ -40,12 +50,13 @@ if (process.env.HANGAR_DEV_KUBECONFIG) {
         },
       }),
     ),
+    false,
   );
 }
 
 // With HANGAR_DEV_DOCKER=1, a real Docker provider too: real environments and real compose zones.
 if (process.env.HANGAR_DEV_DOCKER) {
-  providers.docker = capture(inProcessClient(dockerProvider({ namePrefix: "hangar-dev", bundleImage: "hangar-bundle:dev", networks: { restricted: "bridge" } }, { logger: silentLogger })));
+  providers.docker = capture(inProcessClient(dockerProvider({ namePrefix: "hangar-dev", bundleImage: "hangar-bundle:dev", networks: { restricted: "bridge" } }, { logger: silentLogger })), false);
 }
 
 const policy = Policy.parse({
@@ -67,6 +78,7 @@ const policy = Policy.parse({
   },
 });
 const templates = new Map<string, Template>([
+  ["arm-build", { name: "arm-build", description: "Builds arm64 images natively", spec: { image: "registry.internal/base:1", customizations: { hangar: { arch: "arm64", region: "us" } } } }],
   ["default", { name: "default", description: "Debian with git", spec: { image: "registry.internal/base:1", customizations: { hangar: { lifecycle: { idleTimeout: "2h" } } } } }],
   [
     "perf",
@@ -87,8 +99,12 @@ const passwordBackend = {
     return { id: username, name: username[0]!.toUpperCase() + username.slice(1), email: `${username}@example.test`, admin: username === "root" };
   },
 };
-let now = Date.now();
-const broker = await startBroker(config, { db: testDb(), providers, policy, templates, passwordBackend: passwordBackend as never, eventPollMs: 500, reaper: false, now: () => now });
+// The clock is the real one, except while the seed below backdates its snapshots.
+let pinned: number | undefined;
+// The reaper runs as it does in production, every 15 s: idle pauses, archive steps, expired zones.
+const reaperConfig = { ...config, reaper: { ...config.reaper, intervalSeconds: 15 } };
+const broker = await startBroker(reaperConfig, { db: testDb(), providers, policy, templates, passwordBackend: passwordBackend as never, eventPollMs: 500, now: () => pinned ?? Date.now() });
+uploadPauseSnapshot = (token) => broker.broker.snapshots.upload(`Bearer ${token}`, "pause", Buffer.from("a memory environment's disk"));
 console.log(`real broker on http://127.0.0.1:${port} (alice, bob or root; password hangar)`);
 
 // ---- seed ----
@@ -101,21 +117,21 @@ const ready = async (envId: string) => {
   }
 };
 const archive = Buffer.from("seeded snapshot");
-const perf = await b.create(alice, { requestId: "seed-perf", template: "perf", repo: { url: "https://gitlab.internal/acme/checkout.git", ref: "main" }, useRepoConfig: false, runtimes: ["t3-server"], labels: { task: "cache-rewrite" } });
-const docs = await b.create(alice, { requestId: "seed-docs", template: "default", repo: { url: "https://gitlab.internal/acme/docs.git" }, useRepoConfig: false, runtimes: ["t3-server"] });
-const old = await b.create(alice, { requestId: "seed-old", template: "default", repo: { url: "https://gitlab.internal/acme/billing.git" }, useRepoConfig: false, runtimes: ["t3-server"] });
+const perf = await b.create(alice, { requestId: "seed-perf", name: "checkout-cache", template: "perf", repo: { url: "https://gitlab.internal/acme/checkout.git", ref: "main" }, useRepoConfig: false, runtimes: ["t3-server"], labels: { task: "cache-rewrite" } });
+const docs = await b.create(alice, { requestId: "seed-docs", name: "docs-site", template: "default", repo: { url: "https://gitlab.internal/acme/docs.git" }, useRepoConfig: false, runtimes: ["t3-server"] });
+const old = await b.create(alice, { requestId: "seed-old", name: "billing", template: "default", repo: { url: "https://gitlab.internal/acme/billing.git" }, useRepoConfig: false, runtimes: ["t3-server"] });
 await Promise.all([ready(perf.envId), ready(docs.envId), ready(old.envId)]);
 const row = (envId: string) => b.store.getEnv(envId).then((r) => r!);
 const zone1 = await b.zones.request(await row(perf.envId), { size: { cpus: 4, memory: "8gb" }, reason: "Load-test the new cache at 200 rps", kind: "namespace" });
 await b.zones.deploy(await row(perf.envId), zone1.zoneId, { app: "checkout-api", manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata: { name: checkout-api }\n---\napiVersion: v1\nkind: Service\nmetadata: { name: checkout-api }\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: { name: checkout-config }\n" }, "alice");
 await b.zones.deploy(await row(perf.envId), zone1.zoneId, { app: "loadgen", manifest: "apiVersion: batch/v1\nkind: Job\nmetadata: { name: k6-200rps }\n" }, "alice");
 await b.zones.request(await row(perf.envId), { size: { cpus: 12, memory: "16gb" }, reason: "Soak test overnight against a production-sized dataset", kind: "namespace", duration: "30h" });
-now = Date.now() - 3 * 24 * 60 * 60_000;
-for (const [i, reason] of (["periodic", "periodic", "stop"] as const).entries()) {
-  now += 60 * 60_000 * (i + 1);
+pinned = Date.now() - 3 * 24 * 60 * 60_000;
+for (const [i, reason] of (["periodic", "periodic", "pause"] as const).entries()) {
+  pinned += 60 * 60_000 * (i + 1);
   await b.snapshots.upload(`Bearer ${tokens.get(old.envId)}`, reason, Buffer.concat([archive, Buffer.alloc(40_000 * (i + 1))]));
 }
-now = Date.now();
+pinned = undefined;
 // A zone at its lifetime checkpoint: open it by moving the broker's clock to just before it, then back.
 const zone2 = await b.zones.request(await row(perf.envId), { size: { cpus: 2, memory: "2gb" }, reason: "Reproduce the 502s from the incident", kind: "namespace" });
 await b.zones.deploy(await row(perf.envId), zone2.zoneId, { app: "repro", manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata: { name: gateway }\n" }, "alice");
@@ -132,9 +148,17 @@ if (providers.docker) {
     manifest: "services:\n  web:\n    image: mirror.gcr.io/library/busybox:1.37\n    command: [sh, -c, 'mkdir -p /w && echo ok > /w/index.html && httpd -f -p 8080 -h /w']\n  db:\n    image: mirror.gcr.io/library/busybox:1.37\n    command: [sleep, '86400']\n",
   }, "alice");
 }
-await b.stop(alice, docs.envId);
+await b.pause(alice, docs.envId);
 await b.delete(alice, old.envId);
-now = Date.now();
+// An archived one: paused at archive, its snapshot in, compute and disk gone.
+const notes = await b.create(alice, { requestId: "seed-notes", name: "research-notes", template: "default", runtimes: ["t3-server"] });
+await ready(notes.envId);
+await b.pause(alice, notes.envId, { level: "archive" });
+// Its pause snapshot comes in (see capture); once the record reports paused, a reaper pass finishes the archive.
+await new Promise((r) => setTimeout(r, 1000));
+await b.reap();
+// One with a generated name, as a create without one gets.
+await b.create(alice, { requestId: "seed-plain", template: "default", runtimes: ["t3-server"] });
 
 process.env.HANGAR_BROKER_URL = `http://127.0.0.1:${port}`;
 const vite = await createServer({ configFile: new URL("../vite.config.ts", import.meta.url).pathname, server: { port: Number(process.env.PORT ?? 5173), host: "127.0.0.1" } });

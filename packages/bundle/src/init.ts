@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { durationMs, HangarError } from "@hangar/protocol";
-import { addContext, addPersonal, capped, contextFromCarrier, createLogger, initTracing, linkTo, registerSecret, TRACING_OFF, withContext, withSpan, type Tracing } from "@hangar/telemetry";
+import { addContext, addEnvironmentNames, addPersonal, capped, contextFromCarrier, createLogger, initTracing, linkTo, registerSecret, TRACING_OFF, withContext, withSpan, type Tracing } from "@hangar/telemetry";
 import { ACTIVITY_POLL_MS, pollActivity } from "./activity.ts";
 import { bootstrap, StepFailed, type Snapshotter } from "./bootstrap.ts";
 import { parseInputs, personalNames, type Inputs } from "./inputs.ts";
@@ -41,7 +41,7 @@ const SNAPSHOT_ON_STOP_MS = Number(process.env.HANGAR_SNAPSHOT_TIMEOUT_MS ?? 20_
 /** On tmpfs that survives a container restart in the same pod: the traceparent a boot already used. */
 const TRACE_MARKER = join(paths.run, ".traceparent-used");
 
-const snapshot = (reason: "stop" | "periodic") => {
+const snapshot = (reason: "pause" | "periodic") => {
   if (!snapshotter) return Promise.resolve();
   const run = (inFlight ?? Promise.resolve())
     .catch(() => undefined)
@@ -62,7 +62,7 @@ async function shutdown(signal: string): Promise<void> {
   // Runtimes are down, so their state is at rest: the snapshot a resume restores.
   if (snapshotter) {
     await Promise.race([
-      snapshot("stop"),
+      snapshot("pause"),
       sleep(SNAPSHOT_ON_STOP_MS).then(() => logger.warn("Stop snapshot timed out, so the environment stops without it")),
     ]);
   }
@@ -144,6 +144,7 @@ async function main(): Promise<void> {
   for (const value of [...secretValues, inputs.hangar?.token]) registerSecret(value);
   addContext({ env_id: inputs.envId });
   addPersonal(personalNames(inputs));
+  addEnvironmentNames([inputs.context?.name]);
   const { secrets: _, ...withoutSecrets } = JSON.parse(readFileSync(paths.inputs, "utf8")) as Record<string, unknown>;
   try {
     writeJsonAtomic(paths.inputs, withoutSecrets, 0o600);

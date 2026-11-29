@@ -22,7 +22,7 @@ interface FakeContainer {
 /** Enough of a docker CLI per host to drive the provider; `down` makes the host unreachable. */
 function fakeHost(name: string) {
   const containers = new Map<string, FakeContainer>();
-  const state = { down: false, calls: [] as string[][] };
+  const state = { down: false, calls: [] as string[][], arch: "x86_64" };
   const runner: Runner = async (argv) => {
     if (state.down) throw new HangarError("backend_unavailable", `host ${name} is unreachable`);
     state.calls.push(argv);
@@ -39,6 +39,8 @@ function fakeHost(name: string) {
         containers.set(n, { name: n, labels, env: value("-e"), status: "created", ports: value("-p").map((p) => Number(p.split(":").at(-1))) });
         return ok(n);
       }
+      case "info":
+        return ok(`${state.arch}\n`);
       case "start":
         containers.get(rest[0]!)!.status = "running";
         return ok();
@@ -182,9 +184,9 @@ describe("ssh provider over fake hosts", () => {
     const status = await client.call("status", { envId: b.envId });
     expect(status).toMatchObject({ envId: b.envId, state: "ready", owner: "alice" });
     const before = fakes.get("h0")!.state.calls.length;
-    await client.call("stop", { envId: b.envId });
+    await client.call("pause", { envId: b.envId });
     expect(fakes.get("h0")!.state.calls.length).toBe(before);
-    expect((await client.call("status", { envId: b.envId })).state).toBe("stopped");
+    expect((await client.call("status", { envId: b.envId })).state).toBe("paused");
 
     const { endpoints } = await client.call("connect", { envId: a.envId });
     expect(endpoints).toEqual([{ runtime: "echo", kind: "ws", url: "http://h0.lan:48080" }]);
@@ -215,6 +217,25 @@ describe("ssh provider over fake hosts", () => {
     await client.call("create", create());
     await client.call("create", create());
     await expect(client.call("create", create())).rejects.toMatchObject({ code: "quota_exceeded" });
+  });
+
+  it("offers every host's architectures, and places an environment on a host that has the one it asks for", async () => {
+    const { fakes, client } = setup([{}, {}, {}]);
+    fakes.get("h0")!.state.arch = "aarch64";
+    expect((await client.call("capabilities", {})).placement.arch.sort()).toEqual(["amd64", "arm64"]);
+    const arm = (patch: object = {}) => create({ spec: { ...spec, customizations: { hangar: { ...spec.customizations.hangar, arch: "arm64" } } }, ...patch });
+    // h0 fills up while the amd64 hosts stay empty: arm64 still goes there, amd64 never does.
+    for (let i = 0; i < 3; i++) expect(parseEnvId((await client.call("create", arm())).envId)!.host).toBe("h0");
+    const amd = await client.call("create", create({ spec: { ...spec, customizations: { hangar: { ...spec.customizations.hangar, arch: "amd64" } } } }));
+    expect(parseEnvId(amd.envId)!.host).not.toBe("h0");
+    // Too full is quota_exceeded, not "no such architecture".
+    const { fakes: small, client: full } = setup([{ maxEnvs: 1 }, {}]);
+    small.get("h0")!.state.arch = "aarch64";
+    await full.call("create", arm());
+    await expect(full.call("create", arm())).rejects.toMatchObject({ code: "quota_exceeded" });
+    // An architecture no host has is refused before anything is made.
+    const { client: amdOnly } = setup();
+    await expect(amdOnly.call("create", arm())).rejects.toMatchObject({ code: "unsupported_field", path: "customizations.hangar.arch" });
   });
 
   it("lists across hosts, skipping an unreachable one, whose verbs are backend_unavailable", async () => {

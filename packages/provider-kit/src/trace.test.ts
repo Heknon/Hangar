@@ -16,8 +16,8 @@ const unused = () => {
 const provider = defineProvider("stub", {
   capabilities: unused,
   create: unused,
-  start: unused,
-  stop: unused,
+  resume: unused,
+  pause: unused,
   delete: unused,
   connect: unused,
   list: unused,

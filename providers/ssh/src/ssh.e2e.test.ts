@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveSpec } from "@hangar/core";
-import { cliClient, inProcessClient, runConformance, waitForState } from "@hangar/provider-kit";
+import { cliClient, inProcessClient, runConformance, runContractConformance, waitForState } from "@hangar/provider-kit";
+import { buildBundle } from "../../../packages/bundle/src/build.ts";
 import type { VerbResponse } from "@hangar/protocol";
-import { sshProvider, type SshConfigInput } from "./index.ts";
+import { parseEnvId, sshProvider, type SshConfigInput } from "./index.ts";
 import { silentLogger } from "@hangar/telemetry";
 
 const dockerAvailable = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8" }).status === 0;
@@ -97,6 +98,21 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", { timeo
     const client = cliClient([process.execPath, join(import.meta.dirname, "bin.ts")], { env: { ...process.env, HANGAR_SSH_CONFIG: configFile }, timeoutMs: 120_000 });
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/busybox" } });
     const results = await runConformance(client, { spec, runtimes: [{ name: "echo" }], checkConnect, timeoutMs: 60_000 });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+  });
+
+  it("meets the environment contract with the real bundle, checked from inside", async () => {
+    // The hosts share this machine's Docker daemon, so a bundle built here is at the same path for them.
+    const out = mkdtempSync(join(tmpdir(), "hangar-test-ssh-bundle-"));
+    await buildBundle({ agents: [], t3: false, python: false, forgeClis: false, outDir: out });
+    const client = inProcessClient(sshProvider({ ...base, bundleDir: join(out, "opt", "hangar"), region: "eu-de" }, { logger }));
+    const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev" } });
+    const exec = async (envId: string, argv: string[]) => {
+      const r = spawnSync("docker", ["exec", `${prefix}-${parseEnvId(envId)!.inner}`, ...argv], { encoding: "utf8" });
+      return { code: r.status ?? 1, stdout: r.stdout };
+    };
+    const results = await runContractConformance(client, { spec, exec, timeoutMs: 120_000 });
+    rmSync(out, { recursive: true, force: true });
     expect(results.filter((r) => !r.ok)).toEqual([]);
   });
 

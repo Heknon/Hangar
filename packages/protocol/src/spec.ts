@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { OperatorEnvironment, PackageOverrides } from "./packages.ts";
+import { PauseLevel } from "./pause.ts";
+import { Arch, Capacity, Region } from "./placement.ts";
 import { ComponentName } from "./runtime.ts";
 import { ZoneCeiling } from "./zones.ts";
 
@@ -33,17 +35,44 @@ export type McpServer = z.infer<typeof McpServer>;
 import { Duration, durationMs } from "./duration.ts";
 export { Duration, durationMs } from "./duration.ts";
 
-/** Both clocks run from the last activity: `idleTimeout` stops the environment, `ttl` deletes it and its disk. */
+/**
+ * One step of a pause escalation: the first pauses `idle` after the last activity, each later one goes
+ * deeper `after` that long in the previous step. Without `level`, the broker's usual choice applies.
+ */
+export const PauseStep = z.strictObject({ idle: Duration.optional(), after: Duration.optional(), level: PauseLevel.optional() });
+export type PauseStep = z.infer<typeof PauseStep>;
+
+/** `{ idle: 2h }` then `{ after: 3d, level: archive }`: the first step has `idle`, every later one `after`. */
+export const PauseSteps = z
+  .array(PauseStep)
+  .min(1)
+  .max(4)
+  .superRefine((steps, ctx) => {
+    steps.forEach((step, i) => {
+      if (i === 0 && (!step.idle || step.after)) ctx.addIssue({ code: "custom", path: [i], message: "the first pause step has idle (and no after)" });
+      if (i > 0 && (!step.after || step.idle)) ctx.addIssue({ code: "custom", path: [i], message: "every pause step after the first has after (and no idle)" });
+    });
+  });
+
+/**
+ * Both clocks run from the last activity: `idleTimeout` pauses the environment, `ttl` deletes it and its disk.
+ * `pause` escalates over time; `idleTimeout` is shorthand for its first step.
+ */
 export const Lifecycle = z
   .strictObject({
     idleTimeout: Duration.optional(),
+    pause: PauseSteps.optional(),
     ttl: Duration.optional(),
-    /** Defaults to true: the workspace and home directory survive a stop. `false` wipes them on stop. */
+    /** Defaults to true: the workspace and home directory survive a pause. `false` wipes them on pause. */
     persistent: z.boolean().optional(),
   })
   .refine((l) => !l.idleTimeout || !l.ttl || durationMs(l.ttl) > durationMs(l.idleTimeout), {
     message: "ttl must be longer than idleTimeout",
     path: ["ttl"],
+  })
+  .refine((l) => !l.idleTimeout || !l.pause?.[0]?.idle || l.pause[0].idle === l.idleTimeout, {
+    message: "idleTimeout is shorthand for pause[0].idle: set one, or the same value in both",
+    path: ["idleTimeout"],
   });
 
 /** Who shares one volume: each environment its own, every environment of a template, or every environment of a user. */
@@ -83,6 +112,12 @@ export const HangarCustomizations = z.strictObject({
   env: EnvMap.optional(),
   secrets: z.array(z.string()).optional(),
   network: z.string().optional(),
+  /** The CPU architecture, the same on every provider (the environment contract, next.md section 19). */
+  arch: Arch.optional(),
+  /** `on-demand` (the default), `spot`, or `spot-with-fallback`. */
+  capacity: Capacity.optional(),
+  /** A portable region (`eu`, `eu-de`, `us-east`) or a provider's own location name, which works only there. */
+  region: Region.optional(),
   lifecycle: Lifecycle.optional(),
   mcp: z.record(z.string(), McpServer.nullable()).optional(),
   skills: z.array(z.string()).optional(),

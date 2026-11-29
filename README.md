@@ -65,7 +65,7 @@ No request leaves your network at runtime. Nothing pulls `latest` or checks for 
 - **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/hangar` that brings Node, T3 Code's server, the agent CLIs (`claude-code`, `codex`, `opencode`), Python and uv. An environment uses its image's own copy of each when it is compatible, and on Kubernetes only what the image lacks is copied. Your image needs only glibc and a POSIX shell.
 - **Configure agents once.** Declare HTTP and stdio MCP servers and OCI or Git skills under `customizations.hangar` in `devcontainer.json`. Hangar writes the native config for Claude Code, Codex and OpenCode, so switching agents changes nothing.
 - **Background work that stops when it is done.** Runtimes signal while an agent is working, so the idle reaper stops environments nobody is using without cutting a running turn short.
-- **Snapshots and resume.** With `snapshots.enabled`, Hangar snapshots what a fresh disk cannot rebuild, periodically and on every stop: T3 Code's thread database, agent CLI sessions, `state` paths the spec lists, and uncommitted work as a git bundle. Snapshots go to the broker's disk or S3 (MinIO, Ceph RGW, AWS). A deleted environment comes back with `POST /v1/environments/{id}:resume`, uncommitted changes included.
+- **Snapshots and resume.** With `snapshots.enabled`, Hangar snapshots what a fresh disk cannot rebuild, periodically and on every pause: T3 Code's thread database, agent CLI sessions, `state` paths the spec lists, and uncommitted work as a git bundle. Snapshots go to the broker's disk or S3 (MinIO, Ceph RGW, AWS). A deleted environment comes back with `POST /v1/environments/{id}:resume`, uncommitted changes included.
 - **Warm pools, shared storage and recovery.**
   - Kubernetes **warm pools** keep pre-booted pods per template for fast starts.
   - **Named volumes** give per-environment disks, per-template shared caches (`ReadWriteMany`, such as CephFS), and per-user homes shared across templates.
@@ -129,7 +129,7 @@ flowchart TB
     H -- "hangar/1" --> Broker
     Broker -- "provider protocol" --> P
     Broker -- "zone verbs" --> ZP
-    P -- "create · start · stop · delete" --> E
+    P -- "create · resume · pause · delete" --> E
     ZP -- "create · deploy · credentials · delete" --> Z
     H -. "WebSocket / HTTP" .-> Gateway
     Gateway -. "verified token + identity" .-> E
@@ -140,7 +140,7 @@ flowchart TB
 Hangar is a few small protocols and replaceable pieces:
 
 1. **`hangar/1`** is what orchestrators, the CLI and the console speak: discovery, sign-in, environment lifecycle, server-sent events, snapshots and resume, zones and approvals.
-2. **The provider protocol** is eight JSON verbs (`capabilities`, `create`, `start`, `stop`, `delete`, `status`, `connect`, `list`) over a CLI's stdin and stdout, or HTTP. If you can write a shell script, you can write a provider.
+2. **The provider protocol** is eight JSON verbs (`capabilities`, `create`, `resume`, `pause`, `delete`, `status`, `connect`, `list`) over a CLI's stdin and stdout, or HTTP. If you can write a shell script, you can write a provider.
 3. **Zone verbs** extend it. A zone plugin implements four (`zoneCreate`, `zoneStatus`, `zoneCredentials`, `zoneDelete`), plus app verbs if its zones hold apps. Hangar does the quotas, budgets, approvals, checkpoints and cleanup; the plugin builds and gives back.
 4. **The resolver** merges operator defaults, a template, the repo's `devcontainer.json` and per-user overrides, enforces locked fields and `policy.yaml`, and hashes the result.
 5. **The bundle** (`/opt/hangar`) is mounted read-only into any image. It writes secrets to tmpfs, clones the repo as the user, runs lifecycle hooks, writes agent, MCP and skill config, supervises runtimes, and takes snapshots.
@@ -152,7 +152,7 @@ Single-user setups can skip the broker and gateway and call a CLI provider direc
 
 ## Providers
 
-Every environment provider passes the same conformance suite (create → ready → connect → stop → start → delete, plus the error cases); zone plugins have a zone conformance suite of their own.
+Every environment provider passes the same conformance suite (create → ready → connect → pause → resume → delete, plus the error cases); zone plugins have a zone conformance suite of their own.
 
 | Provider | Backend | Good for | Zones | Verified |
 | --- | --- | --- | --- | --- |

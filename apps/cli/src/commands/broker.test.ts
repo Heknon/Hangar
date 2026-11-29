@@ -35,7 +35,7 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
   const script =
     options.script ??
     ((env: Environment) =>
-      env.state === "stopping" ? [{ state: "stopped" }] : [{ state: "provisioning", phase: "image" }, { state: "bootstrapping", phase: "runtimes" }, { state: "ready" }]);
+      env.state === "pausing" ? [{ state: "paused" }] : [{ state: "provisioning", phase: "image" }, { state: "bootstrapping", phase: "runtimes" }, { state: "ready" }]);
 
   const sse = async (req: RecordedRequest, res: ServerResponse, envId: string) => {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -89,9 +89,9 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
       return res.writeHead(204).end();
     }
     if (req.path === "/v1/environments" && req.method === "POST") {
-      const body = req.body as { template?: string; labels: Record<string, string>; runtimes: (string | { name: string })[]; spec?: { image?: string } };
+      const body = req.body as { name?: string; template?: string; labels: Record<string, string>; runtimes: (string | { name: string })[]; spec?: { image?: string } };
       if (body.spec?.image === "evil:1") return sendError(res, 403, "policy_denied", "image evil:1 is not allowed by policy", "image");
-      const env = environment(`env-${++counter}`, { labels: body.labels, runtimes: body.runtimes.map((r) => (typeof r === "string" ? { name: r } : r)), template: body.template ?? "default" });
+      const env = environment(`env-${++counter}`, { labels: body.labels, runtimes: body.runtimes.map((r) => (typeof r === "string" ? { name: r } : r)), template: body.template ?? "default", ...(body.name ? { name: body.name } : {}) });
       envs.set(env.envId, env);
       pending.set(env.envId, script(env));
       return sendJson(res, 201, env);
@@ -114,12 +114,14 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
       return sendJson(res, 202, env);
     }
     const match = /^\/v1\/environments\/([^/:]+)(?::(\w+))?(\/events)?$/.exec(req.path);
-    const env = match ? envs.get(match[1]!) : undefined;
+    // An {id} is an envId or a name, as on the broker.
+    const env = match ? (envs.get(match[1]!) ?? [...envs.values()].find((e) => e.name === decodeURIComponent(match[1]!))) : undefined;
     if (!match || !env) return sendError(res, 404, "not_found", `environment ${match?.[1]} not found`);
-    const [, envId, action, events] = match as unknown as [string, string, string | undefined, string | undefined];
+    const [, , action, events] = match as unknown as [string, string, string | undefined, string | undefined];
+    const envId = env.envId;
     if (events) return sse(req, res, envId);
-    if (action === "start" || action === "stop") {
-      const next = { ...env, state: action === "start" ? "pending" : "stopping", phase: undefined } as Environment;
+    if (action === "resume" || action === "pause") {
+      const next = { ...env, state: action === "resume" ? "pending" : "pausing", phase: undefined } as Environment;
       envs.set(envId, next);
       pending.set(envId, script(next));
       return sendJson(res, 200, next);
@@ -143,8 +145,9 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
     }
     if (req.method === "DELETE") {
       envs.delete(envId);
-      deleted.set(envId, { ...env, state: "deleted", deletedAt: new Date().toISOString(), deletedBy: "alice", deletedReason: "user" });
-      return res.writeHead(204).end();
+      const gone = { ...env, state: "deleted" as const, deletedAt: new Date().toISOString(), deletedBy: "alice", deletedReason: "user" as const };
+      deleted.set(envId, gone);
+      return sendJson(res, 200, gone);
     }
     return sendJson(res, 200, env);
   });
@@ -229,7 +232,7 @@ describe("hangar against a broker", () => {
 
     const tty = await cli(["create", "--wait"], { env, tty: true });
     expect(tty.err).toContain("\r\x1b[2Kenv-2  ready\n");
-    expect(tty.out).toMatch(/^envId\s+env-2\nstate\s+ready\n/);
+    expect(tty.out).toMatch(/^name\s+env-2\nenvId\s+env-2\nstate\s+ready\n/);
   });
 
   it("polls and reconnects when the event stream drops", async () => {
@@ -260,7 +263,7 @@ describe("hangar against a broker", () => {
     const { broker, env } = await loggedIn();
     await cli(["create", "--runtime", "t3-server"], { env });
     const list = await cli(["list", "--all"], { env });
-    expect(list.out).toMatch(/^ENV\s+STATE\s+OWNER\s+PROVIDER\s+TEMPLATE\s+AGE\nenv-1\s+pending\s+alice\s+docker\s+default\s+\d+s\n$/);
+    expect(list.out).toMatch(/^NAME\s+ENV\s+STATE\s+OWNER\s+PROVIDER\s+TEMPLATE\s+AGE\nenv-1\s+env-1\s+pending\s+alice\s+docker\s+default\s+\d+s\n$/);
     expect(broker.requests.find((r) => r.path === "/v1/environments" && r.method === "GET")?.query.get("all")).toBe("1");
     expect(JSON.parse((await cli(["list", "--json"], { env })).out)).toHaveLength(1);
 
@@ -268,7 +271,7 @@ describe("hangar against a broker", () => {
     expect(status.out).toMatch(/runtimes\s+t3-server/);
 
     const stopped = await cli(["stop", "env-1", "--wait"], { env });
-    expect(stopped.out).toBe("env-1  stopped\n");
+    expect(stopped.out).toBe("env-1  paused\n");
     const started = await cli(["start", "env-1", "--wait", "--json"], { env });
     expect(JSON.parse(started.out).state).toBe("ready");
 
@@ -276,6 +279,15 @@ describe("hangar against a broker", () => {
     const deleted = await cli(["delete", "env-1", "--keep-disk"], { env });
     expect(deleted.out).toBe("env-1  deleted (disk kept)\n");
     expect(broker.requests.find((r) => r.method === "DELETE")?.query.get("keepDisk")).toBe("1");
+  });
+
+  it("deletes by name, and --json gives the envId the broker deleted", async () => {
+    const { env } = await loggedIn();
+    const created = JSON.parse((await cli(["create", "--name", "my-app", "--json"], { env })).out) as Environment;
+    expect([created.name, created.envId]).toEqual(["my-app", expect.stringMatching(/^env-/)]);
+    const deleted = await cli(["delete", "my-app", "--json"], { env });
+    expect(JSON.parse(deleted.out)).toEqual({ envId: created.envId, name: "my-app", state: "deleted" });
+    expect((await cli(["delete", "my-app"], { env })).code).toBe(1);
   });
 
   it("streams events until deleted", async () => {
@@ -302,7 +314,7 @@ describe("hangar against a broker", () => {
 
     await cli(["delete", "env-2"], { env });
     const gone = await cli(["list", "--deleted"], { env });
-    expect(gone.out).toMatch(/^ENV\s+OWNER\s+TEMPLATE\s+DELETED\s+BY\nenv-2\s+alice\s+default\s+\d+s\s+alice\n$/);
+    expect(gone.out).toMatch(/^NAME\s+ENV\s+OWNER\s+TEMPLATE\s+DELETED\s+BY\nenv-2\s+env-2\s+alice\s+default\s+\d+s\s+alice\n$/);
     const recreated = await cli(["recreate", "env-2", "--json"], { env });
     expect(JSON.parse(recreated.out)).toMatchObject({ envId: "env-4", template: "default" });
     expect((await cli(["recreate", "env-9"], { env })).err).toBe("error not_found: no recently deleted environment env-9\n");

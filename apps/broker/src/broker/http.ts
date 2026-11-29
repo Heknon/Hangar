@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
-import { addContext, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
+import { addContext, addEnvironmentNames, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
@@ -37,7 +37,11 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   if (body && typeof body === "object" && !Array.isArray(body)) {
     const record = body as Record<string, unknown>;
     const labels = record.labels && typeof record.labels === "object" ? Object.values(record.labels as Record<string, unknown>) : [];
-    addPersonal([record.name, record.template, record.provider, record.username, record.author, ...labels].filter((value): value is string => typeof value === "string"));
+    addPersonal([record.name, record.username, record.author, ...labels].filter((value): value is string => typeof value === "string"));
+    // A template or provider named like an id before that was refused is still someone's name.
+    addPersonal([record.template, record.provider].filter((value): value is string => typeof value === "string"), { idShaped: true });
+    // An environment's name can be as short as `ml`: scrubbed as an exact token at any length.
+    if (typeof record.name === "string") addEnvironmentNames([record.name]);
   }
   return body;
 }
@@ -84,7 +88,7 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|resume|recreate)|\/(events|snapshots))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate)|\/(events|snapshots))?$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
@@ -116,7 +120,7 @@ const STATIC_PATHS = new Set([
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
-  "/v1/specs:preview", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
+  "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials",
 ]);
 /** Every route with variable parts, and its template. */
@@ -154,20 +158,34 @@ export function routeTemplate(path: string): string {
 /** Words that are part of routes, never something a user named. */
 const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
 
-/** The names a user chose in a path (a template, a provider, a credential), decoded; they stay out of this request's telemetry. */
-function pathNames(path: string): string[] {
-  return path
-    .split("/")
-    .filter((segment) => segment && !ROUTE_WORDS.has(segment))
-    .map((segment) => (segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment))
+/** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
+const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
+
+/**
+ * The names a user chose in a path (a template, a provider, a credential, an environment), decoded; they
+ * stay out of this request's telemetry. Route words and Hangar's own ids are not names, so "environment
+ * env-abc123 not found" keeps its envId.
+ */
+export function pathNames(path: string): string[] {
+  const segments = path.split("/").map((segment) => (segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment));
+  return segments
+    // An id only where the route puts ids (after environments, snapshots, zones): a template or provider
+    // named like one before that was refused is still a name.
+    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")))
     .flatMap((segment) => {
       try {
-        return [segment, decodeURIComponent(segment)];
+        const decoded = decodeURIComponent(segment);
+        // `owner/name` arrives as one segment: each part is a name too.
+        return [segment, decoded, ...(decoded.includes("/") ? decoded.split("/") : [])];
       } catch {
         return [segment];
       }
-    });
+    })
+    .filter((value) => !ROUTE_WORDS.has(value));
 }
+
+/** Route words an id follows. */
+const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests"]);
 
 /** Where a failed request's error code is kept for its log line, span and metric. */
 const ERROR_CODE = Symbol("hangar error code");
@@ -314,6 +332,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/v1/zone-requests/events") return streamApprovals(broker, user, req, res, options.eventPollMs);
     if (method === "POST" && path === "/v1/hello") return sendJson(res, 200, await broker.hello(user, await readJson(req)));
     if (method === "POST" && path === "/v1/specs:preview") return sendJson(res, 200, await broker.previewSpec(user, await readJson(req)));
+    if (method === "POST" && path === "/v1/specs:check") return sendJson(res, 200, await broker.checkSpec(user, await readJson(req)));
 
     if (path === "/v1/templates") {
       if (method === "GET") return sendJson(res, 200, { items: await templates.list(user) });
@@ -378,17 +397,18 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
 
     const env = ENV_ROUTE.exec(path);
     if (env) {
+      // An envId, a name, or owner/name (its slash percent-encoded): the broker resolves it.
       const envId = decodeSegment(env[1]!);
       const [, , action, sub] = env;
       const events = sub === "events" ? sub : undefined;
       if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
       if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
-      if (method === "POST" && action === "start") return sendJson(res, 202, await broker.start(user, envId));
-      if (method === "POST" && action === "stop") return sendJson(res, 202, await broker.stop(user, envId));
+      if (method === "POST" && action === "pause") return sendJson(res, 202, await broker.pause(user, envId, await readJson(req)));
       if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId));
       if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
       if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
       if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
+      if (method === "PATCH" && !action && !sub) return sendJson(res, 200, await broker.rename(user, envId, await readJson(req)));
       if (method === "DELETE" && !action) {
         const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
         return sendJson(res, 200, await broker.delete(user, envId, keepDisk));
@@ -426,7 +446,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       res.setHeader("vary", "origin");
       if (req.method === "OPTIONS") {
         res.writeHead(204, {
-          "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+          "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
           // Clients add tracing headers (traceparent, b3, …); with bearer auth and no cookies, allowing what is asked is safe.
           "access-control-allow-headers": req.headers["access-control-request-headers"] ?? "authorization, content-type",
           "access-control-max-age": "600",
@@ -485,7 +505,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       });
       await context.with(caller, () =>
         withContext({ request_id: requestId }, () => {
-          addPersonal(chosen);
+          // Ids are already out (pathNames); what is left is names, id-shaped or not.
+          addPersonal(chosen, { idShaped: true });
+          // Any path segment may be an environment's name (`/v1/environments/ml`), however short.
+          addEnvironmentNames(chosen.filter((value): value is string => typeof value === "string"));
           // An event stream lives as long as the client watches: it gets no span, and its polls none either.
           return route.endsWith("/events")
             ? withoutTracing(() => handle(req, res))
@@ -508,8 +531,9 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
   };
 }
 
-async function streamEvents(broker: Broker, user: Principal, envId: string, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
-  await broker.get(user, envId);
+async function streamEvents(broker: Broker, user: Principal, ref: string, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
+  // A name resolves once: the stream follows that environment through a rename.
+  const { envId } = await broker.get(user, ref);
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const abort = new AbortController();
   req.on("close", () => abort.abort());

@@ -11,7 +11,7 @@ import { age, fields, json, table, UsageError, type Ctx } from "../io.ts";
 
 export function describe(env: Environment): string {
   const recovery = env.recovery && !env.recovery.gaveUp ? ` [restarting, attempt ${env.recovery.attempt} of ${env.recovery.maxAttempts}]` : "";
-  return `${env.envId}  ${env.state}${env.phase ? ` (${env.phase})` : ""}${env.message ? `: ${env.message}` : ""}${recovery}`;
+  return `${env.name}  ${env.state}${env.phase ? ` (${env.phase})` : ""}${env.message ? `: ${env.message}` : ""}${recovery}`;
 }
 
 const ACTIVE: readonly State[] = ["pending", "provisioning", "bootstrapping", "ready"];
@@ -22,14 +22,14 @@ const inFuture = (ms: number) => {
   return minutes < 60 ? `${minutes}m` : minutes < 48 * 60 ? `${Math.round(minutes / 60)}h` : `${Math.round(minutes / 1440)}d`;
 };
 
-/** "stops in 1h" / "deleted in 13d if unused", from the last activity and the resolved lifecycle. */
+/** "pauses in 1h" / "deleted in 13d if unused", from the last activity and the resolved lifecycle. */
 export function lifecycleLine(env: Environment & { spec?: { customizations?: { hangar?: { lifecycle?: { idleTimeout?: string; ttl?: string } } } } }, now = Date.now()): string | undefined {
   const lifecycle = env.spec?.customizations?.hangar?.lifecycle;
   const quiet = now - Date.parse(env.lastActiveAt);
   const idle = durationMs(lifecycle?.idleTimeout);
   const ttl = durationMs(lifecycle?.ttl);
   const parts = [
-    idle !== undefined && ACTIVE.includes(env.state) ? `stops in ${inFuture(idle - quiet)} if idle` : undefined,
+    idle !== undefined && ACTIVE.includes(env.state) ? `pauses in ${inFuture(idle - quiet)} if idle` : undefined,
     ttl !== undefined ? `deleted in ${inFuture(ttl - quiet)} if unused` : undefined,
   ].filter(Boolean);
   return parts.length ? parts.join("; ") : undefined;
@@ -69,12 +69,15 @@ const runtimeRef = (r: { name: string; version?: string | undefined }) => (r.ver
 
 export function renderEnvironment(env: Environment): string {
   return fields([
+    ["name", env.name],
     ["envId", env.envId],
     ["state", env.state],
     ["phase", env.phase],
     ["message", env.message],
+    ["paused", env.pause ? `${env.pause.label} since ${env.pause.since} (keeps ${env.pause.survives}, bills ${env.pause.billing})` : undefined],
     ["owner", env.owner],
     ["provider", env.provider],
+    ["placement", env.placement ? [env.placement.region, env.placement.arch, env.placement.capacity].filter(Boolean).join(", ") || undefined : undefined],
     ["template", env.template],
     ["runtimes", env.runtimes.map(runtimeRef).join(", ")],
     ["labels", Object.entries(env.labels).map(([k, v]) => `${k}=${v}`).join(", ")],
@@ -127,6 +130,7 @@ export const createUsage = `usage: hangar create [options]
 
 Create an environment.
 
+  --name <name>           its name (broker only; without one the broker picks one)
   --template <name>       template to start from (broker only)
   --repo <url>            repository to clone
   --ref <ref>             branch, tag or commit of --repo
@@ -145,6 +149,7 @@ export async function create(argv: string[], ctx: Ctx, backend: Backend): Promis
   const { values, positionals: rest } = parse(
     argv,
     {
+      name: { type: "string" },
       template: { type: "string" },
       repo: { type: "string" },
       ref: { type: "string" },
@@ -168,6 +173,7 @@ export async function create(argv: string[], ctx: Ctx, backend: Backend): Promis
   if (backend.mode === "direct" && !spec?.image && !spec?.build) throw new UsageError("direct mode needs -f devcontainer.json or --image", createUsage);
 
   let env = await backend.create({
+    name: values.name,
     template: values.template,
     spec,
     repo: values.repo ? { url: values.repo, ...(values.ref ? { ref: values.ref } : {}) } : undefined,
@@ -185,11 +191,11 @@ export const listUsage = `usage: hangar list [options]
 
 List your environments and those shared with you, newest first.
 
-  --state <s,…>       only these states (ready, stopped, failed, …)
+  --state <s,…>       only these states (ready, paused, failed, …)
   --template <name>   only environments from this template
   --provider <name>   only environments on this provider
   --label <k=v>       only environments with this label (repeatable)
-  --search <text>     a substring of the envId, a label or the template
+  --search <text>     a substring of the name, the envId, a label or the template
   --limit <n>         page size (default 50, max 200)
   --page-all          fetch every page (--json always does)
   --deleted           recently deleted environments instead (hangar recreate brings one back)
@@ -246,12 +252,12 @@ export async function list(argv: string[], ctx: Ctx, backend: Backend): Promise<
   ctx.out(
     values.deleted
       ? table(
-          ["env", "owner", "template", "deleted", "by"],
-          items.map((e) => [e.envId, e.owner, e.template ?? "-", e.deletedAt ? age(e.deletedAt) : "-", e.deletedReason === "ttl" ? "system (ttl)" : e.deletedReason === "gone" ? "system (provider)" : (e.deletedBy ?? "-")]),
+          ["name", "env", "owner", "template", "deleted", "by"],
+          items.map((e) => [e.name, e.envId, e.owner, e.template ?? "-", e.deletedAt ? age(e.deletedAt) : "-", e.deletedReason === "ttl" ? "system (ttl)" : e.deletedReason === "gone" ? "system (provider)" : (e.deletedBy ?? "-")]),
         )
       : table(
-          ["env", "state", "owner", "provider", "template", "age"],
-          items.map((e) => [e.envId, e.phase ? `${e.state} (${e.phase})` : e.state, e.owner, e.provider, e.template ?? "-", age(e.createdAt)]),
+          ["name", "env", "state", "owner", "provider", "template", "age"],
+          items.map((e) => [e.name, e.envId, e.phase ? `${e.state} (${e.phase})` : e.state, e.owner, e.provider, e.template ?? "-", age(e.createdAt)]),
         ),
   );
   if (cursor) ctx.err(`showing the first ${items.length}; --page-all lists every page\n`);
@@ -274,7 +280,7 @@ export async function recreate(argv: string[], ctx: Ctx, backend: Backend): Prom
   return 0;
 }
 
-export const statusUsage = `usage: hangar status <envId> [--json]\n`;
+export const statusUsage = `usage: hangar status <env> [--json]\n`;
 
 export async function status(argv: string[], ctx: Ctx, backend: Backend): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, statusUsage);
@@ -284,7 +290,7 @@ export async function status(argv: string[], ctx: Ctx, backend: Backend): Promis
   return 0;
 }
 
-export const eventsUsage = `usage: hangar events <envId> [--json]
+export const eventsUsage = `usage: hangar events <env> [--json]
 
 Stream status changes until the environment is deleted (Ctrl-C to stop). --json prints one JSON object per line.
 `;
@@ -307,7 +313,7 @@ export async function events(argv: string[], ctx: Ctx, backend: Backend): Promis
   return 0;
 }
 
-const lifecycleUsage = (verb: string) => `usage: hangar ${verb} <envId> [--wait] [--timeout <seconds>] [--json]\n`;
+const lifecycleUsage = (verb: string) => `usage: hangar ${verb} <env> [--wait] [--timeout <seconds>] [--json]\n`;
 export const startUsage = lifecycleUsage("start");
 export const stopUsage = lifecycleUsage("stop");
 
@@ -317,22 +323,22 @@ export async function lifecycle(verb: "start" | "stop", argv: string[], ctx: Ctx
   const [envId] = positionals(rest, ["envId"], usage);
   const timeoutMs = parseSeconds(values.timeout, 600, "timeout");
   await backend[verb](envId!);
-  const env = values.wait ? await waitFor(ctx, backend, envId!, [verb === "start" ? "ready" : "stopped"], timeoutMs) : await backend.status(envId!);
+  const env = values.wait ? await waitFor(ctx, backend, envId!, [verb === "start" ? "ready" : "paused"], timeoutMs) : await backend.status(envId!);
   ctx.out(values.json ? json(env) : `${describe(env)}\n`);
   return 0;
 }
 
-export const deleteUsage = `usage: hangar delete <envId> [--keep-disk] [--json]\n`;
+export const deleteUsage = `usage: hangar delete <env> [--keep-disk] [--json]\n`;
 
 export async function remove(argv: string[], ctx: Ctx, backend: Backend): Promise<number> {
   const { values, positionals: rest } = parse(argv, { "keep-disk": { type: "boolean" }, json: { type: "boolean" } }, deleteUsage);
-  const [envId] = positionals(rest, ["envId"], deleteUsage);
-  await backend.delete(envId!, values["keep-disk"] ?? false);
-  ctx.out(values.json ? json({ envId, state: "deleted" }) : `${envId}  deleted${values["keep-disk"] ? " (disk kept)" : ""}\n`);
+  const [ref] = positionals(rest, ["envId"], deleteUsage);
+  const gone = await backend.delete(ref!, values["keep-disk"] ?? false);
+  ctx.out(values.json ? json({ envId: gone.envId, ...(gone.name ? { name: gone.name } : {}), state: "deleted" }) : `${ref}  deleted${values["keep-disk"] ? " (disk kept)" : ""}\n`);
   return 0;
 }
 
-export const connectUsage = `usage: hangar connect <envId> [--json] [--runtime <name>] [--ssh [-- <ssh args…>]] [--open]
+export const connectUsage = `usage: hangar connect <env> [--json] [--runtime <name>] [--ssh [-- <ssh args…>]] [--open]
 
 Print the environment's endpoints.
 

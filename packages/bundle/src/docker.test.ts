@@ -185,6 +185,9 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(JSON.parse(docker(["exec", name, "cat", "/home/dev/.claude.json"])).mcpServers.tools.env.KEY).toBe("sk-e2e-secret");
     expect(docker(["exec", name, "stat", "-c", "%a %U", "/run/hangar/secrets/llm-key"])).toBe("400 dev");
     expect(docker(["exec", name, "cat", "/run/hangar/inputs.json"])).not.toContain("sk-e2e-secret");
+    // The agent's zone client starts though the image has no Node: on the bundle's (there is no bin/node).
+    const zone = spawnSync("docker", ["exec", name, "/opt/hangar/bin/hangar-zone", "help"], { encoding: "utf8" });
+    expect([zone.status, zone.stdout]).toEqual([0, expect.stringContaining("usage: hangar-zone")]);
 
     const started = Date.now();
     docker(["stop", name]);

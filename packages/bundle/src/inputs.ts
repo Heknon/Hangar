@@ -21,6 +21,8 @@ export const Inputs = z
     hangar: z.object({ url: z.url(), token: z.string().min(1) }).optional(),
     /** The trace this bootstrap continues, and where to send its spans; absent, bootstrap exports nothing. */
     telemetry: EnvironmentTelemetry.optional(),
+    /** What the environment is told about itself: its name, the Hangar URL, the region its provider picked. */
+    context: z.object({ name: z.string().optional(), url: z.string().optional(), region: z.string().optional() }).optional(),
   })
   .superRefine((inputs, ctx) => {
     if (inputs.git && !(inputs.git.secret in inputs.secrets)) {
@@ -35,13 +37,13 @@ export function parseInputs(text: string): Inputs {
 }
 
 /**
- * The names this environment's telemetry must not carry, even inside an error: its owner, the user it
- * runs as, the repository (its URL, every path segment, its name) and the ref checked out.
+ * The names this environment's telemetry must not carry, even inside an error: its owner, its name, the user
+ * it runs as, the repository (its URL, every path segment, its name) and the ref checked out.
  */
 export function personalNames(inputs: Inputs): string[] {
   const spec = inputs.spec as { remoteUser?: string; workspaceFolder?: string; customizations?: { hangar?: { repo?: { url?: string; ref?: string } } } };
   const repo = spec.customizations?.hangar?.repo;
-  const names = [inputs.owner, spec.remoteUser, repo?.ref, ...(repo?.ref ? repo.ref.split("/") : [])];
+  const names = [inputs.owner, inputs.context?.name, spec.remoteUser, repo?.ref, ...(repo?.ref ? repo.ref.split("/") : [])];
   if (repo?.url) {
     names.push(repo.url);
     // https://host/org/name.git, git@host:org/name.git, /srv/git/org/name.git: every segment after the host.

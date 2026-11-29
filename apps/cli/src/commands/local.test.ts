@@ -1,7 +1,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { localOwner } from "../backend.ts";
+import type { ProviderClient } from "@hangar/provider-kit";
+import { directBackend, localOwner } from "../backend.ts";
 import { cli, tempDir } from "../test-helpers.ts";
 
 const fixtures = join(import.meta.dirname, "..", "fixtures");
@@ -80,24 +81,31 @@ describe("direct mode against the memory provider", () => {
     expect(env1).toMatchObject({ state: "ready", owner: localOwner({}), labels: { team: "core" }, runtimes: [{ name: "t3-server" }], provider: "direct" });
 
     const list = await cli(["list"], { env });
-    expect(list.out).toMatch(new RegExp(`^ENV\\s+STATE\\s+OWNER\\s+PROVIDER\\s+TEMPLATE\\s+AGE\\n${env1.envId}\\s+ready\\s+${localOwner({})}\\s+direct\\s+-`));
+    expect(list.out).toMatch(new RegExp(`^NAME\\s+ENV\\s+STATE\\s+OWNER\\s+PROVIDER\\s+TEMPLATE\\s+AGE\\n${env1.envId}\\s+${env1.envId}\\s+ready\\s+${localOwner({})}\\s+direct\\s+-`));
     expect((await cli(["status", env1.envId], { env })).out).toMatch(/state\s+ready/);
 
     const connect = await cli(["connect", env1.envId, "--json"], { env });
     expect(JSON.parse(connect.out).endpoints).toEqual([{ runtime: "t3-server", kind: "ws", url: `ws://memory.invalid/${env1.envId}/t3-server` }]);
 
-    expect((await cli(["stop", env1.envId, "--wait"], { env })).out).toBe(`${env1.envId}  stopped\n`);
+    expect((await cli(["stop", env1.envId, "--wait"], { env })).out).toBe(`${env1.envId}  paused\n`);
     expect((await cli(["start", env1.envId, "--wait"], { env })).out).toBe(`${env1.envId}  ready\n`);
     expect((await cli(["delete", env1.envId], { env })).out).toBe(`${env1.envId}  deleted\n`);
     expect((await cli(["status", env1.envId], { env })).err).toBe(`error not_found: environment ${env1.envId} not found\n`);
     expect(JSON.parse((await cli(["list", "--all", "--json"], { env })).out)).toEqual([]);
   });
 
+  it("tells the environment its envId is its name when it starts", async () => {
+    const calls: { verb: string; request: unknown }[] = [];
+    const client = { description: "fake", call: async (verb: string, request: unknown) => (calls.push({ verb, request }), { state: "bootstrapping" }) } as unknown as ProviderClient;
+    await directBackend({ command: [], env: {}, client }).start("env-abc");
+    expect(calls).toEqual([{ verb: "resume", request: { envId: "env-abc", context: { name: "env-abc" } } }]);
+  });
+
   it("accepts --provider as a global option and refuses broker-only commands", async () => {
     const env = { HANGAR_MEMORY_STATE: join(tempDir(), "state.json") };
     const created = await cli(["--provider", `${process.execPath} ${memoryBin}`, "create", "--image", "alpine:3.20"], { env });
     expect(created.code).toBe(0);
-    expect(created.out).toMatch(/^envId\s+env-\w+\nstate\s+\w+/);
+    expect(created.out).toMatch(/^name\s+env-\w+\nenvId\s+env-\w+\nstate\s+\w+/);
     expect(readFileSync(env.HANGAR_MEMORY_STATE, "utf8")).toContain(`"owner":"${localOwner({})}"`);
     const hello = await cli(["--provider", "x", "hello"], { env });
     expect(hello.err).toMatch(/^error usage: hello needs a broker/);
@@ -116,7 +124,7 @@ describe("hangar provider conformance", () => {
     const result = await cli(["provider", "conformance", "--runtime", "echo", "--timeout", "30", "--", process.execPath, memoryBin], { env });
     expect(result.code).toBe(0);
     expect(result.out).toMatch(/^RESULT\s+STEP\s+MS\s+ERROR\npass\s+capabilities speaks hangar\/1/);
-    expect(result.out).toMatch(/\n13\/13 passed\n$/);
+    expect(result.out).toMatch(/\n16\/16 passed\n$/);
     expect(result.err).toMatch(/ok {3}environment becomes ready/);
   });
 

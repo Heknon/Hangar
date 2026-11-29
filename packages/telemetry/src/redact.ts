@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import { scopedPersonal, scopedSecrets } from "./context.ts";
+import { scopedSecrets, scrubPersonal } from "./context.ts";
 
 /**
  * What may leave the process. Two levels, both decided here and nowhere else:
@@ -220,7 +220,7 @@ function scrubHost(host: string): string {
  * Free text as telemetry may carry it (the `error` field, span status messages): truncated, secrets
  * redacted, and emails, LDAP DNs, addresses, URL and repository paths and home directories removed.
  */
-export function scrubText(text: string, limit = ERROR_LIMIT): string {
+export function scrubText(text: string, limit = ERROR_LIMIT, options: { personal?: boolean } = {}): string {
   let out = redactSecrets(scrubWindow(text));
   out = out.replace(URL_WITH_PATH, (_, scheme: string, host: string, path: string | undefined) => `${scheme}${scrubHost(host)}${path && path !== "/" ? "/[path]" : (path ?? "")}`);
   out = out.replace(SCP_REMOTE, (_, host: string) => `${host}:[path]`);
@@ -241,8 +241,7 @@ export function scrubText(text: string, limit = ERROR_LIMIT): string {
     const address = match.replace(/%.*$/, "");
     return (address.match(/:/g)?.length ?? 0) >= 2 && isIP(address) === 6 ? ipToken(address) : match;
   });
-  const personal = scopedPersonal();
-  if (personal) out = out.replace(personal, "[name]");
+  if (options.personal !== false) out = scrubPersonal(out);
   return cap(out, limit);
 }
 
@@ -318,7 +317,7 @@ export const TELEMETRY_FIELDS: Readonly<Record<string, Rule>> = {
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 /** A label: one word of code-chosen text (`invalid_spec`, `user:kubernetes`, `bootstrap`), never a sentence. */
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,47}$/;
-/** A route template: `/v1/environments/{id}:start`, or `ui`, `unmatched`. */
+/** A route template: `/v1/environments/{id}:pause`, or `ui`, `unmatched`. */
 const ROUTE = /^(?:ui|unmatched|(?:\/[A-Za-z0-9_.:{}-]{1,48}){1,10})$/;
 export const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"]);
 

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { PauseDescriptor, PauseLevel, PauseState } from "./pause.ts";
+import { Placement, PlacementCapabilities } from "./placement.ts";
 import { Spec } from "./spec.ts";
 import { ZoneApp, ZoneAppName, ZoneCredentials, ZoneKind, ZoneKindInfo, ZoneSize, ZoneTarget } from "./zones.ts";
 
@@ -36,8 +38,8 @@ export const State = z.enum([
   "provisioning",
   "bootstrapping",
   "ready",
-  "stopping",
-  "stopped",
+  "pausing",
+  "paused",
   "failed",
   "deleted",
 ]);
@@ -179,6 +181,10 @@ export const Status = z.object({
   diagnostics: Diagnostics.optional(),
   /** Set by the broker, never by providers. */
   recovery: Recovery.optional(),
+  /** While paused: the level, copied from its descriptor when it paused. Set by the broker. */
+  pause: PauseState.optional(),
+  /** Where it actually runs: the region the provider picked, the architecture and the capacity. */
+  placement: Placement.optional(),
 });
 export type Status = z.infer<typeof Status>;
 
@@ -245,6 +251,13 @@ export const EnvironmentTelemetry = z
   .catch(undefined);
 export type EnvironmentTelemetry = z.infer<typeof EnvironmentTelemetry>;
 
+/**
+ * What the environment is told about itself (the environment contract): its name and the Hangar URL it can
+ * reach, as HANGAR_ENV_NAME and HANGAR_URL. Providers add the region they picked and pass it to inputs.json.
+ */
+export const EnvironmentContext = z.object({ name: z.string().max(64).optional(), url: z.string().max(2048).optional() });
+export type EnvironmentContext = z.infer<typeof EnvironmentContext>;
+
 /** Every provider request carries the protocol version. */
 const Req = <T extends z.ZodRawShape>(shape: T) =>
   z.object({ protocol: z.string().default(PROTOCOL), ...shape });
@@ -266,11 +279,25 @@ export const Verbs = {
       zoneTargets: z.array(z.enum(["dynamic", "fixed"])).default([]),
       /** About each kind in zoneKinds: whether it holds apps, its units and options. */
       zoneKindInfo: z.record(z.string(), ZoneKindInfo).default({}),
+      /** The pause levels the provider has, in its own words; clients build the pause menu from these alone. */
+      pause: z
+        .array(PauseDescriptor)
+        .default([])
+        .refine((levels) => new Set(levels.map((l) => l.level)).size === levels.length, "each pause level is described once")
+        .refine((levels) => levels.filter((l) => l.default).length <= 1, "at most one pause level is the default")
+        .refine((levels) => levels.every((l) => l.level !== "archive"), "archive is the broker's level, added when snapshots are on"),
+      /** The regions, architectures and capacity it can place environments in; a spec asking for more is refused before create. */
+      placement: PlacementCapabilities.default({ regions: [], arch: [], capacity: ["on-demand"] }),
     }),
   },
   create: {
     request: Req({
       requestId: z.string().min(1),
+      /**
+       * Recreate under this envId, one the provider returned before and has since deleted: resuming an
+       * archived environment keeps its id. Absent, the provider picks one.
+       */
+      envId: z.string().optional(),
       owner: z.string().min(1),
       spec: Spec,
       specHash: z.string(),
@@ -282,10 +309,11 @@ export const Verbs = {
       git: GitCredential.optional(),
       hangar: HangarAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
+      context: EnvironmentContext.optional(),
     }),
     response: z.object({ envId: z.string(), state: State }),
   },
-  start: {
+  resume: {
     request: Req({
       envId: z.string(),
       secrets: z.record(z.string(), z.string()).optional(),
@@ -293,11 +321,13 @@ export const Verbs = {
       git: GitCredential.optional(),
       hangar: HangarAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
+      context: EnvironmentContext.optional(),
     }),
     response: z.object({ state: State }),
   },
-  stop: {
-    request: Req({ envId: z.string() }),
+  pause: {
+    /** `level`: one of `capabilities.pause`; absent, the provider's default. */
+    request: Req({ envId: z.string(), level: PauseLevel.optional() }),
     response: z.object({ state: State }),
   },
   delete: {
@@ -372,7 +402,7 @@ export const Verbs = {
 } as const;
 
 /** Verbs every provider implements; the zone verbs are optional (`capabilities.zoneKinds` says which a provider has). */
-export const CORE_VERBS = ["capabilities", "create", "start", "stop", "delete", "status", "connect", "list"] as const;
+export const CORE_VERBS = ["capabilities", "create", "resume", "pause", "delete", "status", "connect", "list"] as const;
 export const ZONE_VERBS = ["zoneCreate", "zoneResize", "zoneDelete", "zoneStatus", "zoneCredentials", "zoneDeploy", "zoneApps", "zoneRemoveApp", "zoneLogs"] as const;
 export type ZoneVerb = (typeof ZONE_VERBS)[number];
 

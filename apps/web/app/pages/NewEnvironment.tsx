@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
-import type { Environment } from "@hangar/protocol";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { EnvironmentName, type Environment, type SpecCheckResponse } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { getHello } from "../lib/shared.ts";
 import { useResource } from "../lib/hooks.ts";
@@ -10,6 +10,14 @@ import { Link } from "../lib/router.tsx";
 import { KeyValueRows, type Pairs } from "../components/KeyValueRows.tsx";
 import { Button, Callout, Checkbox, Dialog, Field, Select, StateBadge, TextInput } from "../components/ui.tsx";
 import { FailureCallout, Progress } from "./Environments.tsx";
+
+/** The request paths a field of the form shows its own error for. */
+const FIELD_PATHS = new Set(["name", "template", "provider", "repo.url", "repo.ref", "customizations.hangar.repo.url"]);
+/** The input each of those paths belongs to (its id suffix), to put the keyboard on the one to fix. */
+const FIELD_INPUTS: Record<string, string> = { name: "name", template: "tpl", provider: "prov", "repo.url": "repo", "customizations.hangar.repo.url": "repo", "repo.ref": "ref" };
+
+/** A broker message ("you already have …") as a sentence. */
+const sentence = (text: string) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : text);
 
 export function NewEnvironmentDialog({
   open,
@@ -34,7 +42,7 @@ export function NewEnvironmentDialog({
       open={open}
       onClose={close}
       title={created ? "Starting your environment" : "New environment"}
-      description={created ? undefined : "A template, a provider to run it on, and optionally a repo to clone."}
+      description={created ? undefined : "A name, a template, a provider to run it on, and optionally a repo to clone."}
       size="md"
     >
       {open && !created && (
@@ -59,8 +67,11 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const providers = useResource(() => api.providers.list(), []);
   const hello = useResource(() => getHello(), []);
 
+  const [name, setName] = useState("");
   const [template, setTemplate] = useState(initialTemplate ?? "");
   const [provider, setProvider] = useState("");
+  // Once the user picks a provider, the spec check stops picking one for them.
+  const [providerPicked, setProviderPicked] = useState(false);
   const [repoUrl, setRepoUrl] = useState("");
   const [repoRef, setRepoRef] = useState("");
   const [useRepoConfig, setUseRepoConfig] = useState(true);
@@ -99,7 +110,48 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const connectable = offered.filter((r) => r.kind !== "none");
   const noConnection = !!hello.data && connectable.length > 0 && !connectable.some((r) => runtimes?.includes(r.name));
   const KIND: Record<string, string> = { ws: "WebSocket", ssh: "SSH", none: "background" };
-  const fieldError = (path: string) => (error && isApiError(error) && error.path === path ? error.message : undefined);
+  const fieldError = (path: string) =>
+    error && isApiError(error) && error.path === path
+      ? `${sentence(error.message)}${error.code === "conflict" && path === "name" ? " Pick another, or leave it empty for a generated one." : ""}`
+      : undefined;
+  // An error a field already shows (under Name, Template, Provider or Git URL) is not said again at the bottom.
+  const shownAtField = !!error && isApiError(error) && !!error.path && FIELD_PATHS.has(error.path);
+  const bottomError = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // Centred: at the bottom edge the sticky Cancel and Create bar would cover it.
+    if (error && !shownAtField) bottomError.current?.scrollIntoView?.({ block: "center" });
+  }, [error, shownAtField]);
+  const nameCheck = name ? EnvironmentName.safeParse(name) : undefined;
+  const issue = nameCheck && !nameCheck.success ? nameCheck.error.issues[0]?.message : undefined;
+  const nameProblem = issue ? `${issue[0]!.toUpperCase()}${issue.slice(1)}.` : undefined;
+
+  // Whether the provider can run what this would create, before anything is created (the environment contract).
+  // The repo's own config is read only at create, so the check covers the template and the request.
+  const [check, setCheck] = useState<SpecCheckResponse>();
+  const [checkFailed, setCheckFailed] = useState(false);
+  // Every provider at once, so a refusal can point at one that would run it.
+  const checkKey = JSON.stringify([template, runtimes]);
+  useEffect(() => {
+    // The last template's verdict is not this one's: none until the check answers.
+    setCheck(undefined);
+    setCheckFailed(false);
+    if (!template || runtimes === undefined) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      api.specs.check({ template, runtimes }, controller.signal).then(
+        (answer) => setCheck(answer),
+        () => !controller.signal.aborted && setCheckFailed(true),
+      );
+    }, 250);
+    return () => (clearTimeout(timer), controller.abort());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkKey]);
+  // Until the user picks one, the provider follows the check: the preferred one that can run the template.
+  const runnable = check ? usable.find((p) => check.providers.some((v) => v.provider === p.name && v.ok))?.name : undefined;
+  if (!providerPicked && runnable && runnable !== provider && !check?.providers.find((v) => v.provider === provider)?.ok) setProvider(runnable);
+  const verdict = check?.providers.find((p) => p.provider === provider);
+  const cannot = verdict && !verdict.ok && verdict.unsupported.length ? verdict.unsupported : undefined;
+  const elsewhere = cannot ? check?.providers.filter((p) => p.ok && p.provider !== provider).map((p) => p.provider) : undefined;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -108,6 +160,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
     try {
       const env = await api.environments.create({
         requestId: crypto.randomUUID(),
+        ...(name ? { name } : {}),
         ...(template ? { template } : {}),
         ...(provider ? { provider } : {}),
         ...(repoUrl.trim() ? { repo: { url: repoUrl.trim(), ...(repoRef.trim() ? { ref: repoRef.trim() } : {}) }, useRepoConfig } : {}),
@@ -117,6 +170,9 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
       onCreated(env);
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)));
+      // An error about one field: the keyboard goes to that field, where the message is.
+      const input = isApiError(cause) && cause.path ? FIELD_INPUTS[cause.path] : undefined;
+      if (input) requestAnimationFrame(() => document.getElementById(`${id}-${input}`)?.focus());
     } finally {
       setBusy(false);
     }
@@ -124,6 +180,13 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
 
   return (
     <form onSubmit={submit} className="stack">
+      <Field label="Name" htmlFor={`${id}-name`} optional error={nameProblem ?? fieldError("name")} hint="How you and the CLI refer to it. Leave it empty for one like brisk-otter; you can rename it later.">
+        <TextInput
+          id={`${id}-name`}
+          value={name}
+          onChange={(e) => (setName(e.target.value.toLowerCase()), isApiError(error) && error.path === "name" && setError(undefined))}
+          placeholder="my-app" maxLength={39} spellCheck={false} autoComplete="off" invalid={!!(nameProblem ?? fieldError("name"))} />
+      </Field>
       <Field label="Template" htmlFor={`${id}-tpl`} error={fieldError("template")} hint={
           customRef ? (
             "A catalog ref you typed in"
@@ -180,10 +243,13 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
             </>
           ) : chosenProvider?.lastTest && !chosenProvider.lastTest.ok ? (
             <span className="text-warn">This provider's last connection test failed.</span>
+          ) : chosenProvider?.placement && (chosenProvider.placement.regions.length || chosenProvider.placement.arch.length) ? (
+            // From the provider list, not the check: it stays put while a check runs or fails.
+            <>Runs in {[chosenProvider.placement.regions.join(" or "), chosenProvider.placement.arch.join(" or ")].filter(Boolean).join(", ")}.</>
           ) : undefined
         }
       >
-        <Select id={`${id}-prov`} value={provider} onChange={(e) => setProvider(e.target.value)}>
+        <Select id={`${id}-prov`} value={provider} onChange={(e) => (setProvider(e.target.value), setProviderPicked(true))}>
           {!providers.data && <option value="">Loading…</option>}
           {(providers.data ?? []).map((p) => (
             <option key={p.name} value={p.name}>
@@ -193,13 +259,49 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         </Select>
       </Field>
 
+      {cannot && (
+        <Callout tone="warn" title={`${provider} can't run this template as it is`}>
+          <ul className="check-list small">
+            {cannot.map((u) => (
+              <li key={u.field}>
+                <code>{u.field.replace(/^customizations\.hangar\./, "")}</code>: {u.reason}
+              </li>
+            ))}
+          </ul>
+          {elsewhere?.length ? (
+            <p className="small">
+              {elsewhere.length === 1 ? `${elsewhere[0]} can run it.` : `These can run it: ${elsewhere.join(", ")}.`}{" "}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setProvider(elsewhere[0]!);
+                  setProviderPicked(true);
+                  // The callout and this button go with the switch: the keyboard lands on what changed.
+                  requestAnimationFrame(() => document.getElementById(`${id}-prov`)?.focus());
+                }}
+              >
+                Use {elsewhere[0]}
+              </Button>
+            </p>
+          ) : (
+            <p className="small">No provider you can use runs it as it is. Pick a template that asks for less.</p>
+          )}
+        </Callout>
+      )}
+      {checkFailed && <p className="small muted">Couldn't check which providers can run this template. Creating it still checks.</p>}
+      {check?.notes.map((note) => (
+        <p key={note.text} className={note.severity === "warning" ? "small text-warn" : "small muted"}>
+          {note.text}
+        </p>
+      ))}
       <fieldset className="fieldset">
         <legend>Repository</legend>
         <div className="grid-2">
           <Field label="Git URL" htmlFor={`${id}-repo`} optional error={fieldError("repo.url") ?? fieldError("customizations.hangar.repo.url")}>
             <TextInput id={`${id}-repo`} placeholder="https://git.example.internal/team/app.git" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} inputMode="url" spellCheck={false} />
           </Field>
-          <Field label="Ref" htmlFor={`${id}-ref`} optional>
+          <Field label="Ref" htmlFor={`${id}-ref`} optional error={fieldError("repo.ref")}>
             <TextInput id={`${id}-ref`} placeholder="main" value={repoRef} onChange={(e) => setRepoRef(e.target.value)} disabled={!repoUrl.trim()} spellCheck={false} />
           </Field>
         </div>
@@ -252,14 +354,17 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         <KeyValueRows value={labels} onChange={setLabels} keyLabel="Label" keyPlaceholder="thread" valuePlaceholder="refactor-invoices" addLabel="Add label" />
       </fieldset>
 
-      {error && (
-        <Callout tone="bad" title={isApiError(error) && error.code === "quota_exceeded" ? "Quota reached" : isApiError(error) && error.code === "policy_denied" ? "Not allowed by policy" : "Couldn't create the environment"}>
-          {error.message}
-        </Callout>
+      {error && !shownAtField && (
+        // Below the fold on a phone: announced as it appears, and scrolled to.
+        <div ref={bottomError} role="alert">
+          <Callout tone="bad" title={isApiError(error) && error.code === "quota_exceeded" ? "Quota reached" : isApiError(error) && error.code === "policy_denied" ? "Not allowed by policy" : "Couldn't create the environment"}>
+            {sentence(error.message)}
+          </Callout>
+        </div>
       )}
       <div className="form-actions">
         <Button onClick={onCancel}>Cancel</Button>
-        <Button type="submit" variant="primary" busy={busy} disabled={!template || !provider}>
+        <Button type="submit" variant="primary" busy={busy} disabled={!template || !provider || !!nameProblem || !!cannot}>
           {noConnection ? "Create without a connection" : "Create environment"}
         </Button>
       </div>
@@ -289,7 +394,8 @@ function CreateProgress({ initial, onDone, onConnect, onUpdate }: { initial: Env
   return (
     <div className="stack">
       <div className="drawer-status">
-        <span className="mono">{env.envId}</span>
+        <strong>{env.name}</strong>
+        <span className="env-id">{env.envId}</span>
         <StateBadge state={env.state} phase={env.phase} />
       </div>
       <div aria-live="polite">

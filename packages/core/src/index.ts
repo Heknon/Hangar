@@ -6,3 +6,5 @@ export * from "./resolve.ts";
 export * from "./secrets.ts";
 export * from "./util.ts";
 export * from "./zones.ts";
+export * from "./pause.ts";
+export * from "./contract.ts";

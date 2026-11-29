@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
-import type { Endpoint, Environment, Resumable, State, ZoneCeiling } from "@hangar/protocol";
-import { api, describeError, type EnvironmentDetail } from "../lib/api.ts";
+import { EnvironmentName, type Endpoint, type Environment, type PauseDescriptor, type Resumable, type State, type ZoneCeiling } from "@hangar/protocol";
+import { api, describeError, isApiError, type EnvironmentDetail } from "../lib/api.ts";
 import { applyEvent, filtersFrom, hasFilters, listQuery, STATE_FILTERS, type EnvFilters, type EnvPage, type StateFilter } from "../lib/envlist.ts";
 import { watchEnvironment, watchEnvironments } from "../lib/sse.ts";
 import { useNow, useResource, type Resource } from "../lib/hooks.ts";
@@ -28,6 +28,7 @@ import {
   StateBadge,
   Tabs,
   useConfirm,
+  useKeepFocus,
   useToast,
   type MenuAction,
 } from "../components/ui.tsx";
@@ -35,6 +36,11 @@ import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "../compon
 import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
 import { ZonesSection } from "../components/Zones.tsx";
 import { SnapshotsSection } from "../components/Snapshots.tsx";
+import { billingText, needsConfirm, PauseButton, PauseConfirmBody, pauseMenuActions, resumeText, survivesText } from "../components/Pause.tsx";
+import { capitalize, stateWords } from "../lib/pauseWords.ts";
+
+/** What a row or the drawer asks for; a pause names the level picked, or none for the broker's choice. */
+type EnvAction = "resume" | "delete" | { pause: PauseDescriptor | undefined };
 
 /** The repository's name, which is what people recognize an environment by. */
 export const repoName = (env: Pick<Environment, "repo">) => env.repo?.url.replace(/\/+$/, "").split("/").at(-1)?.replace(/\.git$/, "");
@@ -80,7 +86,7 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
     <div className="page">
       <PageHeader
         title="Environments"
-        description="Each one is a container on a provider's cluster with your agents, MCP servers and repo set up. It keeps running after you disconnect and stops on its own when idle."
+        description="Each one is a container on a provider's cluster with your agents, MCP servers and repo set up. It keeps running after you disconnect and pauses on its own when idle."
         actions={
           <Button variant="primary" icon="plus" onClick={() => (deletedView ? navigate("/environments?new=1") : setQuery({ new: "1" }, { replace: false }))}>
             New environment
@@ -143,25 +149,25 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
   };
 
   const replace = (env: Environment, next: Environment) => list.set((page = { items: [] }) => ({ ...page, items: page.items.map((e) => (e.envId === env.envId ? next : e)) }));
-  const act = async (env: Environment, action: "start" | "stop" | "delete") => {
+  const act = async (env: Environment, action: EnvAction) => {
+    if (typeof action === "object" && action.pause && needsConfirm(action.pause)) {
+      const level = action.pause;
+      if (!(await confirm(`${level.label} ${env.name}?`, <PauseConfirmBody level={level} env={env} />, level.label, "primary"))) return;
+    }
     if (action === "delete") {
-      const ok = await confirm(
-        `Delete ${env.envId}?`,
-        <p>
-          The environment and its disk are removed{env.zones?.live ? `, with its ${env.zones.live} zone${env.zones.live === 1 ? "" : "s"} and everything deployed in them` : ""}. Anything not pushed from <code>{"/workspace"}</code> is lost unless snapshots are on. It stays under Recently deleted, where you can recreate it from the same spec, or resume it from its newest snapshot.
-        </p>,
-      );
+      const ok = await confirm(`Delete ${env.name}?`, <DeleteConfirmBody env={env} />);
       if (!ok) return;
     }
-    setBusy((b) => ({ ...b, [env.envId]: action }));
+    const label = typeof action === "object" ? "pause" : action;
+    setBusy((b) => ({ ...b, [env.envId]: label }));
     try {
       if (action === "delete") {
         await api.environments.remove(env.envId);
-        replace(env, { ...env, state: "stopping", phase: "deleting" });
-        toast.ok(`Deleting ${env.envId}`);
+        replace(env, { ...env, state: "pausing", phase: "deleting" });
+        toast.ok(`Deleting ${env.name}`);
         if (envId === env.envId) navigate("/environments");
       } else {
-        replace(env, action === "start" ? await api.environments.start(env.envId) : await api.environments.stop(env.envId));
+        replace(env, action === "resume" ? await api.environments.resume(env.envId) : await api.environments.pause(env.envId, action.pause?.level));
       }
     } catch (error) {
       toast.error(error);
@@ -189,7 +195,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
             </Button>
           }
         >
-          <p>Search looks at IDs, labels and templates.</p>
+          <p>Search looks at names, IDs, labels and templates.</p>
         </Empty>
       ) : items.length === 0 ? (
         <Empty
@@ -236,8 +242,9 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
                   <tr key={env.envId} className={env.envId === envId ? "selected" : undefined}>
                     <td>
                       <Link href={`/environments/${encodeURIComponent(env.envId)}${search}`} className="env-name">
-                        {env.envId}
-                      </Link>
+                        {env.name}
+                      </Link>{" "}
+                      <span className="env-id">{env.envId}</span>
                       {(Object.keys(env.labels).length > 0 || env.zones) && (
                         <div className="env-sub">
                           {env.zones && env.zones.live > 0 && (
@@ -257,7 +264,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
                         </div>
                       )}
                       <div className="env-meta">
-                        <StateBadge state={env.state} phase={env.phase} /> · <span className="mono">{env.template ?? "no template"}</span> · {env.provider} · <span className="nowrap">{relativeTime(env.lastActiveAt, now)}</span>
+                        <StateBadge state={env.state} phase={env.phase} pause={env.pause} /> · <span className="mono">{env.template ?? "no template"}</span> · {env.provider} · <span className="nowrap">{relativeTime(env.lastActiveAt, now)}</span>
                       </div>
                       <div className="show-sm">
                         <EnvProgress env={env} />
@@ -265,7 +272,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
                       </div>
                     </td>
                     <td className="hide-sm state-cell">
-                      <StateBadge state={env.state} phase={env.phase} /> <HealthBadges env={env} code={false} />
+                      <StateBadge state={env.state} phase={env.phase} pause={env.pause} /> <HealthBadges env={env} code={false} />
                       <EnvProgress env={env} />
                       <EnvProblem env={env} />
                     </td>
@@ -360,7 +367,7 @@ function FilterBar({ filters, templates, providers }: { filters: EnvFilters; tem
       <Segmented label="State" value={filters.state} options={STATE_FILTERS} onChange={(state: StateFilter) => setQuery({ state: state || undefined })} />
       <div className="search filter-search">
         <Icon name="search" size={16} />
-        <DraftInput className="input" type="search" placeholder="Search IDs, labels, templates" aria-label="Search environments" value={filters.q} onCommit={(q) => setQuery({ q: q.trim() || undefined })} />
+        <DraftInput className="input" type="search" placeholder="Search names, IDs, labels, templates" aria-label="Search environments" value={filters.q} onCommit={(q) => setQuery({ q: q.trim() || undefined })} />
       </div>
       <Select aria-label="Template" value={filters.template} onChange={(e) => setQuery({ template: e.target.value || undefined })} className="filter-select">
         <option value="">Any template</option>
@@ -417,10 +424,29 @@ function EnvProblem({ env }: { env: Environment }) {
   );
 }
 
-const canStart = (env: Environment) => env.state === "stopped" || env.state === "failed";
-const canStop = (env: Environment) => env.state === "ready" || env.state === "bootstrapping" || env.state === "provisioning" || env.state === "pending";
+const canResume = (env: Environment) => env.state === "paused" || env.state === "failed";
+const canPause = (env: Environment) => env.state === "ready" || env.state === "bootstrapping" || env.state === "provisioning" || env.state === "pending";
 
-/** The row's one primary action inline (Connect, Start or Retry); the rest in the overflow menu. */
+/** The row's one primary action inline (Connect, Resume or Retry); the rest in the overflow menu. */
+/** What deleting removes, by how the environment is now: an archived one has no disk left, only its snapshot. */
+export function DeleteConfirmBody({ env }: { env: Environment }) {
+  const zones = env.zones?.live ? `, with its ${env.zones.live} zone${env.zones.live === 1 ? "" : "s"} and everything deployed in them` : "";
+  if (env.state === "paused" && env.pause?.level === "archive") {
+    return (
+      <p>
+        The environment is removed{zones}. It has no disk any more: what it had is in the snapshot it was archived with, which stays. Under Recently deleted you can resume
+        it from that snapshot, or recreate it from the same spec.
+      </p>
+    );
+  }
+  return (
+    <p>
+      The environment and its disk are removed{zones}. Anything not pushed from <code>{"/workspace"}</code> is lost unless snapshots are on. It stays under Recently deleted,
+      where you can recreate it from the same spec, or resume it from its newest snapshot.
+    </p>
+  );
+}
+
 function RowActions({
   env,
   busy,
@@ -431,55 +457,54 @@ function RowActions({
 }: {
   env: Environment;
   busy: string | undefined;
-  onAction: (a: "start" | "stop" | "delete") => void;
+  onAction: (a: EnvAction) => void;
   onConnect: () => void;
   onOpen: () => void;
   toast: ReturnType<typeof useToast>;
 }) {
   const menu: MenuAction[] = [
-    ...(canStop(env) ? [{ label: "Stop", onSelect: () => onAction("stop"), disabled: !!busy }] : []),
-    ...(canStart(env) ? [{ label: env.state === "failed" ? "Retry" : "Start", onSelect: () => onAction("start"), disabled: !!busy }] : []),
-    { label: "Copy ID", onSelect: () => void copyText(env.envId).then((ok) => ok && toast.ok(`Copied ${env.envId}`)) },
+    ...(canPause(env) ? pauseMenuActions(env, !!busy, (level) => onAction({ pause: level })) : []),
+    ...(canResume(env) ? [{ label: env.state === "failed" ? "Retry" : "Resume", onSelect: () => onAction("resume"), disabled: !!busy }] : []),
+    { label: "Copy ID", hint: env.envId, onSelect: () => void copyText(env.envId).then((ok) => ok && toast.ok(`Copied ${env.envId}`)) },
     { label: "Open details", onSelect: onOpen },
-    { label: "Delete", onSelect: () => onAction("delete"), danger: true, disabled: env.state === "stopping" || !!busy },
+    { label: "Delete", onSelect: () => onAction("delete"), danger: true, disabled: env.state === "pausing" || !!busy },
   ];
+  const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
   return (
-    <div className="actions">
+    <div className="actions" {...focus}>
       {env.state === "ready" && (
         <Button size="sm" onClick={onConnect}>
           Connect
         </Button>
       )}
-      {canStart(env) && (
-        <Button size="sm" busy={busy === "start"} onClick={() => onAction("start")}>
-          {env.state === "failed" ? "Retry" : "Start"}
+      {canResume(env) && (
+        <Button size="sm" busy={busy === "resume"} onClick={() => onAction("resume")} data-focus-next>
+          {env.state === "failed" ? "Retry" : "Resume"}
         </Button>
       )}
-      <OverflowMenu label={`Actions for ${env.envId}`} actions={menu} />
+      <OverflowMenu label={`Actions for ${env.name}`} actions={menu} />
     </div>
   );
 }
 
 /** The drawer's actions, spelled out. */
-function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy: string | undefined; onAction: (a: "start" | "stop" | "delete") => void; onConnect: () => void }) {
+function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy: string | undefined; onAction: (a: EnvAction) => void; onConnect: () => void }) {
+  // A Pause replaced by Resume (or the other way) keeps the keyboard on the control that replaced it.
+  const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
   return (
-    <div className="actions">
+    <div className="actions" {...focus}>
       {env.state === "ready" && (
         <Button size="sm" variant="primary" onClick={onConnect}>
           Connect
         </Button>
       )}
-      {canStart(env) && (
-        <Button size="sm" busy={busy === "start"} onClick={() => onAction("start")}>
-          {env.state === "failed" ? "Retry" : "Start"}
+      {canResume(env) && (
+        <Button size="sm" busy={busy === "resume"} onClick={() => onAction("resume")} data-focus-next>
+          {env.state === "failed" ? "Retry" : "Resume"}
         </Button>
       )}
-      {canStop(env) && (
-        <Button size="sm" variant="ghost" icon="stop" busy={busy === "stop"} onClick={() => onAction("stop")}>
-          Stop
-        </Button>
-      )}
-      <Button size="sm" variant="ghost" icon="trash" busy={busy === "delete"} disabled={env.state === "stopping"} onClick={() => onAction("delete")}>
+      {canPause(env) && <PauseButton env={env} busy={busy === "pause"} onPause={(level) => onAction({ pause: level })} />}
+      <Button size="sm" variant="ghost" icon="trash" busy={busy === "delete"} disabled={env.state === "pausing"} onClick={() => onAction("delete")}>
         Delete
       </Button>
     </div>
@@ -506,7 +531,7 @@ function DeletedEnvironments() {
     setResuming(item.environment.envId);
     try {
       const env = await api.environments.resume(item.environment.envId);
-      toast.ok(`Resuming ${item.environment.envId} from its snapshot of ${relativeTime(item.latest.createdAt, now)}`);
+      toast.ok(`Resuming ${item.environment.name} from its snapshot of ${relativeTime(item.latest.createdAt, now)}`);
       navigate(`/environments/${encodeURIComponent(env.envId)}`);
     } catch (error) {
       toast.error(error);
@@ -529,12 +554,12 @@ function DeletedEnvironments() {
   };
 
   const recreate = async (env: EnvironmentDetail) => {
-    const ok = await confirm(`Recreate ${env.envId}?`, <RecreateSummary env={env} />, "Recreate", "primary");
+    const ok = await confirm(`Recreate ${env.name}?`, <RecreateSummary env={env} />, "Recreate", "primary");
     if (!ok) return;
     setRecreating(env.envId);
     try {
       const created = await api.environments.recreate(env.envId);
-      toast.ok(`Recreated ${env.envId} as ${created.envId}`);
+      toast.ok(`Recreated ${env.name} as ${created.name}`);
       navigate(`/environments/${encodeURIComponent(created.envId)}`);
     } catch (error) {
       toast.error(error);
@@ -576,7 +601,7 @@ function DeletedEnvironments() {
                 {items.map((env) => (
                   <tr key={env.envId}>
                     <td>
-                      <span className="env-name">{env.envId}</span>
+                      <span className="env-name">{env.name}</span> <span className="env-id">{env.envId}</span>
                       {Object.keys(env.labels).length > 0 && (
                         <div className="env-sub">
                           {Object.entries(env.labels)
@@ -607,7 +632,7 @@ function DeletedEnvironments() {
                           if (!item || env.owner !== me) return null;
                           return item.resumedAs ? (
                             <Link href={`/environments/${encodeURIComponent(item.resumedAs)}`} className="small">
-                              Resumed as {item.resumedAs}
+                              Resumed as {item.resumedAsName ?? item.resumedAs}
                             </Link>
                           ) : (
                             <Button size="sm" variant="primary" icon="history" busy={resuming === env.envId} disabled={resuming !== undefined} onClick={() => resume(item)} title={`From its snapshot of ${relativeTime(item.latest.createdAt, now)}`}>
@@ -697,7 +722,7 @@ function EnvironmentDrawer({
   envId: string | undefined;
   live: Environment | undefined;
   onClose: () => void;
-  onAction: (a: "start" | "stop" | "delete") => void;
+  onAction: (a: EnvAction) => void;
   onConnect: () => void;
   busy: string | undefined;
 }) {
@@ -710,7 +735,14 @@ function EnvironmentDrawer({
   const deadlines = env ? lifecycleDeadlines(env, now) : {};
 
   return (
-    <Dialog open={!!envId} onClose={onClose} variant="drawer" size="lg" title={<span className="mono">{envId}</span>} description={env?.template ? `from ${env.template} on ${env.provider}` : undefined}>
+    <Dialog
+      open={!!envId}
+      onClose={onClose}
+      variant="drawer"
+      size="lg"
+      title={env ? <EnvTitle env={env} onRenamed={detail.reload} /> : <span className="mono">{envId}</span>}
+      description={env?.template ? `from ${env.template} on ${env.provider}` : undefined}
+    >
       {detail.error !== undefined && !env ? (
         <ErrorState error={detail.error} onRetry={detail.reload} />
       ) : !env ? (
@@ -718,7 +750,7 @@ function EnvironmentDrawer({
       ) : (
         <div className="stack">
           <div className="drawer-status" aria-live="polite">
-            <StateBadge state={env.state} phase={env.phase} />
+            <StateBadge state={env.state} phase={env.phase} pause={env.pause} />
             <HealthBadges env={env} />
             <EnvActions env={env} busy={busy} onAction={onAction} onConnect={onConnect} />
           </div>
@@ -730,13 +762,23 @@ function EnvironmentDrawer({
             </Callout>
           )}
           {env.state !== "failed" && env.phase !== "degraded" && env.message && <Callout tone="info">{env.message}</Callout>}
+          {env.pause && (env.state === "paused" || env.state === "pausing") && <PausedCallout env={env} pause={env.pause} now={now} />}
           {env.diagnostics && <Why diagnostics={env.diagnostics} now={now} />}
           {(env.state === "provisioning" || env.state === "bootstrapping" || env.state === "pending") && <Progress env={env} />}
           <dl className="facts">
+            <dt>ID</dt>
+            <dd>
+              <span className="mono small">{env.envId}</span> <CopyButton value={env.envId} label="Copy" />
+            </dd>
             <dt>Owner</dt>
             <dd>{env.owner}</dd>
             <dt>Provider</dt>
-            <dd>{env.provider}</dd>
+            <dd>
+              {env.provider}
+              {env.placement && (env.placement.region || env.placement.arch) && (
+                <span className="muted"> · {[env.placement.region, env.placement.arch, env.placement.capacity === "spot" ? "spot" : undefined].filter(Boolean).join(", ")}</span>
+              )}
+            </dd>
             <dt>Template</dt>
             <dd className="mono">{env.template ?? "—"}</dd>
             <dt>Created</dt>
@@ -773,9 +815,9 @@ function EnvironmentDrawer({
           </dl>
           {(() => {
             const ceiling = (env.spec?.customizations as { hangar?: { zones?: ZoneCeiling } } | undefined)?.hangar?.zones;
-            return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "stopped" && env.state !== "stopping"} />;
+            return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "paused" && env.state !== "pausing"} refresh={env.state} />;
           })()}
-          <SnapshotsSection envId={env.envId} />
+          <SnapshotsSection envId={env.envId} refresh={`${env.state}|${env.pause?.since ?? ""}`} />
           <section>
             <h3 className="section-title">Resolved spec</h3>
             {specText ? (
@@ -787,6 +829,133 @@ function EnvironmentDrawer({
         </div>
       )}
     </Dialog>
+  );
+}
+
+/** What the broker said, as a sentence, with the next step when the name is taken. */
+export function renameError(cause: unknown): string {
+  const text = sentence(describeError(cause).replace(/\.$/, "")) ?? "The rename failed.";
+  return isApiError(cause) && cause.code === "conflict" ? `${text} Pick another name, or rename that environment first.` : text;
+}
+
+/** The drawer's title: the name, its envId, and Rename in place (no dialog over the drawer). */
+export function EnvTitle({ env, onRenamed }: { env: Environment; onRenamed: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(env.name);
+  const [saving, setSaving] = useState(false);
+  // The broker's answer to the last save; any edit clears it.
+  const [serverError, setServerError] = useState<string>();
+  const toast = useToast();
+  const me = loadSession()?.user.id;
+  const renameButton = useRef<HTMLButtonElement>(null);
+  // Back on Rename when the form goes, by Cancel, Escape or a save, so the keyboard is where it was.
+  const [refocus, setRefocus] = useState(false);
+  useEffect(() => {
+    if (!editing && refocus) {
+      renameButton.current?.focus();
+      setRefocus(false);
+    }
+  }, [editing, refocus]);
+  const stop = () => (setEditing(false), setRefocus(true));
+  const check = EnvironmentName.safeParse(draft);
+  // Checked as it is typed: the rule it breaks, said as a sentence.
+  const live = draft !== env.name && !check.success ? sentence(check.error.issues[0]?.message) : undefined;
+  const error = serverError ?? live;
+  const save = async () => {
+    if (!check.success) return;
+    setSaving(true);
+    setServerError(undefined);
+    try {
+      await api.environments.rename(env.envId, draft);
+      toast.ok(`Renamed to ${draft}. Its ID and links stay the same.`);
+      stop();
+      onRenamed();
+    } catch (cause) {
+      setServerError(renameError(cause));
+      // The name is what to fix: the keyboard goes back to it, where the message is.
+      requestAnimationFrame(() => document.getElementById(`rename-${env.envId}`)?.focus());
+    } finally {
+      setSaving(false);
+    }
+  };
+  if (!editing) {
+    return (
+      <span className="drawer-title">
+        <span className="drawer-title-name">{env.name}</span>
+        {env.owner === me && (
+          <Button ref={renameButton} size="sm" variant="ghost" onClick={() => (setDraft(env.name), setServerError(undefined), setEditing(true))}>
+            Rename
+          </Button>
+        )}
+      </span>
+    );
+  }
+  return (
+    <form
+      className="rename-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <label className="sr-only" htmlFor={`rename-${env.envId}`}>
+        New name
+      </label>
+      <input
+        id={`rename-${env.envId}`}
+        className="input"
+        value={draft}
+        autoFocus
+        spellCheck={false}
+        maxLength={39}
+        aria-invalid={!!error}
+        aria-describedby={error ? `rename-${env.envId}-error` : undefined}
+        onChange={(event) => (setDraft(event.target.value.toLowerCase()), setServerError(undefined))}
+        onKeyDown={(event) => event.key === "Escape" && (event.preventDefault(), event.stopPropagation(), stop())}
+      />
+      <Button size="sm" type="submit" variant="primary" busy={saving} disabled={draft === env.name || !check.success}>
+        Save
+      </Button>
+      <Button size="sm" onClick={stop}>
+        Cancel
+      </Button>
+      {error && (
+        <span id={`rename-${env.envId}-error`} className="field-error small" role="alert">
+          {error}
+        </span>
+      )}
+    </form>
+  );
+}
+
+/** "a name cannot contain --" as a sentence. */
+export const sentence = (text: string | undefined) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}.` : undefined);
+
+/**
+ * What a paused environment kept, what it costs, and the provider's own notes, all from its pause level,
+ * in the badge's words ("Paused, stopped", "Archived").
+ */
+export function PausedCallout({ env, pause, now }: { env: Environment; pause: NonNullable<Environment["pause"]>; now: number }) {
+  const archiving = env.state === "pausing" && env.phase === "archiving";
+  // While archiving, how long it has been, once it is long enough to wonder (3 s), by the second.
+  const tick = useNow(archiving ? 1000 : 60_000);
+  const waited = Math.floor((tick - Date.parse(pause.since)) / 1000);
+  const when = env.state === "paused" ? ` ${relativeTime(pause.since, now)}` : "";
+  // What it kept, unless the provider's own note already says (an archive's: the disk is deleted).
+  const kept = pause.survives === "snapshot" ? "" : `${survivesText(pause)}, `;
+  return (
+    <Callout tone={pause.notes.some((n) => n.severity === "warning") ? "warn" : "info"}>
+      <p className="small">
+        {archiving
+          ? `Taking a snapshot. The disk is deleted once it is saved.${waited >= 3 ? ` ${waited < 90 ? `${waited} s` : `${Math.round(waited / 60)} min`} so far.` : ""}`
+          : `${capitalize(stateWords(env.state, env.phase, pause))}${when}: ${kept}${billingText(pause)}. Resuming takes ${resumeText(pause)}.`}
+      </p>
+      {pause.notes.map((note) => (
+        <p key={note.text} className={note.severity === "warning" ? "small text-warn" : "small muted"}>
+          {note.text}
+        </p>
+      ))}
+    </Callout>
   );
 }
 

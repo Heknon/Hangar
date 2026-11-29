@@ -385,12 +385,14 @@ function ResolvedPane({
       )}
       {preview.data && preview.data.unsupported.length > 0 && (
         <Callout tone="warn" title={`${provider || "This provider"} would refuse ${preview.data.unsupported.length === 1 ? "a field" : "some fields"}`}>
-          {preview.data.unsupported.map((f) => (
-            <code key={f} className="chip-code">
-              {f}
-            </code>
-          ))}
-          <p className="small">These need an image builder or host access the provider doesn't have. Remove them, or pick another provider.</p>
+          <ul className="small">
+            {preview.data.unsupported.map((u) => (
+              <li key={u.field}>
+                <code>{u.field}</code>: {u.reason}
+              </li>
+            ))}
+          </ul>
+          <p className="small">Remove them, or pick another provider.</p>
         </Callout>
       )}
       {text ? (
@@ -1191,7 +1193,7 @@ function LifetimeSection({ doc, set, errorAt }: SectionProps) {
   const lc = isObject(getIn(doc, H("lifecycle"))) ? (getIn(doc, H("lifecycle")) as JsonObject) : {};
   const network = str(getIn(doc, H("network")));
   const persistent = lc.persistent === true ? "true" : lc.persistent === false ? "false" : "";
-  const summary = [network && `network ${network}`, lc.idleTimeout && `stop after ${lc.idleTimeout} idle`, lc.ttl && `delete after ${lc.ttl} unused`, lc.persistent === false && "disk wiped on stop"]
+  const summary = [network && `network ${network}`, lc.idleTimeout && `pause after ${lc.idleTimeout} idle`, lc.ttl && `delete after ${lc.ttl} unused`, lc.persistent === false && "disk wiped on pause"]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -1208,12 +1210,12 @@ function LifetimeSection({ doc, set, errorAt }: SectionProps) {
           label="Persistent disk"
           htmlFor={`${id}-p`}
           error={errorAt("customizations.hangar.lifecycle.persistent")}
-          hint={persistent === "false" ? "The disk is wiped on stop: the workspace, home directory and agent history are lost, including after an idle stop." : "Keep the workspace and home directory across stop and start (the default)."}
+          hint={persistent === "false" ? "The disk is wiped on pause: the workspace, home directory and agent history are lost, including after an idle pause." : "Keep the workspace and home directory across pause and resume (the default)."}
         >
           <Select id={`${id}-p`} value={persistent} onChange={(e) => set(H("lifecycle", "persistent"), e.target.value === "" ? undefined : e.target.value === "true")}>
             <option value="">Default (keep the disk)</option>
             <option value="true">Yes, keep the disk</option>
-            <option value="false">No, disk is wiped on stop</option>
+            <option value="false">No, disk is wiped on pause</option>
           </Select>
         </Field>
         <Field label="Stop after idle" htmlFor={`${id}-idle`} error={errorAt("customizations.hangar.lifecycle.idleTimeout")} hint="Stop after this long with no client connected and no agent working: 30m, 2h, 7d" optional>
@@ -1223,7 +1225,7 @@ function LifetimeSection({ doc, set, errorAt }: SectionProps) {
           label="Delete after inactive (TTL)"
           htmlFor={`${id}-ttl`}
           error={errorAt("customizations.hangar.lifecycle.ttl")}
-          hint="Delete this long after it was last used, stopped or not. Deleting removes the disk: push your work. Must be longer than the idle stop."
+          hint="Delete this long after it was last used, paused or not. Deleting removes the disk: push your work. Must be longer than the idle pause."
           optional
         >
           <TextInput id={`${id}-ttl`} value={str(lc.ttl)} onChange={(e) => set(H("lifecycle", "ttl"), e.target.value.trim() || undefined)} placeholder="14d" spellCheck={false} />

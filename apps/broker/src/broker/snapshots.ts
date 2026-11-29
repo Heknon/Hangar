@@ -6,7 +6,7 @@ import type { SnapshotStore } from "./snapshot-store.ts";
 
 /** gzip of incompressible data is slightly larger than its input. */
 const GZIP_SLACK = 1024 * 1024;
-export const SNAPSHOT_REASONS: ReadonlySet<string> = new Set(["stop", "periodic", "manual"]);
+export const SNAPSHOT_REASONS: ReadonlySet<string> = new Set(["pause", "periodic", "manual"]);
 
 export interface SnapshotsOptions {
   store: Store;
@@ -62,7 +62,9 @@ export class Snapshots {
   async upload(authorization: string | undefined, reason: string, body: Buffer): Promise<Snapshot> {
     this.#mustBeEnabled();
     const env = await this.#o.envFromToken(authorization, { includeDeleted: true });
-    if (!SNAPSHOT_REASONS.has(reason)) throw new HangarError("invalid_spec", "the snapshot reason must be stop, periodic or manual");
+    // Bundles older than the broker still say `stop` for the snapshot taken as an environment pauses.
+    if (reason === "stop") reason = "pause";
+    if (!SNAPSHOT_REASONS.has(reason)) throw new HangarError("invalid_spec", "the snapshot reason must be pause, periodic or manual");
     if (body.length === 0) throw new HangarError("invalid_spec", "the snapshot is empty");
     if (body.length > this.maxBytes) throw new HangarError("quota_exceeded", `the snapshot is larger than ${this.#o.policy.snapshots.maxSize} (policy snapshots.maxSize)`);
     const id = `snap-${randomBytes(9).toString("base64url").replace(/[-_]/g, "x")}`;

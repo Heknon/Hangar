@@ -1,10 +1,14 @@
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { inProcessClient } from "@hangar/provider-kit";
-import { configFromArgs, createArgs, dockerProvider, inspectEvents, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
+import { ARCH_RETRY_MS, configFromArgs, createArgs, dockerProvider, inspectEvents, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
 import { silentLogger } from "@hangar/telemetry";
 import { memoryTracing } from "@hangar/telemetry/testing";
 
 interface FakeContainer {
+  id: string;
   name: string;
   labels: Record<string, string>;
   status: string;
@@ -19,6 +23,9 @@ function fakeDocker() {
   const containers = new Map<string, FakeContainer>();
   const calls: { argv: string[]; stdin?: string }[] = [];
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+  let ids = 0;
+  /** A container by name or id, as docker takes either. */
+  const byRef = (ref: string) => containers.get(ref) ?? [...containers.values()].find((c) => c.id === ref);
   const runner: Runner = async (argv, opts = {}) => {
     calls.push({ argv, ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }) });
     const [cmd, ...rest] = argv;
@@ -35,23 +42,29 @@ function fakeDocker() {
         if (containers.has(name)) return { code: 1, stdout: "", stderr: "Conflict. The container name is already in use" };
         const labels = Object.fromEntries(value("--label").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
         const ports = value("-p").map((p) => Number(p.split(":").at(-1)));
-        containers.set(name, { name, labels, status: "created", exitCode: 0, ports, argv });
-        return ok(`${name}\n`);
+        const id = `c0ffee${++ids}`;
+        containers.set(name, { id, name, labels, status: "created", exitCode: 0, ports, argv });
+        return ok(`${id}\n`);
       }
-      case "start":
-        containers.get(rest[0]!)!.status = "running";
+      case "start": {
+        const c = byRef(rest[0]!);
+        if (!c) return { code: 1, stdout: "", stderr: `Error: No such container: ${rest[0]}` };
+        c.status = "running";
         return ok();
+      }
       case "stop":
-        Object.assign(containers.get(rest.at(-1)!)!, { status: "exited", exitCode: 0 });
+        Object.assign(byRef(rest.at(-1)!)!, { status: "exited", exitCode: 0 });
         return ok();
-      case "rm":
-        containers.delete(rest.at(-1)!);
+      case "rm": {
+        const c = byRef(rest.at(-1)!);
+        if (c) containers.delete(c.name);
         return ok();
+      }
       case "volume":
       case "logs":
         return ok("last line\n");
       case "exec": {
-        const c = containers.get(rest[0] === "-i" ? rest[1]! : rest[0]!);
+        const c = byRef(rest[0] === "-i" ? rest[1]! : rest[0]!);
         if (rest.includes("cat") && rest.at(-1) === "/run/hangar/bootstrap.json") {
           return c?.bootstrap ? ok(c.bootstrap) : { code: 1, stdout: "", stderr: "No such file" };
         }
@@ -68,6 +81,7 @@ function fakeDocker() {
         const found = rest.filter((n) => containers.has(n)).map((n): Inspect => {
           const c = containers.get(n)!;
           return {
+            Id: c.id,
             Name: `/${c.name}`,
             Created: "2026-01-01T00:00:00Z",
             State: { Status: c.status, ExitCode: c.exitCode, StartedAt: "2026-01-02T00:00:00.123456789Z", FinishedAt: "0001-01-01T00:00:00Z" },
@@ -181,8 +195,8 @@ describe("mapState", () => {
     ["running, no report yet", info("running"), undefined, { state: "bootstrapping", phase: "init" }],
     ["running step", info("running"), report("running", { step: "clone" }), { state: "bootstrapping", phase: "clone" }],
     ["ready", info("running"), report("ready"), { state: "ready" }],
-    ["stopped", info("exited", 0), undefined, { state: "stopped" }],
-    ["stop timeout", info("exited", 137), undefined, { state: "stopped" }],
+    ["paused", info("exited", 0), undefined, { state: "paused" }],
+    ["stop timeout", info("exited", 137), undefined, { state: "paused" }],
   ] as const)("%s", (_, inspect, bootstrap, expected) => {
     expect(mapState(inspect, bootstrap, undefined)).toEqual(expected);
   });
@@ -298,10 +312,10 @@ describe("docker provider with a fake runner", () => {
     const { client, calls } = setup();
     const secretSpec = { ...spec, customizations: { hangar: { secrets: ["llm-key"] } } };
     const { envId } = await client.call("create", { ...createRequest, spec: secretSpec, secrets: { "llm-key": "v1" } });
-    await client.call("stop", { envId });
-    expect((await client.call("status", { envId })).state).toBe("stopped");
-    await expect(client.call("start", { envId })).rejects.toMatchObject({ code: "invalid_spec", message: expect.stringContaining("start needs secrets") });
-    await client.call("start", { envId, secrets: { "llm-key": "v2" } });
+    await client.call("pause", { envId });
+    expect((await client.call("status", { envId })).state).toBe("paused");
+    await expect(client.call("resume", { envId })).rejects.toMatchObject({ code: "invalid_spec", message: expect.stringContaining("start needs secrets") });
+    await client.call("resume", { envId, secrets: { "llm-key": "v2" } });
     expect(JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!).secrets).toEqual({ "llm-key": "v2" });
   });
 
@@ -312,11 +326,11 @@ describe("docker provider with a fake runner", () => {
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
     expect(inputs().assertion).toEqual(assertion);
     expect(JSON.stringify(containers.get(`hangar-${envId}`)!.labels)).not.toContain("jwks");
-    await client.call("stop", { envId });
-    await client.call("start", { envId });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId });
     expect(inputs()).not.toHaveProperty("assertion");
-    await client.call("stop", { envId });
-    await client.call("start", { envId, assertion });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId, assertion });
     expect(inputs().assertion).toEqual(assertion);
   });
 
@@ -331,9 +345,9 @@ describe("docker provider with a fake runner", () => {
       expect(written.otlpEndpoint).toBe(telemetry.otlpEndpoint);
       const create = (await tracing.spans()).find((span) => span.name === "serve create")!;
       expect(written.traceparent).toBe(`00-${create.spanContext().traceId}-${create.spanContext().spanId}-01`);
-      await client.call("stop", { envId });
+      await client.call("pause", { envId });
       await tracing.shutdown();
-      await client.call("start", { envId });
+      await client.call("resume", { envId });
       expect(inputs()).not.toHaveProperty("telemetry");
     } finally {
       await tracing.shutdown();
@@ -346,16 +360,29 @@ describe("docker provider with a fake runner", () => {
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
     expect(inputs().hangar).toEqual({ url: "https://hangar.internal", token: "hgv_one" });
     expect(JSON.stringify(containers.get(`hangar-${envId}`)!.labels)).not.toContain("hgv_");
-    await client.call("stop", { envId });
-    await client.call("start", { envId, hangar: { url: "https://hangar.internal", token: "hgv_two" } });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId, hangar: { url: "https://hangar.internal", token: "hgv_two" } });
     expect(inputs().hangar.token).toBe("hgv_two");
+  });
+
+  it("keeps the create's context on a start that gives none, and each field a start does not give", async () => {
+    const { client, calls } = setup();
+    const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
+    const { envId } = await client.call("create", { ...createRequest, context: { name: "my-app", url: "https://hangar.internal" } });
+    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://hangar.internal" });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId });
+    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://hangar.internal" });
+    await client.call("pause", { envId });
+    await client.call("resume", { envId, context: { name: "renamed" } });
+    expect(inputs().context).toMatchObject({ name: "renamed", url: "https://hangar.internal" });
   });
 
   it("start without secrets works when none are declared", async () => {
     const { client } = setup();
     const { envId } = await client.call("create", createRequest);
-    await client.call("stop", { envId });
-    expect((await client.call("start", { envId })).state).toBe("bootstrapping");
+    await client.call("pause", { envId });
+    expect((await client.call("resume", { envId })).state).toBe("bootstrapping");
   });
 
   it("deletes the container and volumes unless keepDisk, and is idempotent", async () => {
@@ -444,10 +471,42 @@ describe("docker provider with a fake runner", () => {
     expect(await client.call("status", { envId })).toMatchObject({ state: "provisioning", phase: "image", owner: "alice" });
     expect((await client.call("create", createRequest)).envId).toBe(envId);
     expect((await client.call("list", { owner: "alice" })).items).toHaveLength(1);
-    await expect(client.call("stop", { envId })).rejects.toMatchObject({ code: "conflict" });
+    await expect(client.call("pause", { envId })).rejects.toMatchObject({ code: "conflict" });
     release();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect((await client.call("status", { envId })).state).toBe("bootstrapping");
+  });
+
+  it("cleans up a cancelled background create by its container's id, leaving a create that reused the envId alone", async () => {
+    const docker = fakeDocker();
+    let release = () => {};
+    let gate: Promise<void> | undefined = new Promise<void>((resolve) => (release = resolve));
+    const runner: Runner = async (argv, opts) => {
+      // The first create stalls between docker create and start.
+      if (argv[0] === "start" && gate) {
+        const held = gate;
+        gate = undefined;
+        await held;
+      }
+      return docker.runner(argv, opts);
+    };
+    const client = inProcessClient(dockerProvider({ bundleDir: "/b", background: true }, { runner, ...silent }));
+    const { envId } = await client.call("create", { ...createRequest, requestId: "first" });
+    for (let i = 0; i < 50 && !docker.containers.size; i++) await new Promise((resolve) => setTimeout(resolve, 2));
+    const first = docker.containers.get(`hangar-${envId}`)!.id;
+    await client.call("delete", { envId });
+    expect(docker.containers.size).toBe(0);
+
+    await client.call("create", { ...createRequest, requestId: "second", envId });
+    for (let i = 0; i < 50 && docker.containers.get(`hangar-${envId}`)?.status !== "running"; i++) await new Promise((resolve) => setTimeout(resolve, 2));
+    const second = docker.containers.get(`hangar-${envId}`)!;
+    expect(second.id).not.toBe(first);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The second create's container, volumes and status are untouched by the first's cleanup.
+    expect(docker.containers.get(`hangar-${envId}`)).toMatchObject({ id: second.id, status: "running" });
+    expect(docker.calls.filter((c) => c.argv[0] === "volume" && c.argv[1] === "rm")).toHaveLength(1);
+    expect((await client.call("status", { envId })).state).not.toBe("deleted");
   });
 });
 
@@ -464,5 +523,47 @@ describe("config", () => {
     expect(serve).toBeUndefined();
     expect(configFromArgs(["--serve", "7000", "--token", "t"], {}).config.background).toBe(true);
     expect(() => parseConfig({ bundleDir: "/a", bundleImage: "b" })).toThrow(/not both/);
+  });
+});
+
+describe("the host's architecture", () => {
+  /** A CLI named `name` that logs its argv and answers `info --format <its field>` with what `answer` holds. */
+  const fakeBin = (name: string, field: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "hangar-test-bin-"));
+    const bin = join(dir, name);
+    writeFileSync(join(dir, "answer"), "");
+    writeFileSync(
+      bin,
+      `#!/bin/sh\necho "$*" >> '${dir}/calls'\n[ "$1 $2 $3" = "info --format ${field}" ] || exit 2\nread -r answer < '${dir}/answer' || true\n[ -n "$answer" ] || { echo "cannot connect" >&2; exit 1; }\necho "$answer"\n`,
+    );
+    chmodSync(bin, 0o755);
+    return { bin, answer: (text: string) => writeFileSync(join(dir, "answer"), `${text}\n`), calls: () => readFileSync(join(dir, "calls"), "utf8").trim().split("\n") };
+  };
+  const arch = async (provider: ReturnType<typeof dockerProvider>) => (await inProcessClient(provider).call("capabilities", {})).placement.arch;
+
+  it("asks podman for Host.Arch and docker for Architecture, as the contract's names", async () => {
+    const podman = fakeBin("podman", "{{.Host.Arch}}");
+    podman.answer("arm64");
+    expect(await arch(dockerProvider({ bin: podman.bin }, { logger: silentLogger }))).toEqual(["arm64"]);
+    const docker = fakeBin("docker", "{{.Architecture}}");
+    docker.answer("x86_64");
+    expect(await arch(dockerProvider({ bin: docker.bin }, { logger: silentLogger }))).toEqual(["amd64"]);
+    docker.answer("aarch64");
+    expect(await arch(dockerProvider({ bin: docker.bin }, { logger: silentLogger }))).toEqual(["arm64"]);
+  });
+
+  it("asks once, and again only a while after the daemon could not say", async () => {
+    const podman = fakeBin("podman", "{{.Host.Arch}}");
+    let now = 1_000_000;
+    const provider = dockerProvider({ bin: podman.bin }, { logger: silentLogger, now: () => now });
+    expect(await arch(provider)).toEqual([]);
+    podman.answer("amd64");
+    expect(await arch(provider)).toEqual([]);
+    expect(podman.calls()).toHaveLength(1);
+    now += ARCH_RETRY_MS + 1;
+    expect(await arch(provider)).toEqual(["amd64"]);
+    now += 10 * ARCH_RETRY_MS;
+    expect(await arch(provider)).toEqual(["amd64"]);
+    expect(podman.calls()).toHaveLength(2);
   });
 });

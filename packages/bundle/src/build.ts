@@ -69,10 +69,18 @@ const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
   python: ">=3.10",
   uv: "*",
 };
-/** The agent's zone client; the broker credential file is written by bootstrap. */
+/**
+ * The agent's zone client; the broker credential file is written by bootstrap. It runs on the Node init
+ * picked (the image's, or the bundle's component): there is no bin/node in the bundle.
+ */
 const HANGAR_ZONE = `#!/bin/sh
 HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
-exec "$HANGAR_HOME/bin/node" "$HANGAR_HOME/lib/zone.mjs" "$@"
+node=$(/bin/sh "$HANGAR_HOME/lib/components.sh" node)
+if [ -z "$node" ]; then
+  echo "hangar-zone: no Node.js: the image has none >= 22.18 on PATH and the bundle carries none" >&2
+  exit 127
+fi
+exec "$node" "$HANGAR_HOME/lib/zone.mjs" "$@"
 `;
 
 const HANGAR_INIT = `#!/bin/sh

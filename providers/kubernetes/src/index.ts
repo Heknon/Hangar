@@ -4,15 +4,18 @@ import {
   OPTIONAL_FIELDS,
   REQUIRED_FIELDS,
   type DiagnosticEvent,
+  type Capabilities,
   type Diagnostics,
+  type PauseDescriptor,
+  type Placement,
   type ResolvedSpec,
   type RuntimeRequest,
   type Status,
 } from "@hangar/protocol";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { sha256 } from "@hangar/core";
-import { boundDiagnostics, defineProvider, inputsTelemetry, latest, MAX_LOG_LINES, type Provider } from "@hangar/provider-kit";
+import { placementFor, sha256 } from "@hangar/core";
+import { boundDiagnostics, defineProvider, inputsContext, inputsTelemetry, latest, MAX_LOG_LINES, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { explain, logTargets, newestFirst, podSummary, toEvent, type KubeEvent } from "./diagnose.ts";
 import { parseConfig, type KubernetesConfig, type KubernetesConfigInput } from "./config.ts";
 import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";
@@ -60,6 +63,18 @@ const SUPPORTED: string[] = [...REQUIRED_FIELDS];
 const SLOW_MS = 20_000;
 /** Diagnostics are a handful of API calls; reuse them across the console's once-a-second polls. */
 const DIAGNOSTICS_TTL_MS = 5_000;
+/** The pod goes, the disk stays: the PersistentVolumeClaim is still billed by the cluster's storage. */
+const PAUSE: PauseDescriptor[] = [
+  {
+    level: "stop",
+    default: true,
+    label: "Stop",
+    billing: "storage",
+    survives: "disk",
+    resumeSeconds: { typical: 20 },
+    notes: [{ severity: "info", text: "The pod is deleted and its disk (a PersistentVolumeClaim) is kept, then attached to a new pod on resume." }],
+  },
+];
 
 interface Env {
   envId: string;
@@ -139,6 +154,15 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     const script = `set -e; umask 077; [ -e ${DELIVERED} ] && exit 0; head -c ${json.length} > ${RUN_DIR}/.inputs.tmp; mv ${RUN_DIR}/.inputs.tmp ${RUN_DIR}/inputs.json; touch ${DELIVERED}`;
     const result = await kube.exec(ns, pod.metadata.name, MAIN, ["/bin/sh", "-c", script], json.toString("utf8"));
     if (result.exitCode !== 0) throw new HangarError("backend_unavailable", `delivering inputs to ${envId} failed: ${result.stderr.trim()}`);
+  };
+
+  const placementOf = (env: Env): { placement?: Placement } => {
+    const text = env.anchor.metadata.annotations?.[ANNOTATION.placement];
+    try {
+      return text ? { placement: JSON.parse(text) as Placement } : {};
+    } catch {
+      return {};
+    }
   };
 
   const identity = (env: Env) => {
@@ -248,6 +272,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       ...(extra.diagnostics ? { diagnostics: extra.diagnostics } : {}),
       createdAt: created,
       lastActiveAt: latest(lastActiveAt(env.anchor, env.pod), extra.report?.activeAt) ?? created,
+      ...placementOf(env),
     };
   };
 
@@ -270,6 +295,25 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const pod = await get(path);
       if (!pod || pod.metadata.labels?.[LABEL.envId] !== env.envId) return;
       if (now() > deadline) throw new HangarError("backend_unavailable", `environment ${env.envId} did not finish stopping within ${config.suspendTimeoutSeconds}s; try again`);
+      await sleep(config.suspendPollMs);
+    }
+  };
+
+  /**
+   * A reused envId (a recreate, an archive coming back) must not adopt what its last life is still
+   * deleting: its pod shutting down, its disk going with it (pvc-protection). Wait for them, up to the
+   * stop timeout, then refuse with a retryable conflict. A disk that is not being deleted (kept on
+   * delete) is the environment's to take back.
+   */
+  const untilLeftoversGone = async (envId: string): Promise<void> => {
+    const deadline = now() + config.suspendTimeoutSeconds * 1000;
+    const leftovers = [`${paths.pods(ns)}/${objectName(envId)}`, `${paths.pvcs(ns)}/${diskName(objectName(envId))}`];
+    for (;;) {
+      const going = (await Promise.all(leftovers.map((path) => get(path)))).filter((object) => object?.metadata.deletionTimestamp);
+      if (!going.length) return;
+      if (now() > deadline) {
+        throw new HangarError("conflict", `environment ${envId} is still being deleted (${going.map((o) => o!.kind?.toLowerCase() ?? "object").join(", ")}); try again shortly`, { retryable: true });
+      }
       await sleep(config.suspendPollMs);
     }
   };
@@ -357,42 +401,59 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
   const zonesOn = config.zones.dynamic !== "off" || config.zones.fixedNamespaces.length > 0;
 
+  const capabilities = (): Capabilities => ({
+    provider: { name: "kubernetes", version: VERSION },
+    protocols: ["hangar/1"],
+    supportedFields: SUPPORTED,
+    connectKinds: ["ws"],
+    maxResources: {},
+    persistentDisk: true,
+    pause: PAUSE,
+    // One cluster: its region and the architectures its operator says its nodes have.
+    placement: { regions: config.region ? [config.region] : [], arch: config.architectures, capacity: ["on-demand"] },
+    zoneKinds: [],
+    zoneTargets: [],
+    zoneKindInfo: {},
+    ...(zonesOn ? { zoneKindInfo: { namespace: { description: "A Kubernetes namespace", apps: true, format: "Kubernetes manifests (YAML)", units: [], options: {} } }, zoneKinds: ["namespace"], zoneTargets: [...(config.zones.dynamic !== "off" ? ["dynamic" as const] : []), ...(config.zones.fixedNamespaces.length ? ["fixed" as const] : [])] } : {}),
+  });
+
   return defineProvider("kubernetes", {
-    capabilities: () => ({
-      provider: { name: "kubernetes", version: VERSION },
-      protocols: ["hangar/1"],
-      supportedFields: SUPPORTED,
-      connectKinds: ["ws"],
-      maxResources: {},
-      persistentDisk: true,
-      ...(zonesOn ? { zoneKindInfo: { namespace: { description: "A Kubernetes namespace", apps: true, format: "Kubernetes manifests (YAML)", units: [], options: {} } }, zoneKinds: ["namespace"], zoneTargets: [...(config.zones.dynamic !== "off" ? ["dynamic" as const] : []), ...(config.zones.fixedNamespaces.length ? ["fixed" as const] : [])] } : {}),
-    }),
+    capabilities,
 
     ...(zonesOn ? zoneHandlers({ kube, config, now }) : {}),
 
-    async create({ requestId, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry }) {
+    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry, context }) {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined) throw new HangarError("unsupported_field", `the kubernetes provider does not support ${field}`, { path: field });
       }
       const requested = spec as ResolvedSpec;
       if (!requested.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
-      // The pod ships only the components of the runtimes this request names.
+      refuseUnmet(requested, capabilities());
+      const placement = placementFor(requested, capabilities());
+      // The pod ships only the components of the runtimes this request names, and is held (a node selector)
+      // to the architecture status reports: the spec's, or the cluster's one when the spec names none.
       const resolved: ResolvedSpec = {
         ...requested,
-        customizations: { ...requested.customizations, hangar: { ...requested.customizations.hangar, runtimes: runtimes.map((r) => r.name) } },
+        customizations: {
+          ...requested.customizations,
+          hangar: { ...requested.customizations.hangar, runtimes: runtimes.map((r) => r.name), ...(placement.arch ? { arch: placement.arch } : {}) },
+        },
       };
-      const envId = `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
+      if (reuse !== undefined && !/^env-[a-z0-9]{1,32}$/.test(reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
+      const envId = reuse ?? `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
       const existing = await findEnv(envId);
       if (existing) {
         if (existing.anchor.metadata.annotations?.[ANNOTATION.requestId] !== requestId) throw new HangarError("conflict", `${envId} belongs to another request`);
         return { envId, state: (await observeEnv(existing)).observed.state };
       }
+      if (reuse !== undefined) await untilLeftoversGone(envId);
       const { persistent } = podInputs(resolved, config);
       const plan = diskPlan(resolved, objectName(envId), envId);
       const id: EnvIdentity = { envId, owner, requestId, specHash, labels, runtimes };
       const childLabels = envLabels(envId, owner);
       const trace = inputsTelemetry(telemetry);
-      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}) };
+      const about = inputsContext(context, placement);
+      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) };
 
       // The policy comes first: a claimed warm pod leaves its pool's policy the moment it is relabelled.
       await createOrKeep(paths.networkPolicies(ns), networkPolicy(envId, resolved, config, { labels: childLabels }));
@@ -412,6 +473,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const annotations: Record<string, string> = {
         [ANNOTATION.pod]: podName,
         [ANNOTATION.desired]: "running",
+        [ANNOTATION.placement]: JSON.stringify(placement),
         ...(disk ? { [ANNOTATION.disk]: disk.claimName } : {}),
         ...(disk?.subPathPrefix ? { [ANNOTATION.diskPrefix]: disk.subPathPrefix } : {}),
         ...(claimed ? { [ANNOTATION.delivery]: "exec" } : {}),
@@ -431,18 +493,20 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { envId, state: "pending" };
     },
 
-    async start({ envId, secrets, assertion, git, hangar, telemetry }) {
+    async resume({ envId, secrets, assertion, git, hangar, telemetry, context }) {
       const env = await mustFind(envId);
-      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}) };
-      const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
+      const about = context ? inputsContext(context, placementOf(env).placement) : undefined;
       const inputs = JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8") || "{}") as InputsFile;
+      // A context keeps each field this resume does not give (a rename changes only the name).
+      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(about ? { context: { ...inputs.context, ...about } } : {}) };
+      const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
       // This start's trace replaces the create's; none at all when this call has none.
       const trace = inputsTelemetry(telemetry);
       if (Object.keys(fresh).length || trace || inputs.telemetry) {
         const { telemetry: _, ...kept } = inputs;
         await kube.request("PATCH", path, { data: { "inputs.json": Buffer.from(JSON.stringify({ ...kept, ...fresh, ...(trace ? { telemetry: trace } : {}) })).toString("base64") } }, MERGE);
       }
-      const running = env.pod && !env.pod.metadata.deletionTimestamp && !isPodDone(env.pod) && env.anchor.metadata.annotations?.[ANNOTATION.desired] !== "stopped";
+      const running = env.pod && !env.pod.metadata.deletionTimestamp && !isPodDone(env.pod) && env.anchor.metadata.annotations?.[ANNOTATION.desired] !== "paused";
       if (!running) {
         // A finished pod, or one still shutting down after a stop: it goes first, so the new pod reads fresh inputs.
         if (env.pod && !env.pod.metadata.deletionTimestamp) await remove(`${paths.pods(ns)}/${env.podName}`);
@@ -457,9 +521,10 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { state: (await status(envId)).state };
     },
 
-    async stop({ envId }) {
+    async pause({ envId, level }) {
+      pauseLevel(level, PAUSE, "kubernetes");
       const env = await mustFind(envId);
-      await annotate(envId, { [ANNOTATION.desired]: "stopped" });
+      await annotate(envId, { [ANNOTATION.desired]: "paused" });
       if (env.pod) await remove(`${paths.pods(ns)}/${env.podName}`);
       return { state: (await status(envId)).state };
     },

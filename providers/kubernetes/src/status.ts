@@ -38,7 +38,7 @@ const FATAL_WAITING = new Set(["InvalidImageName", "ErrImageNeverPull", "CreateC
 /** Map the anchor's desired state and the pod's status to a Hangar state, before looking inside the container. */
 export function observe(anchor: KubeObject, pod: KubeObject | undefined, warm: boolean): Observed {
   if (anchor.metadata.deletionTimestamp) return { state: "deleted" };
-  if (anchor.metadata.annotations?.[ANNOTATION.desired] === "stopped") return pod ? { state: "stopping" } : { state: "stopped" };
+  if (anchor.metadata.annotations?.[ANNOTATION.desired] === "paused") return pod ? { state: "pausing" } : { state: "paused" };
   // Bare pods are not recreated by a controller: a pod that is gone or finished stays that way until the next start.
   if (!pod) {
     const refused = anchor.metadata.annotations?.[ANNOTATION.podError];

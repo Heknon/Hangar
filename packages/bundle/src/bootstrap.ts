@@ -1,4 +1,4 @@
-import { chownSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { HangarError, MaterializedReport, type EnvironmentArtifactory } from "@hangar/protocol";
@@ -24,7 +24,7 @@ import { ensureOwnedDir, ensureUser, lookupUser, type UserInfo } from "./user.ts
 import { applySnapshot, downloadSnapshot, statePaths, takeSnapshot, uploadSnapshot } from "./snapshot.ts";
 
 /** Takes a snapshot and uploads it; set once bootstrap is ready when policy enables snapshots. */
-export type Snapshotter = (reason: "stop" | "periodic" | "manual") => Promise<{ size: number }>;
+export type Snapshotter = (reason: "pause" | "periodic" | "manual") => Promise<{ size: number }>;
 
 /** Thrown after a step failure has been recorded in bootstrap.json. Its message never carries a command's output. */
 export class StepFailed extends Error {}
@@ -62,6 +62,35 @@ export function defaultWorkspace(inputs: Inputs): string {
   return inputs.spec.workspaceFolder ?? `/workspaces/${name || "workspace"}`;
 }
 
+/**
+ * The environment contract's variables (next.md section 19), the same on every provider: its id, name and
+ * owner, the Hangar URL it can reach, and the region its provider picked (empty when the provider names
+ * none). TZ is UTC unless the spec or the image (its own `ENV TZ`) sets it. Hooks, runtimes and login
+ * shells all get them, over anything the spec sets: TZ is the only one a template may choose.
+ */
+export function contractEnv(inputs: Inputs, imageEnv: Record<string, string | undefined> = {}): Record<string, string> {
+  const spec = inputs.spec;
+  const setsTz = imageEnv.TZ !== undefined || [spec.containerEnv, spec.remoteEnv, spec.customizations?.hangar?.env].some((layer) => layer && Object.hasOwn(layer, "TZ"));
+  return {
+    HANGAR_ENV_ID: inputs.envId,
+    // A provider driven directly (no broker, no name) is told no name: the envId is the name then.
+    HANGAR_ENV_NAME: inputs.context?.name || inputs.envId,
+    HANGAR_OWNER: inputs.owner,
+    HANGAR_URL: inputs.context?.url ?? inputs.hangar?.url ?? "",
+    HANGAR_REGION: inputs.context?.region ?? "",
+    ...(setsTz ? {} : { TZ: "UTC" }),
+  };
+}
+
+/**
+ * What hooks and runtimes start from: the image's variables, the spec's layers, then the contract's over
+ * them all. A template may choose TZ (contractEnv leaves it out then), nothing else of the contract; an
+ * image's own ENV TZ is kept too.
+ */
+export function baseEnv(inputs: Inputs, imageEnv: Record<string, string | undefined>, user: UserInfo): Record<string, string> {
+  return { ...userEnv(imageEnv, inputs.spec, inputs.secrets, user), ...contractEnv(inputs, imageEnv) };
+}
+
 /** Who the environment belongs to, and how to verify the gateway's X-Hangar-Assertion. */
 export function identityEnv(inputs: Inputs): Record<string, string> {
   return {
@@ -73,29 +102,71 @@ export function identityEnv(inputs: Inputs): Record<string, string> {
   };
 }
 
-function currentUser(): UserInfo {
-  const info = userInfo();
-  return { name: info.username, uid: info.uid, gid: info.gid, home: process.env.HOME ?? info.homedir, shell: info.shell ?? "/bin/sh" };
+/**
+ * Who init runs as when it is not root. A platform that assigns the uid (OpenShift restricted, a pod's
+ * runAsUser) often has no passwd entry for it, so userInfo() throws: then the uid, $HOME (or /tmp) and
+ * the name the spec asked for.
+ */
+export function currentUser(env: Record<string, string | undefined> = process.env, wanted?: string, info: () => { username: string; uid: number; gid: number; homedir: string; shell: string | null } = () => userInfo()): UserInfo {
+  try {
+    const found = info();
+    return { name: found.username, uid: found.uid, gid: found.gid, home: env.HOME || found.homedir, shell: found.shell ?? "/bin/sh" };
+  } catch {
+    const uid = process.getuid?.() ?? 0;
+    return { name: env.USER || wanted || String(uid), uid, gid: process.getgid?.() ?? uid, home: env.HOME && env.HOME !== "/" ? env.HOME : "/tmp", shell: "/bin/sh" };
+  }
 }
 
-/** Login shells get what runtimes get: the bundle's bins the image lacks and the forge config directories. */
+/** A value for sh, in single quotes: nothing inside is expanded, and a ' is closed, escaped and reopened. */
+export function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+const SHELL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Login shells get what runtimes get: the bundle's bins the image lacks, the forge config directories and
+ * `env` (the contract's variables, package sources). Every value is single-quoted, so a `$`, a backtick or
+ * a quote in one is taken as it is; a key sh cannot export is left out.
+ */
 export function profileScript(paths: BundlePaths, options: { head: readonly string[]; tail: readonly string[]; forge: boolean; env?: Record<string, string> }): string {
   const dirs = [...options.head, ...options.tail];
   const forge = forgePaths(paths.forge);
   const path = dirs.length
     ? `case ":$PATH:" in
-  *":${dirs[0]}:"*) ;;
-  *) PATH="${[...options.head, "$PATH", ...options.tail].join(":")}" ;;
+  *${shellQuote(`:${dirs[0]}:`)}*) ;;
+  *) PATH=${[...options.head.map((dir) => shellQuote(`${dir}:`)), '"$PATH"', ...options.tail.map((dir) => shellQuote(`:${dir}`))].join("")} ;;
 esac
 export PATH
 `
     : "";
   return `# Written by hangar-init: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
-export HANGAR_HOME=${JSON.stringify(paths.home)}
-${path}${options.forge ? `export GH_CONFIG_DIR=${JSON.stringify(forge.gh)}
-export GLAB_CONFIG_DIR=${JSON.stringify(forge.glab)}
-export HANGAR_ACCESS_FILE=${JSON.stringify(paths.access)}
-` : ""}${Object.entries(options.env ?? {}).map(([key, value]) => `export ${key}=${JSON.stringify(value)}\n`).join("")}`;
+export HANGAR_HOME=${shellQuote(paths.home)}
+${path}${options.forge ? `export GH_CONFIG_DIR=${shellQuote(forge.gh)}
+export GLAB_CONFIG_DIR=${shellQuote(forge.glab)}
+export HANGAR_ACCESS_FILE=${shellQuote(paths.access)}
+` : ""}${Object.entries(options.env ?? {})
+    .filter(([key]) => SHELL_NAME.test(key))
+    .map(([key, value]) => `export ${key}=${shellQuote(value)}\n`)
+    .join("")}`;
+}
+
+const INCLUDE_MARK = "# hangar: the environment's variables for login shells";
+
+/**
+ * Without root there is no /etc/profile.d to write: the profile goes next to init's other files and the
+ * user's own login files include it (~/.profile, and bash's ~/.bash_profile or ~/.bash_login when there,
+ * since bash then reads only that one). Once each, and only while the file exists.
+ */
+export function includeUserProfile(home: string, profile: string): void {
+  const line = `${INCLUDE_MARK}\n[ -r ${shellQuote(profile)} ] && . ${shellQuote(profile)}\n`;
+  for (const name of [".profile", ".bash_profile", ".bash_login"]) {
+    const file = join(home, name);
+    if (name !== ".profile" && !existsSync(file)) continue;
+    const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+    if (current.includes(INCLUDE_MARK)) continue;
+    writeFileSync(file, `${current}${current && !current.endsWith("\n") ? "\n" : ""}${line}`, { mode: 0o644 });
+  }
 }
 
 export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter | undefined> {
@@ -148,7 +219,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     let user: UserInfo;
     let identity: Identity = {};
     if (!isRoot) {
-      user = currentUser();
+      user = currentUser(process.env, spec.remoteUser);
       if (spec.remoteUser && spec.remoteUser !== user.name) {
         log(`init is not root; running everything as ${user.name} instead of remoteUser ${spec.remoteUser}`);
       }
@@ -173,7 +244,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     return { user, identity };
   });
 
-  const base = userEnv(imageEnv, spec, inputs.secrets, user);
+  const contract = contractEnv(inputs, imageEnv);
+  const base = baseEnv(inputs, imageEnv, user);
   const components = await step("components", async (log) => {
     const needed = neededComponents(hangar, runtimes.map((entry) => entry.manifest.name));
     let image = new Map<string, Found>();
@@ -200,9 +272,20 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   const pkg = pkgPaths(join(paths.run, "pkg"));
   const packages = await step("packages", (log) => {
     const prepared = preparePackages({ operator: hangar.operator, user, isRoot, bundleHome: paths.home, paths: pkg, log });
-    if (isRoot && (dirs.head.length || dirs.tail.length || inputs.hangar || Object.keys(prepared.env).length) && existsSync("/etc")) {
+    // Login shells (an ssh session, a terminal) get the contract's variables too, whatever the image's profile sets.
+    const login = { ...contract, ...(base.TZ === undefined ? {} : { TZ: base.TZ }), ...prepared.env };
+    const script = profileScript(paths, { ...dirs, forge: !!inputs.hangar, env: login });
+    if (isRoot && existsSync("/etc")) {
       mkdirSync("/etc/profile.d", { recursive: true });
-      writeFileSync("/etc/profile.d/hangar.sh", profileScript(paths, { ...dirs, forge: !!inputs.hangar, env: prepared.env }), { mode: 0o644 });
+      writeFileSync("/etc/profile.d/hangar.sh", script, { mode: 0o644 });
+    } else if (!isRoot) {
+      const profile = join(paths.run, "profile.sh");
+      writeFileSync(profile, script, { mode: 0o644 });
+      try {
+        includeUserProfile(user.home, profile);
+      } catch (error) {
+        log(`login shells will not get the environment's variables: ${HangarError.wrap(error).message}`);
+      }
     }
     return prepared;
   });

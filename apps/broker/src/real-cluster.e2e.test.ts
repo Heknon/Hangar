@@ -11,11 +11,13 @@ import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.
  * environment with hangar-zone. Needs a cluster whose pods reach this machine at HANGAR_E2E_NODE_IP:
  *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_E2E_NODE_IP=192.0.2.2 HANGAR_K8S_REAL_FIXED_NAMESPACE=team-perf \
  *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" vitest run apps/broker/src/real-cluster.e2e.test.ts
+ * HANGAR_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
  */
 const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
 const nodeIp = process.env.HANGAR_E2E_NODE_IP;
 const fixed = process.env.HANGAR_K8S_REAL_FIXED_NAMESPACE ?? "team-perf";
 const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
+const bundleImage = process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";
 const PORT = 18765;
 
 describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", () => {
@@ -43,7 +45,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
       config: {
         kubeconfig,
         namespace,
-        bundleImage: "hangar-bundle:dev",
+        bundleImage,
         networkProfiles: { open: { egress: ["0.0.0.0/0"] } },
         defaultNetworkProfile: "open",
         gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
@@ -109,18 +111,18 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
       return apps[0]?.state === "ready" ? true : undefined;
     });
     const reached = await until("the environment reaching the zone's service", async () => {
-      const r = await sh(env.envId, `/opt/hangar/bin/node -e "fetch('http://web.${fixed}.svc.cluster.local:8080/').then(r=>r.text()).then(t=>console.log(t.trim()))"`);
+      const r = await sh(env.envId, `"$(/bin/sh /opt/hangar/lib/components.sh node)" -e "fetch('http://web.${fixed}.svc.cluster.local:8080/').then(r=>r.text()).then(t=>console.log(t.trim()))"`);
       return r.stdout.trim() === "zone-ok" ? r.stdout.trim() : undefined;
     }, 60_000);
     expect(reached).toBe("zone-ok");
 
     // Stop: the bundle snapshots on the way down.
-    await alice("POST", `/v1/environments/${env.envId}:stop`);
+    await alice("POST", `/v1/environments/${env.envId}:pause`);
     const snapshots = await until("a stop snapshot", async () => {
       const items = (await alice<{ items: Snapshot[] }>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items;
-      return items.some((s) => s.reason === "stop") ? items : undefined;
+      return items.some((s) => s.reason === "pause") ? items : undefined;
     }, 120_000);
-    expect(snapshots[0]).toMatchObject({ reason: "stop", owner: "alice" });
+    expect(snapshots[0]).toMatchObject({ reason: "pause", owner: "alice" });
 
     // Delete: the zone goes first, with exactly its app; the team's own objects stay.
     await alice("DELETE", `/v1/environments/${env.envId}`);

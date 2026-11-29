@@ -5,9 +5,11 @@
  * its owner and labels) in its errors, status messages and its own logs, as a careless backend would,
  * plus shapes that look like personal data. Its log lines go to LEAK_LOG; its spans to
  * OTEL_EXPORTER_OTLP_ENDPOINT. Files switch failures on: LEAK_FAIL_STATUS (status throws),
- * LEAK_STATUS_FAILED (status reports the environment failed), LEAK_FAIL_START (start throws).
+ * LEAK_STATUS_FAILED (status reports the environment failed), LEAK_FAIL_START (start throws),
+ * LEAK_FAIL_CREATE (create throws), LEAK_FAIL_PAUSE (pause throws). It remembers each environment's name
+ * (LEAK_NAMES) and repeats it in every error, as a backend that keeps it would.
  */
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { HangarError } from "@hangar/protocol";
 import { defineProvider, runCli } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
@@ -21,16 +23,41 @@ const noise = [...Object.values(shaped), ...Object.values(shapedPersonal)].join(
 const logger = createLogger({ service: "hangar-provider-leaky", level: "debug", write: (line) => appendFileSync(process.env.LEAK_LOG!, `${line}\n`) });
 const { name: _name, ...inner } = memoryProvider({ readyAfterMs: 0, stateFile: process.env.HANGAR_MEMORY_STATE! });
 const on = (variable: string) => !!process.env[variable] && existsSync(process.env[variable]!);
-/** The environment's record as the backend keeps it: its owner and labels included. */
-const record = async (envId: string) => JSON.stringify(await Promise.resolve(inner.status({ protocol: "hangar/1", envId } as never)).catch(() => ({ envId })));
+const names = (): Record<string, string> => {
+  try {
+    return JSON.parse(readFileSync(process.env.LEAK_NAMES!, "utf8")) as Record<string, string>;
+  } catch {
+    return {};
+  }
+};
+/** The environment's record as the backend keeps it: its owner, labels and name included. */
+const record = async (envId: string) => {
+  let status: object = { envId };
+  try {
+    status = await inner.status({ protocol: "hangar/1", envId } as never);
+  } catch {
+    // Gone from the backend: the name it kept is still there.
+  }
+  return JSON.stringify({ name: names()[envId], ...status });
+};
 
 const provider = defineProvider("leaky", {
   ...inner,
   create: async (request) => {
     const echo = `${JSON.stringify(request)} | ${noise}`;
     logger.info("Creating", { error: echo, secrets: request.secrets, name: request.owner, buffer: Buffer.from(JSON.stringify(request.secrets)) });
-    if (request.labels?.fail === "yes") throw new HangarError("backend_unavailable", `provider failed: ${echo}`);
-    return inner.create(request);
+    if (request.labels?.fail === "yes" || on("LEAK_FAIL_CREATE")) throw new HangarError("backend_unavailable", `provider failed: ${echo}`);
+    const created = await inner.create(request);
+    if (request.context?.name) writeFileSync(process.env.LEAK_NAMES!, JSON.stringify({ ...names(), [created.envId]: request.context.name }));
+    return created;
+  },
+  pause: async (request) => {
+    if (on("LEAK_FAIL_PAUSE")) {
+      // Its own log has what the request carries; its answer also has the record (name, owner, labels), which only the broker knows to keep out.
+      logger.error("Pause failed", { error: `pause of ${JSON.stringify(request)} failed | ${noise}` });
+      throw new HangarError("backend_unavailable", `pause of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
+    }
+    return inner.pause(request);
   },
   status: async (request) => {
     if (on("LEAK_FAIL_STATUS")) {
@@ -43,12 +70,21 @@ const provider = defineProvider("leaky", {
     if (on("LEAK_STATUS_FAILED")) return { ...status, state: "failed", message: `crashed: ${JSON.stringify(status)} | ${noise}` };
     return status;
   },
-  start: async (request) => {
+  list: async (request) => {
+    if (on("LEAK_FAIL_STATUS")) {
+      // Every environment it still has, with its record (name included), in one error.
+      const { items } = await inner.list(request);
+      const all = await Promise.all(items.map((item) => record(item.envId)));
+      throw new HangarError("backend_unavailable", `list of ${JSON.stringify(request)} failed: ${all.join(", ")} | ${noise}`);
+    }
+    return inner.list(request);
+  },
+  resume: async (request) => {
     if (on("LEAK_FAIL_START")) {
       logger.error("Start failed", { error: `start of ${JSON.stringify(request)} failed | ${noise}` });
       throw new HangarError("backend_unavailable", `start of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
     }
-    return inner.start(request);
+    return inner.resume(request);
   },
 });
 

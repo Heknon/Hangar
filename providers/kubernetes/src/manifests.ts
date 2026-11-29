@@ -42,12 +42,14 @@ export const ANNOTATION = {
   disk: "hangar.dev/disk",
   /** The environment's directory on a shared volume, e.g. `envs/env-abc/`. */
   diskPrefix: "hangar.dev/disk-prefix",
-  /** `running` or `stopped`: what the last start or stop asked for. */
+  /** `running` or `paused`: what the last resume or pause asked for. */
   desired: "hangar.dev/desired",
   /** `exec` when the current pod receives inputs.json through exec (a claimed warm pod). */
   delivery: "hangar.dev/delivery",
   /** Why the API server refused the environment's last pod (quota, SCC, PodSecurity), until the next start. */
   podError: "hangar.dev/pod-error",
+  /** Where it runs (region, arch, capacity), as JSON: what status reports. */
+  placement: "hangar.dev/placement",
 } as const;
 
 export const MAIN = "workspace";
@@ -106,6 +108,8 @@ export function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
     hostRequirements: spec.hostRequirements ?? {},
     workspaceFolder: spec.workspaceFolder ?? "/workspace",
     remoteUser: spec.remoteUser,
+    // The environment contract's architecture, held by a node selector so the pod lands on such a node.
+    arch: hangar.arch,
     // Persistent unless the spec opts out: an idle stop must not wipe the workspace and the harness's state.
     persistent: hangar.lifecycle?.persistent !== false || hangar.volume !== undefined,
     network: profileName,
@@ -217,6 +221,7 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
     automountServiceAccountToken: false,
     enableServiceLinks: false,
     restartPolicy: "Always",
+    ...(pod.arch ? { nodeSelector: { "kubernetes.io/arch": pod.arch } } : {}),
     // With snapshots, stopping runs one before the pod exits (runtimes down, then up to 20 s to upload).
     terminationGracePeriodSeconds: spec.customizations.hangar.snapshots ? 40 : 10,
     securityContext: podSecurity,
@@ -396,6 +401,7 @@ export interface InputsFile {
   git?: GitCredential;
   hangar?: HangarAccess;
   telemetry?: EnvironmentTelemetry;
+  context?: { name?: string; url?: string; region?: string };
 }
 
 /** The inputs Secret is also the environment's anchor: it carries the identity, and outlives every pod. */

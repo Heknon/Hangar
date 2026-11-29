@@ -3,6 +3,7 @@ import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { memoryTracing } from "@hangar/telemetry/testing";
 import { rawRequest, testBroker, TOKENS } from "../testkit.ts";
+import { pathNames } from "./http.ts";
 
 describe("broker HTTP robustness", () => {
   it("answers a request line that is not a path instead of crashing", async () => {
@@ -68,5 +69,19 @@ describe("broker HTTP robustness", () => {
     } finally {
       await t.close();
     }
+  });
+});
+
+describe("names in request paths", () => {
+  it("are what a user chose, never Hangar's own ids or route words, and both parts of an encoded owner/name", () => {
+    expect(pathNames("/v1/environments/env-abc123:pause")).toEqual([]);
+    expect(pathNames("/v1/environments/env-abc123/snapshots/snap-9f2")).toEqual([]);
+    expect(pathNames("/v1/environments/env-abc123/zones/z-1a2b/apps")).toEqual([]);
+    expect(pathNames("/v1/environments:resumable")).toEqual([]);
+    expect(pathNames("/v1/environments/my-app:resume")).toEqual(["my-app", "my-app"]);
+    expect(pathNames("/v1/environments/alice%2Fml")).toEqual(["alice%2Fml", "alice/ml", "alice", "ml"]);
+    // Only where the route puts an id: a provider or template named like one before that was refused is a name.
+    expect(pathNames("/v1/providers/env-legacy:test")).toEqual(["env-legacy", "env-legacy"]);
+    expect(pathNames("/v1/templates/z-old")).toEqual(["z-old", "z-old"]);
   });
 });

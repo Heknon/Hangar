@@ -42,6 +42,8 @@ page of docs, spend time on research:
 - More than one primary action per view.
 - Monospace on anything that is not code, an ID, a ref or a command.
 - State shown by colour alone. State is a dot plus a word.
+- A dialog for what can happen in place (a rename, a one-field edit), a thick accent border on one side
+  of a container, or bouncing and elastic easing.
 - External CDNs, web fonts from third parties, or tracking scripts. The console and `/docs` must work
   air-gapped.
 
@@ -51,6 +53,8 @@ page of docs, spend time on research:
 - Filler and inflation: "seamless", "effortless", "powerful", "robust", "cutting-edge", "unlock",
   "supercharge", "elevate", "leverage", "stands as", "it's important to note", "in summary",
   "whether you're X or Y".
+- "Not just X, but Y" and "not X, but Y"; "serves as", "features" or "boasts" where "is" will do; a
+  trailing "-ing" clause that adds a judgement ("…, highlighting its importance").
 - Title Case Headings. Use sentence case.
 - Subtitles that repeat the title, labels repeated as chips, footers repeated across sections.
 - Made-up numbers, testimonials, logos or "trusted by" rows. If we have no real ones, there is no

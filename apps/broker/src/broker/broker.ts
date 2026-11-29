@@ -6,8 +6,11 @@ import {
   HangarError,
   HelloRequest,
   ListEnvironmentsQuery,
+  PauseRequest,
   PROTOCOL,
+  RenameEnvironmentRequest,
   parseRuntimeRef,
+  SpecCheckRequest,
   SpecPreviewRequest,
   type ConnectResponse,
   type Endpoint,
@@ -17,6 +20,9 @@ import {
   type Environment,
   type EnvironmentPage,
   type HelloResponse,
+  type PauseDescriptor,
+  type PauseLevel,
+  type PauseState,
   type Resumable,
   type Policy,
   type Problem,
@@ -27,6 +33,8 @@ import {
   type ResolvedSpec,
   type RuntimeRequest,
   type Spec,
+  type SpecCheckProvider,
+  type SpecCheckResponse,
   type SpecPreviewResponse,
   type State,
   type Status,
@@ -34,6 +42,10 @@ import {
 } from "@hangar/protocol";
 import {
   checkPolicy,
+  choosePauseLevel,
+  isPortableRegion,
+  placementFor,
+  unmetFields,
   checkUserLayer,
   defaultNetworkProfile,
   fillPlaceholders,
@@ -53,7 +65,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
-import { addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
+import { addEnvironmentNames, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -65,13 +77,15 @@ import { postgresDb, tracedDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
 import { ldapBackend, type PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
-import { gitRepoReader, repoHost, type RepoReader } from "./repo.ts";
+import { holding, type HeldLease } from "./lease.ts";
+import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
-import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type RecoveryRecord } from "./store.ts";
+import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRecord, type RecoveryRecord } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
+import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
@@ -89,6 +103,11 @@ const ACTIVE: ReadonlySet<State> = new Set(ACTIVE_STATES);
 const DAY_MS = 86_400_000;
 /** Lowercase DNS-label-safe, and no `--` so `<envId>--<runtime>` host routing splits unambiguously. */
 export const ENV_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/**
+ * What a provider may return as an envId: `env-` and the rest DNS-label-safe. Names can never start with `env-`,
+ * so an envId can never be read as someone's name, nor shadow one (ids are resolved before names).
+ */
+export const PROVIDER_ENV_ID = /^env-[a-z0-9]+(-[a-z0-9]+)*$/;
 const CREDENTIAL_NAME = /^[A-Za-z0-9_.-]+$/;
 export const ENV_TOKEN_PREFIX = "hgv_";
 /** Environments fetch tokens every few minutes; this leaves room for retries and restarts. */
@@ -107,6 +126,8 @@ export interface BrokerOptions {
   templates?: Map<string, SharedTemplate>;
   audit?: AuditLog;
   now?: () => number;
+  /** The lifecycle lease's length (tests make it short). */
+  leaseMs?: number;
   /** For `env:` secrets and the LDAP service password. */
   env?: NodeJS.ProcessEnv;
   /** Defaults to LDAP when `auth.ldap` is configured. */
@@ -213,6 +234,42 @@ const GAUGE_REFRESH_MS = 30_000;
 
 const GIT_SECRET = "hangar-git";
 
+/** The broker's own pause level, offered on every provider when snapshots are on. */
+export const ARCHIVE: PauseDescriptor = {
+  level: "archive",
+  label: "Archive",
+  billing: "storage",
+  survives: "snapshot",
+  resumeSeconds: { typical: 120 },
+  notes: [
+    {
+      severity: "info",
+      text: "A light snapshot keeps the repository's uncommitted work, agent sessions and the paths runtimes declare. The disk and everything else on it is deleted; resuming starts a fresh disk and restores the snapshot.",
+    },
+  ],
+};
+/** How long an archive waits for the snapshot the environment takes as it pauses, before keeping the disk instead. */
+const ARCHIVE_WAIT_MS = 3 * 60_000;
+/** How soon the reaper looks again at a pause step that is due while the environment is still pausing. */
+const ESCALATION_RETRY_MS = 60_000;
+/** A spec with any credential taken out of its repo URL (rows stored before such URLs were refused). */
+function withoutRepoCredentials<S extends { customizations: { hangar: { repo?: { url: string } | undefined } } }>(spec: S): S {
+  const repo = spec.customizations.hangar.repo;
+  if (!repo || withoutUserinfo(repo.url) === repo.url) return spec;
+  return { ...spec, customizations: { ...spec.customizations, hangar: { ...spec.customizations.hangar, repo: { ...repo, url: withoutUserinfo(repo.url) } } } };
+}
+
+/** How long the lifecycle lease lasts unless its holder renews it (every third of it, while it works). */
+const LEASE_MS = 2 * 60_000;
+/**
+ * The longest a holder renews its lease. Sized to the longest chain of provider calls a holder makes,
+ * recovery's status, pause and resume, at the CLI client's 10 minutes each, with room to spare: work past
+ * this is a dead holder's, and its lease is lost (`#withLease`).
+ */
+const LEASE_DEADLINE_MS = 40 * 60_000;
+/** How long an archive keeps trying a delete its provider keeps failing before it keeps the disk instead. */
+const ARCHIVE_DELETE_GIVE_UP_MS = 15 * 60_000;
+
 /** The Hangar API as a service: HTTP handlers, the CLI and MCP tools all call these methods. */
 export class Broker {
   readonly config: BrokerConfig;
@@ -233,6 +290,9 @@ export class Broker {
   readonly #closeAudit: () => Promise<void>;
   readonly #audited: Audited;
   readonly #now: () => number;
+  /** The lease's clock: the database's, unless a test drives the broker's clock (`now`). */
+  readonly #leaseAt: (() => string) | undefined;
+  readonly #leaseMs: number;
   readonly #env: NodeJS.ProcessEnv;
   readonly logger: Logger;
   readonly metrics: BrokerMetrics;
@@ -251,6 +311,9 @@ export class Broker {
     this.#repoReader = options.repoReader ?? gitRepoReader();
     this.logger = options.logger ?? createLogger({ service: "hangar-broker" });
     this.#now = options.now ?? Date.now;
+    const driven = options.now;
+    this.#leaseAt = driven ? () => new Date(driven()).toISOString() : undefined;
+    this.#leaseMs = options.leaseMs ?? LEASE_MS;
     this.#env = options.env ?? process.env;
     const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, onDrop: () => this.metrics.auditDropped.add(1), ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#audit = sinks.log;
@@ -477,24 +540,16 @@ export class Broker {
 
     let specHashForAudit: string | null = null;
     return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
+      if (request.name !== undefined && (await this.store.nameTaken(user.id, request.name))) throw new HangarError("conflict", `you already have an environment named ${request.name}`, { path: "name" });
+      const name = request.name ?? (await this.#freeName(user.id));
+      const generatedName = request.name === undefined;
       const provider = await this.providers.resolve(user, request.provider);
-
-      const repoSpec = request.spec ?? (request.repo && request.useRepoConfig !== false ? await this.#readRepo(user.id, request.repo) : undefined);
-      const layers = await this.templates.layers(user, request.template ?? repoSpec?.customizations?.hangar?.template);
-      const { defaults, template } = layers;
-      const requestLayer: Spec = {
-        customizations: {
-          hangar: {
-            ...(request.repo ? { repo: { url: request.repo.url, ...(request.repo.ref ? { ref: request.repo.ref } : {}) } } : {}),
-            ...(request.runtimes.length ? { runtimes: request.runtimes.map((r) => runtimeRef(parseRuntimeRef(r))) } : {}),
-          },
-        },
-      };
-      const overrides = await this.store.getOverrides(user.id);
-      const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults, template, repo: repoSpec, user: overrides, request: requestLayer }));
-      const runtimes = this.#runtimes(resolved.spec);
-      const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes }));
+      const { layers, spec, runtimes } = await this.#resolveRequest(user, request);
+      const { template } = layers;
       specHashForAudit = specHash(spec);
+      // What the provider cannot meet is refused here too, the same way for every provider, before it is asked.
+      const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name);
+      if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
 
       let restoreFrom: string | undefined;
       if (request.restoreFrom !== undefined) {
@@ -504,43 +559,138 @@ export class Broker {
         restoreFrom = snapshot.id;
       }
 
-      const row = await this.#provision(user, { provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
+      const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
+      if (request.repo && request.useRepoConfig === false) await this.store.setUseRepoConfig(row.envId, false);
       // Before the environment reaches its restore step, which asks for this.
       if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
       await this.templates.countUse(layers);
-      return { result: this.#toEnvironment(row, { state: row.state }), envId: row.envId };
+      return { result: this.#toEnvironment(row, { state: row.state }, await this.#pauseLevels(row)), envId: row.envId };
     });
+  }
+
+  /** The spec a create would give the provider: the template, the repo's file, the user's overrides and the request, through policy. */
+  async #resolveRequest(
+    user: Principal,
+    request: { template?: string | undefined; spec?: Spec | undefined; repo?: { url: string; ref?: string | undefined } | undefined; useRepoConfig?: boolean | undefined; runtimes?: (string | RuntimeRequest)[] | undefined },
+  ) {
+    if (request.repo) refuseRepoCredentials(request.repo.url);
+    const repoSpec = request.spec ?? (request.repo && request.useRepoConfig !== false ? await this.#readRepo(user.id, request.repo) : undefined);
+    const layers = await this.templates.layers(user, request.template ?? repoSpec?.customizations?.hangar?.template);
+    const { defaults, template } = layers;
+    const requestLayer: Spec = {
+      customizations: {
+        hangar: {
+          ...(request.repo ? { repo: { url: request.repo.url, ...(request.repo.ref ? { ref: request.repo.ref } : {}) } } : {}),
+          ...(request.runtimes?.length ? { runtimes: request.runtimes.map((r) => runtimeRef(parseRuntimeRef(r))) } : {}),
+        },
+      },
+    };
+    const overrides = await this.store.getOverrides(user.id);
+    const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults, template, repo: repoSpec, user: overrides, request: requestLayer }));
+    // Whichever layer named the repo (a template, the user's overrides, a spec given whole), not only the request.
+    const resolvedRepo = resolved.spec.customizations?.hangar?.repo?.url;
+    if (resolvedRepo) refuseRepoCredentials(resolvedRepo);
+    const runtimes = this.#runtimes(resolved.spec);
+    const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes }));
+    return { layers, spec, runtimes };
+  }
+
+  /**
+   * POST /v1/specs:check: what a create would resolve, checked against one provider or every provider the
+   * caller can use, from their capabilities alone: whether each can meet it, what it cannot and why, and where
+   * it would place it. Nothing is created. Spec and policy problems are reported in `error`, not thrown.
+   */
+  async checkSpec(user: Principal, body: unknown): Promise<SpecCheckResponse> {
+    const request = parseOrThrow(SpecCheckRequest, body, "check");
+    let spec: ResolvedSpec | undefined;
+    let error: SpecCheckResponse["error"];
+    try {
+      spec = (await this.#resolveRequest(user, request)).spec;
+    } catch (cause) {
+      if (!(cause instanceof HangarError) || !["invalid_spec", "locked_field", "policy_denied", "forbidden", "unsupported_field", "not_found"].includes(cause.code)) throw cause;
+      error = { code: cause.code, message: cause.message, ...(cause.path ? { path: cause.path } : {}) };
+    }
+    const targets = request.provider === undefined ? await this.#usableProviders(user) : [await this.providers.resolve(user, request.provider)];
+    const providers = spec
+      ? await Promise.all(
+          targets.map(async (target): Promise<SpecCheckProvider> => {
+            const base = { provider: target.name, scope: target.scope };
+            let capabilities;
+            try {
+              capabilities = await this.providers.capabilities(target.client);
+            } catch (cause) {
+              // The provider's own error text is the operator's business (hosts, credentials): logged, not returned.
+              this.logger.warn("Spec check could not ask a provider for its capabilities", { error: cause });
+              return { ...base, ok: false, unsupported: [], error: "Hangar could not reach this provider to ask what it can run. Try again shortly, or pick another provider." };
+            }
+            const unsupported = unmetFields(spec!, capabilities, target.name);
+            return { ...base, ok: unsupported.length === 0, unsupported, ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }) };
+          }),
+        )
+      : [];
+    const region = spec?.customizations.hangar.region;
+    const notes = region && !isPortableRegion(region) ? [{ severity: "warning" as const, text: `${region} is not a portable region (eu, us, asia, or narrowed like eu-de), so only providers that know that location run this spec.` }] : [];
+    return { ok: !error, ...(error ? { error } : {}), ...(spec ? { resolved: spec, specHash: specHash(spec) } : {}), notes, providers };
+  }
+
+  /** Every provider the caller can create on: the shared ones and their own. */
+  async #usableProviders(user: Principal) {
+    const listed = await this.providers.list(user);
+    const resolved = await Promise.all(listed.map((item) => this.providers.resolve(user, item.name).then((p) => (p.scope === item.scope ? p : undefined), () => undefined)));
+    return resolved.filter((p): p is NonNullable<typeof p> => !!p);
   }
 
   /**
    * POST /v1/environments/{id}:recreate: a new environment from a recently deleted one's resolved spec,
    * template, runtimes and labels, through today's policy, quotas and secrets.
    */
-  async recreate(user: Principal, envId: string): Promise<Environment> {
+  async recreate(user: Principal, ref: string): Promise<Environment> {
     let specHashForAudit: string | null = null;
+    const envId = ref.startsWith("env-") ? ref : null;
     return this.#auditedEnv(user.id, "recreate", envId, () => specHashForAudit, async () => {
-      const row = await this.store.getEnv(envId);
+      // An envId, or the caller's newest deleted environment of that name (or owner/name, their own).
+      const slash = ref.indexOf("/");
+      const [owner, wanted] = slash === -1 ? [user.id, ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
+      const found = (await this.store.getEnv(ref)) ?? (owner === user.id ? await this.store.deletedEnvByName(owner, wanted) : undefined);
+      if (!found) throw new HangarError("not_found", `no recently deleted environment ${ref}`);
+      return this.#leased(found.envId, async (row) => this.#recreateFrom(user, ref, row, (hash) => (specHashForAudit = hash)));
+    }, { from: ref });
+  }
+
+  /** A recreate, holding the deleted environment's lease (so two recreates of it never run at once). */
+  async #recreateFrom(user: Principal, ref: string, row: EnvRow, audit: (hash: string) => void): Promise<{ result: Environment; envId: string }> {
+    {
       const since = this.#now() - this.config.retention.deletedDays * DAY_MS;
       if (!row || row.state !== "deleted" || row.owner !== user.id || !row.deletedAt || Date.parse(row.deletedAt) < since) {
-        throw new HangarError("not_found", `no recently deleted environment ${envId}`);
+        throw new HangarError("not_found", `no recently deleted environment ${ref}`);
       }
       const provider = await this.providers.resolve(user, row.provider);
       if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
-      const resolved = unstamp(row.spec, this.policy);
+      const resolved = withoutRepoCredentials(unstamp(row.spec, this.policy));
       const runtimes = this.#runtimes(resolved);
       const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
-      specHashForAudit = specHash(spec);
-      const created = await this.#provision(user, { provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
-      return { result: this.#toEnvironment(created, { state: created.state }), envId: created.envId };
-    }, { from: envId });
+      audit(specHash(spec));
+      // The old name if nobody took it since.
+      const generatedName = await this.store.nameTaken(user.id, row.name);
+      const name = generatedName ? await this.#freeName(user.id) : row.name;
+      const created = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
+      // Made as the deleted one was: a resume of this one reads the repo's own config only if that one did.
+      if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
+      return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
+    }
   }
 
   /** Quotas, secrets, the provider's create and the row: what creating and recreating share once policy has passed. */
   async #provision(
     user: Principal,
-    input: { provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string },
+    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string },
   ): Promise<EnvRow> {
     const { provider, spec, runtimes, labels, requestId } = input;
+    // The name (given, generated, or carried over from a deleted environment) and labels reach the provider in
+    // this call, which may repeat them in an error: they are personal data of this call, whoever chose them.
+    addPersonal([input.name, ...Object.values(labels)]);
+    if (provider.scope === "user") addPersonal([provider.name], { idShaped: true });
+    addEnvironmentNames([input.name]);
     const used = await this.store.usage(user.id);
     const limits = this.policy.limits.perUser;
     if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);
@@ -563,12 +713,17 @@ export class Broker {
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),
+      context: this.#context(input.name),
     });
-    if (!ENV_ID.test(created.envId)) throw new HangarError("internal", `provider ${provider.name} returned an invalid envId ${created.envId}`);
+    if (!PROVIDER_ENV_ID.test(created.envId)) {
+      await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
+      throw new HangarError("internal", `provider ${provider.name} returned an envId that does not start with env-, which Hangar refuses: ids and names must never look alike`);
+    }
     const at = new Date(this.#now()).toISOString();
     const lifecycle = spec.customizations.hangar.lifecycle;
-    await this.store.insertEnv({
+    const insert = (name: string) => this.store.insertEnv({
       envId: created.envId,
+      name,
       providerScope: provider.scope,
       providerOwner: provider.owner,
       provider: provider.name,
@@ -585,9 +740,39 @@ export class Broker {
       idleTimeout: lifecycle?.idleTimeout,
       ttl: lifecycle?.ttl,
     });
+    await insert(input.name);
+    let row = await this.store.findByRequest(user.id, requestId);
+    // A name the broker picked that another create took meanwhile: pick another rather than refuse.
+    for (let attempt = 0; !row && input.generatedName && attempt < 5; attempt++) {
+      const name = await this.#freeName(user.id);
+      addEnvironmentNames([name]);
+      await insert(name);
+      row = await this.store.findByRequest(user.id, requestId);
+    }
+    if (!row) {
+      // Someone took the name while the provider created this: it goes again rather than linger unrecorded.
+      await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
+      throw new HangarError("conflict", `you already have an environment named ${input.name}`, { path: "name" });
+    }
     if (access) await this.store.setEnvToken(created.envId, access.hash);
     await this.store.awaitReady(created.envId, "create", since);
     return (await this.store.findByRequest(user.id, requestId))!;
+  }
+
+  /** A generated name (`brisk-otter`) the owner has no live environment by. */
+  #freeName(owner: string): Promise<string> {
+    return freeName((name) => this.store.nameTaken(owner, name));
+  }
+
+  /** PATCH /v1/environments/{id}: a new name, unique among the owner's environments. The envId, and share links, stay. */
+  async rename(user: Principal, ref: string, body: unknown): Promise<Environment> {
+    const { name } = parseOrThrow(RenameEnvironmentRequest, body, "rename");
+    return this.#verb(user, "rename", ref, async (row) => {
+      // The name is the owner's to choose: someone it is shared with addresses it as owner/name.
+      if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can rename ${ref}`);
+      if (name !== row.name) await this.store.rename(row.envId, name);
+      return this.#view((await this.store.getEnv(row.envId))!);
+    });
   }
 
   /** GET /v1/environments: a page of what the caller may see, live from the providers (or recently deleted ones). */
@@ -621,19 +806,28 @@ export class Broker {
       byProvider.set(key, [...(byProvider.get(key) ?? []), row]);
     }
     const statuses = new Map<string, Environment>();
+    // Every row's names at once; then one client, one list and one set of levels per provider.
+    this.providers.scope(rows);
     await Promise.all(
       [...byProvider.values()].map(async (group) => {
-        const items = await this.providers
-          .forEnv(group[0]!)
-          .then((client) => client.call("list", {}))
-          .then((r) => r.items)
-          .catch(() => undefined);
+        const client = await this.providers.forEnv(group[0]!).catch(() => undefined);
+        const items = client
+          ? await client.call("list", {}).then(
+              (r) => r.items,
+              (error: unknown) => void this.logger.warn("Listing a provider's environments failed; they show their last known state", { error }),
+            )
+          : undefined;
+        const offered = await this.#providerLevels(client);
         const reported = new Map(items?.map((s) => [s.envId, s]));
         await Promise.all(
           group.map(async (row) => {
-            const status = reported.get(row.envId) ?? (items ? { state: "deleted" as const } : undefined);
+            // Per row only the notes: they depend on the environment's own spec (a disk wiped on pause).
+            const levels = row.state === "deleted" ? [] : this.#rowLevels(row, offered);
+            // An archived environment is not on its provider any more; what the broker knows is all there is.
+            if (row.pause?.archived) return statuses.set(row.envId, this.#toEnvironment(row, { state: "paused" }, levels));
+            const status = this.#archiving(row, reported.get(row.envId) ?? (items ? { state: "deleted" as const } : undefined));
             if (status) await this.#observe(row, status.state);
-            statuses.set(row.envId, this.#toEnvironment(row, status ?? { state: row.state }));
+            statuses.set(row.envId, this.#toEnvironment(row, status ?? { state: row.state }, levels));
           }),
         );
       }),
@@ -660,12 +854,12 @@ export class Broker {
     return Promise.all(
       rows.map(async (row) => {
         const snapshots = await this.snapshots.list(row.envId);
-        const resumedAs = live.find((e) => e.requestId.startsWith(`resume:${row.envId}:`))?.envId;
+        const resumed = live.find((e) => e.requestId.startsWith(`resume:${row.envId}:`));
         return {
           environment: this.#toEnvironment(row, { state: "deleted" }),
           latest: snapshotView(snapshots[0]!),
           snapshots: snapshots.length,
-          ...(resumedAs ? { resumedAs } : {}),
+          ...(resumed ? { resumedAs: resumed.envId, resumedAsName: resumed.name } : {}),
         };
       }),
     );
@@ -675,50 +869,321 @@ export class Broker {
     return this.#view(await this.#access(user, envId));
   }
 
-  async start(user: Principal, envId: string): Promise<Environment> {
-    return this.#verb(user, "start", envId, async (row) => {
+  /** Brings a paused (or failed) environment back on its provider; an archived one, from its snapshot. */
+  async #resumePaused(user: Principal, ref: string): Promise<Environment> {
+    return this.#verb(user, "resume", ref, (found) => this.#leased(found.envId, async (row) => {
+      const envId = row.envId;
+      if (row.pause?.archived) return this.#resumeArchived(row, row.pause.archived.snapshot);
+      // Its provider was asked to delete it, and the archive has not recorded the answer yet.
+      if (row.pause?.archive?.deleting) throw new HangarError("conflict", `environment ${row.name} is being archived; resume it again in a moment`, { retryable: true });
       if (!ACTIVE.has(row.state)) {
         const used = await this.store.usage(row.owner);
         if (used.running >= this.policy.limits.perUser.running) {
           throw new HangarError("quota_exceeded", `user ${row.owner} already has ${used.running} running environments`);
         }
       }
-      const provider = await this.providers.forEnv(row);
-      // A running environment keeps its inputs (start is a no-op there), so its credential must keep working.
-      const live = await provider.call("status", { envId }).then((s) => s.state, () => row.state);
-      const since = new Date(this.#now()).toISOString();
-      const { state } = await provider.call("start", await this.#startRequest(row, !ACTIVE.has(live)));
-      if (!ACTIVE.has(live)) await this.store.awaitReady(envId, "start", since);
-      await this.store.setState(envId, state);
-      await this.store.setDesired(envId, "running");
-      await this.store.setRecovery(envId, undefined);
-      await this.store.touch([envId], new Date(this.#now()).toISOString());
-      return this.#toEnvironment((await this.store.getEnv(envId))!, { state });
-    });
+      {
+        const provider = await this.providers.forEnv(row);
+        // A running environment keeps its inputs (start is a no-op there), so its credential must keep working.
+        const live = await provider.call("status", { envId }).then((s) => s.state, () => row.state);
+        const since = new Date(this.#now()).toISOString();
+        const resumed = await provider.call("resume", await this.#startRequest(row, !ACTIVE.has(live))).catch((error: unknown) => {
+          // Gone from its provider, with a snapshot an archive took before it kept the disk after all: restore that.
+          if (error instanceof HangarError && error.code === "not_found" && row.pause?.snapshot) return undefined;
+          throw error;
+        });
+        if (!resumed) return this.#resumeArchived(row, row.pause!.snapshot!);
+        const { state } = resumed;
+        if (!ACTIVE.has(live)) await this.store.awaitReady(envId, "resume", since);
+        await this.store.setState(envId, state);
+        await this.store.setDesired(envId, "running");
+        await this.store.setRecovery(envId, undefined);
+        // Resuming cancels an archive still waiting for its snapshot, and any escalation.
+        await this.store.setPause(envId, undefined, undefined);
+        await this.store.touch([envId], new Date(this.#now()).toISOString());
+        const now = (await this.store.getEnv(envId))!;
+        return this.#toEnvironment(now, { state }, await this.#pauseLevels(now));
+      }
+    }));
   }
 
-  async stop(user: Principal | "system", envId: string): Promise<Environment> {
-    return this.#verb(user, "stop", envId, async (row) => {
-      const { state } = await (await this.providers.forEnv(row)).call("stop", { envId });
-      await this.store.setState(envId, state);
-      await this.store.setDesired(envId, "stopped");
-      await this.store.setRecovery(envId, undefined);
-      return this.#toEnvironment(row, { state });
+  /**
+   * An archived environment comes back under its own envId: the provider creates it again on a fresh disk,
+   * which restores the snapshot taken when it was archived.
+   */
+  async #resumeArchived(row: EnvRow, snapshot: string): Promise<Environment> {
+    const archived = { snapshot };
+    const used = await this.store.usage(row.owner);
+    if (used.running >= this.policy.limits.perUser.running) throw new HangarError("quota_exceeded", `user ${row.owner} already has ${used.running} running environments`);
+    const provider = await this.providers.forEnv(row);
+    const { secrets, git } = await this.#secrets(row.owner, row.spec);
+    const access = this.#envAccess();
+    // The snapshot must be named before the environment's restore step asks for it.
+    await this.store.setRestoreFrom(row.envId, archived.snapshot);
+    if (access) await this.store.setEnvToken(row.envId, access.hash);
+    const since = new Date(this.#now()).toISOString();
+    const created = await provider.call("create", {
+      requestId: sha256(`${row.owner}\0archive:${row.envId}:${row.pause!.since}`).slice(0, 32),
+      envId: row.envId,
+      owner: row.owner,
+      spec: row.spec,
+      specHash: row.specHash,
+      labels: row.labels,
+      runtimes: row.runtimes,
+      secrets,
+      assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
+      ...(git ? { git } : {}),
+      ...(access ? { hangar: access.hangar } : {}),
+      ...this.#telemetry(),
+      context: this.#context(row.name),
     });
+    if (created.envId !== row.envId) {
+      // A provider that ignores the envId it was given: what it made is not this environment.
+      await provider.call("delete", { envId: created.envId }).catch(() => undefined);
+      throw new HangarError("internal", `provider ${row.provider} did not keep envId ${row.envId} when resuming it from its archive`);
+    }
+    await this.store.awaitReady(row.envId, "resume", since);
+    await this.store.setState(row.envId, created.state);
+    await this.store.setDesired(row.envId, "running");
+    await this.store.setRecovery(row.envId, undefined);
+    await this.store.setPause(row.envId, undefined, undefined);
+    await this.store.touch([row.envId], since);
+    const resumed = (await this.store.getEnv(row.envId))!;
+    return this.#toEnvironment(resumed, { state: created.state }, await this.#pauseLevels(resumed));
   }
 
-  async delete(user: Principal, envId: string, keepDisk = false): Promise<Environment> {
-    return this.#verb(user, "delete", envId, async (row) => {
+  /** The levels an environment can pause at: its provider's, then `archive` when snapshots are on. */
+  async #pauseLevels(row: EnvRow): Promise<PauseDescriptor[]> {
+    if (row.state === "deleted") return [];
+    return this.#rowLevels(row, await this.#providerLevels(await this.providers.forEnv(row).catch(() => undefined)));
+  }
+
+  /** The levels a provider offers, plus archive when snapshots are on. */
+  async #providerLevels(client: ProviderClient | undefined): Promise<PauseDescriptor[]> {
+    const capabilities = client && (await this.providers.capabilities(client).catch(() => undefined));
+    return [...(capabilities?.pause ?? []), ...(this.snapshots.enabled ? [ARCHIVE] : [])];
+  }
+
+  /** A provider's levels for one environment: a warning on those that keep a disk its spec wipes. */
+  #rowLevels(row: EnvRow, levels: PauseDescriptor[]): PauseDescriptor[] {
+    if (row.spec.customizations.hangar.lifecycle?.persistent !== false) return levels;
+    const wiped = { severity: "warning" as const, text: "This environment's disk is wiped when it pauses (lifecycle.persistent: false)." };
+    return levels.map((level) => (level.survives === "disk" ? { ...level, notes: [...level.notes, wiped] } : level));
+  }
+
+  /**
+   * POST /v1/environments/{id}:pause. The level is the one asked for, else policy's default, the provider's,
+   * then the cheapest that keeps memory or the disk (next.md section 5). `step` is the `lifecycle.pause` step
+   * the reaper is taking; a user's pause is the first step, so later steps still apply.
+   */
+  async pause(user: Principal | "system", envId: string, body: unknown = {}, options: { step?: number } = {}): Promise<Environment> {
+    const request = parseOrThrow(PauseRequest, body ?? {}, "pause");
+    return this.#verb(user, "pause", envId, (found) => this.#leased(found.envId, (row) => this.#pauseHeld(row, request.level, options.step ?? 0)));
+  }
+
+  /** A pause, holding the lease, from the row as it is then. */
+  async #pauseHeld(row: EnvRow, requested: PauseLevel | undefined, step: number): Promise<Environment> {
+    const envId = row.envId;
+    const levels = await this.#pauseLevels(row);
+    const chosen = choosePauseLevel(levels, { requested, policyDefault: this.policy.lifecycle.defaultPauseLevel });
+    if (!chosen) {
+      const offered = levels.map((level) => level.level).join(", ") || "none";
+      throw new HangarError("unsupported_field", requested ? `environment ${envId} cannot pause at level ${requested}; its levels: ${offered}` : `environment ${envId} has no pause level`, { path: "level" });
+    }
+    await this.#pauseTo(row, chosen, step);
+    const paused = (await this.store.getEnv(envId))!;
+    return this.#toEnvironment(paused, { state: paused.state }, levels);
+  }
+
+  /** Pause at `level`, as `lifecycle.pause` step `step`; an archive pauses first and finishes once its snapshot is in. */
+  async #pauseTo(row: EnvRow, level: PauseDescriptor, step: number): Promise<void> {
+    if (row.pause?.archived) {
+      if (level.level === "archive") return;
+      throw new HangarError("conflict", `environment ${row.envId} is archived; resume it first`);
+    }
+    // An archive already waiting for its snapshot: asking again changes nothing, its clock included. One left
+    // over on an environment wanted running (a resume that failed half way) is no archive: a new one starts.
+    if (row.pause?.archive && level.level === "archive" && row.desiredState === "paused") return;
+    const since = new Date(this.#now()).toISOString();
+    const { default: _, ...descriptor } = level;
+    // A snapshot an archive took before it kept the disk after all goes on with each later pause record,
+    // so a resume can still restore it if the disk turns out gone.
+    const carried = row.pause?.snapshot ? { snapshot: row.pause.snapshot } : {};
+    const provider = await this.providers.forEnv(row);
+    // Paused, or on its way there (Kubernetes reports pausing until the pod is gone): the pause in progress counts.
+    const paused = (row.state === "paused" || row.state === "pausing") && row.pause && !row.pause.archive ? row.pause : undefined;
+    if (level.level === "archive") {
+      // Archiving pauses at a provider level first, which takes the snapshot archiving keeps; already paused,
+      // the snapshot taken then is current. The level that ran is kept, to stay at if no snapshot comes.
+      let under: PauseState;
+      if (paused) {
+        const { step: __, archive: ___, archived: ____, ...was } = paused;
+        under = was;
+      } else {
+        const own = choosePauseLevel((await this.#pauseLevels(row)).filter((l) => l.level !== "archive"), { policyDefault: this.policy.lifecycle.defaultPauseLevel });
+        if (!own) throw new HangarError("unsupported_field", `environment ${row.envId} has no pause level to archive from`, { path: "level" });
+        await this.store.setState(row.envId, (await provider.call("pause", { envId: row.envId, level: own.level })).state);
+        const { default: ____, ...ran } = own;
+        under = { ...ran, since };
+      }
+      const record: PauseRecord = { ...descriptor, since: paused?.since ?? since, step, ...carried, archive: { until: new Date(this.#now() + ARCHIVE_WAIT_MS).toISOString(), under: { ...under, ...carried } } };
+      await this.#markPaused(row.envId, record, since);
+      await this.#advanceArchive({ ...row, pause: record, desiredState: "paused" }).catch((error: unknown) => this.logger.warn("Archiving an environment is waiting; the reaper tries again", { env_id: row.envId, error }));
+      return;
+    }
+    const { state } = await provider.call("pause", { envId: row.envId, level: level.level });
+    await this.store.setState(row.envId, state);
+    await this.#markPaused(row.envId, { ...descriptor, since, step, ...carried }, this.#nextStepAt(row, step, since));
+  }
+
+  async #markPaused(envId: string, record: PauseRecord, escalateAt: string | undefined): Promise<void> {
+    await this.store.setPause(envId, record, escalateAt);
+    await this.store.setDesired(envId, "paused");
+    await this.store.setRecovery(envId, undefined);
+  }
+
+  /** When the `lifecycle.pause` step after `step` is due, from when this one began. */
+  #nextStepAt(row: EnvRow, step: number, since: string): string | undefined {
+    const after = row.spec.customizations.hangar.lifecycle?.pause?.[step + 1]?.after;
+    return after ? new Date(Date.parse(since) + parseDuration(after)).toISOString() : undefined;
+  }
+
+  /**
+   * An archive in progress: once the provider reports the environment paused and its pause snapshot is in,
+   * its compute and disk are deleted. The snapshot is recorded before the delete, so a delete whose answer is
+   * lost finishes on the next pass, and a provider that no longer has the environment counts as done. Without
+   * a snapshot by the deadline it stays paused at the level that ran, with its disk, and says why. Shared
+   * storage volumes stay, as with any pause. Always called holding the lifecycle lease, with the row as it is
+   * then: nothing else (a resume) changes it meanwhile.
+   */
+  async #advanceArchive(row: EnvRow): Promise<void> {
+    const record = row.pause;
+    if (!record?.archive || row.desiredState !== "paused") return;
+    const provider = await this.providers.forEnv(row);
+    let snapshotId = record.archive.snapshot;
+    if (!snapshotId) {
+      const reported = await provider.call("status", { envId: row.envId }).catch((error: unknown) => {
+        if (error instanceof HangarError && error.code === "not_found") return { state: "deleted" as const };
+        throw error;
+      });
+      const snapshot = (await this.snapshots.list(row.envId)).find((s) => s.createdAt >= record.since);
+      if (snapshot && (reported.state === "paused" || reported.state === "deleted")) {
+        snapshotId = snapshot.id;
+        await this.store.setPause(row.envId, { ...record, archive: { ...record.archive, snapshot: snapshotId } }, new Date(this.#now()).toISOString());
+      } else {
+        if (this.#now() <= Date.parse(record.archive.until)) return;
+        // No snapshot arrived: keep the disk at the level that actually ran rather than lose the work.
+        const why = { severity: "warning" as const, text: "Archiving did not finish: no snapshot arrived, so the disk was kept." };
+        const under = record.archive.under;
+        await this.store.setPause(row.envId, { ...under, notes: [...under.notes, why], step: record.step }, this.#nextStepAt(row, record.step ?? 0, record.since));
+        this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "archive", envId: row.envId, specHash: row.specHash, result: "no_snapshot" });
+        return;
+      }
+    }
+    // Recorded before the delete: a resume after a delete whose answer was lost waits for the archive to finish.
+    const nowIso = new Date(this.#now()).toISOString();
+    const deletingSince = record.archive.deletingSince ?? nowIso;
+    await this.store.setPause(row.envId, { ...record, archive: { ...record.archive, snapshot: snapshotId, deleting: true, deletingSince } }, nowIso);
+    const shared = row.spec.customizations.hangar.volume?.scope;
+    try {
+      await provider.call("delete", { envId: row.envId, ...(shared && shared !== "environment" ? { keepDisk: true } : {}) }).catch((error: unknown) => {
+        if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+      });
+    } catch (error) {
+      if (this.#now() - Date.parse(deletingSince) < ARCHIVE_DELETE_GIVE_UP_MS) throw error;
+      // Its provider has failed this delete for a long while: keep the disk at the level that ran instead,
+      // so the environment can be resumed rather than wait on a delete that does not come.
+      const why = { severity: "warning" as const, text: "Archiving did not finish: the provider kept failing to delete the disk, so it was kept." };
+      const under = record.archive.under;
+      // The snapshot stays named: if the disk turns out gone after all, a resume restores it.
+      await this.store.setPause(row.envId, { ...under, notes: [...under.notes, why], step: record.step, snapshot: snapshotId }, this.#nextStepAt(row, record.step ?? 0, record.since));
+      this.logger.warn("Archiving gave up deleting an environment's disk; it stays paused with its disk", { env_id: row.envId, error });
+      this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "archive", envId: row.envId, specHash: row.specHash, result: "delete_failed" });
+      return;
+    }
+    await this.store.setEnvToken(row.envId, undefined);
+    const { archive: _, ...rest } = record;
+    await this.store.setPause(row.envId, { ...rest, archived: { snapshot: snapshotId } }, undefined);
+    await this.store.setState(row.envId, "paused");
+    this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "archive", envId: row.envId, specHash: row.specHash, result: "ok" });
+  }
+
+  /**
+   * Paused environments whose next `lifecycle.pause` step is due go deeper; archives in progress move on. Each
+   * under the environment's lifecycle lease, from the row as it is then: one a user is resuming, or that
+   * recovery is restarting, is left for the next pass.
+   */
+  async #escalate(now: number): Promise<string[]> {
+    const acted: string[] = [];
+    for (const candidate of await this.store.escalationCandidates(new Date(now).toISOString())) {
+      try {
+        await this.#withLease(candidate.envId, async (leased) => {
+          let row = leased;
+          // A pause still in progress may have finished: ask, since nobody may be looking at it. An archive whose
+          // snapshot is recorded is past that: its environment may already be gone on purpose.
+          if (row.state === "pausing" && !row.pause?.archived && !row.pause?.archive?.snapshot) {
+            const reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
+            await this.#observe(row, reported.state);
+            row = (await this.store.getEnv(row.envId)) ?? row;
+          }
+          // Due when the reaper listed it; under the lease, whatever happened since (a resume) decides.
+          if (!row.pause || row.state === "deleted") return;
+          if (row.pause?.archive) {
+            await this.#advanceArchive(row);
+            if ((await this.store.getEnv(row.envId))?.pause?.archived) acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "archive" });
+            return;
+          }
+          const step = (row.pause?.step ?? 0) + 1;
+          const next = row.spec.customizations.hangar.lifecycle?.pause?.[step];
+          // Nothing more to do: no later step, or the user resumed it.
+          if (!next || row.desiredState !== "paused") {
+            await this.store.setPause(row.envId, row.pause, undefined);
+            return;
+          }
+          // Still on its way to paused (a pod shutting down): look again shortly, never give the step up.
+          if (row.state === "pausing") {
+            await this.store.setPause(row.envId, row.pause, new Date(now + ESCALATION_RETRY_MS).toISOString());
+            return;
+          }
+          // Failed, or anything else but paused: no deeper step to take, and nothing to come back for.
+          if (row.state !== "paused") {
+            this.logger.warn("A paused environment is no longer paused; its next pause step is dropped", { env_id: row.envId, state: row.state });
+            await this.store.setPause(row.envId, row.pause, undefined);
+            return;
+          }
+          const levels = await this.#pauseLevels(row);
+          const offered = next.level && levels.some((level) => level.level === next.level) ? next.level : undefined;
+          const chosen = choosePauseLevel(levels, { requested: offered, policyDefault: this.policy.lifecycle.defaultPauseLevel });
+          if (!chosen || chosen.level === row.pause?.level) {
+            await this.store.setPause(row.envId, row.pause && { ...row.pause, step }, this.#nextStepAt(row, step, row.pause?.since ?? new Date(now).toISOString()));
+            return;
+          }
+          await this.#verb("system", "pause", row.envId, () => this.#pauseTo(row, chosen, step));
+          acted.push(row.envId);
+          this.metrics.reaperActions.add(1, { action: chosen.level === "archive" ? "archive" : "pause" });
+        }, { background: true });
+      } catch (error) {
+        this.logger.warn("Reaper could not take a paused environment's next pause step; the next pass tries again", { env_id: candidate.envId, error });
+      }
+    }
+    return acted;
+  }
+
+  async delete(user: Principal, ref: string, keepDisk = false): Promise<Environment> {
+    return this.#verb(user, "delete", ref, (found) => this.#leased(found.envId, async (row) => {
+      const envId = row.envId;
       // Zones go with their environment, before it: nothing of theirs outlives it.
       await this.zones.releaseAll(row, user.id, "its environment was deleted");
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
       await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
       return this.#toEnvironment(row, { state: "deleted" });
-    });
+    }));
   }
 
-  async connect(user: Principal, envId: string): Promise<ConnectResponse> {
-    return this.#verb(user, "connect", envId, async (row) => {
+  async connect(user: Principal, ref: string): Promise<ConnectResponse> {
+    return this.#verb(user, "connect", ref, async (row) => {
+      const envId = row.envId;
+      if (row.pause?.archived) throw new HangarError("conflict", `environment ${envId} is archived; resume it first`);
       const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
@@ -851,8 +1316,7 @@ export class Broker {
         if (!(error instanceof HangarError) || out.error) throw error;
         return { ok: false, error: { code: error.code, message: error.message, path: "provider" }, unsupported: [] };
       }
-      const supported = await this.providers.supportedFields(provider.client);
-      out.unsupported = Object.keys(fields).filter((field) => !supported.includes(field));
+      out.unsupported = unmetFields(fields, await this.providers.capabilities(provider.client), provider.name);
     }
     return out;
   }
@@ -977,22 +1441,34 @@ export class Broker {
   }
 
   /**
-   * POST /v1/environments/{id}:resume. A stopped environment is started. A deleted one comes back as a new
+   * POST /v1/environments/{id}:resume. A paused environment is brought back. A deleted one comes back as a new
    * environment with the same template, repo, runtimes, labels and provider, restoring its newest snapshot
    * (or `snapshot`) onto the fresh disk. Returns the environment to connect to.
    */
-  async resume(user: Principal, envId: string, body: unknown): Promise<Environment> {
-    const row = await this.#access(user, envId, { includeDeleted: true });
-    if (row.state !== "deleted") return this.start(user, envId);
+  async resume(user: Principal, ref: string, body: unknown): Promise<Environment> {
+    const row = await this.#access(user, ref, { includeDeleted: true, resume: true });
+    if (row.state !== "deleted") return this.#resumePaused(user, row.envId);
+    const envId = row.envId;
     const options = (body ?? {}) as { snapshot?: unknown };
     const snapshots = await this.snapshots.list(row.envId);
     const chosen = typeof options.snapshot === "string" ? snapshots.find((s) => s.id === options.snapshot) : snapshots[0];
     if (!chosen) throw new HangarError("not_found", typeof options.snapshot === "string" ? `snapshot ${options.snapshot} is not one of ${envId}'s` : `environment ${envId} has no snapshot to resume from`);
-    const repo = row.spec.customizations.hangar.repo;
+    // A URL stored with a credential in it (before those were refused) resumes without it: the repo
+    // credential for its host clones instead.
+    const stored = row.spec.customizations.hangar.repo;
+    const repo = stored && { ...stored, url: withoutUserinfo(stored.url) };
+    // Its old name, unless a live environment has it now (then resume by name found that one instead).
+    const name = row.owner === user.id && !(await this.store.nameTaken(user.id, row.name)) ? row.name : undefined;
+    // The same request resumes once (a retry gets the same environment back); once that one is deleted
+    // too, the snapshot can bring it back again, under the next free request id.
+    let requestId = `resume:${row.envId}:${chosen.id}`;
+    for (let n = 2; (await this.store.findByRequest(user.id, requestId))?.state === "deleted"; n++) requestId = `resume:${row.envId}:${chosen.id}:${n}`;
     return this.create(user, {
-      requestId: `resume:${row.envId}:${chosen.id}`,
+      requestId,
+      ...(name ? { name } : {}),
       ...(row.template ? { template: row.template } : {}),
-      ...(repo ? { repo } : {}),
+      // As the deleted one was made: without the repo's own config when it was made without.
+      ...(repo ? { repo, ...(row.useRepoConfig === false ? { useRepoConfig: false } : {}) } : {}),
       runtimes: row.runtimes,
       labels: row.labels,
       provider: row.provider,
@@ -1072,7 +1548,7 @@ export class Broker {
    * Stop environments idle past `idleTimeout` and delete those inactive past `ttl`. Activity is the later
    * of the stored `lastActiveAt` (gateway, connect, start) and the provider's (a runtime busy with an
    * agent turn), so each candidate's provider is asked first; unreachable means skip, never act on a guess.
-   * Returns the envIds stopped or deleted.
+   * Returns the envIds paused or deleted.
    */
   async reap(): Promise<string[]> {
     const now = this.#now();
@@ -1089,14 +1565,15 @@ export class Broker {
       if (!over(row.lastActiveAt, idleMs) && !over(row.lastActiveAt, ttlMs)) continue;
       if (recovering(row.recovery)) continue;
 
-      let reported: Status;
+      let reported: Pick<Status, "state" | "lastActiveAt">;
       try {
-        reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
+        // An archived environment has nothing on its provider to ask about.
+        reported = row.pause?.archived ? { state: "paused", lastActiveAt: row.lastActiveAt } : await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
       } catch (error) {
         this.logger.warn("Reaper skipped an environment because its provider did not answer status", { env_id: row.envId, error });
         continue;
       }
-      // A stopped environment's provider only knows when it stopped; its clock runs from the last activity.
+      // A paused environment's provider only knows when it paused; its clock runs from the last activity.
       // A restart by the recovery loop resets the provider's start time; that is not user activity.
       const restartedAt = Date.parse(row.recovery?.lastAttemptAt ?? "");
       const providerActive = ACTIVE.has(reported.state) && !(Date.parse(reported.lastActiveAt) <= restartedAt + RESTART_GRACE_MS);
@@ -1104,20 +1581,45 @@ export class Broker {
       if (lastActiveAt !== row.lastActiveAt) await this.store.touch([row.envId], lastActiveAt);
 
       if (over(lastActiveAt, ttlMs)) {
-        await this.#verb("system", "reap.ttl", row.envId, async () => {
-          await (await this.providers.forEnv(row)).call("delete", { envId: row.envId });
-          await this.store.markDeleted(row.envId, "system", "ttl", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
-        }).then(
-          () => (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "delete" })),
+        // Only what it did is audited and counted: one used since it was listed, or held by another change, is not.
+        await this.#withLease(
+          row.envId,
+          async (held) => {
+            // Used since the reaper listed it: not past its ttl after all.
+            if (held.state === "deleted" || !over(latest(held.lastActiveAt, lastActiveAt) ?? lastActiveAt, ttlMs)) return false;
+            await this.#verb("system", "reap.ttl", held.envId, async () => {
+              await (await this.providers.forEnv(held)).call("delete", { envId: held.envId });
+              await this.store.markDeleted(held.envId, "system", "ttl", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
+            });
+            return true;
+          },
+          { background: true },
+        ).then(
+          (deleted) => deleted && (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "delete" })),
           (error: unknown) => this.logger.warn("Reaper could not delete an environment; the next pass tries again", { env_id: row.envId, error }),
         );
       } else if (over(lastActiveAt, idleMs) && ACTIVE.has(reported.state)) {
-        await this.stop("system", row.envId).then(
-          () => (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "stop" })),
-          (error: unknown) => this.logger.warn("Reaper could not stop an environment; the next pass tries again", { env_id: row.envId, error }),
+        // The first `lifecycle.pause` step, at its level when the provider offers it.
+        const first = row.spec.customizations.hangar.lifecycle?.pause?.[0]?.level;
+        const offered = first && (await this.#pauseLevels(row)).some((level) => level.level === first) ? first : undefined;
+        // Still idle and running, on the row as it is under the lease (a resume or activity since wins). Only a
+        // pause that happened is audited and counted.
+        const stillIdle = (held: EnvRow) => held.desiredState === "running" && ACTIVE.has(held.state) && over(latest(held.lastActiveAt, lastActiveAt) ?? lastActiveAt, idleMs);
+        await this.#withLease(
+          row.envId,
+          async (held) => {
+            if (!stillIdle(held)) return false;
+            await this.#verb("system", "pause", held.envId, () => this.#pauseHeld(held, offered, 0));
+            return true;
+          },
+          { background: true },
+        ).then(
+          (paused) => paused && (acted.push(row.envId), this.metrics.reaperActions.add(1, { action: "pause" })),
+          (error: unknown) => this.logger.warn("Reaper could not pause an environment; the next pass tries again", { env_id: row.envId, error }),
         );
       }
     }
+    acted.push(...(await this.#escalate(now)));
     const releasedZones = await this.zones.tick((id) => this.store.getEnv(id)).catch((error: unknown) => (this.logger.warn("Reaper could not check zones; the next pass tries again", { error }), []));
     if (releasedZones.length) this.metrics.reaperActions.add(releasedZones.length, { action: "release_zone" });
     if (releasedZones.length) this.logger.debug("Reaper released zones", { zone_ids: releasedZones });
@@ -1139,81 +1641,97 @@ export class Broker {
   }
 
   /**
-   * Bring back environments meant to be running that went down unexpectedly: failed, stopped, or
+   * Bring back environments meant to be running that went down unexpectedly: failed, paused, or
    * degraded for a while. Retryable problems get up to four attempts with backoff; a few uncertain
    * ones get one; deterministic ones (bad config, missing image, denied) none. Returns the envIds restarted.
    */
   async recover(): Promise<string[]> {
-    const now = this.#now();
-    const at = new Date(now).toISOString();
     const restarted: string[] = [];
-    for (const row of await this.store.recoveryCandidates()) {
-      let reported: Status;
-      try {
-        reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
-      } catch (error) {
-        this.logger.warn("Recovery skipped an environment because its provider did not answer status", { env_id: row.envId, error });
-        continue;
-      }
-      await this.#observe(row, reported.state);
-      const record: RecoveryRecord = row.recovery ?? { attempts: [] };
-      const save = (next: RecoveryRecord) => (JSON.stringify(next) === JSON.stringify(row.recovery ?? { attempts: [] }) ? undefined : this.store.setRecovery(row.envId, next));
-      const degraded = reported.state === "ready" && reported.phase === "degraded";
-
-      if (reported.state === "ready" && !degraded) {
-        if (!record.attempts.length && !record.degradedSince && !record.gaveUp) continue;
-        const readySince = record.readySince ?? at;
-        const stable = now - Date.parse(readySince) >= RECOVERY_RESET_MS;
-        await save(stable ? { attempts: [], ...(record.lastAttemptAt ? { lastAttemptAt: record.lastAttemptAt } : {}) } : { ...record, readySince, degradedSince: undefined, gaveUp: undefined });
-        continue;
-      }
-      if (degraded && now - Date.parse(record.degradedSince ?? at) < DEGRADED_GRACE_MS) {
-        await save({ ...record, degradedSince: record.degradedSince ?? at, readySince: undefined });
-        continue;
-      }
-      if (!degraded && reported.state !== "failed" && reported.state !== "stopped") continue;
-      if (record.gaveUp) continue;
-
-      const problem: Problem = reported.problem ?? {
-        code: "environment_crashed",
-        message: reported.state === "stopped" ? "The environment stopped unexpectedly" : (reported.message?.split("\n")[0] ?? "The environment failed"),
-        retryable: true,
-        phase: "running",
-        since: at,
-      };
-      const maxAttempts = problem.retryable ? RECOVERY_DELAYS_MS.length : ONE_ATTEMPT.has(problem.code) ? 1 : 0;
-      if (maxAttempts === 0) continue;
-      const startedAt = record.attempts.length ? (record.startedAt ?? at) : at;
-      if (record.attempts.length >= maxAttempts) {
-        await save({ ...record, maxAttempts, lastProblem: problem, gaveUp: true });
-        this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "gave_up" });
-        this.#audit({ ts: at, user: "system", action: "recover.gave-up", envId: row.envId, specHash: row.specHash, result: problem.code });
-        continue;
-      }
-      if (now < Date.parse(startedAt) + RECOVERY_DELAYS_MS[record.attempts.length]!) {
-        await save({ ...record, maxAttempts, startedAt, lastProblem: problem, readySince: undefined });
-        continue;
-      }
-
-      const attempted: RecoveryRecord = { attempts: [...record.attempts, at], maxAttempts, startedAt, lastProblem: problem, lastAttemptAt: at };
-      await this.store.setRecovery(row.envId, attempted);
-      try {
-        const provider = await this.providers.forEnv(row);
-        // A running container or pod that is degraded or failed in place needs a real restart.
-        if (reported.state !== "stopped") await provider.call("stop", { envId: row.envId });
-        const { state } = await provider.call("start", await this.#startRequest(row));
-        await this.store.setState(row.envId, state);
-        restarted.push(row.envId);
-        this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "restarted" });
-        this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: "ok", problem: problem.code });
-      } catch (error) {
-        const code = HangarError.wrap(error).code;
-        this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "failed" });
-        this.logger.warn("Recovery could not restart an environment; it tries again at the next attempt", { env_id: row.envId, error });
-        this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: code, problem: problem.code });
-      }
+    for (const candidate of await this.store.recoveryCandidates()) {
+      // Under the lifecycle lease, from the row as it is then: one a user is resuming, or another replica is
+      // restarting, is left alone this pass.
+      const did = await this.#withLease(candidate.envId, (row) => this.#recoverOne(row), { background: true }).catch((error: unknown) => {
+        this.logger.warn("Recovery could not look at an environment; the next pass tries again", { env_id: candidate.envId, error });
+        return false;
+      });
+      if (did) restarted.push(candidate.envId);
     }
     return restarted;
+  }
+
+  /** One recovery candidate, held: whether it was restarted. The clock is read now that it is held. */
+  async #recoverOne(row: EnvRow): Promise<boolean> {
+    if (row.state === "deleted" || row.desiredState !== "running") return false;
+    const now = this.#now();
+    const at = new Date(now).toISOString();
+    let reported: Status;
+    try {
+      reported = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
+    } catch (error) {
+      this.logger.warn("Recovery skipped an environment because its provider did not answer status", { env_id: row.envId, error });
+      return false;
+    }
+    await this.#observe(row, reported.state);
+    const record: RecoveryRecord = row.recovery ?? { attempts: [] };
+    const save = (next: RecoveryRecord) => (JSON.stringify(next) === JSON.stringify(row.recovery ?? { attempts: [] }) ? undefined : this.store.setRecovery(row.envId, next));
+    const degraded = reported.state === "ready" && reported.phase === "degraded";
+
+    if (reported.state === "ready" && !degraded) {
+      if (!record.attempts.length && !record.degradedSince && !record.gaveUp) return false;
+      const readySince = record.readySince ?? at;
+      const stable = now - Date.parse(readySince) >= RECOVERY_RESET_MS;
+      await save(stable ? { attempts: [], ...(record.lastAttemptAt ? { lastAttemptAt: record.lastAttemptAt } : {}) } : { ...record, readySince, degradedSince: undefined, gaveUp: undefined });
+      return false;
+    }
+    if (degraded && now - Date.parse(record.degradedSince ?? at) < DEGRADED_GRACE_MS) {
+      await save({ ...record, degradedSince: record.degradedSince ?? at, readySince: undefined });
+      return false;
+    }
+    if (!degraded && reported.state !== "failed" && reported.state !== "paused") return false;
+    if (record.gaveUp) return false;
+
+    const problem: Problem = reported.problem ?? {
+      code: "environment_crashed",
+      message: reported.state === "paused" ? "The environment paused unexpectedly" : (reported.message?.split("\n")[0] ?? "The environment failed"),
+      retryable: true,
+      phase: "running",
+      since: at,
+    };
+    const maxAttempts = problem.retryable ? RECOVERY_DELAYS_MS.length : ONE_ATTEMPT.has(problem.code) ? 1 : 0;
+    if (maxAttempts === 0) return false;
+    const startedAt = record.attempts.length ? (record.startedAt ?? at) : at;
+    if (record.attempts.length >= maxAttempts) {
+      await save({ ...record, maxAttempts, lastProblem: problem, gaveUp: true });
+      this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "gave_up" });
+      this.#audit({ ts: at, user: "system", action: "recover.gave-up", envId: row.envId, specHash: row.specHash, result: problem.code });
+      return false;
+    }
+    if (now < Date.parse(startedAt) + RECOVERY_DELAYS_MS[record.attempts.length]!) {
+      await save({ ...record, maxAttempts, startedAt, lastProblem: problem, readySince: undefined });
+      return false;
+    }
+
+    const attempted: RecoveryRecord = { attempts: [...record.attempts, at], maxAttempts, startedAt, lastProblem: problem, lastAttemptAt: at };
+    try {
+      await this.store.setRecovery(row.envId, attempted);
+      const provider = await this.providers.forEnv(row);
+      // A running container or pod that is degraded or failed in place needs a real restart.
+      if (reported.state !== "paused") await provider.call("pause", { envId: row.envId });
+      const { state } = await provider.call("resume", await this.#startRequest(row));
+      await this.store.setState(row.envId, state);
+      // Running again: no pause record (an archive or step left over) applies to it any more.
+      if (row.pause) await this.store.setPause(row.envId, undefined, undefined);
+      this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "restarted" });
+      this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: "ok", problem: problem.code });
+      return true;
+    } catch (error) {
+      const code = HangarError.wrap(error).code;
+      this.metrics.recoveryAttempts.add(1, { problem: problem.code, result: "failed" });
+      this.logger.warn("Recovery could not restart an environment; it tries again at the next attempt", { env_id: row.envId, error });
+      this.#audit({ ts: at, user: "system", action: "recover", envId: row.envId, specHash: row.specHash, result: code, problem: problem.code });
+      return false;
+    }
+    return false;
   }
 
   #recoveryView(row: EnvRow): { recovery?: Recovery; gaveUp?: Problem } {
@@ -1262,7 +1780,13 @@ export class Broker {
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),
+      context: this.#context(row.name),
     };
+  }
+
+  /** What an environment is told about itself (HANGAR_ENV_NAME, HANGAR_URL): its name, and the URL it reaches Hangar on. */
+  #context(name: string): { name: string; url: string } {
+    return { name, url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, "") };
   }
 
   /** The trace an environment's bootstrap continues, and where it reports (`telemetry.environmentEndpoint`). */
@@ -1315,32 +1839,59 @@ export class Broker {
     return { secrets: { ...secrets, [GIT_SECRET]: credential.token }, git: { username: credential.username, secret: GIT_SECRET } };
   }
 
-  async #access(user: Principal, envId: string, options: { includeDeleted?: boolean } = {}): Promise<EnvRow> {
-    const row = await this.store.getEnv(envId);
-    if (!row || (row.state === "deleted" && !options.includeDeleted) || !(user.admin || row.owner === user.id || sharedWith(row, user.id))) {
-      throw new HangarError("not_found", `environment ${envId} not found`);
+  /**
+   * The environment `ref` names, if the caller may see it: an envId, then the caller's live environment of that
+   * name, then `owner/name` (an owner's live environment, shared with the caller), then for `resume` only the
+   * caller's newest deleted environment of that name that has a snapshot.
+   */
+  async #access(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean } = {}): Promise<EnvRow> {
+    const visible = (row: EnvRow | undefined) => !!row && (user.admin || row.owner === user.id || sharedWith(row, user.id));
+    const byId = await this.store.getEnv(ref);
+    if (visible(byId) && (byId!.state !== "deleted" || options.includeDeleted)) return byId!;
+    const slash = ref.indexOf("/");
+    const [owner, name] = slash === -1 ? [user.id, ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
+    const byName = await this.store.liveEnvByName(owner, name);
+    if (visible(byName)) return byName!;
+    if (options.resume && owner === user.id) {
+      const deleted = await this.store.resumableEnvByName(owner, name);
+      if (deleted) return deleted;
     }
-    return row;
+    throw new HangarError("not_found", `environment ${ref} not found`);
   }
 
   async #view(row: EnvRow): Promise<Environment> {
     if (row.state === "deleted") return this.#toEnvironment(row, { state: "deleted" });
-    let status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem"> & { lastActiveAt?: string };
+    const levels = await this.#pauseLevels(row);
+    if (row.pause?.archived) return this.#toEnvironment(row, { state: "paused" }, levels);
+    let status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem" | "placement"> & { lastActiveAt?: string };
     try {
       status = await (await this.providers.forEnv(row)).call("status", { envId: row.envId });
     } catch (error) {
       if (error instanceof HangarError && error.code === "backend_unavailable") {
         // The environment may be fine; only its backend is out of reach. Show the last known state.
         const at = new Date(this.#now()).toISOString();
-        return this.#toEnvironment(row, { state: row.state, message: error.message, problem: { code: "backend_unavailable", message: "The provider's backend is unreachable", retryable: true, since: at, detail: error.message } });
+        return this.#toEnvironment(row, { state: row.state, message: error.message, problem: { code: "backend_unavailable", message: "The provider's backend is unreachable", retryable: true, since: at, detail: error.message } }, levels);
       }
       if (!(error instanceof HangarError && error.code === "not_found")) throw error;
-      status = { state: "deleted", message: "the provider no longer has this environment" };
+      status = this.#archiving(row, { state: "deleted", message: "the provider no longer has this environment" })!;
     }
     await this.#observe(row, status.state);
-    return this.#toEnvironment((await this.store.getEnv(row.envId)) ?? row, status);
+    return this.#toEnvironment((await this.store.getEnv(row.envId)) ?? row, status, levels);
   }
 
+  /**
+   * An archive deletes the environment on its provider on purpose, and a delete whose answer was lost leaves
+   * it gone before the record says archived: gone is then the archive in progress, never a deletion.
+   */
+  #archiving<S extends { state: State }>(row: EnvRow, status: S | undefined): S | { state: "paused" } | undefined {
+    return row.pause?.archive && status?.state === "deleted" ? { state: "paused" } : status;
+  }
+
+  /**
+   * What a look at the provider saw. Written only if it still applies (`store.observeState`): the row is in
+   * the state this look read, no lifecycle change holds the lease meanwhile (unless this look is that
+   * change's own), and an archive's own delete is never a deletion.
+   */
   async #observe(row: EnvRow, state: State): Promise<void> {
     // The create or start that is waiting is in the row, so whichever replica sees it ready records it, once.
     if (row.readyWait && (state === "ready" || state === "failed" || state === "deleted")) {
@@ -1349,24 +1900,35 @@ export class Broker {
       if (waiting && state === "ready" && waited <= READY_WAIT_MAX_MS) this.metrics.readyTime.record(waited / 1000, { start: waiting.start, provider: row.providerScope === "shared" ? row.provider : "user" });
     }
     if (state === row.state) return;
-    if (state === "deleted") await this.store.markDeleted(row.envId, "system", "gone", new Date(this.#now()).toISOString());
-    else await this.store.setState(row.envId, state);
+    // Whoever looks (a GET, a list, the reaper), an archive's own delete is not the environment going away.
+    if (state === "deleted" && (row.pause?.archive || row.pause?.archived)) return;
+    await this.store.observeState(row.envId, row.state, state, new Date(this.#now()).toISOString(), this.#leaseAt?.());
   }
 
-  #toEnvironment(row: EnvRow, status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem"> & { lastActiveAt?: string }): Environment & { spec: ResolvedSpec } {
+  #toEnvironment(
+    row: EnvRow,
+    status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem" | "placement"> & { lastActiveAt?: string },
+    pauseLevels: PauseDescriptor[] = [],
+  ): Environment & { spec: ResolvedSpec } {
     // A busy runtime counts as activity: show the later of the broker's and the provider's clocks while it runs.
     const lastActiveAt = (ACTIVE.has(status.state) ? latest(row.lastActiveAt, status.lastActiveAt) : undefined) ?? row.lastActiveAt;
     const { recovery, gaveUp } = status.state === "deleted" ? {} : this.#recoveryView(row);
     const problem = gaveUp ?? status.problem ?? recovery?.lastProblem;
+    // An archive waiting for its snapshot is still pausing, whatever the provider says.
+    const archiving = !!row.pause?.archive && (status.state === "paused" || status.state === "pausing");
+    const state = gaveUp ? "failed" : archiving ? "pausing" : status.state;
+    const { step: _, archive: __, archived: ___, ...pause } = row.pause ?? ({} as PauseRecord);
     return {
       envId: row.envId,
+      name: row.name,
       owner: row.owner,
-      state: gaveUp ? "failed" : status.state,
-      ...(status.phase ? { phase: status.phase } : {}),
+      state,
+      ...(archiving ? { phase: "archiving" } : status.phase ? { phase: status.phase } : {}),
       ...(status.message ? { message: status.message } : {}),
       ...(problem ? { problem } : {}),
       ...(status.diagnostics ? { diagnostics: status.diagnostics } : {}),
       ...(recovery ? { recovery } : {}),
+      ...(status.placement && Object.keys(status.placement).length ? { placement: status.placement } : {}),
       createdAt: row.createdAt,
       lastActiveAt,
       specHash: row.specHash,
@@ -1374,23 +1936,75 @@ export class Broker {
       runtimes: row.runtimes,
       provider: row.provider,
       ...(row.template ? { template: row.template } : {}),
-      ...(row.spec.customizations.hangar.repo ? { repo: row.spec.customizations.hangar.repo } : {}),
+      // Stored before credentials in repo URLs were refused: never shown with one.
+      ...(row.spec.customizations.hangar.repo ? { repo: { ...row.spec.customizations.hangar.repo, url: withoutUserinfo(row.spec.customizations.hangar.repo.url) } } : {}),
       ...(row.deletedAt ? { deletedAt: row.deletedAt } : {}),
       ...(row.deletedBy ? { deletedBy: row.deletedBy } : {}),
       ...(row.deletedReason ? { deletedReason: row.deletedReason } : {}),
-      // Beyond the contract's fields: the resolved spec, for the console's details view.
-      spec: row.spec,
+      ...(row.pause && (state === "paused" || state === "pausing") ? { pause } : {}),
+      pauseLevels,
+      // Beyond the contract's fields: the resolved spec, for the console's details view (its repo URL bare).
+      spec: withoutRepoCredentials(row.spec),
     };
   }
 
-  async #verb<T>(user: Principal | "system", action: string, envId: string, fn: (row: EnvRow) => Promise<T>): Promise<T> {
+  /** A verb on the environment `ref` names (system callers give envIds), audited under its envId. */
+  /**
+   * Run `fn` holding the environment's lifecycle lease, with the row as it is once held, so whatever it
+   * decides is decided from the current state and nothing else changes the lifecycle meanwhile. The lease
+   * is renewed every third of its length while `fn` runs (up to LEASE_DEADLINE_MS: past that the holder
+   * counts as dead) and released with its token, so a holder whose lease was taken over releases nothing.
+   * Not to be had: a user's request is a retryable conflict; background work gets undefined, and the next
+   * pass tries again.
+   */
+  async #withLease<T>(envId: string, fn: (row: EnvRow) => Promise<T>, options: { background?: boolean } = {}): Promise<T | undefined> {
+    const token = randomUUID();
+    const row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
+    if (!row) {
+      if (options.background) return undefined;
+      throw new HangarError("conflict", `environment ${envId} is being paused, resumed, archived or restarted right now; try again in a moment`, { retryable: true });
+    }
+    // Carried with the work: the store fences its lifecycle writes with the token, and provider calls stop
+    // once the lease is lost (renewal found another holder, or the deadline passed).
+    const lease: HeldLease = { envId, token, lost: false };
+    const started = Date.now();
+    const heartbeat = setInterval(() => {
+      if (Date.now() - started > LEASE_DEADLINE_MS) {
+        lease.lost = true;
+        return clearInterval(heartbeat);
+      }
+      this.store.renewLease(envId, token, this.#leaseMs, this.#leaseAt?.()).then(
+        (renewed) => {
+          if (!renewed) lease.lost = true;
+        },
+        (error: unknown) => this.logger.warn("Renewing a lifecycle lease failed; it may run out", { env_id: envId, error }),
+      );
+    }, this.#leaseMs / 3);
+    heartbeat.unref?.();
+    try {
+      return await holding(lease, () => fn(row));
+    } finally {
+      clearInterval(heartbeat);
+      await this.store.releaseLease(envId, token).catch((error: unknown) => this.logger.warn("Releasing a lifecycle lease failed; it runs out on its own", { env_id: envId, error }));
+    }
+  }
+
+  /** `#withLease` for a user's request: it gets the lease or a retryable conflict. */
+  async #leased<T>(envId: string, fn: (row: EnvRow) => Promise<T>): Promise<T> {
+    return (await this.#withLease(envId, fn)) as T;
+  }
+
+  async #verb<T>(user: Principal | "system", action: string, ref: string, fn: (row: EnvRow) => Promise<T>): Promise<T> {
     let hash: string | null = null;
+    // Until it resolves, the audit names only what is shaped like an envId; a name is the caller's word.
+    let envId: string | null = ref.startsWith("env-") ? ref : null;
     return this.#auditedEnv(user === "system" ? "system" : user.id, action, envId, () => hash, async () => {
-      const row = user === "system" ? await this.store.getEnv(envId) : await this.#access(user, envId);
-      if (!row) throw new HangarError("not_found", `environment ${envId} not found`);
+      const row = user === "system" ? await this.store.getEnv(ref) : await this.#access(user, ref);
+      if (!row) throw new HangarError("not_found", `environment ${ref} not found`);
       hash = row.specHash;
-      return { result: await fn(row), envId };
-    });
+      envId = row.envId;
+      return { result: await fn(row), envId: row.envId };
+    }, {}, () => envId);
   }
 
   async #auditedEnv<T>(
@@ -1400,6 +2014,7 @@ export class Broker {
     hash: () => string | null,
     fn: () => Promise<{ result: T; envId: string }>,
     extra: Partial<AuditEntry> = {},
+    resolved: () => string | null = () => envId,
   ): Promise<T> {
     const entry = (result: string, id: string | null) =>
       this.#audit({ ts: new Date(this.#now()).toISOString(), user, action, envId: id, specHash: hash(), result, ...extra });
@@ -1408,7 +2023,7 @@ export class Broker {
       entry("ok", out.envId);
       return out.result;
     } catch (error) {
-      entry(HangarError.wrap(error).code, envId);
+      entry(HangarError.wrap(error).code, resolved());
       throw error;
     }
   }

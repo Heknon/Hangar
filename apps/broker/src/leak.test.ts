@@ -30,6 +30,36 @@ import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates 
 const TOKEN = LEAK_SECRETS.bearer;
 const { email, displayName, username, ldapDn, ipv4, ipv6, repoUrl, environmentName, homePath, userAgent } = LEAK_PERSONAL;
 const everything = [...Object.values(LEAK_SECRETS), ...Object.values(LEAK_PERSONAL)].join(" | ");
+/**
+ * An environment name per scenario, none a prefix of another, so a leak names the path it came from. Names
+ * the broker generates are added as they come back. A label value of its own, too.
+ */
+const NAMES = {
+  named: "quill-orchard",
+  renamedTo: "harbor-lantern",
+  again: "copper-meadow",
+  renameDb: "slate-harbor",
+  live: "tidal-spruce",
+  createFails: "velvet-canyon",
+  recreateFails: "amber-quarry",
+  resumeFails: "frost-ledger",
+  otherOwner: "ghost-owner",
+  otherName: "marble-thistle",
+  label: "orchid-thesis-label",
+  /** Only a recreate's own create carries it: its label, nowhere in the request. */
+  recreateLabel: "ember-recreate-tag",
+  /** Short names: only the exact-token matcher keeps them out (personal values start at four characters). */
+  shortRecreate: "jqw",
+  shortLive: "wqx",
+  /** A live environment renamed: its provider still says the old name. */
+  formerName: "birch-former",
+  formerRenamed: "birch-latter",
+  /** A short name that only a request path carries, into a database error. */
+  shortPath: "kvy",
+  /** A user's own provider, which repeats its name in its errors about an environment it runs. */
+  userProvider: "spare-cluster-own",
+} as const;
+const generated: Record<string, string> = {};
 /** Requests come from this address, on the socket itself (nothing reads X-Forwarded-For): it must never appear. */
 const CLIENT_IP = "127.0.0.77";
 const ROOT = join(import.meta.dirname, "..", "..", "..");
@@ -39,6 +69,8 @@ const providerLog = join(dir, "provider.log");
 const failStatus = join(dir, "fail-status");
 const statusFailed = join(dir, "status-failed");
 const failStart = join(dir, "fail-start");
+const failCreate = join(dir, "fail-create");
+const failPause = join(dir, "fail-pause");
 const brokerLogger = capturingLogger("hangar-broker");
 const gatewayLines: string[] = [];
 const responses: Record<string, string> = {};
@@ -51,6 +83,9 @@ let metricsText = "";
 /** A user's own cluster, whose namespace and service account are names the user chose, and which fails every namespaced call with a 500 naming them. */
 let kube: FakeKubeApi;
 let kubeUrl = "";
+/** A second namespace on it that works, until `breakSpare`: then every call there fails naming the user's provider. */
+const SPARE_NS = "spare-ns";
+let breakSpare = false;
 
 async function userCluster(): Promise<void> {
   kube = new FakeKubeApi();
@@ -58,9 +93,13 @@ async function userCluster(): Promise<void> {
   const object = (extra: Record<string, unknown>) => ({ metadata: { name: "x" }, ...extra }) as KubeObject;
   kube.put("/version", object({ gitVersion: "v1.31.2" }));
   kube.put(`/api/v1/namespaces/${environmentName}`, object({}));
+  kube.put(`/api/v1/namespaces/${SPARE_NS}`, object({}));
   kube.routes.push(({ method, path }) => {
     if (method === "POST" && path.startsWith("/apis/authentication")) return { status: 201, body: { status: { userInfo: { username: `system:serviceaccount:${environmentName}:${username}` } } } };
     if (method === "POST" && path.startsWith("/apis/authorization")) return { status: 201, body: { status: { allowed: true } } };
+    if (breakSpare && path.includes(`/namespaces/${SPARE_NS}/`)) {
+      return { status: 500, body: { kind: "Status", status: "Failure", reason: "InternalError", code: 500, message: `the cluster behind ${NAMES.userProvider} is down` } };
+    }
     if (path.includes(`/namespaces/${environmentName}/`)) {
       return { status: 500, body: { kind: "Status", status: "Failure", reason: "InternalError", code: 500, message: `cannot create in namespace "${environmentName}" as ${username}` } };
     }
@@ -76,8 +115,8 @@ const freePort = () =>
     });
   });
 
-/** One request from CLIENT_IP, with every header a client might send carrying personal data or a secret. */
-function call(name: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<void> {
+/** One request from CLIENT_IP, with every header a client might send carrying personal data or a secret. Resolves to the JSON body, if any. */
+function call(name: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Record<string, unknown>> {
   const url = new URL(path, broker.url);
   return new Promise((resolve, reject) => {
     const req = request(
@@ -97,7 +136,14 @@ function call(name: string, method: string, path: string, body?: unknown, header
       (res) => {
         let text = "";
         res.on("data", (chunk) => (text += chunk));
-        res.on("end", () => ((responses[name] = `${res.statusCode} ${JSON.stringify(res.headers)} ${text}`), resolve()));
+        res.on("end", () => {
+          responses[name] = `${res.statusCode} ${JSON.stringify(res.headers)} ${text}`;
+          try {
+            resolve(JSON.parse(text) as Record<string, unknown>);
+          } catch {
+            resolve({});
+          }
+        });
       },
     );
     req.on("error", reject);
@@ -107,16 +153,23 @@ function call(name: string, method: string, path: string, body?: unknown, header
 
 /** A template whose secret has no recognisable shape and a name no pattern knows: only the broker's scoped secrets stop it. */
 const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { hangar: { secrets: ["motd"] } } } }]]);
-const policy = testPolicy({ running: 10, total: 10 });
+const policy = testPolicy({ running: 20, total: 30 });
 policy.secrets.motd = { from: "user:motd", allow: ["*"] };
+// Snapshots on, so environments can be archived (the store itself is unreachable).
+policy.snapshots.enabled = true;
+/** The broker's clock runs ahead by this much: an archive's wait for its snapshot can run out. */
+let skew = 0;
 
 /** A database whose error for one credential repeats the row's values, as Postgres's details do. */
 function leakyDb(db: Db): Db {
   return {
     ...db,
     query: (text, params) =>
-      /insert into credentials/.test(text) && params?.includes(environmentName)
-        ? Promise.reject(new Error(`could not store ${params.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
+      (/insert into credentials/.test(text) && params?.includes(environmentName)) ||
+      // A rename, and looking up someone else's owner/name, fail the same way: the error repeats the new name, the owner and the name apart.
+      (/update environments set former_names/.test(text) && params?.includes(NAMES.renameDb)) ||
+      (/where owner = \$1 and name = \$2/.test(text) && (params?.includes(NAMES.otherName) || params?.includes(NAMES.shortPath)))
+        ? Promise.reject(new Error(`could not store ${params!.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
         : db.query(text, params),
   };
 }
@@ -131,7 +184,17 @@ function start(db: Db) {
       providers: {
         leaky: {
           cli: [process.execPath, join(import.meta.dirname, "leak-fixtures", "provider.ts")],
-          env: { HANGAR_MEMORY_STATE: join(dir, "memory.json"), LEAK_LOG: providerLog, LEAK_FAIL_STATUS: failStatus, LEAK_STATUS_FAILED: statusFailed, LEAK_FAIL_START: failStart, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
+          env: {
+            HANGAR_MEMORY_STATE: join(dir, "memory.json"),
+            LEAK_LOG: providerLog,
+            LEAK_NAMES: join(dir, "names.json"),
+            LEAK_FAIL_STATUS: failStatus,
+            LEAK_STATUS_FAILED: statusFailed,
+            LEAK_FAIL_START: failStart,
+            LEAK_FAIL_CREATE: failCreate,
+            LEAK_FAIL_PAUSE: failPause,
+            OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
+          },
         },
       },
     }),
@@ -147,6 +210,7 @@ function start(db: Db) {
       } as never,
       reaper: false,
       failureFloorMs: 0,
+      now: () => Date.now() + skew,
       logger: brokerLogger,
       env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey },
       repoReader: {
@@ -173,9 +237,9 @@ beforeAll(async () => {
   // A 5xx whose message carries a name from the path (the database echoes the credential's name).
   await call("credential-db-error", "PUT", `/v1/me/credentials/${environmentName}`, { value: "not-a-leak-fixture" });
   // A create whose resolved secret the provider repeats in its error, its logs and its spans.
-  await call("create-notes-fails", "POST", "/v1/environments", { template: "notes", labels: { fail: "yes", name: environmentName } });
-  await call("create-notes", "POST", "/v1/environments", { template: "notes", labels: { name: environmentName } });
-  await call("create-with-secret", "POST", "/v1/environments", { template: "python", labels: { name: environmentName } });
+  await call("create-notes-fails", "POST", "/v1/environments", { template: "notes", labels: { fail: "yes", task: NAMES.label } });
+  await call("create-notes", "POST", "/v1/environments", { template: "notes", labels: { task: NAMES.label } });
+  await call("create-with-secret", "POST", "/v1/environments", { template: "python", labels: { task: NAMES.label } });
   await call("template-by-name", "GET", `/v1/templates/${environmentName}`);
   await call("template-by-name-encoded", "GET", `/v1/templates/${encodeURIComponent(`${displayName} ${email}`)}`);
   await call("template-create", "POST", "/v1/templates", { name: environmentName, description: `${email} ${homePath}`, spec: { image: `registry.internal/${username}/img:1` } });
@@ -187,6 +251,74 @@ beforeAll(async () => {
   await call("environment-credential", "GET", "/v1/environment/credentials", undefined, { authorization: `Bearer ${LEAK_SECRETS.environmentToken}` });
   await call("readyz", "GET", "/readyz");
   await call("not-found-by-name", "GET", `/v1/catalog/templates/${username}/${environmentName}`);
+
+  // Names: chosen in a body, then in paths as a name and as owner/name, renamed, refused when taken.
+  const path = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
+  const idOf = (body: Record<string, unknown>) => String(body.envId);
+  await call("create-named", "POST", "/v1/environments", { template: "default", name: NAMES.named, labels: { task: NAMES.label } });
+  await call("create-named-taken", "POST", "/v1/environments", { template: "default", name: NAMES.named });
+  await call("get-by-name", "GET", path(NAMES.named));
+  await call("get-by-owner-name", "GET", path(`${username}/${NAMES.named}`));
+  await call("events-by-name-missing", "GET", path(NAMES.renamedTo, "/events"));
+  await call("rename", "PATCH", path(NAMES.named), { name: NAMES.renamedTo });
+  await call("create-named-again", "POST", "/v1/environments", { template: "default", name: NAMES.again });
+  await call("rename-taken", "PATCH", path(NAMES.again), { name: NAMES.renamedTo });
+  // A rename whose database error repeats the new name: only the request body says it is a name.
+  await call("rename-db-error", "PATCH", path(NAMES.again), { name: NAMES.renameDb });
+  // Someone else's owner/name, whose lookup fails repeating the owner and the name apart.
+  await call("other-owner-name-db-error", "GET", path(`${NAMES.otherOwner}/${NAMES.otherName}`));
+  await call("other-owner-short-name-db-error", "GET", path(`${NAMES.otherOwner}/${NAMES.shortPath}`));
+  await call("pause-by-name", "POST", path(NAMES.renamedTo, ":pause"), { level: "stop" });
+  await call("pause-level-missing", "POST", path(NAMES.renamedTo, ":pause"), { level: "suspend" });
+  await call("resume-by-name", "POST", path(NAMES.renamedTo, ":resume"), {});
+  // The provider fails a pause, repeating the environment's record with its name.
+  writeFileSync(failPause, "");
+  await call("pause-fails", "POST", path(NAMES.again, ":pause"), {});
+  rmSync(failPause);
+  await call("pause-not-found", "POST", `/v1/environments/${username}-quiet-pond:pause`, {});
+  // A create the provider fails, repeating its request (the name in its context).
+  writeFileSync(failCreate, "");
+  await call("create-named-fails", "POST", "/v1/environments", { template: "default", name: NAMES.createFails });
+  rmSync(failCreate);
+  // Names the broker picks are as personal as the ones people pick.
+  for (let i = 0; i < 2; i++) {
+    const body = await call(`create-generated-${i}`, "POST", "/v1/environments", { template: "default" });
+    generated[`generated${i}`] = String(body.name);
+  }
+  // Recreate and resume carry a deleted environment's name to a provider that fails, repeating it.
+  const doomed = idOf(await call("create-recreate-source", "POST", "/v1/environments", { template: "default", name: NAMES.recreateFails }));
+  await call("delete-recreate-source", "DELETE", path(doomed));
+  // A recreate of one with a short name and a label of its own: neither is in the recreate request.
+  const short = idOf(await call("create-short-source", "POST", "/v1/environments", { template: "default", name: NAMES.shortRecreate, labels: { task: NAMES.recreateLabel } }));
+  await call("delete-short-source", "DELETE", path(short));
+  const resumable = idOf(await call("create-resume-source", "POST", "/v1/environments", { template: "default", name: NAMES.resumeFails }));
+  await call("delete-resume-source", "DELETE", path(resumable));
+  await broker.broker.store.insertSnapshot({ id: "snap-leaktest", envId: resumable, owner: username, key: "k", size: 1, reason: "pause", createdAt: new Date().toISOString() });
+  writeFileSync(failCreate, "");
+  await call("recreate-fails", "POST", path(doomed, ":recreate"));
+  await call("recreate-short-fails", "POST", path(short, ":recreate"));
+  await call("resume-deleted-fails", "POST", path(resumable, ":resume"), {});
+  rmSync(failCreate);
+  // Archive: it pauses and waits for a snapshot that never comes, with the provider failing every status,
+  // so its wait logs the provider's error; then the wait runs out and it keeps the disk.
+  writeFileSync(failStatus, "");
+  await call("archive-by-name", "POST", path(`${username}/${NAMES.renamedTo}`, ":pause"), { level: "archive" });
+  await broker.broker.reap();
+  rmSync(failStatus);
+  skew = 10 * 60_000;
+  await broker.broker.reap();
+  skew = 0;
+  await call("archived-view", "GET", path(NAMES.renamedTo));
+  await call("delete-by-name", "DELETE", path(NAMES.again));
+  await call("resume-deleted-by-name", "POST", path(NAMES.again, ":resume"), {});
+  // A named environment left running: recovery's failing restart below repeats its name, with no request in flight.
+  await call("create-named-live", "POST", "/v1/environments", { template: "default", name: NAMES.live });
+  // Running too, for the background passes below: one with a short name, and one renamed, whose provider
+  // repeats the name it was created with.
+  await call("create-short-live", "POST", "/v1/environments", { template: "default", name: NAMES.shortLive });
+  await call("create-former", "POST", "/v1/environments", { template: "default", name: NAMES.formerName });
+  await call("rename-former", "PATCH", path(NAMES.formerName), { name: NAMES.formerRenamed });
+  await call("spec-check", "POST", "/v1/specs:check", { template: "default", spec: { customizations: { hangar: { region: "zz-nowhere" } } } });
 
   // Background passes, with the provider failing every status with all the fixtures in its error.
   writeFileSync(failStatus, "");
@@ -214,6 +346,17 @@ beforeAll(async () => {
   // A user's own cluster: a 5xx whose message names its namespace and service account.
   await call("user-cluster", "POST", "/v1/providers", { name: "own-cluster", kind: "kubernetes", apiServer: kubeUrl, namespace: environmentName, auth: { method: "token", token: kube.token } });
   await call("user-cluster-create", "POST", "/v1/environments", { template: "default", provider: "own-cluster" });
+  // Another of the user's providers, which works: an environment on it, then its cluster fails every call,
+  // naming the provider, while background passes look at the environment with no request in flight.
+  await call("user-provider", "POST", "/v1/providers", { name: NAMES.userProvider, kind: "kubernetes", apiServer: kubeUrl, namespace: SPARE_NS, auth: { method: "token", token: kube.token } });
+  await call("user-provider-create", "POST", "/v1/environments", { template: "default", provider: NAMES.userProvider });
+  breakSpare = true;
+  await broker.broker.recover();
+  await broker.broker.reap();
+  breakSpare = false;
+  // Then the provider is gone (removed under it): the broker's own error names it, before any call to it.
+  await broker.broker.store.deleteProvider(username, NAMES.userProvider);
+  await broker.broker.recover();
   await broker.broker.metrics.refresh();
   metricsText = await (await fetch(`${broker.metricsUrl}/metrics`)).text();
 
@@ -265,6 +408,36 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["credential-db-error"]).toMatch(/^500/);
     expect(responses["login"]).toMatch(/^500/);
     expect(responses["not-found-by-name"]).toMatch(/^404/);
+    expect(responses["create-named"]).toMatch(/^202/);
+    expect(responses["create-named-taken"]).toMatch(/^409/);
+    expect(responses["rename-db-error"]).toMatch(/^500/);
+    expect(responses["other-owner-name-db-error"]).toMatch(/^500/);
+    expect(responses["other-owner-short-name-db-error"]).toMatch(/^500/);
+    expect(brokerLogger.text()).toContain("Listing a provider's environments failed");
+    expect(responses["pause-fails"]).toMatch(/^503/);
+    expect(responses["create-named-fails"]).toMatch(/^503/);
+    expect(responses["recreate-fails"]).toMatch(/^503/);
+    expect(responses["recreate-short-fails"]).toMatch(/^503/);
+    expect(responses["create-short-live"]).toMatch(/^202/);
+    expect(responses["rename-former"]).toMatch(/^200/);
+    expect(responses["user-provider"]).toMatch(/^201/);
+    expect(responses["user-provider-create"]).toMatch(/^202/);
+    expect(brokerLogger.text()).toMatch(/the cluster behind \[name\] is down/);
+    expect(brokerLogger.text()).toMatch(/provider \[name\]\/\[name\] no longer exists/);
+    expect(responses["resume-deleted-fails"]).toMatch(/^503/);
+    expect(Object.values(generated).every((name) => /^[a-z]+-[a-z]+$/.test(name))).toBe(true);
+    expect(readFileSync(providerLog, "utf8")).toContain("Pause failed");
+    expect(responses["get-by-owner-name"]).toMatch(/^200/);
+    expect(responses["rename"]).toMatch(/^200/);
+    expect(responses["rename-taken"]).toMatch(/^409/);
+    expect(responses["pause-by-name"]).toMatch(/^202/);
+    expect(responses["pause-level-missing"]).toMatch(/^400/);
+    expect(responses["resume-by-name"]).toMatch(/^202/);
+    expect(responses["archive-by-name"]).toMatch(/^202/);
+    expect(responses["archived-view"]).toMatch(/no snapshot arrived/);
+    expect(responses["resume-deleted-by-name"]).toMatch(/^404/);
+    expect(responses["spec-check"]).toMatch(/^200/);
+    expect(brokerLogger.text()).toContain("Archiving an environment is waiting");
     expect(brokerLogger.text()).toContain("Recovery could not restart an environment");
     expect(readFileSync(providerLog, "utf8")).toContain("Start failed");
     expect(responses["after-restart-provider-error"]).toMatch(/^503/);
@@ -289,12 +462,13 @@ describe("leak test: secrets and personal data", () => {
       "exported spans (provider, gateway)": collector.bodies.map((entry) => entry.body).join("\n"),
       "broker metrics": metricsText,
     };
-    expect(leakReport(telemetry, responses)).toEqual({});
+    expect(leakReport(telemetry, responses, { ...NAMES, ...generated })).toEqual({});
     for (const [name, text] of Object.entries(telemetry)) expect(text, name).not.toContain(CLIENT_IP);
   });
 
   it("still tells the caller what failed, with the names they chose", () => {
     expect(responses["template-by-name"]).toContain(environmentName);
+    expect(responses["create-named-taken"]).toContain(NAMES.named);
     expect(responses["provider-error"]).toContain("provider failed");
   });
 

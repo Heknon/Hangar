@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { Note, PauseDescriptor, PauseLevel } from "./pause.ts";
+import { Placement, UnmetField } from "./placement.ts";
 import { Endpoint, Labels, RuntimeRequest, State, Status } from "./provider.ts";
 import { Spec } from "./spec.ts";
 
@@ -40,9 +42,28 @@ export const Template = z.object({
 });
 export type Template = z.infer<typeof Template>;
 
+/**
+ * An environment's name: unique per owner among environments that are not deleted, addressed by others as
+ * `owner/name`. Lowercase letters, digits and single hyphens, at most 39 characters, and never shaped like an
+ * id (`env-…`, `snap-…`, `z-…`), so a name and an id cannot be confused.
+ */
+export const EnvironmentName = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,38}$/, "a name is 1 to 39 lowercase letters, digits and hyphens, starting with a letter or digit")
+  .refine((name) => !name.includes("--"), "a name cannot contain --")
+  .refine((name) => !name.endsWith("-"), "a name cannot end with -")
+  .refine((name) => !/^(env|snap|z)-/.test(name), "a name cannot start with env-, snap- or z-, which is how ids start");
+export type EnvironmentName = z.infer<typeof EnvironmentName>;
+
+/** PATCH /v1/environments/{id}: rename. Share links use the envId, so they keep working. */
+export const RenameEnvironmentRequest = z.object({ name: EnvironmentName });
+export type RenameEnvironmentRequest = z.infer<typeof RenameEnvironmentRequest>;
+
 /** POST /v1/environments */
 export const CreateEnvironmentRequest = z.object({
   requestId: z.string().min(1).optional(),
+  /** Unique among the caller's environments; without one the broker picks one like `brisk-otter`. */
+  name: EnvironmentName.optional(),
   template: z.string().optional(),
   /** A spec supplied directly (e.g. a repo's devcontainer.json read by the harness). */
   spec: Spec.optional(),
@@ -58,6 +79,8 @@ export const CreateEnvironmentRequest = z.object({
 export type CreateEnvironmentRequest = z.input<typeof CreateEnvironmentRequest>;
 
 export const Environment = Status.extend({
+  /** Always set: given at create, or picked by the broker. Others address it as `owner/name`. */
+  name: z.string(),
   provider: z.string(),
   template: z.string().optional(),
   /** The repo it works on, when it has one: what people recognize it by. */
@@ -69,8 +92,48 @@ export const Environment = Status.extend({
   /** The user who deleted it, or `system` (ttl, or the provider lost it). */
   deletedBy: z.string().optional(),
   deletedReason: z.enum(["user", "ttl", "gone"]).optional(),
+  /**
+   * The levels this environment can pause at: its provider's, plus `archive` when snapshots are on, with
+   * the broker's notes for this environment. Clients build the pause menu from these alone.
+   */
+  pauseLevels: z.array(PauseDescriptor).default([]),
 });
 export type Environment = z.infer<typeof Environment>;
+
+/**
+ * POST /v1/specs:check: resolve what a create would (template, repo, spec, runtimes) and check it against one
+ * provider (`provider`) or every provider the caller can use, before anything is created. `hangar spec`.
+ */
+export const SpecCheckRequest = CreateEnvironmentRequest.omit({ requestId: true, name: true, labels: true, restoreFrom: true });
+export type SpecCheckRequest = z.input<typeof SpecCheckRequest>;
+
+/** One provider's answer: whether it can meet the spec, what it cannot meet and why, and where it would place it. */
+export const SpecCheckProvider = z.object({
+  provider: z.string(),
+  scope: z.enum(["shared", "user"]),
+  ok: z.boolean(),
+  unsupported: z.array(UnmetField).default([]),
+  placement: Placement.optional(),
+  /** The provider could not be asked (its backend is down): neither a yes nor a no. */
+  error: z.string().optional(),
+});
+export type SpecCheckProvider = z.infer<typeof SpecCheckProvider>;
+
+export const SpecCheckResponse = z.object({
+  /** The spec resolves and policy allows it; each provider's `ok` says whether that provider can run it. */
+  ok: z.boolean(),
+  error: z.object({ code: z.string(), message: z.string(), path: z.string().optional() }).optional(),
+  resolved: z.record(z.string(), z.unknown()).optional(),
+  specHash: z.string().optional(),
+  /** About the spec as a whole: a provider's own region name, for one, makes it run only there. */
+  notes: z.array(Note).default([]),
+  providers: z.array(SpecCheckProvider).default([]),
+});
+export type SpecCheckResponse = z.infer<typeof SpecCheckResponse>;
+
+/** POST /v1/environments/{id}:pause. Without `level`: policy's default, the provider's, then the cheapest that keeps the disk. */
+export const PauseRequest = z.object({ level: PauseLevel.optional() });
+export type PauseRequest = z.infer<typeof PauseRequest>;
 
 /** A stored snapshot of an environment's state. */
 export const Snapshot = z.object({
@@ -89,8 +152,9 @@ export const Resumable = z.object({
   environment: z.lazy(() => Environment),
   latest: Snapshot,
   snapshots: z.number().int(),
-  /** A live environment already resumed from it, if any. */
+  /** A live environment already resumed from it, if any: its envId and its name. */
   resumedAs: z.string().optional(),
+  resumedAsName: z.string().optional(),
 });
 export type Resumable = z.infer<typeof Resumable>;
 
@@ -106,7 +170,7 @@ export const ListEnvironmentsQuery = z.object({
   template: z.string().min(1).optional(),
   provider: z.string().min(1).optional(),
   label: z.preprocess((v) => (typeof v === "string" ? [v] : v), z.array(z.string().regex(/^[^=]+=/, "label filters are key=value"))).default([]),
-  /** Substring of the envId, a label key or value, or the template. */
+  /** Substring of the name, the envId, a label key or value, or the template. */
   q: z.string().min(1).optional(),
   /** Everyone's environments (admins). */
   all: flag.default(false),

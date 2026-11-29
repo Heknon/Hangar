@@ -30,7 +30,13 @@ describe("config", () => {
     expect(selectServer({ ...env, HANGAR_SERVER: "b" }, undefined).entry.url).toBe("http://b");
     expect(selectServer(env, "b").entry.token).toBe("tb");
     expect(() => selectServer(env, "c")).toThrow(/no server named c/);
-    expect(selectServer({ ...env, HANGAR_URL: "http://ci", HANGAR_TOKEN: "x" }, undefined).entry).toEqual({ url: "http://ci", token: "x" });
+    const ci = { ...env, HANGAR_URL: "http://ci", HANGAR_TOKEN: "x" };
+    expect(selectServer(ci, undefined).entry).toEqual({ url: "http://ci", token: "x" });
+    // --server names a config entry and wins over the pair; one of the pair alone (HANGAR_URL is
+    // set in every environment) leaves the config in charge.
+    expect(selectServer(ci, "b").entry.url).toBe("http://b");
+    expect(selectServer({ ...env, HANGAR_URL: "http://ci" }, undefined).entry).toEqual({ url: "http://a", token: "ta" });
+    expect(selectServer({ ...env, HANGAR_TOKEN: "x" }, undefined).entry.url).toBe("http://a");
 
     const server = selectServer(env, "b");
     server.save({ ...server.entry, token: "new" });

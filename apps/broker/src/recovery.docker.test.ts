@@ -51,7 +51,7 @@ it.skipIf(!dockerOk)("recovers a killed Docker environment to ready, with the re
   await until(get, ["ready"]);
 
   execFileSync("docker", ["kill", `${prefix}-${envId}`]);
-  await until(get, ["stopped", "failed"]);
+  await until(get, ["paused", "failed"]);
   expect(await broker.broker.recover()).toEqual([envId]);
   const recovering = await get();
   expect(recovering.recovery).toMatchObject({ attempt: 1, lastProblem: { code: "environment_crashed" } });

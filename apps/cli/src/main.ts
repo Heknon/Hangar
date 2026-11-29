@@ -24,13 +24,15 @@ Accounts
 Environments
   create               create an environment (--wait to follow it to ready)
   list                 list environments (--state, --label, --search, --deleted, …)
-  status <id>          show one environment
-  events <id>          stream status changes
-  start <id>           start a stopped environment
-  stop <id>            stop an environment (keeps its disk)
-  delete <id>          delete an environment
-  recreate <id>        a new environment from a recently deleted one
-  connect <id>         print endpoints; --ssh to open a shell, --open for a browser
+  status <env>         show one environment
+  events <env>         stream status changes
+  start <env>          resume a paused environment
+  stop <env>           pause an environment (keeps its disk)
+  delete <env>         delete an environment
+  recreate <envId>     a new environment from a recently deleted one
+  connect <env>        print endpoints; --ssh to open a shell, --open for a browser
+
+  <env> is a name, owner/name for someone else's, or an envId.
 
 Offline tools
   resolve              run the resolver and policy check locally
@@ -43,7 +45,8 @@ Global options
   --provider <cmd>     direct mode: call a CLI provider instead of a broker (env HANGAR_PROVIDER)
   -h, --help           help for hangar or for a command
 
-Config: $HANGAR_CONFIG or $XDG_CONFIG_HOME/hangar/config.json. HANGAR_URL + HANGAR_TOKEN bypass it.
+Config: $HANGAR_CONFIG or $XDG_CONFIG_HOME/hangar/config.json. HANGAR_URL and HANGAR_TOKEN, both set,
+bypass it unless --server names a server.
 Every command takes --json for scripting. Errors print "error <code>: <message>" and exit 1.
 `;
 

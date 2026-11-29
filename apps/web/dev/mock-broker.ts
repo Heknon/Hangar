@@ -341,11 +341,19 @@ function resolvedFor(templateRef: string | undefined, extra: Spec = {}): Record<
   }
 }
 
+/** What a Kubernetes provider and a broker with snapshots on offer. */
+const PAUSE_LEVELS: Environment["pauseLevels"] = [
+  { level: "stop", default: true, label: "Stop", billing: "storage", survives: "disk", resumeSeconds: { typical: 20 }, notes: [{ severity: "info", text: "The pod is deleted and its disk (a PersistentVolumeClaim) is kept, then attached to a new pod on resume." }] },
+  { level: "archive", label: "Archive", billing: "storage", survives: "snapshot", resumeSeconds: { typical: 120 }, notes: [{ severity: "info", text: "A light snapshot keeps the repository's uncommitted work, agent sessions and the paths runtimes declare. The disk and everything else on it is deleted; resuming starts a fresh disk and restores the snapshot." }] },
+];
+
 function env(partial: Partial<StoredEnv> & Pick<StoredEnv, "envId" | "state">): StoredEnv {
   const spec = partial.spec ?? resolvedFor(partial.template);
   return {
     owner: "alice",
     provider: "prod-k8s",
+    pauseLevels: PAUSE_LEVELS,
+    name: `app-${partial.envId.slice(-4)}`,
     createdAt: ago(60),
     lastActiveAt: ago(5),
     specHash: specHash(spec),
@@ -398,13 +406,13 @@ const environments: StoredEnv[] = [
       "  hint: the image writes to /usr/local/rustup; under OpenShift's restricted SCC the UID is random and non-root.\n" +
       "  log: /run/hangar/logs/postCreateCommand.log",
   }),
-  env({ envId: "env-4a77e1", state: "stopped", template: "default", provider: "docker-local", createdAt: ago(60 * 24 * 4), lastActiveAt: ago(60 * 20), runtimes: [{ name: "echo" }] }),
+  env({ envId: "env-4a77e1", state: "paused", template: "default", provider: "docker-local", createdAt: ago(60 * 24 * 4), lastActiveAt: ago(60 * 20), runtimes: [{ name: "echo" }] }),
   env({ envId: "env-d03f99", state: "provisioning", phase: "pulling image", template: "gpu-pytorch", labels: { experiment: "lora-sweep" }, createdAt: ago(1), lastActiveAt: ago(1), plan: BOOT.slice(2) }),
   // Enough older ones that the list pages (50 at a time).
   ...Array.from({ length: 52 }, (_, i) =>
     env({
       envId: `env-${(0xa000 + i * 37).toString(16)}${i % 10}`,
-      state: "stopped",
+      state: "paused",
       template: i % 3 ? "alice/python-uv" : "default",
       provider: i % 4 ? "prod-k8s" : "docker-local",
       labels: { repo: ["payments/billing-api", "web/storefront", "data/etl"][i % 3]!, ...(i % 5 === 0 ? { thread: `sweep-${i}` } : {}) },
@@ -590,12 +598,12 @@ function validateProvider(input: Record<string, unknown>, creating: boolean) {
 }
 
 function preview(source: string, providerName: string | undefined, user: string) {
-  const unsupported: string[] = [];
+  const unsupported: { field: string; reason: string }[] = [];
   try {
     const template = parseSpecText(source, "template");
     const provider = providers.find((p) => p.name === providerName);
     if (provider && provider.kind !== "operator") {
-      for (const field of ["build", "features", "mounts", "runArgs", "dockerComposeFile"]) if (field in template) unsupported.push(field);
+      for (const field of ["build", "features", "mounts", "runArgs", "dockerComposeFile"]) if (field in template) unsupported.push({ field, reason: `the kubernetes provider does not support ${field}` });
     }
     const { spec } = resolveSpec({ defaults: DEFAULTS, template: { name: "this-template", spec: template }, user: overrides.get(user) });
     const resolved = checkPolicy(spec, POLICY, { user, runtimes: [] });
@@ -619,7 +627,7 @@ function preview(source: string, providerName: string | undefined, user: string)
   }
 }
 
-const ENV = /^\/v1\/environments\/([^/:]+)(?::(start|stop|connect|recreate)|\/(events))?$/;
+const ENV = /^\/v1\/environments\/([^/:]+)(?::(resume|pause|connect|recreate)|\/(events))?$/;
 
 async function route(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? "/", "http://mock");
@@ -675,7 +683,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     return send(res, 200, {
       protocol: "hangar/1",
       user: { id: user, name: u.name },
-      quotas: { running: 4, total: 20, used: { running: mine.filter((e) => !["stopped", "failed", "deleted"].includes(e.state)).length, total: mine.length } },
+      quotas: { running: 4, total: 20, used: { running: mine.filter((e) => !["paused", "failed", "deleted"].includes(e.state)).length, total: mine.length } },
       runtimes: RUNTIMES,
     });
   }
@@ -904,7 +912,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   if (path === "/v1/environments" && method === "POST") {
     const input = (await body(req)) as { template?: string; provider?: string; repo?: { url: string; ref?: string }; runtimes?: string[]; labels?: Record<string, string> };
     const mine = environments.filter((e) => e.owner === user);
-    if (mine.filter((e) => !["stopped", "failed"].includes(e.state)).length >= 4) fail("quota_exceeded", "you already have 4 running environments (the limit); stop one first");
+    if (mine.filter((e) => !["paused", "failed"].includes(e.state)).length >= 4) fail("quota_exceeded", "you already have 4 running environments (the limit); pause one first");
     const templateRef = input.template ?? "default";
     if (!templates.some((t) => t.ref === templateRef || (t.owner === user && t.name === templateRef))) fail("not_found", `no template ${templateRef}`, "template");
     const providerName = input.provider ?? "prod-k8s";
@@ -940,19 +948,19 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (!e) return fail("not_found", `no environment ${envMatch[1]}`);
     const [, , action, events] = envMatch;
     if (events && method === "GET") return stream(e.envId, req, res);
-    if (action === "start" && method === "POST") {
-      if (!["stopped", "failed"].includes(e.state)) fail("conflict", `cannot start an environment that is ${e.state}`);
+    if (action === "resume" && method === "POST") {
+      if (!["paused", "failed"].includes(e.state)) fail("conflict", `cannot resume an environment that is ${e.state}`);
       e.state = "pending";
       delete e.phase;
       delete e.message;
       setPlan(e, [{ state: "provisioning", phase: "scheduling", ms: 1000 }, { state: "bootstrapping", phase: "postStartCommand", ms: 1500 }, { state: "bootstrapping", phase: "runtimes", ms: 1200 }, { state: "ready", ms: 0 }]);
       return send(res, 202, view(e));
     }
-    if (action === "stop" && method === "POST") {
-      if (["stopped", "stopping"].includes(e.state)) fail("conflict", `already ${e.state}`);
-      e.state = "stopping";
+    if (action === "pause" && method === "POST") {
+      if (["paused", "pausing"].includes(e.state)) fail("conflict", `already ${e.state}`);
+      e.state = "pausing";
       delete e.phase;
-      setPlan(e, [{ state: "stopped", ms: 2000 }]);
+      setPlan(e, [{ state: "paused", ms: 2000 }]);
       return send(res, 202, view(e));
     }
     if (action === "connect" && method === "POST") {
@@ -973,7 +981,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     }
     if (!action && method === "GET") return send(res, 200, { ...view(e), spec: e.spec });
     if (!action && method === "DELETE") {
-      e.state = "stopping";
+      e.state = "pausing";
       e.deletingBy = user;
       setPlan(e, [{ state: "deleted", ms: 1500 }]);
       return send(res, 200, view(e));

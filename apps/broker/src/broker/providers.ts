@@ -1,16 +1,17 @@
 import { X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
 import { parse as parseYaml } from "yaml";
-import { HangarError, ProviderInput, ProviderUpdate, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
+import { HangarError, ProviderInput, ProviderUpdate, type Capabilities, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { addPersonal, addSecrets, withContext } from "@hangar/telemetry";
+import { addEnvironmentNames, addPersonal, addSecrets, withContext } from "@hangar/telemetry";
 import { kubeAuthFromValues, kubeClient, kubernetesProvider, OPENSHIFT_DEFAULTS, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { testCluster } from "./provider-test.ts";
 import type { EnvRow, ProviderRow, ProviderScope, ProviderSettingsRow, Store } from "./store.ts";
+import { assertLeaseHeld } from "./lease.ts";
 
 export interface ResolvedProvider {
   scope: ProviderScope;
@@ -22,6 +23,11 @@ export interface ResolvedProvider {
 
 /** A shared provider's view: the operator's config is not the console's business, so cluster settings are absent. */
 export type ProviderListItem = Omit<ProviderView, "namespace"> & { namespace?: string };
+
+/** How long the provider list waits for a provider's placement before listing it without. */
+const PLACEMENT_WAIT_MS = 1500;
+/** After a provider took longer than that, how long the list does not wait for it again (its answer still lands). */
+const PLACEMENT_SLOW_MS = 30_000;
 
 type Definition = Pick<ProviderRow, "kind" | "settings" | "auth">;
 
@@ -130,7 +136,9 @@ export class Providers {
   readonly #kubeClient: (auth: KubeAuth) => KubeClient;
   readonly #onCall: OnProviderCall | undefined;
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
-  readonly #capabilities = new WeakMap<ProviderClient, { at: number; fields: Promise<string[]> }>();
+  readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
+  /** Per provider: the placement it last gave, and until when not to wait for it because it was slow. */
+  readonly #placements = new Map<string, { value?: Capabilities["placement"] | undefined; slowUntil?: number | undefined }>();
 
   constructor(options: ProvidersOptions) {
     this.#onCall = options.onCall;
@@ -163,36 +171,101 @@ export class Providers {
   }
 
   /** The provider an environment was created on, whoever is asking. */
+  /**
+   * Whatever a provider says about these environments stays clear of their owners' names in telemetry: the
+   * owner, the name and the names it had, labels, and a user-defined provider's name (the user's choice; a
+   * shared one's is the operator's). One call for many rows (a list) registers them all at once.
+   */
+  scope(rows: readonly EnvRow[]): void {
+    addPersonal(rows.flatMap((row) => [row.owner, row.name, ...(row.formerNames ?? []), row.providerOwner, ...Object.values(row.labels)]));
+    // A user provider's name, even one named like an id before that was refused.
+    addPersonal(rows.flatMap((row) => (row.providerScope === "user" ? [row.provider] : [])), { idShaped: true });
+    addEnvironmentNames(rows.flatMap((row) => [row.name, ...(row.formerNames ?? [])]));
+  }
+
   async forEnv(row: EnvRow): Promise<ProviderClient> {
-    // Whatever the provider says about this environment stays clear of its owner's names in telemetry.
-    addPersonal([row.owner, row.providerOwner, ...Object.values(row.labels)]);
+    this.scope([row]);
     if (row.providerScope === "shared") {
       const client = this.shared[row.provider];
       if (!client) throw new HangarError("backend_unavailable", `provider ${row.provider} is no longer configured`);
-      return client;
+      return this.#guarded(client);
     }
     const own = this.#enabled ? await this.#store.getProvider(row.providerOwner, row.provider) : undefined;
     if (!own) throw new HangarError("backend_unavailable", `provider ${row.providerOwner}/${row.provider} no longer exists`);
-    return this.#instance(own);
+    return this.#guarded(this.#instance(own));
   }
 
-  /** Top-level fields the provider supports (cached briefly: the builder previews on every edit). */
-  supportedFields(client: ProviderClient): Promise<string[]> {
+  /** Per client, one that first checks the calling work still holds its lifecycle lease (one per client, so caches keyed by client hold). */
+  readonly #guards = new WeakMap<ProviderClient, ProviderClient>();
+  #guarded(client: ProviderClient): ProviderClient {
+    let guarded = this.#guards.get(client);
+    if (!guarded) {
+      guarded = {
+        description: client.description,
+        call: ((verb, request) => {
+          assertLeaseHeld();
+          return client.call(verb, request);
+        }) as ProviderClient["call"],
+      };
+      this.#guards.set(client, guarded);
+    }
+    return guarded;
+  }
+
+  /** The provider's capabilities, cached briefly: the builder previews on every edit, and every view shows its pause levels. */
+  capabilities(client: ProviderClient): Promise<Capabilities> {
     const cached = this.#capabilities.get(client);
-    if (cached && this.#now() - cached.at < CAPABILITIES_TTL_MS) return cached.fields;
-    const fields = client.call("capabilities", {}).then((c) => c.supportedFields);
-    fields.catch(() => this.#capabilities.delete(client));
-    this.#capabilities.set(client, { at: this.#now(), fields });
-    return fields;
+    if (cached && this.#now() - cached.at < CAPABILITIES_TTL_MS) return cached.value;
+    const value = client.call("capabilities", {});
+    value.catch(() => this.#capabilities.delete(client));
+    this.#capabilities.set(client, { at: this.#now(), value });
+    return value;
+  }
+
+  /** Top-level fields the provider supports. */
+  async supportedFields(client: ProviderClient): Promise<string[]> {
+    return (await this.capabilities(client)).supportedFields;
   }
 
   async list(user: Principal): Promise<ProviderListItem[]> {
     const counts = await this.#store.envCountsByProvider(user.id);
     const own = this.#enabled ? await this.#store.listProviders(user.id) : [];
-    return [
-      ...own.map((row) => this.#view(row, counts.get(`user/${row.owner}/${row.name}`) ?? 0)),
-      ...Object.keys(this.shared).map((name) => this.#sharedView(name, counts.get(`shared//${name}`) ?? 0)),
-    ];
+    return Promise.all([
+      ...own.map((row) => this.#placed(this.#view(row, counts.get(`user/${row.owner}/${row.name}`) ?? 0), `user/${row.owner}/${row.name}`, () => this.#instance(row))),
+      ...Object.keys(this.shared).map((name) => this.#placed(this.#sharedView(name, counts.get(`shared//${name}`) ?? 0), `shared//${name}`, () => this.shared[name]!)),
+    ]);
+  }
+
+  /**
+   * A provider's view with where it can run environments, from its (cached) capabilities, so a form can say
+   * so without waiting for a spec check. One that takes longer than PLACEMENT_WAIT_MS is listed with what it
+   * last said (or nothing), and not waited for again for PLACEMENT_SLOW_MS; its answer, when it comes, is
+   * kept for the next list, so a hanging provider costs the wait once, not every time.
+   */
+  async #placed(view: ProviderListItem, key: string, client: () => ProviderClient): Promise<ProviderListItem> {
+    const known = this.#placements.get(key) ?? {};
+    this.#placements.set(key, known);
+    const placed = (placement: Capabilities["placement"] | undefined) => (placement ? { ...view, placement } : view);
+    const asked = Promise.resolve()
+      .then(() => this.capabilities(client()))
+      .then(
+        (capabilities) => {
+          known.value = capabilities.placement;
+          known.slowUntil = undefined;
+          return capabilities.placement;
+        },
+        () => known.value,
+      );
+    if (known.slowUntil !== undefined && this.#now() < known.slowUntil) return placed(known.value);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), PLACEMENT_WAIT_MS)));
+    const answer = await Promise.race([asked, late]);
+    clearTimeout(timer);
+    if (answer === "late") {
+      known.slowUntil = this.#now() + PLACEMENT_SLOW_MS;
+      return placed(known.value);
+    }
+    return placed(answer);
   }
 
   async get(user: Principal, name: string): Promise<ProviderListItem> {

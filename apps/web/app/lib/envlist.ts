@@ -10,16 +10,16 @@ export interface EnvFilters {
   label: string;
 }
 
-export type StateFilter = "" | "ready" | "stopped" | "failed";
+export type StateFilter = "" | "ready" | "paused" | "failed";
 
 export const STATE_FILTERS: { value: StateFilter; label: string }[] = [
   { value: "", label: "All" },
   { value: "ready", label: "Ready" },
-  { value: "stopped", label: "Stopped" },
+  { value: "paused", label: "Paused" },
   { value: "failed", label: "Failed" },
 ];
 
-const STATES: Record<Exclude<StateFilter, "">, State[]> = { ready: ["ready"], stopped: ["stopped", "stopping"], failed: ["failed"] };
+const STATES: Record<Exclude<StateFilter, "">, State[]> = { ready: ["ready"], paused: ["paused", "pausing"], failed: ["failed"] };
 
 export function filtersFrom(query: URLSearchParams): EnvFilters {
   const state = query.get("state") ?? "";

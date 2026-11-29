@@ -82,7 +82,7 @@ describe("background tracing", () => {
 
 describe("routeTemplate", () => {
   it("keeps route words and verbs and replaces every chosen segment", () => {
-    expect(routeTemplate("/v1/environments/env-7f3a:start")).toBe("/v1/environments/{id}:start");
+    expect(routeTemplate("/v1/environments/env-7f3a:pause")).toBe("/v1/environments/{id}:pause");
     expect(routeTemplate("/v1/environments/env-7f3a/zones/z-abc123/apps/web/logs")).toBe("/v1/environments/{id}/zones/{id}/apps/{id}/logs");
     expect(routeTemplate("/v1/catalog/templates/ada/thesis:copy")).toBe("/v1/catalog/templates/{id}/{id}:copy");
     expect(routeTemplate("/v1/me/credentials/gitlab.example.org")).toBe("/v1/me/credentials/{id}");

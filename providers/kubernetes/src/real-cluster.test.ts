@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveSpec } from "@hangar/core";
-import { inProcessClient, runConformance } from "@hangar/provider-kit";
+import { inProcessClient, runConformance, runContractConformance } from "@hangar/provider-kit";
 import { kubernetesProvider } from "./index.ts";
 import { kubeClient, loadKubeAuth } from "./kube.ts";
 import { paths } from "./manifests.ts";
@@ -68,6 +68,29 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
       for (const item of (await kube.request("GET", `${kind}?labelSelector=hangar.dev%2Frole%3Dpool`)).items ?? []) await kube.request("DELETE", `${kind}/${item.metadata.name}`);
     }
     for (const item of (await kube.request("GET", `${paths.pvcs(namespace)}?labelSelector=hangar.dev%2Fpool`)).items ?? []) await kube.request("DELETE", `${paths.pvcs(namespace)}/${item.metadata.name}`);
+  });
+
+  it("meets the environment contract, checked from inside the pod", { timeout: 600_000 }, async () => {
+    const placed = inProcessClient(kubernetesProvider({ config: { ...config, region: "eu-de", architectures: ["amd64"] }, client: kube }));
+    const contractSpec = resolveSpec({ defaults: { image, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } } }).spec;
+    const exec = async (envId: string, argv: string[]) => {
+      const result = await kube.exec(namespace, `hangar-${envId}`, "workspace", argv);
+      return { code: result.exitCode, stdout: result.stdout };
+    };
+    const results = await runContractConformance(placed, { spec: contractSpec, exec, timeoutMs: 300_000, log });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+  });
+
+  it("meets the environment contract restricted, as an assigned uid with no passwd entry", { timeout: 600_000 }, async () => {
+    // As OpenShift's restricted SCC or PSA restricted run it: no root anywhere, uid 1000 unknown to the image.
+    const placed = inProcessClient(kubernetesProvider({ config: { ...config, region: "eu-de", architectures: ["amd64"], restricted: true, runAsUser: 1000 }, client: kube }));
+    const contractSpec = resolveSpec({ defaults: { image, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } } }).spec;
+    const exec = async (envId: string, argv: string[]) => {
+      const result = await kube.exec(namespace, `hangar-${envId}`, "workspace", argv);
+      return { code: result.exitCode, stdout: result.stdout };
+    };
+    const results = await runContractConformance(placed, { spec: contractSpec, exec, user: { uid: 1000 }, timeoutMs: 300_000, log });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
   });
 
   /** A namespace the provider is admin of (and nothing else), shared with a team's own objects. */

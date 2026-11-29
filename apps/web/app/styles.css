@@ -252,6 +252,11 @@ li code,
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* Busy: still focusable (aria-disabled), so the keyboard stays where it was. */
+.btn[aria-disabled="true"] {
+  opacity: 0.7;
+  cursor: progress;
+}
 .btn > svg {
   flex: none;
 }
@@ -883,10 +888,10 @@ a.cell-main:hover {
   margin-top: 2px;
   overflow-wrap: anywhere;
 }
+/* A name people chose: plain text. The envId next to it is the mono one. */
 .env-name {
-  font-family: var(--mono);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--text);
   text-decoration: none;
 }
@@ -897,6 +902,7 @@ a.cell-main:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 2px 10px;
   margin-top: 2px;
   min-width: 0;
 }
@@ -1017,6 +1023,8 @@ a.cell-main:hover {
   bottom: auto;
   left: auto;
   min-width: 168px;
+  /* The placement keeps 8 px from either edge; this keeps the other side on screen too. */
+  max-width: min(320px, calc(100vw - 16px));
   z-index: 60;
 }
 .menu-popover .menu-item:focus-visible {
@@ -2577,6 +2585,9 @@ a.cell-main:hover {
 
 @media (max-width: 1440px) {
   .hide-lg {
+    display: none;
+  }
+}
 
 /* ------------------------------------------------------------------------------------------- */
 /* Environments: names, zone chips, resumable */
@@ -2776,7 +2787,8 @@ a.cell-main:hover {
 }
 .snapshot-list li {
   display: grid;
-  grid-template-columns: 1fr auto auto auto auto;
+  /* When, why, size, newest, delete: every row has all five, so the columns line up. */
+  grid-template-columns: 1fr auto 4.5em 4.5em auto;
   align-items: center;
   gap: 12px;
   padding: 6px 0;
@@ -2819,7 +2831,8 @@ a.cell-main:hover {
 }
 @media (max-width: 640px) {
   .snapshot-list li {
-    grid-template-columns: 1fr auto auto;
+    grid-template-columns: 1fr 4.5em 4.5em auto;
+    gap: 8px;
   }
   .snapshot-list li > :nth-child(2) {
     display: none;
@@ -3119,6 +3132,7 @@ a.cell-main:hover {
   .shell {
     background: linear-gradient(to right, var(--bg-side) calc(var(--sidebar) - 1px), var(--border) 0 var(--sidebar), var(--bg) 0);
   }
+}
 
 .app-row .actions {
   flex-wrap: nowrap;
@@ -3145,4 +3159,64 @@ a.cell-main:hover {
 
 .approval-kind {
   font-weight: 400;
+}
+
+/* Menu items with a second line (pause levels: what stays, what it costs, how long resuming takes). */
+.menu-item:has(.menu-item-text) {
+  height: auto;
+  padding: 6px 8px;
+  align-items: flex-start;
+}
+.menu-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+}
+.menu-item-hint {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 280px;
+  /* A long hint (an envId, a level's summary) wraps inside the menu instead of widening it. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Badges spell pause levels out ("Paused, stopped"): only the first letter is capitalized. */
+.state-name.state-words {
+  text-transform: none;
+}
+.env-id {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+.rename-form {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.rename-form .input {
+  width: min(100%, 24ch);
+  font-size: 14px;
+  font-weight: 400;
+}
+.rename-form .field-error {
+  flex-basis: 100%;
+  font-weight: 400;
+}
+.drawer-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.drawer-title-name {
+  overflow-wrap: anywhere;
+}
+.check-list {
+  margin: 0;
+  padding-left: 18px;
 }

@@ -74,7 +74,8 @@ export function createLogger(options: LoggerOptions): Logger {
             level,
             service: options.service,
             version: options.version ?? HANGAR_VERSION,
-            msg: scrubText(message, 512),
+            // A fixed sentence by contract: secrets still go, but no word in it is a name someone chose.
+            msg: scrubText(message, 512, { personal: false }),
             ...kept,
             ...activeIds(),
             ...(dropped.length && threshold <= LEVELS.debug ? { dropped } : {}),

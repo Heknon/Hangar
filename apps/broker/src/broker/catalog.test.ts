@@ -3,6 +3,7 @@ import type { Environment, ImageView, SpecPreviewResponse, TemplateView, VerbReq
 import { defineProvider, inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { readAudit, spyClient, testBroker, TOKENS } from "../testkit.ts";
+import { copyName } from "./catalog.ts";
 
 type Items<T> = { items: T[]; nextOffset?: number };
 
@@ -149,11 +150,35 @@ describe("spec preview", () => {
     }
 
     const narrow = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: SOURCE, provider: "narrow" });
-    expect(narrow.body).toMatchObject({ ok: true, unsupported: ["remoteUser", "workspaceFolder"] });
+    expect(narrow.body).toMatchObject({
+      ok: true,
+      unsupported: [
+        { field: "remoteUser", reason: expect.stringContaining("does not support remoteUser") },
+        { field: "workspaceFolder", reason: expect.stringContaining("does not support workspaceFolder") },
+      ],
+    });
     const denied = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: `{ "image": "docker.io/evil:1", "runArgs": [] }`, provider: "narrow" });
-    expect(denied.body).toMatchObject({ ok: false, error: { code: "policy_denied" }, unsupported: ["runArgs"] });
+    expect(denied.body).toMatchObject({ ok: false, error: { code: "policy_denied" }, unsupported: [{ field: "runArgs" }] });
     const unknown = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: SOURCE, provider: "nope" });
     expect(unknown.body).toMatchObject({ ok: false, error: { code: "invalid_spec", path: "provider" } });
     expect((await t.alice("POST", "/v1/specs:preview", {})).status).toBe(400);
+  });
+});
+
+describe("templates named like an id before that was refused", () => {
+  it("can still be saved under their own name, and copy to a valid one", async () => {
+    const t = await setup();
+    // As stored before the rule, straight into the database.
+    await t.broker.store.insertTemplate({ owner: "alice", name: "env-legacy", description: "old", source: SOURCE, visibility: "public", tags: [] });
+    expect((await t.alice<TemplateView>("POST", "/v1/templates", { name: "env-new", source: SOURCE })).status).toBe(400);
+    const saved = await t.alice<TemplateView>("PUT", "/v1/templates/env-legacy", { name: "env-legacy", description: "kept", source: SOURCE, visibility: "public" });
+    expect([saved.status, saved.body.description]).toEqual([200, "kept"]);
+    expect((await t.alice("PUT", "/v1/templates/env-legacy", { name: "other", source: SOURCE })).status).toBe(400);
+    const copied = await t.bob<TemplateView>("POST", "/v1/catalog/templates/alice/env-legacy:copy", {});
+    expect([copied.status, copied.body.name]).toEqual([201, "legacy"]);
+  });
+
+  it("names a copy without its id prefixes, repeated or not, and copy when nothing valid is left", () => {
+    expect(["env-legacy", "env-snap-z-legacy", "z-env-", "snap-", "legacy"].map(copyName)).toEqual(["legacy", "legacy", "copy", "copy", "legacy"]);
   });
 });

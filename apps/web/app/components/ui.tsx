@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -14,8 +15,9 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
-import type { State } from "@hangar/protocol";
+import type { PauseState, State } from "@hangar/protocol";
 import { describeError, isApiError } from "../lib/api.ts";
+import { capitalize, stateWords } from "../lib/pauseWords.ts";
 import { Icon, type IconName } from "./icons.tsx";
 
 export const cx = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(" ");
@@ -31,13 +33,23 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   busy?: boolean;
 };
 
-export function Button({ variant = "secondary", size = "md", icon, busy, children, className, disabled, type = "button", ...rest }: ButtonProps) {
+/**
+ * A button. While `busy` it is aria-disabled rather than disabled, and ignores clicks: a disabled button
+ * drops keyboard focus to the page, and the user is left nowhere once the work is done.
+ */
+export function Button({ variant = "secondary", size = "md", icon, busy, children, className, disabled, type = "button", onClick, ...rest }: ButtonProps) {
   return (
     <button
       type={type}
       className={cx("btn", `btn-${variant}`, size === "sm" && "btn-sm", !children && "btn-icon", className)}
-      disabled={disabled || busy}
+      disabled={disabled}
+      aria-disabled={busy || undefined}
       aria-busy={busy || undefined}
+      data-autofocus={rest.autoFocus || undefined}
+      onClick={(event) => {
+        if (busy) return event.preventDefault();
+        onClick?.(event);
+      }}
       {...rest}
     >
       {icon && <Icon name={icon} size={size === "sm" ? 14 : 16} />}
@@ -86,7 +98,7 @@ export function Field({
 }
 
 export function TextInput({ invalid, className, ...rest }: InputHTMLAttributes<HTMLInputElement> & { invalid?: boolean }) {
-  return <input className={cx("input", className)} aria-invalid={invalid || undefined} {...rest} />;
+  return <input className={cx("input", className)} aria-invalid={invalid || undefined} data-autofocus={rest.autoFocus || undefined} {...rest} />;
 }
 
 export function TextArea({ invalid, className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement> & { invalid?: boolean }) {
@@ -134,17 +146,17 @@ const STATE_TONE: Record<State, string> = {
   provisioning: "progress",
   bootstrapping: "progress",
   ready: "ok",
-  stopping: "neutral",
-  stopped: "muted",
+  pausing: "neutral",
+  paused: "muted",
   failed: "bad",
   deleted: "muted",
 };
 
-export function StateBadge({ state, phase }: { state: State; phase?: string | undefined }) {
+export function StateBadge({ state, phase, pause }: { state: State; phase?: string | undefined; pause?: Pick<PauseState, "level" | "label"> | undefined }) {
   return (
     <span className={cx("state", `tone-${STATE_TONE[state]}`)}>
       <span className="dot" aria-hidden="true" />
-      <span className="state-name">{state}</span>
+      <span className="state-name state-words">{capitalize(stateWords(state, phase, pause))}</span>
       {phase && (state === "bootstrapping" || state === "provisioning") && <span className="badge-phase">· {phase}</span>}
     </span>
   );
@@ -181,9 +193,23 @@ export function Callout({ tone = "info", title, children }: { tone?: "info" | "w
   );
 }
 
+/** What failed, by the error's code: never a bare "something went wrong". */
+const ERROR_TITLES: Record<string, string> = {
+  network: "Can't reach the broker",
+  backend_unavailable: "The broker can't reach a backend it needs",
+  unauthorized: "Your session ended",
+  forbidden: "You don't have access to this",
+  not_found: "Not found",
+  quota_exceeded: "A limit was reached",
+  internal: "The broker failed to answer",
+};
+function errorTitle(error: unknown): string {
+  return (isApiError(error) && ERROR_TITLES[error.code]) || "The request failed";
+}
+
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   return (
-    <Callout tone="bad" title={isApiError(error) && error.code === "network" ? "Can't reach the broker" : "Something went wrong"}>
+    <Callout tone="bad" title={errorTitle(error)}>
       <p>{describeError(error)}</p>
       {onRetry && (
         <Button size="sm" icon="refresh" onClick={onRetry}>
@@ -194,12 +220,25 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
   );
 }
 
+/** A wait that says what it waits for, and after three seconds for how long. */
 export function Loading({ label = "Loading" }: { label?: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
   return (
     <div className="loading" role="status" aria-live="polite">
       <span className="skeleton" />
       <span className="skeleton short" />
-      <span className="sr-only">{label}…</span>
+      {seconds >= 3 ? (
+        <span className="muted small">
+          {label}, {seconds} s
+        </span>
+      ) : (
+        <span className="sr-only">{label}…</span>
+      )}
     </div>
   );
 }
@@ -299,8 +338,10 @@ export function Dialog({
     if (!dialog) return;
     if (open && !dialog.open) {
       dialog.showModal();
-      // Start on the content rather than ringing the close button; Tab still reaches it first.
-      if (!dialog.querySelector("[autofocus]")) dialog.querySelector<HTMLElement>(".dialog-inner")?.focus();
+      // React's autoFocus ran while the dialog was still closed, and leaves no attribute behind: our
+      // controls mark it as data-autofocus. Without one, start on the content rather than ringing the
+      // close button; Tab still reaches it first.
+      (dialog.querySelector<HTMLElement>("[data-autofocus]") ?? dialog.querySelector<HTMLElement>(".dialog-inner"))?.focus();
     }
     if (!open && dialog.open) dialog.close();
   }, [open]);
@@ -332,6 +373,37 @@ export function Dialog({
       )}
     </dialog>
   );
+}
+
+/**
+ * Keeps keyboard focus with a group of controls whose members come and go (Pause replaced by Resume once an
+ * environment has paused): when `key` changes and the control that had focus is gone, the group's preferred
+ * control (`data-focus-next`), else its first enabled one, takes it. Focus that left the group stays away.
+ */
+export function useKeepFocus(key: unknown) {
+  const box = useRef<HTMLDivElement>(null);
+  const inside = useRef(false);
+  useEffect(() => {
+    const away = (event: Event) => {
+      if (!box.current?.contains(event.target as Node)) inside.current = false;
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, []);
+  useEffect(() => {
+    const el = box.current;
+    const active = document.activeElement;
+    if (!el || !inside.current || (active && active !== document.body && active.isConnected)) return;
+    el.querySelector<HTMLElement>("[data-focus-next]:not(:disabled), button:not(:disabled)")?.focus();
+  }, [key]);
+  return {
+    ref: box,
+    onFocus: () => void (inside.current = true),
+    onBlur: (event: { relatedTarget: EventTarget | null }) => {
+      // Gone (the control was replaced) is not away: only focus moving somewhere else is.
+      if (event.relatedTarget && !box.current?.contains(event.relatedTarget as Node)) inside.current = false;
+    },
+  };
 }
 
 /** `confirm(title, body, action?, variant?)` resolves true when the user picks `action`; destructive (`danger`) by default. */
@@ -372,6 +444,8 @@ export function useConfirm() {
 
 export interface MenuAction {
   label: string;
+  /** A second, quieter line under the label. */
+  hint?: string;
   onSelect: () => void;
   danger?: boolean;
   disabled?: boolean;
@@ -381,10 +455,11 @@ export interface MenuAction {
  * A "…" button with a short menu of row actions. Fixed-positioned from the button so a scrolling
  * table can't clip it; arrow keys move, Escape and outside clicks close and return focus.
  */
-export function OverflowMenu({ label, actions }: { label: string; actions: MenuAction[] }) {
-  const [at, setAt] = useState<{ top: number; right: number; up: boolean } | undefined>();
+export function OverflowMenu({ label, actions, trigger }: { label: string; actions: MenuAction[]; trigger?: { label: string; icon?: IconName; busy?: boolean } }) {
+  const [at, setAt] = useState<{ top: number; left?: number; right?: number; up: boolean } | undefined>();
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const menuId = useId();
   const items = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)") ?? [])];
   const close = (refocus = true) => {
     setAt(undefined);
@@ -394,13 +469,24 @@ export function OverflowMenu({ label, actions }: { label: string; actions: MenuA
     const rect = button.current?.getBoundingClientRect();
     if (!rect) return;
     const up = rect.bottom + 40 * actions.length + 16 > window.innerHeight;
-    setAt({ top: up ? rect.top - 4 : rect.bottom + 4, right: window.innerWidth - rect.right, up });
+    // Opened from the left half of the screen it grows rightwards, else leftwards; either way it keeps
+    // 8 px from the edges (its max-width leaves room), so a phone never cuts it off.
+    const fromLeft = rect.left + rect.width / 2 < window.innerWidth / 2;
+    const side = fromLeft ? { left: Math.max(8, rect.left) } : { right: Math.max(8, window.innerWidth - rect.right) };
+    setAt({ top: up ? rect.top - 4 : rect.bottom + 4, ...side, up });
   };
   const open = (focus: "first" | "last" = "first") => {
     place();
     requestAnimationFrame(() => (focus === "first" ? items()[0] : items().at(-1))?.focus());
   };
   const isOpen = !!at;
+  // Placed from the button, then measured: whichever side it grew to, it stays 8 px inside the screen.
+  useLayoutEffect(() => {
+    const rect = menu.current?.getBoundingClientRect();
+    if (!at || !rect || !rect.width) return;
+    if (rect.left < 8 && at.left !== 8) setAt({ ...at, left: 8, right: undefined });
+    else if (rect.right > window.innerWidth - 8 && at.right !== 8) setAt({ ...at, right: 8, left: undefined });
+  }, [at]);
   // Fixed to the button: it follows scrolling and resizing, and closes on clicks elsewhere.
   useEffect(() => {
     if (!isOpen) return;
@@ -433,9 +519,10 @@ export function OverflowMenu({ label, actions }: { label: string; actions: MenuA
         ref={button}
         size="sm"
         variant="ghost"
-        icon="dots"
+        icon={trigger?.icon ?? "dots"}
+        busy={trigger?.busy}
         aria-label={label}
-        title="More actions"
+        title={trigger ? undefined : "More actions"}
         aria-haspopup="menu"
         aria-expanded={!!at}
         onClick={() => (at ? close() : open())}
@@ -445,17 +532,20 @@ export function OverflowMenu({ label, actions }: { label: string; actions: MenuA
             open(event.key === "ArrowDown" ? "first" : "last");
           }
         }}
-      />
+      >
+        {trigger?.label}
+        {trigger && <Icon name="chevronDown" size={14} />}
+      </Button>
       {at && (
         <div
           ref={menu}
           role="menu"
           aria-label={label}
           className="menu menu-popover"
-          style={{ top: at.top, right: at.right, transform: at.up ? "translateY(-100%)" : undefined }}
+          style={{ top: at.top, left: at.left, right: at.right, transform: at.up ? "translateY(-100%)" : undefined }}
           onKeyDown={onKeyDown}
         >
-          {actions.map((action) => (
+          {actions.map((action, i) => (
             <button
               key={action.label}
               type="button"
@@ -463,12 +553,24 @@ export function OverflowMenu({ label, actions }: { label: string; actions: MenuA
               tabIndex={-1}
               className={cx("menu-item", action.danger && "menu-item-danger")}
               disabled={action.disabled}
+              // The label names the item; the hint is read after it, as its description.
+              aria-labelledby={action.hint ? `${menuId}-${i}` : undefined}
+              aria-describedby={action.hint ? `${menuId}-${i}-hint` : undefined}
               onClick={() => {
                 close();
                 action.onSelect();
               }}
             >
-              {action.label}
+              {action.hint ? (
+                <span className="menu-item-text">
+                  <span id={`${menuId}-${i}`}>{action.label}</span>
+                  <span id={`${menuId}-${i}-hint`} className="menu-item-hint">
+                    {action.hint}
+                  </span>
+                </span>
+              ) : (
+                action.label
+              )}
             </button>
           ))}
         </div>

@@ -600,7 +600,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (provider) (sum by (provider, instance) (hangar_environments{job=~\"$job\",state!=\"stopped\"}))",
+          "expr": "max by (provider) (sum by (provider, instance) (hangar_environments{job=~\"$job\",state!=\"paused\"}))",
           "legendFormat": "{{provider}}",
           "refId": "A"
         }

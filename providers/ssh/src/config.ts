@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { HangarError } from "@hangar/protocol";
+import { HangarError, Region } from "@hangar/protocol";
 
 export const SshHost = z.strictObject({
   /** Short name encoded in envIds (`env-<name>-<hex>`), so it must stay stable while environments exist. */
@@ -41,6 +41,8 @@ export const SshConfig = z.strictObject({
   networks: z.record(z.string(), z.string()).default({}),
   pullPolicy: z.enum(["missing", "always", "never"]).default("missing"),
   background: z.boolean().default(false),
+  /** Where the hosts are, as a portable region (`eu-de`); environments asking for another are refused. */
+  region: Region.optional(),
 });
 export type SshConfig = z.output<typeof SshConfig>;
 export type SshConfigInput = z.input<typeof SshConfig>;

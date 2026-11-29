@@ -17,6 +17,7 @@ import type { BrokerClient } from "./broker.ts";
 import { UsageError } from "./io.ts";
 
 export interface CreateInput {
+  name?: string | undefined;
   template?: string | undefined;
   spec?: Spec | undefined;
   repo?: { url: string; ref?: string } | undefined;
@@ -49,7 +50,8 @@ export interface Backend {
   status(envId: string): Promise<Environment>;
   start(envId: string): Promise<void>;
   stop(envId: string): Promise<void>;
-  delete(envId: string, keepDisk: boolean): Promise<void>;
+  /** The environment it deleted: `envId` may be a name. */
+  delete(envId: string, keepDisk: boolean): Promise<{ envId: string; name?: string }>;
   connect(envId: string): Promise<ConnectResponse>;
   /** Feed status changes to `done` until it returns true (it may throw to abort). */
   follow(envId: string, done: (env: Environment) => boolean, timeoutMs: number): Promise<Environment>;
@@ -70,6 +72,7 @@ export function brokerBackend(client: BrokerClient): Backend {
     create: (input) =>
       client.json(OneEnvironment, "POST", "/v1/environments", {
         body: {
+          ...(input.name ? { name: input.name } : {}),
           requestId: randomUUID(),
           ...(input.template ? { template: input.template } : {}),
           ...(input.spec ? { spec: input.spec } : {}),
@@ -83,9 +86,14 @@ export function brokerBackend(client: BrokerClient): Backend {
     list: (input) => client.json(Page, "GET", `/v1/environments${environmentsQueryString(input)}`),
     recreate: (envId) => client.json(OneEnvironment, "POST", envPath(envId, ":recreate")),
     status,
-    start: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":start"))),
-    stop: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":stop"))),
-    delete: async (envId, keepDisk) => void (await client.json(z.unknown(), "DELETE", envPath(envId), { query: { keepDisk: keepDisk ? "1" : undefined } })),
+    start: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":resume"))),
+    stop: async (envId) => void (await client.json(z.unknown(), "POST", envPath(envId, ":pause"))),
+    async delete(ref, keepDisk) {
+      const body = await client.json(z.unknown(), "DELETE", envPath(ref), { query: { keepDisk: keepDisk ? "1" : undefined } });
+      // The broker answers with the environment; an older one with nothing, and then only the ref is known.
+      const gone = OneEnvironment.safeParse(body);
+      return gone.success ? { envId: gone.data.envId, name: gone.data.name } : { envId: ref };
+    },
     connect: (envId) => client.json(ConnectResponse, "POST", envPath(envId, ":connect")),
     async follow(envId, done, timeoutMs) {
       const deadline = Date.now() + timeoutMs;
@@ -128,19 +136,23 @@ export interface DirectOptions {
   command: string[];
   env: Record<string, string | undefined>;
   pollMs?: number;
+  /** In place of the command (tests). */
+  client?: ProviderClient;
 }
 
 /** Talk to a CLI provider with no broker: resolve locally with a permissive policy; owner is the local user. */
 export function directBackend(options: DirectOptions): Backend {
-  const client: ProviderClient = cliClient(options.command, { env: options.env as NodeJS.ProcessEnv });
+  const client: ProviderClient = options.client ?? cliClient(options.command, { env: options.env as NodeJS.ProcessEnv });
   const owner = localOwner(options.env);
-  const toEnv = (status: Status): Environment => ({ ...status, provider: "direct" });
+  // A provider on its own has no names: the envId stands in for one.
+  const toEnv = (status: Status): Environment => ({ ...status, name: status.envId, provider: "direct", pauseLevels: [] });
   const status = async (envId: string) => toEnv(await client.call("status", { envId }));
   return {
     mode: "direct",
     async create(input) {
       if (input.template) throw new UsageError("--template needs a broker; in direct mode pass -f devcontainer.json or --image");
       if (input.provider) throw new UsageError("--provider <name> selects a broker provider; in direct mode the provider is the command itself");
+      if (input.name) throw new UsageError("--name needs a broker: a provider on its own knows environments only by their envId");
       const hangar = {
         ...(input.repo ? { repo: input.repo } : {}),
         ...(input.runtimes.length ? { runtimes: input.runtimes.map((r) => (r.version ? `${r.name}@${r.version}` : r.name)) } : {}),
@@ -170,9 +182,10 @@ export function directBackend(options: DirectOptions): Backend {
       throw new UsageError("recreate needs a broker: direct mode keeps no record of deleted environments");
     },
     status,
-    start: async (envId) => void (await client.call("start", { envId })),
-    stop: async (envId) => void (await client.call("stop", { envId })),
-    delete: async (envId, keepDisk) => void (await client.call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) })),
+    // Without a broker an environment's name is its envId, and the environment is told so.
+    start: async (envId) => void (await client.call("resume", { envId, context: { name: envId } })),
+    stop: async (envId) => void (await client.call("pause", { envId })),
+    delete: async (envId, keepDisk) => (await client.call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) }), { envId, name: envId }),
     connect: (envId) => client.call("connect", { envId }),
     async follow(envId, done, timeoutMs) {
       const deadline = Date.now() + timeoutMs;

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, describe, expect, it } from "vitest";
 import { resolveSpec } from "@hangar/core";
-import { cliClient, httpClient, inProcessClient, runConformance, serveProvider, type ProviderClient } from "@hangar/provider-kit";
+import { cliClient, httpClient, inProcessClient, runConformance, runContractConformance, serveProvider, type ProviderClient } from "@hangar/provider-kit";
 import { memoryProvider } from "./index.ts";
 
 const { spec } = resolveSpec({ defaults: { image: "alpine:3.20" } });
@@ -35,5 +35,19 @@ describe("memory provider conformance", () => {
     const stateFile = join(mkdtempSync(join(tmpdir(), "hangar-mem-")), "state.json");
     const bin = join(import.meta.dirname, "bin.ts");
     await expectConformant(cliClient([process.execPath, bin], { env: { ...process.env, HANGAR_MEMORY_STATE: stateFile } }));
+  });
+});
+
+describe("memory provider and the environment contract", () => {
+  // No command runs inside a record, so only what can be checked from outside: refusals and placement.
+  it("refuses what it cannot meet and places the rest, with no region or architecture to offer", async () => {
+    const results = await runContractConformance(inProcessClient(memoryProvider({ readyAfterMs: 50 })), { spec, timeoutMs: 10_000 });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+  });
+
+  it("does the same with a region and an architecture", async () => {
+    const results = await runContractConformance(inProcessClient(memoryProvider({ readyAfterMs: 50, regions: ["eu-de"], arch: ["amd64"] })), { spec, timeoutMs: 10_000 });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+    expect(results.map((r) => r.name)).toContain("creates with what it can meet, and reports where it placed it");
   });
 });

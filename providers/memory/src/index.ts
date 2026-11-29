@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
-import { defineProvider, type Provider } from "@hangar/provider-kit";
+import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
+import { placementFor } from "@hangar/core";
+import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
 
 interface Record_ {
   status: Omit<Status, "state" | "phase"> & { state: State };
   requestId: string;
   /** When the current transition started; the visible state is derived from elapsed time. */
   since: number;
-  target: "ready" | "stopped" | "deleted";
+  target: "ready" | "paused" | "deleted";
   /** Set by `crash`; cleared by the next start or stop. */
   crash?: { state: State; phase?: string; problem: Problem };
 }
@@ -45,6 +46,10 @@ export interface MemoryProviderOptions {
   now?: () => number;
   /** Whether it builds namespace zones (default true); off, it is like a provider with no zone verbs. */
   zones?: boolean;
+  /** The regions it says it places environments in (portable names); none by default. */
+  regions?: string[];
+  /** The architectures it says it runs; none by default, so a spec asking for one is refused. */
+  arch?: Arch[];
 }
 
 /**
@@ -54,7 +59,7 @@ export interface MemoryProviderOptions {
 export interface MemoryTestHooks {
   setLastActiveAt(envId: string, at: string): void;
   /** Take a ready environment down as `problem` would (`degraded`: stay ready with an unhealthy runtime). */
-  crash(envId: string, problem: Problem, options?: { state?: "failed" | "stopped"; degraded?: boolean }): void;
+  crash(envId: string, problem: Problem, options?: { state?: "failed" | "paused"; degraded?: boolean }): void;
 }
 
 export function memoryProvider(options: MemoryProviderOptions = {}): Provider & MemoryTestHooks {
@@ -88,8 +93,8 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       else if (elapsed >= (readyAfter * 2) / 3) [state, phase] = ["bootstrapping", "runtimes"];
       else if (elapsed >= readyAfter / 3) [state, phase] = ["provisioning", "image"];
       else state = "pending";
-    } else if (record.target === "stopped") {
-      state = elapsed >= readyAfter / 3 ? "stopped" : "stopping";
+    } else if (record.target === "paused") {
+      state = elapsed >= readyAfter / 3 ? "paused" : "pausing";
     }
     return { ...record.status, state, ...(phase ? { phase } : {}) };
   };
@@ -101,18 +106,24 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
   };
 
   const supported = [...REQUIRED_FIELDS, "forwardPorts"];
+  const pause: PauseDescriptor[] = [{ level: "stop", default: true, label: "Stop", billing: "none", survives: "disk", resumeSeconds: { typical: 1 }, notes: [] }];
+
+  const capabilities = (): Capabilities => ({
+    provider: { name: "memory", version: "0.1.0" },
+    protocols: ["hangar/1"],
+    supportedFields: supported,
+    connectKinds: ["ws"],
+    maxResources: {},
+    persistentDisk: true,
+    zoneKinds: options.zones === false ? [] : ["namespace"],
+    zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
+    zoneKindInfo: {},
+    pause,
+    placement: { regions: options.regions ?? [], arch: options.arch ?? [], capacity: ["on-demand"] },
+  });
 
   const provider = defineProvider("memory", {
-    capabilities: () => ({
-      provider: { name: "memory", version: "0.1.0" },
-      protocols: ["hangar/1"],
-      supportedFields: supported,
-      connectKinds: ["ws"],
-      maxResources: {},
-      persistentDisk: true,
-      zoneKinds: options.zones === false ? [] : ["namespace"],
-      zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
-    }),
+    capabilities,
     // Zones are records too: a "namespace" named after the zone (or the fixed one), with fake credentials.
     zoneCreate: ({ zoneId, envId, target, size, env }) => {
       const store = load();
@@ -187,27 +198,29 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       const expiresAt = new Date(now() + 3_600_000).toISOString();
       return { kind: "kubeconfig" as const, namespace: zone.handle, expiresAt, kubeconfig: `apiVersion: v1\nkind: Config\n# memory provider: no cluster\ncontexts: [{ name: ${zone.handle}, context: { namespace: ${zone.handle} } }]\n` };
     },
-    create: ({ requestId, owner, spec, specHash, labels, runtimes }) => {
+    create: ({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes }) => {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined && !supported.includes(field)) {
           throw new HangarError("unsupported_field", `memory provider does not support ${field}`, { path: field });
         }
       }
+      refuseUnmet(spec, capabilities());
       const store = load();
-      const existing = Object.entries(store.envs).find(([, r]) => r.requestId === requestId);
+      const existing = Object.entries(store.envs).find(([, r]) => r.requestId === requestId && r.target !== "deleted");
       if (existing) return { envId: existing[0], state: view(existing[1]).state };
-      const envId = `env-${randomUUID().slice(0, 8)}`;
+      if (reuse !== undefined && store.envs[reuse] && store.envs[reuse].target !== "deleted") throw new HangarError("conflict", `environment ${reuse} still exists`);
+      const envId = reuse ?? `env-${randomUUID().slice(0, 8)}`;
       const at = new Date(now()).toISOString();
       store.envs[envId] = {
         requestId,
         since: now(),
         target: "ready",
-        status: { envId, owner, state: "pending", createdAt: at, lastActiveAt: at, specHash, labels, runtimes },
+        status: { envId, owner, state: "pending", createdAt: at, lastActiveAt: at, specHash, labels, runtimes, placement: placementFor(spec, capabilities()) },
       };
       save(store);
       return { envId, state: "pending" };
     },
-    start: ({ envId }) => {
+    resume: ({ envId }) => {
       const store = load();
       const record = get(store, envId);
       const crashed = !!record.crash;
@@ -220,14 +233,15 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       save(store);
       return { state: view(record).state };
     },
-    stop: ({ envId }) => {
+    pause: ({ envId, level }) => {
+      pauseLevel(level, pause, "memory");
       const store = load();
       const record = get(store, envId);
       delete record.crash;
-      if (record.target !== "stopped") {
-        record.target = "stopped";
+      if (record.target !== "paused") {
+        record.target = "paused";
         record.since = now();
-        record.status.state = "stopping";
+        record.status.state = "pausing";
       }
       save(store);
       return { state: view(record).state };

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PlacementCapabilities, UnmetField } from "./placement.ts";
 
 /**
  * The broker's account and provider-management API, used by the web console (and the CLI).
@@ -63,8 +64,18 @@ const ProviderSettings = z.object({
 });
 
 /** POST /v1/providers; PUT /v1/providers/{name} (auth optional on PUT: omitted keeps the stored credential). */
+/**
+ * A name people give a provider or template: never shaped like an id Hangar gives (env-, snap-, z-), so
+ * ids and names never look alike. Names stored before this rule are still read (and kept out of telemetry).
+ */
+export const ChosenName = z
+  .string()
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes")
+  .max(40)
+  .refine((name) => !/^(env|snap|z)-/.test(name), "a name cannot start with env-, snap- or z-: those are Hangar's ids");
+
 export const ProviderInput = ProviderSettings.extend({
-  name: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes").max(40),
+  name: ChosenName,
   kind: ProviderKind,
   description: z.string().max(200).optional(),
   auth: ClusterAuth,
@@ -87,6 +98,8 @@ export const ProviderView = ProviderSettings.extend({
   updatedAt: z.string().optional(),
   environments: z.number().int().default(0),
   lastTest: z.lazy(() => ProviderTestResult).optional(),
+  /** Where it can run environments (regions, architectures), when it answered quickly enough to say. */
+  placement: PlacementCapabilities.optional(),
 });
 export type ProviderView = z.infer<typeof ProviderView>;
 
@@ -111,7 +124,7 @@ export type ProviderTestResult = z.infer<typeof ProviderTestResult>;
  */
 export const TemplateVisibility = z.enum(["private", "public"]);
 export const TemplateInput = z.object({
-  name: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes").max(40),
+  name: ChosenName,
   description: z.string().max(200).optional(),
   /** devcontainer.json text (JSONC allowed); stored verbatim so comments survive. */
   source: z.string().min(2),
@@ -166,8 +179,8 @@ export const SpecPreviewResponse = z.object({
   resolved: z.record(z.string(), z.unknown()).optional(),
   specHash: z.string().optional(),
   error: z.object({ code: z.string(), message: z.string(), path: z.string().optional() }).optional(),
-  /** Fields the chosen provider would refuse (unsupported_field), when `provider` is given. */
-  unsupported: z.array(z.string()).default([]),
+  /** What the chosen provider would refuse (unsupported_field), with its reason, when `provider` is given. */
+  unsupported: z.array(UnmetField).default([]),
   /** What agents will read (present when ok and there is any): the joined text, the operator's part, and placeholder values as the broker knows them. */
   instructions: z.object({ text: z.string(), operator: z.string().optional(), placeholders: z.record(z.string(), z.string()) }).optional(),
   /** The operator's Artifactory defaults per ecosystem, for the builder's Package sources. */

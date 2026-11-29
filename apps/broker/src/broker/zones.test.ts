@@ -168,7 +168,7 @@ describe("zones", () => {
     const soak = (await agent<Zone>("POST", "/v1/environment/zones", ask(2, { reason: "soak test" }))).body;
     const plain = (await agent<Zone>("POST", "/v1/environment/zones", ask(2))).body;
     await agent("POST", `/v1/environment/zones/${soak.zoneId}:touch`, { for: "2h" });
-    await t.alice("POST", `/v1/environments/${envId}:stop`);
+    await t.alice("POST", `/v1/environments/${envId}:pause`);
     await t.broker.reap();
     const state = async (zoneId: string) => (await t.alice<Items<Zone>>("GET", `/v1/environments/${envId}/zones`)).body.items.find((z) => z.zoneId === zoneId)!.state;
     expect(await state(plain.zoneId)).toBe("released");

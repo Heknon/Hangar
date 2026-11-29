@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { addPersonal, addSecrets, withContext } from "./context.ts";
+import { addEnvironmentNames, addPersonal, addSecrets, withContext } from "./context.ts";
+import { createLogger } from "./logger.ts";
 import {
   deriveTelemetryKey,
   ERROR_LIMIT,
@@ -141,6 +142,80 @@ describe("redactSecrets", () => {
 });
 
 describe("scrubText", () => {
+  it("scrubs environment names as exact tokens at any length, and nothing they are only part of", () => {
+    withContext({}, () => {
+      addEnvironmentNames(["ml", "web", "snap-x", "Not A Name"]);
+      expect(scrubText("ml failed; web is paused; devices and web-server and xml stay")).toBe("[name] failed; [name] is paused; devices and web-server and xml stay");
+      // A name that is not a valid one is ignored, not turned into a pattern.
+      expect(scrubText("Not A Name")).toBe("Not A Name");
+    });
+    // Forgotten outside the call.
+    expect(scrubText("ml failed")).toBe("ml failed");
+  });
+
+  it("matches short names in their own case only, finds them after an encoded slash, and leaves a log line's fixed sentence alone", () => {
+    const lines: string[] = [];
+    const logger = createLogger({ service: "hangar-test", write: (line) => lines.push(line) });
+    /** As the broker registers a name: as an environment name, and (four characters or more) as personal. */
+    const register = (names: string[]) => (addEnvironmentNames(names), addPersonal(names));
+    // A short name is matched in its own case only (lowercase): "API error" is not the environment api.
+    withContext({}, () => {
+      register(["api"]);
+      expect(scrubText("API error: the api is down")).toBe("API error: the [name] is down");
+    });
+    // Four characters or more is personal too, which goes in any case.
+    withContext({}, () => {
+      register(["name"]);
+      expect(scrubText("Name too long: name has 3 replicas")).toBe("[name] too long: [name] has 3 replicas");
+    });
+    withContext({}, () => {
+      register(["error", "ml"]);
+      expect(scrubText("Error: error is paused; ML is fine")).toBe("[name]: [name] is paused; ML is fine");
+      // owner/name percent-encoded, as in a path: the name still ends the token.
+      expect(scrubText("GET /v1/environments/alice%2Fml failed")).toBe("GET /v1/environments/alice%2F[name] failed");
+      // A log line's msg is a fixed sentence: its words are never names; its fields are scrubbed.
+      logger.warn("Provider call failed with an error", { error: "error: ml is gone" });
+    });
+    const line = JSON.parse(lines[0]!) as { msg: string; error: string };
+    expect(line.msg).toBe("Provider call failed with an error");
+    expect(line.error).toBe("[name]: [name] is gone");
+  });
+
+  it("scrubs a value added after something was already scrubbed", () => {
+    withContext({}, () => {
+      addPersonal(["first-owner"]);
+      addEnvironmentNames(["web"]);
+      expect(scrubText("first-owner web")).toBe("[name] [name]");
+      // Each kind on its own: either one added must rebuild what the next scrub uses.
+      addPersonal(["second-owner"]);
+      expect(scrubText("second-owner first-owner web")).toBe("[name] [name] [name]");
+      addEnvironmentNames(["db"]);
+      expect(scrubText("db second-owner")).toBe("[name] [name]");
+    });
+  });
+
+  it("keeps ids readable, but scrubs a name that only looks like one when the caller says it is a name", () => {
+    withContext({}, () => {
+      addPersonal(["env-abc123", "snap-9f2e"]);
+      addPersonal(["env-legacy"], { idShaped: true });
+      expect(scrubText("env-abc123 and snap-9f2e on env-legacy")).toBe("env-abc123 and snap-9f2e on [name]");
+    });
+  });
+
+  it("builds its matchers once per change, not once per name added: a call with thousands of names stays fast", () => {
+    withContext({}, () => {
+      const started = performance.now();
+      for (let i = 0; i < 3000; i++) {
+        addEnvironmentNames([`name-${i}`]);
+        addPersonal([`owner-number-${i}`]);
+      }
+      const added = performance.now() - started;
+      expect(scrubText("name-2999 and owner-number-17 and name-1")).toBe("[name] and [name] and [name]");
+      // Loose: rebuilding per name took seconds here; building once takes milliseconds.
+      expect(added).toBeLessThan(500);
+    });
+  });
+
   it("removes every personal-data shape that can appear in an error message", () => {
     const text = [
       `mail ${LEAK_PERSONAL.email}`,
