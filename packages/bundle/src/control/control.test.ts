@@ -100,7 +100,8 @@ describe("the control runtime's front door", () => {
 
   it("refuses a connection without the gateway's assertion, or one for another runtime, environment or issuer", async () => {
     const other = await new SignJWT({ runtime: "control" }).setProtectedHeader({ alg: "ES256", kid: "k1" }).setIssuer("https://evil.test").setAudience(ENV_ID).setSubject("alice").setExpirationTime("5m").sign(key);
-    for (const assertion of ["", "not-a-jwt", await token({ runtime: "echo" }), await token({}, "alice", "env-other"), other]) {
+    const forever = await new SignJWT({ runtime: "control" }).setProtectedHeader({ alg: "ES256", kid: "k1" }).setIssuer(ISSUER).setAudience(ENV_ID).setSubject("alice").sign(key);
+    for (const assertion of ["", "not-a-jwt", await token({ runtime: "echo" }), await token({}, "alice", "env-other"), other, forever, await token({ control: "admin" }), await token({ control: "" })]) {
       const seen = await open({ type: "run", argv: ["echo", "hi"] }, assertion);
       await seen.closed;
       expect(seen.exit).toBeUndefined();

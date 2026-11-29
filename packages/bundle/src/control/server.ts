@@ -74,7 +74,8 @@ export type Verifier = (token: string) => Promise<Caller>;
 export function assertionVerifier(options: { issuer: string; audience: string; jwksUrl?: string | undefined; keys?: JWK[] | undefined }): Verifier {
   const local = options.keys?.length ? createLocalJWKSet({ keys: options.keys }) : undefined;
   const remote = options.jwksUrl ? createRemoteJWKSet(new URL(options.jwksUrl)) : undefined;
-  const check = { issuer: options.issuer, audience: options.audience, algorithms: ["ES256"] };
+  // exp is required: a token without one would never stop working.
+  const check = { issuer: options.issuer, audience: options.audience, algorithms: ["ES256"], requiredClaims: ["exp"] };
   return async (token) => {
     let result;
     try {
@@ -88,7 +89,9 @@ export function assertionVerifier(options: { issuer: string; audience: string; j
     const { payload } = result;
     if (payload.runtime !== CONTROL_RUNTIME) throw new Error("the token is for another runtime");
     if (typeof payload.sub !== "string" || !payload.sub) throw new Error("the token names no user");
-    const scope = payload.control === "run" || payload.control === "context" ? payload.control : undefined;
+    // A scope this runtime does not know is refused, never taken for no scope at all.
+    if (payload.control !== undefined && payload.control !== "run" && payload.control !== "context") throw new Error("the token has a scope this runtime does not know");
+    const scope = payload.control as Caller["scope"];
     return { sub: payload.sub, scope };
   };
 }
