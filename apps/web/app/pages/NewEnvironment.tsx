@@ -118,7 +118,8 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const shownAtField = !!error && isApiError(error) && !!error.path && FIELD_PATHS.has(error.path);
   const bottomError = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (error && !shownAtField) bottomError.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    // Centred: at the bottom edge the sticky Cancel and Create bar would cover it.
+    if (error && !shownAtField) bottomError.current?.scrollIntoView?.({ block: "center" });
   }, [error, shownAtField]);
   const nameCheck = name ? EnvironmentName.safeParse(name) : undefined;
   const issue = nameCheck && !nameCheck.success ? nameCheck.error.issues[0]?.message : undefined;
