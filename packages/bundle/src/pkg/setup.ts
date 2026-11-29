@@ -48,7 +48,7 @@ function writeSystem(ctx: SetupContext, path: string, content: string, mode: num
 /** Move the image's own sources aside so Artifactory is the only one; reversible by renaming back. */
 function disableOthers(ctx: SetupContext, dir: string, keep: string, match: RegExp, extra: string[] = []): string[] {
   const moved: string[] = [];
-  const targets = [...extra.map((path) => sys(ctx, path)), ...(existsSync(sys(ctx, dir)) ? readdirSync(sys(ctx, dir)).filter((name) => match.test(name) && name !== keep).map((name) => join(sys(ctx, dir), name)) : [])];
+  const targets = [...extra.map((path) => sys(ctx, path)), ...(existsSync(sys(ctx, dir)) ? readdirSync(sys(ctx, dir)).sort().filter((name) => match.test(name) && name !== keep).map((name) => join(sys(ctx, dir), name)) : [])];
   for (const path of targets) {
     if (!existsSync(path)) continue;
     renameSync(path, `${path}.hangar-disabled`);

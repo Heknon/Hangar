@@ -415,7 +415,7 @@ export async function buildBundle(options: BuildOptions = {}) {
     symlinkHardlinks(component(name));
     const installed = writeShims(component(name), pkg);
     agentVersions[pkg] = installed;
-    const shims = readdirSync(join(component(name), "bin"));
+    const shims = readdirSync(join(component(name), "bin")).sort();
     record(name, installed, `bin/${shims.includes(COMPONENT_COMMANDS[name]) ? COMPONENT_COMMANDS[name] : shims[0]}`, RANGES[name as keyof typeof RANGES], "bin");
   }
 
