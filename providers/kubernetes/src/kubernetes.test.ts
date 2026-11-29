@@ -76,7 +76,7 @@ describe("manifests", () => {
           name: MAIN,
           image: "registry.internal/python:3.12",
           imagePullPolicy: "IfNotPresent",
-          command: ["/opt/hangar/bin/hangar-init"],
+          command: ["/opt/hangar/bin/hangar", "environment", "boot"],
           env: [
             { name: "LANG", value: "C.UTF-8" },
             { name: "HANGAR_HOME", value: "/opt/hangar" },
@@ -243,7 +243,7 @@ describe("status mapping", () => {
     expect(observe(anchor(), runningPod({ containerStatuses: [{ name: MAIN, state: { waiting: { reason: "CrashLoopBackOff" } }, lastState: { terminated: { exitCode: 3 } } }] }), false)).toEqual({
       state: "failed",
       phase: "init",
-      message: "hangar-init exited 3 (restarting)",
+      message: "hangar environment boot exited 3 (restarting)",
     });
     expect(observe(anchor(), runningPod(), false)).toEqual({ state: "bootstrapping", phase: "init", readBootstrap: true });
     expect(observe(anchor("running", { deletionTimestamp: "2026-01-01T00:00:00Z" }), undefined, true)).toEqual({ state: "deleted" });
@@ -294,7 +294,7 @@ users:
   });
 });
 
-/** Just enough of the kubelet, graceful pod deletion and hangar-init to drive the provider. */
+/** Just enough of the kubelet, graceful pod deletion and hangar environment boot to drive the provider. */
 function simulateCluster(fake: FakeKubeApi, options: { deleteLagMs?: number } = {}) {
   const pods = new Map<string, { uid: string; ticks: number; delivered: string | undefined; cold: boolean; generation: number }>();
   const terminating = new Map<string, number>();

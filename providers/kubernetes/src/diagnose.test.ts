@@ -133,7 +133,7 @@ describe("kubernetes diagnostics", () => {
       logs: { [`${NAME}/hangar-bundle`]: "copied\n", [`${NAME}/${MAIN} (previous)`]: "hangar: waiting\nusing key sk-live-secret\nhangar: cannot write /run/hangar\n" },
       secrets: { "llm-key": "sk-live-secret" },
     });
-    expect(status).toMatchObject({ state: "failed", phase: "crash-loop", message: "hangar-init exited 2 (restarting): hangar: cannot write /run/hangar", problem: { code: "environment_crashed" } });
+    expect(status).toMatchObject({ state: "failed", phase: "crash-loop", message: "hangar environment boot exited 2 (restarting): hangar: cannot write /run/hangar", problem: { code: "environment_crashed" } });
     expect(status.diagnostics!.logs).toEqual([
       { source: `${NAME}/hangar-bundle`, lines: ["copied"] },
       { source: `${NAME}/${MAIN} (previous)`, lines: ["hangar: waiting", "using key [redacted]", "hangar: cannot write /run/hangar"] },

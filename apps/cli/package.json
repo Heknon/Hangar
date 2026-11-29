@@ -13,9 +13,18 @@
     "build": "bun src/build.ts"
   },
   "dependencies": {
-    "@hangar/protocol": "workspace:*",
+    "@electric-sql/pglite": "^0.6.1",
+    "@hangar/broker": "workspace:*",
+    "@hangar/bundle": "workspace:*",
     "@hangar/core": "workspace:*",
+    "@hangar/protocol": "workspace:*",
+    "@hangar/provider-devpod": "workspace:*",
+    "@hangar/provider-docker": "workspace:*",
     "@hangar/provider-kit": "workspace:*",
+    "@hangar/provider-kubernetes": "workspace:*",
+    "@hangar/provider-memory": "workspace:*",
+    "@hangar/provider-ssh": "workspace:*",
+    "@hangar/telemetry": "workspace:*",
     "yaml": "^2.8.1",
     "zod": "^4.1.12"
   },

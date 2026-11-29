@@ -6,41 +6,53 @@ import { dirname, join } from "node:path";
 import { ConnectResponse, HangarError, type SshEndpoint } from "@hangar/protocol";
 import { parse, positionals, splitCommand, splitDashDash } from "../args.ts";
 import type { BrokerClient } from "../broker.ts";
-import { UsageError, type Ctx } from "../io.ts";
+import { json, next, UsageError, type Ctx } from "../io.ts";
+import { clientFor, environments } from "../api.ts";
+import type { Command } from "../registry.ts";
+import { envArg } from "./common.ts";
 import { openSession, quoteWord, selfCommand, writeOut } from "./control.ts";
-import { sshArgs, writeSshFiles } from "./env.ts";
+import { sshArgs, writeSshFiles } from "./ssh-endpoint.ts";
 
 /** The sshd runtime's port inside every environment. */
 export const SSHD_PORT = 2222;
 
-export const sshUsage = `usage: hangar ssh <env> [--port <n>] [-- <ssh arguments…>]
-       hangar ssh setup <env> [--key <public key>] [--config <file>]
+export const sshUsage = `usage: hangar ssh [<env>] [--port <n>] [-- <ssh arguments…>]
+       hangar ssh setup [<env>] [--key <public key>] [--config <file>] [--json]
 
-SSH into the environment's sshd through Hangar's gateway, so nothing else needs to be reachable. A
-provider that gives an ssh address of its own is used directly when this machine can reach it.
+SSH into the environment's sshd through Hangar's gateway, so nothing else
+needs to be reachable. A provider's own ssh address is used directly when this
+machine can reach it.
 
-  setup              add a Host entry for <env> to ~/.ssh/config, for ssh, scp, VS Code and Cursor
-                     Remote-SSH, and install your public key in the environment
-  --key <file>       the public key to install (default ~/.ssh/id_ed25519.pub, id_ecdsa.pub or id_rsa.pub)
-  --config <file>    the ssh config file to write (default ~/.ssh/config)
-  --port <n>         the sshd port inside the environment (default ${SSHD_PORT}, the sshd runtime's)
+  setup            add a Host entry for <env> to ~/.ssh/config, for ssh, scp,
+                   VS Code and Cursor Remote-SSH, and install your public key
+                   in the environment
+  --key <file>     the public key to install (default ~/.ssh/id_ed25519.pub,
+                   id_ecdsa.pub or id_rsa.pub)
+  --config <file>  the ssh config file to write (default ~/.ssh/config)
+  --port <n>       the sshd port inside it (default ${SSHD_PORT}, the sshd runtime's)
 
 The environment needs an sshd: the sshd runtime, or one of its own on --port.
 `;
 
-export async function ssh(argv: string[], ctx: Ctx, client: BrokerClient): Promise<number> {
+export async function ssh(argv: string[], ctx: Ctx): Promise<number> {
+  const client = clientFor(ctx);
   const { before, after } = splitDashDash(argv);
-  const { values, positionals: rest } = parse(before, { stdio: { type: "boolean" }, port: { type: "string" }, key: { type: "string" }, config: { type: "string" } }, sshUsage);
+  const { values, positionals: rest } = parse(before, { stdio: { type: "boolean" }, port: { type: "string" }, key: { type: "string" }, config: { type: "string" }, json: { type: "boolean" } }, sshUsage);
   const port = values.port === undefined ? SSHD_PORT : Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new UsageError(`--port takes a port number, not ${values.port}`, sshUsage);
   if (rest[0] === "setup") {
-    const [, env] = positionals(rest, ["setup", "env"], sshUsage);
-    return setup(env!, ctx, client, { port, ...(values.key ? { key: values.key } : {}), ...(values.config ? { config: values.config } : {}) });
+    const [, given] = positionals(rest, ["setup", "env"], sshUsage, 1);
+    const env = await envArg(ctx, given, sshUsage, environments(client));
+    return setup(env, ctx, client, { port, ...(values.key ? { key: values.key } : {}), ...(values.config ? { config: values.config } : {}) });
   }
-  const [env] = positionals(rest, ["env"], sshUsage);
-  if (values.stdio) return stdio(env!, port, client);
-  return interactive(env!, ctx, client, port, after ?? []);
+  if (values.json) throw new UsageError("only hangar ssh setup has JSON output; hangar ssh is a session", sshUsage);
+  const [given] = positionals(rest, ["env"], sshUsage, 1);
+  const env = await envArg(ctx, given, sshUsage, environments(client));
+  if (values.stdio) return stdio(env, port, client);
+  return interactive(env, ctx, client, port, after ?? []);
 }
+
+export const sshCommand: Command = { path: ["ssh"], args: "[<env>]", section: "Work inside", summary: "SSH through the gateway; ssh setup <env> for VS Code and Cursor", usage: sshUsage, run: ssh };
 
 /**
  * The ProxyCommand: ssh's bytes on stdin and stdout, carried by the control runtime's tcp channel to sshd
@@ -175,8 +187,8 @@ async function hostFor(client: BrokerClient, found: { envId: string; name: strin
 }
 
 function proxyFor(client: BrokerClient, envId: string, port: number): string[] {
-  const server = client.server.name;
-  return [...selfCommand(), ...(server && server !== "env" ? ["--server", server] : []), "ssh", envId, "--stdio", ...(port === SSHD_PORT ? [] : ["--port", String(port)])];
+  const instance = client.instance.name;
+  return [...selfCommand(), ...(instance && instance !== "env" ? ["--instance", instance] : []), "ssh", envId, "--stdio", ...(port === SSHD_PORT ? [] : ["--port", String(port)])];
 }
 
 async function setup(env: string, ctx: Ctx, client: BrokerClient, options: { port: number; key?: string; config?: string }): Promise<number> {
@@ -189,8 +201,12 @@ async function setup(env: string, ctx: Ctx, client: BrokerClient, options: { por
   const config = options.config ?? join(home, ".ssh", "config");
   const identity = keyFile.replace(/\.pub$/, "");
   writeHostBlock(config, envId, hostBlock({ host, envId, user, identity, proxy: proxyFor(client, envId, options.port) }));
+  if (ctx.json) {
+    ctx.out(json({ host: alias(host), envId, user, identity, config }));
+    return 0;
+  }
   ctx.out(`added ${alias(host)} to ${config}, logging in as ${user} with ${identity}\n`);
-  ctx.out(`next: ssh ${alias(host)}, or in VS Code or Cursor: Remote-SSH: Connect to Host… > ${alias(host)}\n`);
+  ctx.out(next(`ssh ${alias(host)}, or in VS Code or Cursor: Remote-SSH: Connect to Host… > ${alias(host)}`));
   return 0;
 }
 

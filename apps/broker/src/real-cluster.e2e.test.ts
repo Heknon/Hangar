@@ -8,7 +8,7 @@ import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.
 /**
  * Everything together on a real cluster: the broker, the kubernetes provider as a namespace-only admin,
  * and the real bundle in the pods. Snapshots on stop and resume after delete; zones driven from inside an
- * environment with hangar-zone. Needs a cluster whose pods reach this machine at HANGAR_E2E_NODE_IP:
+ * environment with hangar zone. Needs a cluster whose pods reach this machine at HANGAR_E2E_NODE_IP:
  *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_E2E_NODE_IP=192.0.2.2 HANGAR_K8S_REAL_FIXED_NAMESPACE=team-perf \
  *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/real-cluster.e2e.test.ts
  * HANGAR_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
@@ -87,7 +87,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
     expect((await sh(env.envId, "mkdir -p ~/notes && echo 'remember the cache key' > ~/notes/todo.txt && cat ~/notes/todo.txt")).stdout.trim()).toBe("remember the cache key");
 
     // The agent, from inside the environment: a zone, an app deployed through Hangar, reached from the environment.
-    const zone = JSON.parse((await sh(env.envId, "/opt/hangar/bin/hangar-zone request --cpus 1 --memory 512mb --namespace " + fixed + " --reason 'e2e load test'")).stdout) as Zone;
+    const zone = JSON.parse((await sh(env.envId, "/opt/hangar/bin/hangar zone request --cpus 1 --memory 512mb --namespace " + fixed + " --reason 'e2e load test'")).stdout) as Zone;
     expect(zone).toMatchObject({ state: "ready", kind: "namespace", handle: fixed });
     const manifest = `apiVersion: apps/v1
 kind: Deployment
@@ -104,10 +104,10 @@ kind: Service
 metadata: { name: web }
 spec: { selector: { app: web }, ports: [{ port: 8080 }] }
 `;
-    const deployed = await sh(env.envId, `cat <<'EOF' | /opt/hangar/bin/hangar-zone deploy ${zone.zoneId} site -f -\n${manifest}EOF`);
+    const deployed = await sh(env.envId, `cat <<'EOF' | /opt/hangar/bin/hangar zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
     expect(deployed.exitCode).toBe(0);
     await until("the app ready", async () => {
-      const apps = JSON.parse((await sh(env.envId, `/opt/hangar/bin/hangar-zone apps ${zone.zoneId}`)).stdout) as { state: string }[];
+      const apps = JSON.parse((await sh(env.envId, `/opt/hangar/bin/hangar zone apps ${zone.zoneId}`)).stdout) as { state: string }[];
       return apps[0]?.state === "ready" ? true : undefined;
     });
     const reached = await until("the environment reaching the zone's service", async () => {

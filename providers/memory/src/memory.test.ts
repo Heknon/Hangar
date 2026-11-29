@@ -33,8 +33,8 @@ describe("memory provider conformance", () => {
 
   it("passes over the CLI stdio contract", async () => {
     const stateFile = join(mkdtempSync(join(tmpdir(), "hangar-mem-")), "state.json");
-    const bin = join(import.meta.dirname, "bin.ts");
-    await expectConformant(cliClient([process.execPath, bin], { env: { ...process.env, HANGAR_MEMORY_STATE: stateFile } }));
+    const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
+    await expectConformant(cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...process.env, HANGAR_MEMORY_STATE: stateFile } }));
   });
 });
 

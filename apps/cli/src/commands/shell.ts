@@ -1,15 +1,18 @@
 import { HangarError, type ControlExit } from "@hangar/protocol";
 import type { ControlConnection } from "@hangar/core";
 import { parse, positionals } from "../args.ts";
-import type { BrokerClient } from "../broker.ts";
+import { clientFor, environments } from "../api.ts";
+import type { Command } from "../registry.ts";
+import { envArg } from "./common.ts";
 import { UsageError, type Ctx } from "../io.ts";
 import { openSession } from "./control.ts";
 
-export const shellUsage = `usage: hangar shell <env>
+export const shellUsage = `usage: hangar shell [<env>]
 
-Open a login shell in the environment, as its user, in the workspace. Job control and Ctrl-C work as
-in a local terminal. If the connection drops (a laptop sleeps, a network changes), it reconnects on
-its own to the same shell and shows what you missed, for up to 10 minutes. Leave with exit or Ctrl-D.
+Open a login shell in the environment, as its user, in the workspace. Job
+control and Ctrl-C work as in a local terminal. If the connection drops (a
+laptop sleeps, a network changes), it reconnects to the same shell on its own
+and shows what you missed, for up to 10 minutes. Leave with exit or Ctrl-D.
 
 To run one command without a terminal: hangar run <env> -- <command…>
 `;
@@ -35,9 +38,12 @@ export function coalesce(write: (total: number) => void, quietMs = 500) {
   };
 }
 
-export async function shell(argv: string[], ctx: Ctx, client: BrokerClient): Promise<number> {
-  const { positionals: rest } = parse(argv, {}, shellUsage);
-  const [env] = positionals(rest, ["env"], shellUsage);
+export async function shell(argv: string[], ctx: Ctx): Promise<number> {
+  const client = clientFor(ctx);
+  const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, shellUsage);
+  if (values.json) throw new UsageError("hangar shell is a terminal session and has no JSON output; for a script, use hangar run <env> --json -- <command…>", shellUsage);
+  const [given] = positionals(rest, ["env"], shellUsage, 1);
+  const env = await envArg(ctx, given, shellUsage, environments(client));
   const stdin = process.stdin;
   const stdout = process.stdout;
   if (!stdin.isTTY || !stdout.isTTY) throw new UsageError(`hangar shell needs a terminal; to run one command, use hangar run ${env} -- <command…>`, shellUsage);
@@ -130,3 +136,5 @@ export async function shell(argv: string[], ctx: Ctx, client: BrokerClient): Pro
     stdin.pause();
   }
 }
+
+export const shellCommand: Command = { path: ["shell"], args: "[<env>]", section: "Work inside", summary: "a login shell in the environment; reconnects on its own", usage: shellUsage, run: shell };

@@ -122,7 +122,7 @@ describe("devpod provider with a fake devpod CLI", () => {
     const fake = fakeEnv();
     const configFile = join(fake.dir, "devpod-provider.json");
     writeFileSync(configFile, JSON.stringify(fake.config));
-    const client = cliClient([process.execPath, join(import.meta.dirname, "bin.ts"), "--config", configFile], { env: { ...process.env, ...fake.env } });
+    const client = cliClient([process.execPath, join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts"), "provider", "serve", "devpod", "--config", configFile], { env: { ...process.env, ...fake.env } });
     const results = await runConformance(client, { spec, runtimes: [{ name: "t3-server" }], timeoutMs: 15_000 });
     expect(results.filter((r) => !r.ok)).toEqual([]);
   });

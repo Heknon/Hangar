@@ -248,10 +248,10 @@ function commandsFor(ecosystem: Ecosystem, ctx: FindContext, repo: string, isDef
   const os = ctx.config.osPackages;
   const osNote = os.state === "allowed" ? undefined : `OS packages ${os.reason}`;
   const withNote = (commands: Commands): Commands => (osNote ? { ...commands, note: commands.note ? `${commands.note}. ${osNote}` : osNote } : commands);
-  /** From another repository: hangar-pkg adds it for this one install, limited to the packages named. */
+  /** From another repository: hangar package adds it for this one install, limited to the packages named. */
   const osExtra = (spec: string): Commands =>
     os.state === "allowed"
-      ? { commands: [`${os.sudo}hangar-pkg install ${ecosystem} ${spec} --repo ${repo}`], note: `${repo} is not this environment's ${ecosystem} source (${ctx.osDefault ?? "none"}); hangar-pkg adds it for this install only, for ${spec} alone` }
+      ? { commands: [`${os.sudo}hangar package install ${ecosystem} ${spec} --repo ${repo}`], note: `${repo} is not this environment's ${ecosystem} source (${ctx.osDefault ?? "none"}); hangar package adds it for this install only, for ${spec} alone` }
       : { commands: [], note: `${repo} is not this environment's ${ecosystem} source (${ctx.osDefault ?? "none"}), and OS packages ${os.reason}` };
   switch (ecosystem) {
     case "pypi": {

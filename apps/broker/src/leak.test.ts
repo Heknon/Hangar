@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
@@ -22,7 +22,8 @@ import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates 
  * gateway and a provider log, trace, count or answer: request headers, paths and bodies, stored
  * credentials and the secrets a template resolves, a provider's errors and logs, a sign-in backend's
  * error, a database error, a repo read, background passes (reaper, recovery restarting an environment
- * whose start fails), gateway tokens, and a broker restart. The gateway and the provider are processes
+ * whose start fails), gateway tokens, a broker restart, and `hangar server start --local` run as the person
+ * (their user name the instance's user, their home in its data path). The gateway and the provider are processes
  * of their own, so each has only its own redactor state. Spans are exported the production way, in
  * batches after the calls that made them. Nothing may come out of logs, spans or metrics in any form
  * (as written, in another case, URL-encoded, JSON-escaped, or in part); no secret may come out of an
@@ -75,6 +76,16 @@ const NAMES = {
   rvShortCwd: "rvq",
   /** A paused environment its provider runs anyway: recovery's repair fails, with no request in flight. */
   drifted: "quartz-drift-pond",
+  /** An environment asked for on hangar server start --local. */
+  local: "quiet-larch-local",
+  /** A private image: its organisation and its name, at a registry policy allows. */
+  privateOrg: "analytical-lab",
+  privateImage: "private-larch-image",
+  hubOrg: "quarry-works",
+  hubRepo: "secret-ledger-svc",
+  portRegistry: "myregbox",
+  singleImage: "private-orchid-app",
+  digest: "c".repeat(64),
 } as const;
 const generated: Record<string, string> = {};
 /** Ids the control runtime gave (a shell's session): never telemetry. */
@@ -100,6 +111,11 @@ let tracing: MemoryTracing;
 let collector: Awaited<ReturnType<typeof otlpCollector>>;
 let broker: RunningBroker;
 let gateway: ChildProcess | undefined;
+/** hangar server start --local, and its stderr: JSON log lines, and the lines it prints for the person. */
+let local: ChildProcess | undefined;
+const localLines: string[] = [];
+let localToken = "";
+const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 let gatewayUrl = "";
 let control: ControlServer | undefined;
 /** The control runtime's own log: it stays inside the environment, and still says nothing of what people run. */
@@ -180,6 +196,8 @@ function call(name: string, method: string, path: string, body?: unknown, header
 const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { hangar: { secrets: ["motd"] } } } }]]);
 const policy = testPolicy({ running: 20, total: 30 });
 policy.secrets.motd = { from: "user:motd", allow: ["*"] };
+// The image shapes the leak cases use: a Docker Hub repository, a registry with a port, single names.
+policy.images.allow.push(`${NAMES.hubOrg}/**`, `${NAMES.portRegistry}:5999/**`, `${NAMES.singleImage}*`);
 // Snapshots on, so environments can be archived (the store itself is unreachable).
 policy.snapshots.enabled = true;
 /** The broker's clock runs ahead by this much: an archive's wait for its snapshot can run out. */
@@ -273,6 +291,18 @@ beforeAll(async () => {
   await call("template-create", "POST", "/v1/templates", { name: environmentName, description: `${email} ${homePath}`, spec: { image: `registry.internal/${username}/img:1` } });
   await call("create-from-repo", "POST", "/v1/environments", { repo: { url: repoUrl } });
   await call("provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes", owner: displayName } });
+  // A create on a private image, failing at the provider with an error that names it.
+  await call("private-image-fails", "POST", "/v1/environments", { template: "default", spec: { image: `registry.internal/${NAMES.privateOrg}/${NAMES.privateImage}:1.2` }, labels: { fail: "yes" } });
+  // Every shape Docker prints a reference in, each failing at the provider with the daemon's own words: an
+  // untagged Docker Hub repository, a registry with a port and no dot, a single name with a tag and a digest.
+  for (const [name, image] of [
+    ["pull-hub-untagged", `${NAMES.hubOrg}/${NAMES.hubRepo}`],
+    ["pull-port-registry", `${NAMES.portRegistry}:5999/${NAMES.privateOrg}/img:1`],
+    ["pull-single-tagged", `${NAMES.singleImage}:1.2`],
+    ["pull-single-digest", `${NAMES.singleImage}@sha256:${NAMES.digest}`],
+  ] as const) {
+    await call(name, "POST", "/v1/environments", { template: "default", spec: { image }, labels: { fail: "pull" } });
+  }
   await call("bad-json", "POST", "/v1/me/tokens", undefined, { "content-type": "application/json" });
   await call("login", "POST", "/v1/auth/login", { username, password: LEAK_SECRETS.secretValue });
   await call("wrong-token", "GET", "/v1/me", undefined, { authorization: `Bearer ${LEAK_SECRETS.personalToken}` });
@@ -400,7 +430,7 @@ beforeAll(async () => {
   const port = gatewayPort;
   const config = join(dir, "gateway.yaml");
   writeFileSync(config, JSON.stringify({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } }));
-  gateway = spawn(process.execPath, [join(ROOT, "apps/broker/src/bin.ts"), "gateway", "--config", config], { env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url }, stdio: ["ignore", "ignore", "pipe"] });
+  gateway = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "gateway", "start", "--config", config], { env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url }, stdio: ["ignore", "ignore", "pipe"] });
   gateway.stderr!.on("data", (chunk: Buffer) => gatewayLines.push(...String(chunk).split("\n").filter(Boolean)));
   gatewayUrl = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100 && !(await fetch(`${gatewayUrl}/healthz`).then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
@@ -467,13 +497,41 @@ beforeAll(async () => {
   });
   gateway.kill("SIGTERM");
   await new Promise((resolve) => gateway!.once("exit", resolve));
+
+  // `hangar server start --local`, as its own process: the person's user name is the instance's user, and
+  // their home is in the data directory's path. It needs Docker (it refuses to start without).
+  if (dockerOk) {
+    const localPort = await freePort();
+    const cliConfig = join(dir, "local-cli.json");
+    local = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--local", "--port", String(localPort), "--data", join(dir, homePath), "--bundle", join(ROOT, "providers/docker/test/fixture-bundle")], {
+      env: { ...process.env, USER: username, LOGNAME: username, HANGAR_CONFIG: cliConfig, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    local.stderr!.on("data", (chunk: Buffer) => localLines.push(...String(chunk).split("\n").filter(Boolean)));
+    const localUrl = `http://127.0.0.1:${localPort}`;
+    for (let i = 0; i < 300 && !(await fetch(`${localUrl}/healthz`).then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+    const instances = (JSON.parse(readFileSync(cliConfig, "utf8")) as { instances: Record<string, { url: string; token: string }> }).instances;
+    localToken = Object.values(instances).find((entry) => entry.url === localUrl)!.token;
+    const headers = { authorization: `Bearer ${localToken}`, "user-agent": userAgent, "x-forwarded-for": ipv4, "content-type": "application/json" };
+    for (const [name, method, path, body] of [
+      ["local-me", "GET", "/v1/me", undefined],
+      ["local-not-found", "GET", `/v1/environments/${NAMES.local}`, undefined],
+      ["local-template-missing", "POST", "/v1/environments", { name: NAMES.local, template: environmentName }],
+    ] as const) {
+      const response = await fetch(`${localUrl}${path}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) });
+      responses[name] = `${response.status} ${await response.text()}`;
+    }
+    local.kill("SIGTERM");
+    await new Promise((resolve) => local!.once("exit", resolve));
+  }
   await tracing.flush();
-}, 120_000);
+}, 180_000);
 
 afterAll(async () => {
   await kube?.close();
   await control?.stop();
   gateway?.kill("SIGKILL");
+  local?.kill("SIGKILL");
   await broker?.close();
   await tracing?.shutdown();
   await collector?.close();
@@ -484,6 +542,8 @@ describe("leak test: secrets and personal data", () => {
   it("exercised every path (so a clean result means something)", async () => {
     expect(Object.keys(responses).length).toBeGreaterThanOrEqual(16);
     expect(responses["provider-error"]).toMatch(/^503/);
+    expect(responses["private-image-fails"]).toMatch(/^503/);
+    for (const name of ["pull-hub-untagged", "pull-port-registry", "pull-single-tagged", "pull-single-digest"]) expect(responses[name], name).toMatch(/^503 .*pull access denied for/);
     expect(responses["user-cluster"]).toMatch(/^201/);
     expect(responses["user-cluster-create"]).toMatch(/^5\d\d/);
     expect(brokerLogger.text()).toMatch(/kubernetes 500 on [A-Z]+ \/api\/v1\/namespaces\/\[name\]\//);
@@ -545,6 +605,14 @@ describe("leak test: secrets and personal data", () => {
     expect(sessions.shell!.output).toContain(`${NAMES.shellWord} ${email}`);
     expect(sessions.shell!.session).toMatch(/^[A-Za-z0-9_-]{16,}$/);
     expect(sessions.tcp!.output).toBe(`${NAMES.tcpWord} ${email} ${ipv4}`);
+    if (dockerOk) {
+      // The local server ran as the person, with their home in its data path, and answered as them.
+      expect(localLines.filter((line) => !line.startsWith("{")).join("\n")).toContain(homePath);
+      expect(localLines.some((line) => line.startsWith("{") && line.includes("Listening"))).toBe(true);
+      expect(responses["local-me"]).toMatch(new RegExp(`^200 .*"id":"${username}"`));
+      expect(responses["local-not-found"]).toMatch(/^404/);
+      expect(responses["local-template-missing"]).toMatch(/^400 .*does not exist/);
+    }
   });
 
   it("lets no secret or personal data out of any log, span or metric, and no secret out of an API response", async () => {
@@ -556,8 +624,10 @@ describe("leak test: secrets and personal data", () => {
       "exported spans (provider, gateway)": collector.bodies.map((entry) => entry.body).join("\n"),
       "broker metrics": metricsText,
       "control runtime log": controlLines.join("\n"),
+      // Its JSON lines are telemetry; the lines it prints for the person (the data path) are not.
+      "local server logs": localLines.filter((line) => line.startsWith("{")).join("\n"),
     };
-    expect(leakReport(telemetry, responses, { ...NAMES, ...generated, ...controlIds })).toEqual({});
+    expect(leakReport(telemetry, responses, { ...NAMES, ...generated, ...controlIds, ...(localToken ? { localToken } : {}) })).toEqual({});
     for (const [name, text] of Object.entries(telemetry)) expect(text, name).not.toContain(CLIENT_IP);
   });
 

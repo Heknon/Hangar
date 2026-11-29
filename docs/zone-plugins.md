@@ -18,7 +18,7 @@ Sahara.
 | Decides: the template's ceiling, policy's quota and budget, approvals | Builds what was decided |
 | Keeps the record of every zone, its owner, reason and lifetime | Keeps nothing; the backend is the record |
 | Releases zones when their environment goes, goes idle, or misses its checkpoint | Gives a zone back when asked, every time |
-| Hands credentials to the agent (`hangar-zone connect`) | Says what reaches the zone |
+| Hands credentials to the agent (`hangar zone connect`) | Says what reaches the zone |
 | Follows a zone that is still provisioning | Says how it is doing |
 
 So the plugin is small. It answers four verbs, all keyed by Hangar's zone id:
@@ -57,7 +57,7 @@ export const plugin = defineZoneProvider({
 ```
 
 - **Kind names** are lowercase letters, digits and dashes. Agents ask for them by name
-  (`hangar-zone request --kind android-device`), templates and policy rules list them.
+  (`hangar zone request --kind android-device`), templates and policy rules list them.
 - **Units** are what a size counts besides CPU and memory. An agent asks for
   `--unit devices=2`; templates cap units (`max: { units: { devices: 3 } }`), policy targets grant some
   without asking (`quota: { units: { devices: 1 } }`) and rules budget them across their zones. Hangar
@@ -70,7 +70,7 @@ and refuses the environment verbs (it builds zones, not environments).
 
 ## Credentials
 
-Return `{ kind: "env", env, files, message }`. In the environment, `hangar-zone connect <zone>` writes each
+Return `{ kind: "env", env, files, message }`. In the environment, `hangar zone connect <zone>` writes each
 file under the zone's directory (`~/.hangar/zones/<zone>/` by default, owner-only), writes `env.sh` with the
 variables, and prints how to use them. `${dir}` in a file or a value is that directory, so a file can
 point at another:
@@ -89,7 +89,7 @@ return {
 ```
 
 Make credentials the agent's own and short-lived where the backend allows: a key made for the lease, a
-token that expires. `hangar-zone connect` again fetches fresh ones.
+token that expires. `hangar zone connect` again fetches fresh ones.
 
 ## Keep no state
 
@@ -156,7 +156,7 @@ zones:
 
 `provider` on a target picks who builds those kinds when more than one provider could; without it, the
 environment's own provider is asked first, then the zone providers in order. An agent sees what it may
-ask for with `hangar-zone kinds`.
+ask for with `hangar zone kinds`.
 
 A target without `kinds` covers every kind, so a rule written before plugins (a `dynamic` target with a
 CPU quota) also covers device zones. List `kinds` on each target once several are offered.
@@ -164,14 +164,14 @@ CPU quota) also covers device zones. List `kinds` on each target once several ar
 ## From the agent's side
 
 ```sh
-hangar-zone kinds
-hangar-zone request --kind android-device --unit devices=2 --option android=14 \
+hangar zone kinds
+hangar zone request --kind android-device --unit devices=2 --option android=14 \
   --reason "run the checkout UI tests on two phones"
-hangar-zone wait z-1a2b3c                 # provisioning → ready
-. "$(hangar-zone connect z-1a2b3c | jq -r .dir)/env.sh"
+hangar zone wait z-1a2b3c                 # provisioning → ready
+. "$(hangar zone connect z-1a2b3c | jq -r .dir)/env.sh"
 for d in $ADB_DEVICES; do adb connect "$d"; done
 ./gradlew connectedAndroidTest
-hangar-zone release z-1a2b3c              # the devices go back to the lab
+hangar zone release z-1a2b3c              # the devices go back to the lab
 ```
 
 The console shows the zone on its environment with what it is, its units and options, and where it came

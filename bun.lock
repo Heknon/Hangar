@@ -15,9 +15,6 @@
     "apps/broker": {
       "name": "@hangar/broker",
       "version": "0.1.0",
-      "bin": {
-        "hangar-broker": "./src/bin.ts",
-      },
       "dependencies": {
         "@hangar/core": "workspace:*",
         "@hangar/protocol": "workspace:*",
@@ -46,9 +43,18 @@
         "hangar": "./src/bin.ts",
       },
       "dependencies": {
+        "@electric-sql/pglite": "^0.6.1",
+        "@hangar/broker": "workspace:*",
+        "@hangar/bundle": "workspace:*",
         "@hangar/core": "workspace:*",
         "@hangar/protocol": "workspace:*",
+        "@hangar/provider-devpod": "workspace:*",
+        "@hangar/provider-docker": "workspace:*",
         "@hangar/provider-kit": "workspace:*",
+        "@hangar/provider-kubernetes": "workspace:*",
+        "@hangar/provider-memory": "workspace:*",
+        "@hangar/provider-ssh": "workspace:*",
+        "@hangar/telemetry": "workspace:*",
         "yaml": "^2.8.1",
         "zod": "^4.1.12",
       },
@@ -145,9 +151,6 @@
     "providers/devpod": {
       "name": "@hangar/provider-devpod",
       "version": "0.1.0",
-      "bin": {
-        "hangar-provider-devpod": "./src/bin.ts",
-      },
       "dependencies": {
         "@hangar/core": "workspace:*",
         "@hangar/protocol": "workspace:*",
@@ -159,9 +162,6 @@
     "providers/docker": {
       "name": "@hangar/provider-docker",
       "version": "0.1.0",
-      "bin": {
-        "hangar-provider-docker": "./src/bin.ts",
-      },
       "dependencies": {
         "@hangar/core": "workspace:*",
         "@hangar/protocol": "workspace:*",
@@ -174,9 +174,6 @@
     "providers/kubernetes": {
       "name": "@hangar/provider-kubernetes",
       "version": "0.1.0",
-      "bin": {
-        "hangar-provider-kubernetes": "./src/bin.ts",
-      },
       "dependencies": {
         "@hangar/core": "workspace:*",
         "@hangar/protocol": "workspace:*",
@@ -189,9 +186,6 @@
     "providers/memory": {
       "name": "@hangar/provider-memory",
       "version": "0.1.0",
-      "bin": {
-        "hangar-provider-memory": "./src/bin.ts",
-      },
       "dependencies": {
         "@hangar/core": "workspace:*",
         "@hangar/protocol": "workspace:*",
@@ -201,9 +195,6 @@
     "providers/ssh": {
       "name": "@hangar/provider-ssh",
       "version": "0.1.0",
-      "bin": {
-        "hangar-provider-ssh": "./src/bin.ts",
-      },
       "dependencies": {
         "@hangar/core": "workspace:*",
         "@hangar/protocol": "workspace:*",

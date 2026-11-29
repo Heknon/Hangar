@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { addEnvironmentNames, addPersonal, addSecrets, withContext } from "./context.ts";
+import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, withContext } from "./context.ts";
 import { createLogger } from "./logger.ts";
 import {
   deriveTelemetryKey,
@@ -237,6 +237,31 @@ describe("scrubText", () => {
     expect(scrubText("cloning https://git.example.org/adas-lab/engine.git failed")).toBe("cloning https://git.example.org/[path] failed");
     expect(scrubText("provider http://10.0.0.5:8080 is unreachable")).toBe(`provider http://ip:${hashIp("10.0.0.5")}:8080 is unreachable`);
     expect(scrubText("host example.com:8080 refused")).toBe("host example.com:8080 refused");
+  });
+
+  it("scrubs the call's own image references exactly, in every shape a daemon prints, and leaves other text alone", () => {
+    const digest = `sha256:${"b".repeat(64)}`;
+    withContext({}, () => {
+      addImageReferences(["registry.invalid/analytical-lab/private-larch:1", "myreg:5999/analytical-lab/img:1", "private-larch-app:1.2", `private-larch-app@${digest}`, "acme-org/secret-service", "mirror.gcr.io/library/debian:bookworm-slim"]);
+      for (const text of [
+        "pulling registry.invalid/analytical-lab/private-larch:1 failed",
+        "pull access denied for acme-org/secret-service, repository does not exist",
+        "Error response from daemon: Get https://myreg:5999/v2/: manifest for myreg:5999/analytical-lab/img:1 not found",
+        "manifest for private-larch-app:1.2 not found",
+        `pulling private-larch-app@${digest}`,
+      ]) {
+        const out = scrubText(text);
+        expect(findLeaks(out, { a: "analytical-lab", b: "private-larch", c: "acme-org", d: "secret-service", e: "myreg", f: "b".repeat(64) }), `${text} -> ${out}`).toEqual([]);
+      }
+      // A public image is no one's: its parts stay, so "debian" in other text does too.
+      expect(scrubText("apt uses debian-bookworm")).toBe("apt uses debian-bookworm");
+      // Nothing is guessed from a shape: paths, host:port pairs and runtime refs survive unchanged.
+      for (const ordinary of ["at src/foo.ts:12:3", "dial client/server:8080 refused", "runtimes/agents:claude ready", "GET /v1/environments/{id} at node 22.18.0 and/or later"]) {
+        expect(scrubText(ordinary)).toBe(ordinary);
+      }
+    });
+    // Outside the call, nothing is registered.
+    expect(scrubText("pull access denied for acme-org/secret-service")).toBe("pull access denied for acme-org/secret-service");
   });
 
   it("replaces home directories and addresses, but not times or versions", () => {

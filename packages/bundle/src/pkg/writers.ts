@@ -151,7 +151,7 @@ export function mavenSettings(url: string, repo: string, credentials: PkgCredent
   const server = (id: string) => `    <server>\n      <id>${id}</id>\n      <username>${xml(credentials!.username ?? "token")}</username>\n      <password>${xml(credentials!.token)}</password>\n    </server>`;
   const servers = credentials ? `\n  <servers>\n${server("hangar")}\n${server(MAVEN_EXTRA)}\n  </servers>` : "";
   return `<?xml version="1.0" encoding="UTF-8"?>
-<!-- Written by hangar-pkg: every Maven repository but ${MAVEN_EXTRA} is mirrored by Artifactory's ${xml(repo)}. -->
+<!-- Written by hangar package: every Maven repository but ${MAVEN_EXTRA} is mirrored by Artifactory's ${xml(repo)}. -->
 <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">${servers}
   <mirrors>
     <mirror>
@@ -184,7 +184,7 @@ export function mavenOverrides(userSettings: string): string[] {
 
 /** deb822 source for the Artifactory Debian repository, signed by the operator's key or the system keyring. */
 export function aptSources(url: string, repo: string, suite: string, components: readonly string[], signedBy: string | undefined, comment = "the only apt source; the image's own are moved aside (*.hangar-disabled)"): string {
-  return `# Written by hangar-pkg: ${comment}.
+  return `# Written by hangar package: ${comment}.
 Types: deb
 URIs: ${url}/${repo}
 Suites: ${suite}
@@ -198,8 +198,8 @@ export function aptAuth(host: string, credentials: PkgCredentials | undefined): 
 
 export function yumRepo(url: string, repo: string, credentials: PkgCredentials | undefined, gpgKey: string | undefined, cacert: string | undefined, extra?: { id: string; includepkgs: readonly string[] }): string {
   const header = extra
-    ? `# Written by hangar-pkg install for one install, then removed: only ${extra.includepkgs.join(" ")} may come from ${repo}.\n[${extra.id}]\nname=Artifactory ${repo} (hangar-pkg install)\nbaseurl=${url}/${repo}\nenabled=0\nincludepkgs=${extra.includepkgs.join(" ")}`
-    : `# Written by hangar-pkg: the only yum/dnf repository; the image's own are moved aside (*.hangar-disabled).\n[hangar-${repo}]\nname=Artifactory ${repo}\nbaseurl=${url}/${repo}\nenabled=1`;
+    ? `# Written by hangar package install for one install, then removed: only ${extra.includepkgs.join(" ")} may come from ${repo}.\n[${extra.id}]\nname=Artifactory ${repo} (hangar package install)\nbaseurl=${url}/${repo}\nenabled=0\nincludepkgs=${extra.includepkgs.join(" ")}`
+    : `# Written by hangar package: the only yum/dnf repository; the image's own are moved aside (*.hangar-disabled).\n[hangar-${repo}]\nname=Artifactory ${repo}\nbaseurl=${url}/${repo}\nenabled=1`;
   return `${header}
 ${gpgKey ? `gpgcheck=1\ngpgkey=file://${gpgKey}` : "gpgcheck=1"}
 ${credentials ? `username=${credentials.username ?? "token"}\npassword=${credentials.token}\n` : ""}${cacert ? `sslcacert=${cacert}\n` : ""}`;
@@ -210,7 +210,7 @@ ${credentials ? `username=${credentials.username ?? "token"}\npassword=${credent
  * apt applies a package's own stanza before `Package: *`.
  */
 export function aptPin(release: string, packages: readonly string[]): string {
-  return `# Written by hangar-pkg install for one install, then removed.
+  return `# Written by hangar package install for one install, then removed.
 Package: ${packages.join(" ")}
 Pin: release ${release}
 Pin-Priority: 990

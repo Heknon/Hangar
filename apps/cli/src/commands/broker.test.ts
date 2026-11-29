@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerResponse } from "node:http";
 import { afterEach, describe, expect, it } from "bun:test";
-import type { Environment } from "@hangar/protocol";
+import type { Environment, PauseDescriptor } from "@hangar/protocol";
 import { loadConfig, saveConfig } from "../config.ts";
 import { cli, environment, sendError, sendJson, serve, tempDir, type RecordedRequest } from "../test-helpers.ts";
 
@@ -15,29 +15,36 @@ let jti = 0;
 const fakeJwt = (claims: Record<string, unknown>) =>
   `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify({ ...claims, jti: ++jti })).toString("base64url")}.sig`;
 
+const PARK: PauseDescriptor = { level: "park", default: true, label: "Park", billing: "storage", survives: "disk", resumeSeconds: { typical: 20 }, notes: [] };
+
 interface FakeBrokerOptions {
   tokens?: string[];
   auth?: { kind: "token" | "oidc"; issuer?: string; clientId?: string };
-  /** States the events stream walks through after create/start/stop. */
+  /** States the events stream walks through after create, resume and pause. */
   script?: (env: Environment) => Partial<Environment>[];
   /** Close the SSE stream after this many events (forces the CLI to poll and reconnect). */
   closeAfter?: number;
 }
 
+/** A broker that answers like the real one: the routes the CLI calls, environments by envId or name, SSE events. */
 async function fakeBroker(options: FakeBrokerOptions = {}) {
   const tokens = new Set(options.tokens ?? ["good-token"]);
   const envs = new Map<string, Environment>();
   const deleted = new Map<string, Environment>();
+  const snapshots = new Map<string, { id: string; envId: string; owner: string; createdAt: string; size: number; reason: string }[]>();
   const pending = new Map<string, Partial<Environment>[]>();
+  const apiTokens: { id: string; name: string; createdAt: string; expiresAt?: string }[] = [];
   let overrides: unknown = {};
   const credentials = new Map<string, string>();
   let counter = 0;
   const script =
     options.script ??
     ((env: Environment) =>
-      env.state === "pausing" ? [{ state: "paused" }] : [{ state: "provisioning", phase: "image" }, { state: "bootstrapping", phase: "runtimes" }, { state: "ready" }]);
+      env.state === "pausing"
+        ? [{ state: "paused", pause: { level: "park", label: "Park", billing: "storage", survives: "disk", resumeSeconds: { typical: 20 }, notes: [], since: "2026-01-01T00:00:00Z" } }]
+        : [{ state: "provisioning", phase: "image" }, { state: "bootstrapping", phase: "runtimes" }, { state: "ready" }]);
 
-  const sse = async (req: RecordedRequest, res: ServerResponse, envId: string) => {
+  const sse = async (_req: RecordedRequest, res: ServerResponse, envId: string) => {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     let sent = 0;
     const send = (env: Environment) => {
@@ -75,7 +82,43 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
         runtimes: [{ name: "t3-server", version: "0.0.40", kind: "ws" }, { name: "sshd", version: "0.1.0", kind: "ssh" }],
       });
     }
-    if (req.path === "/v1/templates") return sendJson(res, 200, { items: [{ name: "default", description: "Base image", scope: "shared", ref: "default", tags: [], uses: 0, source: '// base\n{ "image": "alpine:3.20" }' }, { name: "go", scope: "user", ref: "alice/go", tags: [], uses: 0, source: '{ "image": "golang:1.23" }' }] });
+    if (req.path === "/v1/me") return sendJson(res, 200, { id: "alice", name: "Alice", admin: false, via: "static-token" });
+    if (req.path === "/v1/me/tokens") {
+      if (req.method === "POST") {
+        const body = req.body as { name: string; expiresInDays?: number };
+        const created = { id: `tok_${apiTokens.length + 1}`, name: body.name, createdAt: "2026-01-01T00:00:00Z", ...(body.expiresInDays ? { expiresAt: "2026-01-08T00:00:00Z" } : {}) };
+        apiTokens.push(created);
+        return sendJson(res, 201, { ...created, token: "hgt_secret_value" });
+      }
+      return sendJson(res, 200, { items: apiTokens });
+    }
+    const tokenRoute = /^\/v1\/me\/tokens\/(.+)$/.exec(req.path);
+    if (tokenRoute && req.method === "DELETE") {
+      const at = apiTokens.findIndex((t) => t.id === tokenRoute[1]);
+      if (at === -1) return sendError(res, 404, "not_found", `no token ${tokenRoute[1]}`);
+      apiTokens.splice(at, 1);
+      return sendJson(res, 200, {});
+    }
+    if (req.path === "/v1/templates" && req.method === "GET") {
+      return sendJson(res, 200, { items: [{ name: "default", description: "Base image", scope: "shared", ref: "default", tags: [], uses: 0, source: '// base\n{ "image": "alpine:3.20" }' }, { name: "go", scope: "user", ref: "alice/go", tags: [], uses: 0, source: '{ "image": "golang:1.23" }' }] });
+    }
+    if (req.path === "/v1/templates" && req.method === "POST") return sendJson(res, 201, { ...(req.body as object), scope: "user", ref: `alice/${(req.body as { name: string }).name}`, tags: [], uses: 0 });
+    if (req.path === "/v1/templates/default") return sendJson(res, 200, { name: "default", scope: "shared", ref: "default", tags: [], uses: 0, source: '// base\n{ "image": "alpine:3.20" }' });
+    if (req.path.startsWith("/v1/templates/")) return sendError(res, 404, "not_found", `no template ${decodeURIComponent(req.path.slice(14))}`);
+    if (req.path === "/v1/specs:check") {
+      const body = req.body as { template?: string };
+      if (body.template === "locked") return sendJson(res, 200, { ok: false, error: { code: "locked_field", message: "customizations.hangar.network is locked by template locked", path: "customizations.hangar.network" }, notes: [], providers: [] });
+      return sendJson(res, 200, {
+        ok: true,
+        resolved: { image: "alpine:3.20" },
+        specHash: "sha256:abc",
+        notes: [],
+        providers: [
+          { provider: "docker", scope: "shared", ok: true, unsupported: [] },
+          { provider: "boat", scope: "shared", ok: false, unsupported: [{ field: "image", reason: "boat runs its own image only" }, { field: "arch", reason: "amd64 only" }] },
+        ],
+      });
+    }
     if (req.path === "/v1/me/overrides") {
       if (req.method === "PUT") overrides = req.body;
       if (req.method === "DELETE") overrides = {};
@@ -88,73 +131,93 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
       else credentials.delete(decodeURIComponent(cred[1]!));
       return res.writeHead(204).end();
     }
+    const own = { name: "mine", kind: "kubernetes", scope: "user", environments: 0 };
+    if (req.path === "/v1/providers") return sendJson(res, 200, { items: [{ name: "docker", kind: "operator", scope: "shared", environments: 1 }, own] });
+    if (req.path === "/v1/providers/mine:test") return sendJson(res, 200, { ok: true, testedAt: "2026-01-01T00:00:00Z", checks: [{ name: "reach", ok: true, message: "reached the API server" }] });
+    if (req.path === "/v1/providers/mine") return sendJson(res, 200, req.method === "DELETE" ? {} : own);
     if (req.path === "/v1/environments" && req.method === "POST") {
-      const body = req.body as { name?: string; template?: string; labels: Record<string, string>; runtimes: (string | { name: string })[]; spec?: { image?: string } };
+      const body = req.body as { name?: string; template?: string; labels: Record<string, string>; runtimes: (string | { name: string })[]; spec?: { image?: string; hostRequirements?: Record<string, unknown> }; provider?: string };
       if (body.spec?.image === "evil:1") return sendError(res, 403, "policy_denied", "image evil:1 is not allowed by policy", "image");
-      const env = environment(`env-${++counter}`, { labels: body.labels, runtimes: body.runtimes.map((r) => (typeof r === "string" ? { name: r } : r)), template: body.template ?? "default", ...(body.name ? { name: body.name } : {}) });
+      if (body.provider === "down") return sendError(res, 503, "backend_unavailable", "provider down is not answering");
+      if (body.name && [...envs.values()].some((e) => e.name === body.name)) return sendError(res, 409, "conflict", `you already have an environment named ${body.name}`, "name");
+      const env = environment(`env-${++counter}`, {
+        labels: body.labels,
+        runtimes: body.runtimes.map((r) => (typeof r === "string" ? { name: r } : r)),
+        template: body.template ?? "default",
+        pauseLevels: [PARK],
+        ...(body.name ? { name: body.name } : { name: `brisk-otter-${counter}` }),
+      });
+      Object.assign(env, { spec: { image: "alpine:3.20", hostRequirements: { cpus: 2, memory: "4gb", ...body.spec?.hostRequirements } } });
       envs.set(env.envId, env);
       pending.set(env.envId, script(env));
       return sendJson(res, 201, env);
     }
     if (req.path === "/v1/environments") {
-      if (req.query.get("deleted") === "1") return sendJson(res, 200, { items: [...deleted.values()] });
       const all = [...envs.values()].filter((e) => !req.query.get("state") || req.query.get("state")!.split(",").includes(e.state));
       const start = Number(req.query.get("cursor") ?? 0);
       const limit = Number(req.query.get("limit") ?? 50);
       const end = start + limit;
       return sendJson(res, 200, { items: all.slice(start, end), ...(end < all.length ? { nextCursor: String(end) } : {}) });
     }
-    const recreate = /^\/v1\/environments\/([^/:]+):recreate$/.exec(req.path);
-    if (recreate && req.method === "POST") {
-      const gone = deleted.get(recreate[1]!);
-      if (!gone) return sendError(res, 404, "not_found", `no recently deleted environment ${recreate[1]}`);
-      const env = environment(`env-${++counter}`, { labels: gone.labels, runtimes: gone.runtimes, template: gone.template ?? "default" });
-      envs.set(env.envId, env);
-      pending.set(env.envId, script(env));
-      return sendJson(res, 202, env);
+    if (req.path === "/v1/environments:resumable") {
+      return sendJson(res, 200, { items: [...deleted.values()].filter((e) => snapshots.get(e.envId)?.length).map((e) => ({ environment: e, latest: snapshots.get(e.envId)![0], snapshots: snapshots.get(e.envId)!.length })) });
     }
-    const match = /^\/v1\/environments\/([^/:]+)(?::(\w+))?(\/events)?$/.exec(req.path);
-    // An {id} is an envId or a name, as on the broker.
-    const env = match ? (envs.get(match[1]!) ?? [...envs.values()].find((e) => e.name === decodeURIComponent(match[1]!))) : undefined;
-    if (!match || !env) return sendError(res, 404, "not_found", `environment ${match?.[1]} not found`);
-    const [, , action, events] = match as unknown as [string, string, string | undefined, string | undefined];
+    const match = /^\/v1\/environments\/([^/:]+)(?::(\w+))?(\/events|\/snapshots)?$/.exec(req.path);
+    const ref = match ? decodeURIComponent(match[1]!) : "";
+    // An {id} is an envId or a name, as on the broker; resume also finds a deleted one.
+    const live = envs.get(ref) ?? [...envs.values()].find((e) => e.name === ref);
+    const gone = !live && match?.[2] === "resume" ? (deleted.get(ref) ?? [...deleted.values()].find((e) => e.name === ref)) : undefined;
+    const env = live ?? gone;
+    if (!match || !env) return sendError(res, 404, "not_found", `environment ${ref} not found`);
+    const [, , action, sub] = match as unknown as [string, string, string | undefined, string | undefined];
     const envId = env.envId;
-    if (events) return sse(req, res, envId);
+    if (sub === "/events") return sse(req, res, envId);
+    if (sub === "/snapshots") return sendJson(res, 200, { items: snapshots.get(envId) ?? [] });
+    if (gone) {
+      const back = environment(`env-${++counter}`, { name: gone.name, template: gone.template, pauseLevels: [PARK] });
+      deleted.delete(gone.envId);
+      envs.set(back.envId, back);
+      pending.set(back.envId, script(back));
+      return sendJson(res, 202, back);
+    }
     if (action === "resume" || action === "pause") {
       const next = { ...env, state: action === "resume" ? "pending" : "pausing", phase: undefined } as Environment;
       envs.set(envId, next);
       pending.set(envId, script(next));
-      return sendJson(res, 200, next);
+      return sendJson(res, 202, next);
     }
     if (action === "connect") {
       return sendJson(res, 200, {
         endpoints: [
+          { runtime: "sshd", kind: "ssh", host: "10.0.0.5", port: 2222, user: "dev", hostKey: "ssh-ed25519 AAAA", credential: { type: "key", value: "k" } },
           { runtime: "t3-server", kind: "ws", url: `wss://gw.example/e/${envId}/t3-server/`, token: "gw-token", expiresAt: "2026-01-01T00:15:00Z" },
-          {
-            runtime: "sshd",
-            kind: "ssh",
-            host: "10.0.0.5",
-            port: 2222,
-            user: "dev",
-            jump: "bastion.example",
-            hostKey: "ssh-ed25519 AAAAhostkey",
-            credential: { type: "cert", value: "ssh-ed25519-cert-v01@openssh.com AAAAcert", privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nkey\n-----END OPENSSH PRIVATE KEY-----" },
-          },
         ],
       });
     }
+    if (req.method === "PATCH") {
+      const renamed = { ...env, name: (req.body as { name: string }).name };
+      envs.set(envId, renamed);
+      return sendJson(res, 200, renamed);
+    }
     if (req.method === "DELETE") {
       envs.delete(envId);
-      const gone = { ...env, state: "deleted" as const, deletedAt: new Date().toISOString(), deletedBy: "alice", deletedReason: "user" as const };
-      deleted.set(envId, gone);
-      return sendJson(res, 200, gone);
+      const removed = { ...env, state: "deleted" as const, deletedAt: new Date().toISOString(), deletedBy: "alice", deletedReason: "user" as const };
+      deleted.set(envId, removed);
+      return sendJson(res, 200, removed);
     }
     return sendJson(res, 200, env);
   });
   closers.push(server.close);
-  return { ...server, envs, credentials, tokens, get overrides() {
-    return overrides;
-  } };
+  return {
+    ...server,
+    envs,
+    snapshots,
+    credentials,
+    tokens,
+    get overrides() {
+      return overrides;
+    },
+  };
 }
 
 async function loggedIn(options: FakeBrokerOptions = {}) {
@@ -165,63 +228,62 @@ async function loggedIn(options: FakeBrokerOptions = {}) {
   return { broker, env };
 }
 
-describe("hangar against a broker", () => {
-  it("logs in with a token, stores it 0600 and says hello", async () => {
+describe("signing in", () => {
+  it("signs in with a token, stores it 0600, and whoami shows the user and quotas", async () => {
     const { broker, env } = await loggedIn();
     const host = new URL(broker.url).host;
-    expect(loadConfig(env.HANGAR_CONFIG)).toEqual({ current: host, servers: { [host]: { url: broker.url, token: "good-token" } } });
+    expect(loadConfig(env.HANGAR_CONFIG)).toEqual({ current: host, instances: { [host]: { url: broker.url, token: "good-token" } } });
     expect(statSync(env.HANGAR_CONFIG).mode & 0o777).toBe(0o600);
 
-    const hello = await cli(["hello"], { env });
-    expect(hello.out).toContain("user      Alice (alice)");
-    expect(hello.out).toContain("running   1/4");
-    expect(hello.out).toMatch(/RUNTIME\s+VERSION\s+KIND\nt3-server\s+0\.0\.40\s+ws/);
-    expect(JSON.parse((await cli(["hello", "--json"], { env })).out).protocol).toBe("hangar/1");
+    const whoami = await cli(["whoami"], { env });
+    expect(whoami.out).toBe(`user      Alice (alice)\ninstance  ${host} (${broker.url})\nrunning   1 of 4\ntotal     2 of 20\n`);
+    expect(JSON.parse((await cli(["whoami", "--json"], { env })).out)).toEqual({ id: "alice", name: "Alice", admin: false, via: "static-token" });
     expect(broker.requests.find((r) => r.path === "/v1/hello")?.body).toMatchObject({ protocols: ["hangar/1"], client: { name: "hangar-cli" } });
-
-    const templates = await cli(["templates"], { env });
-    expect(templates.out).toMatch(/NAME\s+IMAGE\s+DESCRIPTION\ndefault\s+alpine:3\.20\s+Base image\nalice\/go\s+golang:1\.23/);
   });
 
   it("reads the token from stdin and refuses a bad one without saving", async () => {
     const broker = await fakeBroker();
     const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
     const bad = await cli(["login", broker.url], { env, stdin: "wrong\n" });
-    expect(bad.code).toBe(1);
-    expect(bad.err).toBe("error unauthorized: invalid token\nhint: run hangar login <url> to sign in again\n");
+    expect(bad).toMatchObject({ code: 4, err: "error unauthorized: invalid token\nnext: hangar login, to sign in again\n" });
     expect(existsSync(env.HANGAR_CONFIG)).toBe(false);
-    expect((await cli(["login", broker.url, "--name", "dev"], { env, stdin: "good-token\n" })).out).toBe("logged in to test broker as Alice (alice) (server dev)\n");
+    expect((await cli(["login", broker.url, "--name", "dev"], { env, stdin: "good-token\n" })).out).toBe("signed in to test broker as Alice (alice); this CLI calls it dev\nnext: hangar new <name>\n");
     expect(loadConfig(env.HANGAR_CONFIG).current).toBe("dev");
+    // Without a URL, login signs in to the current instance again.
+    expect((await cli(["login"], { env, stdin: "good-token\n" })).code).toBe(0);
+    expect(await cli(["login"], { env: { HANGAR_CONFIG: join(tempDir(), "c.json") } })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: missing <url>: this CLI knows no instance yet\n/) });
   });
 
-  it("logs in with a username and password and stores the session", async () => {
+  it("signs in with a username and password and stores the session", async () => {
     const broker = await fakeBroker();
     const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
     const bad = await cli(["login", broker.url, "--username", "alice", "--password-stdin"], { env, stdin: "nope\n" });
-    expect(bad.err).toBe("error unauthorized: invalid username or password\nhint: run hangar login <url> to sign in again\n");
+    expect(bad.err).toBe("error unauthorized: invalid username or password\nnext: hangar login, to sign in again\n");
     const ok = await cli(["login", broker.url, "--username", "alice", "--password-stdin"], { env, stdin: "s3cret\n" });
-    expect(ok).toMatchObject({ code: 0, out: "logged in to test broker as Alice (alice) (server " + new URL(broker.url).host + ")\n" });
+    expect(ok.code).toBe(0);
     expect(broker.requests.filter((r) => r.path === "/v1/auth/login").at(-1)?.body).toEqual({ username: "alice", password: "s3cret" });
     const host = new URL(broker.url).host;
-    expect(loadConfig(env.HANGAR_CONFIG).servers[host]).toEqual({ url: broker.url, token: "hgs_session", expiresAt: "2099-01-01T00:00:00.000Z" });
-    expect((await cli(["hello"], { env })).code).toBe(0);
+    expect(loadConfig(env.HANGAR_CONFIG).instances[host]).toEqual({ url: broker.url, token: "hgs_session", expiresAt: "2099-01-01T00:00:00.000Z" });
   });
+});
 
-  it("creates with --wait, following SSE to ready with a live status line", async () => {
+describe("environments", () => {
+  it("new waits until ready with a progress line, and names the next step", async () => {
     const { broker, env } = await loggedIn();
     const spec = join(tempDir(), "devcontainer.json");
     writeFileSync(spec, `// comment\n{ "image": "python:3.12", "postCreateCommand": "uv sync", }`);
     const created = await cli(
-      ["create", "--template", "python", "--repo", "https://git.example/a.git", "--ref", "main", "--no-repo-config", "-f", spec, "--runtime", "t3-server@>=0.0.40", "--label", "team=core", "--provider", "docker", "--wait", "--json"],
+      ["new", "my-app", "--template", "python", "--repo", "https://git.example/a.git", "--ref", "main", "--no-repo-config", "--file", spec, "--cpus", "4", "--memory", "8GB", "--disk", "20gb", "--region", "eu-de", "--arch", "arm64", "--runtime", "t3-server@>=0.0.40", "--label", "team=core", "--provider", "docker"],
       { env },
     );
     expect(created.code).toBe(0);
-    expect(JSON.parse(created.out)).toMatchObject({ envId: "env-1", state: "ready", labels: { team: "core" } });
-    expect(created.err).toBe("env-1  pending\nenv-1  provisioning (image)\nenv-1  bootstrapping (runtimes)\nenv-1  ready\n");
+    expect(created.err).toBe("creating my-app on docker: pending\ncreating my-app on docker: provisioning (image)\ncreating my-app on docker: bootstrapping (runtimes)\ncreating my-app on docker: ready\n");
+    expect(created.out).toBe("my-app is ready on docker (4 CPUs, 8gb memory, 20gb disk)\nnext: hangar shell my-app\n");
     const body = broker.requests.find((r) => r.method === "POST" && r.path === "/v1/environments")!.body;
     expect(body).toMatchObject({
+      name: "my-app",
       template: "python",
-      spec: { image: "python:3.12", postCreateCommand: "uv sync" },
+      spec: { image: "python:3.12", postCreateCommand: "uv sync", hostRequirements: { cpus: 4, memory: "8gb", storage: "20gb" }, customizations: { hangar: { region: "eu-de", arch: "arm64" } } },
       repo: { url: "https://git.example/a.git", ref: "main" },
       useRepoConfig: false,
       runtimes: [{ name: "t3-server", version: ">=0.0.40" }],
@@ -230,152 +292,389 @@ describe("hangar against a broker", () => {
     });
     expect((body as { requestId: string }).requestId).toMatch(/^[0-9a-f-]{36}$/);
 
-    const tty = await cli(["create", "--wait"], { env, tty: true });
-    expect(tty.err).toContain("\r\x1b[2Kenv-2  ready\n");
-    expect(tty.out).toMatch(/^name\s+env-2\nenvId\s+env-2\nstate\s+ready\n/);
+    // A terminal sees one line rewritten in place, and --json is the API's own object (its spec included).
+    const tty = await cli(["new", "--json"], { env, tty: true });
+    expect(tty.err).toContain("\r\x1b[2Kcreating brisk-otter-2 on docker: ready");
+    expect(JSON.parse(tty.out)).toMatchObject({ name: "brisk-otter-2", state: "ready", spec: { image: "alpine:3.20" } });
+
+    const later = await cli(["new", "later", "--no-wait"], { env });
+    expect(later.out).toBe("later is being created on docker\nnext: hangar status later --watch\n");
   });
 
-  it("polls and reconnects when the event stream drops", async () => {
-    const { env } = await loggedIn({ closeAfter: 2 });
-    const created = await cli(["create", "--wait"], { env });
-    expect(created.code).toBe(0);
-    expect(created.err.trim().split("\n").at(-1)).toBe("env-1  ready");
-  });
-
-  it("fails --wait with the environment's message", async () => {
-    const { env } = await loggedIn({ script: () => [{ state: "bootstrapping", phase: "runtimes" }, { state: "failed", phase: "runtimes", message: "t3-server health check failed" }] });
-    const created = await cli(["create", "--wait"], { env });
-    expect(created.code).toBe(1);
-    expect(created.err).toMatch(/error internal: environment env-1 failed during runtimes: t3-server health check failed\n$/);
-  });
-
-  it("renders broker errors with code and path", async () => {
+  it("checks sizes before asking, and maps errors to exit codes", async () => {
     const { env } = await loggedIn();
-    const denied = await cli(["create", "--image", "evil:1"], { env });
-    expect(denied).toMatchObject({ code: 1, out: "" });
-    expect(denied.err).toBe("error policy_denied: image evil:1 is not allowed by policy (at image)\n");
-    expect((await cli(["status", "env-404"], { env })).err).toBe("error not_found: environment env-404 not found\n");
+    expect(await cli(["new", "--memory", "lots"], { env })).toMatchObject({ code: 2, err: "error usage: --memory is a size like 8gb\nusage: hangar new [<name>] [options]\nRun hangar new --help for more.\n" });
+    expect(await cli(["new", "--image", "evil:1"], { env })).toMatchObject({ code: 4, out: "", err: "error policy_denied: image evil:1 is not allowed by policy (at image)\n" });
+    expect(await cli(["new", "--provider", "down"], { env })).toMatchObject({ code: 5, err: "error backend_unavailable: provider down is not answering\n" });
+    expect(await cli(["status", "nope"], { env })).toMatchObject({ code: 3, err: "error not_found: environment nope not found\nnext: hangar list --all, to see yours and the ones that can be brought back\n" });
     const down = await cli(["list"], { env: { HANGAR_URL: "http://127.0.0.1:1", HANGAR_TOKEN: "x" } });
-    expect(down.err).toMatch(/^error backend_unavailable: cannot reach broker at http:\/\/127\.0\.0\.1:1/);
+    expect(down.code).toBe(5);
+    expect(down.err).toMatch(/^error backend_unavailable: cannot reach the Hangar instance at http:\/\/127\.0\.0\.1:1 \(ECONNREFUSED\)\nnext: hangar instance list, to check the URL; or try again shortly\n$/);
+    // --json errors are the API's error object.
+    expect(JSON.parse((await cli(["status", "nope", "--json"], { env })).err)).toEqual({ error: { code: "not_found", message: "environment nope not found", retryable: false } });
   });
 
-  it("lists, shows, streams, stops, starts and deletes", async () => {
+  it("follows a dropped event stream by polling again", async () => {
+    const { env } = await loggedIn({ closeAfter: 2 });
+    const created = await cli(["new", "app"], { env });
+    expect(created.code).toBe(0);
+    expect(created.err.trim().split("\n").at(-1)).toBe("creating app on docker: ready");
+  });
+
+  it("fails a wait with the environment's own words and where to look", async () => {
+    const { env } = await loggedIn({ script: () => [{ state: "bootstrapping", phase: "runtimes" }, { state: "failed", phase: "runtimes", message: "t3-server health check failed" }] });
+    const created = await cli(["new", "app"], { env });
+    expect(created.code).toBe(1);
+    expect(created.err).toMatch(/error internal: app failed during runtimes: t3-server health check failed; hangar status app shows what happened\n$/);
+  });
+
+  it("lists, shows, pauses, resumes and renames", async () => {
     const { broker, env } = await loggedIn();
-    await cli(["create", "--runtime", "t3-server"], { env });
-    const list = await cli(["list", "--all"], { env });
-    expect(list.out).toMatch(/^NAME\s+ENV\s+STATE\s+OWNER\s+PROVIDER\s+TEMPLATE\s+AGE\nenv-1\s+env-1\s+pending\s+alice\s+docker\s+default\s+\d+s\n$/);
-    expect(broker.requests.find((r) => r.path === "/v1/environments" && r.method === "GET")?.query.get("all")).toBe("1");
-    expect(JSON.parse((await cli(["list", "--json"], { env })).out)).toHaveLength(1);
-
-    const status = await cli(["status", "env-1"], { env });
-    expect(status.out).toMatch(/runtimes\s+t3-server/);
-
-    const stopped = await cli(["stop", "env-1", "--wait"], { env });
-    expect(stopped.out).toBe("env-1  paused\n");
-    const started = await cli(["start", "env-1", "--wait", "--json"], { env });
-    expect(JSON.parse(started.out).state).toBe("ready");
-
-
-    const deleted = await cli(["delete", "env-1", "--keep-disk"], { env });
-    expect(deleted.out).toBe("env-1  deleted (disk kept)\n");
-    expect(broker.requests.find((r) => r.method === "DELETE")?.query.get("keepDisk")).toBe("1");
-  });
-
-  it("deletes by name, and --json gives the envId the broker deleted", async () => {
-    const { env } = await loggedIn();
-    const created = JSON.parse((await cli(["create", "--name", "my-app", "--json"], { env })).out) as Environment;
-    expect([created.name, created.envId]).toEqual(["my-app", expect.stringMatching(/^env-/)]);
-    const deleted = await cli(["delete", "my-app", "--json"], { env });
-    expect(JSON.parse(deleted.out)).toEqual({ envId: created.envId, name: "my-app", state: "deleted" });
-    expect((await cli(["delete", "my-app"], { env })).code).toBe(1);
-  });
-
-  it("streams events until deleted", async () => {
-    const { broker, env } = await loggedIn({ script: () => [{ state: "ready" }, { state: "deleted" }] });
-    await cli(["create"], { env });
-    const events = await cli(["events", "env-1"], { env });
-    expect(events.code).toBe(0);
-    expect(events.out.trim().split("\n").map((line) => line.split("  ").slice(1).join("  "))).toEqual(["env-1  pending", "env-1  ready", "env-1  deleted"]);
-    expect(broker.requests.filter((r) => r.path.endsWith("/events"))).toHaveLength(1);
-  });
-
-  it("filters and pages the list, lists recently deleted environments and recreates one", async () => {
-    const { broker, env } = await loggedIn();
-    for (let i = 0; i < 3; i++) await cli(["create"], { env });
-    const first = await cli(["list", "--limit", "2", "--state", "pending,ready", "--label", "team=core", "--label", "repo=x", "--search", "env", "--template", "default"], { env });
-    expect(first.out.trim().split("\n")).toHaveLength(3);
-    expect(first.err).toBe("showing the first 2; --page-all lists every page\n");
+    expect(await cli(["list"], { env })).toMatchObject({ code: 0, out: "", err: "no environments yet\nnext: hangar new <name>\n" });
+    await cli(["new", "my-app", "--runtime", "t3-server"], { env });
+    const list = await cli(["list"], { env });
+    expect(list.out).toMatch(/^NAME\s+STATE\s+PROVIDER\s+TEMPLATE\s+AGE\s+ID\nmy-app\s+ready\s+docker\s+default\s+\d+s\s+env-1\n$/);
+    expect(JSON.parse((await cli(["list", "--json"], { env })).out).items).toHaveLength(1);
+    await cli(["list", "--state", "ready,paused", "--everyone", "--label", "team=core", "--search", "my"], { env });
     const query = broker.requests.filter((r) => r.path === "/v1/environments" && r.method === "GET").at(-1)!.query;
-    expect([query.get("limit"), query.get("state"), query.getAll("label"), query.get("q"), query.get("template")]).toEqual(["2", "pending,ready", ["team=core", "repo=x"], "env", "default"]);
-    expect((await cli(["list", "--limit", "2", "--page-all"], { env })).out.trim().split("\n")).toHaveLength(4);
-    expect(JSON.parse((await cli(["list", "--limit", "1", "--json"], { env })).out)).toHaveLength(3);
-    expect((await cli(["list", "--limit", "500"], { env })).err).toMatch(/--limit must be 1 to 200/);
-    expect((await cli(["list", "--label", "nope"], { env })).err).toMatch(/label nope must be key=value/);
+    expect([query.get("state"), query.get("all"), query.getAll("label"), query.get("q")]).toEqual(["ready,paused", "1", ["team=core"], "my"]);
 
-    await cli(["delete", "env-2"], { env });
-    const gone = await cli(["list", "--deleted"], { env });
-    expect(gone.out).toMatch(/^NAME\s+ENV\s+OWNER\s+TEMPLATE\s+DELETED\s+BY\nenv-2\s+env-2\s+alice\s+default\s+\d+s\s+alice\n$/);
-    const recreated = await cli(["recreate", "env-2", "--json"], { env });
-    expect(JSON.parse(recreated.out)).toMatchObject({ envId: "env-4", template: "default" });
-    expect((await cli(["recreate", "env-9"], { env })).err).toBe("error not_found: no recently deleted environment env-9\n");
+    const status = await cli(["status", "my-app"], { env });
+    expect(status.out).toMatch(/^name\s+my-app\nenvId\s+env-1\nstate\s+ready\n/);
+    expect(status.out).toMatch(/size\s+2 CPUs, 4gb memory\n/);
+    expect(status.out).toMatch(/runtimes\s+t3-server\n[\s\S]*next: hangar shell my-app\n$/);
+
+    const paused = await cli(["pause", "my-app", "--level", "park"], { env });
+    expect(paused.out).toBe("my-app paused (Park) · disk kept · billed for storage\nnext: hangar resume my-app\n");
+    expect(broker.requests.find((r) => r.path.endsWith(":pause"))?.body).toEqual({ level: "park" });
+    expect(await cli(["pause", "my-app", "--level", "nap"], { env })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: --level is one of suspend, stop, park, archive\n/) });
+    expect((await cli(["status", "my-app"], { env })).out).toMatch(/paused\s+Park since .* \(disk kept, billed for storage\)\n[\s\S]*next: hangar resume my-app\n$/);
+    const resumed = await cli(["resume", "my-app"], { env });
+    expect(resumed.out).toBe("my-app is running again, same files\nnext: hangar shell my-app\n");
+
+    expect((await cli(["rename", "my-app", "my-api"], { env })).out).toBe("my-app is now my-api\nnext: hangar status my-api\n");
+    expect(broker.requests.find((r) => r.method === "PATCH")?.body).toEqual({ name: "my-api" });
+  }, 20_000);
+
+  it("deletes only after the name is typed, or with --yes, and resume brings it back from a snapshot", async () => {
+    const { broker, env } = await loggedIn();
+    await cli(["new", "my-app"], { env });
+    broker.snapshots.set("env-1", [{ id: "snap-1", envId: "env-1", owner: "alice", createdAt: new Date().toISOString(), size: 2_500_000, reason: "stop" }]);
+    expect((await cli(["snapshot", "list", "my-app"], { env })).out).toMatch(/^ID\s+TAKEN\s+SIZE\s+WHY\nsnap-1\s+0s ago\s+2\.5 MB\s+stop\n/);
+    expect(JSON.parse((await cli(["snapshot", "list", "my-app", "--json"], { env })).out)).toEqual({ items: [expect.objectContaining({ id: "snap-1" })] });
+
+    const noTerminal = await cli(["delete", "my-app"], { env });
+    expect(noTerminal).toMatchObject({ code: 2, err: expect.stringContaining("error usage: hangar delete my-app asks you to confirm; pass --yes when there is no terminal") });
+    const wrong = await cli(["delete", "my-app"], { env, answers: ["my-ap"] });
+    expect(wrong).toMatchObject({ code: 2, err: expect.stringContaining("my-ap is not my-app; nothing was deleted") });
+    expect(broker.envs.size).toBe(1);
+    const asked = await cli(["delete", "my-app"], { env, answers: ["my-app"] });
+    expect(asked.err).toBe(
+      "This deletes my-app (env-1) on docker:\n  - the environment, and everything running in it\n  - its disk\nIt keeps 1 snapshot: hangar resume my-app brings it back.\nType my-app to confirm: my-app\n",
+    );
+    expect(asked.out).toBe("my-app deleted\nnext: hangar resume my-app, to bring it back\n");
+
+    const all = await cli(["list", "--all"], { env });
+    expect(all.out).toMatch(/^Deleted, and a snapshot can bring them back \(hangar resume <name>\):\nNAME\s+DELETED\s+SNAPSHOT\s+ID\nmy-app\s+0s ago\s+0s ago\s+env-1\n$/);
+    // --json is the API's objects: the resumable entries keep their snapshot; --all honours the other filters.
+    const allJson = JSON.parse((await cli(["list", "--all", "--json"], { env })).out);
+    expect(allJson).toMatchObject({ items: [], resumable: [{ environment: { name: "my-app", envId: "env-1" }, latest: { id: "snap-1" }, snapshots: 1 }] });
+    expect(JSON.parse((await cli(["list", "--json"], { env })).out)).toEqual({ items: [] });
+    expect(JSON.parse((await cli(["list", "--all", "--state", "ready", "--json"], { env })).out).resumable).toEqual([]);
+    expect(JSON.parse((await cli(["list", "--all", "--state", "deleted", "--json"], { env })).out).resumable).toHaveLength(1);
+    expect(JSON.parse((await cli(["list", "--all", "--search", "nomatch", "--json"], { env })).out).resumable).toEqual([]);
+    expect(JSON.parse((await cli(["list", "--all", "--search", "MY-A", "--json"], { env })).out).resumable).toHaveLength(1);
+    expect(await cli(["list", "--all", "--search", "nomatch"], { env })).toMatchObject({ out: "", err: expect.stringMatching(/^no environments match\n/) });
+    // Every list prints { items }, as the API does.
+    for (const argv of [["token", "list"], ["credential", "list"], ["instance", "list"], ["provider", "list"], ["template", "list"]]) {
+      expect(Object.keys(JSON.parse((await cli([...argv, "--json"], { env })).out)), argv.join(" ")).toEqual(["items"]);
+    }
+    const back = await cli(["resume", "my-app"], { env });
+    // Its runtimes are not web ones (the fake resumes it with none): status, not open.
+    expect(back.out).toBe("my-app is running again, restored from its snapshot\nnext: hangar shell my-app\n");
+
+    await cli(["new", "other"], { env });
+    const yes = await cli(["delete", "other", "-y", "--keep-disk", "--json"], { env });
+    expect(JSON.parse(yes.out)).toMatchObject({ name: "other", state: "deleted" });
+    expect(broker.requests.filter((r) => r.method === "DELETE").at(-1)?.query.get("keepDisk")).toBe("1");
   });
 
-  it("prints endpoints, opens a browser and execs ssh with the certificate", async () => {
+  it("asks which environment at a terminal, defaults to the current one inside one, and needs one in scripts", async () => {
+    const { broker, env } = await loggedIn();
+    await cli(["new", "one"], { env });
+    await cli(["new", "two"], { env });
+    const picked = await cli(["status"], { env, answers: ["2"] });
+    expect(picked.err).toBe("Which environment?\n   1  one  ready\n   2  two  ready\nNumber or name (1-2): 2\n");
+    expect(picked.out).toMatch(/^name\s+two\n/);
+    expect((await cli(["status"], { env, answers: ["one"] })).out).toMatch(/^name\s+one\n/);
+    expect(await cli(["status"], { env, answers: ["7"] })).toMatchObject({ code: 2, err: expect.stringContaining("error usage: 7 is not one of the choices") });
+    expect(await cli(["status"], { env })).toMatchObject({ code: 2, err: "error usage: missing <env>: name the environment\nusage: hangar status [<env>] [--watch] [--json]\nRun hangar status --help for more.\n" });
+    const inside = await cli(["status"], { env: { ...env, HANGAR_ENV_ID: "env-2" } });
+    expect(inside.out).toMatch(/^name\s+two\n/);
+    expect(broker.requests.filter((r) => r.path.startsWith("/v1/environments/")).at(-1)?.path).toBe("/v1/environments/env-2");
+  });
+
+  it("status --watch prints each change until the environment is deleted", async () => {
+    const { env } = await loggedIn({ script: () => [{ state: "ready" }, { state: "deleted" }] });
+    await cli(["new", "app", "--no-wait"], { env });
+    const watched = await cli(["status", "app", "--watch"], { env });
+    expect(watched.code).toBe(0);
+    expect(watched.out.trim().split("\n").map((line) => line.slice(10))).toEqual(["app  pending", "app  ready", "app  deleted"]);
+  });
+
+  it("open prints the browser URL with its token and starts a browser", async () => {
     const { env } = await loggedIn();
-    await cli(["create"], { env });
-    const table = await cli(["connect", "env-1"], { env });
-    expect(table.out).toMatch(/t3-server\s+ws\s+wss:\/\/gw\.example\/e\/env-1\/t3-server\/\s+2026-01-01T00:15:00Z/);
-    expect(table.out).toMatch(/sshd\s+ssh\s+dev@10\.0\.0\.5:2222 via bastion\.example/);
-    expect(JSON.parse((await cli(["connect", "env-1", "--json", "--runtime", "t3-server"], { env })).out).endpoints).toHaveLength(1);
-
+    await cli(["new", "app"], { env });
     const dir = tempDir();
-    const record = join(dir, "record.json");
+    const record = join(dir, "record.txt");
     const script = join(dir, "fake.mjs");
-    writeFileSync(
-      script,
-      `import { readFileSync, statSync, writeFileSync } from "node:fs";
-const args = process.argv.slice(2);
-const files = {};
-for (const flag of ["-i"]) files.key = args[args.indexOf(flag) + 1];
-for (const opt of args.filter((a) => a.includes("="))) { const [k, v] = opt.split("="); if (k === "CertificateFile" || k === "UserKnownHostsFile") files[k] = v; }
-const read = (p) => ({ text: readFileSync(p, "utf8"), mode: statSync(p).mode & 0o777 });
-writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ args, key: read(files.key), cert: read(files.CertificateFile), knownHosts: read(files.UserKnownHostsFile), dirMode: statSync(files.key.replace(/\\/id$/, "")).mode & 0o777 }));
-process.exit(3);
-`,
-    );
-    const ssh = await cli(["connect", "env-1", "--ssh", "--", "uptime"], { env: { ...env, HANGAR_SSH: `${process.execPath} ${script}`, FAKE_RECORD: record } });
-    expect(ssh.code).toBe(3);
-    const seen = JSON.parse(readFileSync(record, "utf8"));
-    expect(seen.args.slice(-6)).toEqual(["-p", "2222", "-J", "bastion.example", "dev@10.0.0.5", "uptime"]);
-    expect(seen.args).toContain("StrictHostKeyChecking=yes");
-    expect(seen.key).toEqual({ text: "-----BEGIN OPENSSH PRIVATE KEY-----\nkey\n-----END OPENSSH PRIVATE KEY-----\n", mode: 0o600 });
-    expect(seen.cert).toEqual({ text: "ssh-ed25519-cert-v01@openssh.com AAAAcert\n", mode: 0o600 });
-    expect(seen.knownHosts).toEqual({ text: "[10.0.0.5]:2222 ssh-ed25519 AAAAhostkey\n", mode: 0o600 });
-    expect(seen.dirMode).toBe(0o700);
-    expect(existsSync(seen.args[seen.args.indexOf("-i") + 1])).toBe(false);
-
     writeFileSync(script, `import { writeFileSync } from "node:fs"; writeFileSync(process.env.FAKE_RECORD, process.argv[2]);`);
-    const open = await cli(["connect", "env-1", "--open"], { env: { ...env, BROWSER: `${process.execPath} ${script}`, FAKE_RECORD: record } });
+    const open = await cli(["open", "app"], { env: { ...env, BROWSER: `${process.execPath} ${script}`, FAKE_RECORD: record } });
     expect(open.out).toBe("https://gw.example/e/env-1/t3-server/?hangar_token=gw-token\n");
     expect(readFileSync(record, "utf8")).toBe("https://gw.example/e/env-1/t3-server/?hangar_token=gw-token");
+    expect(JSON.parse((await cli(["open", "app", "--json"], { env })).out)).toMatchObject({ runtime: "t3-server", kind: "ws" });
+    expect(await cli(["open", "app", "code-server", "--print"], { env })).toMatchObject({ code: 3, err: "error not_found: app has no web runtime named code-server; it has sshd, t3-server\n" });
+  });
+});
+
+describe("--json", () => {
+  /** Commands that cannot run against the fake broker here, and where their --json is covered instead. */
+  const ELSEWHERE: Record<string, string> = {
+    "server start": "runs a server (build.test.ts runs --local)",
+    "gateway start": "runs a server",
+    "provider serve": "speaks the provider protocol, JSON by definition",
+    "provider worker": "hidden: the devpod worker",
+    "provider test": "local.test.ts runs it with --json",
+    "airgap mirror": "supply/bundle.test.ts runs it with --json",
+    "airgap import": "supply/bundle.test.ts runs it with --json",
+    login: "signing in above runs it",
+    init: "writes into a repository; below",
+    "environment boot": "the container's entrypoint",
+    "environment echo": "the test runtime",
+    "environment control": "the control runtime, started by the environment",
+    run: "commands/work.test.ts runs it with --json against a real control runtime",
+    shell: "a terminal session: --json is a usage error (commands/work.test.ts)",
+    ssh: "a session; ssh setup --json in commands/work.test.ts",
+  };
+
+  it("prints only JSON on stdout for every command, the API's object or a small result", async () => {
+    const { env } = await loggedIn();
+    const dir = tempDir();
+    const spec = join(dir, "t.jsonc");
+    writeFileSync(spec, `{ "image": "alpine:3.20" }`);
+    const instances = { ...env };
+    saveConfig(env.HANGAR_CONFIG, { ...loadConfig(env.HANGAR_CONFIG), instances: { ...loadConfig(env.HANGAR_CONFIG).instances, spare: { url: "http://127.0.0.1:1", token: "x" } } });
+    const host = loadConfig(env.HANGAR_CONFIG).current!;
+    const runs: [string, string[], Record<string, string | undefined>?, string?][] = [
+      ["new", ["new", "json-app", "--runtime", "t3-server"]],
+      ["list", ["list", "--all"]],
+      ["status", ["status", "json-app"]],
+      ["pause", ["pause", "json-app"]],
+      ["resume", ["resume", "json-app"]],
+      ["open", ["open", "json-app"]],
+      ["rename", ["rename", "json-app", "json-api"]],
+      ["snapshot list", ["snapshot", "list", "json-api"]],
+      ["delete", ["delete", "json-api", "--yes"]],
+      ["whoami", ["whoami"]],
+      ["instance list", ["instance", "list"]],
+      ["instance use", ["instance", "use", host]],
+      ["instance remove", ["instance", "remove", "spare", "--yes"]],
+      ["token create", ["token", "create", "ci"]],
+      ["token list", ["token", "list"]],
+      ["token revoke", ["token", "revoke", "tok_1", "--yes"]],
+      ["credential set", ["credential", "set", "k", "--value-stdin"], undefined, "v\n"],
+      ["credential list", ["credential", "list"]],
+      ["credential delete", ["credential", "delete", "k", "--yes"]],
+      ["override set", ["override", "set", "--file", spec]],
+      ["override show", ["override", "show"]],
+      ["override clear", ["override", "clear", "--yes"]],
+      ["spec", ["spec", "--template", "default"]],
+      ["template list", ["template", "list"]],
+      ["template show", ["template", "show", "default"]],
+      ["template publish", ["template", "publish", spec, "--name", "tjson"]],
+      ["provider list", ["provider", "list"]],
+      ["provider check", ["provider", "check", "mine"]],
+      ["provider remove", ["provider", "remove", "mine", "--yes"]],
+      ["package doctor", ["package", "doctor"]],
+      ["logout", ["logout"]],
+    ];
+    // Every zone verb, against a zones API that answers each one.
+    const zone = { id: "z-1", state: "ready", kind: "namespace" };
+    const zones = await serve((req, res) => {
+      const path = req.path.replace("/v1/environment/zones", "");
+      if (path === ":kinds" || (path === "" && req.method === "GET") || (path === "/z-1/apps" && req.method === "GET")) return sendJson(res, 200, { items: path === "" ? [zone] : [] });
+      if (path === "/z-1/credentials") return sendJson(res, 200, { kind: "network", network: "zone-net", message: "join zone-net" });
+      if (path === "/z-1/apps/web/logs") return sendJson(res, 200, { sources: [{ source: "pod/web", lines: ["up"] }] });
+      if (path.startsWith("/z-1/apps")) return sendJson(res, 200, { app: "web", objects: [] });
+      if (path === "" || path.startsWith("/z-1")) return sendJson(res, 200, { ...zone, ...(req.method === "DELETE" ? { state: "released" } : {}) });
+      return sendError(res, 404, "not_found", `no route ${path}`);
+    });
+    closers.push(zones.close);
+    const access = join(dir, "access.json");
+    writeFileSync(access, JSON.stringify({ url: zones.url, token: "t" }));
+    writeFileSync(join(dir, "app.yaml"), "kind: ConfigMap\n");
+    runs.push(
+      ["zone kinds", ["zone", "kinds"]],
+      ["zone request", ["zone", "request", "--reason", "tests", "--cpus", "2", "--memory", "4gb"]],
+      ["zone list", ["zone", "list"]],
+      ["zone get", ["zone", "get", "z-1"]],
+      ["zone wait", ["zone", "wait", "z-1", "--timeout", "5s"]],
+      ["zone deploy", ["zone", "deploy", "z-1", "web", "--file", join(dir, "app.yaml")]],
+      ["zone apps", ["zone", "apps", "z-1"]],
+      ["zone logs", ["zone", "logs", "z-1", "web"]],
+      ["zone remove", ["zone", "remove", "z-1", "web"]],
+      ["zone connect", ["zone", "connect", "z-1", "--out", join(dir, "zone")]],
+      ["zone resize", ["zone", "resize", "z-1", "--cpus", "4", "--memory", "8gb", "--reason", "more"]],
+      ["zone extend", ["zone", "extend", "z-1", "--by", "4h", "--reason", "still testing"]],
+      ["zone touch", ["zone", "touch", "z-1"]],
+      ["zone release", ["zone", "release", "z-1"]],
+    );
+    const { fullTree } = await import("./full.ts");
+    // Package verbs pass --json to the package tool, which needs Artifactory (doctor runs here; packages/bundle tests the rest).
+    const passThrough = fullTree.commands.filter((c) => c.path[0] === "package").map((c) => c.path.join(" "));
+    const covered = new Set([...runs.map(([name]) => name), ...Object.keys(ELSEWHERE), ...passThrough]);
+    const missing = fullTree.commands.filter((c) => !c.planned && !covered.has(c.path.join(" "))).map((c) => c.path.join(" "));
+    expect(missing, "every command's --json is run here, or the list says where").toEqual([]);
+    // The zone verbs read the process's own environment, as they do inside an environment.
+    const before = process.env.HANGAR_ACCESS_FILE;
+    process.env.HANGAR_ACCESS_FILE = access;
+    try {
+      for (const [name, argv, extra, stdin] of runs) {
+        // A person at a terminal: --json still asks nothing. Every one of these succeeds against the fakes.
+        const result = await cli([...argv, "--json"], { env: { ...instances, ...extra }, ...(stdin === undefined ? { answers: [] } : { stdin }) });
+        expect([name, result.code], result.err).toEqual([name, 0]);
+        expect(() => JSON.parse(result.out), `${name}: ${result.out}`).not.toThrow();
+        expect(result.out, name).not.toMatch(/^next: /m);
+      }
+    } finally {
+      if (before === undefined) delete process.env.HANGAR_ACCESS_FILE;
+      else process.env.HANGAR_ACCESS_FILE = before;
+    }
+  });
+
+  it("prints a usage error as an error object", async () => {
+    const usage = await cli(["list", "--stat", "ready", "--json"]);
+    expect([usage.code, usage.out]).toEqual([2, ""]);
+    expect(JSON.parse(usage.err)).toEqual({ error: { code: "usage", message: "unknown option --stat. Did you mean --state?", retryable: false } });
+    const unknown = await cli(["frobnicate", "--json"]);
+    expect([unknown.code, JSON.parse(unknown.err).error.code]).toEqual([2, "usage"]);
+  });
+
+  it("asks nothing in a terminal, and a planned command answers with an error object", async () => {
+    const { env } = await loggedIn();
+    await cli(["new", "one"], { env });
+    expect(await cli(["status", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringMatching(/^\{"error":\{"code":"usage","message":"missing <env>/) });
+    expect(await cli(["delete", "one", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
+    const planned = await cli(["fork", "one", "two", "--json"], { env });
+    expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar fork is not available yet (phase 3: forking an environment)", retryable: false } }]);
+  });
+});
+
+describe("next steps, names and suggestions", () => {
+  it("names hangar shell as the next step, refuses a bad name, and names the next step for a taken one", async () => {
+    const { env } = await loggedIn();
+    expect((await cli(["new", "plain"], { env })).out).toBe("plain is ready on docker (2 CPUs, 4gb memory)\nnext: hangar shell plain\n");
+    expect((await cli(["new", "web", "--runtime", "t3-server"], { env })).out).toMatch(/next: hangar shell web\n$/);
+    expect(await cli(["new", "Bad_Name"], { env })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: Bad_Name is not a name: a name is 1 to 39 lowercase letters/) });
+    expect(await cli(["new", "plain"], { env })).toMatchObject({ code: 1, err: "error conflict: you already have an environment named plain (at name)\nnext: another name, or hangar status plain to see the one you have\n" });
+    // rename asks for what is missing at a terminal.
+    const renamed = await cli(["rename"], { env, answers: ["plain", "plainer"] });
+    expect(renamed.out).toBe("plain is now plainer\nnext: hangar status plainer\n");
+    expect(renamed.err).toContain("New name for plain: plainer\n");
+  });
+
+  it("suggests the verb meant for rm, the inside commands outside, and the option meant", async () => {
+    expect((await cli(["token", "rm"])).err).toMatch(/^error usage: hangar token has no verb rm\. Did you mean "hangar token revoke"\?/);
+    expect((await cli(["instance", "rm"])).err).toMatch(/Did you mean "hangar instance remove"\?/);
+    expect((await cli(["pkg"])).err).toBe('error usage: unknown command pkg. Did you mean "hangar package"?\n');
+    expect((await cli(["list", "--stat", "ready"])).err).toMatch(/^error usage: unknown option --stat\. Did you mean --state\?\n/);
+    expect((await cli(["new", "--template"])).err).toMatch(/^error usage: --template needs a value\n/);
+    const group = await cli(["environment"]);
+    expect(group.err).toBe("usage: hangar environment <verb> [options]\n\nThe environment's own commands.\n\nHangar runs these itself: the entrypoint and a test runtime.\n");
+  });
+
+  it("maps zone errors to the CLI's exit codes", async () => {
+    let status = 404;
+    const server = await serve((_req, res) => sendError(res, status, status === 404 ? "not_found" : status === 403 ? "forbidden" : "backend_unavailable", `zone answer ${status}`));
+    closers.push(server.close);
+    const access = join(tempDir(), "access.json");
+    writeFileSync(access, JSON.stringify({ url: server.url, token: "t" }));
+    // The zone verbs read the process's own environment, as they do inside an environment.
+    const before = process.env.HANGAR_ACCESS_FILE;
+    process.env.HANGAR_ACCESS_FILE = access;
+    try {
+      for (const [code, exit] of [[404, 3], [403, 4], [503, 5]] as const) {
+        status = code;
+        expect(await cli(["zone", "get", "z-1"])).toMatchObject({ code: exit, err: expect.stringContaining(`zone answer ${code}`) });
+      }
+      expect(await cli(["zone", "get"])).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: get needs a zone id\nusage: hangar zone get <zone>\n/) });
+      expect((await cli(["zone", "list", "--bogus"])).code).toBe(2);
+      process.env.HANGAR_ACCESS_FILE = join(tempDir(), "none.json");
+      expect(await cli(["zone", "list"])).toMatchObject({ code: 4, err: expect.stringMatching(/^error unauthorized: no broker credential at .*zones are not available in this environment\n$/) });
+    } finally {
+      if (before === undefined) delete process.env.HANGAR_ACCESS_FILE;
+      else process.env.HANGAR_ACCESS_FILE = before;
+    }
+  });
+});
+
+describe("account and project", () => {
+  it("creates, lists and revokes API tokens; the value goes to stdout once", async () => {
+    const { env } = await loggedIn();
+    const created = await cli(["token", "create", "ci", "--expires", "7d"], { env });
+    expect(created.out).toBe("hgt_secret_value\n");
+    expect(created.err).toMatch(/^token tok_1 created, works until 2026-01-08T00:00:00Z; it is not shown again\n/);
+    expect(await cli(["token", "create", "ci", "--expires", "soon"], { env })).toMatchObject({ code: 2 });
+    expect((await cli(["token", "list"], { env })).out).toMatch(/^ID\s+NAME\s+CREATED\s+LAST USED\s+EXPIRES\ntok_1\s+ci\s+2026-01-01\s+never\s+2026-01-08\n$/);
+    expect(await cli(["token", "revoke", "tok_1"], { env })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
+    expect((await cli(["token", "revoke", "tok_1", "--yes"], { env })).out).toBe("token tok_1 revoked\nnext: hangar token list\n");
+    expect((await cli(["token", "revoke", "tok_9", "-y"], { env })).code).toBe(3);
   });
 
   it("manages overrides and credentials", async () => {
     const { broker, env } = await loggedIn();
     const file = join(tempDir(), "overrides.jsonc");
     writeFileSync(file, `{ "remoteEnv": { "EDITOR": "vim" }, // mine\n }`);
-    expect((await cli(["overrides", "set", "-f", file], { env })).out).toBe("overrides saved\n");
+    expect((await cli(["override", "set", "--file", file], { env })).out).toBe("overrides saved; environments created from now on get them\n");
     expect(broker.overrides).toEqual({ remoteEnv: { EDITOR: "vim" } });
-    expect(JSON.parse((await cli(["overrides", "get"], { env })).out)).toEqual({ remoteEnv: { EDITOR: "vim" } });
-    expect((await cli(["overrides", "clear"], { env })).out).toBe("overrides cleared\n");
+    expect(JSON.parse((await cli(["override", "show"], { env })).out)).toEqual({ remoteEnv: { EDITOR: "vim" } });
+    expect((await cli(["override", "clear", "--yes"], { env })).out).toBe("overrides cleared\n");
     expect(broker.overrides).toEqual({});
 
-    expect((await cli(["credentials", "set", "gitlab-token", "--value-stdin"], { env, stdin: "s3cret\n" })).out).toBe("credential gitlab-token saved\n");
+    expect((await cli(["credential", "set", "gitlab-token", "--value-stdin"], { env, stdin: "s3cret\n" })).out).toBe("credential gitlab-token saved; environments created from now on get it\n");
     expect(broker.credentials.get("gitlab-token")).toBe("s3cret");
-    expect((await cli(["credentials", "list"], { env })).out).toMatch(/NAME\s+UPDATED\ngitlab-token\s+2026-01-01T00:00:00Z/);
-    expect((await cli(["credentials", "delete", "gitlab-token"], { env })).out).toBe("credential gitlab-token deleted\n");
+    expect((await cli(["credential", "list"], { env })).out).toMatch(/NAME\s+UPDATED\ngitlab-token\s+2026-01-01T00:00:00Z/);
+    expect((await cli(["credential", "delete", "gitlab-token"], { env, answers: ["gitlab-token"] })).out).toBe("credential gitlab-token deleted\nnext: hangar credential set gitlab-token, to set it again\n");
     expect(broker.credentials.size).toBe(0);
-    expect((await cli(["credentials", "frob"], { env })).err).toMatch(/^error usage: unknown credentials action frob/);
+  });
+
+  it("lists, shows and publishes templates", async () => {
+    const { broker, env } = await loggedIn();
+    expect((await cli(["template", "list"], { env })).out).toMatch(/^NAME\s+IMAGE\s+DESCRIPTION\ndefault\s+alpine:3\.20\s+Base image\nalice\/go\s+golang:1\.23\n/);
+    expect((await cli(["template", "show", "default"], { env })).out).toBe('// base\n{ "image": "alpine:3.20" }\n');
+    const file = join(tempDir(), "rust.jsonc");
+    writeFileSync(file, `{ "image": "rust:1" } // mine`);
+    expect((await cli(["template", "publish", file, "--description", "Rust"], { env })).out).toBe("template alice/rust saved\nnext: hangar new <name> --template alice/rust\n");
+    expect(broker.requests.find((r) => r.method === "POST" && r.path === "/v1/templates")?.body).toEqual({ name: "rust", source: `{ "image": "rust:1" } // mine`, description: "Rust", visibility: "private" });
+  });
+
+  it("spec shows which providers can run it, and why not the others", async () => {
+    const { env } = await loggedIn();
+    const spec = await cli(["spec", "--template", "default"], { env });
+    expect(spec.code).toBe(0);
+    expect(spec.out).toBe(
+      "the spec resolves and policy allows it\n\nPROVIDER  RUNS IT  WHY NOT\ndocker    yes\nboat      no       image: boat runs its own image only\n                   arch: amd64 only\nnext: hangar new <name> --template default\n",
+    );
+    expect(await cli(["spec", "--template", "locked"], { env })).toMatchObject({ code: 1, out: "the spec does not resolve: locked_field: customizations.hangar.network is locked by template locked (at customizations.hangar.network)\n" });
+    expect(JSON.parse((await cli(["spec", "--json"], { env })).out).providers).toHaveLength(2);
+  });
+
+  it("init writes .hangar/devcontainer.json, asking at a terminal", async () => {
+    const dir = tempDir();
+    const asked = await cli(["init"], { cwd: dir, answers: ["", "me"] });
+    expect(asked.err).toBe("Image [mcr.microsoft.com/devcontainers/base:bookworm]: \nUser commands run as [dev]: me\n");
+    expect(JSON.parse(readFileSync(join(dir, ".hangar", "devcontainer.json"), "utf8"))).toMatchObject({ image: "mcr.microsoft.com/devcontainers/base:bookworm", remoteUser: "me" });
+    expect(await cli(["init"], { cwd: dir })).toMatchObject({ code: 1, err: expect.stringContaining("exists already") });
   });
 });
 
@@ -411,7 +710,7 @@ async function fakeOidc(options: { refreshOk?: boolean } = {}) {
 }
 
 describe("OIDC", () => {
-  it("logs in with the device authorization grant", async () => {
+  it("signs in with the device authorization grant", async () => {
     const oidc = await fakeOidc();
     const broker = await fakeBroker({ auth: { kind: "oidc", issuer: oidc.url, clientId: "hangar-cli" }, tokens: [] });
     const realAdd = broker.tokens.add.bind(broker.tokens);
@@ -423,10 +722,10 @@ describe("OIDC", () => {
     };
     const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
     const login = await cli(["login", broker.url], { env });
-    expect(login.err).toBe(`To sign in, open ${oidc.url}/activate and enter the code ABCD-EFGH\n(or open ${oidc.url}/activate?code=ABCD-EFGH)\nwaiting for approval…\n`);
+    expect(login.err).toBe(`To sign in, open ${oidc.url}/activate and enter the code ABCD-EFGH\n(or open ${oidc.url}/activate?code=ABCD-EFGH)\nwaiting for you to approve it in the browser…\n`);
     expect(login.code).toBe(0);
     expect(oidc.polls()).toBe(3);
-    const entry = Object.values(loadConfig(env.HANGAR_CONFIG).servers)[0]!;
+    const entry = Object.values(loadConfig(env.HANGAR_CONFIG).instances)[0]!;
     expect(entry).toMatchObject({ url: broker.url, token: oidc.issued[0], refreshToken: "rt-1", issuer: oidc.url, clientId: "hangar-cli" });
     expect(Date.parse(entry.expiresAt!)).toBeGreaterThan(Date.now() + 3500_000);
   });
@@ -441,19 +740,19 @@ describe("OIDC", () => {
     const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
     saveConfig(env.HANGAR_CONFIG, {
       current: "b",
-      servers: { b: { url: broker.url, token: "stale", refreshToken: "rt-1", expiresAt: new Date(Date.now() - 1000).toISOString(), issuer: oidc.url, clientId: "hangar-cli" } },
+      instances: { b: { url: broker.url, token: "stale", refreshToken: "rt-1", expiresAt: new Date(Date.now() - 1000).toISOString(), issuer: oidc.url, clientId: "hangar-cli" } },
     });
-    expect((await cli(["hello"], { env })).code).toBe(0);
-    const refreshed = loadConfig(env.HANGAR_CONFIG).servers.b!;
+    expect((await cli(["whoami", "--json"], { env })).code).toBe(0);
+    const refreshed = loadConfig(env.HANGAR_CONFIG).instances.b!;
     expect(refreshed.token).not.toBe("stale");
     expect(refreshed.refreshToken).toBe("rt-1");
-    expect(broker.requests.filter((r) => r.path === "/v1/hello").map((r) => r.headers.authorization)).toEqual([`Bearer ${refreshed.token}`]);
+    expect(broker.requests.filter((r) => r.path === "/v1/me").map((r) => r.headers.authorization)).toEqual([`Bearer ${refreshed.token}`]);
 
     // token not yet expired by the clock, but rejected: refresh once and retry
     broker.tokens.clear();
-    saveConfig(env.HANGAR_CONFIG, { current: "b", servers: { b: { ...refreshed, expiresAt: new Date(Date.now() + 3600_000).toISOString() } } });
+    saveConfig(env.HANGAR_CONFIG, { current: "b", instances: { b: { ...refreshed, expiresAt: new Date(Date.now() + 3600_000).toISOString() } } });
     expect((await cli(["list"], { env })).code).toBe(0);
-    expect(loadConfig(env.HANGAR_CONFIG).servers.b!.token).not.toBe(refreshed.token);
+    expect(loadConfig(env.HANGAR_CONFIG).instances.b!.token).not.toBe(refreshed.token);
   });
 
   it("reports a revoked refresh token", async () => {
@@ -461,9 +760,9 @@ describe("OIDC", () => {
     const broker = await fakeBroker({ auth: { kind: "oidc", issuer: oidc.url, clientId: "hangar-cli" }, tokens: [] });
     const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
     // no issuer stored: the CLI rediscovers it from the broker's well-known document
-    saveConfig(env.HANGAR_CONFIG, { current: "b", servers: { b: { url: broker.url, token: "stale", refreshToken: "rt-x", expiresAt: "2000-01-01T00:00:00Z" } } });
-    const hello = await cli(["hello"], { env });
-    expect(hello.code).toBe(1);
-    expect(hello.err).toBe("error unauthorized: invalid_grant: refresh token revoked; run hangar login again\n");
+    saveConfig(env.HANGAR_CONFIG, { current: "b", instances: { b: { url: broker.url, token: "stale", refreshToken: "rt-x", expiresAt: "2000-01-01T00:00:00Z" } } });
+    const whoami = await cli(["whoami"], { env });
+    expect(whoami.code).toBe(4);
+    expect(whoami.err).toBe("error unauthorized: invalid_grant: refresh token revoked; run hangar login again\n");
   });
 });

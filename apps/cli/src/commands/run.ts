@@ -1,19 +1,22 @@
 import { durationMs, HangarError, type ControlExit, type RunEvent } from "@hangar/protocol";
 import { parse, splitDashDash, positionals } from "../args.ts";
-import type { BrokerClient } from "../broker.ts";
+import { clientFor, environments } from "../api.ts";
+import type { Command } from "../registry.ts";
+import { envArg } from "./common.ts";
 import { UsageError, type Ctx } from "../io.ts";
 import { openSession, writeOut } from "./control.ts";
 
-export const runUsage = `usage: hangar run <env> [--cwd <dir>] [--env NAME=value]… [--timeout <time>] [--json] -- <command…>
+export const runUsage = `usage: hangar run [<env>] [options] -- <command…>
 
-Run one command in the environment, as its user, and exit with the command's own exit code.
-Output streams as it comes, stdout and stderr apart. Input piped in reaches the command; Ctrl-C
-sends it SIGINT (twice: hang up and leave).
+Run one command in the environment, as its user, and exit with the command's
+own exit code. Output streams as it comes, stdout and stderr apart. Input
+piped in reaches the command; Ctrl-C sends it SIGINT (twice: hang up, leave).
 
-  --cwd <dir>        where it runs: absolute, or relative to the workspace (default the workspace)
+  --cwd <dir>        where it runs: absolute, or from the workspace (default)
   --env NAME=value   a variable for the command; repeat for more
-  --timeout <time>   stop it after this long: 90 (seconds), 90s, 10m, 2h; the exit says it timed out
-  --json             print each output chunk and the exit as JSON lines, as POST :run returns them
+  --timeout <time>   stop it after 90 (seconds), 90s, 10m or 2h; says so
+  --json             each output chunk and the exit as JSON lines, as the
+                     API's POST :run gives them
 
 Example: hangar run my-app -- npm test
 `;
@@ -35,11 +38,13 @@ function parseEnv(pairs: readonly string[]): Record<string, string> {
   return env;
 }
 
-export async function run(argv: string[], ctx: Ctx, client: BrokerClient): Promise<number> {
+export async function run(argv: string[], ctx: Ctx): Promise<number> {
+  const client = clientFor(ctx);
   const { before, after } = splitDashDash(argv);
   const { values, positionals: rest } = parse(before, { cwd: { type: "string" }, env: { type: "string", multiple: true }, timeout: { type: "string" }, json: { type: "boolean" } }, runUsage);
-  const [env] = positionals(rest, ["env"], runUsage);
+  const [given] = positionals(rest, ["env"], runUsage, 1);
   if (!after?.length) throw new UsageError("missing the command: put it after --", runUsage);
+  const env = await envArg(ctx, given, runUsage, environments(client));
   const timeout = values.timeout === undefined ? undefined : parseTimeout(values.timeout);
   const vars = parseEnv(values.env ?? []);
   const json = values.json === true;
@@ -103,3 +108,5 @@ export async function run(argv: string[], ctx: Ctx, client: BrokerClient): Promi
   if (readerGone) return 141;
   throw failure ?? new HangarError("backend_unavailable", `the connection to ${env} closed before the command finished`);
 }
+
+export const runCommand: Command = { path: ["run"], args: "[<env>] -- <command…>", section: "Work inside", summary: "run one command and exit with its code", usage: runUsage, run };

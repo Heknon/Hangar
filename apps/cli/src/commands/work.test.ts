@@ -155,6 +155,22 @@ describe("hangar run", () => {
     expect(missing.err).toContain("missing the command: put it after --");
     const nowhere = await hangar(["run", "no-such-env", "--", "true"]);
     expect(nowhere.err).toContain("environment no-such-env not found");
+    expect(nowhere.code).toBe(3);
+    expect(missing.code).toBe(2);
+  });
+
+  it("asks nothing under --json: a missing environment is a usage error, and the other commands' JSON is JSON only", async () => {
+    const noEnv = await hangar(["run", "--json", "--", "true"]);
+    expect(noEnv.code).toBe(2);
+    expect(noEnv.out).toBe("");
+    const shellJson = await hangar(["shell", envName, "--json"]);
+    expect(shellJson.code).toBe(2);
+    expect(shellJson.out).toBe("");
+    const key = join(dir, "json_key.pub");
+    writeFileSync(key, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJsonJsonJsonJsonJsonJsonJsonJsonJsonJson0000 json@laptop\n");
+    const setup = await hangar(["ssh", "setup", envName, "--key", key, "--config", join(dir, "json_config"), "--json"]);
+    expect(setup.code).toBe(0);
+    expect(JSON.parse(setup.out)).toMatchObject({ host: `hangar-${envName}`, envId, config: join(dir, "json_config") });
   });
 });
 
@@ -253,7 +269,7 @@ describe("hangar shell", () => {
 
   it("refuses to start without a terminal and names the command for that", async () => {
     const result = await hangar(["shell", envName]);
-    expect(result.code).toBe(1);
+    expect(result.code).toBe(2);
     expect(result.err).toContain(`hangar shell needs a terminal; to run one command, use hangar run ${envName} -- <command…>`);
   });
 });
@@ -276,7 +292,7 @@ describe("hangar ssh", () => {
   it("--stdio says when no sshd listens, and what to do", async () => {
     const closed = await freePort();
     const result = await hangar(["ssh", envName, "--stdio", "--port", String(closed)], { stdin: "" });
-    expect(result.code).toBe(1);
+    expect(result.code).toBe(3);
     expect(result.err).toContain(`nothing listens on port ${closed} inside the environment: the environment has no sshd there; add the sshd runtime`);
   });
 

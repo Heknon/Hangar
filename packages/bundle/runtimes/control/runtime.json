@@ -4,6 +4,6 @@
   "description": "Shells, commands and tcp channels for hangar shell, run and ssh; always on, as the environment's user.",
   "kind": "ws",
   "port": 7022,
-  "start": { "command": ["${HANGAR_HOME}/lib/hangar", "control"] },
+  "start": { "command": ["${HANGAR_HOME}/lib/hangar", "environment", "control"] },
   "health": { "http": "/healthz" }
 }

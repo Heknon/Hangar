@@ -4,7 +4,13 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./init": "./src/init.ts",
+    "./zone": "./src/zone-cli.ts",
+    "./pkg": "./src/pkg/cli.ts",
+    "./echo-server": "./src/echo-server.ts",
+    "./control": "./src/control/main.ts",
+    "./image-env": "./src/image-env.ts"
   },
   "scripts": {
     "build": "bun src/build.ts"
@@ -14,7 +20,7 @@
     "@hangar/telemetry": "workspace:*",
     "@hangar/core": "workspace:*",
     "jose": "^6.1.0",
-    "ws":"^8.18.3",
+    "ws": "^8.18.3",
     "zod": "^4.1.12"
   },
   "devDependencies": {

@@ -108,7 +108,7 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
         auth: { tokens: { [TOKEN]: { user: "alice" } } },
         providers: {
           docker: {
-            cli: [process.execPath, join(ROOT, "providers/docker/src/bin.ts")],
+            cli: [process.execPath, join(ROOT, "apps/cli/src/bin.ts"), "provider", "serve", "docker"],
             env: { HANGAR_DOCKER_BUNDLE_DIR: bundle, HANGAR_DOCKER_NAME_PREFIX: PREFIX, HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" },
           },
         },
@@ -117,8 +117,8 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
         gateway: { listen: { host: "127.0.0.1", port: gatewayPort } },
       }),
     );
-    for (const command of ["serve", "gateway"]) {
-      const child = spawn(process.execPath, [join(ROOT, "apps/broker/src/bin.ts"), command, "--config", join(dir, "broker.yaml")], { cwd: ROOT, stdio: ["ignore", "inherit", "inherit"] });
+    for (const command of [["server", "start"], ["gateway", "start"]]) {
+      const child = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), ...command, ...(command[0] === "server" ? ["--no-gateway"] : []), "--config", join(dir, "broker.yaml")], { cwd: ROOT, stdio: ["ignore", "inherit", "inherit"] });
       processes.push(child);
     }
     await waitFor("the broker", async () => ((await fetch(`${brokerUrl}/healthz`)).ok ? true : undefined), 30_000);

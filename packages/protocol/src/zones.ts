@@ -214,7 +214,7 @@ export const ZoneCredentials = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("network"), network: z.string(), message: z.string() }),
   /**
    * Anything else, for plugins: environment variables and files that reach the zone (an SSH key and host,
-   * an ADB server address, a VNC URL). `hangar-zone connect` writes the files under the zone's directory
+   * an ADB server address, a VNC URL). `hangar zone connect` writes the files under the zone's directory
    * (paths are relative to it) and prints the variables to export; `${dir}` in a value or a file is that directory.
    */
   z.object({

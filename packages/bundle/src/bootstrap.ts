@@ -149,7 +149,7 @@ esac
 export PATH
 `
     : "";
-  return `# Written by hangar-init: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
+  return `# Written by Hangar: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
 export HANGAR_HOME=${shellQuote(paths.home)}
 ${path}${options.forge ? `export GH_CONFIG_DIR=${shellQuote(forge.gh)}
 export GLAB_CONFIG_DIR=${shellQuote(forge.glab)}
@@ -279,7 +279,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     if (t3?.source === "missing") throw new HangarError("not_found", `t3-server needs T3 Code, and neither the image (t3 ${t3Request ?? "at the bundle's version"}) nor the bundle has it`);
     return choices;
   });
-  // The core's bin (hangar-pkg) always, after gh and glab.
+  // The core's bin (hangar package) always, after gh and glab.
   const dirs = componentDirs(components, [...(tools ? [paths.toolsBin] : []), join(paths.home, "bin")]);
   let env: Record<string, string> = { ...base, PATH: componentPath(base.PATH, paths.home, dirs), HANGAR_HOME: paths.home };
   const t3 = components.find((choice) => choice.name === "t3" && choice.path);
@@ -346,7 +346,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   });
   if (inputs.hangar) env = { ...env, ...forgeEnv(env, forge, paths.gitHelper, forgeHosts) };
   if (inputs.hangar) {
-    // For hangar-zone: the agent manages this environment's zones with the environment's own credential.
+    // For hangar zone: the agent manages this environment's zones with the environment's own credential.
     writeFileSync(paths.access, `${JSON.stringify(inputs.hangar)}\n`, { mode: 0o600 });
     if (isRoot) chownSync(paths.access, user.uid, user.gid);
     env.HANGAR_ACCESS_FILE = paths.access;
@@ -423,7 +423,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       spec,
       secrets: inputs.secrets,
       instructions: text ? `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(text, values)}` : undefined,
-      ...(packages.config ? { extraMcp: { artifactory: { type: "stdio" as const, command: join(paths.home, "bin", "hangar-pkg"), args: ["mcp"], env: { HANGAR_PKG_DIR: pkg.dir } } } } : {}),
+      ...(packages.config ? { extraMcp: { artifactory: { type: "stdio" as const, command: join(paths.home, "bin", "hangar"), args: ["package", "mcp"], env: { HANGAR_PKG_DIR: pkg.dir } } } } : {}),
       home: user.home,
       owner: user,
       bundleHome: paths.home,

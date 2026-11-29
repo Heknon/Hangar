@@ -43,7 +43,7 @@ function runInit(s: ResolvedSpec, image: Record<string, string>, options: { logi
   const bundle = join(dir, "bundle");
   for (const name of ["node", "t3", "claude-code", "codex", "opencode", "python", "uv"]) mkdirSync(join(bundle, "components", name), { recursive: true });
   mkdirSync(join(bundle, "bin"));
-  writeFileSync(join(bundle, "bin", "hangar-init"), "");
+  writeFileSync(join(bundle, "bin", "hangar"), "");
   for (const platform of options.platforms ?? ["linux-x64"]) {
     mkdirSync(join(bundle, "platform", platform), { recursive: true });
     writeFileSync(join(bundle, "platform", platform, "hangar"), "");

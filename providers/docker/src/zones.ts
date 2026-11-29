@@ -196,7 +196,7 @@ export function composeZoneHandlers({ run, prefix, containerName, now }: Compose
       return {
         kind: "network",
         network: network(zoneId),
-        message: `This environment is on the zone's network ${network(zoneId)}: reach each service by its name (e.g. http://api:8080). Use hangar-zone apps and logs to see them.`,
+        message: `This environment is on the zone's network ${network(zoneId)}: reach each service by its name (e.g. http://api:8080). Use hangar zone apps and logs to see them.`,
       };
     },
 
