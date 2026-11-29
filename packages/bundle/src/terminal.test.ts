@@ -6,8 +6,8 @@ import { describe, expect, it } from "bun:test";
  * user's shell, sized and resized from the client's window, Ctrl-C reaching the foreground job as SIGINT, and
  * the shell's own exit status. Bun's Terminal gives the first and the last. It does not make the PTY the
  * child's controlling terminal, so on its own the shell has no job control and Ctrl-C is only a byte; started
- * through `setsid --ctty` (util-linux and busybox both have it) it gets one. These tests hold both facts, so a
- * Bun that starts giving the child a controlling terminal shows up here.
+ * through `setsid -c` it gets one (util-linux and busybox both take `-c`; busybox has no `--ctty`). These tests
+ * hold both facts, so a Bun that starts giving the child a controlling terminal shows up here.
  */
 
 const decoder = new TextDecoder();
@@ -54,8 +54,8 @@ describe("Bun's terminal, for an interactive shell", () => {
     expect(output).toMatch(/job control turned off|no job control/);
   }, 20_000);
 
-  it.skipIf(!hasSetsid)("started through setsid --ctty, delivers Ctrl-C to the foreground job and keeps the shell", async () => {
-    const { code, output } = await shell(["setsid", "--ctty", "/bin/sh", "-i"], async (terminal, seen) => {
+  it.skipIf(!hasSetsid)("started through setsid -c, delivers Ctrl-C to the foreground job and keeps the shell", async () => {
+    const { code, output } = await shell(["setsid", "-c", "/bin/sh", "-i"], async (terminal, seen) => {
       terminal.write("ps -o tty= -p $$\n");
       await until(seen, /pts\/\d+/, "the PTY as the controlling terminal");
       terminal.write("sleep 30; echo slept\n");
