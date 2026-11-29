@@ -16,6 +16,25 @@ To run one command without a terminal: hangar run <env> -- <command…>
 
 const BACKOFF_MS = [250, 500, 1000, 2000, 4000, 5000];
 
+/** Drops come in runs while a connection is behind: one line per run, with the total, not one per drop. */
+export function coalesce(write: (total: number) => void, quietMs = 500) {
+  let total = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    timer = undefined;
+    if (total) write(total);
+    total = 0;
+  };
+  return {
+    add(bytes: number) {
+      total += bytes;
+      clearTimeout(timer);
+      timer = setTimeout(flush, quietMs);
+    },
+    flush: () => (clearTimeout(timer), flush()),
+  };
+}
+
 export async function shell(argv: string[], ctx: Ctx, client: BrokerClient): Promise<number> {
   const { positionals: rest } = parse(argv, {}, shellUsage);
   const [env] = positionals(rest, ["env"], shellUsage);
@@ -31,6 +50,7 @@ export async function shell(argv: string[], ctx: Ctx, client: BrokerClient): Pro
   let connection: ControlConnection | undefined;
   /** The last attempt got the shell back, so a later drop starts its own wait. */
   let reattached = false;
+  const dropNotice = coalesce((total) => stdout.write(`\r\n[hangar: ${total} bytes of output were dropped: this connection fell behind]\r\n`));
 
   /** One connection: resolves with why it ended (exit, a refusal, or a drop worth reconnecting after). */
   const attach = async (): Promise<{ error?: HangarError }> => {
@@ -52,7 +72,7 @@ export async function shell(argv: string[], ctx: Ctx, client: BrokerClient): Pro
       },
       dropped: (message) => {
         received = message.offset;
-        stdout.write(`\r\n[hangar: ${message.offset - message.from} bytes of output were dropped: this connection fell behind]\r\n`);
+        dropNotice.add(message.offset - message.from);
       },
       exit: (value) => (exit = value),
       error: (value) => (error = value),
@@ -103,6 +123,7 @@ export async function shell(argv: string[], ctx: Ctx, client: BrokerClient): Pro
       await Bun.sleep(BACKOFF_MS[Math.min(attempt++, BACKOFF_MS.length - 1)]!);
     }
   } finally {
+    dropNotice.flush();
     stdin.off("data", onData);
     stdout.off("resize", onResize);
     stdin.setRawMode(false);

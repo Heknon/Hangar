@@ -12,6 +12,7 @@ import { GatewayFileConfig } from "../../../broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../../../broker/src/server.ts";
 import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
 import { hostBlock, loginUser, writeHostBlock } from "./ssh.ts";
+import { coalesce } from "./shell.ts";
 
 /**
  * hangar run, shell and ssh as a person runs them: the CLI as its own process (in a real PTY for shell),
@@ -239,6 +240,16 @@ describe("hangar shell", () => {
     await t.proc.exited;
     t.pty.close();
   }, 60_000);
+
+  it("says once how much output a run of drops lost", async () => {
+    const lines: number[] = [];
+    const notice = coalesce((total) => lines.push(total), 100);
+    for (let i = 0; i < 50; i++) notice.add(1000);
+    await Bun.sleep(250);
+    notice.add(5);
+    notice.flush();
+    expect(lines).toEqual([50_000, 5]);
+  });
 
   it("refuses to start without a terminal and names the command for that", async () => {
     const result = await hangar(["shell", envName]);
