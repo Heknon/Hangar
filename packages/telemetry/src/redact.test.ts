@@ -178,6 +178,14 @@ describe("scrubText", () => {
     expect(line.error).toBe("[name]: [name] is gone");
   });
 
+  it("keeps ids readable, but scrubs a name that only looks like one when the caller says it is a name", () => {
+    withContext({}, () => {
+      addPersonal(["env-abc123", "snap-9f2e"]);
+      addPersonal(["env-legacy"], { idShaped: true });
+      expect(scrubText("env-abc123 and snap-9f2e on env-legacy")).toBe("env-abc123 and snap-9f2e on [name]");
+    });
+  });
+
   it("builds its matchers once per change, not once per name added: a call with thousands of names stays fast", () => {
     withContext({}, () => {
       const started = performance.now();

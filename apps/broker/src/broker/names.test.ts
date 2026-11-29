@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { EnvironmentName, Policy, type Environment, type VerbRequest } from "@hangar/protocol";
+import { EnvironmentName, Policy, ProviderInput, TemplateInput, type Environment, type VerbRequest } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
@@ -30,6 +30,17 @@ describe("environment names", () => {
     for (const ok of ["a", "my-app", "x1", "a".repeat(39), "2-fast"]) expect(EnvironmentName.safeParse(ok).success, ok).toBe(true);
     for (const bad of ["", "-a", "a-", "a--b", "My-App", "a_b", "a".repeat(40), "env-123", "env-my-app", "snap-1", "z-abc", "a/b"]) expect(EnvironmentName.safeParse(bad).success, bad).toBe(false);
     for (let i = 0; i < 50; i++) expect(EnvironmentName.parse(generatedName(i % 10))).toMatch(/^[a-z]+-[a-z]+(-[0-9a-f]{4})?$/);
+  });
+
+  it("never let a provider or template be named like an id either", () => {
+    for (const bad of ["env-legacy", "snap-1", "z-team"]) {
+      expect(ProviderInput.shape.name.safeParse(bad).success, bad).toBe(false);
+      expect(TemplateInput.shape.name.safeParse(bad).success, bad).toBe(false);
+    }
+    for (const ok of ["envoy", "zone-a", "snapshots-store", "my-cluster"]) {
+      expect(ProviderInput.shape.name.safeParse(ok).success, ok).toBe(true);
+      expect(TemplateInput.shape.name.safeParse(ok).success, ok).toBe(true);
+    }
   });
 
   it("are given or generated, unique per owner, and refused when malformed", async () => {

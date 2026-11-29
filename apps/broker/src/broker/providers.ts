@@ -176,7 +176,9 @@ export class Providers {
    * shared one's is the operator's). One call for many rows (a list) registers them all at once.
    */
   scope(rows: readonly EnvRow[]): void {
-    addPersonal(rows.flatMap((row) => [row.owner, row.name, ...(row.formerNames ?? []), row.providerOwner, ...(row.providerScope === "user" ? [row.provider] : []), ...Object.values(row.labels)]));
+    addPersonal(rows.flatMap((row) => [row.owner, row.name, ...(row.formerNames ?? []), row.providerOwner, ...Object.values(row.labels)]));
+    // A user provider's name, even one named like an id before that was refused.
+    addPersonal(rows.flatMap((row) => (row.providerScope === "user" ? [row.provider] : [])), { idShaped: true });
     addEnvironmentNames(rows.flatMap((row) => [row.name, ...(row.formerNames ?? [])]));
   }
 

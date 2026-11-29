@@ -80,5 +80,8 @@ describe("names in request paths", () => {
     expect(pathNames("/v1/environments:resumable")).toEqual([]);
     expect(pathNames("/v1/environments/my-app:resume")).toEqual(["my-app", "my-app"]);
     expect(pathNames("/v1/environments/alice%2Fml")).toEqual(["alice%2Fml", "alice/ml", "alice", "ml"]);
+    // Only where the route puts an id: a provider or template named like one before that was refused is a name.
+    expect(pathNames("/v1/providers/env-legacy:test")).toEqual(["env-legacy", "env-legacy"]);
+    expect(pathNames("/v1/templates/z-old")).toEqual(["z-old", "z-old"]);
   });
 });

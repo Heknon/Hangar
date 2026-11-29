@@ -108,12 +108,14 @@ const namePattern = (value: string) =>
  * its request, an environment's owner. They are scrubbed from the free text this call's telemetry
  * carries (an error that echoes them), as whole words in any case, and forgotten when the call ends.
  */
-export function addPersonal(values: Iterable<string | undefined>): void {
+export function addPersonal(values: Iterable<string | undefined>, options: { idShaped?: boolean } = {}): void {
   const store = storage.getStore();
   if (!store) return;
   store.personal ??= new Set();
   for (const value of values) {
-    if (!value || value.length < 4 || /^(env|z|snap)-[a-z0-9]+$/.test(value)) continue;
+    // Hangar's own ids stay readable, unless the caller knows these are names that only look like one (a
+    // provider or template named before such names were refused).
+    if (!value || value.length < 4 || (!options.idShaped && /^(env|z|snap)-[a-z0-9]+$/.test(value))) continue;
     const kept = value.slice(0, 256);
     if (store.personal.has(kept)) continue;
     store.personal.add(kept);

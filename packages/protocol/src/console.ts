@@ -64,8 +64,18 @@ const ProviderSettings = z.object({
 });
 
 /** POST /v1/providers; PUT /v1/providers/{name} (auth optional on PUT: omitted keeps the stored credential). */
+/**
+ * A name people give a provider or template: never shaped like an id Hangar gives (env-, snap-, z-), so
+ * ids and names never look alike. Names stored before this rule are still read (and kept out of telemetry).
+ */
+const ChosenName = z
+  .string()
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes")
+  .max(40)
+  .refine((name) => !/^(env|snap|z)-/.test(name), "a name cannot start with env-, snap- or z-: those are Hangar's ids");
+
 export const ProviderInput = ProviderSettings.extend({
-  name: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes").max(40),
+  name: ChosenName,
   kind: ProviderKind,
   description: z.string().max(200).optional(),
   auth: ClusterAuth,
@@ -114,7 +124,7 @@ export type ProviderTestResult = z.infer<typeof ProviderTestResult>;
  */
 export const TemplateVisibility = z.enum(["private", "public"]);
 export const TemplateInput = z.object({
-  name: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes").max(40),
+  name: ChosenName,
   description: z.string().max(200).optional(),
   /** devcontainer.json text (JSONC allowed); stored verbatim so comments survive. */
   source: z.string().min(2),

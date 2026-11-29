@@ -37,7 +37,9 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   if (body && typeof body === "object" && !Array.isArray(body)) {
     const record = body as Record<string, unknown>;
     const labels = record.labels && typeof record.labels === "object" ? Object.values(record.labels as Record<string, unknown>) : [];
-    addPersonal([record.name, record.template, record.provider, record.username, record.author, ...labels].filter((value): value is string => typeof value === "string"));
+    addPersonal([record.name, record.username, record.author, ...labels].filter((value): value is string => typeof value === "string"));
+    // A template or provider named like an id before that was refused is still someone's name.
+    addPersonal([record.template, record.provider].filter((value): value is string => typeof value === "string"), { idShaped: true });
     // An environment's name can be as short as `ml`: scrubbed as an exact token at any length.
     if (typeof record.name === "string") addEnvironmentNames([record.name]);
   }
@@ -165,10 +167,11 @@ const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
  * env-abc123 not found" keeps its envId.
  */
 export function pathNames(path: string): string[] {
-  return path
-    .split("/")
-    .map((segment) => (segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment))
-    .filter((segment) => segment && !ROUTE_WORDS.has(segment) && !HANGAR_ID.test(segment))
+  const segments = path.split("/").map((segment) => (segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment));
+  return segments
+    // An id only where the route puts ids (after environments, snapshots, zones): a template or provider
+    // named like one before that was refused is still a name.
+    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")))
     .flatMap((segment) => {
       try {
         const decoded = decodeURIComponent(segment);
@@ -178,8 +181,11 @@ export function pathNames(path: string): string[] {
         return [segment];
       }
     })
-    .filter((value) => !HANGAR_ID.test(value) && !ROUTE_WORDS.has(value));
+    .filter((value) => !ROUTE_WORDS.has(value));
 }
+
+/** Route words an id follows. */
+const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests"]);
 
 /** Where a failed request's error code is kept for its log line, span and metric. */
 const ERROR_CODE = Symbol("hangar error code");
@@ -499,7 +505,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       });
       await context.with(caller, () =>
         withContext({ request_id: requestId }, () => {
-          addPersonal(chosen);
+          // Ids are already out (pathNames); what is left is names, id-shaped or not.
+          addPersonal(chosen, { idShaped: true });
           // Any path segment may be an environment's name (`/v1/environments/ml`), however short.
           addEnvironmentNames(chosen.filter((value): value is string => typeof value === "string"));
           // An event stream lives as long as the client watches: it gets no span, and its polls none either.

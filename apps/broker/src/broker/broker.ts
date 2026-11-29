@@ -655,7 +655,8 @@ export class Broker {
     const { provider, spec, runtimes, labels, requestId } = input;
     // The name (given, generated, or carried over from a deleted environment) and labels reach the provider in
     // this call, which may repeat them in an error: they are personal data of this call, whoever chose them.
-    addPersonal([input.name, ...Object.values(labels), ...(provider.scope === "user" ? [provider.name] : [])]);
+    addPersonal([input.name, ...Object.values(labels)]);
+    if (provider.scope === "user") addPersonal([provider.name], { idShaped: true });
     addEnvironmentNames([input.name]);
     const used = await this.store.usage(user.id);
     const limits = this.policy.limits.perUser;
