@@ -1,0 +1,178 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { RunEvent, type ControlOpenInput } from "@hangar/protocol";
+import { openControl } from "@hangar/core";
+import { inProcessClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { silentLogger } from "@hangar/telemetry";
+import { assertionVerifier, startControl, type ControlServer } from "../../../../packages/bundle/src/control/server.ts";
+import { GatewayFileConfig } from "../config.ts";
+import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
+import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import type { Db } from "./db.ts";
+
+/**
+ * The control runtime end to end without a container: the broker, a real gateway, and for each environment
+ * the real control server (the bundle's), which the memory provider's connect points at.
+ */
+
+const decoder = new TextDecoder();
+const dir = mkdtempSync(join(tmpdir(), "hangar-run-"));
+const controls = new Map<string, ControlServer>();
+let broker: RunningBroker;
+let gateway: RunningGateway;
+let db: Db;
+const memory = memoryProvider({ readyAfterMs: 0 });
+
+const withControl = {
+  ...memory,
+  async connect(request: Parameters<typeof memory.connect>[0]) {
+    const { endpoints } = await memory.connect(request);
+    let control = controls.get(request.envId);
+    if (!control) {
+      control = startControl({
+        port: 0,
+        hostname: "127.0.0.1",
+        verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, HANGAR_ENV_NAME: "before" },
+        cwd: dir,
+        shell: "/bin/sh",
+        stateDir: join(dir, request.envId),
+      });
+      controls.set(request.envId, control);
+    }
+    return { endpoints: [...endpoints.filter((e) => e.runtime !== "control"), { runtime: "control", kind: "ws" as const, url: `http://127.0.0.1:${control.port}` }] };
+  },
+};
+
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const probe = createServer();
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+
+beforeAll(async () => {
+  const gatewayPort = await freePort();
+  db = testDb();
+  broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
+    db,
+    providers: { local: inProcessClient(withControl) },
+    policy: testPolicy({ running: 50, total: 50 }),
+    templates: testTemplates(),
+    reaper: false,
+    logger: silentLogger,
+  });
+  gateway = await startGateway(
+    GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
+    { logger: silentLogger },
+  );
+});
+
+afterAll(async () => {
+  for (const control of controls.values()) await control.stop();
+  await gateway.close();
+  await broker.close();
+});
+
+const alice = principal("alice");
+const create = async () => (await broker.broker.create(alice, { runtimes: ["echo"] })).envId;
+
+async function runOver(envId: string, body: unknown, token = TOKENS.alice) {
+  const response = await fetch(`${broker.url}/v1/environments/${envId}:run`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) return { status: response.status, error: ((await response.json()) as { error: { code: string; message: string } }).error, events: [] };
+  const events = (await response.text()).trim().split("\n").map((line) => RunEvent.parse(JSON.parse(line)));
+  const text = (channel: "stdout" | "stderr") =>
+    events.filter((e): e is Extract<RunEvent, { channel: "stdout" | "stderr" }> => e.channel === channel).map((e) => Buffer.from(e.data, "base64").toString("utf8")).join("");
+  return { status: response.status, type: response.headers.get("content-type"), events, stdout: text("stdout"), stderr: text("stderr"), exit: events.at(-1) };
+}
+
+describe("POST /v1/environments/{id}:run", () => {
+  it("runs a command as the environment's user and streams its output, the exit code last", async () => {
+    const envId = await create();
+    const result = await runOver(envId, { argv: ["sh", "-c", "echo hello; echo oops >&2; read x || echo no-stdin; exit 4"] });
+    expect(result.status).toBe(200);
+    expect(result.type).toBe("application/x-ndjson");
+    expect(result.stdout).toBe("hello\nno-stdin\n");
+    expect(result.stderr).toBe("oops\n");
+    expect(result.exit).toEqual({ channel: "exit", code: 4 });
+  });
+
+  it("takes the environment's name and checks who may run, like every environment route", async () => {
+    const envId = await create();
+    const { name } = await broker.broker.get(alice, envId);
+    expect((await runOver(name, { argv: ["true"] })).exit).toEqual({ channel: "exit", code: 0 });
+    const bob = await runOver(envId, { argv: ["true"] }, TOKENS.bob);
+    expect(bob.status).toBe(404);
+    expect((await runOver(envId, { argv: [] })).status).toBe(400);
+    const nowhere = await runOver(envId, { argv: ["true"], cwd: "/no/such/place" });
+    expect(nowhere.error?.message).toContain("does not exist");
+  });
+
+  it("upgrades to a WebSocket that runs with stdin and signals, and nothing but run", async () => {
+    const envId = await create();
+    const ws = (open: ControlOpenInput) => {
+      const seen = { stdout: "", exit: undefined as number | undefined, error: undefined as string | undefined };
+      const connection = openControl({
+        url: `${broker.url}/v1/environments/${envId}:run`,
+        open,
+        headers: { authorization: `Bearer ${TOKENS.alice}` },
+        handlers: { stdout: (d) => (seen.stdout += decoder.decode(d)), exit: (e) => (seen.exit = e.code), error: (e) => (seen.error = e.message) },
+      });
+      return { seen, connection };
+    };
+    const cat = ws({ type: "run", argv: ["cat"] });
+    cat.connection.write("through the broker\n");
+    cat.connection.closeStdin();
+    await cat.connection.closed;
+    expect(cat.seen).toMatchObject({ stdout: "through the broker\n", exit: 0 });
+
+    const sleeper = ws({ type: "run", argv: ["sleep", "30"] });
+    await Bun.sleep(300);
+    sleeper.connection.signal("INT");
+    await sleeper.connection.closed;
+    expect(sleeper.seen.exit).toBe(130);
+
+    const shell = ws({ type: "shell", cols: 80, rows: 24 });
+    await shell.connection.closed;
+    expect(shell.seen.error).toContain("may only run commands");
+  });
+});
+
+describe("POST /v1/environments/{id}:connect", () => {
+  it("leaves the control runtime out unless asked for it by name, and its token opens a shell through the gateway", async () => {
+    const envId = await create();
+    const all = await broker.broker.connect(alice, envId);
+    expect(all.endpoints.map((e) => e.runtime)).toEqual(["echo"]);
+    const { endpoints } = await broker.broker.connect(alice, envId, { runtime: "control" });
+    expect(endpoints).toMatchObject([{ runtime: "control", kind: "ws", url: `${broker.broker.config.gatewayUrl}/e/${envId}/control/` }]);
+    const endpoint = endpoints[0] as { url: string; token: string };
+    let out = "";
+    let code: number | undefined;
+    const connection = openControl({ url: endpoint.url, token: endpoint.token, open: { type: "shell", cols: 80, rows: 24 }, handlers: { stdout: (d) => (out += decoder.decode(d)), exit: (e) => (code = e.code) } });
+    connection.write("echo through-the-gateway-$((1+1)); exit 3\n");
+    await connection.closed;
+    expect(out).toContain("through-the-gateway-2");
+    expect(code).toBe(3);
+    await expect(broker.broker.connect(alice, envId, { runtime: "nope" })).rejects.toThrow("has no endpoint for runtime nope");
+  });
+});
+
+describe("rename", () => {
+  it("pushes a rename into the running environment for what starts after it", async () => {
+    const envId = await create();
+    await broker.broker.connect(alice, envId, { runtime: "control" });
+    await broker.broker.rename(alice, envId, { name: "renamed-live" });
+    expect(readFileSync(join(dir, envId, "name"), "utf8")).toBe("renamed-live\n");
+    expect((await runOver(envId, { argv: ["sh", "-c", "echo $HANGAR_ENV_NAME"] })).stdout).toBe("renamed-live\n");
+  });
+});

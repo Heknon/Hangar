@@ -6,6 +6,8 @@ export interface ConnectClaims {
   user: string;
   upstream: string;
   runtime: string;
+  /** For the control runtime: what the token may open (`run` only, or `context` for the broker's rename push); absent, run, shell and tcp. */
+  control?: "run" | "context";
 }
 
 export interface Signer {
@@ -27,8 +29,8 @@ export async function loadSigner(store: Store, issuer: string): Promise<Signer> 
   const { d: _d, ...publicJwk } = jwk;
   return {
     jwks: { keys: [{ ...publicJwk, alg: "ES256", use: "sig", kid }] },
-    sign: ({ envId, user, upstream, runtime }, expiresAt) =>
-      new SignJWT({ upstream, runtime })
+    sign: ({ envId, user, upstream, runtime, control }, expiresAt) =>
+      new SignJWT({ upstream, runtime, ...(control ? { control } : {}) })
         .setProtectedHeader({ alg: "ES256", kid, typ: "JWT" })
         .setIssuer(issuer)
         .setAudience(envId)

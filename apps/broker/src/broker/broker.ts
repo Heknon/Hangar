@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
+  ConnectRequest,
+  CONTROL_RUNTIME,
   CreateEnvironmentRequest,
   HangarError,
   HelloRequest,
@@ -42,6 +44,7 @@ import {
 } from "@hangar/protocol";
 import {
   checkPolicy,
+  openControl,
   choosePauseLevel,
   isPortableRegion,
   placementFor,
@@ -91,6 +94,13 @@ import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
 export { SHARE_LABEL };
 const TOKEN_TTL_MS = 15 * 60_000;
+
+/**
+ * What a provider is asked to start: the runtimes requested, and the control runtime (`hangar shell`, `run`,
+ * `ssh`), which every environment has. The environment's own record keeps what was requested.
+ */
+export const withControl = (runtimes: RuntimeRequest[]): RuntimeRequest[] =>
+  runtimes.some((runtime) => runtime.name === CONTROL_RUNTIME) ? runtimes : [{ name: CONTROL_RUNTIME }, ...runtimes];
 /** When recovery attempts happen, from the moment the environment was first seen down. */
 const RECOVERY_DELAYS_MS = [0, 30_000, 2 * 60_000, 10 * 60_000];
 const RECOVERY_RESET_MS = 15 * 60_000;
@@ -707,9 +717,9 @@ export class Broker {
       spec,
       specHash: hash,
       labels,
-      runtimes,
+      runtimes: withControl(runtimes),
       secrets,
-      assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
+      assertion: this.#assertion(),
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),
@@ -770,9 +780,35 @@ export class Broker {
     return this.#verb(user, "rename", ref, async (row) => {
       // The name is the owner's to choose: someone it is shared with addresses it as owner/name.
       if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can rename ${ref}`);
-      if (name !== row.name) await this.store.rename(row.envId, name);
+      if (name !== row.name) {
+        await this.store.rename(row.envId, name);
+        await this.#pushName(row, name);
+      }
       return this.#view((await this.store.getEnv(row.envId))!);
     });
+  }
+
+  /**
+   * A rename reaches a running environment at once, through its control runtime, for the login shells and
+   * commands started after it; one that is not running (or does not answer within 5 s) gets it at its next
+   * start, with the rest of its context.
+   */
+  async #pushName(row: EnvRow, name: string): Promise<void> {
+    if (!ACTIVE.has(row.state) || row.pause?.archived) return;
+    try {
+      const access = await this.#controlAccess(row, "system", "context");
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => (connection.close(), reject(new HangarError("backend_unavailable", "the environment did not answer within 5 s"))), 5000);
+        const connection = openControl({
+          url: access.url,
+          token: access.token,
+          open: { type: "context", name },
+          handlers: { exit: () => (clearTimeout(timer), resolve()), error: (error) => (clearTimeout(timer), reject(error)) },
+        });
+      });
+    } catch (error) {
+      this.logger.info("A rename reaches the running environment at its next start, since pushing it now failed", { env_id: row.envId, error });
+    }
   }
 
   /** GET /v1/environments: a page of what the caller may see, live from the providers (or recently deleted ones). */
@@ -929,9 +965,9 @@ export class Broker {
       spec: row.spec,
       specHash: row.specHash,
       labels: row.labels,
-      runtimes: row.runtimes,
+      runtimes: withControl(row.runtimes),
       secrets,
-      assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
+      assertion: this.#assertion(),
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),
@@ -1180,7 +1216,12 @@ export class Broker {
     }));
   }
 
-  async connect(user: Principal, ref: string): Promise<ConnectResponse> {
+  /**
+   * The environment's endpoints, each ws one behind the gateway with a token of its own. The control
+   * runtime is left out unless asked for by name (`runtime`), which returns that runtime's endpoint only.
+   */
+  async connect(user: Principal, ref: string, body: unknown = {}): Promise<ConnectResponse> {
+    const { runtime } = parseOrThrow(ConnectRequest, body ?? {}, "connect");
     return this.#verb(user, "connect", ref, async (row) => {
       const envId = row.envId;
       if (row.pause?.archived) throw new HangarError("conflict", `environment ${envId} is archived; resume it first`);
@@ -1188,6 +1229,7 @@ export class Broker {
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
       for (const endpoint of endpoints) {
+        if (runtime ? endpoint.runtime !== runtime : endpoint.runtime === CONTROL_RUNTIME) continue;
         if (endpoint.kind === "ssh") {
           out.push(endpoint);
           continue;
@@ -1195,9 +1237,41 @@ export class Broker {
         const token = await this.signer.sign({ envId, user: user.id, upstream: endpoint.url, runtime: endpoint.runtime }, expiresAt);
         out.push({ runtime: endpoint.runtime, kind: "ws", url: this.#gatewayUrl(envId, endpoint.runtime), token, expiresAt: expiresAt.toISOString() });
       }
+      if (runtime && !out.length) {
+        const what = runtime === CONTROL_RUNTIME ? "the control runtime (it may still be starting, or its bundle predates it)" : `runtime ${runtime}`;
+        throw new HangarError("not_found", `environment ${ref} has no endpoint for ${what}`);
+      }
       await this.store.touch([envId], new Date(this.#now()).toISOString());
       return { endpoints: out };
     });
+  }
+
+  /**
+   * POST /v1/environments/{id}:run: the control runtime's gateway URL and a token that may only run a
+   * command, for the caller (who may connect to it) to run one as the environment's user. The broker
+   * dials it itself; the command is never logged.
+   */
+  async runAccess(user: Principal, ref: string): Promise<{ envId: string; url: string; token: string }> {
+    return this.#verb(user, "run", ref, async (row) => {
+      if (row.pause?.archived) throw new HangarError("conflict", `environment ${row.envId} is archived; resume it first`);
+      const access = await this.#controlAccess(row, user.id, "run");
+      await this.store.touch([row.envId], new Date(this.#now()).toISOString());
+      return { envId: row.envId, ...access };
+    });
+  }
+
+  /** The control runtime's gateway URL and a token for it, scoped to `scope` (`run`, or `context` for the broker's own rename push). */
+  async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context"): Promise<{ url: string; token: string }> {
+    const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
+    const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
+    if (!endpoint) throw new HangarError("not_found", `environment ${row.envId} has no control runtime (it may still be starting, or its bundle predates it)`);
+    const token = await this.signer.sign({ envId: row.envId, user: sub, upstream: endpoint.url, runtime: CONTROL_RUNTIME, control: scope }, new Date(this.#now() + TOKEN_TTL_MS));
+    return { url: this.#gatewayUrl(row.envId, CONTROL_RUNTIME), token };
+  }
+
+  /** What the environment needs to verify the gateway's assertion: the issuer, its JWKS URL and, so it need not fetch them, the keys. */
+  #assertion() {
+    return { issuer: this.issuer, jwksUrl: this.jwksUrl, keys: this.signer.jwks.keys as Record<string, unknown>[] };
   }
 
   /**
@@ -1776,7 +1850,7 @@ export class Broker {
     return {
       envId: row.envId,
       secrets,
-      assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
+      assertion: this.#assertion(),
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),

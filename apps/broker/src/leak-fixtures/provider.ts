@@ -79,6 +79,13 @@ const provider = defineProvider("leaky", {
     }
     return inner.list(request);
   },
+  // Its environments' control runtime: one the test runs, at the URL in LEAK_CONTROL_URL once that file exists.
+  connect: async (request) => {
+    const { endpoints } = await inner.connect(request);
+    const file = process.env.LEAK_CONTROL_URL;
+    if (!file || !existsSync(file)) return { endpoints };
+    return { endpoints: [...endpoints.filter((each) => each.runtime !== "control"), { runtime: "control", kind: "ws" as const, url: readFileSync(file, "utf8").trim() }] };
+  },
   resume: async (request) => {
     if (on("LEAK_FAIL_START")) {
       logger.error("Start failed", { error: `start of ${JSON.stringify(request)} failed | ${noise}` });
