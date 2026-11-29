@@ -2,7 +2,7 @@ import { request as httpRequest, type IncomingMessage, type ServerResponse } fro
 import { request as httpsRequest } from "node:https";
 import type { Duplex } from "node:stream";
 import { HangarError, RunRequest, type RunEvent } from "@hangar/protocol";
-import { openControl, parseOrThrow } from "@hangar/core";
+import { controlFailure, openControl, parseOrThrow } from "@hangar/core";
 import { addPersonal } from "@hangar/telemetry";
 import { WebSocket as WsWebSocket } from "ws";
 import type { Principal } from "./auth.ts";
@@ -67,7 +67,13 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
             // Never connected: say where the broker tried, and what to set, rather than a bare close code.
             if (error.code !== "backend_unavailable") return reject(error);
             const at = new URL(access.url.replace(/^ws/, "http")).host;
-            const hint = broker.config.gatewayInternalUrl ? "" : "; if the broker cannot reach the gateway there, set gatewayInternalUrl in its config";
+            const failure = controlFailure(error);
+            // The gateway answered: it is the environment's runtime that did not (or the gateway refused the token).
+            if (failure?.at === "gateway") {
+              if (failure.status === 401) return reject(new HangarError("unauthorized", "the gateway refused the broker's token for the environment's control runtime"));
+              return reject(new HangarError("backend_unavailable", `the environment's control runtime did not answer (the gateway said ${failure.status}); it may be stopping, restarting or crashed: see hangar status ${ref}`));
+            }
+            const hint = failure?.at === "network" && !broker.config.gatewayInternalUrl ? "; if the broker cannot reach the gateway there, set gatewayInternalUrl in its config" : "";
             return reject(new HangarError("backend_unavailable", `the broker could not reach the environment through the gateway at ${at}${hint}`));
           }
           line({ channel: "error", code: error.code, message: error.message });

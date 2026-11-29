@@ -139,13 +139,17 @@ export function openControl(options: {
       }
     }
   });
-  socket.addEventListener("error", () => {
-    // The close event that follows says how it ended.
+  // What the WebSocket itself said when it failed (the ws package says why: "Unexpected server response: 502",
+  // "connect ECONNREFUSED …"); the close event that follows says how it ended.
+  let transport: string | undefined;
+  socket.addEventListener("error", (event) => {
+    const detail = (event as { message?: string }).message ?? (event as { error?: { message?: string } }).error?.message;
+    if (detail) transport = detail;
   });
   socket.addEventListener("close", (event) => {
     if (!finished) {
       finished = true;
-      handlers.error?.(closeError(event.code, event.reason));
+      handlers.error?.(Object.assign(closeError(event.code, event.reason), transport ? { transport } : {}));
     }
     handlers.close?.(event.code, event.reason);
     resolveClosed();
@@ -172,6 +176,18 @@ const KNOWN = new Set(["invalid_spec", "unauthorized", "forbidden", "not_found",
 const errorCode = (code: string) => (KNOWN.has(code) ? code : "internal") as ConstructorParameters<typeof HangarError>[0];
 
 /** What a close without an exit frame means, for a person. */
+/**
+ * Where a connection that never opened failed: `gateway` when the gateway answered something else than the
+ * upgrade (its HTTP status), `network` when it was not reached at all, undefined when the WebSocket did not say.
+ */
+export function controlFailure(error: HangarError): { at: "gateway"; status: number } | { at: "network" } | undefined {
+  const transport = (error as { transport?: string }).transport;
+  if (!transport) return undefined;
+  const status = /unexpected server response:?\s*(\d{3})/i.exec(transport)?.[1];
+  if (status) return { at: "gateway", status: Number(status) };
+  return /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|getaddrinfo/i.test(transport) ? { at: "network" } : undefined;
+}
+
 function closeError(code: number, reason: string): HangarError {
   if (code === CONTROL_CLOSE.replaced) return new HangarError("conflict", "another client attached to this shell");
   if (code === CONTROL_CLOSE.limit) return new HangarError("quota_exceeded", reason || "the environment has too many open sessions");

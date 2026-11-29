@@ -29,7 +29,7 @@ let db: Db;
 const memory = memoryProvider({ readyAfterMs: 0 });
 
 /** Failures to switch on: the provider's status, or its pause, throws. */
-const faults = { status: false, pause: false, listOmits: new Set<string>(), noControl: new Set<string>(), slowStatus: new Set<string>() };
+const faults = { status: false, pause: false, listOmits: new Set<string>(), noControl: new Set<string>(), slowStatus: new Set<string>(), deadControl: new Set<string>() };
 const withControl = {
   ...memory,
   async status(request: Parameters<typeof memory.status>[0]) {
@@ -50,6 +50,8 @@ const withControl = {
     const { endpoints } = await memory.connect(request);
     // One made before every environment had a control runtime: its provider publishes none.
     if (faults.noControl.has(request.envId)) return { endpoints: endpoints.filter((e) => e.runtime !== "control") };
+    // A control runtime that is down: nothing listens where the provider says it is.
+    if (faults.deadControl.has(request.envId)) return { endpoints: [...endpoints.filter((e) => e.runtime !== "control"), { runtime: "control", kind: "ws" as const, url: "http://127.0.0.1:9" }] };
     let control = controls.get(request.envId);
     if (!control) {
       control = startControl({
@@ -318,6 +320,15 @@ describe("rename, drift and gone environments", () => {
     await db.query("update environments set former_names = '[]'::jsonb where env_id = $1", [envId]);
     await broker.broker.rename(alice, envId, { name: "after-restore" });
     expect(readFileSync(join(dir, envId, "name"), "utf8")).toBe("after-restore\n");
+  });
+
+  it("says the environment's control runtime did not answer when the gateway did, with no gateway hint", async () => {
+    const envId = await create();
+    faults.deadControl.add(envId);
+    const result = await runOver(envId, { argv: ["true"] });
+    expect(result.status).toBe(503);
+    expect(result.error?.message).toContain("the environment's control runtime did not answer (the gateway said 502)");
+    expect(result.error?.message).not.toContain("gatewayInternalUrl");
   });
 
   it("names the next step for a paused environment", async () => {
