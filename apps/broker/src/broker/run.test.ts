@@ -29,7 +29,7 @@ let db: Db;
 const memory = memoryProvider({ readyAfterMs: 0 });
 
 /** Failures to switch on: the provider's status, or its pause, throws. */
-const faults = { status: false, pause: false, listOmits: new Set<string>() };
+const faults = { status: false, pause: false, listOmits: new Set<string>(), noControl: new Set<string>() };
 const withControl = {
   ...memory,
   async status(request: Parameters<typeof memory.status>[0]) {
@@ -47,6 +47,8 @@ const withControl = {
   },
   async connect(request: Parameters<typeof memory.connect>[0]) {
     const { endpoints } = await memory.connect(request);
+    // One made before every environment had a control runtime: its provider publishes none.
+    if (faults.noControl.has(request.envId)) return { endpoints: endpoints.filter((e) => e.runtime !== "control") };
     let control = controls.get(request.envId);
     if (!control) {
       control = startControl({
@@ -261,6 +263,17 @@ describe("rename, drift and gone environments", () => {
     await memory.resume({ protocol: PROTOCOL, envId });
     await broker.broker.recover();
     expect((await memory.status({ protocol: PROTOCOL, envId })).state).toBe("ready");
+  });
+
+  it("names the fix for an environment made before it had a control runtime", async () => {
+    const envId = await create();
+    const { name } = await broker.broker.get(alice, envId);
+    faults.noControl.add(envId);
+    const result = await runOver(name, { argv: ["true"] });
+    expect(result.status).toBe(404);
+    expect(result.error?.message).toContain(`${name} has no control runtime, which hangar shell, run and ssh need: it was created before Hangar had one`);
+    expect(result.error?.message).toContain(`hangar pause ${name} --level archive, then hangar resume ${name}`);
+    await expect(broker.broker.connect(alice, name, { runtime: "control" })).rejects.toThrow("has no control runtime");
   });
 
   it("names the next step for a paused environment", async () => {

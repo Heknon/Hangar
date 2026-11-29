@@ -99,6 +99,17 @@ const TOKEN_TTL_MS = 15 * 60_000;
  * What a provider is asked to start: the runtimes requested, and the control runtime (`hangar shell`, `run`,
  * `ssh`), which every environment has. The environment's own record keeps what was requested.
  */
+/**
+ * An environment whose provider gives no control runtime endpoint: one created before every environment had
+ * one (its provider published only the ports it was created with), or with an older bundle. A pause and
+ * resume does not add it; a new create does, which archiving and resuming is.
+ */
+const noControl = (ref: string) =>
+  new HangarError(
+    "not_found",
+    `${ref} has no control runtime, which hangar shell, run and ssh need: it was created before Hangar had one, or with an older bundle. To add one, recreate it: hangar pause ${ref} --level archive, then hangar resume ${ref} (it keeps its snapshot's files), or create a new environment`,
+  );
+
 export const withControl = (runtimes: RuntimeRequest[]): RuntimeRequest[] =>
   runtimes.some((runtime) => runtime.name === CONTROL_RUNTIME) ? runtimes : [{ name: CONTROL_RUNTIME }, ...runtimes];
 /** When recovery attempts happen, from the moment the environment was first seen down. */
@@ -1256,8 +1267,8 @@ export class Broker {
         out.push({ runtime: endpoint.runtime, kind: "ws", url: this.#gatewayUrl(envId, endpoint.runtime), token, expiresAt: expiresAt.toISOString() });
       }
       if (runtime && !out.length) {
-        const what = runtime === CONTROL_RUNTIME ? "the control runtime (it may still be starting, or its bundle predates it)" : `runtime ${runtime}`;
-        throw new HangarError("not_found", `environment ${ref} has no endpoint for ${what}`);
+        if (runtime === CONTROL_RUNTIME) throw noControl(ref);
+        throw new HangarError("not_found", `environment ${ref} has no endpoint for runtime ${runtime}`);
       }
       await this.store.touch([envId], new Date(this.#now()).toISOString());
       return { endpoints: out };
@@ -1282,7 +1293,7 @@ export class Broker {
   async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context"): Promise<{ url: string; token: string }> {
     const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
     const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
-    if (!endpoint) throw new HangarError("not_found", `environment ${row.envId} has no control runtime (it may still be starting, or its bundle predates it)`);
+    if (!endpoint) throw noControl(row.name);
     const token = await this.signer.sign({ envId: row.envId, user: sub, upstream: endpoint.url, runtime: CONTROL_RUNTIME, control: scope }, new Date(this.#now() + TOKEN_TTL_MS));
     const internal = this.config.gatewayInternalUrl;
     return { url: internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME), token };
