@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { runCli, serveProvider } from "@hangar/provider-kit";
 import { createLogger } from "@hangar/telemetry";
 import { configFromArgs, sshProvider } from "./index.ts";

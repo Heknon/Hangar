@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * A CLI provider for the leak test, in a process of its own (its own redactor state): the memory
  * provider, except that it repeats everything it is given (the request, the environment's record with

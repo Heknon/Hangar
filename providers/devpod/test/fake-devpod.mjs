@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // A stand-in for the devpod CLI: records argv to $FAKE_DEVPOD_LOG and keeps workspaces in $FAKE_DEVPOD_STATE.
 // "Containers" emulate the bundle: once inputs.json arrives, bootstrap.json reports ready.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";

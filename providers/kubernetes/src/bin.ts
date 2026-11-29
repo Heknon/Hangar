@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { parseArgs } from "node:util";
 import { runCli, serveProvider } from "@hangar/provider-kit";
 import { createLogger } from "@hangar/telemetry";

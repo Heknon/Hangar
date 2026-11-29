@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { parseArgs } from "node:util";
 import { loadBrokerConfig, loadGatewayConfig } from "./config.ts";
 import { createLogger, initTracing } from "@hangar/telemetry";

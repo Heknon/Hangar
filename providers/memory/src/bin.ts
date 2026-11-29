@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { runCli } from "@hangar/provider-kit";
 import { memoryProvider } from "./index.ts";
 

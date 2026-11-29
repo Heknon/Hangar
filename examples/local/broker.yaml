@@ -31,7 +31,7 @@ auth:
   #   adminGroup: cn=hangar-admins,ou=groups,dc=example,dc=com
 providers:
   docker:
-    cli: ["node", "providers/docker/src/bin.ts"]
+    cli: ["bun", "providers/docker/src/bin.ts"]
     env:
       HANGAR_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/hangar
       HANGAR_DOCKER_NETWORKS: '{"open": "bridge"}'

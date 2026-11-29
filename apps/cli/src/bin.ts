@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { nodeCtx, run } from "./main.ts";
 
 process.exitCode = await run(process.argv.slice(2), nodeCtx());

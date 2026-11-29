@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { text } from "node:stream/consumers";
 import { writeFileSync } from "node:fs";
 import { DELIVER_INPUTS, lastLines, runDevpod, sshArgs, type DevpodInvocation } from "./devpod.ts";
