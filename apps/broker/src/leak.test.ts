@@ -73,6 +73,8 @@ const NAMES = {
   rvUniCwd: "rvuni-zéphyr-ünï",
   rvRenamed: "rv-walrus-renamed",
   rvShortCwd: "rvq",
+  /** A paused environment its provider runs anyway: recovery's repair fails, with no request in flight. */
+  drifted: "quartz-drift-pond",
 } as const;
 const generated: Record<string, string> = {};
 /** Ids the control runtime gave (a shell's session): never telemetry. */
@@ -362,6 +364,14 @@ beforeAll(async () => {
   rmSync(statusFailed);
   rmSync(failStart);
 
+  // Drift: wanted paused, its last lease lost, its provider running it; the repair's pause fails repeating the
+  // record (its name, owner, labels), in a background pass with no request in flight.
+  const drifted = idOf(await call("create-drifted", "POST", "/v1/environments", { template: "default", name: NAMES.drifted, labels: { task: NAMES.label } }));
+  await db.query("update environments set desired_state = 'paused', lease_token = 'lost', lease_until = now() - interval '1 minute' where env_id = $1", [drifted]);
+  writeFileSync(failPause, "");
+  await broker.broker.recover();
+  rmSync(failPause);
+
   // A restart: nothing the first process learnt carries over, and the second must be as clean.
   await broker.close();
   forgetSecrets();
@@ -513,6 +523,7 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["spec-check"]).toMatch(/^200/);
     expect(brokerLogger.text()).toContain("Archiving an environment is waiting");
     expect(brokerLogger.text()).toContain("Recovery could not restart an environment");
+    expect(brokerLogger.text()).toContain("Recovery could not check a paused environment for drift");
     expect(readFileSync(providerLog, "utf8")).toContain("Start failed");
     expect(responses["after-restart-provider-error"]).toMatch(/^503/);
     expect(responses["create-from-repo"]).toMatch(/^503/);
