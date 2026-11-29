@@ -264,7 +264,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       if (result.code !== 0) throw new HangarError("backend_unavailable", `devpod list failed: ${lastLines(result.stderr)}`);
       const fromDevpod = (JSON.parse(result.stdout || "[]") as { id: string }[]).map((w) => w.id).filter((id) => id.startsWith(`${PREFIX}env-`)).map((id) => id.slice(PREFIX.length));
       // Creates whose `devpod up` has not registered the workspace yet exist only as sidecars.
-      const pending = existsSync(config.stateDir) ? readdirSync(config.stateDir).filter((envId) => running(opOf(envId))) : [];
+      const pending = existsSync(config.stateDir) ? readdirSync(config.stateDir).sort().filter((envId) => running(opOf(envId))) : [];
       const items = await Promise.all([...new Set([...fromDevpod, ...pending])].filter((envId) => sidecarOf(envId)).map(status));
       return {
         items: items.filter((item) => !owner || item.owner === owner).filter((item) => Object.entries(labels ?? {}).every(([k, v]) => item.labels[k] === v)),
