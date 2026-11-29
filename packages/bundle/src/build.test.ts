@@ -41,10 +41,10 @@ describe("a local T3 Code archive", () => {
 });
 
 describe("the core's size per platform", () => {
-  it("counts each platform's own program, and gh and glab only where the image carries them (x64)", () => {
+  it("counts each platform's own program, and gh, glab and the component lists only where the image carries them (x64)", () => {
     expect(coreSizes(5_000_000, { "linux-x64": 110_000_000, "linux-arm64": 109_000_000 }, 4_000_000)).toEqual({
       "linux-x64": { size: 115_000_000 },
-      "linux-arm64": { size: 110_000_000 },
+      "linux-arm64": { size: 110_000_000 + '{\n  "components": []\n}\n'.length },
     });
   });
 });
@@ -56,7 +56,7 @@ describe("the bundle image's platforms", () => {
     expect(imagePlan("linux-arm64", { ...docker, buildx: false })).toEqual({ platforms: ["linux-arm64"] });
     const noBuildx = imagePlan(undefined, { ...docker, buildx: false });
     expect(noBuildx.platforms).toEqual(["linux-x64"]);
-    expect(noBuildx.note).toMatch(/^building the bundle image for linux\/amd64 only: docker buildx is not installed .*--platform/);
+    expect(noBuildx.note).toMatch(/^building the bundle image for linux\/amd64 only: docker buildx is not installed .*--platform and a --tag of its own/);
     const classic = imagePlan(undefined, { ...docker, containerdStore: false, native: "linux-arm64" });
     expect(classic.platforms).toEqual(["linux-arm64"]);
     expect(classic.note).toMatch(/for linux\/arm64 only: .*containerd-snapshotter/);

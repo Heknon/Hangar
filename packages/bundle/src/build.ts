@@ -171,15 +171,19 @@ function compileProgram(root: string): Record<Platform, number> {
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
+/** components.json in the arm64 image, which carries no components. */
+const NO_COMPONENTS = `${JSON.stringify({ components: [] }, null, 2)}\n`;
+
 /**
  * The core's size on each platform, as its bundle image carries it: what every platform shares (wrappers, runtime
- * manifests, sshd, components.sh), its own program, and on x64 also gh and glab (tools/), which are x64 builds
- * the arm64 image leaves out.
+ * manifests, sshd, components.sh), its own program, and on x64 also what the arm64 image leaves out or replaces:
+ * gh and glab (tools/, x64 builds) and the component lists (`x64Only`), for NO_COMPONENTS and an empty
+ * components.txt.
  */
-export function coreSizes(shared: number, program: Record<Platform, number>, tools: number): Record<Platform, { size: number }> {
+export function coreSizes(shared: number, program: Record<Platform, number>, x64Only: number): Record<Platform, { size: number }> {
   return {
     "linux-x64": { size: shared + program["linux-x64"] },
-    "linux-arm64": { size: shared - tools + program["linux-arm64"] },
+    "linux-arm64": { size: shared - x64Only + Buffer.byteLength(NO_COMPONENTS) + program["linux-arm64"] },
   };
 }
 
@@ -200,7 +204,7 @@ export function imagePlan(requested: Platform | undefined, docker: DockerBuild):
     : 'Docker\'s image store cannot hold an image for several platforms (turn on the containerd image store: "features": { "containerd-snapshotter": true } in daemon.json)';
   return {
     platforms: [docker.native],
-    note: `building the bundle image for ${IMAGE_PLATFORMS[docker.native]} only: ${why}, or pass --platform for each platform you need`,
+    note: `building the bundle image for ${IMAGE_PLATFORMS[docker.native]} only: ${why}, or build each platform you need with --platform and a --tag of its own`,
   };
 }
 
@@ -234,7 +238,7 @@ function buildImage(root: string, stage: string, tag: string, requested: Platfor
     for (const other of Object.keys(PLATFORMS)) if (other !== platform) rmSync(join(tree, "platform", other), { recursive: true, force: true });
     if (platform !== "linux-x64") {
       for (const name of ["components", "tools", "components.json", "components.txt"]) rmSync(join(tree, name), { recursive: true, force: true });
-      writeFileSync(join(tree, "components.json"), `${JSON.stringify({ components: [] }, null, 2)}\n`);
+      writeFileSync(join(tree, "components.json"), NO_COMPONENTS);
       writeFileSync(join(tree, "components.txt"), "");
     }
   }
@@ -250,7 +254,9 @@ function buildImage(root: string, stage: string, tag: string, requested: Platfor
       execFileSync("docker", ["buildx", "build", "-q", "--platform", list, "--load", "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
     }
   } catch (error) {
-    throw new Error(`building the bundle image ${tag} for ${platforms.map((platform) => IMAGE_PLATFORMS[platform]).join(" and ")} failed (${(error as Error).message.split("\n")[0]}); for one platform, pass --platform linux/amd64 or linux/arm64`);
+    const which = platforms.map((platform) => IMAGE_PLATFORMS[platform]).join(" and ");
+    const next = requested ? "" : "; to build one platform, pass --platform linux/amd64 or linux/arm64 (and a --tag of its own for each)";
+    throw new Error(`building the bundle image ${tag} for ${which} failed (${(error as Error).message.split("\n")[0]})${next}`);
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
@@ -575,7 +581,7 @@ export async function buildBundle(options: BuildOptions = {}) {
     ...(options.python ?? true ? { python: PYTHON.version, uv: UV.version } : {}),
     ...(forgeClis ? { tools: forgeClis } : {}),
     /** What every environment on each platform gets, as its bundle image carries it (coreSizes). */
-    core: coreSizes(shared, program, forgeClis ? treeSize(join(root, "tools")) : 0),
+    core: coreSizes(shared, program, (forgeClis ? treeSize(join(root, "tools")) : 0) + lstatSync(join(root, "components.json")).size + lstatSync(join(root, "components.txt")).size),
     components,
   };
   const image = options.image ? { tag: imageTag, platforms: buildImage(root, join(dist, "image"), imageTag, options.imagePlatform).map((platform) => IMAGE_PLATFORMS[platform]) } : undefined;
