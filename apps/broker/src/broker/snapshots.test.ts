@@ -87,7 +87,7 @@ describe("snapshots", () => {
 
     const resumed = await t.alice<Environment>("POST", `/v1/environments/${created.envId}:resume`, {});
     expect(resumed.status).toBe(202);
-    expect(resumed.body).toMatchObject({ template: "default", runtimes: [{ name: "echo" }], provider: "local" });
+    expect(resumed.body).toMatchObject({ template: "default", runtimes: [{ name: "control" }, { name: "echo" }], provider: "local" });
     expect(resumed.body.envId).not.toBe(created.envId);
     const second = creates(t).at(-1)!;
     const restored = await t.env(second.hangar!.token)("GET", "/v1/environment/snapshot");

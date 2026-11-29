@@ -243,6 +243,11 @@ beforeAll(async () => {
   await call("template-by-name", "GET", `/v1/templates/${environmentName}`);
   await call("template-by-name-encoded", "GET", `/v1/templates/${encodeURIComponent(`${displayName} ${email}`)}`);
   await call("template-create", "POST", "/v1/templates", { name: environmentName, description: `${email} ${homePath}`, spec: { image: `registry.internal/${username}/img:1` } });
+  // Runtimes chosen at create, from a template the user named: the template's name is theirs, the runtime refused names theirs.
+  await call("template-create-source", "POST", "/v1/templates", { name: `${environmentName}-rt`, description: email, source: JSON.stringify({ image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["code-server"] } } }) });
+  await call("create-own-template-runtimes", "POST", "/v1/environments", { template: `${username}/${environmentName}-rt`, runtimes: ["control"] });
+  await call("runtime-unknown", "POST", "/v1/environments", { template: `${username}/${environmentName}-rt`, runtimes: [`${username}-runtime`] });
+  await call("spec-check-runtimes", "POST", "/v1/specs:check", { template: `${username}/${environmentName}-rt`, runtimes: ["sshd", `${username}-runtime`] });
   await call("create-from-repo", "POST", "/v1/environments", { repo: { url: repoUrl } });
   await call("provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes", owner: displayName } });
   await call("bad-json", "POST", "/v1/me/tokens", undefined, { "content-type": "application/json" });
@@ -437,6 +442,10 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["archived-view"]).toMatch(/no snapshot arrived/);
     expect(responses["resume-deleted-by-name"]).toMatch(/^404/);
     expect(responses["spec-check"]).toMatch(/^200/);
+    expect(responses["template-create-source"]).toMatch(/^201/);
+    expect(responses["create-own-template-runtimes"]).toMatch(/^202/);
+    expect(responses["runtime-unknown"]).toMatch(/^400.*is not available on this broker/);
+    expect(responses["spec-check-runtimes"]).toMatch(/^200.*is not available on this broker/);
     expect(brokerLogger.text()).toContain("Archiving an environment is waiting");
     expect(brokerLogger.text()).toContain("Recovery could not restart an environment");
     expect(readFileSync(providerLog, "utf8")).toContain("Start failed");

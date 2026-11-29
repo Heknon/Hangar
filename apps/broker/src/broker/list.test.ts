@@ -177,7 +177,7 @@ describe("recently deleted", () => {
     t.clock.now += 1000;
     const recreated = await t.broker.recreate(alice, original);
     expect(recreated.envId).not.toBe(original);
-    expect(recreated).toMatchObject({ owner: "alice", labels: { team: "core" }, runtimes: [{ name: "echo" }] });
+    expect(recreated).toMatchObject({ owner: "alice", labels: { team: "core" }, runtimes: [{ name: "control" }, { name: "echo" }] });
     const row = (await t.broker.store.getEnv(recreated.envId))!;
     const hangar = row.spec.customizations.hangar;
     expect(hangar.instructions).toBe("## From your operator\n\nOperator notes v2.\n\n## From the repository\n\nRun the tests with make.");

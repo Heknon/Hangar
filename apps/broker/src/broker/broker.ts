@@ -43,6 +43,9 @@ import {
 import {
   checkPolicy,
   choosePauseLevel,
+  chosenRuntimes,
+  CONTROL_RUNTIME,
+  DEFAULT_RUNTIMES as DEFAULT_RUNTIME_SET,
   isPortableRegion,
   placementFor,
   unmetFields,
@@ -66,7 +69,7 @@ import {
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
 import { addEnvironmentNames, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
-import type { BrokerConfig } from "../config.ts";
+import { DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
 import { auditor, auditSinks, type Audited, type AuditEntry, type AuditLog } from "./audit.ts";
@@ -284,6 +287,8 @@ export class Broker {
   readonly snapshots: Snapshots;
   readonly zones: Zones;
   readonly artifactory: Artifactory;
+  /** The runtimes environments may ask for: the config's, else the bundle manifest's, else DEFAULT_RUNTIMES. */
+  readonly runtimes: RuntimeInfo[];
   readonly #repoReader: RepoReader;
   readonly #envLimiter: EnvRateLimiter;
   readonly #audit: AuditLog;
@@ -305,6 +310,7 @@ export class Broker {
   constructor(options: BrokerOptions, store: Store, signer: Signer) {
     const { config } = options;
     this.config = config;
+    this.runtimes = config.runtimes ?? (config.bundleManifest ? runtimesFromBundle(config.bundleManifest) : DEFAULT_RUNTIMES);
     this.store = store;
     this.signer = signer;
     this.policy = options.policy ?? (config.policy ? loadPolicy(config.policy) : permissivePolicy());
@@ -522,13 +528,19 @@ export class Broker {
     }
     const wanted = request.runtimes.map((ref) => parseRuntimeRef(ref));
     const runtimes = wanted.length
-      ? this.config.runtimes.filter((r) => wanted.some((w) => w.name === r.name && versionSatisfies(r.version, w.version)))
-      : this.config.runtimes;
+      ? this.runtimes.filter((r) => wanted.some((w) => w.name === r.name && versionSatisfies(r.version, w.version)))
+      : this.runtimes;
     return {
       protocol: PROTOCOL,
       user: { id: user.id, ...(user.name ? { name: user.name } : {}) },
       quotas: { ...this.policy.limits.perUser, used: await this.store.usage(user.id) },
-      runtimes: runtimes.map(({ hidden, ...runtime }) => ({ ...runtime, ...(hidden ? { hidden } : {}) })),
+      runtimes: runtimes.map(({ hidden, always, root, ...runtime }) => ({
+        ...runtime,
+        ...(hidden ? { hidden } : {}),
+        ...(always ? { always } : {}),
+        ...(DEFAULT_RUNTIME_SET.includes(runtime.name) ? { default: true } : {}),
+        ...(root ? { root } : {}),
+      })),
     };
   }
 
@@ -548,7 +560,7 @@ export class Broker {
       const { template } = layers;
       specHashForAudit = specHash(spec);
       // What the provider cannot meet is refused here too, the same way for every provider, before it is asked.
-      const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name);
+      const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
       if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
 
       let restoreFrom: string | undefined;
@@ -623,7 +635,7 @@ export class Broker {
               this.logger.warn("Spec check could not ask a provider for its capabilities", { error: cause });
               return { ...base, ok: false, unsupported: [], error: "Hangar could not reach this provider to ask what it can run. Try again shortly, or pick another provider." };
             }
-            const unsupported = unmetFields(spec!, capabilities, target.name);
+            const unsupported = unmetFields(spec!, capabilities, target.name, this.#unmetOptions);
             return { ...base, ok: unsupported.length === 0, unsupported, ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }) };
           }),
         )
@@ -1187,7 +1199,10 @@ export class Broker {
       const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
+      // Always-on runtimes (control) are Hangar's own: its clients reach them, connect never lists them.
+      const own = new Set([CONTROL_RUNTIME, ...this.runtimes.filter((r) => r.always).map((r) => r.name)]);
       for (const endpoint of endpoints) {
+        if (own.has(endpoint.runtime)) continue;
         if (endpoint.kind === "ssh") {
           out.push(endpoint);
           continue;
@@ -1316,7 +1331,7 @@ export class Broker {
         if (!(error instanceof HangarError) || out.error) throw error;
         return { ok: false, error: { code: error.code, message: error.message, path: "provider" }, unsupported: [] };
       }
-      out.unsupported = unmetFields(fields, await this.providers.capabilities(provider.client), provider.name);
+      out.unsupported = unmetFields(fields, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
     }
     return out;
   }
@@ -1812,16 +1827,23 @@ export class Broker {
     return file && parseSpecText(file.text, `${repo.url}:${file.path}`);
   }
 
+  /**
+   * What the environment runs: control, then the spec's runtimes, or the default set (agents) when no layer names
+   * any. A name this broker does not offer is refused with the ones it does.
+   */
   #runtimes(spec: ResolvedSpec): RuntimeRequest[] {
-    const byName = new Map<string, RuntimeRequest>();
-    for (const ref of spec.customizations.hangar.runtimes ?? []) {
-      const runtime = parseRuntimeRef(ref);
-      if (!this.config.runtimes.some((r) => r.name === runtime.name)) {
-        throw new HangarError("invalid_spec", `runtime ${runtime.name} is not available on this broker`, { path: "runtimes" });
-      }
-      byName.set(runtime.name, runtime);
+    const chosen = chosenRuntimes(spec.customizations.hangar.runtimes);
+    for (const runtime of chosen) {
+      if (runtime.name === CONTROL_RUNTIME || this.runtimes.some((r) => r.name === runtime.name)) continue;
+      const known = this.runtimes.filter((r) => !r.always && !r.hidden).map((r) => r.name);
+      throw new HangarError("invalid_spec", `runtime ${runtime.name} is not available on this broker; it offers ${known.join(", ") || "none"}`, { path: "runtimes" });
     }
-    return [...byName.values()];
+    return chosen;
+  }
+
+  /** Runtimes that start only as root, for unmetFields: refused where the provider's entrypoint is not root. */
+  get #unmetOptions() {
+    return { rootRuntimes: this.runtimes.filter((r) => r.root).map((r) => r.name) };
   }
 
   async #secrets(user: string, spec: ResolvedSpec): Promise<{ secrets: Record<string, string>; git?: { username: string; secret: string } }> {
@@ -1907,7 +1929,7 @@ export class Broker {
 
   #toEnvironment(
     row: EnvRow,
-    status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem" | "placement"> & { lastActiveAt?: string },
+    status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem" | "placement" | "running" | "skipped"> & { lastActiveAt?: string },
     pauseLevels: PauseDescriptor[] = [],
   ): Environment & { spec: ResolvedSpec } {
     // A busy runtime counts as activity: show the later of the broker's and the provider's clocks while it runs.
@@ -1929,6 +1951,8 @@ export class Broker {
       ...(status.diagnostics ? { diagnostics: status.diagnostics } : {}),
       ...(recovery ? { recovery } : {}),
       ...(status.placement && Object.keys(status.placement).length ? { placement: status.placement } : {}),
+      ...(state === "ready" && status.running ? { running: status.running } : {}),
+      ...(state === "ready" && status.skipped?.length ? { skipped: status.skipped } : {}),
       createdAt: row.createdAt,
       lastActiveAt,
       specHash: row.specHash,

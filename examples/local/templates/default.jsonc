@@ -1,4 +1,4 @@
-// Debian with git, as a non-root user, running T3 Code
+// Debian with git, as a non-root user, with the agent CLIs (the default runtimes: pick T3 Code or VS Code at create)
 {
   "image": "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
   "remoteUser": "dev",
@@ -6,7 +6,6 @@
     "hangar": {
       "schemaVersion": 1,
       "agents": ["claude-code", "codex", "opencode"],
-      "runtimes": ["t3-server"],
       "lifecycle": { "idleTimeout": "2h", "ttl": "14d" },
       "locked": []
     }

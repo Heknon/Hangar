@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { Verbs, type Spec } from "@hangar/protocol";
+import { Policy, Verbs, type Spec } from "@hangar/protocol";
 import { neededComponents } from "./components.ts";
 import { unmetFields } from "./contract.ts";
+import { checkPolicy } from "./policy.ts";
 import { resolveSpec } from "./resolve.ts";
 import { chosenRuntimes } from "./runtimes.ts";
 
@@ -50,6 +51,13 @@ describe("choosing runtimes", () => {
     // Absent means root.
     expect(unmetFields(spec(["sshd"]), capabilities(), "box", options)).toEqual([]);
     expect(unmetFields(spec(), capabilities(false), "cluster", options)).toEqual([]);
+  });
+
+  it("leaves control out of the policy's runtime allow list: every environment has it", () => {
+    const policy = Policy.parse({ apiVersion: "hangar/1", kind: "Policy", images: { allow: ["**"] }, networkProfiles: { open: { egress: ["**"], default: true } }, runtimes: { allow: ["agents"] } });
+    const resolved = resolveSpec({ defaults: {}, template: { name: "t", spec: { image: "x" } } }).spec;
+    expect(() => checkPolicy(resolved, policy, { user: "alice", runtimes: chosenRuntimes(undefined) })).not.toThrow();
+    expect(() => checkPolicy(resolved, policy, { user: "alice", runtimes: chosenRuntimes(["code-server"]) })).toThrow("runtime code-server is not allowed by policy");
   });
 
   it("ships code-server only for its runtime, and node only with agents", () => {

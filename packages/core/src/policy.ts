@@ -4,6 +4,7 @@ import { parse as parseYaml } from "yaml";
 import { HangarError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
 import { joinInstructions, operatorInstructions } from "./instructions.ts";
 import { parseOrThrow } from "./parse.ts";
+import { CONTROL_RUNTIME } from "./runtimes.ts";
 import { globAny, parseDuration, parseSize } from "./util.ts";
 
 /** Loads policy.yaml; certificate and key fields that are not inline PEM are read as paths relative to it. */
@@ -138,6 +139,8 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
   }
 
   for (const runtime of context.runtimes) {
+    // Control is in every environment: it is how Hangar itself reaches one, not a runtime policy chooses.
+    if (runtime.name === CONTROL_RUNTIME) continue;
     if (!globAny(policy.runtimes.allow, runtime.name)) deny("runtimes", `runtime ${runtime.name} is not allowed by policy`);
   }
 
