@@ -42,7 +42,7 @@ export async function doctor(config: PkgConfig, paths: PkgPaths, credentials: Pk
     const value = config.ecosystems[ecosystem] as { default: string | Record<string, string> };
     const repo = typeof value.default === "string" ? value.default : ((await options.osDefault?.(ecosystem as "apt" | "rpm")) ?? "(none for this release)");
     const row = (state: DoctorRow["state"], detail: string, fix?: string): DoctorRow => ({ ecosystem, default: repo, state, detail, ...(fix ? { fix } : {}) });
-    const setupFix = `hangar-pkg setup ${ecosystem}`;
+    const setupFix = `hangar package setup ${ecosystem}`;
     switch (ecosystem) {
       case "pypi": {
         const ok = contains(paths.pipConf, pypiIndex(config.url, repo)) && contains(paths.uvToml, pypiIndex(config.url, repo));
@@ -79,7 +79,7 @@ export async function doctor(config: PkgConfig, paths: PkgPaths, credentials: Pk
         const file = join(root, ecosystem === "apt" ? "etc/apt/sources.list.d/hangar.sources" : "etc/yum.repos.d/hangar.repo");
         const os = config.osPackages;
         if (os.state !== "allowed") rows.push(row("unavailable", os.reason));
-        else if (!existsSync(file) || !contains(file, `/${repo}`)) rows.push(row("needs-setup", `${file} is missing or points elsewhere`, `${os.sudo}hangar-pkg setup ${ecosystem}`));
+        else if (!existsSync(file) || !contains(file, `/${repo}`)) rows.push(row("needs-setup", `${file} is missing or points elsewhere`, `${os.sudo}hangar package setup ${ecosystem}`));
         else rows.push(row("ok", `${ecosystem === "apt" ? "apt" : "dnf/yum"} uses ${repo}`));
         break;
       }

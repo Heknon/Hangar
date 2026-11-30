@@ -979,7 +979,11 @@ async function route(req: IncomingMessage, res: ServerResponse) {
           return [{ runtime: r.name, kind: "ssh", host: `${e.envId}.ssh.corp.example`, port: 2222, user: "dev", hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0ck+mock+host+key", credential: { type: "cert", value: "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ… alice", expiresAt } }];
         return [];
       });
-      return send(res, 200, { endpoints });
+      // One that runs on a user's own provider whose ssh address needs a local command: the broker leaves it out, and says so.
+      const notes = e.runtimes.some((r) => r.name === "sshd") && e.envId === "env-7f3a2c"
+        ? ["the direct ssh address of this environment's provider (laptop-kind) needs a local command (ProxyCommand), which only its owner's hangar ssh runs; hangar ssh reaches it through the gateway"]
+        : [];
+      return send(res, 200, { endpoints, notes });
     }
     if (!action && method === "GET") return send(res, 200, { ...view(e), spec: e.spec });
     if (!action && method === "DELETE") {

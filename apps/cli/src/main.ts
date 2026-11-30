@@ -1,171 +1,113 @@
+import { createInterface } from "node:readline/promises";
 import { text } from "node:stream/consumers";
 import { HangarError } from "@hangar/protocol";
-import { splitCommand, wantsHelp } from "./args.ts";
-import { brokerBackend, directBackend, type Backend } from "./backend.ts";
-import { BrokerClient } from "./broker.ts";
-import * as account from "./commands/account.ts";
-import { conformance, conformanceUsage } from "./commands/conformance.ts";
-import * as envs from "./commands/env.ts";
-import { resolveCommand, resolveUsage } from "./commands/resolve.ts";
-import { selectServer } from "./config.ts";
+import { splitDashDash, wantsHelp } from "./args.ts";
+import { setAvailable } from "./available.ts";
 import { renderError, UsageError, type Ctx } from "./io.ts";
-import { importBundle, importUsage, mirror, mirrorUsage } from "./supply/bundle.ts";
+import { exitCode, EXIT, find, NotAvailable, renderGroupHelp, renderHelp, suggestTop, suggestVerb, type Tree } from "./registry.ts";
 
-export const usage = `usage: hangar [--server <name>] [--provider "<command…>"] <command> [options]
+/** What the environment build leaves out (next.md section 16). */
+const FULL_ONLY = ["server", "gateway", "provider", "airgap"];
 
-Accounts
-  login <url>          sign in to a broker (token, password or OIDC device flow)
-  logout [<name>]      forget a server's tokens
-  hello                protocol, user, quotas and runtimes
-  templates            list templates
-  overrides            get | set -f <file> | clear your per-user overrides
-  credentials          list | set <name> | delete <name> your per-user credentials
+const GLOBAL_USAGE = "usage: hangar [--instance <name>] <command> [options]\n";
 
-Environments
-  create               create an environment (--wait to follow it to ready)
-  list                 list environments (--state, --label, --search, --deleted, …)
-  status <env>         show one environment
-  events <env>         stream status changes
-  start <env>          resume a paused environment
-  stop <env>           pause an environment (keeps its disk)
-  delete <env>         delete an environment
-  recreate <envId>     a new environment from a recently deleted one
-  connect <env>        print endpoints; --ssh to open a shell, --open for a browser
-
-  <env> is a name, owner/name for someone else's, or an envId.
-
-Offline tools
-  resolve              run the resolver and policy check locally
-  provider conformance run the provider conformance suite against a CLI provider
-  mirror               fetch a release manifest's artifacts into a bundle tar
-  import <bundle.tar>  verify a bundle and push it to internal registries
-
-Global options
-  --server <name>      use this server from the config (default: current; env HANGAR_SERVER)
-  --provider <cmd>     direct mode: call a CLI provider instead of a broker (env HANGAR_PROVIDER)
-  -h, --help           help for hangar or for a command
-
-Config: $HANGAR_CONFIG or $XDG_CONFIG_HOME/hangar/config.json. HANGAR_URL and HANGAR_TOKEN, both set,
-bypass it unless --server names a server.
-Every command takes --json for scripting. Errors print "error <code>: <message>" and exit 1.
-`;
-
-interface Globals {
-  server: string | undefined;
-  provider: string | undefined;
-}
-
-type EnvCommand = (argv: string[], ctx: Ctx, backend: Backend) => Promise<number>;
-const ENV_COMMANDS: Record<string, { run: EnvCommand; usage: string; direct: boolean }> = {
-  create: { run: envs.create, usage: envs.createUsage, direct: true },
-  list: { run: envs.list, usage: envs.listUsage, direct: true },
-  status: { run: envs.status, usage: envs.statusUsage, direct: true },
-  events: { run: envs.events, usage: envs.eventsUsage, direct: true },
-  start: { run: (a, c, b) => envs.lifecycle("start", a, c, b), usage: envs.startUsage, direct: true },
-  stop: { run: (a, c, b) => envs.lifecycle("stop", a, c, b), usage: envs.stopUsage, direct: true },
-  delete: { run: envs.remove, usage: envs.deleteUsage, direct: true },
-  recreate: { run: envs.recreate, usage: envs.recreateUsage, direct: false },
-  connect: { run: envs.connect, usage: envs.connectUsage, direct: true },
-};
-
-type BrokerCommand = (argv: string[], ctx: Ctx, client: BrokerClient) => Promise<number>;
-const BROKER_COMMANDS: Record<string, { run: BrokerCommand; usage: string }> = {
-  hello: { run: account.helloCommand, usage: account.helloUsage },
-  templates: { run: account.templates, usage: account.templatesUsage },
-  overrides: { run: account.overrides, usage: account.overridesUsage },
-  credentials: { run: account.credentials, usage: account.credentialsUsage },
-};
-
-const LOCAL_COMMANDS: Record<string, { run: (argv: string[], ctx: Ctx, globals: Globals) => Promise<number>; usage: string }> = {
-  login: { run: (a, c) => account.login(a, c), usage: account.loginUsage },
-  logout: { run: (a, c, g) => account.logout(a, c, g.server), usage: account.logoutUsage },
-  resolve: { run: (a, c) => resolveCommand(a, c), usage: resolveUsage },
-  mirror: { run: (a, c) => mirror(a, c), usage: mirrorUsage },
-  import: { run: (a, c) => importBundle(a, c), usage: importUsage },
-};
-
-function parseGlobals(argv: string[], ctx: Ctx): { globals: Globals; rest: string[]; help: boolean } {
-  const globals: Globals = { server: undefined, provider: ctx.env.HANGAR_PROVIDER || undefined };
+/** `--instance`, `-h` and `--version` before the command; everything else is the command's. */
+function parseGlobals(argv: string[], ctx: Ctx): { rest: string[]; help: boolean; version: boolean } {
   let i = 0;
   let help = false;
   for (; i < argv.length; i++) {
     const arg = argv[i]!;
     const [flag, inline] = arg.startsWith("--") && arg.includes("=") ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg, undefined];
-    if (flag === "--server" || flag === "--provider") {
+    if (flag === "--instance" || flag === "--server") {
       const value = inline ?? argv[++i];
-      if (value === undefined) throw new UsageError(`${flag} needs a value`, usage);
-      globals[flag === "--server" ? "server" : "provider"] = value;
-    } else if (flag === "-h" || flag === "--help") {
-      help = true;
-    } else if (flag === "--version") {
-      return { globals, rest: ["version"], help: false };
-    } else if (arg.startsWith("-")) {
-      throw new UsageError(`unknown global option ${arg}`, usage);
-    } else {
-      break;
-    }
+      if (value === undefined) throw new UsageError(`${flag} needs a name`, GLOBAL_USAGE);
+      // The old name, which Host blocks hangar ssh setup wrote before keep running as their ProxyCommand. The note
+      // goes to stderr: ssh reads the ProxyCommand's stdout.
+      if (flag === "--server") ctx.err("hangar: --server is now --instance; hangar ssh setup <env> rewrites a Host block that uses it\n");
+      ctx.instance = value;
+    } else if (flag === "-h" || flag === "--help") help = true;
+    else if (flag === "--version") return { rest: [], help: false, version: true };
+    else if (arg.startsWith("-")) throw new UsageError(`${arg} goes after a command; hangar help lists them`, GLOBAL_USAGE);
+    else break;
   }
-  return { globals, rest: argv.slice(i), help };
+  return { rest: argv.slice(i), help, version: false };
 }
 
-async function dispatch(argv: string[], ctx: Ctx): Promise<number> {
-  const { globals, rest, help } = parseGlobals(argv, ctx);
-  const [name, ...args] = rest;
-  if (!name || name === "help") {
-    const topic = name === "help" ? args[0] : undefined;
-    if (topic) return dispatch([topic, "--help"], ctx);
-    ctx.out(usage);
-    return name || help ? 0 : 1;
+async function dispatch(tree: Tree, argv: string[], ctx: Ctx): Promise<number> {
+  const { rest, help, version } = parseGlobals(argv, ctx);
+  setAvailable(tree.commands.filter((c) => !c.planned).map((c) => c.path.join(" ")));
+  if (version || rest[0] === "version") {
+    ctx.out(`hangar ${tree.version}${tree.variant === "environment" ? " (environment build)" : ""}\n`);
+    return EXIT.ok;
   }
-  if (name === "version") {
-    ctx.out(`hangar ${account.CLIENT.version}\n`);
-    return 0;
+  if (rest[0] === "help" || !rest.length) {
+    const topic = rest.slice(1);
+    if (topic.length) return dispatch(tree, [...topic, "--help"], ctx);
+    ctx.out(renderHelp(tree, ctx));
+    return EXIT.ok;
   }
-
-  if (name === "provider") {
-    const [sub, ...subArgs] = args;
-    if (sub !== "conformance") {
-      if (!sub || sub === "-h" || sub === "--help") {
-        ctx.out(conformanceUsage);
-        return sub ? 0 : 1;
+  const found = find(tree, rest);
+  if (!found && tree.variant === "environment" && FULL_ONLY.includes(rest[0]!)) {
+    throw new UsageError(`hangar ${rest[0]} is not in the environment build of hangar; run it where Hangar is installed`);
+  }
+  if (!found) {
+    const suggestion = suggestTop(tree, ctx, rest[0]!);
+    throw new UsageError(`unknown command ${rest[0]}${suggestion ? `. Did you mean "hangar ${suggestion}"?` : "; hangar help lists the commands"}`);
+  }
+  if ("group" in found) {
+    const groupHelp = renderGroupHelp(tree, found.group);
+    if (found.verb === undefined || found.verb === "-h" || found.verb === "--help") {
+      if (help || found.verb) {
+        ctx.out(groupHelp);
+        return EXIT.ok;
       }
-      throw new UsageError(`unknown provider subcommand ${sub}`, conformanceUsage);
+      // A group never acts without its verb.
+      ctx.err(groupHelp);
+      return EXIT.usage;
     }
-    if (help || wantsHelp(subArgs)) return (ctx.out(conformanceUsage), 0);
-    return conformance(subArgs, ctx);
+    const suggestion = suggestVerb(tree, ctx, found.group, found.verb);
+    throw new UsageError(`hangar ${found.group} has no verb ${found.verb}${suggestion ? `. Did you mean "hangar ${found.group} ${suggestion}"?` : ""}`, groupHelp);
   }
-
-  const env = ENV_COMMANDS[name];
-  const broker = BROKER_COMMANDS[name];
-  const local = LOCAL_COMMANDS[name];
-  const commandUsage = env?.usage ?? broker?.usage ?? local?.usage;
-  if (!commandUsage) throw new UsageError(`unknown command ${name}`, usage);
+  const { command, rest: args } = found;
   if (help || wantsHelp(args)) {
-    ctx.out(commandUsage);
-    return 0;
+    ctx.out(command.usage);
+    return EXIT.ok;
   }
-  if (local) return local.run(args, ctx, globals);
-  if (globals.provider) {
-    if (!env) throw new UsageError(`${name} needs a broker; it is not available in direct mode (--provider / HANGAR_PROVIDER)`);
-    const command = splitCommand(globals.provider);
-    if (!command.length) throw new UsageError("--provider needs a command");
-    return env.run(args, ctx, directBackend({ command, env: ctx.env }));
-  }
-  const client = new BrokerClient(() => selectServer(ctx.env, globals.server));
-  if (env) return env.run(args, ctx, brokerBackend(client));
-  return broker!.run(args, ctx, client);
+  return command.run(args, ctx);
 }
+
+const nextStep = (error: unknown): string | undefined => {
+  if (!(error instanceof HangarError)) return undefined;
+  if (error.code === "unauthorized" && !/hangar (login|instance)|broker credential/.test(error.message)) return "hangar login, to sign in again";
+  if (error.code === "backend_unavailable" && /cannot reach the Hangar instance/.test(error.message)) return "hangar instance list, to check the URL; or try again shortly";
+  if (error.code === "not_found" && /^environment \S+ not found$/.test(error.message)) return "hangar list --all, to see yours and the ones that can be brought back";
+  const taken = /^you already have an environment named (\S+)$/.exec(error.message);
+  if (error.code === "conflict" && taken) return `another name, or hangar status ${taken[1]} to see the one you have`;
+  return undefined;
+};
 
 /** Run the CLI; returns the exit code. Errors are rendered on stderr, never thrown. */
-export async function run(argv: string[], ctx: Ctx): Promise<number> {
+export async function run(tree: Tree, argv: string[], ctx: Ctx): Promise<number> {
+  const asJson = splitDashDash(argv).before.includes("--json");
+  // --json is for scripts: nothing asks a question then (section 2).
+  ctx.json = asJson;
   try {
-    return await dispatch(argv, ctx);
+    return await dispatch(tree, argv, ctx);
   } catch (error) {
-    ctx.err(renderError(error));
-    if (error instanceof HangarError && error.code === "unauthorized" && !/hangar login/.test(error.message)) {
-      ctx.err("hint: run hangar login <url> to sign in again\n");
+    if (error instanceof NotAvailable) {
+      // Not one of the API's error codes: the CLI has no backend to ask yet.
+      ctx.err(asJson ? `${JSON.stringify({ error: { code: "not_available", message: error.message, retryable: false } })}\n` : `error: ${error.message}\n`);
+      return EXIT.failure;
     }
-    return 1;
+    // Under --json every failure is one JSON object on stderr, a usage error too (exit 2 tells them apart).
+    if (asJson && error instanceof UsageError) ctx.err(`${JSON.stringify({ error: { code: "usage", message: error.message, retryable: false } })}\n`);
+    else if (asJson) ctx.err(`${JSON.stringify({ error: HangarError.wrap(error).toBody() })}\n`);
+    else {
+      ctx.err(renderError(error));
+      const step = nextStep(error);
+      if (step) ctx.err(`next: ${step}\n`);
+    }
+    return exitCode(error);
   }
 }
 
@@ -197,7 +139,16 @@ function promptSecret(prompt: string): Promise<string> {
   });
 }
 
-export function nodeCtx(): Ctx {
+async function prompt(question: string): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return await rl.question(question);
+  } finally {
+    rl.close();
+  }
+}
+
+export function processCtx(): Ctx {
   return {
     env: process.env,
     cwd: process.cwd(),
@@ -207,5 +158,6 @@ export function nodeCtx(): Ctx {
     stdinIsTTY: process.stdin.isTTY === true,
     readStdin: () => text(process.stdin),
     promptSecret,
+    prompt,
   };
 }

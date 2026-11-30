@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import WebSocket from "ws";
-import type { BootstrapReport, MaterializedReport } from "@hangar/protocol";
+import { CONTROL_PORT, type BootstrapReport, type MaterializedReport } from "@hangar/protocol";
 import { inProcessClient, waitForState } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
 import { checkPolicy, parsePolicyText, resolveSpec } from "@hangar/core";
@@ -41,8 +41,10 @@ function runContainer(name: string, extra: string[] = [], image = IMAGE): string
     "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`,
     "--tmpfs", "/run/hangar",
     ...extra,
-    "--entrypoint", "/opt/hangar/bin/hangar-init",
+    "--entrypoint", "/opt/hangar/bin/hangar",
     image,
+    "environment",
+    "boot",
   ]);
   return name;
 }
@@ -182,7 +184,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(report.state, JSON.stringify(report)).toBe("ready");
     expect(docker(["exec", name, "cat", "/home/dev/image-env"])).toBe("--preload /nonexistent/preload.ts|1|--max-old-space-size=300|none");
 
-    const alpine = spawnSync("docker", ["run", "--rm", "-v", `${bundleRoot}:/opt/hangar:ro`, "mirror.gcr.io/library/alpine:3.20", "/opt/hangar/bin/hangar-zone", "help"], { encoding: "utf8" });
+    const alpine = spawnSync("docker", ["run", "--rm", "-v", `${bundleRoot}:/opt/hangar:ro`, "mirror.gcr.io/library/alpine:3.20", "/opt/hangar/bin/hangar", "zone", "--help"], { encoding: "utf8" });
     expect([alpine.status, alpine.stderr]).toEqual([126, expect.stringMatching(/this image has no glibc \(\/lib(64)?\/ld-linux/)]);
   }, 120_000);
 
@@ -190,7 +192,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     const name = runContainer(`${prefix}-echo`);
     writeInputs(name, inputs);
     const report = await waitForReport(name);
-    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "control", kind: "ws", port: 7681, healthy: true }, { name: "echo", kind: "ws", port: 8080, healthy: true }] });
+    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "control", kind: "ws", port: 7022, healthy: true }, { name: "echo", kind: "ws", port: 8080, healthy: true }] });
 
     const address = docker(["port", name, "8080/tcp"]).split("\n")[0]!;
     expect(await echo(`ws://${address}/`, "hello hangar")).toBe("hello hangar");
@@ -211,8 +213,8 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(docker(["exec", name, "stat", "-c", "%a %U", "/run/hangar/secrets/llm-key"])).toBe("400 dev");
     expect(docker(["exec", name, "cat", "/run/hangar/inputs.json"])).not.toContain("sk-e2e-secret");
     // The agent's zone client starts though the image has no Node or Bun: the bundle's program is compiled.
-    const zone = spawnSync("docker", ["exec", name, "/opt/hangar/bin/hangar-zone", "help"], { encoding: "utf8" });
-    expect([zone.status, zone.stdout]).toEqual([0, expect.stringContaining("usage: hangar-zone")]);
+    const zone = spawnSync("docker", ["exec", name, "/opt/hangar/bin/hangar", "zone", "--help"], { encoding: "utf8" });
+    expect([zone.status, zone.stdout]).toEqual([0, expect.stringContaining("usage: hangar zone <verb>")]);
 
     const started = Date.now();
     docker(["stop", name]);
@@ -418,14 +420,14 @@ artifactory:
     expect(ok(allow, "/tmp/venv/bin/python -c 'import hangar_demo; print(hangar_demo.VERSION)'")).toBe("1.0.0");
 
     // Not in the default repository: find reports where it is, and its command works.
-    const found = JSON.parse(ok(allow, "hangar-pkg find pypi hangar-ml 0.4.0 --json")) as { found: { repo: string; commands: string[] }[]; summary: string };
+    const found = JSON.parse(ok(allow, "hangar package find pypi hangar-ml 0.4.0 --json")) as { found: { repo: string; commands: string[] }[]; summary: string };
     expect(found.summary).toBe("hangar-ml 0.4.0 is not in the default repository pypi-official; found in pypi-ml");
     expect(found.found[0]!.commands[0]).toBe("uv pip install --index-url https://artifactory.test/artifactory/api/pypi/pypi-ml/simple hangar-ml==0.4.0");
     ok(allow, `VIRTUAL_ENV=/tmp/venv ${found.found[0]!.commands[0]} -q`);
     expect(ok(allow, "/tmp/venv/bin/python -c 'import hangar_ml; print(hangar_ml.VERSION)'")).toBe("0.4.0");
 
     expect(ok(allow, "npm view left-pad version")).toBe("1.3.0");
-    expect(ok(allow, "hangar-pkg doctor")).toMatch(/npm\s+npm-official\s+ok/);
+    expect(ok(allow, "hangar package doctor")).toMatch(/npm\s+npm-official\s+ok/);
 
     // apt through the limited sudo rule: the hangar source, with auth, and nothing else.
     expect(docker(["exec", allow, "cat", "/etc/apt/sources.list.d/hangar.sources"])).toContain("URIs: https://artifactory.test/artifactory/debian-bookworm\nSuites: bookworm");
@@ -434,12 +436,12 @@ artifactory:
     expect(docker(["logs", server])).toContain("request GET /artifactory/debian-bookworm/dists/bookworm/InRelease alice");
     expect(asDev(allow, "sudo -n apt-get install -o Dpkg::Pre-Invoke::=id jq").stderr).toContain("option -o is not allowed");
     expect(asDev(allow, "sudo -n id").status).not.toBe(0);
-    expect(ok(allow, "sudo -n hangar-pkg setup apt")).toContain("apt uses debian-bookworm");
+    expect(ok(allow, "sudo -n hangar package setup apt")).toContain("apt uses debian-bookworm");
 
     // In another Debian repository: find's command adds it for this install only, with auth, and takes it away again.
-    const ripgrep = JSON.parse(ok(allow, "hangar-pkg find apt ripgrep --json")) as { found: { repo: string; commands: string[] }[] };
-    expect(ripgrep.found).toMatchObject([{ repo: "debian-team", commands: ["sudo hangar-pkg install apt ripgrep --repo debian-team"] }]);
-    expect(asDev(allow, "sudo -n hangar-pkg install apt -o Dpkg::Pre-Invoke::=id ripgrep --repo debian-team").stderr).toContain("option -o is not allowed");
+    const ripgrep = JSON.parse(ok(allow, "hangar package find apt ripgrep --json")) as { found: { repo: string; commands: string[] }[] };
+    expect(ripgrep.found).toMatchObject([{ repo: "debian-team", commands: ["sudo hangar package install apt ripgrep --repo debian-team"] }]);
+    expect(asDev(allow, "sudo -n hangar package install apt -o Dpkg::Pre-Invoke::=id ripgrep --repo debian-team").stderr).toContain("option -o is not allowed");
     const installed = asDev(allow, `sudo -n ${ripgrep.found[0]!.commands[0]!.replace(/^sudo /, "")}`);
     expect(docker(["logs", server])).toContain("request GET /artifactory/debian-team/dists/bookworm/InRelease alice");
     if (signingKey) {
@@ -461,7 +463,7 @@ artifactory:
       expect(text).toContain("## From the template\n\nRun `make test` before you commit.");
     }
     expect(docker(["exec", deny, "cat", "/home/dev/.claude/CLAUDE.md"])).toContain("OS packages: not allowed by policy here");
-    expect(JSON.parse(docker(["exec", allow, "cat", "/home/dev/.claude.json"])).mcpServers.artifactory).toMatchObject({ command: "/opt/hangar/bin/hangar-pkg", args: ["mcp"] });
+    expect(JSON.parse(docker(["exec", allow, "cat", "/home/dev/.claude.json"])).mcpServers.artifactory).toMatchObject({ command: "/opt/hangar/bin/hangar", args: ["package", "mcp"] });
     expect(spawnSync("docker", ["exec", allow, "grep", "-rl", "alice-token", "/home/dev", "/workspaces"]).stdout.toString()).toBe("");
   }, 300_000);
 
@@ -489,9 +491,9 @@ artifactory:
     docker(["exec", "-i", rocky, "sh", "-c", "umask 077; cat > /run/hangar/pkg/credentials.json"], JSON.stringify({ url, username: "alice", token: "alice-token" }));
     const sh = (script: string) => spawnSync("docker", ["exec", rocky, "sh", "-c", `PATH=/opt/hangar/bin:$PATH; ${script}`], { encoding: "utf8" });
 
-    expect(sh("hangar-pkg setup rpm").stdout).toContain("dnf/yum use rhel9-baseos (configured for rocky-9)");
-    const found = JSON.parse(sh("hangar-pkg find rpm ripgrep --json").stdout) as { found: { repo: string; commands: string[] }[] };
-    expect(found.found).toMatchObject([{ repo: "rocky9-extra", commands: ["hangar-pkg install rpm ripgrep --repo rocky9-extra"] }]);
+    expect(sh("hangar package setup rpm").stdout).toContain("dnf/yum use rhel9-baseos (configured for rocky-9)");
+    const found = JSON.parse(sh("hangar package find rpm ripgrep --json").stdout) as { found: { repo: string; commands: string[] }[] };
+    expect(found.found).toMatchObject([{ repo: "rocky9-extra", commands: ["hangar package install rpm ripgrep --repo rocky9-extra"] }]);
     // The fake serves empty repository metadata, so dnf reads both repositories with the credential and then finds no package.
     const installed = sh(`${found.found[0]!.commands[0]} -y`);
     expect(installed.status).not.toBe(0);
@@ -500,7 +502,7 @@ artifactory:
     expect(log).toContain("request GET /artifactory/rocky9-extra/repodata/repomd.xml alice");
     expect(log).toContain("request GET /artifactory/rhel9-baseos/repodata/repomd.xml alice");
     expect(sh("ls /etc/yum.repos.d").stdout.split("\n").filter(Boolean).filter((file) => !file.endsWith(".hangar-disabled"))).toEqual(["hangar.repo"]);
-    expect(sh("hangar-pkg install rpm 'ripgrep;id' --repo rocky9-extra").stderr).toContain("is not a package name");
+    expect(sh("hangar package install rpm 'ripgrep;id' --repo rocky9-extra").stderr).toContain("is not a package name");
   }, 300_000);
 
   it("starts with control alone as a non-root user, and skips sshd with the reason when the entrypoint is not root", async () => {
@@ -512,12 +514,12 @@ artifactory:
     writeInputs(name, bare);
     writeInputs(sshd, { ...bare, runtimes: [{ name: "sshd" }] });
     const [report, skipped] = await Promise.all([waitForReport(name), waitForReport(sshd)]);
-    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "control", kind: "ws", port: 7681, healthy: true }] });
+    expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "control", kind: "ws", port: CONTROL_PORT, healthy: true }] });
     expect(report.runtimes).toHaveLength(1);
     expect(report.skipped).toBeUndefined();
     // Nothing but python and uv: no Node, no agents without the agents runtime.
     expect(report.components?.map((c) => c.name)).toEqual(["python", "uv"]);
-    expect(uidsOf(name, "/hangar control")).toBe("1000");
+    expect(uidsOf(name, "environment control")).toBe("1000");
 
     expect(skipped, JSON.stringify(skipped)).toMatchObject({
       state: "ready",
@@ -546,7 +548,7 @@ artifactory:
       ],
     });
     expect(report.skipped).toBeUndefined();
-    expect(uidsOf(name, "/hangar control")).toBe(docker(["exec", name, "id", "-u", "dev"]));
+    expect(uidsOf(name, "environment control")).toBe(docker(["exec", name, "id", "-u", "dev"]));
     expect(uidsOf(name, "sshd -D")).toBe("0");
   }, 300_000);
 
@@ -580,7 +582,7 @@ artifactory:
     execFileSync("cp", ["-a", join(packageRoot, "runtimes", "agents"), join(withManifest, "runtimes", "agents")]);
     try {
       containers.push(`${prefix}-agents-missing`);
-      docker(["run", "-d", "--name", `${prefix}-agents-missing`, "-v", `${withManifest}:/opt/hangar:ro`, "--tmpfs", "/run/hangar", "--entrypoint", "/opt/hangar/bin/hangar-init", IMAGE]);
+      docker(["run", "-d", "--name", `${prefix}-agents-missing`, "-v", `${withManifest}:/opt/hangar:ro`, "--tmpfs", "/run/hangar", "--entrypoint", "/opt/hangar/bin/hangar", IMAGE, "environment", "boot"]);
       writeInputs(`${prefix}-agents-missing`, { ...inputs, runtimes: [{ name: "agents" }] });
       expect(await waitForReport(`${prefix}-agents-missing`)).toMatchObject({
         state: "failed",

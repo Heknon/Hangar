@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { HangarError, WellKnown } from "@hangar/protocol";
-import type { ServerEntry } from "./config.ts";
+import type { InstanceEntry } from "./config.ts";
 
 const trim = (url: string) => url.replace(/\/+$/, "");
 
@@ -78,7 +78,7 @@ function jwtExpiry(token: string): number | undefined {
   }
 }
 
-export type Tokens = Pick<ServerEntry, "token" | "refreshToken" | "expiresAt">;
+export type Tokens = Pick<InstanceEntry, "token" | "refreshToken" | "expiresAt">;
 
 /**
  * The bearer sent to the broker is the ID token when the issuer returns one (its audience is the

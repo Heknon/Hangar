@@ -15,7 +15,8 @@ export { devcontainerFor } from "./devcontainer.ts";
 const VERSION = "0.1.0";
 const PREFIX = "hangar-";
 const SUPPORTED = [...REQUIRED_FIELDS, "features", "mounts", "runArgs", "forwardPorts"];
-const OP_SCRIPT = join(import.meta.dirname, "op.ts");
+/** The worker from source; the hangar binary passes `worker` (itself, as `hangar provider worker devpod`) instead. */
+const OP_SCRIPT = join(import.meta.dirname, "op-main.ts");
 const PAUSE: PauseDescriptor[] = [
   {
     level: "stop",
@@ -50,7 +51,7 @@ interface Observed {
   activeAt?: string;
 }
 
-export function devpodProvider(options: { config: DevpodConfigInput | DevpodConfig }): Provider {
+export function devpodProvider(options: { config: DevpodConfigInput | DevpodConfig; worker?: string[] }): Provider {
   const config = parseConfig(options.config);
   const inv = invocation(config);
   const ctx = config.context ? { context: config.context } : {};
@@ -90,7 +91,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
     const opFile = join(envDir(sidecar.envId), "op.json");
     const inputs = JSON.stringify({ envId: sidecar.envId, owner: sidecar.owner, spec: sidecar.spec, runtimes: sidecar.runtimes, secrets, ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) });
     const request: OpRequest = { invocation: inv, ...ctx, upArgs, workspace: workspaceOf(sidecar.envId), user: config.adminUser, inputs, opFile, timeoutMs: 30 * 60_000 };
-    const [runtime, ...script] = isolatedCommand([process.execPath, OP_SCRIPT]);
+    const [runtime, ...script] = isolatedCommand(options.worker ?? [process.execPath, OP_SCRIPT]);
     const child = spawn(runtime!, script, { detached: true, stdio: ["pipe", "ignore", "ignore"] });
     writeFileSync(opFile, JSON.stringify({ kind: "up", pid: child.pid!, startedAt: new Date().toISOString() } satisfies OpRecord));
     // A worker that has already read its request may be gone before the pipe closes; its op.json says how it went.

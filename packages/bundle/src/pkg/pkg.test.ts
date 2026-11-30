@@ -17,7 +17,7 @@ import { installCa, setup } from "./setup.ts";
 import { checkOsCommand, installSudo, osPackagesState } from "./sudo.ts";
 import { dockerConfig, mavenOverrides, netrc, npmrc, pipConf, setIni, uvToml } from "./writers.ts";
 
-const temp = (prefix = "hangar-pkg-") => mkdtempSync(join(tmpdir(), prefix));
+const temp = (prefix = "hangar-package-") => mkdtempSync(join(tmpdir(), prefix));
 const alice: PkgCredentials = { url: "", username: "alice", token: "alice-token" };
 let fake: FakeArtifactory;
 
@@ -120,9 +120,9 @@ describe("find_package", () => {
     const apt = await findPackage(ctx(alice, undefined, "debian-bookworm"), "apt", "jq");
     expect(apt.found).toMatchObject([{ repo: "debian-bookworm", default: true, versions: ["1.6-2.1"], commands: ["sudo apt-get install jq"] }]);
     const elsewhere = await findPackage(ctx(alice, undefined, "debian-bookworm"), "apt", "ripgrep");
-    expect(elsewhere.found).toMatchObject([{ repo: "debian-team", commands: ["sudo hangar-pkg install apt ripgrep --repo debian-team"], note: expect.stringContaining("not this environment's apt source (debian-bookworm)") }]);
+    expect(elsewhere.found).toMatchObject([{ repo: "debian-team", commands: ["sudo hangar package install apt ripgrep --repo debian-team"], note: expect.stringContaining("not this environment's apt source (debian-bookworm)") }]);
     const rpm = await findPackage(ctx(alice, undefined, "rhel9-baseos"), "rpm", "ripgrep", "13.0.0");
-    expect(rpm.found).toMatchObject([{ repo: "rocky9-extra", commands: ["sudo hangar-pkg install rpm ripgrep-13.0.0 --repo rocky9-extra"] }]);
+    expect(rpm.found).toMatchObject([{ repo: "rocky9-extra", commands: ["sudo hangar package install rpm ripgrep-13.0.0 --repo rocky9-extra"] }]);
     const unavailable = configFor(temp(), { osPackages: { state: "unavailable", reason: "not available here", sudo: "" } });
     const denied = await findPackage(ctx(alice, unavailable, "debian-bookworm"), "apt", "jq");
     expect(denied.found[0]).toMatchObject({ commands: ["apt-get install jq"], note: "OS packages not available here" });
@@ -203,7 +203,7 @@ describe("tool configs", () => {
     expect(docker).toEqual({ auths: { "ghcr.io": { auth: "eA==" }, a: { auth: Buffer.from("alice:alice-token").toString("base64") } }, credsStore: "desktop" });
   });
 
-  it("hangar-pkg setup writes every ecosystem from scratch, merges with the user's files, and is idempotent", async () => {
+  it("hangar package setup writes every ecosystem from scratch, merges with the user's files, and is idempotent", async () => {
     const home = temp();
     mkdirSync(join(home, ".config", "uv"), { recursive: true });
     writeFileSync(join(home, ".npmrc"), "@corp:registry=https://npm.corp/\n");
@@ -225,7 +225,7 @@ describe("tool configs", () => {
     expect(readFileSync(paths.goEnv, "utf8")).toBe(`GOPROXY=${fake.url}/api/go/go-official\nGOSUMDB=off\n`);
     expect(readFileSync(paths.maven, "utf8")).toContain(`<url>${fake.url}/maven-official</url>`);
     expect(readFileSync(join(root, "etc/apt/sources.list.d/hangar.sources"), "utf8")).toBe(
-      `# Written by hangar-pkg: the only apt source; the image's own are moved aside (*.hangar-disabled).\nTypes: deb\nURIs: ${fake.url}/debian-bookworm\nSuites: bookworm\nComponents: main\n`,
+      `# Written by hangar package: the only apt source; the image's own are moved aside (*.hangar-disabled).\nTypes: deb\nURIs: ${fake.url}/debian-bookworm\nSuites: bookworm\nComponents: main\n`,
     );
     expect(readFileSync(join(root, "etc/apt/auth.conf.d/hangar.conf"), "utf8")).toBe(`machine ${new URL(fake.url).host} login alice password alice-token\n`);
     expect((statSync(join(root, "etc/apt/auth.conf.d/hangar.conf")).mode & 0o777).toString(8)).toBe("600");
@@ -254,7 +254,7 @@ describe("tool configs", () => {
     const root = sysRoot(BOOKWORM, ["usr/bin/apt-get"]);
     const paths = pkgPaths(join(temp(), "pkg"));
     const [asUser] = await setup("apt", { config: configFor(temp()), paths, credentials: alice, sysRoot: root, isRoot: false });
-    expect(asUser).toMatchObject({ ok: false, message: "needs root: run `sudo hangar-pkg setup apt`" });
+    expect(asUser).toMatchObject({ ok: false, message: "needs root: run `sudo hangar package setup apt`" });
     const restricted = configFor(temp(), { osPackages: osPackagesState({ allowed: true, isRoot: false, user: "dev", sysRoot: root }) });
     const [denied] = await setup("apt", { config: restricted, paths, credentials: alice, sysRoot: root, isRoot: false });
     expect(denied!.message).toMatch(/^OS packages: not available here: this environment does not start as root/);
@@ -291,8 +291,8 @@ describe("tool configs", () => {
     const out: string[] = [];
     const io = { out: (t: string) => out.push(t), err: (t: string) => out.push(t), paths, sysRoot: root, isRoot: false };
     expect(await main(["doctor"], io)).toBe(1);
-    expect(out.join("\n")).toMatch(/pypi\s+pypi-official\s+needs-setup\s+pip\.conf or uv\.toml is missing or points elsewhere\s+hangar-pkg setup pypi/);
-    expect(out.join("\n")).toMatch(/apt\s+debian-bookworm\s+needs-setup .* sudo hangar-pkg setup apt/);
+    expect(out.join("\n")).toMatch(/pypi\s+pypi-official\s+needs-setup\s+pip\.conf or uv\.toml is missing or points elsewhere\s+hangar package setup pypi/);
+    expect(out.join("\n")).toMatch(/apt\s+debian-bookworm\s+needs-setup .* sudo hangar package setup apt/);
     expect(out.join("\n")).toContain("Credential   none: anonymous reads only");
 
     out.length = 0;
@@ -304,7 +304,7 @@ describe("tool configs", () => {
   });
 });
 
-describe("hangar-pkg doctor's tools", () => {
+describe("hangar package doctor's tools", () => {
   it("shows where bootstrap took each tool from, with or without Artifactory", async () => {
     const paths = pkgPaths(join(temp(), "pkg"));
     const report = join(temp(), "bootstrap.json");
@@ -321,7 +321,7 @@ describe("hangar-pkg doctor's tools", () => {
   });
 });
 
-describe("hangar-pkg install from another repository", () => {
+describe("hangar package install from another repository", () => {
   const installCtx = (root: string, run: InstallContext["run"], extra: Partial<InstallContext> = {}): InstallContext => ({
     config: configFor(temp()),
     paths: pkgPaths(join(temp(), "pkg")),
@@ -364,10 +364,10 @@ describe("hangar-pkg install from another repository", () => {
       ["/usr/bin/apt-get", "-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/hangar-extra-PID.sources", "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0", "update"],
       ["/usr/bin/apt-get", "-y", "install", "ripgrep=13.0.0-4"],
     ]);
-    expect(calls[0]!.files["etc/apt/sources.list.d/hangar-extra-PID.sources"]).toBe(`# Written by hangar-pkg: debian-team for one hangar-pkg install, then removed.\nTypes: deb\nURIs: ${fake.url}/debian-team\nSuites: bookworm\nComponents: main\n`);
+    expect(calls[0]!.files["etc/apt/sources.list.d/hangar-extra-PID.sources"]).toBe(`# Written by hangar package: debian-team for one hangar package install, then removed.\nTypes: deb\nURIs: ${fake.url}/debian-team\nSuites: bookworm\nComponents: main\n`);
     expect(calls[0]!.files["etc/apt/auth.conf.d/hangar-extra-PID.conf"]).toBe(`machine ${new URL(fake.url).host} login alice password alice-token\n`);
     expect(calls[1]!.files["etc/apt/preferences.d/hangar-extra-PID.pref"]).toBe(
-      "# Written by hangar-pkg install for one install, then removed.\nPackage: ripgrep\nPin: release o=Artifactory,l=Artifactory,a=bookworm,n=bookworm\nPin-Priority: 990\n\nPackage: *\nPin: release o=Artifactory,l=Artifactory,a=bookworm,n=bookworm\nPin-Priority: -1\n",
+      "# Written by hangar package install for one install, then removed.\nPackage: ripgrep\nPin: release o=Artifactory,l=Artifactory,a=bookworm,n=bookworm\nPin-Priority: 990\n\nPackage: *\nPin: release o=Artifactory,l=Artifactory,a=bookworm,n=bookworm\nPin-Priority: -1\n",
     );
     expect(leftovers(root)).toEqual([]);
 
@@ -393,7 +393,7 @@ describe("hangar-pkg install from another repository", () => {
     expect(result.code).toBe(0);
     expect(argvs).toEqual([["/usr/bin/dnf", "-y", "install", "--enablerepo=hangar-extra-rocky9-extra", "ripgrep-13.0.0"]]);
     expect(repoFile).toBe(
-      `# Written by hangar-pkg install for one install, then removed: only ripgrep-13.0.0 may come from rocky9-extra.\n[hangar-extra-rocky9-extra]\nname=Artifactory rocky9-extra (hangar-pkg install)\nbaseurl=${fake.url}/rocky9-extra\nenabled=0\nincludepkgs=ripgrep-13.0.0\ngpgcheck=1\nusername=alice\npassword=alice-token\n`,
+      `# Written by hangar package install for one install, then removed: only ripgrep-13.0.0 may come from rocky9-extra.\n[hangar-extra-rocky9-extra]\nname=Artifactory rocky9-extra (hangar package install)\nbaseurl=${fake.url}/rocky9-extra\nenabled=0\nincludepkgs=ripgrep-13.0.0\ngpgcheck=1\nusername=alice\npassword=alice-token\n`,
     );
     expect(leftovers(root)).toEqual([]);
   });
@@ -407,8 +407,8 @@ describe("hangar-pkg install from another repository", () => {
       expect(parseInstallArgs("apt", args)).toHaveProperty("refused");
       expect((await installFromRepo("apt", args, installCtx(root, never))).code).toBe(2);
     }
-    expect(await installFromRepo("apt", ["jq", "--repo", "rocky9-extra"], installCtx(root, never))).toEqual({ code: 1, message: "rocky9-extra is not a debian repository in Artifactory (hangar-pkg repos apt lists them)" });
-    expect((await installFromRepo("apt", ["jq", "--repo", "debian-team"], installCtx(root, never, { isRoot: false }))).message).toBe("needs root: run `sudo hangar-pkg install apt jq --repo debian-team`");
+    expect(await installFromRepo("apt", ["jq", "--repo", "rocky9-extra"], installCtx(root, never))).toEqual({ code: 1, message: "rocky9-extra is not a debian repository in Artifactory (hangar package repos apt lists them)" });
+    expect((await installFromRepo("apt", ["jq", "--repo", "debian-team"], installCtx(root, never, { isRoot: false }))).message).toBe("needs root: run `sudo hangar package install apt jq --repo debian-team`");
     const denied = installCtx(root, never);
     denied.config.osPackages = { state: "denied", reason: "not allowed by policy here", sudo: "" };
     expect((await installFromRepo("apt", ["jq", "--repo", "debian-team"], denied)).message).toBe("OS packages not allowed by policy here");
@@ -457,11 +457,11 @@ describe("environment setup", () => {
     expect(installSudo({ ...opts, allowed: false, isRoot: true })).toEqual([]);
     expect(installSudo({ ...opts, allowed: true, isRoot: false })).toEqual([]);
     expect(existsSync(join(root, "etc/sudoers.d/hangar"))).toBe(false);
-    expect(installSudo({ ...opts, allowed: true, isRoot: true })).toEqual([join(root, "etc/sudoers.d/hangar"), join(root, "usr/local/sbin/hangar-pkg"), join(root, "usr/local/sbin/apt-get")]);
+    expect(installSudo({ ...opts, allowed: true, isRoot: true })).toEqual([join(root, "etc/sudoers.d/hangar"), join(root, "usr/local/sbin/hangar"), join(root, "usr/local/sbin/apt-get")]);
     expect(readFileSync(join(root, "etc/sudoers.d/hangar"), "utf8")).toBe(
-      '# Written by hangar-init: policy allows OS packages, through Hangar\'s checked wrappers only.\nDefaults:dev secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\ndev ALL=(root) NOPASSWD: /usr/local/sbin/apt-get, /usr/local/sbin/hangar-pkg setup apt, /usr/local/sbin/hangar-pkg install apt *\n',
+      '# Written by Hangar: policy allows OS packages, through Hangar\'s checked wrappers only.\nDefaults:dev secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\ndev ALL=(root) NOPASSWD: /usr/local/sbin/apt-get, /usr/local/sbin/hangar package setup apt, /usr/local/sbin/hangar package install apt *\n',
     );
-    expect(readFileSync(join(root, "usr/local/sbin/apt-get"), "utf8")).toContain("exec /opt/hangar/bin/hangar-pkg os apt-get");
+    expect(readFileSync(join(root, "usr/local/sbin/apt-get"), "utf8")).toContain("exec /opt/hangar/bin/hangar package os apt-get");
     installSudo({ ...opts, allowed: false, isRoot: true });
     expect(existsSync(join(root, "etc/sudoers.d/hangar"))).toBe(false);
 
@@ -512,7 +512,7 @@ describe("environment setup", () => {
   });
 });
 
-describe("hangar-pkg mcp", () => {
+describe("hangar package mcp", () => {
   it("answers initialize, lists the tools with schemas, and reports bad arguments as tool errors", async () => {
     const call = async (name: string, args: unknown) => ({ name, args });
     expect(await handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } }, call, "0.1.0")).toMatchObject({ result: { protocolVersion: "2025-03-26", serverInfo: { name: "artifactory" } } });
@@ -528,7 +528,7 @@ describe("hangar-pkg mcp", () => {
     mkdirSync(paths.user, { recursive: true });
     writeFileSync(paths.config, JSON.stringify(configFor(temp())));
     writeFileSync(paths.credentials, JSON.stringify(alice));
-    const child = spawn(process.execPath, [join(import.meta.dirname, "bin.ts"), "mcp"], { env: { ...process.env, HANGAR_PKG_DIR: paths.dir }, stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(process.execPath, [join(import.meta.dirname, "..", "..", "..", "..", "apps", "cli", "src", "environment-bin.ts"), "package", "mcp"], { env: { ...process.env, HANGAR_PKG_DIR: paths.dir }, stdio: ["pipe", "pipe", "inherit"] });
     const lines: string[] = [];
     let buffer = "";
     const next = () =>

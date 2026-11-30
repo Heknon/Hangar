@@ -3,8 +3,8 @@ import { bootstrapProblem, problem, readyStatus } from "@hangar/provider-kit";
 import type { KubeObject } from "./kube.ts";
 import { ANNOTATION, MAIN, PROBE } from "./manifests.ts";
 
-/** Hangar runs /bin/sh in the image (the probe, hangar-init, hooks), so an image without one cannot work. */
-export const NO_SHELL = "the environment image has no /bin/sh, which Hangar needs to probe it and to run hangar-init";
+/** Hangar runs /bin/sh in the image (the probe, hangar environment boot, hooks), so an image without one cannot work. */
+export const NO_SHELL = "the environment image has no /bin/sh, which Hangar needs to probe it and to boot it";
 
 interface Condition {
   type: string;
@@ -70,7 +70,7 @@ export function observe(anchor: KubeObject, pod: KubeObject | undefined, warm: b
   const main = status.containerStatuses?.find((c) => c.name === MAIN);
   const w = waiting(main);
   if (w?.reason === "CrashLoopBackOff") {
-    return { state: "failed", phase: "init", message: `hangar-init exited ${main?.lastState?.terminated?.exitCode ?? "?"} (restarting)` };
+    return { state: "failed", phase: "init", message: `hangar environment boot exited ${main?.lastState?.terminated?.exitCode ?? "?"} (restarting)` };
   }
   if (w?.reason && FATAL_WAITING.has(w.reason)) return { state: "failed", phase: "image", message: `${w.reason}: ${w.message ?? ""}`.trim() };
   if (!main?.state?.running) return { state: "provisioning", phase: "image", ...(w?.reason && w.reason !== "ContainerCreating" ? { message: w.reason } : {}) };

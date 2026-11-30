@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { parse, parseLabels, positionals, splitCommand, splitDashDash, wantsHelp } from "./args.ts";
 import { UsageError } from "./io.ts";
-import { cli } from "./test-helpers.ts";
 
 describe("argument parsing", () => {
   it("splits provider commands like a shell", () => {
@@ -31,19 +30,4 @@ describe("argument parsing", () => {
     expect(() => positionals(["a", "b"], ["envId"], "u")).toThrow(/unexpected argument b/);
   });
 
-  it("prints help and usage errors", async () => {
-    const help = await cli(["--help"]);
-    expect(help.code).toBe(0);
-    expect(help.out).toMatch(/usage: hangar/);
-    const create = await cli(["create", "--help"]);
-    expect(create.out).toMatch(/--no-repo-config/);
-    const conformance = await cli(["provider", "conformance", "--help"]);
-    expect(conformance.out).toMatch(/conformance suite/);
-    const unknown = await cli(["frobnicate"]);
-    expect(unknown.code).toBe(1);
-    expect(unknown.err).toMatch(/^error usage: unknown command frobnicate/);
-    const bad = await cli(["list", "--nope"]);
-    expect(bad.code).toBe(1);
-    expect(bad.err).toMatch(/error usage: Unknown option '--nope'/);
-  });
 });

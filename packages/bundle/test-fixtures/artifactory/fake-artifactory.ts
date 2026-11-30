@@ -1,4 +1,4 @@
-// An Artifactory-shaped server for hangar-pkg's tests: repository list, PyPI simple indexes with real
+// An Artifactory-shaped server for hangar package's tests: repository list, PyPI simple indexes with real
 // wheels, npm metadata, docker tags, maven-metadata.xml, GOPROXY, AQL, Debian repositories with real
 // (tiny) .debs, rpm metadata paths, token checks, and the broker's credentials endpoint. Node builtins only, so the Docker test runs it as a sidecar with the bundle's node.
 import { createHash } from "node:crypto";

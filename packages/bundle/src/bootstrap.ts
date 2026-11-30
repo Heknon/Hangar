@@ -91,16 +91,20 @@ export function baseEnv(inputs: Inputs, imageEnv: Record<string, string | undefi
   return { ...userEnv(imageEnv, inputs.spec, inputs.secrets, user), ...contractEnv(inputs, imageEnv) };
 }
 
-/** Who the environment belongs to, and how to verify the gateway's X-Hangar-Assertion. */
+/**
+ * Who the environment belongs to, and how to verify the gateway's X-Hangar-Assertion (the broker's public
+ * keys too when inputs carry them, so a runtime can verify without reaching the broker).
+ */
 export function identityEnv(inputs: Inputs): Record<string, string> {
+  const assertion = inputs.assertion;
   return {
     HANGAR_ENV_ID: inputs.envId,
     HANGAR_OWNER: inputs.owner,
-    ...(inputs.assertion
-      ? { HANGAR_ASSERTION_ISSUER: inputs.assertion.issuer, HANGAR_ASSERTION_JWKS_URL: inputs.assertion.jwksUrl }
-      : {}),
+    ...(assertion ? { HANGAR_ASSERTION_ISSUER: assertion.issuer, HANGAR_ASSERTION_JWKS_URL: assertion.jwksUrl } : {}),
+    ...(assertion?.keys?.length ? { HANGAR_ASSERTION_KEYS: JSON.stringify(assertion.keys) } : {}),
   };
 }
+
 
 /**
  * Who init runs as when it is not root. A platform that assigns the uid (OpenShift restricted, a pod's
@@ -140,7 +144,7 @@ esac
 export PATH
 `
     : "";
-  return `# Written by hangar-init: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
+  return `# Written by Hangar: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
 export HANGAR_HOME=${shellQuote(paths.home)}
 ${path}${options.forge ? `export GH_CONFIG_DIR=${shellQuote(forge.gh)}
 export GLAB_CONFIG_DIR=${shellQuote(forge.glab)}
@@ -148,8 +152,14 @@ export HANGAR_ACCESS_FILE=${shellQuote(paths.access)}
 ` : ""}${Object.entries(options.env ?? {})
     .filter(([key]) => SHELL_NAME.test(key))
     .map(([key, value]) => `export ${key}=${shellQuote(value)}\n`)
-    .join("")}`;
+    .join("")}${options.env?.HANGAR_ENV_NAME === undefined ? "" : renamedScript(paths)}`;
 }
+
+/** A rename the broker pushed into the running environment (the control runtime writes it) wins over the name it started with. */
+const renamedScript = (paths: BundlePaths) => {
+  const file = shellQuote(join(paths.control, "name"));
+  return `if [ -r ${file} ]; then HANGAR_ENV_NAME=$(cat ${file}); export HANGAR_ENV_NAME; fi\n`;
+};
 
 const INCLUDE_MARK = "# hangar: the environment's variables for login shells";
 
@@ -200,6 +210,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     });
 
   const runtimes = await step("inputs", (log) => {
+    // Control's manifest is `always`: resolveRuntimes starts it first whether or not the request names it.
     const resolved = resolveRuntimes(inputs.runtimes, loadRuntimes(paths.runtimes));
     log(`env ${inputs.envId} for ${inputs.owner}; runtimes: ${resolved.map((entry) => entry.manifest.name).join(", ") || "none"}`);
     return resolved;
@@ -237,6 +248,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       ensureOwnedDir(user.home, user);
       ensureOwnedDir(workspace, user);
       chownSync(paths.activity, user.uid, user.gid);
+      if (existsSync(paths.control)) chownSync(paths.control, user.uid, user.gid);
       chownSync(paths.secrets, user.uid, user.gid);
       for (const name of Object.keys(inputs.secrets)) chownSync(join(paths.secrets, name), user.uid, user.gid);
     }
@@ -270,7 +282,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     }
     return choices;
   });
-  // The core's bin (hangar-pkg) always, after gh and glab.
+  // The core's bin (hangar package) always, after gh and glab.
   const dirs = componentDirs(components, [...(tools ? [paths.toolsBin] : []), join(paths.home, "bin")]);
   let env: Record<string, string> = { ...base, PATH: componentPath(base.PATH, paths.home, dirs), HANGAR_HOME: paths.home };
   const t3 = components.find((choice) => choice.name === "t3" && choice.path);
@@ -339,7 +351,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   });
   if (inputs.hangar) env = { ...env, ...forgeEnv(env, forge, paths.gitHelper, forgeHosts) };
   if (inputs.hangar) {
-    // For hangar-zone: the agent manages this environment's zones with the environment's own credential.
+    // For hangar zone: the agent manages this environment's zones with the environment's own credential.
     writeFileSync(paths.access, `${JSON.stringify(inputs.hangar)}\n`, { mode: 0o600 });
     if (isRoot) chownSync(paths.access, user.uid, user.gid);
     env.HANGAR_ACCESS_FILE = paths.access;
@@ -416,7 +428,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       spec,
       secrets: inputs.secrets,
       instructions: text ? `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(text, values)}` : undefined,
-      ...(packages.config ? { extraMcp: { artifactory: { type: "stdio" as const, command: join(paths.home, "bin", "hangar-pkg"), args: ["mcp"], env: { HANGAR_PKG_DIR: pkg.dir } } } } : {}),
+      ...(packages.config ? { extraMcp: { artifactory: { type: "stdio" as const, command: join(paths.home, "bin", "hangar"), args: ["package", "mcp"], env: { HANGAR_PKG_DIR: pkg.dir } } } } : {}),
       home: user.home,
       owner: user,
       bundleHome: paths.home,

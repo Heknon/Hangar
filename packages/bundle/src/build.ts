@@ -135,22 +135,19 @@ ${RUNTIME_VARIABLES.map((name) => `if [ -n "\${${name}+x}" ]; then HANGAR_IMAGE_
 exec "$program" "$@"
 `;
 
-/** A bin/ command that runs the program's `command`, resolving its bundle from its own location (on PATH, under sudo, from /usr/local/sbin). */
-const wrapper = (command: string) => `#!/bin/sh
+/**
+ * bin/hangar: the slim build of the hangar CLI, resolving its bundle from its own location (on PATH, under sudo,
+ * from /usr/local/sbin). As the container's entrypoint (PID 1, `hangar environment boot`) it stays in front of
+ * init: wait in sh reaps orphaned processes (init cannot), and the trap forwards signals.
+ */
+export const HANGAR = `#!/bin/sh
 HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
 export HANGAR_HOME
-exec /bin/sh "$HANGAR_HOME/lib/hangar" ${command} "$@"
-`;
-
-const HANGAR_INIT = `#!/bin/sh
-HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
-export HANGAR_HOME
-if [ "$$" != 1 ]; then
-  exec /bin/sh "$HANGAR_HOME/lib/hangar" init "$@"
+if [ "$$" != 1 ] || [ "$1 $2" != "environment boot" ]; then
+  exec /bin/sh "$HANGAR_HOME/lib/hangar" "$@"
 fi
-# As PID 1, stay in front of init: wait in sh reaps orphaned processes (init cannot), and the trap forwards signals.
 trap 'kill -TERM "$child" 2>/dev/null' TERM INT
-/bin/sh "$HANGAR_HOME/lib/hangar" init "$@" &
+/bin/sh "$HANGAR_HOME/lib/hangar" "$@" &
 child=$!
 while :; do
   wait "$child"
@@ -165,17 +162,19 @@ const pickNode = (home: string) => `node="${home}/components/node/bin/node"
 [ -x "$node" ] || node=node`;
 
 /**
- * Compiles src/main.ts (init, pkg, zone and the echo runtime) into platform/<name>/hangar for each of PLATFORMS.
- * A .env or bunfig.toml in the directory it runs in is never read: hangar-pkg and hangar-zone run in the user's repo.
+ * Compiles the slim build of the hangar CLI (apps/cli/src/environment-bin.ts: the command tree without server,
+ * gateway, provider and airgap, where `environment boot` is init) into platform/<name>/hangar for each of PLATFORMS.
+ * A .env or bunfig.toml in the directory it runs in is never read: hangar package and hangar zone run in the user's repo.
  */
 function compileProgram(root: string): Record<Platform, number> {
   const sizes = {} as Record<Platform, number>;
+  const entry = join(packageRoot, "..", "..", "apps", "cli", "src", "environment-bin.ts");
   for (const [platform, target] of Object.entries(PLATFORMS) as [Platform, string][]) {
     const outfile = join(root, "platform", platform, "hangar");
     mkdirSync(dirname(outfile), { recursive: true });
     execFileSync(
       process.execPath,
-      ["build", "--compile", "--minify", `--target=${target}`, "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", join(packageRoot, "src", "main.ts"), "--outfile", outfile],
+      ["build", "--compile", "--minify", `--target=${target}`, "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", entry, "--outfile", outfile],
       { stdio: ["ignore", "ignore", "inherit"] },
     );
     sizes[platform] = lstatSync(outfile).size;
@@ -527,14 +526,12 @@ export async function buildBundle(options: BuildOptions = {}) {
   rmSync(root, { recursive: true, force: true });
   for (const dir of ["bin", "lib", "runtimes"]) mkdirSync(join(root, dir), { recursive: true });
 
-  writeFileSync(join(root, "bin", "hangar-init"), HANGAR_INIT, { mode: 0o755 });
+  writeFileSync(join(root, "bin", "hangar"), HANGAR, { mode: 0o755 });
   writeFileSync(join(root, "bin", "git-credential-hangar"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
-  writeFileSync(join(root, "bin", "hangar-pkg"), wrapper("pkg"), { mode: 0o755 });
-  writeFileSync(join(root, "bin", "hangar-zone"), wrapper("zone"), { mode: 0o755 });
   writeFileSync(join(root, "lib", "hangar"), LAUNCHER, { mode: 0o755 });
   writeFileSync(join(root, "lib", "components.sh"), componentsScript(), { mode: 0o644 });
   // Which tree it was built from, so tests can refuse a stale bundle with a clear message (source.ts).
-  const source = sourceDigest();
+  const source = await sourceDigest();
   const program = compileProgram(root);
 
   // A runtime's manifest ships only with what it runs: t3-server with T3 Code, code-server with code-server.

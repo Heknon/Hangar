@@ -207,7 +207,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
           }
         >
           <p>
-            Create one here, or from a terminal with <code>hangar create --template default --wait</code>.
+            Create one here, or from a terminal with <code>hangar new my-app</code>.
           </p>
           <p className="muted">
             Nowhere to run it? <Link href="/providers/new">Add a Kubernetes or OpenShift namespace</Link> as a provider.
@@ -1074,8 +1074,18 @@ export function RuntimeList({ env }: { env: Pick<Environment, "state" | "runtime
 
 const sentenceCase = (text: string) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : text);
 
-function ConnectDialog({ envId, onClose }: { envId: string | undefined; onClose: () => void }) {
+export function ConnectDialog({ envId, onClose }: { envId: string | undefined; onClose: () => void }) {
   const result = useResource(() => (envId ? api.environments.connect(envId) : Promise.resolve(undefined)), [envId]);
+  // What the broker left out and why (an address only the owner may use, say), shown as it wrote it.
+  const notes = result.data?.notes?.length ? (
+    <Callout tone="info" title="Left out">
+      <ul className="connect-notes">
+        {result.data.notes.map((note) => (
+          <li key={note}>{note}</li>
+        ))}
+      </ul>
+    </Callout>
+  ) : null;
   return (
     <Dialog open={!!envId} onClose={onClose} title="Connect" description={envId ? <span className="mono">{envId}</span> : undefined} size="lg">
       {result.error !== undefined ? (
@@ -1083,22 +1093,26 @@ function ConnectDialog({ envId, onClose }: { envId: string | undefined; onClose:
       ) : !result.data ? (
         <Loading label="Minting connection tokens" />
       ) : result.data.endpoints.length === 0 ? (
-        <Callout tone="info" title="Nothing to connect to from here">
-          <p>
-            This environment runs nothing that takes connections, such as <code>t3-server</code>, <code>code-server</code> or <code>sshd</code>. Reach it from a terminal with{" "}
-            <code>hangar shell</code>, or create one that runs them.
-          </p>
-          <p>
-            <Button size="sm" onClick={() => (onClose(), setQuery({ new: "1" }))}>
-              New environment
-            </Button>
-          </p>
-        </Callout>
+        <div className="stack">
+          <Callout tone="info" title="Nothing to connect to from here">
+            <p>
+              This environment runs nothing that takes connections, such as <code>t3-server</code>, <code>code-server</code> or <code>sshd</code>. Reach it from a terminal with{" "}
+              <code>hangar shell</code>, or create one that runs them.
+            </p>
+            <p>
+              <Button size="sm" onClick={() => (onClose(), setQuery({ new: "1" }))}>
+                New environment
+              </Button>
+            </p>
+          </Callout>
+          {notes}
+        </div>
       ) : (
         <div className="stack">
           {result.data.endpoints.map((endpoint, i) => (
             <EndpointCard key={`${endpoint.runtime}-${i}`} endpoint={endpoint} />
           ))}
+          {notes}
           <p className="muted small">Tokens are short-lived and scoped to this environment. Connect again for fresh ones.</p>
         </div>
       )}

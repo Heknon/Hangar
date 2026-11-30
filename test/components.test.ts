@@ -58,7 +58,7 @@ const hasT3 = () => existsSync(join(bundle, "components", "t3", "t3"));
 async function start(suffix: string, image: string, mount: string, hangar: Record<string, unknown> = {}) {
   const name = `${PREFIX}-${suffix}`;
   containers.push(name);
-  docker(["run", "-d", "--name", name, "--network", "none", "-v", `${mount}:/opt/hangar:ro`, "--tmpfs", "/run/hangar", "--entrypoint", "/opt/hangar/bin/hangar-init", image]);
+  docker(["run", "-d", "--name", name, "--network", "none", "-v", `${mount}:/opt/hangar:ro`, "--tmpfs", "/run/hangar", "--entrypoint", "/opt/hangar/bin/hangar", image, "environment", "boot"]);
   const inputs = {
     envId: `env-${suffix}`,
     owner: "alice",
@@ -74,7 +74,7 @@ async function start(suffix: string, image: string, mount: string, hangar: Recor
 describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "hangar-components-e2e-"));
-    if (PREBUILT) assertFreshBundle(PREBUILT);
+    if (PREBUILT) await assertFreshBundle(PREBUILT);
     bundle = PREBUILT ?? (await buildBundle({ ...(ARCHIVE ? { t3: { archive: resolve(ARCHIVE) } } : { t3: false }), outDir: join(dir, "bundle") })).root;
     // python:3.12-slim plus a Node >= 22.18 (the bundle's binary), so the image has both.
     if (spawnSync("docker", ["image", "inspect", PYTHON_IMAGE], { stdio: "ignore" }).status !== 0) docker(["pull", PYTHON_IMAGE]);
@@ -97,7 +97,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     for (const tool of ["node", "python", "uv", "claude-code", "codex", "opencode", ...(hasT3() ? ["t3"] : [])]) {
       expect(components.get(tool), tool).toMatchObject({ source: "bundle", path: expect.stringMatching(/^\/opt\/hangar\/components\//) });
     }
-    expect(exec(name, "for c in python3 python pip uv uvx node claude hangar-pkg; do command -v $c; done").split("\n")).toEqual([
+    expect(exec(name, "for c in python3 python pip uv uvx node claude hangar; do command -v $c; done").split("\n")).toEqual([
       "/opt/hangar/components/python/bin/python3",
       "/opt/hangar/components/python/bin/python",
       "/opt/hangar/components/python/bin/pip",
@@ -105,7 +105,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
       "/opt/hangar/components/uv/bin/uvx",
       "/opt/hangar/components/node/bin/node",
       "/opt/hangar/components/claude-code/bin/claude",
-      "/opt/hangar/bin/hangar-pkg",
+      "/opt/hangar/bin/hangar",
     ]);
     expect(exec(name, "claude --version")).toMatch(/Claude Code/);
     expect(exec(name, "codex --version")).toMatch(/codex-cli/);
@@ -113,7 +113,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     expect(exec(name, "uv run --no-project --python 3 python -c 'print(1)'")).toBe("1");
     expect(exec(name, "python3 -m venv /tmp/venv && /tmp/venv/bin/python -c 'import sys; print(sys.version_info[:2] >= (3, 10))' && /tmp/venv/bin/pip --version")).toMatch(/^True\npip \d+/);
     expect(exec(name, "uv venv -q /tmp/uv-venv && /tmp/uv-venv/bin/python -c 'import ssl, sqlite3; print(ssl.OPENSSL_VERSION.split()[0])'")).toBe("OpenSSL");
-    // What hangar-pkg setup pypi writes reaches the bundled tools through the same env vars as an image's.
+    // What hangar package setup pypi writes reaches the bundled tools through the same env vars as an image's.
     expect(exec(name, "printf '[global]\\nindex-url = http://127.0.0.1:9/simple\\n' > /tmp/pip.conf && PIP_CONFIG_FILE=/tmp/pip.conf pip config list")).toContain("global.index-url='http://127.0.0.1:9/simple'");
     const uv = spawnSync("docker", ["exec", "-u", "dev", "-w", "/tmp", name, "sh", "-lc", "printf '[[index]]\\nurl = \"http://127.0.0.1:9/simple\"\\ndefault = true\\n' > /tmp/uv.toml && UV_CONFIG_FILE=/tmp/uv.toml uv pip install --python /tmp/uv-venv/bin/python --dry-run six"], { encoding: "utf8" });
     expect(uv.status).not.toBe(0);

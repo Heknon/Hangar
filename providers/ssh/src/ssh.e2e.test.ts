@@ -98,7 +98,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
   it("passes conformance over the CLI transport", async () => {
     const configFile = join(dir, "config.json");
     writeFileSync(configFile, JSON.stringify(base));
-    const client = cliClient([process.execPath, join(import.meta.dirname, "bin.ts")], { env: { ...process.env, HANGAR_SSH_CONFIG: configFile }, timeoutMs: 120_000 });
+    const client = cliClient([process.execPath, join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts"), "provider", "serve", "ssh"], { env: { ...process.env, HANGAR_SSH_CONFIG: configFile }, timeoutMs: 120_000 });
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/busybox" } });
     const results = await runConformance(client, { spec, runtimes: [{ name: "echo" }], checkConnect, timeoutMs: 60_000 });
     expect(results.filter((r) => !r.ok)).toEqual([]);
@@ -126,7 +126,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
     }
     expect(status).toMatchObject({ state: "ready", running: [{ name: "control", kind: "ws", healthy: true }] });
     expect((await client.call("connect", { envId })).endpoints.map((e) => e.runtime)).toEqual(["control"]);
-    const uid = await exec(envId, ["sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/ha", "ngar control"]);
+    const uid = await exec(envId, ["sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/ha", "ngar environment control"]);
     expect(uid.stdout.trim()).toBe((await exec(envId, ["id", "-u", "dev"])).stdout.trim());
     await client.call("delete", { envId });
     rmSync(out, { recursive: true, force: true });

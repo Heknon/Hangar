@@ -48,13 +48,13 @@ No request leaves your network at runtime. Nothing pulls `latest` or checks for 
 
 | Requirement | How Hangar handles it |
 | --- | --- |
-| **Moving across the air gap** | One release manifest ([`hangar-release.yaml`](examples/release/hangar-release.yaml)) pins every image, OCI artifact, npm package and file by SHA-256 digest. `hangar mirror` fetches and verifies them on the connected side into one tar; `hangar import` verifies every digest again inside (optionally against a copy of the manifest carried separately) and only then pushes to your internal registries. |
+| **Moving across the air gap** | One release manifest ([`hangar-release.yaml`](examples/release/hangar-release.yaml)) pins every image, OCI artifact, npm package and file by SHA-256 digest. `hangar airgap mirror` fetches and verifies them on the connected side into one tar; `hangar airgap import` verifies every digest again inside (optionally against a copy of the manifest carried separately) and only then pushes to your internal registries. |
 | **Restricted Kubernetes and OpenShift** | The Kubernetes provider creates plain namespaced objects (Pod, Secret, PVC, NetworkPolicy, Service). No CRDs, no operator, no cluster-admin. It supports OpenShift's `restricted` SCC and Pod Security `restricted` (non-root), a sandboxed `RuntimeClass` such as gVisor, and a default-deny NetworkPolicy per environment. |
 | **Enterprise sign-in** | LDAP password sign-in, OIDC, and personal API tokens (`hgr_…`). Stored credentials, cluster kubeconfigs and the gateway's ES256 signing key are encrypted with AES-256-GCM in Postgres. |
 | **Self-hosted forges** | Users connect GitLab and GitHub accounts once (OAuth with PKCE, or a personal access token). Environments clone as the user and get refreshed, host-scoped tokens on tmpfs, across several forge hosts. |
 | **JFrog Artifactory** | Configure `artifactory` once in `policy.yaml`. Hangar points `pip`, `uv`, `npm`, `docker`/`podman`, `apt` and `dnf`/`yum` (and Maven and Go when configured) only at each ecosystem's approved default repository, and never adds extra indexes, so there is no dependency confusion. Users connect an Artifactory token once; environments get it on tmpfs with their forge tokens. |
-| **Packages outside the default repository** | Every agent gets the `artifactory.find_package` MCP tool (and `hangar-pkg find`): when a package is missing from the default repository, it searches every repository of that type and returns the exact install command. `hangar-pkg setup` and `hangar-pkg doctor` repair and inspect the configs inside the environment. |
-| **OS packages, safely** | With `osPackages: allow`, bootstrap installs `sudo` wrappers in `/usr/local/sbin` for `apt-get`, `dnf`/`yum` and `hangar-pkg install`: plain installs from approved repositories only, no extra flags, local `.deb`/`.rpm` files or privilege escalation. |
+| **Packages outside the default repository** | Every agent gets the `artifactory.find_package` MCP tool (and `hangar package find`): when a package is missing from the default repository, it searches every repository of that type and returns the exact install command. `hangar package setup` and `hangar package doctor` repair and inspect the configs inside the environment. |
+| **OS packages, safely** | With `osPackages: allow`, bootstrap installs `sudo` wrappers in `/usr/local/sbin` for `apt-get`, `dnf`/`yum` and `hangar package install`: plain installs from approved repositories only, no extra flags, local `.deb`/`.rpm` files or privilege escalation. |
 | **Corporate CAs and TLS-intercepting proxies** | Set `ca` (or `artifactory.ca`) in `policy.yaml`. Bootstrap adds it to the system trust store and points `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PIP_CERT`, `NODE_EXTRA_CA_CERTS`, `UV_NATIVE_TLS` and Docker/Podman's `certs.d` at it, so internal GitLab, Artifactory and MCP servers work without per-tool tweaks. |
 | **Operator instructions for agents** | Policy's instructions (Artifactory repositories, forge hosts, package rules, what zones the template allows) go at the top of every agent's user-scope `CLAUDE.md` / `AGENTS.md`, before the template's and the user's, without touching the repository. |
 
@@ -85,7 +85,7 @@ Zones do not depend on the environment's own provider. An environment on Docker 
 
 | Use case | How it works |
 | --- | --- |
-| **Deploy and load-test a service** | The agent asks for a namespace with a reason, deploys (`hangar-zone deploy`, or `helm template … \| hangar-zone deploy -f -`), runs load, reads logs, execs or port-forwards, and releases the zone. |
+| **Deploy and load-test a service** | The agent asks for a namespace with a reason, deploys (`hangar zone deploy`, or `helm template … \| hangar zone deploy --file -`), runs load, reads logs, execs or port-forwards, and releases the zone. |
 | **Reproduce incidents and run integration tests** | An isolated Compose network (API, Postgres, Redis) or a namespace of its own: reproduce the bug against live services, prove the fix, tear it down. |
 | **Shared team namespaces** | A `fixed` target points at an existing namespace. Hangar is the only writer there, so removing an app or releasing the zone deletes exactly what Hangar deployed and leaves teammates' workloads alone. |
 | **Labs and devices** | A zone plugin turns a provisioner (a VM pool, a device farm) into zone kinds with their own units and options; Hangar applies the same quotas, approvals and cleanup. [docs/zone-plugins.md](docs/zone-plugins.md) shows how. |
@@ -95,17 +95,17 @@ Zones do not depend on the environment's own provider. An environment on Docker 
 - **Three layers decide.** The template sets the hard ceiling (`customizations.hangar.zones.max`). `policy.yaml` sets per-target quotas, per-environment counts, rule budgets across environments, and when approval is needed (`none`, `above-quota`, `always`). The agent asks, with a reason.
 - **Approvals.** Requests within policy are granted at once. Past quota, count, budget or lifetime, they wait for an approver (the rule's or policy's approvers, admins, or the environment's owner where the rule sets `ownerMayApprove`). Pending requests stream to the console and to orchestrators, so an approver can decide from T3 Code too, and the waiting agent hears the answer at once.
 - **Hangar is the only writer.** Manifests are checked before anything is applied (no cluster-scoped objects, RBAC, NetworkPolicies, DaemonSets, autoscalers or host mounts, and nothing over the zone's size), applied with server-side apply and labelled, and recorded. The agent's own credentials can read, follow logs, exec and port-forward, not write. A redeploy removes what the new manifest no longer lists; releasing removes every app, then the zone.
-- **Zones expire.** They go with their environment when it is deleted or stops being used (unless kept with `hangar-zone touch` for an unattended job). `maxLifetime` is a checkpoint, not a kill: the agent must justify more time, and an approver must agree past policy, or the zone is released.
+- **Zones expire.** They go with their environment when it is deleted or stops being used (unless kept with `hangar zone touch` for an unattended job). `maxLifetime` is a checkpoint, not a kill: the agent must justify more time, and an approver must agree past policy, or the zone is released.
 
 ### Inside an environment
 
 ```bash
-hangar-zone kinds                                      # what this environment may ask for
-hangar-zone request --cpus 4 --memory 8gb --reason "load test the new cache at 200 rps"
-helm template ./chart | hangar-zone deploy z-1a2b3c api -f -
-hangar-zone apps z-1a2b3c && hangar-zone logs z-1a2b3c api
-hangar-zone connect z-1a2b3c                           # a read-and-debug kubeconfig (or a plugin's keys and addresses)
-hangar-zone release z-1a2b3c                           # removes every app, then the zone
+hangar zone kinds                                      # what this environment may ask for
+hangar zone request --cpus 4 --memory 8gb --reason "load test the new cache at 200 rps"
+helm template ./chart | hangar zone deploy z-1a2b3c api --file -
+hangar zone apps z-1a2b3c && hangar zone logs z-1a2b3c api
+hangar zone connect z-1a2b3c                           # a read-and-debug kubeconfig (or a plugin's keys and addresses)
+hangar zone release z-1a2b3c                           # removes every app, then the zone
 ```
 
 ---
@@ -124,7 +124,7 @@ flowchart TB
     P["<b>Environment providers</b><br/>kubernetes · docker/podman · ssh · devpod"]
     ZP["<b>Zone providers</b><br/>kubernetes namespaces · compose networks · zone plugins"]
 
-    E["<b>Environment</b><br/>any image + /opt/hangar bundle<br/>T3 Code · Claude Code / Codex / OpenCode · MCP · skills · hangar-zone"]
+    E["<b>Environment</b><br/>any image + /opt/hangar bundle<br/>T3 Code · Claude Code / Codex / OpenCode · MCP · skills · hangar zone"]
     Z["<b>Zones</b><br/>namespaces · compose stacks · plugin capacity"]
 
     H -- "hangar/1" --> Broker
@@ -134,7 +134,7 @@ flowchart TB
     ZP -- "create · deploy · credentials · delete" --> Z
     H -. "WebSocket / HTTP" .-> Gateway
     Gateway -. "verified token + identity" .-> E
-    E -. "hangar-zone · snapshots · forge tokens" .-> Broker
+    E -. "hangar zone · snapshots · forge tokens" .-> Broker
     E -. "read · logs · exec · port-forward" .-> Z
 ```
 
@@ -278,26 +278,7 @@ The bundle carries Hangar's program compiled for linux x64 and arm64, T3 Code's 
 - `--code-server` to add VS Code in the browser (code-server's pinned release, about 740 MB) and its runtime
 - `--image` to build the bundle image for Kubernetes and `bundleImage`, tagged `hangar-bundle:dev` unless `--tag` names another. It is linux/amd64 and linux/arm64 under one tag when Docker has buildx and the containerd image store; otherwise it is built for Docker's own platform, and the build says why. `--platform linux/amd64` (or `linux/arm64`) builds that one with plain `docker build`
 
-### 2. Start Postgres, the broker and the gateway
-
-```bash
-docker run -d --name hangar-postgres -p 127.0.0.1:5432:5432 \
-  -e POSTGRES_USER=hangar -e POSTGRES_PASSWORD=hangar \
-  mirror.gcr.io/library/postgres:16
-
-bun --no-env-file --config=/dev/null apps/broker/src/bin.ts serve --config examples/local/broker.yaml &
-bun --no-env-file --config=/dev/null apps/broker/src/bin.ts gateway --config examples/local/broker.yaml &
-```
-
-`bun <script>` reads a `.env` and runs the preloads of a `bunfig.toml` from the directory it starts in; the two
-options keep it from doing either, so configure the broker with its config file and its own environment, never a
-`.env` beside it. A provider the broker or the CLI starts as `bun <script>`, or as a script whose `#!` line runs bun,
-gets the same options; one started through a wrapper (`env bun …`, `sh -c …`) does not, so name `bun` or the script
-directly.
-
-Build the console (`bun run --filter @hangar/web build`) and the broker serves it at http://127.0.0.1:8080/.
-
-### 3. Use the CLI
+### 2. Build the CLI and run Hangar on this machine
 
 ```bash
 bun run build:binaries                       # apps/cli/dist/hangar-<os>-<arch>, one executable each
@@ -305,33 +286,65 @@ alias hangar="$PWD/apps/cli/dist/hangar-linux-x64"
 # or from source, reading nothing from the directory you run it in:
 # alias hangar="bun --no-env-file --config=/dev/null $PWD/apps/cli/src/bin.ts"
 
-hangar login http://127.0.0.1:8080 --token dev-token-change-me-0123456789
-hangar create --wait                         # the agent CLIs; or --runtime t3-server, --runtime code-server, --runtime control (nothing else)
-hangar connect <envId>                       # a gateway URL and a 15-minute token (or --ssh, --open)
-hangar stop <envId> && hangar start <envId> --wait
-hangar delete <envId>
+hangar server start --local
 ```
 
-### Direct mode and conformance
+`hangar server start --local` runs the broker and the gateway on localhost with the Docker provider and an
+embedded Postgres (PGlite) in `~/.local/share/hangar/local`, serves the console at the same address, and signs
+this CLI in as you. Run in the repository, it mounts the bundle step 1 built; elsewhere `--bundle <dir|image>`
+names one. In another terminal:
 
 ```bash
-# Talk to a CLI provider without a broker
-hangar --provider "bun providers/docker/src/bin.ts" create \
-  --image mirror.gcr.io/library/debian:bookworm-slim --runtime echo --wait
+hangar new my-app                            # the agent CLIs; or --runtime t3-server, code-server, or control (nothing else)
+hangar open my-app                           # the runtime in your browser, through the gateway
+hangar pause my-app && hangar resume my-app
+hangar delete my-app                         # shows what goes, and asks you to type the name
+hangar help                                  # every command, by what it is for
+```
 
-# Run the conformance suite against a provider
-hangar provider conformance --image mirror.gcr.io/library/debian:bookworm-slim --runtime echo \
-  -- bun providers/docker/src/bin.ts
+Every command takes `--json` (the API's own object), names the next step when it finishes, and exits 0 when it
+worked, 1 when it failed, 2 on a usage error, 3 when something is not found, 4 when it is not allowed and 5 when
+the broker or a provider cannot be reached.
+
+### 3. Run it for a team
+
+```bash
+docker run -d --name hangar-postgres -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_USER=hangar -e POSTGRES_PASSWORD=hangar \
+  mirror.gcr.io/library/postgres:16
+
+hangar server start --config examples/local/broker.yaml
+hangar login http://127.0.0.1:8080 --token dev-token-change-me-0123456789
+```
+
+`hangar server start` runs the broker and, when the config has a `gateway` section, the gateway in the same
+process (`--no-gateway` leaves it out; `hangar gateway start --config gateway.yaml` runs one on its own). Its
+providers are `hangar provider serve <kind>`: the same binary, so nothing else is installed.
+
+Run from source, `bun <script>` reads a `.env` and runs the preloads of a `bunfig.toml` from the directory it
+starts in; `--no-env-file --config=/dev/null` keeps it from doing either, so configure the broker with its config
+file and its own environment, never a `.env` beside it. A provider the broker starts as `bun <script>`, or as a
+script whose `#!` line runs bun, gets the same options; one started through a wrapper (`env bun …`, `sh -c …`)
+does not, so name `bun` or the script directly.
+
+Build the console (`bun run --filter @hangar/web build`) and the broker serves it at http://127.0.0.1:8080/.
+
+### Conformance
+
+```bash
+# Run the conformance suite against any CLI provider, here one of Hangar's own
+hangar provider test --image mirror.gcr.io/library/debian:bookworm-slim --runtime echo \
+  -- hangar provider serve docker
 ```
 
 ### Air-gapped install
 
 ```bash
 # Connected side: fetch and verify every digest-pinned artifact into one tar
-hangar mirror --manifest examples/release/hangar-release.yaml --out hangar-0.1.0.tar
+hangar airgap mirror examples/release/hangar-release.yaml --out hangar-0.1.0.tar
 
 # Inside: verify every digest (against a manifest you carried separately), then publish
-hangar import hangar-0.1.0.tar --registry registry.internal/hangar --manifest hangar-release.yaml
+hangar airgap import hangar-0.1.0.tar --registry registry.internal/hangar --manifest hangar-release.yaml
 ```
 
 ---
@@ -343,11 +356,11 @@ hangar import hangar-0.1.0.tar --registry registry.internal/hangar --manifest ha
 | [`packages/protocol`](packages/protocol) | Wire schemas for `hangar/1`, the provider and zone protocols, the spec, policy and runtime manifests |
 | [`packages/core`](packages/core) | The resolver (layers, merge, locks, `specHash`), policy, storage and zone decisions, secret resolution |
 | [`packages/provider-kit`](packages/provider-kit) | CLI and HTTP transports, clients, `defineZoneProvider`, and the environment and zone conformance suites |
-| [`packages/bundle`](packages/bundle) | What runs inside an environment: `hangar-init`, bootstrap, the MCP, skills and instructions materializer, `hangar-pkg` (and its MCP tool), `hangar-zone`, snapshots, the supervisor |
+| [`packages/bundle`](packages/bundle) | What runs inside an environment: `hangar environment boot` (init), bootstrap, the MCP, skills and instructions materializer, `hangar package` (and its MCP tool), `hangar zone`, snapshots, the supervisor |
 | [`providers/`](providers) | `kubernetes`, `docker`, `ssh`, `devpod` and `memory` |
 | [`apps/broker`](apps/broker) | The API server and gateway: Postgres store, LDAP, OIDC and tokens, templates and catalog, users' clusters, forges, snapshots, zones and approvals, recovery, audit |
 | [`apps/web`](apps/web) | The console |
-| [`apps/cli`](apps/cli) | The `hangar` command: direct mode, conformance, `mirror` and `import` |
+| [`apps/cli`](apps/cli) | The one `hangar` binary: the command tree, `server start` (broker and gateway), `provider serve`, `airgap`, and the slim build the bundle ships |
 | [`docs/architecture.md`](docs/architecture.md) | The contracts between all of the above |
 | [`docs/zone-plugins.md`](docs/zone-plugins.md) | Writing a zone plugin, with a walkthrough for a VM and device provisioner |
 | [`examples/`](examples) | A local broker config, policy and templates, and an air-gap release manifest |

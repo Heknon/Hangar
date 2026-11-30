@@ -10,7 +10,7 @@ import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 
 /**
  * One trace from a broker API request through to the environment's bootstrap steps, with the real
- * processes: `hangar-broker serve` and the docker provider (its CLI, and `--serve` over HTTP) export to a
+ * processes: `hangar server start` and the docker provider (its CLI, and `--serve` over HTTP) export to a
  * fake OTLP collector through OTEL_EXPORTER_OTLP_ENDPOINT, and the environment's bootstrap through
  * `telemetry.environmentEndpoint`, which it reaches on Docker's bridge.
  */
@@ -84,7 +84,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
         auth: { tokens: { [TOKEN]: { user: "alice" } } },
         defaultTemplate: "plain",
         providers: {
-          docker: { cli: [process.execPath, join(ROOT, "providers/docker/src/bin.ts")], env: dockerEnv },
+          docker: { cli: [process.execPath, join(ROOT, "apps/cli/src/bin.ts"), "provider", "serve", "docker"], env: dockerEnv },
           "docker-http": { http: `http://127.0.0.1:${providerPort}`, token: PROVIDER_TOKEN },
         },
         defaultProvider: "docker",
@@ -97,8 +97,8 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     writeFileSync(join(dir, "templates/plain.jsonc"), JSON.stringify({ image: "mirror.gcr.io/library/debian:bookworm-slim" }));
     const otel = { OTEL_EXPORTER_OTLP_ENDPOINT: collector.url };
     // The CLI provider inherits the broker's environment, endpoint included; the HTTP provider is a server of its own.
-    start([join(ROOT, "apps/broker/src/bin.ts"), "serve", "--config", join(dir, "broker.yaml")], { ...process.env, ...otel });
-    start([join(ROOT, "providers/docker/src/bin.ts"), "--serve", String(providerPort), "--token", PROVIDER_TOKEN], { ...process.env, ...dockerEnv, HANGAR_DOCKER_NAME_PREFIX: `${PREFIX}-http`, ...otel });
+    start([join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--config", join(dir, "broker.yaml")], { ...process.env, ...otel });
+    start([join(ROOT, "apps/cli/src/bin.ts"), "provider", "serve", "docker", "--serve", String(providerPort), "--token", PROVIDER_TOKEN], { ...process.env, ...dockerEnv, HANGAR_DOCKER_NAME_PREFIX: `${PREFIX}-http`, ...otel });
     await until("the broker", async () => ((await fetch(`${brokerUrl}/readyz`).then((r) => r.ok, () => false)) ? true : undefined), 60_000);
   }, 300_000);
 

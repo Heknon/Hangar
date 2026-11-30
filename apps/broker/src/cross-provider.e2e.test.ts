@@ -14,7 +14,7 @@ import { assertFreshBundle, assertFreshBundleImage } from "../../../packages/bun
 
 /**
  * A Docker environment with a Kubernetes zone: the environment runs on one provider, its zone on another.
- * The agent asks with hangar-zone, deploys through Hangar, and reaches the zone through the API server from
+ * The agent asks with hangar zone, deploys through Hangar, and reaches the zone through the API server from
  * outside the cluster. Needs Docker, and a cluster the provider may make namespaces in, reachable from
  * containers at HANGAR_E2E_DOCKER_HOST_IP (an address of this machine the API server has as a SAN, e.g. the
  * node's IP, or the bridge gateway given to k3s as a --tls-san), on a bridge network (the docker provider
@@ -53,8 +53,8 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
   };
 
   it("asks for a namespace from inside the container, deploys, reaches it over the API server, and the zone goes with the environment", async () => {
-    assertFreshBundle(join(import.meta.dirname, "..", "..", "..", "packages", "bundle", "dist", "opt", "hangar"));
-    assertFreshBundleImage(bundleImage);
+    await assertFreshBundle(join(import.meta.dirname, "..", "..", "..", "packages", "bundle", "dist", "opt", "hangar"));
+    await assertFreshBundleImage(bundleImage);
     const kube = kubeClient(() => loadKubeAuth({ kubeconfig: admin! }));
     const k8s = kubernetesProvider({
       config: {
@@ -97,9 +97,9 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
     // kubectl is the agent's own tool; the test brings it, as an image would.
     execFileSync("docker", ["cp", "-L", "/usr/local/bin/kubectl", `${container}:/usr/local/bin/kubectl`]);
 
-    const kinds = JSON.parse(await sh("/opt/hangar/bin/hangar-zone kinds")) as { kind: string; provider: string }[];
+    const kinds = JSON.parse(await sh("/opt/hangar/bin/hangar zone kinds")) as { kind: string; provider: string }[];
     expect(kinds.map((k) => [k.kind, k.provider])).toEqual([["namespace", "k8s"]]);
-    const zone = JSON.parse(await sh("/opt/hangar/bin/hangar-zone request --kind namespace --cpus 1 --memory 512mb --reason 'integration tests against a real cluster'")) as Zone;
+    const zone = JSON.parse(await sh("/opt/hangar/bin/hangar zone request --kind namespace --cpus 1 --memory 512mb --reason 'integration tests against a real cluster'")) as Zone;
     expect(zone).toMatchObject({ state: "ready", kind: "namespace", provider: "k8s", handle: expect.stringMatching(/^hz-/) });
     // No egress policy was made for a pod that does not exist in the cluster.
     expect((await kube.request("GET", `/apis/networking.k8s.io/v1/namespaces/hangar-test/networkpolicies?labelSelector=hangar.dev%2Fzone%3D${zone.zoneId}`)).items ?? []).toEqual([]);
@@ -119,11 +119,11 @@ kind: Service
 metadata: { name: web }
 spec: { selector: { app: web }, ports: [{ port: 8080 }] }
 `;
-    await sh(`cat <<'EOF' | /opt/hangar/bin/hangar-zone deploy ${zone.zoneId} site -f -\n${manifest}EOF`);
-    await until("the app ready", async () => ((JSON.parse(await sh(`/opt/hangar/bin/hangar-zone apps ${zone.zoneId}`)) as { state: string }[])[0]?.state === "ready" ? true : undefined));
+    await sh(`cat <<'EOF' | /opt/hangar/bin/hangar zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
+    await until("the app ready", async () => ((JSON.parse(await sh(`/opt/hangar/bin/hangar zone apps ${zone.zoneId}`)) as { state: string }[])[0]?.state === "ready" ? true : undefined));
 
     // Reached from the container through the API server: connect writes the kubeconfig, port-forward gets to the service.
-    const connected = JSON.parse(await sh(`/opt/hangar/bin/hangar-zone connect ${zone.zoneId}`)) as { env: { KUBECONFIG: string } };
+    const connected = JSON.parse(await sh(`/opt/hangar/bin/hangar zone connect ${zone.zoneId}`)) as { env: { KUBECONFIG: string } };
     const k = `kubectl --kubeconfig ${connected.env.KUBECONFIG}`;
     expect(await sh(`${k} get pods -l hangar.dev/app=site -o jsonpath='{.items[0].status.phase}'`)).toBe("Running");
     // A GET with bash alone: the image has no HTTP client, and the bundle carries no runtime to script one.

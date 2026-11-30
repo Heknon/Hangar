@@ -140,7 +140,7 @@ describe("createArgs", () => {
     const argv = createArgs({ ...base, spec });
     const joined = argv.join(" ");
     expect(argv.slice(0, 3)).toEqual(["create", "--name", "hangar-env-abc"]);
-    expect(joined).toContain("--entrypoint /opt/hangar/bin/hangar-init --user 0:0");
+    expect(joined).toContain("--entrypoint /opt/hangar/bin/hangar --user 0:0");
     expect(joined).toContain("--security-opt no-new-privileges --cap-drop ALL");
     expect(argv.filter((_, i) => argv[i - 1] === "--cap-add")).toEqual(["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER", "KILL"]);
     expect(joined).toContain("--tmpfs /run/hangar:");
@@ -148,7 +148,7 @@ describe("createArgs", () => {
     expect(joined).toContain("-v hangar-env-abc-workspace:/workspaces/app");
     expect(joined).toContain("-v hangar-env-abc-home:/home/dev");
     expect(joined).toContain("-p 127.0.0.1::8080");
-    expect(argv.at(-1)).toBe("img");
+    expect(argv.slice(-3)).toEqual(["img", "environment", "boot"]);
   });
 
   it("maps resources, network, forwardPorts and env, but never passes secret references", () => {
@@ -271,7 +271,7 @@ describe("docker provider with a fake runner", () => {
     expect(status.lastActiveAt).toBe("2026-01-02T00:00:00.123Z");
 
     expect((await client.call("connect", { envId })).endpoints).toEqual([
-      { runtime: "control", kind: "ws", url: "http://127.0.0.1:47681" },
+      { runtime: "control", kind: "ws", url: "http://127.0.0.1:47022" },
       { runtime: "echo", kind: "ws", url: "http://127.0.0.1:48080" },
     ]);
     expect((await client.call("list", { owner: "alice", labels: { team: "a" } })).items.map((i) => i.envId)).toEqual([envId]);
@@ -291,7 +291,7 @@ describe("docker provider with a fake runner", () => {
     const degraded = await client.call("status", { envId });
     expect(degraded).toMatchObject({ state: "ready", phase: "degraded", message: "unhealthy runtime: echo (boom)" });
     expect(degraded.lastActiveAt).toBe("2026-01-02T00:00:00.123Z");
-    expect(degraded.diagnostics).toEqual({ events: [], logs: [{ source: `hangar-${envId}/hangar-init`, lines: ["last line"] }] });
+    expect(degraded.diagnostics).toEqual({ events: [], logs: [{ source: `hangar-${envId}/boot`, lines: ["last line"] }] });
 
     Object.assign(container, { status: "exited", exitCode: 1 });
     const failed = await client.call("status", { envId });
@@ -446,7 +446,7 @@ describe("docker provider with a fake runner", () => {
     await expect(client.call("create", { ...createRequest, spec: { ...spec, runArgs: ["--privileged"] } })).rejects.toMatchObject({ path: "runArgs.0" });
     const { envId } = await client.call("create", { ...createRequest, spec: { ...spec, runArgs: ["--shm-size=1g"] } });
     const argv = containers.get(`hangar-${envId}`)!.argv;
-    expect(argv.slice(-2)).toEqual(["--shm-size=1g", spec.image]);
+    expect(argv.slice(-4)).toEqual(["--shm-size=1g", spec.image, "environment", "boot"]);
   });
 
   it("builds only inside the build root", async () => {
@@ -466,6 +466,25 @@ describe("docker provider with a fake runner", () => {
     expect(argv).toContain("-v hangar-bundle-abcdef012345:/opt/hangar:ro");
     const populate = calls.find((c) => c.argv[0] === "run" && c.argv.includes("hangar-bundle-abcdef012345:/dst"))!;
     expect(populate.argv.at(-1)).toContain("cp -a /opt/hangar/. /dst/");
+  });
+
+  it("says the provider is unavailable when its bundle image cannot be pulled, and the spec is wrong when its own image cannot", async () => {
+    for (const [image, code] of [["ghcr.io/x/no-bundle:1", "backend_unavailable"], ["registry.internal/app:9", "invalid_spec"]] as const) {
+      const docker = fakeDocker();
+      const runner: Runner = async (argv, opts) => {
+        if (argv[0] === "image" && argv.at(-1) === image) return { code: 1, stdout: "", stderr: "No such image" };
+        if (argv[0] === "pull" && argv.at(-1) === image) return { code: 1, stdout: "", stderr: `Error response from daemon: manifest unknown: ${image}` };
+        return docker.runner(argv, opts);
+      };
+      const bundle = image.includes("bundle") ? { bundleImage: image } : { bundleDir: "/b" };
+      const client = inProcessClient(dockerProvider(bundle, { runner, ...silent }));
+      const create = client.call("create", { ...createRequest, spec: { ...spec, ...(image.includes("bundle") ? {} : { image }) } });
+      const error = (await create.catch((e: unknown) => e)) as { code: string; message: string };
+      expect(error.code).toBe(code);
+      // The operator's bundle image is named; a spec's own image is not, and the daemon's reason keeps its words.
+      if (image.includes("bundle")) expect(error.message).toContain(image);
+      else expect([error.message.includes("registry.internal/app"), error.message]).toEqual([false, "cannot pull the image: Error response from daemon: manifest unknown: the image"]);
+    }
   });
 
   it("refuses to provision without a bundle", async () => {

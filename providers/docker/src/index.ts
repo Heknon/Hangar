@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import {
   BootstrapReport,
+  CONTROL_PORT,
+  CONTROL_RUNTIME,
   HangarError,
   OPTIONAL_FIELDS,
   REQUIRED_FIELDS,
@@ -20,7 +22,7 @@ import {
   type State,
   type Status,
 } from "@hangar/protocol";
-import { CONTROL_RUNTIME, neededComponents, parseSize, placementFor } from "@hangar/core";
+import { neededComponents, parseSize, placementFor } from "@hangar/core";
 import { bootstrapProblem, boundDiagnostics, defineProvider, inputsContext, inputsTelemetry, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
@@ -46,7 +48,7 @@ export const LABEL = {
 } as const;
 
 const DEFAULT_MANIFESTS: Record<string, { kind: "ws" | "ssh"; port: number }> = {
-  control: { kind: "ws", port: 7681 },
+  [CONTROL_RUNTIME]: { kind: "ws", port: CONTROL_PORT },
   echo: { kind: "ws", port: 8080 },
   "code-server": { kind: "ws", port: 13337 },
   "t3-server": { kind: "ws", port: 3773 },
@@ -125,6 +127,15 @@ export const volumeNames = (prefix: string, envId: string) => ({ workspace: `${p
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const tail = (r: RunResult, lines = 5) => (r.stderr.trim() || r.stdout.trim()).split("\n").slice(-lines).join(" | ");
+
+/**
+ * A daemon's reason with the image reference taken out (the reference, and the repository without its tag or
+ * digest, as "pull access denied for <repo>" prints it): the reference is the user's, and the error travels.
+ */
+export function withoutRef(reason: string, ref: string): string {
+  const repo = ref.replace(/@.*$/, "").replace(/:[^/:]+$/, "");
+  return [ref, repo].filter(Boolean).reduce((text, value) => text.split(value).join("the image"), reason);
+}
 const isNoSuch = (r: RunResult) => /no such (container|object|image|volume)|no container with name/i.test(r.stderr);
 const isConflict = (r: RunResult) => /already in use|name is in use|conflict/i.test(r.stderr);
 const time = (value: string | undefined) => {
@@ -301,7 +312,7 @@ export function createArgs(input: {
     "--name", containerName(config.namePrefix, envId),
     "--hostname", envId,
     ...Object.entries(labels).flatMap(([k, v]) => ["--label", `${k}=${v}`]),
-    "--entrypoint", "/opt/hangar/bin/hangar-init",
+    "--entrypoint", "/opt/hangar/bin/hangar",
     "--user", "0:0",
     "--security-opt", "no-new-privileges",
     "--cap-drop", "ALL",
@@ -321,6 +332,8 @@ export function createArgs(input: {
     ...[...new Set(ports)].flatMap((port) => ["-p", `${host}::${port}`]),
     ...(spec.runArgs === undefined ? [] : checkRunArgs(spec.runArgs, config.allowRunArgs)),
     input.image,
+    // The entrypoint is the bundle's hangar; its first arguments name what it runs.
+    "environment", "boot",
   ];
 }
 
@@ -375,7 +388,7 @@ export function mapState(info: Inspect, report: unknown, logTail: string | undef
     case "removing":
       return { state: "pausing" };
     case "exited":
-      // hangar-init exits 0 on SIGTERM; 143/137 are SIGTERM/SIGKILL from `docker stop`.
+      // hangar environment boot exits 0 on SIGTERM; 143/137 are SIGTERM/SIGKILL from `docker stop`.
       if (!s.OOMKilled && [0, 137, 143].includes(s.ExitCode)) return { state: "paused" };
       return {
         state: "failed",
@@ -450,7 +463,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const mapped = mapState(info, report, logs?.slice(-20).join("\n") || undefined);
     const unhealthy = mapped.state === "failed" || mapped.phase === "degraded";
     if (unhealthy && logs === undefined) logs = await containerLogs();
-    const diagnostics = unhealthy ? boundDiagnostics({ events: inspectEvents(info), logs: logs?.length ? [{ source: `${name}/hangar-init`, lines: logs }] : [] }) : undefined;
+    const diagnostics = unhealthy ? boundDiagnostics({ events: inspectEvents(info), logs: logs?.length ? [{ source: `${name}/boot`, lines: logs }] : [] }) : undefined;
     const createdAt = time(labels[LABEL.createdAt]) ?? time(info.Created) ?? new Date(0).toISOString();
     const activeAt = BootstrapReport.safeParse(report).data?.activeAt;
     const active = info.State.Status === "running" ? latest(info.State.StartedAt, activeAt) : info.State.FinishedAt;
@@ -475,15 +488,17 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
   const ensureImage = async (ref: string, path: string) => {
     if (config.pullPolicy !== "always" && (await imageExists(ref))) return;
-    if (config.pullPolicy === "never") throw new HangarError("invalid_spec", `image ${ref} is not present and pullPolicy is never`, { path });
+    if (config.pullPolicy === "never") throw new HangarError("invalid_spec", "the image is not on the docker host, and pullPolicy is never", { path });
     // The image comes from the user's spec: telemetry carries a keyed hash of it, never the reference.
     logger.info("Pulling the environment's image", { image_hash: ref });
     const r = await run(["pull", ref], { timeoutMs: config.pullTimeoutMs });
     if (r.code === 0) return;
+    // The bundle image is the operator's, not the user's spec: whatever stops it is the provider being unusable.
+    if (path === "bundleImage") throw new HangarError("backend_unavailable", `the provider's bundle image ${ref} cannot be pulled (${tail(r)}); point the provider at a bundle that exists (bundleDir or bundleImage)`);
     if (/not found|manifest unknown|denied|invalid reference|repository does not exist/i.test(tail(r))) {
-      throw new HangarError("invalid_spec", `cannot pull ${ref}: ${tail(r)}`, { path });
+      throw new HangarError("invalid_spec", `cannot pull the image: ${withoutRef(tail(r), ref)}`, { path });
     }
-    throw new HangarError("backend_unavailable", `pulling ${ref} failed: ${tail(r)}`);
+    throw new HangarError("backend_unavailable", `pulling the image failed: ${withoutRef(tail(r), ref)}`);
   };
 
   const resolveImage = async (spec: Spec, specHash: string): Promise<string> => {

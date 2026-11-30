@@ -232,7 +232,18 @@ export type Readiness = z.infer<typeof Readiness>;
 export const EnvironmentPage = z.object({ items: z.array(Environment), nextCursor: z.string().optional() });
 export type EnvironmentPage = z.infer<typeof EnvironmentPage>;
 
-export const ConnectResponse = z.object({ endpoints: z.array(Endpoint) });
+/**
+ * POST /v1/environments/{id}:connect. Without `runtime`, every runtime but the control runtime (which
+ * `hangar shell`, `run` and `ssh` ask for by name); with it, that runtime's endpoint only.
+ */
+export const ConnectRequest = z.object({ runtime: z.string().min(1).optional() });
+export type ConnectRequest = z.infer<typeof ConnectRequest>;
+
+export const ConnectResponse = z.object({
+  endpoints: z.array(Endpoint),
+  /** What the broker left out and why, in its own words, for clients to show as they are. */
+  notes: z.array(z.string()).optional(),
+});
 export type ConnectResponse = z.infer<typeof ConnectResponse>;
 
 /** One server-sent event on GET /v1/environments/{id}/events. */

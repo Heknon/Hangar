@@ -6,8 +6,8 @@ provider process is stateless. Every docker invocation goes through an injectabl
 provider reuses this backend with a runner that runs `ssh host docker ...`.
 
 ```sh
-HANGAR_DOCKER_BUNDLE_DIR=/opt/hangar-bundle hangar-provider-docker status < request.json
-hangar-provider-docker --bundle-image ghcr.io/acme/hangar-bundle:1 --serve 7400 --token "$TOKEN"
+HANGAR_DOCKER_BUNDLE_DIR=/opt/hangar-bundle hangar provider serve docker status < request.json
+hangar provider serve docker --bundle-image ghcr.io/acme/hangar-bundle:1 --serve 7400 --token "$TOKEN"
 ```
 
 | Flag | Env | Default | |

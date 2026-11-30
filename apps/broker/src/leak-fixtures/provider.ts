@@ -47,6 +47,14 @@ const provider = defineProvider("leaky", {
     const echo = `${JSON.stringify(request)} | ${noise}`;
     logger.info("Creating", { error: echo, secrets: request.secrets, name: request.owner, buffer: Buffer.from(JSON.stringify(request.secrets)) });
     if (request.labels?.fail === "yes" || on("LEAK_FAIL_CREATE")) throw new HangarError("backend_unavailable", `provider failed: ${echo}`);
+    if (request.labels?.fail === "pull") {
+      // A daemon's own words: the repository without its tag, as Docker prints it, and the whole reference.
+      const ref = request.spec.image ?? "";
+      const repo = ref.replace(/@.*$/, "").replace(/:[^/:]+$/, "");
+      const said = `Error response from daemon: pull access denied for ${repo}, repository does not exist or may require 'docker login' | manifest for ${ref} not found`;
+      logger.warn("Pull failed", { error: said });
+      throw new HangarError("backend_unavailable", said);
+    }
     const created = await inner.create(request);
     if (request.context?.name) writeFileSync(process.env.LEAK_NAMES!, JSON.stringify({ ...names(), [created.envId]: request.context.name }));
     return created;
@@ -78,6 +86,13 @@ const provider = defineProvider("leaky", {
       throw new HangarError("backend_unavailable", `list of ${JSON.stringify(request)} failed: ${all.join(", ")} | ${noise}`);
     }
     return inner.list(request);
+  },
+  // Its environments' control runtime: one the test runs, at the URL in LEAK_CONTROL_URL once that file exists.
+  connect: async (request) => {
+    const { endpoints } = await inner.connect(request);
+    const file = process.env.LEAK_CONTROL_URL;
+    if (!file || !existsSync(file)) return { endpoints };
+    return { endpoints: [...endpoints.filter((each) => each.runtime !== "control"), { runtime: "control", kind: "ws" as const, url: readFileSync(file, "utf8").trim() }] };
   },
   resume: async (request) => {
     if (on("LEAK_FAIL_START")) {

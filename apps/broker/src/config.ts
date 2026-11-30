@@ -111,7 +111,12 @@ export type ForgeConfig = z.infer<typeof ForgeConfig>;
 const Base64Key = z.string().refine((v) => Buffer.from(v, "base64").length === 32, "must be 32 bytes, base64-encoded");
 
 const ProviderConfig = z.union([
-  z.strictObject({ cli: z.array(z.string()).min(1), env: z.record(z.string(), z.string()).default({}) }),
+  z.strictObject({
+    cli: z.array(z.string()).min(1),
+    env: z.record(z.string(), z.string()).default({}),
+    /** The broker's own environment under `env` (default). False: `env` alone, for a provider that should see nothing else. */
+    inheritEnv: z.boolean().default(true),
+  }),
   z.strictObject({ http: z.url(), token: z.string().optional() }),
 ]);
 
@@ -199,6 +204,12 @@ export const BrokerConfig = z.strictObject({
   gatewayUrl: z.url(),
   /** When set, connect returns `<scheme>://<envId>--<runtime>.<suffix>[:port]/` instead of the path form. */
   gatewayHostSuffix: z.string().optional(),
+  /**
+   * Where the broker itself reaches the gateway, for :run and pushing a rename into a running environment:
+   * defaults to gatewayUrl. Set it when the broker cannot reach that (the public hostname, or the
+   * `<envId>--<runtime>.<gatewayHostSuffix>` names); the broker uses the path form here.
+   */
+  gatewayInternalUrl: z.url().optional(),
   listen: Listen.default({ host: "0.0.0.0", port: 8080 }),
   /**
    * More addresses to serve on, e.g. the Docker bridge so local containers reach a broker that

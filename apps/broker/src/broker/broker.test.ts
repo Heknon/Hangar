@@ -60,7 +60,9 @@ async function lifecycle(provider?: ProviderClient) {
   const createCall = t.provider.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">;
   expect(createCall.secrets).toEqual({ "gitlab-token": "glpat-secret", "hangar-git": "git-token" });
   expect(createCall.git).toEqual({ username: "oauth2", secret: "hangar-git" });
-  expect(createCall.assertion).toEqual({ issuer: t.broker.issuer, jwksUrl: t.broker.jwksUrl });
+  expect(createCall.assertion).toEqual({ issuer: t.broker.issuer, jwksUrl: t.broker.jwksUrl, keys: t.broker.signer.jwks.keys });
+  // Every environment gets the control runtime, first; its record keeps what was asked for.
+  expect(createCall.runtimes?.[0]).toEqual({ name: "control" });
   const hangar = createCall.spec.customizations!.hangar!;
   expect(createCall.spec.image).toBe("registry.internal/python:3.12");
   expect(createCall.spec.postCreateCommand).toEqual({ "1-template": "uv sync", "2-repo": "make setup" });
@@ -107,7 +109,7 @@ describe("broker over HTTP", () => {
 
   it("runs the full lifecycle against the memory provider CLI", () =>
     lifecycle(
-      cliClient([process.execPath, fileURLToPath(new URL("../../../../providers/memory/src/bin.ts", import.meta.url))], {
+      cliClient([process.execPath, fileURLToPath(new URL("../../../cli/src/bin.ts", import.meta.url)), "provider", "serve", "memory"], {
         env: { ...process.env, HANGAR_MEMORY_STATE: join(tempDir(), "memory.json") },
       }),
     ));

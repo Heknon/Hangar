@@ -3,12 +3,14 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
-import { addContext, addEnvironmentNames, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
+import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
 import type { StaticHandler } from "./static.ts";
 import { statusClass } from "./metrics.ts";
+import { runUpgrade, streamRun } from "./run.ts";
+import type { Duplex } from "node:stream";
 
 export interface HttpOptions {
   /** How often the events stream polls the provider. */
@@ -42,6 +44,9 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     addPersonal([record.template, record.provider].filter((value): value is string => typeof value === "string"), { idShaped: true });
     // An environment's name can be as short as `ml`: scrubbed as an exact token at any length.
     if (typeof record.name === "string") addEnvironmentNames([record.name]);
+    // An image named in the body (a spec's, a catalog entry's) is someone's: scrubbed exactly, with its parts.
+    const spec = record.spec && typeof record.spec === "object" ? (record.spec as { image?: unknown }) : undefined;
+    addImageReferences([spec?.image, record.ref].filter((value): value is string => typeof value === "string"));
   }
   return body;
 }
@@ -88,7 +93,7 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate)|\/(events|snapshots))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run)|\/(events|snapshots))?$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
@@ -404,7 +409,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
       if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
       if (method === "POST" && action === "pause") return sendJson(res, 202, await broker.pause(user, envId, await readJson(req)));
-      if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId));
+      if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
+      if (method === "POST" && action === "run") return streamRun(broker, user, envId, await readJson(req), req, res);
       if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
       if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
       if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
@@ -575,12 +581,54 @@ export function listen(server: Server, port: number, host: string): Promise<Serv
   });
 }
 
+/**
+ * WebSocket upgrades: only `/v1/environments/{id}:run`, authenticated and authorized as any request, then
+ * joined to the environment's control runtime (`runUpgrade`). Logged once, by route template, like a request.
+ */
+export function createUpgradeHandler(broker: Broker, options: HttpOptions) {
+  const logger = options.logger ?? broker.logger;
+  return (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
+    const path = requestUrl(req).pathname;
+    const route = routeTemplate(path);
+    const match = ENV_ROUTE.exec(path);
+    const requestId = randomUUID();
+    const started = performance.now();
+    socket.on("error", () => socket.destroy());
+    void withContext({ request_id: requestId }, async () => {
+      const chosen = pathNames(path);
+      addPersonal(chosen, { idShaped: true });
+      addEnvironmentNames(chosen);
+      let status = 101;
+      let code: string | undefined;
+      try {
+        if (!match || match[2] !== "run") throw new HangarError("not_found", "only POST /v1/environments/{id}:run takes a WebSocket upgrade");
+        addSecrets([/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1]]);
+        const user = await broker.accounts.authenticate(req.headers.authorization);
+        addContext({ user_id: user.id });
+        addPersonal([user.id, user.name, user.email, ...(user.name ? user.name.split(/\s+/) : [])]);
+        await runUpgrade(broker, user, decodeSegment(match[1]!), req, socket, head);
+      } catch (cause) {
+        const error = HangarError.wrap(cause);
+        status = error.httpStatus;
+        code = error.code;
+        if (status >= 500) logger.error("Request failed", { code, error });
+        const body = JSON.stringify({ error: { ...error.toBody(), message: redactSecrets(error.message) } });
+        socket.end(`HTTP/1.1 ${status} ${code}\r\ncontent-type: application/json\r\nx-hangar-error-code: ${code}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+      }
+      broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method: "GET", status_class: statusClass(status), code: code ?? "ok" });
+      logger.info("Request", { method: "GET", route, status, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: req.socket.remoteAddress });
+    });
+  };
+}
+
 export function createBrokerServer(broker: Broker, options: HttpOptions): Server {
   const handler = createBrokerHandler(broker, options);
-  return createServer((req, res) =>
+  const server = createServer((req, res) =>
     handler(req, res).catch(() => {
       if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" }).end('{"error":{"code":"internal","message":"the request failed","retryable":true}}');
       else res.end();
     }),
   );
+  server.on("upgrade", createUpgradeHandler(broker, options));
+  return server;
 }

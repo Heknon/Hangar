@@ -43,8 +43,8 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
   const client = inProcessClient(kubernetesProvider({ config, client: kube }));
   const log = (line: string) => process.stdout.write(`  ${line}\n`);
 
-  it("runs a bundle image built from this tree", () => {
-    assertFreshBundleImage(config.bundleImage, log);
+  it("runs a bundle image built from this tree", async () => {
+    await assertFreshBundleImage(config.bundleImage, log);
   });
 
   it("passes conformance on the cold path", async () => {

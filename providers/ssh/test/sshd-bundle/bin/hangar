@@ -1,5 +1,5 @@
 #!/bin/sh
-# Test stand-in for hangar-init that runs only the sshd runtime, trusting $HANGAR_SSH_USER_CA.
+# Test stand-in for the bundle's hangar environment boot that runs only the sshd runtime, trusting $HANGAR_SSH_USER_CA.
 R=/run/hangar
 child=
 term() { [ -n "$child" ] && kill "$child" 2>/dev/null; exit 0; }

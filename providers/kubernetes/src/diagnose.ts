@@ -241,7 +241,7 @@ export function explain(observed: Observed, gathered: Gathered): Observed {
         const message = `the image probe exited ${code} (restarting)${noShell ? `: ${NO_SHELL}` : lastLine ? `: ${lastLine}` : ""}`;
         return keep("bundle", message, noShell ? "bootstrap_failed" : "environment_crashed", "image", { hard: true, detail: last?.reason ?? "CrashLoopBackOff" });
       }
-      const who = c.name === MAIN ? "hangar-init" : c.name;
+      const who = c.name === MAIN ? "hangar environment boot" : c.name;
       return keep(init ? "bundle" : "crash-loop", `${who} exited ${code} (restarting)${lastLine ? `: ${lastLine}` : ""}`, "environment_crashed", "running", { hard: true, detail: "CrashLoopBackOff" });
     }
     if (waiting?.reason === "ContainerCreating" || waiting?.reason === "PodInitializing") {

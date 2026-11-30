@@ -1,7 +1,4 @@
-import { parseRuntimeRef, type RuntimeRequest } from "@hangar/protocol";
-
-/** The control runtime: in every environment, first, whatever the spec asks for (shell, run and tcp). */
-export const CONTROL_RUNTIME = "control";
+import { CONTROL_RUNTIME, parseRuntimeRef, type RuntimeRequest } from "@hangar/protocol";
 
 /** What runs besides control when no layer of the spec names runtimes. */
 export const DEFAULT_RUNTIMES: readonly string[] = ["agents"];

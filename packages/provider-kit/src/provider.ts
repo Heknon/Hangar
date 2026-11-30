@@ -8,7 +8,7 @@ import {
   type VerbResponseInput,
   type ZoneVerb,
 } from "@hangar/protocol";
-import { addEnvironmentNames, addPersonal, addSecrets, withContext, withSpan } from "@hangar/telemetry";
+import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, withContext, withSpan } from "@hangar/telemetry";
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -54,6 +54,9 @@ export function dispatch(provider: ProviderHandlers & { name?: string }, verb: s
     const name = (raw.context as { name?: unknown } | undefined)?.name;
     addPersonal([raw.owner, name, ...labels, ...userTemplate(raw.spec)].filter((value): value is string => typeof value === "string"));
     if (typeof name === "string") addEnvironmentNames([name]);
+    // The spec's image, and its parts: a pull error echoes it.
+    const image = (raw.spec as { image?: unknown } | undefined)?.image;
+    if (typeof image === "string") addImageReferences([image]);
     // The span's name is fixed text: never a name a user chose, nor a verb a caller made up.
     return withSpan(`serve ${isVerb(verb) ? verb : "unknown"}`, { attributes: { "hangar.verb": verb, ...(envId ? { "hangar.env_id": envId } : {}), ...(zoneId ? { "hangar.zone_id": zoneId } : {}) } }, (span) =>
       handle(provider, verb, raw).then((response) => {

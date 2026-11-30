@@ -1,60 +1,49 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 /** The repository root, from packages/bundle/src. */
 export const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..");
 
-/** The workspaces compiled into the bundle's program, and the bundle's runtimes. */
-const WORKSPACES = ["packages/bundle", "packages/core", "packages/protocol", "packages/telemetry"];
-const SOURCES = ["packages/bundle/src", "packages/bundle/runtimes", "packages/core/src", "packages/protocol/src", "packages/telemetry/src", ...WORKSPACES.map((w) => `${w}/package.json`)];
+/** The bundle's program: the slim build of the hangar CLI. */
+export const PROGRAM_ENTRY = "apps/cli/src/environment-bin.ts";
 
-/** Tests and test helpers are not built into the bundle. */
-const isSource = (path: string) => !/\.test\.ts$/.test(path) && !/\/testing\.ts$/.test(path) && !path.includes("/test-fixtures/");
+/** What the bundle carries besides the program: its runtimes, the components script and the build that lays it out. */
+const EXTRA = ["packages/bundle/runtimes", "packages/core/src/components.sh", "packages/bundle/src/build.ts"];
 
-/** The sources under `root`: the files git tracks when it is a checkout (so editor swap files never count), else every file. */
-function sourceFiles(root: string): string[] {
-  const listed = spawnSync("git", ["ls-files", "-z", "--", ...SOURCES], { cwd: root, encoding: "utf8" });
-  if (listed.status === 0 && listed.stdout) {
-    return listed.stdout.split("\0").filter(Boolean).filter(isSource).map((path) => join(root, path)).filter((path) => existsSync(path));
-  }
-  const walk = (path: string): string[] =>
-    statSync(path).isFile() ? [path] : readdirSync(path, { withFileTypes: true, recursive: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
-  return SOURCES.map((source) => join(root, source)).filter((path) => existsSync(path)).flatMap(walk).filter(isSource);
-}
-
-type Lock = { workspaces?: Record<string, { dependencies?: Record<string, string> }>; packages?: Record<string, unknown[]> };
-
-/**
- * The lockfile entries the bundle's program is built from: its workspaces' dependencies and everything they need,
- * not the whole of bun.lock (a broker or console dependency changes nothing in the bundle).
- */
-export function lockEntries(text: string): string {
-  const lock = JSON.parse(text.replace(/,(\s*[}\]])/g, "$1")) as Lock;
-  const seen = new Map<string, unknown>();
-  const visit = (name: string) => {
-    if (seen.has(name)) return;
-    const entry = lock.packages?.[name];
-    if (!entry) return;
-    seen.set(name, entry);
-    const meta = (entry[2] ?? {}) as { dependencies?: Record<string, string>; optionalDependencies?: Record<string, string> };
-    for (const dep of Object.keys({ ...meta.dependencies, ...meta.optionalDependencies })) visit(dep);
-  };
-  const roots = WORKSPACES.map((workspace) => lock.workspaces?.[workspace]?.dependencies ?? {});
-  for (const deps of roots) for (const [name, range] of Object.entries(deps)) if (!range.startsWith("workspace:")) visit(name);
-  return JSON.stringify([roots, [...seen.entries()].sort(([a], [b]) => (a < b ? -1 : 1))]);
+/** The files git tracks under `paths` (every file under them outside a checkout is not counted: a fixture tree passes them). */
+function tracked(root: string, paths: readonly string[]): string[] {
+  const listed = spawnSync("git", ["ls-files", "-z", "--", ...paths], { cwd: root, encoding: "utf8" });
+  return listed.status === 0 ? listed.stdout.split("\0").filter(Boolean) : [];
 }
 
 /**
- * A digest of the sources a bundle is built from, as `source` in its manifest.json and /opt/hangar/source.txt: a
- * test can tell a packages/bundle/dist (or bundle image) built from another tree from one built from this one.
+ * The files the program is compiled from, as Bun's bundler resolves them from the entry: exactly what `bun build
+ * --compile` reads, so a change to the broker, a test or an editor's swap file never counts, and a dependency's
+ * resolved version (its path under node_modules) does.
  */
-export function sourceDigest(root = REPO_ROOT): string {
+async function programInputs(root: string, entry: string): Promise<string[]> {
+  const built = await Bun.build({ entrypoints: [join(root, entry)], target: "bun", metafile: true } as Parameters<typeof Bun.build>[0]);
+  if (!built.success) throw new Error(`resolving the bundle's program from ${entry} failed: ${built.logs.map((log) => String(log)).join("; ")}`);
+  const inputs = Object.keys((built as unknown as { metafile: { inputs: Record<string, unknown> } }).metafile.inputs);
+  return inputs.map((input) => (isAbsolute(input) ? relative(root, input) : input));
+}
+
+/**
+ * A digest of what a bundle is built from, as `source` in its manifest.json and /opt/hangar/source.txt: a test can
+ * tell a packages/bundle/dist (or bundle image) built from another tree from one built from this one. Sources in
+ * the repository count by content; a dependency counts by its resolved path, which names its version.
+ */
+export async function sourceDigest(root = REPO_ROOT, entry = PROGRAM_ENTRY): Promise<string> {
   const hash = createHash("sha256");
-  for (const path of sourceFiles(root).sort()) hash.update(`${relative(root, path)}\0`).update(readFileSync(path)).update("\0");
-  const lock = join(root, "bun.lock");
-  if (existsSync(lock)) hash.update("bun.lock\0").update(lockEntries(readFileSync(lock, "utf8")));
+  const inputs = await programInputs(root, entry);
+  const files = [...new Set([...inputs, ...tracked(root, EXTRA)])].sort();
+  for (const path of files) {
+    hash.update(`${path}\0`);
+    if (!path.includes("node_modules/") && existsSync(join(root, path))) hash.update(readFileSync(join(root, path)));
+    hash.update("\0");
+  }
   return `sha256:${hash.digest("hex")}`;
 }
 
@@ -80,11 +69,11 @@ export function missingRuntimes(bundleRoot: string, needs: BundleNeeds): string 
  * Why the bundle at `bundleRoot` (a dist's opt/hangar) cannot be trusted to be this tree's, or lacks what a test
  * needs, or undefined when it is fine. A bundle built before sources were recorded, or from other sources, is stale.
  */
-export function staleBundle(bundleRoot: string, root = REPO_ROOT, needs: BundleNeeds = {}): string | undefined {
+export async function staleBundle(bundleRoot: string, root = REPO_ROOT, needs: BundleNeeds = {}, entry = PROGRAM_ENTRY): Promise<string | undefined> {
   const path = join(bundleRoot, "source.txt");
   if (!existsSync(path)) return `${bundleRoot} records no source digest (it was built before this check); ${rebuild}`;
   const built = readFileSync(path, "utf8").split("\n")[0]!.trim();
-  const now = sourceDigest(root);
+  const now = await sourceDigest(root, entry);
   if (built !== now) return `${bundleRoot} was built from other sources than this tree's (${built.slice(0, 19)}…, this tree is ${now.slice(0, 19)}…); ${rebuild}`;
   return missingRuntimes(bundleRoot, needs);
 }
@@ -93,23 +82,23 @@ export function staleBundle(bundleRoot: string, root = REPO_ROOT, needs: BundleN
  * The same for a bundle image: its /opt/hangar/source.txt, read with Docker. An image Docker does not hold (imported
  * into a cluster alone) cannot be read here: `checked` is false then, and the caller should say nothing was checked.
  */
-export function staleBundleImage(image: string, root = REPO_ROOT): { checked: boolean; stale?: string } {
+export async function staleBundleImage(image: string, root = REPO_ROOT): Promise<{ checked: boolean; stale?: string }> {
   if (spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }).status !== 0) return { checked: false };
   const read = spawnSync("docker", ["run", "--rm", "--entrypoint", "cat", image, "/opt/hangar/source.txt"], { encoding: "utf8" });
   if (read.status !== 0) return { checked: true, stale: `bundle image ${image} has no /opt/hangar/source.txt, or Docker cannot run it (${(read.stderr || "").trim().split("\n").at(-1)}); ${rebuild}` };
   const built = read.stdout.split("\n")[0]!.trim();
-  return built === sourceDigest(root) ? { checked: true } : { checked: true, stale: `bundle image ${image} was built from other sources than this tree's; ${rebuild}` };
+  return built === (await sourceDigest(root)) ? { checked: true } : { checked: true, stale: `bundle image ${image} was built from other sources than this tree's; ${rebuild}` };
 }
 
 /** Throws with what is wrong and how to fix it: for tests that run packages/bundle/dist. */
-export function assertFreshBundle(bundleRoot: string, needs: BundleNeeds = {}): void {
-  const stale = staleBundle(bundleRoot, REPO_ROOT, needs);
+export async function assertFreshBundle(bundleRoot: string, needs: BundleNeeds = {}): Promise<void> {
+  const stale = await staleBundle(bundleRoot, REPO_ROOT, needs);
   if (stale) throw new Error(stale);
 }
 
 /** For tests that run a bundle image: throws when it is stale, and says so when it could not be checked. */
-export function assertFreshBundleImage(image: string, log: (line: string) => void = (line) => console.warn(line)): void {
-  const { checked, stale } = staleBundleImage(image);
+export async function assertFreshBundleImage(image: string, log: (line: string) => void = (line) => console.warn(line)): Promise<void> {
+  const { checked, stale } = await staleBundleImage(image);
   if (stale) throw new Error(stale);
   if (!checked) log(`bundle image ${image} is not in Docker (imported into the cluster alone?), so whether it was built from this tree was not checked`);
 }

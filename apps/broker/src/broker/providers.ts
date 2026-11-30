@@ -51,11 +51,11 @@ const CAPABILITIES_TTL_MS = 60_000;
 export function labelledClient(client: ProviderClient, label: string, onCall?: OnProviderCall): ProviderClient {
   return {
     description: client.description,
-    call: (verb, request) =>
+    call: (verb, request, options) =>
       withContext({ provider: label }, async () => {
         const started = performance.now();
         try {
-          const out = await client.call(verb, request);
+          const out = await client.call(verb, request, options);
           onCall?.(label, verb, (performance.now() - started) / 1000, "ok");
           return out;
         } catch (error) {
@@ -115,10 +115,10 @@ function scopedClient(client: ProviderClient, row: ProviderRow): ProviderClient 
   const auth = row.auth as { token?: string; key?: string; kubeconfig?: string };
   return {
     description: client.description,
-    call: (verb, request) => {
+    call: (verb, request, options) => {
       addPersonal(names);
       addSecrets([auth.token, auth.key]);
-      return client.call(verb, request);
+      return client.call(verb, request, options);
     },
   };
 }
@@ -202,9 +202,9 @@ export class Providers {
     if (!guarded) {
       guarded = {
         description: client.description,
-        call: ((verb, request) => {
+        call: ((verb, request, options) => {
           assertLeaseHeld();
-          return client.call(verb, request);
+          return client.call(verb, request, options);
         }) as ProviderClient["call"],
       };
       this.#guards.set(client, guarded);

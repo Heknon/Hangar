@@ -750,6 +750,11 @@ li code,
   color: var(--text-2);
   width: 100%;
 }
+.connect-notes {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
 .callout-ok {
   background: var(--ok-soft);
   border-color: color-mix(in srgb, var(--ok) 25%, transparent);

@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { HangarError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
+import { CONTROL_RUNTIME, HangarError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
 import { joinInstructions, operatorInstructions } from "./instructions.ts";
 import { parseOrThrow } from "./parse.ts";
-import { CONTROL_RUNTIME } from "./runtimes.ts";
+
 import { globAny, parseDuration, parseSize } from "./util.ts";
 
 /** Loads policy.yaml; certificate and key fields that are not inline PEM are read as paths relative to it. */
@@ -188,9 +188,9 @@ function zonesInstructions(ceiling: NonNullable<ResolvedSpec["customizations"]["
   const kinds = ceiling.kinds ? ` (kinds: ${ceiling.kinds.join(", ")})` : "";
   return `## Zones
 
-This environment can request zones${kinds}: a place of its own to deploy into, test against or debug in, such as a Kubernetes namespace, a Docker network for compose apps, or VMs and devices from a lab. Up to ${caps} in total. Run \`hangar-zone kinds\` to see what you may ask for here, then \`hangar-zone --help\`. Small requests are granted at once; larger ones wait for a human approver, so give a real reason.
+This environment can request zones${kinds}: a place of its own to deploy into, test against or debug in, such as a Kubernetes namespace, a Docker network for compose apps, or VMs and devices from a lab. Up to ${caps} in total. Run \`hangar zone kinds\` to see what you may ask for here, then \`hangar zone --help\`. Small requests are granted at once; larger ones wait for a human approver, so give a real reason.
 
-\`hangar-zone connect <zone>\` writes what reaches the zone (a kubeconfig, SSH keys, a device address) and prints the variables to export. For kinds that hold apps, deploy with \`hangar-zone deploy <zone> <app> -f <file>\` (Kubernetes manifests, or a compose file; \`-f -\` for stdin, e.g. \`helm template … | hangar-zone deploy <zone> <app> -f -\`). Hangar is the only writer there, so it removes exactly what you deployed when you remove the app or the zone goes; your own credentials can read, follow logs, exec and port-forward, but not write. A zone in state \`checkpoint\` must be extended (\`hangar-zone extend <zone> --by 4h --reason …\`) or released before its deadline, or it is released for you. Release zones when you are done.`;
+\`hangar zone connect <zone>\` writes what reaches the zone (a kubeconfig, SSH keys, a device address) and prints the variables to export. For kinds that hold apps, deploy with \`hangar zone deploy <zone> <app> --file <file>\` (Kubernetes manifests, or a compose file; \`-f -\` for stdin, e.g. \`helm template … | hangar zone deploy <zone> <app> -f -\`). Hangar is the only writer there, so it removes exactly what you deployed when you remove the app or the zone goes; your own credentials can read, follow logs, exec and port-forward, but not write. A zone in state \`checkpoint\` must be extended (\`hangar zone extend <zone> --by 4h --reason …\`) or released before its deadline, or it is released for you. Release zones when you are done.`;
 }
 
 /** The volume a spec's `storage` names, keyed for its scope. */

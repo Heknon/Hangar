@@ -23,6 +23,8 @@ export interface EnvRow {
   name: string;
   /** Names it had before a rename. */
   formerNames?: string[] | undefined;
+  /** The version of its last rename, for the push into the running environment. */
+  renameVersion?: number | undefined;
   /** False when the create asked not to read the repo's own devcontainer file; a resume asks the same. */
   useRepoConfig?: boolean | undefined;
   providerScope: ProviderScope;
@@ -273,6 +275,7 @@ const envFrom = (r: Raw): EnvRow => ({
   envId: String(r.env_id),
   name: String(r.name),
   formerNames: (r.former_names ?? []) as string[],
+  renameVersion: Number(r.rename_version ?? 0),
   useRepoConfig: r.use_repo_config === undefined || r.use_repo_config === null ? true : Boolean(r.use_repo_config),
   providerScope: r.provider_scope as ProviderScope,
   providerOwner: String(r.provider_owner),
@@ -528,7 +531,14 @@ export class Store {
   /** Renames a live environment; `conflict` when the owner already has one by that name. */
   async rename(envId: string, name: string): Promise<void> {
     await unique(`you already have an environment named ${name}`, () =>
-      this.db.query("update environments set former_names = former_names || to_jsonb(name), name = $2 where env_id = $1 and state <> 'deleted' and name <> $2", [envId, name]),
+      this.db.query(
+        // The rename's version for its push: past the last one, and at least the database's clock in microseconds,
+        // in the same update, so it only ever grows (a broker restarted with an earlier clock included).
+        `update environments set former_names = former_names || to_jsonb(name), name = $2,
+           rename_version = greatest(rename_version + 1, (extract(epoch from clock_timestamp()) * 1000000)::bigint)
+         where env_id = $1 and state <> 'deleted' and name <> $2`,
+        [envId, name],
+      ),
     );
   }
 
@@ -592,6 +602,40 @@ export class Store {
     return (await this.db.query("select * from environments where state <> 'deleted' and desired_state = 'running' order by env_id")).rows.map(envFrom);
   }
 
+  /**
+   * Environments meant to be paused whose last lifecycle lease ran out instead of being released: its holder
+   * died or lost it, maybe after its provider acted. Recovery checks their provider does not run them anyway
+   * (drift). A lease released as usual clears `lease_until`, so this stays a short list.
+   */
+  async pausedCandidates(): Promise<EnvRow[]> {
+    return (
+      await this.db.query(
+        `select * from environments where state <> 'deleted' and desired_state = 'paused'
+           and ((lease_until is not null and lease_until <= now()) or drift_check_at <= now())
+           and pause->'archive' is null and pause->'archived' is null order by env_id`,
+      )
+    ).rows.map(envFrom);
+  }
+
+  /**
+   * A drift check that could not finish (the provider's status or pause failed): the environment stays a
+   * candidate, looked at again after a backoff that doubles with each failure, from 15 s up to 10 minutes.
+   * Set before the check acts too, so a broker that dies mid-check leaves it a candidate.
+   */
+  async driftPending(envId: string, failed: boolean): Promise<void> {
+    await this.db.query(
+      `update environments set drift_failures = drift_failures + $2,
+         drift_check_at = now() + make_interval(secs => least(600, 15 * power(2, greatest(0, drift_failures + $2 - 1))))
+       where env_id = $1`,
+      [envId, failed ? 1 : 0],
+    );
+  }
+
+  /** A drift check finished: the provider does not run it, or it is paused again. */
+  async driftDone(envId: string): Promise<void> {
+    await this.db.query("update environments set drift_check_at = null, drift_failures = 0 where env_id = $1", [envId]);
+  }
+
   async usage(owner: string): Promise<{ running: number; total: number }> {
     const raw = await this.#one(
       "select count(*) filter (where state = any($2::text[])) as running, count(*) as total from environments where owner = $1 and state <> 'deleted'",
@@ -609,7 +653,7 @@ export class Store {
     const keep = reason === "gone";
     await this.#updateEnv(
       envId,
-      `update environments set state = 'deleted', desired_state = 'deleted'${options.keepToken ? "" : ", env_token_hash = null"},
+      `update environments set state = 'deleted', desired_state = 'deleted', drift_check_at = null, drift_failures = 0${options.keepToken ? "" : ", env_token_hash = null"},
          deleted_at = ${keep ? "coalesce(deleted_at, $4)" : "$4"}, deleted_by = ${keep ? "coalesce(deleted_by, $2)" : "$2"},
          deleted_reason = ${keep ? "coalesce(deleted_reason, $3)" : "$3"}
        where env_id = $1`,
@@ -621,7 +665,8 @@ export class Store {
    * What a look at the provider saw (a GET, the list, an event stream), written only if it still applies:
    * the row is still in the state the look started from, no other lifecycle change holds the lease (the
    * looker's own does not count), and for `deleted` no archive is in progress or done (an archive deletes
-   * on the provider on purpose). False when it did not apply. `leaseAt` stands in for the database's clock
+   * on the provider on purpose). An environment seen gone loses its credential, as a delete takes it (nothing
+   * of it is left to upload a snapshot). False when it did not apply. `leaseAt` stands in for the database's clock
    * where a test drives it.
    */
   async observeState(envId: string, observed: State, next: State, at: string, leaseAt?: string): Promise<boolean> {
@@ -630,7 +675,8 @@ export class Store {
          desired_state = case when $3 = 'deleted' then 'deleted' else desired_state end,
          deleted_at = case when $3 = 'deleted' then coalesce(deleted_at, $4::timestamptz) else deleted_at end,
          deleted_by = case when $3 = 'deleted' then coalesce(deleted_by, 'system') else deleted_by end,
-         deleted_reason = case when $3 = 'deleted' then coalesce(deleted_reason, 'gone') else deleted_reason end
+         deleted_reason = case when $3 = 'deleted' then coalesce(deleted_reason, 'gone') else deleted_reason end,
+         env_token_hash = case when $3 = 'deleted' then null else env_token_hash end
        where env_id = $1 and state = $2
          and (lease_until is null or lease_until <= coalesce($5::timestamptz, now()) or lease_token = $6)
          and ($3 <> 'deleted' or (pause->'archive' is null and pause->'archived' is null))
@@ -736,7 +782,8 @@ export class Store {
   }
 
   async setDesired(envId: string, desired: DesiredState): Promise<void> {
-    await this.#updateEnv(envId, "update environments set desired_state = $2 where env_id = $1", [envId, desired]);
+    // A user's (or the reaper's) lifecycle change starts afresh: a drift check left from before goes, with its backoff.
+    await this.#updateEnv(envId, "update environments set desired_state = $2, drift_check_at = null, drift_failures = 0 where env_id = $1", [envId, desired]);
   }
 
   /** A create or start is waiting for the environment to be ready. */

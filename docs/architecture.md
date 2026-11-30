@@ -15,13 +15,13 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | Path | Role |
 | --- | --- |
 | `packages/protocol` | Zod schemas for every wire message. No runtime logic beyond `HangarError`. |
-| `packages/core` | JSONC parsing, the four-layer resolver, `specHash`, policy checks, secret resolution. |
+| `packages/core` | JSONC parsing, the four-layer resolver, `specHash`, policy checks, secret resolution, and the control runtime's framing and client. |
 | `packages/provider-kit` | CLI and HTTP transports, provider clients, the conformance suite. |
 | `packages/telemetry` | The one logger, the scrubber that decides what leaves (secrets and personal data), tracing, metrics, and the leak-test fixtures. See [Observability](#observability). |
-| `packages/bundle` | What runs inside an environment: `hangar-init`, bootstrap, the materializer, runtime manifests, and the bundle build (which compiles them into one program). |
+| `packages/bundle` | What runs inside an environment: init (`hangar environment boot`), bootstrap, the materializer, the control runtime (`hangar environment control`), `hangar package` and `hangar zone`, runtime manifests, and the bundle build (which compiles the slim CLI into the bundle's one program). |
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
 | `apps/broker` | The Hangar API, accounts, template catalog, user-defined providers, policy, audit log, idle reaper, the gateway, and serving the web console. |
-| `apps/cli` | The `hangar` command, including `mirror` and `import`, and its build into one executable per platform. |
+| `apps/cli` | The one `hangar` binary: the command tree and its registry, `server start` (broker and gateway), `gateway start`, `provider serve <kind>`, `airgap`, and its builds (one executable per platform, and the slim one the bundle ships). See [The CLI](#the-cli). |
 
 Everything runs on Bun (see [Runtime](#runtime-bun)).
 
@@ -46,7 +46,7 @@ A runtime is a process the bundle supervises in the environment, described by
 
 | Runtime | Kind, port | Root | Components it ships | Notes |
 | --- | --- | --- | --- | --- |
-| `control` | ws, 7681 | no | none | `always`: in every environment, first; never listed by `connect`. `hangar control` serves it; its run, shell and tcp channels are next.md section 3 |
+| `control` | ws, 7022 | no | none | `always`: in every environment, first; `connect` lists it only when asked for by name (hangar shell, run, ssh). `hangar environment control` serves it (next.md section 3) |
 | `agents` | none | no | node and the agent CLIs | the default set; MCP, skills and instructions are materialized for them |
 | `t3-server` | ws, 3773 | no | t3 (and the agents') | opt-in; requires agents |
 | `code-server` | ws, 13337 | no | code-server (carries its own Node) | opt-in; VS Code at `<envId>--code-server.<suffix>`, opened on the workspace, `--auth none` behind the gateway |
@@ -90,18 +90,20 @@ before, and control needs one); map such a profile to a bridge network.
 ## The bundle contract (provider ↔ environment)
 
 A provider that runs images unchanged makes the bundle available at `/opt/hangar` (read-only) and
-mounts a tmpfs at `/run/hangar`. It then runs `/opt/hangar/bin/hangar-init` as the container's
-entrypoint, as root when the backend allows it.
+mounts a tmpfs at `/run/hangar`. It then runs `/opt/hangar/bin/hangar environment boot` as the
+container's entrypoint, as root when the backend allows it.
 
 ```
 /opt/hangar/
-  bin/hangar-init       POSIX sh: runs `lib/hangar init`, staying in front of it as PID 1 to reap and forward signals
-  bin/hangar-pkg, bin/hangar-zone   POSIX sh: `lib/hangar pkg`, `lib/hangar zone`
+  bin/hangar            POSIX sh: runs `lib/hangar` with its arguments; as PID 1 with `environment boot`, it
+                        stays in front of init to reap orphans and forward signals
   bin/git-credential-hangar         POSIX sh
   lib/hangar            POSIX sh: runs platform/linux-<x64|arm64>/hangar for this machine (uname -m), after
                         checking for glibc's loader and moving BUN_OPTIONS, BUN_BE_BUN and NODE_OPTIONS aside
-  platform/<p>/hangar   init, bootstrap, the materializer, hangar-pkg, hangar-zone and the echo runtime,
-                        compiled with bun build --compile: no Node or Bun in the image (about 105 MB each)
+  platform/<p>/hangar   the slim build of the hangar CLI (no server, gateway, provider or airgap): init
+                        (`environment boot`), bootstrap, the materializer, `package`, `zone`, the echo
+                        runtime (`environment echo`) and the user commands, compiled with bun build
+                        --compile: no Node or Bun in the image (about 110 MB each)
   lib/components.sh     detects components in the image and copies the missing ones (below)
   runtimes/<name>/runtime.json   RuntimeManifest, plus that runtime's files
   tools/bin/            gh and glab (image builds)
@@ -133,9 +135,10 @@ one), `--t3-from <checkout>` (runs that checkout's own `build-cli-archive.ts`), 
 runtime out; the broker's `runtimes` must then not list it (with `bundleManifest` it does not).
 `--code-server` adds code-server's pinned standalone release (about 740 MB: it carries its own Node 24, built
 for glibc 2.28) and the code-server runtime; it is off by default, as its manifest is then left out.
-Every build records `source` in `manifest.json` and `source.txt`: a digest of the files git tracks in the
-bundle's program, its runtimes, core, protocol and telemetry (tests and test helpers left out), and of the
-lockfile entries those packages resolve to; and the options it was built with. Tests that run
+Every build records `source` in `manifest.json` and `source.txt`: a digest of the files the program is
+compiled from, as Bun's bundler resolves them from `apps/cli/src/environment-bin.ts` (repository files by
+content, dependencies by their resolved path, which names the version), plus the runtimes and the build that
+lays the bundle out; and the options it was built with. Tests that run
 `packages/bundle/dist` compare it with the tree and name the runtimes they need, failing with the command
 that rebuilds it. For a bundle image they check the one Docker holds, and say nothing was checked when the
 image was imported into a cluster alone.
@@ -151,14 +154,14 @@ shell's PATH added to the container's and the bundle's own dirs left out, and ta
 its `--version` fits the component's range: node `>=22.18`, python `>=3.10`,
 t3 the runtime request's version or else the bundle's, anything else at any version. Otherwise it takes
 the bundle's. The choice per component (`source: image | bundle | missing`, version, path) is in
-bootstrap.json's `components`, which `hangar-pkg doctor` prints. PATH is the image's own dirs first, then the bundle bins it lacks, then
-`tools/bin` and the core's `bin` (`hangar-pkg`); t3 and code-server stay off PATH (their runtimes get `HANGAR_T3` and `HANGAR_CODE_SERVER`). An image copy at an incompatible version
+bootstrap.json's `components`, which `hangar package doctor` prints. PATH is the image's own dirs first, then the bundle bins it lacks, then
+`tools/bin` and the core's `bin` (`hangar package`); t3 and code-server stay off PATH (their runtimes get `HANGAR_T3` and `HANGAR_CODE_SERVER`). An image copy at an incompatible version
 stays first on PATH for the user's shell (it is their image) while init and the runtimes use the bundle's
 by absolute path; the component's `note` says so. A template can force one side with
 `customizations.hangar.tools: { python: "bundle" }` (the bundle's goes ahead of the image's on PATH) or
 `"image"` (the image's at any version); the field merges per key across layers and policy ignores it.
 Python needs nothing at runtime: uv finds whichever `python3` is on PATH, and pip and uv read
-`hangar-pkg`'s configs through the same env vars as an image's own.
+`hangar package`'s configs through the same env vars as an image's own.
 
 **What each provider delivers.** Docker bind-mounts `bundleDir` read-only, or copies `bundleImage` into
 a volume once per host per image id; either way nothing is copied per environment and only detection and
@@ -169,11 +172,11 @@ the core and only the components that probe did not find at a compatible version
 to the bundle), and logs which. An image with everything gets the core only. The script is part of the
 pod shape hash, so changing it rolls new pod templates; `bundleCopyCommand` still replaces the copy, and a
 bundle without `components.txt` is copied whole. An image without `/bin/sh` fails at the probe with that
-reason (phase `bundle`): hangar-init, hooks and the readiness probe need a shell anyway. The ssh provider
+reason (phase `bundle`): init, hooks and the readiness probe need a shell anyway. The ssh provider
 runs Docker on each host with the same `bundleDir` or `bundleImage`, so the Docker rule applies; devpod
 installs the bundle as a Dev Container Feature at image build, so there is nothing to copy at start.
 
-**Inputs.** `hangar-init` waits for `/run/hangar/inputs.json` (or the path in `HANGAR_INPUTS`):
+**Inputs.** init (`hangar environment boot`) waits for `/run/hangar/inputs.json` (or the path in `HANGAR_INPUTS`):
 
 ```jsonc
 {
@@ -200,7 +203,7 @@ etcd) remains the platform's copy; protect it with RBAC and etcd encryption like
 1. Write secrets to `/run/hangar/secrets/<name>` and export env vars that reference them.
 2. Ensure `remoteUser` exists (append to `/etc/passwd` if needed) and owns the persistent paths.
 3. Components: take each tool from the image when it is compatible, else from the bundle (above); write `components`.
-4. Packages: trust the operator's CA, write the OS-package sudo rule when policy allows it, and hangar-pkg's config (see [Artifactory](#artifactory-and-package-sources)).
+4. Packages: trust the operator's CA, write the OS-package sudo rule when policy allows it, and hangar package's config (see [Artifactory](#artifactory-and-package-sources)).
 5. Start the credential agent when inputs carry `hangar` (see [Forge credentials](#forge-credentials)); it never fails bootstrap. Then write every package manager's config.
 6. Clone `repo` at `ref` into `workspaceFolder` unless the disk already has it: with the agent's git helper when it has a token for the repo's host, otherwise with `git` (askpass).
 7. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/hangar/created`).
@@ -295,6 +298,148 @@ token; the second, resumes the environment and connects again (a restart can cha
 old tokens never revive). A response without the header came from the app.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
+
+## The control runtime
+
+`hangar shell`, `hangar run` and `hangar ssh` work on every provider through one runtime that every
+environment has: `control` ([`packages/bundle/src/control`](../packages/bundle/src/control)), port 7022.
+The broker adds it to the runtimes of every create (the environment's record keeps what was asked for),
+so each provider publishes its port like any other runtime's and the gateway proxies it: no provider
+change. Bootstrap starts it first, as `remoteUser` (never root, so it works under OpenShift's restricted
+SCC and with an assigned uid that has no passwd entry), whatever else was requested. `:connect` leaves it
+out unless asked for it by name (`{ "runtime": "control" }`).
+
+**Who may connect.** The port takes only connections that carry the gateway's assertion
+(`X-Hangar-Assertion`, which the gateway sets after verifying the client's token): an ES256 JWT the broker
+signed, issued by it, for this envId and for runtime `control`. The broker hands environments its public
+keys with the assertion settings (`assertion.keys`, then `HANGAR_ASSERTION_KEYS`), so the runtime verifies
+without reaching the broker; a key it does not have is looked up at the JWKS URL. A token may be scoped by
+its `control` claim: `run` opens only runs (the broker's `:run` route mints these), `context` only sets the
+name (the broker's rename push); without it, run, shell and tcp; any other value is refused, as is a token
+without `exp`. Anything else on the port gets 401, and the runtime's log says so without the token. A
+process inside the environment that reaches the port gets no more than a token holder would: it runs as the
+same user, so it could start that shell itself.
+
+**Sharing an environment shares its account.** Everyone with the `user` or `admin` role on an environment
+runs as its one Linux user. A session id reattaches only for the `sub` that opened it, but that is all:
+any of them can read and write another's shell through `/proc` and the PTY, kill its processes, and read
+everything on the disk, the owner's secrets included. Share an environment only with people you would give
+your login on it to. (next.md section 17 records the question of shares without the control runtime.)
+
+**Protocol.** One WebSocket per session. The first message is a text frame with a JSON `ControlOpen`
+(`@hangar/protocol`), so nothing the user runs is in a URL:
+
+| `type` | Fields | Opens |
+| --- | --- | --- |
+| `run` | `argv`, `cwd?` (relative to the workspace), `env?`, `tty: false`, `timeout?` (s) | one command in its own session and process group |
+| `shell` | `tty: true`, `cols`, `rows`, `session?`, `offset?` | a login shell on a PTY, or the one `session` names |
+| `tcp` | `port` | a byte stream to `127.0.0.1:<port>` (never 7022 itself) |
+| `context` | `name`, `version?` | writes `/run/hangar/control/name` unless it has a later `version`, then exits (broker only) |
+
+Every later message is a binary frame: one byte of channel, then the payload.
+
+| Byte | Channel | Way | Payload |
+| --- | --- | --- | --- |
+| 0 | control | to client | JSON: `{ type: "opened", session?, offset?, truncated?, reattachSeconds? }`, `{ type: "error", code, message }`, or `{ type: "dropped", from, offset }` (a shell's client fell behind the ring buffer: that output is gone) |
+| 1 | stdin | to runtime | bytes for the process, the terminal or the port; empty closes stdin (a tcp half-close) |
+| 2 | stdout | to client | the process's stdout, the terminal's output, or bytes from the port |
+| 3 | stderr | to client | the process's stderr (run only; a terminal has one stream) |
+| 4 | resize | to runtime | cols, rows: two big-endian uint16 |
+| 5 | signal | to runtime | a name: `INT`, `TERM`, `HUP`, `KILL`, `QUIT`, `TSTP`, `CONT`, `WINCH`, `USR1`, `USR2`; to the process group |
+| 6 | exit | to client, last | JSON `{ code, signal?, timedOut? }` (a signal as 128 + n); the runtime then closes |
+
+A refusal is an `error` message and a close (4003 for a token that may not open it, 4008 for a limit, 4001
+for a shell another client took over). **run** ends with the command, its exit code last; a client that goes
+away hangs it up (SIGHUP to the group, SIGKILL 5 s later), and a `timeout` sends SIGTERM, then SIGKILL 5 s
+later, and says `timedOut`. **shell** starts the user's login shell (`$SHELL`, else its passwd entry, else
+bash or sh) through `setsid -c`, since Bun's terminal does not make the PTY the controlling terminal (without
+`setsid` in the image the shell has no job control, and the runtime's log says so). Its output goes through
+a 256 KiB ring buffer addressed by byte offset: `opened` says the offset the stream continues from, the client
+counts what it receives, and reattaching with `session` and that `offset` within 10 minutes gets the rest and
+the same shell (`truncated` when part of it has left the buffer); a shell nobody comes back to is hung up. A
+shell that ends while away keeps its exit for the reattach. **tcp** ends when either side closes.
+
+**Limits.** At most 16 shells (attached or waiting), 32 runs, 64 tcp channels and 32 connections that have not
+opened anything yet (which get 10 s), and of those at most 8 shells, 16 runs and 32 tcp channels per user;
+frames up to 1 MiB; output queued for a slow client pauses its source past 1 MiB. A shell's output cannot be
+paused (Bun's terminal has no way to), so it lives only in the ring buffer, and a client that falls further
+behind is sent `dropped`, which `hangar shell` shows. Input a process or port does not read closes the session
+past 8 MiB. A shell's terminal does not say how much input it holds and a WebSocket server cannot stop
+reading, so a shell's bound is 64 MiB of input it answered with no output at all (not even the echo; the
+terminal's beep at a full line does not count), counted for the shell across every client and reattach: past
+it the client is let go and the shell stays, and `hangar shell` says the input since was not delivered and
+reattaches; past it a second time without output in between, the shell is ended with a line saying so. When
+the terminal has ISIG on, its interrupt and suspend keys (read from its settings, Ctrl-C and Ctrl-Z by
+default) never count, and behind a backlog they go at once to the terminal's foreground process group as
+SIGINT and SIGTSTP, as the terminal would; with ISIG off (a raw-mode program) they are bytes like any other.
+The runtime signals only a shell that has not exited, whose process still leads the session it started
+(`/proc/<pid>/stat`), and a foreground group in that session, so a reused pid is never signalled (Bun has no
+pidfd to hold). So no client can make the runtime hold more than a bounded amount per session (64 MiB for a
+shell, a few MiB otherwise).
+
+**Activity.** While a command runs, a shell has a client or a tcp channel moved bytes in the last minute, the
+runtime touches `HANGAR_ACTIVITY_FILE` every 30 s (and when a session opens), so the busy signal keeps the
+idle reaper away even when no bytes cross the gateway; the gateway also counts the bytes it carries as client
+traffic.
+
+**The broker's `:run`.** `POST /v1/environments/{id}:run` with `{ argv, cwd?, env?, timeout? }` is
+authenticated, resolved and authorized like every environment route, then the broker dials the gateway with a
+`run`-scoped token: the response is `application/x-ndjson`, one `RunEvent` per line (`{ channel: "stdout" |
+"stderr", data: <base64> }`, then `{ channel: "exit", code, … }`), with stdin closed. Upgraded to a
+WebSocket, the same route joins the client to the control runtime through the gateway, so it can send stdin
+and signals; it still may only run. A failure before the command starts is an ordinary error response
+(a paused environment names `hangar resume`; one created before it had a control runtime names how to
+recreate it). The streamed output goes no faster than the caller reads it: the broker reads the control
+runtime with a WebSocket it can pause, pauses while the response is full, and resumes on drain, so TCP
+backpressure reaches the runtime and the command; past 8 MiB queued anyway it hangs the command up and ends
+with an error line. The broker dials the gateway at `gatewayInternalUrl` when set (path form), else at
+`gatewayUrl`: with host routing a broker often cannot resolve `<envId>--control.<suffix>`. A run that never
+connected is put down to what the broker reached: an answer marked `X-Hangar-Gateway` is the gateway's
+(`upstream-unavailable`: the control runtime did not answer; `token-rejected`: the gateway's keys are not the
+broker's), one marked `X-Hangar-Control` the runtime's (`assertion-rejected`: the keys it was started with do
+not hold the broker's current one; `busy`), and anything else, an unmarked answer from an ingress in front of
+the gateway, a refused or reset connection or a TLS failure, is "could not reach the gateway" with the
+`gatewayInternalUrl` hint. A key mismatch is the instance's: a 503 naming the keys, never a 401 that would send
+the CLI to sign in again. Its log line for a run that ended without an exit carries the code only.
+
+**Telemetry.** Nothing a session carries is telemetry: not the command, its directory or variables, what is
+typed, the output, the bytes of a tcp channel, nor a shell's session id. The runtime's own log names only its
+refusals; the broker's `:run` scopes the command's words as the request's personal data, so an error that
+repeats one (a refused directory) is scrubbed; the gateway sees only frames. The leak test drives all of it
+(run, a refused run, the WebSocket, a shell and a tcp channel through the gateway process).
+
+**ssh.** `hangar ssh <env> --stdio` is an OpenSSH `ProxyCommand` over the tcp channel to port 2222, the sshd
+runtime's (`--port` for another). `hangar ssh setup <env>` installs the user's public key in
+`~/.ssh/authorized_keys` inside, through a run that also says which user to log in as, and writes a `Host
+hangar-<name>` block (`hangar-<owner>-<name>` for someone else's environment) first in `~/.ssh/config`, keyed
+by envId so it replaces its own earlier one (a rename too), with that ProxyCommand, a `HostKeyAlias` of the
+envId and its own known-hosts file; a block an earlier version keyed by name, for the same envId, goes too.
+`--server` is still taken as the old name of `--instance` (with a line on stderr), so a block that used it
+keeps working until setup rewrites it. `hangar ssh <env>` uses a provider's own ssh address when this machine
+reaches it (the ssh provider's certificate endpoint), else the same tunnel. An ssh address is used on the
+caller's machine, and its `proxyCommand` is a command run there and its `jump` a host logged in through: the
+broker hands one that has either only to the operator's providers' callers or to the owner of the user
+provider it came from; anyone else it is shared with gets a note in `:connect`'s `notes` instead, which
+`hangar ssh` prints and the console's Connect dialog shows, and the tunnel. sshd looks the user up in passwd, so an assigned uid without an entry can
+use shell, run and tcp, but not ssh.
+
+**Renames.** A rename is pushed into a running environment at once (a `context` session): commands and login
+shells started after it see the new `HANGAR_ENV_NAME` (the profile reads `/run/hangar/control/name`). The
+broker pushes the name the row has after its rename with the row's `rename_version`, which the rename's own
+update sets to `greatest(rename_version + 1, now in microseconds)`: it only grows, across broker restarts,
+replicas and clocks set back, and stays near the clock so a database restored to an older state still pushes
+forward. The runtime ignores a push older than the last, so renames close together end on the last name. One
+that is not running, or does not answer in 5 s, gets it at its next start as before.
+
+**Older environments.** One created before every environment had a control runtime has no endpoint for it
+where the provider publishes only the ports it was created with (docker, ssh); a pause and resume does not
+change that, and a new create (archiving and resuming, or a new environment) does. On kubernetes, endpoints
+come from the bootstrap report, so a pod started with a bundle that has the runtime offers it. Warm pools
+are not affected: a pool's shape hash is taken from the spec and the provider's config, not the runtimes.
+
+**ssh's user name.** The user `hangar ssh` logs in as comes from inside the environment, so it must be a
+POSIX user name (or nothing is written and ssh does not run); ssh gets it as `-l <user>` with `--` before the
+host, and the envId and name from the broker and a provider's direct address are checked the same way.
 
 ## Lifecycle, problems and recovery
 
@@ -407,6 +552,22 @@ recovered. Recovery lives in the broker rather than in providers because only th
 is a provider `pause` then `resume`; the kubernetes provider's `resume` waits for the old pod to be gone
 before creating the new one, so the new pod mounts the disk alone and reads fresh inputs.
 
+**Drift.** A holder that lost its lease after its provider acted (a resume that ran while the row still says
+paused) leaves a lease that ran out instead of being released. Each recovery pass looks at environments meant to
+be paused with such a lease (a released one clears `lease_until`, so the list is short), and pauses again, at the
+level recorded, any whose provider reports it active (reaper action `repause`, audited `recover.repause`).
+A check marks the environment (`drift_check_at`, migration 16) before it acts and clears the mark only when the
+provider says it does not run it or the pause went through; a failed status or pause leaves it a candidate,
+looked at again after a backoff that doubles from 15 s to 10 minutes. Archives are left alone.
+
+**Gone.** An environment is deleted by observation only when its provider says not_found: one a provider's list
+leaves out (the ssh provider's list skips a host that does not answer) is asked about with its own status, and
+keeps its last known state when that fails. A list gives those checks one 3 s budget, 16 at a time; one that
+fails, times out or is not reached is not asked again by a list for a minute (a GET of it asks at once), and the
+list logs one warning with the count. Lists that come at the same time share each environment's status call,
+and a call is given up at its budget (a CLI provider is killed, an HTTP request aborted). Seen gone, it loses its environment credential in the same update,
+as a delete does.
+
 ## The kubernetes provider
 
 The provider uses plain, namespaced objects only, so anyone who is admin of one namespace (on
@@ -461,7 +622,7 @@ provider's to take or refuse at create.
 **Checking first.** `POST /v1/specs:check` resolves what a create would (template, repo, spec, runtimes,
 overrides, policy) and answers for one provider (`provider`) or every provider the caller can use: `ok`, what
 it cannot meet and why, and where it would place it; a region that is not portable gets a note. Nothing is
-created. `hangar spec --provider/--portable` (phase 2c) prints it. The builder's preview reports the same
+created. `hangar spec` prints it, for one provider (`--provider`) or every one (`--portable`). The builder's preview reports the same
 reasons. `GET /v1/providers` carries each provider's `placement` (regions, architectures) from its cached
 capabilities, so a form can say where it runs before any check. A provider that takes longer than 1.5 s
 is listed with what it last said and not waited for again for 30 s; its late answer is kept.
@@ -556,7 +717,7 @@ devices). Three layers decide, and none can grant itself more:
 | --- | --- |
 | Template (`customizations.hangar.zones`) | The ceiling: which kinds, and the most CPU, memory, units (`devices`, `vms`) and zones an environment of this kind may hold. Later layers can only narrow it; a template without zones gives none. Past the ceiling a request is denied, not approved. |
 | Policy (`zones`) | Default deny (or `default: allow`, one allow-all rule). Rules match users and templates (globs) and list targets: `dynamic` (a namespace made for the zone), `fixed` (a named, existing namespace, optionally `exclusive`) or `any`. A target may list the `kinds` it covers and the `provider` that builds them. Each target has a quota and a count per environment; each rule a budget across its live zones, `approval` (`none`, `above-quota`, `always`), `approvers`, and an optional `maxLifetime`. |
-| The agent | Asks, with a reason, through `hangar-zone` in the environment (the environment credential, `/v1/environment/zones`). |
+| The agent | Asks, with a reason, through `hangar zone` in the environment (the environment credential, `/v1/environment/zones`). |
 
 **Grant or ask.** Within the target's quota, the count, the rule's budget and its lifetime, a request
 is granted at once and provisioned. Past them it waits for an approver (the rule's, policy's, or an
@@ -574,7 +735,7 @@ within `maxLifetime` from creation, otherwise sent to an approver on the approve
 theirs, releases the zone: nobody is watching it. The broker's reaper runs all of this.
 
 **Apps, and the promise.** A zone holds apps, and the interface is the same on every provider:
-`deploy <app>` (create or update), `apps`, `logs <app>`, `remove <app>`, through `hangar-zone`, the
+`deploy <app>` (create or update), `apps`, `logs <app>`, `remove <app>`, through `hangar zone`, the
 environment's `/v1/environment/zones/{id}/apps` or the owner's `/v1/environments/{env}/zones/{id}/apps`.
 Hangar is the only writer in a zone: it applies everything an app deploys and records it, and the
 zone's own credentials can read, follow logs, exec and port-forward, but not write. So Hangar knows
@@ -586,7 +747,7 @@ state, DaemonSets and autoscalers, are refused). Apps may not bring the zone's a
 policy (RBAC, quotas, limit ranges, NetworkPolicies), cluster-scoped objects, or another namespace.
 
 **On Kubernetes** (`zones` in the provider config), a zone is a `namespace` and an app is Kubernetes
-manifests (YAML; `helm template … | hangar-zone deploy` works). A dynamic zone is a namespace
+manifests (YAML; `helm template … | hangar zone deploy` works). A dynamic zone is a namespace
 `hangar-z-<id>` with Pod Security `baseline` (`zones.dynamic: namespace`, which needs a ClusterRole that
 creates namespaces and works in them, or `projectrequest`, OpenShift's self-provisioning, which needs
 none); a fixed zone uses one of `zones.fixedNamespaces`, where the provider is admin. The zone gets a
@@ -622,7 +783,7 @@ kubeconfig (`kubectl port-forward` for services). Kinds are open names a provide
 `zoneKindInfo` (whether they hold apps, their units and options); sizes count CPU, memory, pods and named
 units, and the template ceiling, target quota and rule budget hold each one. A provider that answers
 `zoneCreate` with `provisioning` is followed with `zoneStatus` (on each look and each reaper pass) until
-it is ready, failed or gone. Plugin credentials are `{ kind: "env", env, files }`, which `hangar-zone
+it is ready, failed or gone. Plugin credentials are `{ kind: "env", env, files }`, which `hangar zone
 connect` writes under `~/.hangar/zones/<id>/`. Kinds without apps have no app verbs; releasing gives the
 zone back, and that is the promise. Writing one: [zone-plugins.md](zone-plugins.md).
 
@@ -700,14 +861,14 @@ ecosystem's default within `allowRepos`.
 **Defaults only.** Tool configs name the default repository and nothing else, never extra indexes:
 pip and uv would otherwise take the highest version from any index, which is dependency confusion. When a
 package is not in the default, the agent asks `find_package` (the `artifactory` MCP server, or
-`hangar-pkg find`), which tries the default and then **every** repository of that package type from
+`hangar package find`), which tries the default and then **every** repository of that package type from
 Artifactory's list, local, remote and virtual alike, through each ecosystem's native index (PyPI simple,
 npm metadata, docker tags, maven-metadata.xml, GOPROXY, AQL on `deb.name` / `rpm.metadata.name`), and
 returns where it is with the install command for that repository, never naming a tag or dist-tag the
 repository lacks. Repositories the token cannot read are reported as skipped. Only
 "found nowhere" means unavailable, and then close names come back.
 
-**Self-service.** `hangar-pkg setup <ecosystem|all>` writes or repairs tool configs at any time (a tool
+**Self-service.** `hangar package setup <ecosystem|all>` writes or repairs tool configs at any time (a tool
 installed mid-task), idempotently and merged with what is there: our own file on tmpfs if a tool or the
 user changed it, else the user's `~/.npmrc`, `~/.config/uv/uv.toml`, `~/.docker/config.json`,
 `~/.netrc`. Everything sits under `/run/hangar/pkg`, and tools find it through env vars set for runtimes,
@@ -717,7 +878,7 @@ settings because Maven itself merges the user's `~/.m2/settings.xml` over it; re
 would be fragile and miss their later edits, so `doctor` instead reports a user `<mirror>` of `*` or
 `central`, or a `hangar` server, that takes precedence. The directory and what
 root reads (config, CA, root's copy of the token) belong to root, the tool configs in `user/` to
-remoteUser, so remoteUser cannot steer what `sudo hangar-pkg setup apt` writes. The credential agent
+remoteUser, so remoteUser cannot steer what `sudo hangar package setup apt` writes. The credential agent
 rewrites them all at every token refresh. apt and dnf need fixed paths on the root filesystem
 (`/etc/apt/sources.list.d/hangar.sources` with `Signed-By`, `/etc/apt/auth.conf.d/hangar.conf`,
 `/etc/yum.repos.d/hangar.repo`): those files hold the token too, mode 0600, but never on the persistent
@@ -725,11 +886,11 @@ disk. The image's own sources are moved aside as `*.hangar-disabled`.
 
 **Limited sudo.** OS packages need root. With `osPackages: allow` and init running as root, bootstrap
 writes `/etc/sudoers.d/hangar` for remoteUser, NOPASSWD, naming only wrappers in `/usr/local/sbin`
-(`apt-get`, `dnf`/`yum`) and `hangar-pkg setup|install apt|rpm`. sudo's `secure_path` finds the wrappers
+(`apt-get`, `dnf`/`yum`) and `hangar package setup|install apt|rpm`. sudo's `secure_path` finds the wrappers
 first, so `sudo apt-get install jq` works as typed; under sudo they let through only install and
 update/makecache of plain package names and run the real package manager. A rule for
 `/usr/bin/apt-get install *` itself would be root for anyone (`-o Dpkg::Pre-Invoke=…`, local `.deb`
-files). A package find reports in another apt or rpm repository installs with `sudo hangar-pkg install
+files). A package find reports in another apt or rpm repository installs with `sudo hangar package install
 <apt|rpm> <package> --repo <repo>`: that repository is added for the one transaction with the same
 credential and trust, limited to the packages named (an apt pin on its Release fields, refused when
 another source's are identical; yum's `includepkgs`), and removed afterwards. Where init is not root
@@ -788,8 +949,7 @@ that rule are still accepted (a template update does not check the name it keeps
 drops every id prefix, or is called `copy` if nothing valid is left), and registered as personal explicitly (`addPersonal(…, { idShaped })`)
 wherever they are known to be names. A create without one gets a generated name (`brisk-otter`, then with a
 short suffix once several are taken), picked again when another create takes it first, so every client
-shows one; the migration gave existing environments `environment-<hash>`. Without a broker (the CLI's
-direct mode) an environment's name is its envId, and it is told so.
+shows one; the migration gave existing environments `environment-<hash>`.
 
 Every route that takes `{id}` resolves it in this order: an envId the caller may see; the caller's live
 environment of that name; `owner/name` (its slash percent-encoded), the owner's live environment, if it
@@ -820,6 +980,94 @@ change, when something is next scrubbed, so a call over hundreds of environments
 line's `msg` is a fixed sentence and is never searched for names. Logs and spans name environments by
 `env_id` only.
 
+## The CLI
+
+One `hangar` binary (next.md sections 2 and 16) is everything a person, a script or a container runs.
+
+**The command tree** is a list of `Command` values (`apps/cli/src/registry.ts`): a path (`["new"]`, or a group
+and its verb, `["snapshot", "list"]`), the arguments and one-line summary `hangar help` shows, the section of
+section 2 it is listed in, its usage text, and `run`. `hangar help` is drawn from the list alone, sections in
+section 2's order. `registry.test.ts` holds the shape rules for every command: whole lower-case words; a group
+never acts without its verb, so no top-level command shares a group's noun (`hangar token` alone prints the
+group's help and exits 2); only `-h`, `-f` (follow) and `-y` (yes) as short flags; and every line of help,
+group help and usage within 80 columns.
+
+- **Where commands live.** `commands/index.ts` lists what every build has; `commands/full.ts` adds what only
+  the full build has (`server`, `gateway`, `provider`, `airgap`). A new command is a file under `commands/`
+  and one line in a list. Commands designed but without a backend are `planned(path, section, phase, what)`
+  lines in `commands/planned.ts`: typing one prints `hangar snapshot save is not available yet (phase 3:
+  named snapshots)` and exits 1; help leaves them out and typo suggestions never point at them, so nobody
+  is sent to a command that only fails. A group's help lists its planned verbs on one line. The phase that
+  builds a backend replaces its line with the command (2b: `shell`, `run`, `ssh`, `logs`, `port`).
+- **Commands that only work inside an environment** (`zone`, `package`) are listed only there (the
+  contract's `HANGAR_ENV_ID` is set) and still run anywhere; `environment boot` (the entrypoint) and
+  `environment echo` (the test runtime) are hidden. Inside, `<env>` defaults to the environment itself.
+- **`<env>`** is a name, `owner/name` or an envId, passed to the broker, which resolves it. Missing, a
+  terminal (stdin and stderr both) gets a numbered pick list; without one it is a usage error.
+- **Results and errors.** With `--json`, stdout carries only JSON: the API's own object (environments keep
+  fields the CLI does not model, such as the resolved spec; `list` prints the API's `{ items }`, every page
+  in one, with `--all` adding the deleted ones a snapshot can bring back), or for a command the API answers
+  with nothing, a small result object (`{ id, revoked: true }`). An error is the API's `{ error }` object on
+  stderr (`not_available` for a planned command). `--json` is non-interactive: nothing is asked, so a missing
+  `<env>` is a usage error and a destructive command needs `--yes`. Without `--json`, every result ends with
+  `next: <command>` (`hangar open` only when the environment has a web runtime, by the broker's runtime
+  list; else `hangar status`), and errors with a known fix name it (`hangar login`, `hangar list --all`,
+  another name for a taken one). Waits print one progress line on stderr, rewritten in place on a terminal
+  with the elapsed time after 3 s, one line per change otherwise. Destructive commands (`delete`, `instance
+  remove`, `provider remove`, `token revoke`, `credential delete`, `override clear`) say what goes and ask
+  for the name; `--yes` skips the question, and without a terminal it is required. A config file from an
+  earlier CLI (`servers`) is read as instances, and nothing in the file the CLI does not know is dropped.
+- **Exit codes** (the zone verbs too): 0 success, 1 failure (and planned commands), 2 usage, 3 `not_found`, 4 `unauthorized`,
+  `forbidden`, `policy_denied` and `quota_exceeded`, 5 `backend_unavailable`. `hangar run` (2b) exits with
+  its command's code.
+- **Typos** are matched by Damerau-Levenshtein distance against what this build lists, plus the names
+  section 16 renamed (`create` suggests `new`, `connect` `open`, `mirror` `airgap mirror`).
+- **Instances.** The config file (`$HANGAR_CONFIG`, else `$XDG_CONFIG_HOME/hangar/config.json`, mode 0600)
+  holds `instances` and `current`. `--instance` picks one per command; `HANGAR_URL` with `HANGAR_TOKEN`
+  bypasses the file (CI). `logout` forgets the tokens and keeps the instance; `instance remove` forgets it.
+
+**One binary, three roles.**
+
+| Command | Runs |
+| --- | --- |
+| `hangar server start --config broker.yaml` | the broker, and the gateway in the same process when the file has a `gateway` section (`--no-gateway` leaves it out) |
+| `hangar server start --local` | the broker and gateway on localhost, the Docker provider, and PGlite with its data in `~/.local/share/hangar/local`; it signs the CLI in as the local user |
+| `hangar gateway start --config gateway.yaml` | a gateway on its own |
+| `hangar provider serve <kind> [options] <verb>` | a built-in provider (`docker`, `kubernetes`, `ssh`, `devpod`, `memory`) over the CLI transport, or with `--serve` over HTTP; broker.yaml names it as a provider's `cli` |
+| `hangar environment boot` | init, as the container's entrypoint (the bundle's slim build) |
+
+`--local` uses PGlite (Postgres compiled to WebAssembly, one connection, through the adapter the tests use)
+rather than a Postgres server: nothing to install, and its data survives a restart. Its WebAssembly and data
+files are embedded in the compiled binary with Bun's file imports. Before it starts anything it checks that
+both ports (`--port` and the next) are free, that the data directory is not in use (a `local.pid` honoured
+while that process lives), and that the bundle is usable: `--bundle` (a directory or an image), else a
+checkout's `packages/bundle/dist`, else the published image, which must be present or pullable; it prints
+which one it uses. A failure while starting closes what started and exits non-zero. The data directory is
+0700 under umask 077, and what PGlite writes is made owner-only (its file system writes 0666). The local
+instance's token and gateway secret are generated once into `local.json`; the default template is plain
+Debian with user `dev`. The CLI's instance is `local` for the default port and data directory, `local-<port>`
+otherwise, and the banner says when the current instance changed. The provider child gets an allowlist of
+the shell's environment (PATH, HOME, the Docker and OTLP variables; `inheritEnv: false` in its provider
+config), never its tokens or cloud keys. Only the `open` network profile is mapped, to Docker's bridge:
+there is no egress control, so `restricted` is refused rather than run open. Environments reach the broker
+on Docker's bridge address.
+
+**The console** is embedded in the full build: `build.ts` builds apps/web into `apps/cli/dist/.console`
+and compiles a generated entry that registers each file (a Bun file import) before bin.ts runs. `server start`
+writes it out once into `<dataDir>/console-<hash>` and serves it, unless broker.yaml names `ui.dir` or a
+checkout has `apps/web/dist`. **Self as provider.** A provider whose `cli` starts with `hangar` is this same
+binary, so `["hangar", "provider", "serve", "docker"]` in broker.yaml works compiled or from source. A
+provider that starts processes of its own gets the same command: devpod's detached `devpod up` worker is
+`hangar provider worker devpod` (hidden).
+
+**The slim build** (`apps/cli/src/environment-bin.ts`) is the same tree without the server, gateway,
+provider and airgap commands, and without their code (the broker, PGlite and the providers), so the
+bundle's program stays close to Bun's own size. Typing one of those there says it is not in the
+environment build. It puts the image's `BUN_OPTIONS`, `BUN_BE_BUN` and `NODE_OPTIONS` back before anything
+runs (lib/hangar moved them aside). Under `sudo`, `/usr/local/sbin/hangar` (written by bootstrap when policy
+allows OS packages) runs the bundle's `hangar`; the sudoers rule allows exactly `hangar package setup
+<eco>` and `hangar package install <eco> *`, and the `apt-get` and `dnf` wrappers run `hangar package os`.
+
 ## Templates and the public catalog
 
 A bare template name means the caller's own template, then a shared one of that name; `author/name`
@@ -829,7 +1077,8 @@ editing, unpublishing or deleting a template never changes existing environments
 
 ## Observability
 
-Every process (`hangar-broker`, `hangar-gateway`, `hangar-provider-<name>`, `hangar-bundle`) logs,
+Every process (services `hangar-broker`, `hangar-gateway`, `hangar-provider-<name>` and `hangar-bundle`,
+all of them the one `hangar` binary) logs,
 traces and counts through [`packages/telemetry`](../packages/telemetry/src). Nothing leaves a process
 unless the operator configured somewhere for it to go, so the air-gapped setup needs nothing turned off.
 Telemetry never fails its caller: a bad endpoint turns tracing off with one line on stderr, and a
@@ -839,7 +1088,7 @@ malformed trace context in a request or in inputs is dropped, not refused.
 `trace_id` and `span_id`, and the caller's fields. `msg` is a fixed sentence; anything that varies is a field.
 The context comes from `AsyncLocalStorage`: `request_id`, `env_id`, `user_id`, `org_id`, `provider` and
 `zone_id`, set where each becomes known (an API request, sign-in, a provider call, a gateway token). The level
-is `HANGAR_LOG_LEVEL` (default `info`). What the CLI prints, `hangar-pkg` and `hangar-zone` output and
+is `HANGAR_LOG_LEVEL` (default `info`). What the CLI prints, `hangar package` and `hangar zone` output and
 bootstrap's step logs inside the environment are for people and stay plain text. init's own lines on stdout
 (`hangar: [step] message: error`) are collected by platform log shipping too (docker logs, kubectl logs into
 Loki or Fluentd), so they carry only the message, the step and the error, with secrets and home paths
@@ -908,7 +1157,8 @@ It includes a create whose resolved secret the provider repeats, a recovery rest
 repeating the environment's record, a sign-in backend and a database whose errors repeat their inputs, and
 4xx and 5xx answers carrying names from the path. Removing any one of the scoped protections (a request's
 path names, an environment's owner and labels, a call's resolved secrets, a provider's request secrets, a
-sign-in password) makes it fail.
+sign-in password) makes it fail. The broker signs with a fixed key there, checked to hold none of the names
+the test looks for: random key material in every token and JWKS held a three-letter name now and then.
 
 **Traces** are OpenTelemetry spans, exported over OTLP/HTTP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set;
 otherwise the SDK is not even loaded and spans cost nothing. W3C context is always propagated, so a caller's
@@ -993,9 +1243,10 @@ Bun 1.2 cannot run the gateway, because a `node:http` server's upgrade socket ne
   awaits, timers, streams, `node:http` handlers and the OpenTelemetry SDK. On Bun the leak test passes, and
   each of its eleven mutation checks (a name, a scope or a registration left out) fails it; the trace test
   and the lease tests, which fence on `AsyncLocalStorage`, pass too.
-- **Compiled programs.** `bun build --compile` makes the bundle's program (linux x64 and arm64) and the
-  `hangar` CLI (`bun run build:binaries`: linux x64 and arm64, macOS x64 and arm64, Windows x64), all from
-  one machine; each is 90 to 116 MB, and Bun fetches each target's runtime once (offline, point
+- **Compiled programs.** `bun build --compile` makes the `hangar` CLI (`bun run build:binaries`: linux x64
+  and arm64, macOS x64 and arm64, Windows x64) and its slim build, the bundle's program (linux x64 and
+  arm64), all from one machine; the slim one is about 110 MB, the full one about 16 MB more (PGlite's
+  WebAssembly and data files, embedded as Bun file imports, and the broker and providers), and Bun fetches each target's runtime once (offline, point
   `--compile-executable-path` at one). Neither reads a `.env` or `bunfig.toml` from where it runs.
   `BUN_OPTIONS` in the environment reaches a compiled program's `execArgv`, not its arguments (Bun 1.2
   passed it into `process.argv`); lib/hangar keeps an image's out of the bundle's program (above).
@@ -1021,7 +1272,7 @@ Bun 1.2 cannot run the gateway, because a `node:http` server's upgrade socket ne
 **On Vercel's Bun runtime** (the hosted broker, next.md sections 11 and 16), what the broker does today that
 a function cannot, none of it built yet:
 
-- It listens: `hangar-broker serve` calls `listen` on the API port, and on a second port for `/metrics`. A
+- It listens: `hangar server start` calls `listen` on the API port, and on a second port for `/metrics`. A
   function is handed requests, so it needs an entry that passes them to the broker's request handler
   (`createBrokerHandler`), and metrics go by OTLP push, not a scrape port.
 - It runs background loops on timers in the process: the reaper, recovery, forge token refresh
@@ -1032,7 +1283,7 @@ a function cannot, none of it built yet:
   client watches; on a function they end at its maximum duration, and the console has to reconnect.
 - The gateway proxies WebSockets through `node:http`'s `upgrade` event, writing to the raw socket and piping
   it to the runtime. Whether a Vercel function exposes that socket is unverified; the gateway is stateless,
-  so it can run as its own process anywhere (`hangar-broker gateway`).
+  so it can run as its own process anywhere (`hangar gateway start`).
 - CLI providers are child processes (`docker`, `ssh`, a provider's own executable). A function can reach
   HTTP providers and the in-process kubernetes provider only.
 - It writes to `dataDir`: the encryption key file (unless `HANGAR_ENCRYPTION_KEY` is set), the filesystem

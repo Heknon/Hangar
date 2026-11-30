@@ -5,9 +5,9 @@ import { ArtifactoryEcosystems, EnvironmentArtifactory, type Ecosystem } from "@
 import type { Owner } from "../materialize/fsutil.ts";
 
 /**
- * Everything hangar-pkg writes lives on tmpfs, never on the persistent disk. The directory and what root
+ * Everything hangar package writes lives on tmpfs, never on the persistent disk. The directory and what root
  * acts on (config, CA, the root copy of the credential) are root's, so remoteUser cannot steer
- * `sudo hangar-pkg setup apt`; the tool configs in `user/` are remoteUser's, so `npm config set` works.
+ * `sudo hangar package setup apt`; the tool configs in `user/` are remoteUser's, so `npm config set` works.
  */
 export function pkgPaths(dir = process.env.HANGAR_PKG_DIR ?? "/run/hangar/pkg") {
   const user = join(dir, "user");
@@ -41,7 +41,7 @@ export const OsPackages = z.object({
 });
 export type OsPackages = z.infer<typeof OsPackages>;
 
-/** /run/hangar/pkg/config.json: written by bootstrap from the resolved spec, read by every hangar-pkg command. */
+/** /run/hangar/pkg/config.json: written by bootstrap from the resolved spec, read by every hangar package command. */
 export const PkgConfig = z.object({
   url: z.string(),
   ecosystems: ArtifactoryEcosystems,
@@ -90,7 +90,7 @@ export function writePrivate(path: string, content: string, owner: Owner | undef
 
 export const readText = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
 
-/** Env every runtime, hook and login shell gets, so tools find the configs hangar-pkg writes. */
+/** Env every runtime, hook and login shell gets, so tools find the configs hangar package writes. */
 export function pkgEnv(paths: PkgPaths, config: { artifactory: boolean; ca: boolean; ecosystems?: Partial<Record<Ecosystem, unknown>> }): Record<string, string> {
   const env: Record<string, string> = {};
   if (config.artifactory) {
