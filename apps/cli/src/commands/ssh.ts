@@ -145,9 +145,10 @@ const END = (env: string) => `# hangar ssh setup ${env}: end`;
 /** The Host block for the environment `envId`, replacing the one an earlier setup wrote for it (a rename too). */
 export function writeHostBlock(file: string, envId: string, block: string): void {
   const current = existsSync(file) ? readFileSync(file, "utf8") : "";
-  const start = current.indexOf(START(envId));
-  const end = current.indexOf(END(envId));
-  const kept = start !== -1 && end > start ? `${current.slice(0, start)}${current.slice(end + END(envId).length).replace(/^\n/, "")}` : current;
+  // Every block of ours for this environment goes: keyed by its envId, or one an earlier version keyed by its
+  // name (whatever name, a sharee's too) whose HostName is this environment's.
+  const ours = /# hangar ssh setup (\S+): begin\n([\s\S]*?)# hangar ssh setup \1: end\n?/g;
+  const kept = current.replace(ours, (block, key: string, body: string) => (key === envId || body.includes(`  HostName ${alias(envId)}\n`) ? "" : block));
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   // A Host block lasts until the next Host line: ours goes first, so it cannot swallow what follows.
   writeFileSync(file, `${block}\n${kept.replace(/^\n+/, "")}`, { mode: 0o600 });

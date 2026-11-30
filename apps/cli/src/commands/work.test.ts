@@ -385,6 +385,22 @@ describe("hangar ssh", () => {
     expect(text).not.toContain("Host hangar-dev\n");
   });
 
+  it("replaces the blocks an earlier version keyed by name, for this environment only", () => {
+    const config = join(dir, "old_blocks");
+    const old = (key: string, host: string, envId: string) => `# hangar ssh setup ${key}: begin\nHost hangar-${host}\n  HostName hangar-${envId}\n  User dev\n# hangar ssh setup ${key}: end\n`;
+    // Mine, keyed by name; a sharee's old alias for alice's dev, keyed by the same name; and an unrelated one.
+    writeFileSync(config, `${old("dev", "dev", "env-mine")}${old("dev", "dev", "env-alices")}${old("web", "web", "env-web")}Host other\n  User someone\n`);
+    writeHostBlock(config, "env-mine", hostBlock({ host: "dev", envId: "env-mine", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-mine", "--stdio"] }));
+    writeHostBlock(config, "env-alices", hostBlock({ host: "alice-dev", envId: "env-alices", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-alices", "--stdio"] }));
+    const text = readFileSync(config, "utf8");
+    expect(text.match(/^Host hangar-dev$/gm)).toHaveLength(1);
+    expect(text).toContain("Host hangar-dev\n  HostName hangar-env-mine\n");
+    expect(text).toContain("Host hangar-alice-dev\n  HostName hangar-env-alices\n");
+    expect(text).toContain("Host hangar-web\n  HostName hangar-env-web\n");
+    expect(text).toContain("Host other\n  User someone\n");
+    expect(text).not.toContain("# hangar ssh setup dev:");
+  });
+
   it("names someone else's environment in its Host line with its owner", async () => {
     const theirs = await broker.broker.create(principal("bob"), { name: envName, runtimes: ["echo"], labels: { "hangar.dev/share-with": "alice" } });
     const config = join(dir, "shared_config");
