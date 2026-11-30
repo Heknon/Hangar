@@ -109,6 +109,10 @@ describe("the control runtime's front door", () => {
       expect(seen.error).toBeDefined();
     }
     expect(server.sessions()).toEqual({ shells: 0, runs: 0, tcp: 0 });
+    // Its refusal says it is the runtime's own, so it reads apart from an answer from something in front of it.
+    const refusal = await fetch(url.replace(/^ws/, "http"), { headers: { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } });
+    expect(refusal.status).toBe(401);
+    expect(refusal.headers.get("x-hangar-control")).toBe("assertion-rejected");
   });
 
   it("refuses a first message that opens nothing, and frames over the limit", async () => {

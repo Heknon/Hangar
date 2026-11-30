@@ -7,6 +7,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import { createLocalJWKSet, createRemoteJWKSet, errors as joseErrors, jwtVerify, type JWK } from "jose";
 import {
+  CONTROL_HEADER,
   CONTROL_MAX_FRAME,
   CONTROL_RUNTIME,
   CONTROL_SIGNALS,
@@ -644,9 +645,9 @@ export function startControl(options: ControlOptions) {
         caller = await options.verify(assertion);
       } catch (error) {
         log(`hangar: refused a connection without a valid gateway assertion (${(error as Error).name})`);
-        return new Response("the control runtime takes connections through Hangar's gateway only\n", { status: 401 });
+        return new Response("the control runtime takes connections through Hangar's gateway only\n", { status: 401, headers: { [CONTROL_HEADER]: "assertion-rejected" } });
       }
-      if (pending >= limits.pending) return new Response("too many connections are opening at once\n", { status: 503 });
+      if (pending >= limits.pending) return new Response("too many connections are opening at once\n", { status: 503, headers: { [CONTROL_HEADER]: "busy" } });
       if (srv.upgrade(request, { data: { caller } })) return undefined;
       return new Response("upgrade failed\n", { status: 400 });
     },

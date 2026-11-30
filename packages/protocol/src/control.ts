@@ -29,6 +29,14 @@ export const CONTROL_CHANNELS = {
 } as const;
 export type ControlChannel = keyof typeof CONTROL_CHANNELS;
 
+/**
+ * Marks an answer the control runtime wrote itself instead of upgrading: `assertion-rejected` (401, the keys it
+ * checks assertions against do not hold the signer's) or `busy` (503). It passes through the gateway, so a client
+ * can tell the runtime's answer from one written by something in front of the gateway.
+ */
+export const CONTROL_HEADER = "x-hangar-control";
+export type ControlVerdict = "assertion-rejected" | "busy";
+
 /** The largest frame either side sends or accepts, payload and channel byte together. */
 export const CONTROL_MAX_FRAME = 1 << 20;
 export const CONTROL_SIGNALS = ["INT", "TERM", "HUP", "KILL", "QUIT", "TSTP", "CONT", "WINCH", "USR1", "USR2"] as const;
