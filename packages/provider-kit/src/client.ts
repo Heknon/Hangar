@@ -4,10 +4,15 @@ import { carrierEnv, currentContext, injectHeaders, SpanKind, withSpan } from "@
 import { isolatedCommand } from "./bun-command.ts";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
 
+export interface CallOptions {
+  signal?: AbortSignal | undefined;
+}
+
 /** How the broker (or the CLI) talks to a provider, whatever its transport. */
 export interface ProviderClient {
   readonly description: string;
-  call<V extends Verb>(verb: V, request: VerbRequest<V>): Promise<VerbResponse<V>>;
+  /** `signal` gives up on the call: the transport stops it where it can (a CLI provider is killed, an HTTP request aborted). */
+  call<V extends Verb>(verb: V, request: VerbRequest<V>, options?: CallOptions): Promise<VerbResponse<V>>;
 }
 
 function unwrap<V extends Verb>(verb: V, response: unknown): VerbResponse<V> {
@@ -45,8 +50,10 @@ export function cliClient(command: readonly string[], options: { env?: NodeJS.Pr
   if (!bin) throw new Error("cliClient needs a command");
   return {
     description: `cli:${command.join(" ")}`,
-    call(verb, request) {
+    call(verb, request, callOptions) {
       return callSpan("cli", verb, () => new Promise((resolve, reject) => {
+        const signal = callOptions?.signal;
+        if (signal?.aborted) return reject(new HangarError("backend_unavailable", `provider ${verb} was given up before it started`));
         // W3C trace context for the provider process, as the TRACEPARENT and TRACESTATE env vars.
         const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
         delete env.TRACEPARENT;
@@ -56,6 +63,10 @@ export function cliClient(command: readonly string[], options: { env?: NodeJS.Pr
         let stdout = "";
         let stderr = "";
         const timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs ?? 10 * 60_000);
+        // Given up: the provider process goes, and its close (below) settles the call.
+        const abort = () => child.kill("SIGKILL");
+        signal?.addEventListener("abort", abort, { once: true });
+        child.once("close", () => signal?.removeEventListener("abort", abort));
         child.stdout.on("data", (chunk) => (stdout += chunk));
         child.stderr.on("data", (chunk) => (stderr += chunk));
         child.on("error", (error) => {
@@ -87,11 +98,12 @@ export function httpClient(baseUrl: string, token?: string, fetchImpl: typeof fe
   const base = baseUrl.replace(/\/$/, "");
   return {
     description: `http:${base}`,
-    call(verb, request) {
+    call(verb, request, callOptions) {
       return callSpan("http", verb, async () => {
         let response: Response;
         try {
           response = await fetchImpl(`${base}/v1/${verb}`, {
+            ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
             method: "POST",
             headers: injectHeaders({ "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }),
             body: JSON.stringify(withProtocol(request)),

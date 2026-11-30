@@ -221,7 +221,12 @@ export type WsEndpoint = z.infer<typeof WsEndpoint>;
 export type SshEndpoint = z.infer<typeof SshEndpoint>;
 
 /** How the environment can verify gateway-forwarded `X-Hangar-Assertion` tokens. */
-export const AssertionConfig = z.object({ issuer: z.string(), jwksUrl: z.string() });
+export const AssertionConfig = z.object({
+  issuer: z.string(),
+  jwksUrl: z.string(),
+  /** The JWKS's public keys themselves, so the environment verifies without reaching the broker (the control runtime does). */
+  keys: z.array(z.record(z.string(), z.unknown())).max(8).optional(),
+});
 export type AssertionConfig = z.infer<typeof AssertionConfig>;
 
 /** Which secret (already in `secrets`) clones the repo, and the username to send with it. */

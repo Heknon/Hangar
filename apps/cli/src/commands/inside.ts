@@ -139,6 +139,18 @@ const environmentCommands: Command[] = [
     },
   },
   {
+    path: ["environment", "control"],
+    summary: "the control runtime: shell, run and ssh",
+    section: "Inside an environment",
+    hidden: true,
+    usage: "usage: hangar environment control\n\nThe control runtime, which hangar shell, run and ssh reach through the gateway.\nThe environment starts it; people never need to.\n",
+    run: async () => {
+      // Starts on import, and keeps the process until it stops on a signal.
+      await import("@hangar/bundle/control");
+      return 0;
+    },
+  },
+  {
     path: ["environment", "echo"],
     summary: "the echo runtime, for tests",
     section: "Inside an environment",

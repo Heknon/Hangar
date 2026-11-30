@@ -901,8 +901,11 @@ bundle ships that compiled binary instead of a Node runtime plus scripts.
 
 - Shared environments are addressed as `owner/name` (section 1).
 - Granting `user` or `admin` lets that person run commands as the environment's Linux user, so
-  they can read the owner's secrets on its disk. The share API returns that as a warning note, and
-  clients show it verbatim when sharing.
+  they can read the owner's secrets on its disk, and read, write into and kill the owner's shells
+  (one uid: a shell's session id keeps only reattaching to its own user). The share API returns that as
+  a warning note, and clients show it verbatim when sharing.
+- Open for phase 4: whether a share can leave out the control runtime (previews and runtimes only, no
+  shell, run, ssh or port), for sharing without sharing the account.
 - Inside the environment, the forge credential agent serves each person's *own* forge token to the
   shells they open. The control runtime tags each shell and command with the gateway's verified user. So
   bob's `git push` is bob's, even in alice's environment.
@@ -1181,14 +1184,9 @@ stay, so nothing built now closes them off.
 
 Found in review, not blocking, each owned by the phase named:
 
-- Phase 2b: a lost lease after the provider acted leaves the row out of step (a resume that ran
-  while the row still says paused). Recovery or the reaper treats "desired paused, provider active,
-  no lease held" as drift and pauses again. Rename pushed live into running environments.
-- Phase 2b: an environment observed gone keeps its environment credential; clear it as
-  `markDeleted` does, or document it.
-- Phase 2b: `hangar shell` starts the user's shell through `setsid -c`: Bun's terminal does not make
-  the PTY the controlling terminal, and busybox's `setsid` has `-c` but no `--ctty`
-  (`packages/bundle/src/terminal.test.ts`).
+- Phase 2d: the sshd runtime needs root, so a restricted environment has no sshd for `hangar ssh`
+  (phase 2b tests it against an sshd the user starts); sshd also refuses an assigned uid without a
+  passwd entry, which shell, run and tcp do not need.
 - Tests (from phase B): some depend on running in file order and fail under `bun test --randomize`
   (the console's NewEnvironment test, the kubernetes fake-API tests, keys.test); they fail with
   vitest's shuffle on master too. `http.test` and `metrics.test` fail when `apps/web/dist` exists.

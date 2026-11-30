@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
+  ConnectRequest,
+  CONTROL_RUNTIME,
   CreateEnvironmentRequest,
   HangarError,
   HelloRequest,
@@ -42,6 +44,7 @@ import {
 } from "@hangar/protocol";
 import {
   checkPolicy,
+  openControl,
   choosePauseLevel,
   isPortableRegion,
   placementFor,
@@ -91,6 +94,32 @@ import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
 export { SHARE_LABEL };
 const TOKEN_TTL_MS = 15 * 60_000;
+/** Asking the environments a list left out: how long a list waits for all of them, how many at once, and how long a failed one is not asked again. */
+const GONE_TIMEOUT_MS = 3000;
+const GONE_CONCURRENCY = 16;
+const GONE_RETRY_MS = 60_000;
+
+/** What one left-out environment's status said: its state (`deleted` for not_found), or why it said nothing. */
+type GoneCheck = { state: Status["state"] } | { error: unknown };
+
+/**
+ * What a provider is asked to start: the runtimes requested, and the control runtime (`hangar shell`, `run`,
+ * `ssh`), which every environment has. The environment's own record keeps what was requested.
+ */
+/**
+ * An environment whose provider gives no control runtime endpoint: one created before every environment had
+ * one (its provider published only the ports it was created with), or with an older bundle. A pause and
+ * resume does not add it; a new create does, which archiving and resuming is.
+ */
+const noControl = (ref: string) =>
+  new HangarError(
+    "not_found",
+    `${ref} has no control runtime, which hangar shell, run and ssh need: it was created before Hangar had one, or with an older bundle. To add one, recreate it: hangar pause ${ref} --level archive, then hangar resume ${ref} (it keeps its snapshot's files), or create a new environment`,
+  );
+
+
+export const withControl = (runtimes: RuntimeRequest[]): RuntimeRequest[] =>
+  runtimes.some((runtime) => runtime.name === CONTROL_RUNTIME) ? runtimes : [{ name: CONTROL_RUNTIME }, ...runtimes];
 /** When recovery attempts happen, from the moment the environment was first seen down. */
 const RECOVERY_DELAYS_MS = [0, 30_000, 2 * 60_000, 10 * 60_000];
 const RECOVERY_RESET_MS = 15 * 60_000;
@@ -296,6 +325,10 @@ export class Broker {
   readonly #leaseMs: number;
   readonly #env: NodeJS.ProcessEnv;
   readonly logger: Logger;
+  /** Environments a list left out whose status then failed, and until when not to ask again. */
+  readonly #goneUnknownUntil = new Map<string, number>();
+  /** The status call under way for each left-out environment, shared by every list that asks meanwhile. */
+  readonly #goneInFlight = new Map<string, Promise<GoneCheck>>();
   readonly metrics: BrokerMetrics;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
   #readiness: { at: number; answer: Promise<Readiness> } | undefined;
@@ -710,9 +743,9 @@ export class Broker {
       spec,
       specHash: hash,
       labels,
-      runtimes,
+      runtimes: withControl(runtimes),
       secrets,
-      assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
+      assertion: this.#assertion(),
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),
@@ -773,9 +806,38 @@ export class Broker {
     return this.#verb(user, "rename", ref, async (row) => {
       // The name is the owner's to choose: someone it is shared with addresses it as owner/name.
       if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can rename ${ref}`);
-      if (name !== row.name) await this.store.rename(row.envId, name);
+      if (name !== row.name) {
+        await this.store.rename(row.envId, name);
+        // What the row says after the rename (another may have come between), with the version kept with it: the
+        // row's counter grows past the database's clock, so neither a broker's clock nor a restore sets it back.
+        const renamed = (await this.store.getEnv(row.envId)) ?? row;
+        await this.#pushName(renamed, renamed.name, renamed.renameVersion ?? 0);
+      }
       return this.#view((await this.store.getEnv(row.envId))!);
     });
+  }
+
+  /**
+   * A rename reaches a running environment at once, through its control runtime, for the login shells and
+   * commands started after it; one that is not running (or does not answer within 5 s) gets it at its next
+   * start, with the rest of its context.
+   */
+  async #pushName(row: EnvRow, name: string, version: number): Promise<void> {
+    if (!ACTIVE.has(row.state) || row.pause?.archived) return;
+    try {
+      const access = await this.#controlAccess(row, "system", "context");
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => (connection.close(), reject(new HangarError("backend_unavailable", "the environment did not answer within 5 s"))), 5000);
+        const connection = openControl({
+          url: access.url,
+          token: access.token,
+          open: { type: "context", name, version },
+          handlers: { exit: () => (clearTimeout(timer), resolve()), error: (error) => (clearTimeout(timer), reject(error)) },
+        });
+      });
+    } catch (error) {
+      this.logger.info("A rename reaches the running environment at its next start, since pushing it now failed", { env_id: row.envId, error });
+    }
   }
 
   /** GET /v1/environments: a page of what the caller may see, live from the providers (or recently deleted ones). */
@@ -822,13 +884,17 @@ export class Broker {
           : undefined;
         const offered = await this.#providerLevels(client);
         const reported = new Map(items?.map((s) => [s.envId, s]));
+        // Missing from the list is not gone: a provider may list partially (a host that did not answer). Each is
+        // asked its own status, briefly; only not_found makes it deleted, anything else keeps its last state.
+        const missing = items && client ? group.filter((row) => !row.pause?.archived && row.state !== "deleted" && !reported.has(row.envId)) : [];
+        const confirmed = client ? await this.#confirmGone(client, missing) : new Map<string, Pick<Status, "state">>();
         await Promise.all(
           group.map(async (row) => {
             // Per row only the notes: they depend on the environment's own spec (a disk wiped on pause).
             const levels = row.state === "deleted" ? [] : this.#rowLevels(row, offered);
             // An archived environment is not on its provider any more; what the broker knows is all there is.
             if (row.pause?.archived) return statuses.set(row.envId, this.#toEnvironment(row, { state: "paused" }, levels));
-            const status = this.#archiving(row, reported.get(row.envId) ?? (items ? { state: "deleted" as const } : undefined));
+            const status = this.#archiving(row, reported.get(row.envId) ?? confirmed.get(row.envId));
             if (status) await this.#observe(row, status.state);
             statuses.set(row.envId, this.#toEnvironment(row, status ?? { state: row.state }, levels));
           }),
@@ -836,6 +902,80 @@ export class Broker {
       }),
     );
     return rows.map((row) => statuses.get(row.envId)!).filter((env) => env.state !== "deleted");
+  }
+
+  /** An environment its provider's list left out: what its own status says, `deleted` only for not_found, else unknown. */
+  async #confirmGone(client: Awaited<ReturnType<Providers["forEnv"]>>, rows: EnvRow[]): Promise<Map<string, Pick<Status, "state">>> {
+    const out = new Map<string, Pick<Status, "state">>();
+    const now = this.#now();
+    // One whose status just failed is not asked again for a while: a list never waits on the same blip twice.
+    const due = rows.filter((row) => (this.#goneUnknownUntil.get(row.envId) ?? 0) <= now);
+    let failed = 0;
+    let lastError: unknown;
+    let next = 0;
+    // One budget for the whole list, not one per environment: past it, the rest keep their last state.
+    const deadline = performance.now() + GONE_TIMEOUT_MS;
+    const worker = async () => {
+      while (next < due.length && performance.now() < deadline) {
+        const row = due[next++]!;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<GoneCheck>((resolve) => {
+          timer = setTimeout(() => resolve({ error: new HangarError("backend_unavailable", `status did not answer within ${GONE_TIMEOUT_MS / 1000} s`) }), Math.max(0, deadline - performance.now()));
+        });
+        const result = await Promise.race([this.#goneCheck(client, row.envId), late]);
+        clearTimeout(timer);
+        if ("error" in result) {
+          failed++;
+          lastError = result.error;
+          // Marked now, not only when the call gives up a moment later: a list right after this one does not ask again.
+          this.#goneUnknownUntil.set(row.envId, this.#now() + GONE_RETRY_MS);
+        } else out.set(row.envId, result);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(GONE_CONCURRENCY, due.length) }, worker));
+    // Those the budget ran out before: as unknown as a failed one, so the next list does not wait on them either.
+    for (const row of due.slice(next)) {
+      failed++;
+      this.#goneUnknownUntil.set(row.envId, this.#now() + GONE_RETRY_MS);
+    }
+    if (failed) this.logger.warn("A provider's list left out environments whose status did not answer; they show their last known state", { count: failed, error: lastError });
+    return out;
+  }
+
+  /**
+   * One status call per left-out environment however many lists ask at once: a list that comes while one is under way
+   * waits on that call. The call is given up (a CLI provider killed, an HTTP request aborted) once its budget is spent.
+   */
+  #goneCheck(client: Awaited<ReturnType<Providers["forEnv"]>>, envId: string): Promise<GoneCheck> {
+    const running = this.#goneInFlight.get(envId);
+    if (running) return running;
+    // One that failed since this list looked: a list never waits on the same blip twice.
+    if ((this.#goneUnknownUntil.get(envId) ?? 0) > this.#now()) return Promise.resolve({ error: new HangarError("backend_unavailable", "status failed a moment ago") });
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), GONE_TIMEOUT_MS);
+    // Settled at the budget even by a client that cannot stop its call, so the shared entry never outlives it.
+    const given = new Promise<never>((_, reject) => abort.signal.addEventListener("abort", () => reject(abort.signal.reason), { once: true }));
+    const check = Promise.race([client.call("status", { envId }, { signal: abort.signal }), given])
+      .then(
+        (status): GoneCheck => {
+          this.#goneUnknownUntil.delete(envId);
+          return { state: status.state };
+        },
+        (error: unknown): GoneCheck => {
+          if (error instanceof HangarError && error.code === "not_found") {
+            this.#goneUnknownUntil.delete(envId);
+            return { state: "deleted" };
+          }
+          this.#goneUnknownUntil.set(envId, this.#now() + GONE_RETRY_MS);
+          return { error: abort.signal.aborted ? new HangarError("backend_unavailable", `status did not answer within ${GONE_TIMEOUT_MS / 1000} s`) : error };
+        },
+      )
+      .finally(() => {
+        clearTimeout(timer);
+        this.#goneInFlight.delete(envId);
+      });
+    this.#goneInFlight.set(envId, check);
+    return check;
   }
 
   /** Every environment `list` shows the caller, page by page. */
@@ -932,9 +1072,9 @@ export class Broker {
       spec: row.spec,
       specHash: row.specHash,
       labels: row.labels,
-      runtimes: row.runtimes,
+      runtimes: withControl(row.runtimes),
       secrets,
-      assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
+      assertion: this.#assertion(),
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),
@@ -1183,24 +1323,71 @@ export class Broker {
     }));
   }
 
-  async connect(user: Principal, ref: string): Promise<ConnectResponse> {
+  /**
+   * The environment's endpoints, each ws one behind the gateway with a token of its own. The control
+   * runtime is left out unless asked for by name (`runtime`), which returns that runtime's endpoint only.
+   */
+  async connect(user: Principal, ref: string, body: unknown = {}): Promise<ConnectResponse> {
+    const { runtime } = parseOrThrow(ConnectRequest, body ?? {}, "connect");
     return this.#verb(user, "connect", ref, async (row) => {
       const envId = row.envId;
       if (row.pause?.archived) throw new HangarError("conflict", `environment ${envId} is archived; resume it first`);
+      if (runtime === CONTROL_RUNTIME && row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
       const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
+      const notes: string[] = [];
       for (const endpoint of endpoints) {
+        if (runtime ? endpoint.runtime !== runtime : endpoint.runtime === CONTROL_RUNTIME) continue;
         if (endpoint.kind === "ssh") {
+          // An ssh address is used on the caller's machine: its proxyCommand is a local command, its jump a host
+          // to log in through. Only the operator's providers, or a user's own provider for that user, choose those.
+          if (row.providerScope === "user" && row.providerOwner !== user.id && (endpoint.proxyCommand || endpoint.jump)) {
+            notes.push(`the ssh address of ${ref} comes from its owner's own provider and needs a command run on this machine, so it is left out; hangar ssh goes through Hangar's gateway instead`);
+            continue;
+          }
           out.push(endpoint);
           continue;
         }
         const token = await this.signer.sign({ envId, user: user.id, upstream: endpoint.url, runtime: endpoint.runtime }, expiresAt);
         out.push({ runtime: endpoint.runtime, kind: "ws", url: this.#gatewayUrl(envId, endpoint.runtime), token, expiresAt: expiresAt.toISOString() });
       }
+      if (runtime && !out.length) {
+        if (runtime === CONTROL_RUNTIME) throw noControl(ref);
+        throw new HangarError("not_found", `environment ${ref} has no endpoint for runtime ${runtime}`);
+      }
       await this.store.touch([envId], new Date(this.#now()).toISOString());
-      return { endpoints: out };
+      return { endpoints: out, ...(notes.length ? { notes } : {}) };
     });
+  }
+
+  /**
+   * POST /v1/environments/{id}:run: the control runtime's gateway URL and a token that may only run a
+   * command, for the caller (who may connect to it) to run one as the environment's user. The broker
+   * dials it itself; the command is never logged.
+   */
+  async runAccess(user: Principal, ref: string): Promise<{ envId: string; url: string; token: string }> {
+    return this.#verb(user, "run", ref, async (row) => {
+      if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
+      const access = await this.#controlAccess(row, user.id, "run");
+      await this.store.touch([row.envId], new Date(this.#now()).toISOString());
+      return { envId: row.envId, ...access };
+    });
+  }
+
+  /** The control runtime's gateway URL and a token for it, scoped to `scope` (`run`, or `context` for the broker's own rename push). */
+  async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context"): Promise<{ url: string; token: string }> {
+    const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
+    const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
+    if (!endpoint) throw noControl(row.name);
+    const token = await this.signer.sign({ envId: row.envId, user: sub, upstream: endpoint.url, runtime: CONTROL_RUNTIME, control: scope }, new Date(this.#now() + TOKEN_TTL_MS));
+    const internal = this.config.gatewayInternalUrl;
+    return { url: internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME), token };
+  }
+
+  /** What the environment needs to verify the gateway's assertion: the issuer, its JWKS URL and, so it need not fetch them, the keys. */
+  #assertion() {
+    return { issuer: this.issuer, jwksUrl: this.jwksUrl, keys: this.signer.jwks.keys as Record<string, unknown>[] };
   }
 
   /**
@@ -1659,7 +1846,45 @@ export class Broker {
       });
       if (did) restarted.push(candidate.envId);
     }
+    for (const candidate of await this.store.pausedCandidates()) {
+      await this.#withLease(candidate.envId, (row) => this.#repairDrift(row), { background: true }).catch((error: unknown) => {
+        this.logger.warn("Recovery could not look at a paused environment; the next pass tries again", { env_id: candidate.envId, error });
+        return false;
+      });
+    }
     return restarted;
+  }
+
+  /**
+   * Drift: the user wants it paused, nobody holds its lease, and its provider runs it anyway (a resume whose
+   * holder lost the lease after the provider acted, and never wrote it down). Pause it again, at the level
+   * it is recorded at. An archive in progress or done is left alone: its provider has nothing to run.
+   */
+  async #repairDrift(row: EnvRow): Promise<boolean> {
+    if (row.state === "deleted" || row.desiredState !== "paused" || row.pause?.archive || row.pause?.archived) {
+      await this.store.driftDone(row.envId);
+      return false;
+    }
+    // Still a candidate until this check finishes, whatever happens to it (or to this broker) meanwhile.
+    await this.store.driftPending(row.envId, false);
+    try {
+      const provider = await this.providers.forEnv(row);
+      const reported = await provider.call("status", { envId: row.envId });
+      if (ACTIVE.has(reported.state)) {
+        const level = row.pause?.level && row.pause.level !== "archive" ? row.pause.level : undefined;
+        const { state } = await provider.call("pause", { envId: row.envId, ...(level ? { level } : {}) });
+        await this.store.setState(row.envId, state);
+        this.metrics.reaperActions.add(1, { action: "repause" });
+        this.logger.warn("A paused environment was running on its provider; it is paused again", { env_id: row.envId, state: reported.state });
+        this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "recover.repause", envId: row.envId, specHash: row.specHash, result: "ok" });
+      }
+      await this.store.driftDone(row.envId);
+      return ACTIVE.has(reported.state);
+    } catch (error) {
+      await this.store.driftPending(row.envId, true);
+      this.logger.warn("Recovery could not check a paused environment for drift; a later pass tries again", { env_id: row.envId, error });
+      return false;
+    }
   }
 
   /** One recovery candidate, held: whether it was restarted. The clock is read now that it is held. */
@@ -1779,7 +2004,7 @@ export class Broker {
     return {
       envId: row.envId,
       secrets,
-      assertion: { issuer: this.issuer, jwksUrl: this.jwksUrl },
+      assertion: this.#assertion(),
       ...(git ? { git } : {}),
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),

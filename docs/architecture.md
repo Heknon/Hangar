@@ -15,10 +15,10 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | Path | Role |
 | --- | --- |
 | `packages/protocol` | Zod schemas for every wire message. No runtime logic beyond `HangarError`. |
-| `packages/core` | JSONC parsing, the four-layer resolver, `specHash`, policy checks, secret resolution. |
+| `packages/core` | JSONC parsing, the four-layer resolver, `specHash`, policy checks, secret resolution, and the control runtime's framing and client. |
 | `packages/provider-kit` | CLI and HTTP transports, provider clients, the conformance suite. |
 | `packages/telemetry` | The one logger, the scrubber that decides what leaves (secrets and personal data), tracing, metrics, and the leak-test fixtures. See [Observability](#observability). |
-| `packages/bundle` | What runs inside an environment: init (`hangar environment boot`), bootstrap, the materializer, `hangar package` and `hangar zone`, runtime manifests, and the bundle build (which compiles the slim CLI into the bundle's one program). |
+| `packages/bundle` | What runs inside an environment: init (`hangar environment boot`), bootstrap, the materializer, the control runtime (`hangar environment control`), `hangar package` and `hangar zone`, runtime manifests, and the bundle build (which compiles the slim CLI into the bundle's one program). |
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
 | `apps/broker` | The Hangar API, accounts, template catalog, user-defined providers, policy, audit log, idle reaper, the gateway, and serving the web console. |
 | `apps/cli` | The one `hangar` binary: the command tree and its registry, `server start` (broker and gateway), `gateway start`, `provider serve <kind>`, `airgap`, and its builds (one executable per platform, and the slim one the bundle ships). See [The CLI](#the-cli). |
@@ -237,6 +237,148 @@ old tokens never revive). A response without the header came from the app.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
 
+## The control runtime
+
+`hangar shell`, `hangar run` and `hangar ssh` work on every provider through one runtime that every
+environment has: `control` ([`packages/bundle/src/control`](../packages/bundle/src/control)), port 7022.
+The broker adds it to the runtimes of every create (the environment's record keeps what was asked for),
+so each provider publishes its port like any other runtime's and the gateway proxies it: no provider
+change. Bootstrap starts it first, as `remoteUser` (never root, so it works under OpenShift's restricted
+SCC and with an assigned uid that has no passwd entry), whatever else was requested. `:connect` leaves it
+out unless asked for it by name (`{ "runtime": "control" }`).
+
+**Who may connect.** The port takes only connections that carry the gateway's assertion
+(`X-Hangar-Assertion`, which the gateway sets after verifying the client's token): an ES256 JWT the broker
+signed, issued by it, for this envId and for runtime `control`. The broker hands environments its public
+keys with the assertion settings (`assertion.keys`, then `HANGAR_ASSERTION_KEYS`), so the runtime verifies
+without reaching the broker; a key it does not have is looked up at the JWKS URL. A token may be scoped by
+its `control` claim: `run` opens only runs (the broker's `:run` route mints these), `context` only sets the
+name (the broker's rename push); without it, run, shell and tcp; any other value is refused, as is a token
+without `exp`. Anything else on the port gets 401, and the runtime's log says so without the token. A
+process inside the environment that reaches the port gets no more than a token holder would: it runs as the
+same user, so it could start that shell itself.
+
+**Sharing an environment shares its account.** Everyone with the `user` or `admin` role on an environment
+runs as its one Linux user. A session id reattaches only for the `sub` that opened it, but that is all:
+any of them can read and write another's shell through `/proc` and the PTY, kill its processes, and read
+everything on the disk, the owner's secrets included. Share an environment only with people you would give
+your login on it to. (next.md section 17 records the question of shares without the control runtime.)
+
+**Protocol.** One WebSocket per session. The first message is a text frame with a JSON `ControlOpen`
+(`@hangar/protocol`), so nothing the user runs is in a URL:
+
+| `type` | Fields | Opens |
+| --- | --- | --- |
+| `run` | `argv`, `cwd?` (relative to the workspace), `env?`, `tty: false`, `timeout?` (s) | one command in its own session and process group |
+| `shell` | `tty: true`, `cols`, `rows`, `session?`, `offset?` | a login shell on a PTY, or the one `session` names |
+| `tcp` | `port` | a byte stream to `127.0.0.1:<port>` (never 7022 itself) |
+| `context` | `name`, `version?` | writes `/run/hangar/control/name` unless it has a later `version`, then exits (broker only) |
+
+Every later message is a binary frame: one byte of channel, then the payload.
+
+| Byte | Channel | Way | Payload |
+| --- | --- | --- | --- |
+| 0 | control | to client | JSON: `{ type: "opened", session?, offset?, truncated?, reattachSeconds? }`, `{ type: "error", code, message }`, or `{ type: "dropped", from, offset }` (a shell's client fell behind the ring buffer: that output is gone) |
+| 1 | stdin | to runtime | bytes for the process, the terminal or the port; empty closes stdin (a tcp half-close) |
+| 2 | stdout | to client | the process's stdout, the terminal's output, or bytes from the port |
+| 3 | stderr | to client | the process's stderr (run only; a terminal has one stream) |
+| 4 | resize | to runtime | cols, rows: two big-endian uint16 |
+| 5 | signal | to runtime | a name: `INT`, `TERM`, `HUP`, `KILL`, `QUIT`, `TSTP`, `CONT`, `WINCH`, `USR1`, `USR2`; to the process group |
+| 6 | exit | to client, last | JSON `{ code, signal?, timedOut? }` (a signal as 128 + n); the runtime then closes |
+
+A refusal is an `error` message and a close (4003 for a token that may not open it, 4008 for a limit, 4001
+for a shell another client took over). **run** ends with the command, its exit code last; a client that goes
+away hangs it up (SIGHUP to the group, SIGKILL 5 s later), and a `timeout` sends SIGTERM, then SIGKILL 5 s
+later, and says `timedOut`. **shell** starts the user's login shell (`$SHELL`, else its passwd entry, else
+bash or sh) through `setsid -c`, since Bun's terminal does not make the PTY the controlling terminal (without
+`setsid` in the image the shell has no job control, and the runtime's log says so). Its output goes through
+a 256 KiB ring buffer addressed by byte offset: `opened` says the offset the stream continues from, the client
+counts what it receives, and reattaching with `session` and that `offset` within 10 minutes gets the rest and
+the same shell (`truncated` when part of it has left the buffer); a shell nobody comes back to is hung up. A
+shell that ends while away keeps its exit for the reattach. **tcp** ends when either side closes.
+
+**Limits.** At most 16 shells (attached or waiting), 32 runs, 64 tcp channels and 32 connections that have not
+opened anything yet (which get 10 s), and of those at most 8 shells, 16 runs and 32 tcp channels per user;
+frames up to 1 MiB; output queued for a slow client pauses its source past 1 MiB. A shell's output cannot be
+paused (Bun's terminal has no way to), so it lives only in the ring buffer, and a client that falls further
+behind is sent `dropped`, which `hangar shell` shows. Input a process or port does not read closes the session
+past 8 MiB. A shell's terminal does not say how much input it holds and a WebSocket server cannot stop
+reading, so a shell's bound is 64 MiB of input it answered with no output at all (not even the echo; the
+terminal's beep at a full line does not count), counted for the shell across every client and reattach: past
+it the client is let go and the shell stays, and `hangar shell` says the input since was not delivered and
+reattaches; past it a second time without output in between, the shell is ended with a line saying so. When
+the terminal has ISIG on, its interrupt and suspend keys (read from its settings, Ctrl-C and Ctrl-Z by
+default) never count, and behind a backlog they go at once to the terminal's foreground process group as
+SIGINT and SIGTSTP, as the terminal would; with ISIG off (a raw-mode program) they are bytes like any other.
+The runtime signals only a shell that has not exited, whose process still leads the session it started
+(`/proc/<pid>/stat`), and a foreground group in that session, so a reused pid is never signalled (Bun has no
+pidfd to hold). So no client can make the runtime hold more than a bounded amount per session (64 MiB for a
+shell, a few MiB otherwise).
+
+**Activity.** While a command runs, a shell has a client or a tcp channel moved bytes in the last minute, the
+runtime touches `HANGAR_ACTIVITY_FILE` every 30 s (and when a session opens), so the busy signal keeps the
+idle reaper away even when no bytes cross the gateway; the gateway also counts the bytes it carries as client
+traffic.
+
+**The broker's `:run`.** `POST /v1/environments/{id}:run` with `{ argv, cwd?, env?, timeout? }` is
+authenticated, resolved and authorized like every environment route, then the broker dials the gateway with a
+`run`-scoped token: the response is `application/x-ndjson`, one `RunEvent` per line (`{ channel: "stdout" |
+"stderr", data: <base64> }`, then `{ channel: "exit", code, … }`), with stdin closed. Upgraded to a
+WebSocket, the same route joins the client to the control runtime through the gateway, so it can send stdin
+and signals; it still may only run. A failure before the command starts is an ordinary error response
+(a paused environment names `hangar resume`; one created before it had a control runtime names how to
+recreate it). The streamed output goes no faster than the caller reads it: the broker reads the control
+runtime with a WebSocket it can pause, pauses while the response is full, and resumes on drain, so TCP
+backpressure reaches the runtime and the command; past 8 MiB queued anyway it hangs the command up and ends
+with an error line. The broker dials the gateway at `gatewayInternalUrl` when set (path form), else at
+`gatewayUrl`: with host routing a broker often cannot resolve `<envId>--control.<suffix>`. A run that never
+connected is put down to what the broker reached: an answer marked `X-Hangar-Gateway` is the gateway's
+(`upstream-unavailable`: the control runtime did not answer; `token-rejected`: the gateway's keys are not the
+broker's), one marked `X-Hangar-Control` the runtime's (`assertion-rejected`: the keys it was started with do
+not hold the broker's current one; `busy`), and anything else, an unmarked answer from an ingress in front of
+the gateway, a refused or reset connection or a TLS failure, is "could not reach the gateway" with the
+`gatewayInternalUrl` hint. A key mismatch is the instance's: a 503 naming the keys, never a 401 that would send
+the CLI to sign in again. Its log line for a run that ended without an exit carries the code only.
+
+**Telemetry.** Nothing a session carries is telemetry: not the command, its directory or variables, what is
+typed, the output, the bytes of a tcp channel, nor a shell's session id. The runtime's own log names only its
+refusals; the broker's `:run` scopes the command's words as the request's personal data, so an error that
+repeats one (a refused directory) is scrubbed; the gateway sees only frames. The leak test drives all of it
+(run, a refused run, the WebSocket, a shell and a tcp channel through the gateway process).
+
+**ssh.** `hangar ssh <env> --stdio` is an OpenSSH `ProxyCommand` over the tcp channel to port 2222, the sshd
+runtime's (`--port` for another). `hangar ssh setup <env>` installs the user's public key in
+`~/.ssh/authorized_keys` inside, through a run that also says which user to log in as, and writes a `Host
+hangar-<name>` block (`hangar-<owner>-<name>` for someone else's environment) first in `~/.ssh/config`, keyed
+by envId so it replaces its own earlier one (a rename too), with that ProxyCommand, a `HostKeyAlias` of the
+envId and its own known-hosts file; a block an earlier version keyed by name, for the same envId, goes too.
+`--server` is still taken as the old name of `--instance` (with a line on stderr), so a block that used it
+keeps working until setup rewrites it. `hangar ssh <env>` uses a provider's own ssh address when this machine
+reaches it (the ssh provider's certificate endpoint), else the same tunnel. An ssh address is used on the
+caller's machine, and its `proxyCommand` is a command run there and its `jump` a host logged in through: the
+broker hands one that has either only to the operator's providers' callers or to the owner of the user
+provider it came from; anyone else it is shared with gets a note in `:connect`'s `notes` instead, which
+`hangar ssh` prints and the console's Connect dialog shows, and the tunnel. sshd looks the user up in passwd, so an assigned uid without an entry can
+use shell, run and tcp, but not ssh.
+
+**Renames.** A rename is pushed into a running environment at once (a `context` session): commands and login
+shells started after it see the new `HANGAR_ENV_NAME` (the profile reads `/run/hangar/control/name`). The
+broker pushes the name the row has after its rename with the row's `rename_version`, which the rename's own
+update sets to `greatest(rename_version + 1, now in microseconds)`: it only grows, across broker restarts,
+replicas and clocks set back, and stays near the clock so a database restored to an older state still pushes
+forward. The runtime ignores a push older than the last, so renames close together end on the last name. One
+that is not running, or does not answer in 5 s, gets it at its next start as before.
+
+**Older environments.** One created before every environment had a control runtime has no endpoint for it
+where the provider publishes only the ports it was created with (docker, ssh); a pause and resume does not
+change that, and a new create (archiving and resuming, or a new environment) does. On kubernetes, endpoints
+come from the bootstrap report, so a pod started with a bundle that has the runtime offers it. Warm pools
+are not affected: a pool's shape hash is taken from the spec and the provider's config, not the runtimes.
+
+**ssh's user name.** The user `hangar ssh` logs in as comes from inside the environment, so it must be a
+POSIX user name (or nothing is written and ssh does not run); ssh gets it as `-l <user>` with `--` before the
+host, and the envId and name from the broker and a provider's direct address are checked the same way.
+
 ## Lifecycle, problems and recovery
 
 `lifecycle.idleTimeout` pauses an environment and `lifecycle.ttl` deletes it and its disk; both run
@@ -347,6 +489,22 @@ reaper leaves an environment alone mid-recovery, and an environment the user pau
 recovered. Recovery lives in the broker rather than in providers because only the broker knows intent. A restart
 is a provider `pause` then `resume`; the kubernetes provider's `resume` waits for the old pod to be gone
 before creating the new one, so the new pod mounts the disk alone and reads fresh inputs.
+
+**Drift.** A holder that lost its lease after its provider acted (a resume that ran while the row still says
+paused) leaves a lease that ran out instead of being released. Each recovery pass looks at environments meant to
+be paused with such a lease (a released one clears `lease_until`, so the list is short), and pauses again, at the
+level recorded, any whose provider reports it active (reaper action `repause`, audited `recover.repause`).
+A check marks the environment (`drift_check_at`, migration 16) before it acts and clears the mark only when the
+provider says it does not run it or the pause went through; a failed status or pause leaves it a candidate,
+looked at again after a backoff that doubles from 15 s to 10 minutes. Archives are left alone.
+
+**Gone.** An environment is deleted by observation only when its provider says not_found: one a provider's list
+leaves out (the ssh provider's list skips a host that does not answer) is asked about with its own status, and
+keeps its last known state when that fails. A list gives those checks one 3 s budget, 16 at a time; one that
+fails, times out or is not reached is not asked again by a list for a minute (a GET of it asks at once), and the
+list logs one warning with the count. Lists that come at the same time share each environment's status call,
+and a call is given up at its budget (a CLI provider is killed, an HTTP request aborted). Seen gone, it loses its environment credential in the same update,
+as a delete does.
 
 ## The kubernetes provider
 
@@ -937,7 +1095,8 @@ It includes a create whose resolved secret the provider repeats, a recovery rest
 repeating the environment's record, a sign-in backend and a database whose errors repeat their inputs, and
 4xx and 5xx answers carrying names from the path. Removing any one of the scoped protections (a request's
 path names, an environment's owner and labels, a call's resolved secrets, a provider's request secrets, a
-sign-in password) makes it fail.
+sign-in password) makes it fail. The broker signs with a fixed key there, checked to hold none of the names
+the test looks for: random key material in every token and JWKS held a three-letter name now and then.
 
 **Traces** are OpenTelemetry spans, exported over OTLP/HTTP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set;
 otherwise the SDK is not even loaded and spans cost nothing. W3C context is always propagated, so a caller's

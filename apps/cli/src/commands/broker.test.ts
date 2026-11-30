@@ -278,7 +278,7 @@ describe("environments", () => {
     );
     expect(created.code).toBe(0);
     expect(created.err).toBe("creating my-app on docker: pending\ncreating my-app on docker: provisioning (image)\ncreating my-app on docker: bootstrapping (runtimes)\ncreating my-app on docker: ready\n");
-    expect(created.out).toBe("my-app is ready on docker (4 CPUs, 8gb memory, 20gb disk)\nnext: hangar open my-app\n");
+    expect(created.out).toBe("my-app is ready on docker (4 CPUs, 8gb memory, 20gb disk)\nnext: hangar shell my-app\n");
     const body = broker.requests.find((r) => r.method === "POST" && r.path === "/v1/environments")!.body;
     expect(body).toMatchObject({
       name: "my-app",
@@ -342,7 +342,7 @@ describe("environments", () => {
     const status = await cli(["status", "my-app"], { env });
     expect(status.out).toMatch(/^name\s+my-app\nenvId\s+env-1\nstate\s+ready\n/);
     expect(status.out).toMatch(/size\s+2 CPUs, 4gb memory\n/);
-    expect(status.out).toMatch(/runtimes\s+t3-server\n[\s\S]*next: hangar open my-app\n$/);
+    expect(status.out).toMatch(/runtimes\s+t3-server\n[\s\S]*next: hangar shell my-app\n$/);
 
     const paused = await cli(["pause", "my-app", "--level", "park"], { env });
     expect(paused.out).toBe("my-app paused (Park) · disk kept · billed for storage\nnext: hangar resume my-app\n");
@@ -350,7 +350,7 @@ describe("environments", () => {
     expect(await cli(["pause", "my-app", "--level", "nap"], { env })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: --level is one of suspend, stop, park, archive\n/) });
     expect((await cli(["status", "my-app"], { env })).out).toMatch(/paused\s+Park since .* \(disk kept, billed for storage\)\n[\s\S]*next: hangar resume my-app\n$/);
     const resumed = await cli(["resume", "my-app"], { env });
-    expect(resumed.out).toBe("my-app is running again, same files\nnext: hangar open my-app\n");
+    expect(resumed.out).toBe("my-app is running again, same files\nnext: hangar shell my-app\n");
 
     expect((await cli(["rename", "my-app", "my-api"], { env })).out).toBe("my-app is now my-api\nnext: hangar status my-api\n");
     expect(broker.requests.find((r) => r.method === "PATCH")?.body).toEqual({ name: "my-api" });
@@ -391,7 +391,7 @@ describe("environments", () => {
     }
     const back = await cli(["resume", "my-app"], { env });
     // Its runtimes are not web ones (the fake resumes it with none): status, not open.
-    expect(back.out).toBe("my-app is running again, restored from its snapshot\nnext: hangar status my-app\n");
+    expect(back.out).toBe("my-app is running again, restored from its snapshot\nnext: hangar shell my-app\n");
 
     await cli(["new", "other"], { env });
     const yes = await cli(["delete", "other", "-y", "--keep-disk", "--json"], { env });
@@ -451,6 +451,10 @@ describe("--json", () => {
     init: "writes into a repository; below",
     "environment boot": "the container's entrypoint",
     "environment echo": "the test runtime",
+    "environment control": "the control runtime, started by the environment",
+    run: "commands/work.test.ts runs it with --json against a real control runtime",
+    shell: "a terminal session: --json is a usage error (commands/work.test.ts)",
+    ssh: "a session; ssh setup --json in commands/work.test.ts",
   };
 
   it("prints only JSON on stdout for every command, the API's object or a small result", async () => {
@@ -567,10 +571,10 @@ describe("--json", () => {
 });
 
 describe("next steps, names and suggestions", () => {
-  it("suggests open only for a web runtime, refuses a bad name, and names the next step for a taken one", async () => {
+  it("names hangar shell as the next step, refuses a bad name, and names the next step for a taken one", async () => {
     const { env } = await loggedIn();
-    expect((await cli(["new", "plain"], { env })).out).toBe("plain is ready on docker (2 CPUs, 4gb memory)\nnext: hangar status plain\n");
-    expect((await cli(["new", "web", "--runtime", "t3-server"], { env })).out).toMatch(/next: hangar open web\n$/);
+    expect((await cli(["new", "plain"], { env })).out).toBe("plain is ready on docker (2 CPUs, 4gb memory)\nnext: hangar shell plain\n");
+    expect((await cli(["new", "web", "--runtime", "t3-server"], { env })).out).toMatch(/next: hangar shell web\n$/);
     expect(await cli(["new", "Bad_Name"], { env })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: Bad_Name is not a name: a name is 1 to 39 lowercase letters/) });
     expect(await cli(["new", "plain"], { env })).toMatchObject({ code: 1, err: "error conflict: you already have an environment named plain (at name)\nnext: another name, or hangar status plain to see the one you have\n" });
     // rename asks for what is missing at a terminal.

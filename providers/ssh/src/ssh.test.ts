@@ -22,7 +22,7 @@ interface FakeContainer {
 /** Enough of a docker CLI per host to drive the provider; `down` makes the host unreachable. */
 function fakeHost(name: string) {
   const containers = new Map<string, FakeContainer>();
-  const state = { down: false, calls: [] as string[][], arch: "x86_64" };
+  const state = { down: false, calls: [] as string[][], arch: "x86_64", daemonDown: false, inspectsBeforeDown: Infinity };
   const runner: Runner = async (argv) => {
     if (state.down) throw new HangarError("backend_unavailable", `host ${name} is unreachable`);
     state.calls.push(argv);
@@ -64,6 +64,7 @@ function fakeHost(name: string) {
         return ok(match.map((c) => c.name).join("\n"));
       }
       case "inspect": {
+        if (state.daemonDown || state.inspectsBeforeDown-- <= 0) return { code: 1, stdout: "", stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" };
         const found = rest.filter((n) => containers.has(n)).map((n): Inspect => {
           const c = containers.get(n)!;
           return {
@@ -248,6 +249,20 @@ describe("ssh provider over fake hosts", () => {
     await expect(client.call("status", { envId: b.envId })).rejects.toMatchObject({ code: "backend_unavailable", retryable: true });
     await expect(client.call("create", create())).rejects.toMatchObject({ code: "backend_unavailable" });
     expect((await client.call("status", { envId: a.envId })).state).toBe("ready");
+  });
+
+  it("says not_found only when Docker says no such container, never for a daemon that did not answer", async () => {
+    const { fakes, client } = setup([{}]);
+    const a = await client.call("create", create());
+    fakes.get("h0")!.state.daemonDown = true;
+    await expect(client.call("status", { envId: a.envId })).rejects.toMatchObject({ code: "backend_unavailable" });
+    fakes.get("h0")!.state.daemonDown = false;
+    fakes.get("h0")!.containers.clear();
+    await expect(client.call("status", { envId: a.envId })).rejects.toMatchObject({ code: "not_found" });
+    // The ssh layer's own inspect (connect reads the container's labels after Docker's connect did).
+    const b = await client.call("create", create());
+    fakes.get("h0")!.state.inspectsBeforeDown = 1;
+    await expect(client.call("connect", { envId: b.envId })).rejects.toMatchObject({ code: "backend_unavailable" });
   });
 
   describe("with an ssh user CA", () => {

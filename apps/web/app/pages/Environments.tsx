@@ -1017,8 +1017,18 @@ export function Progress({ env }: { env: Environment }) {
   );
 }
 
-function ConnectDialog({ envId, onClose }: { envId: string | undefined; onClose: () => void }) {
+export function ConnectDialog({ envId, onClose }: { envId: string | undefined; onClose: () => void }) {
   const result = useResource(() => (envId ? api.environments.connect(envId) : Promise.resolve(undefined)), [envId]);
+  // What the broker left out and why (an address only the owner may use, say), shown as it wrote it.
+  const notes = result.data?.notes?.length ? (
+    <Callout tone="info" title="Left out">
+      <ul className="connect-notes">
+        {result.data.notes.map((note) => (
+          <li key={note}>{note}</li>
+        ))}
+      </ul>
+    </Callout>
+  ) : null;
   return (
     <Dialog open={!!envId} onClose={onClose} title="Connect" description={envId ? <span className="mono">{envId}</span> : undefined} size="lg">
       {result.error !== undefined ? (
@@ -1026,14 +1036,18 @@ function ConnectDialog({ envId, onClose }: { envId: string | undefined; onClose:
       ) : !result.data ? (
         <Loading label="Minting connection tokens" />
       ) : result.data.endpoints.length === 0 ? (
-        <Callout tone="info" title="Nothing to connect to">
-          This environment runs no runtime that accepts connections. Create it with a runtime such as <code>t3-server</code> or <code>sshd</code>.
-        </Callout>
+        <div className="stack">
+          <Callout tone="info" title="Nothing to connect to">
+            This environment runs no runtime that accepts connections. Create it with a runtime such as <code>t3-server</code> or <code>sshd</code>.
+          </Callout>
+          {notes}
+        </div>
       ) : (
         <div className="stack">
           {result.data.endpoints.map((endpoint, i) => (
             <EndpointCard key={`${endpoint.runtime}-${i}`} endpoint={endpoint} />
           ))}
+          {notes}
           <p className="muted small">Tokens are short-lived and scoped to this environment. Connect again for fresh ones.</p>
         </div>
       )}

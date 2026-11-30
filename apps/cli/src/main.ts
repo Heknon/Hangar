@@ -18,9 +18,12 @@ function parseGlobals(argv: string[], ctx: Ctx): { rest: string[]; help: boolean
   for (; i < argv.length; i++) {
     const arg = argv[i]!;
     const [flag, inline] = arg.startsWith("--") && arg.includes("=") ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg, undefined];
-    if (flag === "--instance") {
+    if (flag === "--instance" || flag === "--server") {
       const value = inline ?? argv[++i];
-      if (value === undefined) throw new UsageError("--instance needs a name", GLOBAL_USAGE);
+      if (value === undefined) throw new UsageError(`${flag} needs a name`, GLOBAL_USAGE);
+      // The old name, which Host blocks hangar ssh setup wrote before keep running as their ProxyCommand. The note
+      // goes to stderr: ssh reads the ProxyCommand's stdout.
+      if (flag === "--server") ctx.err("hangar: --server is now --instance; hangar ssh setup <env> rewrites a Host block that uses it\n");
       ctx.instance = value;
     } else if (flag === "-h" || flag === "--help") help = true;
     else if (flag === "--version") return { rest: [], help: false, version: true };

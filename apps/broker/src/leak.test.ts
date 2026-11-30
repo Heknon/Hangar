@@ -1,17 +1,21 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import WebSocket from "ws";
-import { HangarError } from "@hangar/protocol";
+import { HangarError, type ControlOpenInput } from "@hangar/protocol";
+import { openControl } from "@hangar/core";
+import { assertionVerifier, startControl, type ControlServer } from "../../../packages/bundle/src/control/server.ts";
 import { forgetSecrets, pseudonym, setTelemetryKey } from "@hangar/telemetry";
 import { capturingLogger, LEAK_PERSONAL, LEAK_SECRETS, leakReport, memoryTracing, otlpCollector, type MemoryTracing } from "@hangar/telemetry/testing";
 import type { KubeObject } from "@hangar/provider-kubernetes";
 import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
 import type { Db } from "./broker/db.ts";
+import { loadEncryptionKey, secretBox } from "./broker/secretbox.ts";
+import { Store } from "./broker/store.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates } from "./testkit.ts";
 
@@ -27,6 +31,19 @@ import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates 
  * (as written, in another case, URL-encoded, JSON-escaped, or in part); no secret may come out of an
  * API response. Later phases add their paths here.
  */
+
+/**
+ * The broker's signing key, fixed: its JWK is in every JWKS response and token, and a fresh one each run held a
+ * three-letter fixture name now and then (about one run in eighty). The test checks it holds none.
+ */
+const SIGNING_KEY = {
+  crv: "P-256",
+  d: "YhwriHVTYkArlkNzEeXahOVLVFKZxEO-eTJJVi0W0l4",
+  kty: "EC",
+  x: "_XMYVVSyqjGhuKatab-F1mCmO138_nPCXWpBNzcCD0A",
+  y: "7WGUSc0b92xQoYlNvJTzDZAmxaXw_UBQLgubMbe-OgU",
+  kid: "wM1MRFkY31QxdIWxkhUZbda7Oy3JI_F7Cp8VEfI4F3o",
+};
 
 const TOKEN = LEAK_SECRETS.bearer;
 const { email, displayName, username, ldapDn, ipv4, ipv6, repoUrl, environmentName, homePath, userAgent } = LEAK_PERSONAL;
@@ -59,6 +76,21 @@ const NAMES = {
   shortPath: "kvy",
   /** A user's own provider, which repeats its name in its errors about an environment it runs. */
   userProvider: "spare-cluster-own",
+  /** The control runtime: an environment, then what people run, type and send through it, none of it telemetry. */
+  controlEnv: "pebble-console",
+  argvWord: "zephyr-argv-word",
+  envValue: "nimbus-variable-value",
+  runCwd: "zephyr-quantum-dir",
+  socketWord: "lynx-socket-word",
+  shellWord: "kestrel-shell-word",
+  tcpWord: "osprey-tcp-bytes",
+  rvLongTail: "rvtail-quokka-private",
+  rvQuoteCwd: "rvquote-ibis-private",
+  rvUniCwd: "rvuni-zéphyr-ünï",
+  rvRenamed: "rv-walrus-renamed",
+  rvShortCwd: "rvq",
+  /** A paused environment its provider runs anyway: recovery's repair fails, with no request in flight. */
+  drifted: "quartz-drift-pond",
   /** An environment asked for on hangar server start --local. */
   local: "quiet-larch-local",
   /** A private image: its organisation and its name, at a registry policy allows. */
@@ -71,6 +103,8 @@ const NAMES = {
   digest: "c".repeat(64),
 } as const;
 const generated: Record<string, string> = {};
+/** Ids the control runtime gave (a shell's session): never telemetry. */
+const controlIds: Record<string, string> = {};
 /** Requests come from this address, on the socket itself (nothing reads X-Forwarded-For): it must never appear. */
 const CLIENT_IP = "127.0.0.77";
 const ROOT = join(import.meta.dirname, "..", "..", "..");
@@ -82,6 +116,9 @@ const statusFailed = join(dir, "status-failed");
 const failStart = join(dir, "fail-start");
 const failCreate = join(dir, "fail-create");
 const failPause = join(dir, "fail-pause");
+const controlUrl = join(dir, "control-url");
+/** The gateway's port, known before the broker starts: the broker dials it for `:run`. */
+let gatewayPort = 0;
 const brokerLogger = capturingLogger("hangar-broker");
 const gatewayLines: string[] = [];
 const responses: Record<string, string> = {};
@@ -95,6 +132,9 @@ const localLines: string[] = [];
 let localToken = "";
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 let gatewayUrl = "";
+let control: ControlServer | undefined;
+/** The control runtime's own log: it stays inside the environment, and still says nothing of what people run. */
+const controlLines: string[] = [];
 let metricsText = "";
 /** A user's own cluster, whose namespace and service account are names the user chose, and which fails every namespaced call with a 500 naming them. */
 let kube: FakeKubeApi;
@@ -195,6 +235,7 @@ function leakyDb(db: Db): Db {
 function start(db: Db) {
   return startBroker(
     testConfig(join(dir, "data"), {
+      gatewayUrl: `http://127.0.0.1:${gatewayPort}`,
       auth: { tokens: { [TOKEN]: { user: username, name: displayName } } },
       telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
       userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] } } },
@@ -211,6 +252,7 @@ function start(db: Db) {
             LEAK_FAIL_START: failStart,
             LEAK_FAIL_CREATE: failCreate,
             LEAK_FAIL_PAUSE: failPause,
+            LEAK_CONTROL_URL: controlUrl,
             OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
           },
         },
@@ -245,8 +287,12 @@ beforeAll(async () => {
   setTelemetryKey(Buffer.alloc(32, 9));
   tracing = memoryTracing("hangar-broker");
   collector = await otlpCollector();
+  gatewayPort = await freePort();
   await userCluster();
   const db = testDb();
+  // The fixed signing key, stored before the broker looks for one.
+  mkdirSync(join(dir, "data"), { recursive: true, mode: 0o700 });
+  await (await Store.open(db, secretBox(loadEncryptionKey(undefined, join(dir, "data"))))).signingKey(async () => JSON.stringify(SIGNING_KEY));
   // The first broker leaves the database open for the restart.
   broker = await start({ ...db, close: async () => {} });
 
@@ -366,6 +412,14 @@ beforeAll(async () => {
   rmSync(statusFailed);
   rmSync(failStart);
 
+  // Drift: wanted paused, its last lease lost, its provider running it; the repair's pause fails repeating the
+  // record (its name, owner, labels), in a background pass with no request in flight.
+  const drifted = idOf(await call("create-drifted", "POST", "/v1/environments", { template: "default", name: NAMES.drifted, labels: { task: NAMES.label } }));
+  await db.query("update environments set desired_state = 'paused', lease_token = 'lost', lease_until = now() - interval '1 minute' where env_id = $1", [drifted]);
+  writeFileSync(failPause, "");
+  await broker.broker.recover();
+  rmSync(failPause);
+
   // A restart: nothing the first process learnt carries over, and the second must be as clean.
   await broker.close();
   forgetSecrets();
@@ -391,13 +445,60 @@ beforeAll(async () => {
   metricsText = await (await fetch(`${broker.metricsUrl}/metrics`)).text();
 
   // The gateway, as its own process: a token in the query (it becomes a cookie), a rejected one, an upgrade to a runtime that is down.
-  const port = await freePort();
+  const port = gatewayPort;
   const config = join(dir, "gateway.yaml");
   writeFileSync(config, JSON.stringify({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } }));
   gateway = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "gateway", "start", "--config", config], { env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url }, stdio: ["ignore", "ignore", "pipe"] });
   gateway.stderr!.on("data", (chunk: Buffer) => gatewayLines.push(...String(chunk).split("\n").filter(Boolean)));
   gatewayUrl = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100 && !(await fetch(`${gatewayUrl}/healthz`).then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+
+  // The control runtime (the bundle's, in this process), behind the gateway process: what people run, type and
+  // send carries personal data, and none of it, nor a shell's session id, is telemetry.
+  const controlEnv = idOf(await call("create-control", "POST", "/v1/environments", { template: "default", name: NAMES.controlEnv }));
+  control = startControl({
+    port: 0,
+    hostname: "127.0.0.1",
+    verify: assertionVerifier({ issuer: "https://hangar.test", audience: controlEnv, keys: broker.broker.signer.jwks.keys }),
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir },
+    cwd: dir,
+    shell: "/bin/sh",
+    log: (line) => controlLines.push(line),
+  });
+  writeFileSync(controlUrl, `http://127.0.0.1:${control.port}`);
+  const said = `${NAMES.argvWord} ${email} ${displayName} ${repoUrl}`;
+  await call("run", "POST", path(controlEnv, ":run"), { argv: ["sh", "-c", `echo ${said} "$LEAK_VALUE"; ls ${homePath}; exit 3`], env: { LEAK_VALUE: NAMES.envValue } });
+  // Refused by the control runtime, repeating the directory asked for: logged, with only this request's scope to keep it out.
+  await call("run-bad-cwd", "POST", path(controlEnv, ":run"), { argv: ["true", NAMES.argvWord], cwd: NAMES.runCwd });
+  await call("rv-long-cwd", "POST", path(controlEnv, ":run"), { argv: ["true"], cwd: `/${"a".repeat(260)}/${NAMES.rvLongTail}` });
+  await call("rv-quote-cwd", "POST", path(controlEnv, ":run"), { argv: ["true"], cwd: `/q"${NAMES.rvQuoteCwd}\\x` });
+  await call("rv-uni-cwd", "POST", path(controlEnv, ":run"), { argv: ["true"], cwd: `/u/${NAMES.rvUniCwd}` });
+  await call("rv-short-cwd", "POST", path(controlEnv, ":run"), { argv: ["true"], cwd: NAMES.rvShortCwd });
+  await call("rv-rename-live", "PATCH", path(controlEnv), { name: NAMES.rvRenamed });
+  await call("connect-control", "POST", path(controlEnv, ":connect"), { runtime: "control" });
+  const endpoint = (JSON.parse(responses["connect-control"]!.slice(responses["connect-control"]!.indexOf("{\"endpoints\""))) as { endpoints: { url: string; token: string }[] }).endpoints[0]!;
+  const session = (open: ControlOpenInput, write: string, viaBroker = false) =>
+    new Promise<{ output: string; session?: string | undefined; code?: number | undefined }>((resolve) => {
+      const seen: { output: string; session?: string | undefined; code?: number | undefined } = { output: "" };
+      const connection = openControl({
+        url: viaBroker ? `${broker.url}${path(controlEnv, ":run")}` : endpoint.url,
+        ...(viaBroker ? { headers: { authorization: `Bearer ${TOKEN}`, "user-agent": userAgent } } : { token: endpoint.token, headers: { "user-agent": userAgent, "x-forwarded-for": ipv4 } }),
+        open,
+        handlers: { opened: (m) => (seen.session = m.session), stdout: (d) => (seen.output += Buffer.from(d).toString()), exit: (e) => (seen.code = e.code) },
+      });
+      if (write) connection.write(write);
+      if (open.type !== "shell") connection.closeStdin();
+      void connection.closed.then(() => resolve(seen));
+    });
+  const socketRun = await session({ type: "run", argv: ["sh", "-c", `cat; echo ${NAMES.socketWord}`], env: { LEAK_VALUE: displayName } }, `${email}\n`, true);
+  const shell = await session({ type: "shell", cols: 80, rows: 24 }, `echo ${NAMES.shellWord} ${email} ${homePath}; cd ${dir}; exit 0\n`);
+  controlIds.shellSession = shell.session ?? "no-session";
+  const echoServer = createServer((socket) => socket.on("data", (chunk) => socket.end(chunk)));
+  await new Promise<void>((resolve) => echoServer.listen(0, "127.0.0.1", resolve));
+  const tcp = await session({ type: "tcp", port: (echoServer.address() as { port: number }).port }, `${NAMES.tcpWord} ${email} ${ipv4}`);
+  echoServer.close();
+  responses["control-sessions"] = JSON.stringify({ socketRun, shell, tcp });
+
   const jwt = await broker.broker.signer.sign({ envId: "env-leak", user: username, upstream: "ws://127.0.0.1:9/", runtime: "echo" }, new Date(Date.now() + 60_000));
   for (const [name, path] of [
     ["gateway-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`],
@@ -446,6 +547,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await kube?.close();
+  await control?.stop();
   gateway?.kill("SIGKILL");
   local?.kill("SIGKILL");
   await broker?.close();
@@ -499,6 +601,7 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["spec-check"]).toMatch(/^200/);
     expect(brokerLogger.text()).toContain("Archiving an environment is waiting");
     expect(brokerLogger.text()).toContain("Recovery could not restart an environment");
+    expect(brokerLogger.text()).toContain("Recovery could not check a paused environment for drift");
     expect(readFileSync(providerLog, "utf8")).toContain("Start failed");
     expect(responses["after-restart-provider-error"]).toMatch(/^503/);
     expect(responses["create-from-repo"]).toMatch(/^503/);
@@ -511,6 +614,15 @@ describe("leak test: secrets and personal data", () => {
     expect(collector.spans.some((span) => span.service === "hangar-provider-leaky")).toBe(true);
     expect(collector.spans.some((span) => span.service === "hangar-gateway")).toBe(true);
     expect(brokerLogger.text()).toContain(pseudonym(username));
+    // The control runtime: a run streamed and a refused one through the broker, a run over its WebSocket, a shell and a tcp channel through the gateway.
+    expect(responses["run"]).toMatch(/^200 [\s\S]*"channel":"exit","code":3/);
+    expect(responses["run-bad-cwd"]).toMatch(/^400 [\s\S]*does not exist/);
+    expect(brokerLogger.text()).toContain("A run through the control runtime ended without an exit code");
+    const sessions = JSON.parse(responses["control-sessions"]!) as Record<string, { output: string; code?: number; session?: string }>;
+    expect(sessions.socketRun).toMatchObject({ code: 0, output: `${email}\n${NAMES.socketWord}\n` });
+    expect(sessions.shell!.output).toContain(`${NAMES.shellWord} ${email}`);
+    expect(sessions.shell!.session).toMatch(/^[A-Za-z0-9_-]{16,}$/);
+    expect(sessions.tcp!.output).toBe(`${NAMES.tcpWord} ${email} ${ipv4}`);
     if (dockerOk) {
       // The local server ran as the person, with their home in its data path, and answered as them.
       expect(localLines.filter((line) => !line.startsWith("{")).join("\n")).toContain(homePath);
@@ -529,11 +641,17 @@ describe("leak test: secrets and personal data", () => {
       "broker spans": (await tracing.text()),
       "exported spans (provider, gateway)": collector.bodies.map((entry) => entry.body).join("\n"),
       "broker metrics": metricsText,
+      "control runtime log": controlLines.join("\n"),
       // Its JSON lines are telemetry; the lines it prints for the person (the data path) are not.
       "local server logs": localLines.filter((line) => line.startsWith("{")).join("\n"),
     };
-    expect(leakReport(telemetry, responses, { ...NAMES, ...generated, ...(localToken ? { localToken } : {}) })).toEqual({});
+    expect(leakReport(telemetry, responses, { ...NAMES, ...generated, ...controlIds, ...(localToken ? { localToken } : {}) })).toEqual({});
     for (const [name, text] of Object.entries(telemetry)) expect(text, name).not.toContain(CLIENT_IP);
+  });
+
+  it("signs with the fixed key, which holds none of the names it looks for", () => {
+    expect(broker.broker.signer.jwks.keys.map((key) => key.kid)).toEqual([SIGNING_KEY.kid]);
+    expect(leakReport({ "signing key": JSON.stringify(SIGNING_KEY) }, {}, { ...NAMES, ...generated, ...controlIds, ...(localToken ? { localToken } : {}) })).toEqual({});
   });
 
   it("still tells the caller what failed, with the names they chose", () => {
@@ -543,7 +661,8 @@ describe("leak test: secrets and personal data", () => {
   });
 
   it("carries the same pseudonym for the same user and one hash for the client address on one day", () => {
-    const requests = brokerLogger.lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((line) => line.msg === "Request" && line.user_id);
+    // The run WebSocket comes from the test's own socket (WebSocket cannot bind CLIENT_IP), so its line is left out.
+    const requests = brokerLogger.lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((line) => line.msg === "Request" && line.user_id && !(line.method === "GET" && line.route === "/v1/environments/{id}:run"));
     expect(new Set(requests.map((line) => line.user_id))).toEqual(new Set([pseudonym(username)]));
     expect(new Set(requests.map((line) => line.client_ip)).size).toBe(1);
     expect(requests[0]!.client_ip).toMatch(/^[0-9a-f]{16}$/);

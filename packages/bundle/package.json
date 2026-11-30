@@ -9,6 +9,7 @@
     "./zone": "./src/zone-cli.ts",
     "./pkg": "./src/pkg/cli.ts",
     "./echo-server": "./src/echo-server.ts",
+    "./control": "./src/control/main.ts",
     "./image-env": "./src/image-env.ts"
   },
   "scripts": {
@@ -18,6 +19,7 @@
     "@hangar/protocol": "workspace:*",
     "@hangar/telemetry": "workspace:*",
     "@hangar/core": "workspace:*",
+    "jose": "^6.1.0",
     "ws": "^8.18.3",
     "zod": "^4.1.12"
   },

@@ -16,7 +16,7 @@ export const Inputs = z
     secrets: z.record(SecretName, z.string()).default({}),
     git: z.object({ username: z.string().min(1).default("oauth2"), secret: SecretName }).optional(),
     /** How runtimes verify the gateway's X-Hangar-Assertion JWT. */
-    assertion: z.object({ issuer: z.string().min(1), jwksUrl: z.url() }).optional(),
+    assertion: z.object({ issuer: z.string().min(1), jwksUrl: z.url(), keys: z.array(z.record(z.string(), z.unknown())).max(8).optional() }).optional(),
     /** Where the credential agent fetches the owner's forge tokens, with this environment's own credential. */
     hangar: z.object({ url: z.url(), token: z.string().min(1) }).optional(),
     /** The trace this bootstrap continues, and where to send its spans; absent, bootstrap exports nothing. */

@@ -89,7 +89,7 @@ describe("the command tree", () => {
 
   it("says what is not built yet, and exits 1", async () => {
     expect(await cli(["fork", "a", "b"])).toMatchObject({ code: 1, err: "error: hangar fork is not available yet (phase 3: forking an environment)\n" });
-    expect(await cli(["shell"])).toMatchObject({ code: 1, err: "error: hangar shell is not available yet (phase 2b: an interactive shell)\n" });
+    expect(await cli(["logs", "a"])).toMatchObject({ code: 1, err: "error: hangar logs is not available yet (phase 2b: bootstrap and runtime logs)\n" });
     expect((await cli(["share", "add", "--help"])).out).toBe("usage: hangar share add\n\nNot available yet (phase 4: sharing).\n");
   });
 

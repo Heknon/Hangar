@@ -97,8 +97,10 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
   const inspect = async (member: Member, inner: string): Promise<Inspect> => {
     const r = await member.runner(["inspect", "--type", "container", containerName(config.namePrefix, inner)]);
     const [info] = (parseJson(r.stdout) ?? []) as Inspect[];
-    if (r.code !== 0 || !info) throw new HangarError("not_found", `environment ${inner} not found on ${member.host.name}`);
-    return info;
+    // Only Docker saying so is not_found: a host that did not answer (ssh exits 255) or a daemon that failed is not.
+    if (r.code === 0 && info) return info;
+    if (r.code === 0 || /no such (object|container)/i.test(r.stderr)) throw new HangarError("not_found", `environment ${inner} not found on ${member.host.name}`);
+    throw new HangarError("backend_unavailable", `host ${member.host.name} did not answer for environment ${inner}: ${r.stderr.trim().split("\n").at(-1) ?? `exit ${r.code}`}`);
   };
 
   /** The env's sshd port (from its runtime manifest) and host key, read in one exec. */

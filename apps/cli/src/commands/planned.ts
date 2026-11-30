@@ -1,4 +1,7 @@
 import { planned, type Command } from "../registry.ts";
+import { runCommand } from "./run.ts";
+import { shellCommand } from "./shell.ts";
+import { sshCommand } from "./ssh.ts";
 
 /**
  * Section 2 commands whose backend does not exist yet. Each is one line: the phase that builds the backend
@@ -10,10 +13,10 @@ export const plannedCommands: Command[] = [
   planned(["fork"], "Environments", "3", "forking an environment"),
   planned(["move"], "Environments", "4b", "moving an environment to another provider"),
 
-  // Phase 2b replaces these three with the control runtime's commands.
-  planned(["shell"], "Work inside", "2b", "an interactive shell"),
-  planned(["run"], "Work inside", "2b", "running one command"),
-  planned(["ssh"], "Work inside", "2b", "SSH through the gateway"),
+  // The control runtime's commands (phase 2b).
+  shellCommand,
+  runCommand,
+  sshCommand,
 
   planned(["port", "preview"], "Ports", "2b", "preview URLs"),
   planned(["port", "forward"], "Ports", "2b", "port forwarding"),
