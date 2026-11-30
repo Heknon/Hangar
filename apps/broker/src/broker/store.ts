@@ -23,6 +23,8 @@ export interface EnvRow {
   name: string;
   /** Names it had before a rename. */
   formerNames?: string[] | undefined;
+  /** The version of its last rename, for the push into the running environment. */
+  renameVersion?: number | undefined;
   /** False when the create asked not to read the repo's own devcontainer file; a resume asks the same. */
   useRepoConfig?: boolean | undefined;
   providerScope: ProviderScope;
@@ -273,6 +275,7 @@ const envFrom = (r: Raw): EnvRow => ({
   envId: String(r.env_id),
   name: String(r.name),
   formerNames: (r.former_names ?? []) as string[],
+  renameVersion: Number(r.rename_version ?? 0),
   useRepoConfig: r.use_repo_config === undefined || r.use_repo_config === null ? true : Boolean(r.use_repo_config),
   providerScope: r.provider_scope as ProviderScope,
   providerOwner: String(r.provider_owner),
@@ -528,7 +531,14 @@ export class Store {
   /** Renames a live environment; `conflict` when the owner already has one by that name. */
   async rename(envId: string, name: string): Promise<void> {
     await unique(`you already have an environment named ${name}`, () =>
-      this.db.query("update environments set former_names = former_names || to_jsonb(name), name = $2 where env_id = $1 and state <> 'deleted' and name <> $2", [envId, name]),
+      this.db.query(
+        // The rename's version for its push: past the last one, and at least the database's clock in microseconds,
+        // in the same update, so it only ever grows (a broker restarted with an earlier clock included).
+        `update environments set former_names = former_names || to_jsonb(name), name = $2,
+           rename_version = greatest(rename_version + 1, (extract(epoch from clock_timestamp()) * 1000000)::bigint)
+         where env_id = $1 and state <> 'deleted' and name <> $2`,
+        [envId, name],
+      ),
     );
   }
 

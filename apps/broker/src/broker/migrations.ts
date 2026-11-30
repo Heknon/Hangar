@@ -280,6 +280,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 16: a paused environment recovery must look at again for drift (its provider running it anyway), and when:
   // set when a check could not finish, cleared once one did.
   [`alter table environments add column drift_check_at timestamptz`, `alter table environments add column drift_failures integer not null default 0`],
+  // 17: the version a rename is pushed into the running environment with: kept in the row so it only grows,
+  // whatever any broker's clock says.
+  [`alter table environments add column rename_version bigint not null default 0`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

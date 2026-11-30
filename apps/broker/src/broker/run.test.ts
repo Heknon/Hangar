@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -329,6 +329,20 @@ describe("rename, drift and gone environments", () => {
     expect(result.status).toBe(503);
     expect(result.error?.message).toContain("the environment's control runtime did not answer (the gateway said 502)");
     expect(result.error?.message).not.toContain("gatewayInternalUrl");
+  });
+
+  it("still pushes a rename after a broker restarted with an earlier clock", async () => {
+    const envId = await create();
+    await broker.broker.connect(alice, envId, { runtime: "control" });
+    await broker.broker.rename(alice, envId, { name: "clock-ahead" });
+    // The last push came from a broker whose clock ran an hour ahead: the environment holds that version, and
+    // the row does too. This broker's clock (and the database's) is an hour behind it.
+    const ahead = (Date.now() + 3_600_000) * 1000;
+    await db.query("update environments set rename_version = $2 where env_id = $1", [envId, ahead]);
+    writeFileSync(join(dir, envId, "version"), `${ahead}\n`);
+    await broker.broker.rename(alice, envId, { name: "clock-behind" });
+    expect(readFileSync(join(dir, envId, "name"), "utf8")).toBe("clock-behind\n");
+    expect(Number(readFileSync(join(dir, envId, "version"), "utf8"))).toBe(ahead + 1);
   });
 
   it("names the next step for a paused environment", async () => {
