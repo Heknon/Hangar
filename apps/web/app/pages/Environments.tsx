@@ -1128,7 +1128,7 @@ function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
         <header className="endpoint-head">
           <div>
             <strong>{endpoint.runtime}</strong>
-            <span className="endpoint-kind">WebSocket</span>
+            <span className="endpoint-kind">server</span>
           </div>
           <a className="btn btn-primary btn-sm" href={openUrl} target="_blank" rel="noreferrer noopener">
             Open <Icon name="external" size={14} />
@@ -1164,7 +1164,7 @@ function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
       <header className="endpoint-head">
         <div>
           <strong>{endpoint.runtime}</strong>
-          <span className="endpoint-kind">SSH</span>
+          <span className="endpoint-kind">SSH server</span>
         </div>
       </header>
       <CodeBlock code={command} label="Copy command" />
