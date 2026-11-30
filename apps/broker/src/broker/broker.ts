@@ -927,6 +927,8 @@ export class Broker {
         if ("error" in result) {
           failed++;
           lastError = result.error;
+          // Marked now, not only when the call gives up a moment later: a list right after this one does not ask again.
+          this.#goneUnknownUntil.set(row.envId, this.#now() + GONE_RETRY_MS);
         } else out.set(row.envId, result);
       }
     };
@@ -947,6 +949,8 @@ export class Broker {
   #goneCheck(client: Awaited<ReturnType<Providers["forEnv"]>>, envId: string): Promise<GoneCheck> {
     const running = this.#goneInFlight.get(envId);
     if (running) return running;
+    // One that failed since this list looked: a list never waits on the same blip twice.
+    if ((this.#goneUnknownUntil.get(envId) ?? 0) > this.#now()) return Promise.resolve({ error: new HangarError("backend_unavailable", "status failed a moment ago") });
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), GONE_TIMEOUT_MS);
     // Settled at the budget even by a client that cannot stop its call, so the shared entry never outlives it.
