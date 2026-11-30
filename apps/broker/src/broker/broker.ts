@@ -345,7 +345,9 @@ export class Broker {
   constructor(options: BrokerOptions, store: Store, signer: Signer) {
     const { config } = options;
     this.config = config;
-    this.runtimes = config.runtimes ?? (config.bundleManifest ? runtimesFromBundle(config.bundleManifest) : DEFAULT_RUNTIMES);
+    const offered = config.runtimes ?? (config.bundleManifest ? runtimesFromBundle(config.bundleManifest) : DEFAULT_RUNTIMES);
+    // Every environment runs control, so the broker always offers it (always on): a list written without it gets it.
+    this.runtimes = offered.some((r) => r.name === CONTROL_RUNTIME) ? offered : [DEFAULT_RUNTIMES.find((r) => r.name === CONTROL_RUNTIME)!, ...offered];
     this.store = store;
     this.signer = signer;
     this.policy = options.policy ?? (config.policy ? loadPolicy(config.policy) : permissivePolicy());

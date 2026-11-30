@@ -36,7 +36,7 @@ const RUNTIMES = [
   { name: "sshd", kind: "ssh", version: "0.1.0", description: "OpenSSH", root: true },
 ];
 /** What hello answers with: this broker's runtimes, an older broker's (no control), or a failure. */
-let hello: { runtimes: object[] } | "fails" = { runtimes: RUNTIMES };
+let hello: { protocol?: string; runtimes: object[] } | "fails" = { runtimes: RUNTIMES };
 mock.module("../lib/shared.ts", () => ({
   getHello: async () => {
     if (hello === "fails") throw new Error("broker down");
@@ -195,6 +195,15 @@ describe("the runtime picker, beyond the default set", () => {
     await settle();
     expect(lastCheck().runtimes).toEqual([]);
     older.close();
+
+    // A broker that speaks this protocol runs control everywhere, listed or not: none picked is control alone.
+    hello = { protocol: "hangar/1", runtimes: RUNTIMES.filter((r) => r.name !== "control") } as typeof hello;
+    const current = await open("default");
+    expect(current.host.textContent).toContain("control channel");
+    await act(async () => current.boxes().agents!.click());
+    await settle();
+    expect(lastCheck().runtimes).toEqual(["control"]);
+    current.close();
 
     hello = "fails";
     const failing = await open("default");

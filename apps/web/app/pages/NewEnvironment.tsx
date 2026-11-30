@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import { EnvironmentName, type Environment, type SpecCheckResponse } from "@hangar/protocol";
+import { EnvironmentName, PROTOCOL, type Environment, type SpecCheckResponse } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { getHello } from "../lib/shared.ts";
 import { useResource } from "../lib/hooks.ts";
@@ -157,8 +157,9 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const runtimes = picked ?? templateRuntimes ?? defaults;
   const nameOf = (ref: string) => ref.split("@")[0]!;
   const runs = (name: string) => runtimes.some((ref) => nameOf(ref) === name);
-  // A broker with a control runtime says so (always); an older one has none, and an empty list leaves the choice to it.
-  const hasControl = !!hello.data?.runtimes.some((r) => r.always);
+  // A broker that speaks this protocol runs control in every environment (and lists it as always on), so ["control"]
+  // asks for nothing else. One that answers without the protocol is older: an empty list leaves the choice to it.
+  const hasControl = hello.data?.protocol === PROTOCOL || !!hello.data?.runtimes.some((r) => r.always);
   // Untouched, the request leaves the choice to the template and repo; picked, it says exactly what runs.
   const requested = picked === undefined ? [] : picked.length ? picked : hasControl ? ["control"] : [];
   // Hidden runtimes (test ones like echo) stay requestable by API and CLI; offer them only once chosen. Control is in

@@ -142,11 +142,13 @@ describe("runtimes made opt-in", () => {
   });
 
   it("knows the built-in runtimes' needs in a list written by hand that leaves them out", async () => {
-    const { broker } = await setup({ runtimes: [{ name: "control", version: "0.1.0", kind: "ws" }, { name: "agents", version: "0.1.0", kind: "none" }, { name: "sshd", version: "0.1.0", kind: "ssh" }] });
+    // Written without control: the broker offers it anyway, since every environment runs it.
+    const { broker } = await setup({ runtimes: [{ name: "agents", version: "0.1.0", kind: "none" }, { name: "sshd", version: "0.1.0", kind: "ssh" }] });
     const hello = await broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["hangar/1"] });
     expect(hello.runtimes.find((r) => r.name === "sshd")).toMatchObject({ root: true });
     expect(hello.runtimes.find((r) => r.name === "control")).toMatchObject({ always: true, hidden: true });
     expect(await refusal(broker.create(alice, { template: "default", runtimes: ["sshd"], provider: "cluster" }))).toMatchObject({ code: "unsupported_field" });
+    expect(names((await broker.create(alice, { template: "default", runtimes: ["control"] })).runtimes)).toEqual(["control"]);
   });
 
   it("offers what the bundle carries, with sizes, when given its manifest", async () => {
