@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { constants } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -151,6 +151,26 @@ const exitOf = (code: number | null, signal: NodeJS.Signals | string | number | 
 const OWN = ["PORT", "HOST", "HANGAR_RUNTIME", "HANGAR_ACTIVITY_FILE", "HANGAR_ASSERTION_KEYS"];
 /** Unanswered shell input past which Ctrl-C and Ctrl-Z skip the terminal's queue (a stuck paste ahead of them). */
 const BACKLOG_BYTES = 64 * 1024;
+/** termios c_lflag ISIG on Linux: the terminal turns its interrupt and suspend characters into signals. */
+const ISIG = 0x1;
+
+/** The session and the terminal's foreground group from a /proc/<pid>/stat line (fields after the parenthesised name). */
+export function parseStat(line: string): { session: number; tpgid: number } | undefined {
+  const fields = line.slice(line.lastIndexOf(")") + 2).split(" ");
+  // state ppid pgrp session tty_nr tpgid …
+  const session = Number(fields[3]);
+  const tpgid = Number(fields[5]);
+  return Number.isInteger(session) && Number.isInteger(tpgid) ? { session, tpgid } : undefined;
+}
+
+/** VINTR, VSUSP and VEOF from `stty -g` (iflag:oflag:cflag:lflag:cc…, hex; Linux's c_cc order). */
+export function sttyKeys(text: string): { intr: number; susp: number; eof: number } | undefined {
+  const fields = text.trim().split(":");
+  if (fields.length < 4 + 11) return undefined;
+  const cc = (i: number) => parseInt(fields[4 + i]!, 16);
+  const keys = { intr: cc(0), susp: cc(10), eof: cc(4) };
+  return Object.values(keys).every((key) => Number.isInteger(key)) ? keys : undefined;
+}
 
 export function startControl(options: ControlOptions) {
   const limits: ControlLimits = { ...DEFAULT_LIMITS, ...options.limits };
@@ -290,10 +310,10 @@ export function startControl(options: ControlOptions) {
     readonly ring = new Ring(limits.ringBytes);
     attached: Ws | undefined;
     sent = 0;
-    /** Input written since the shell last printed anything. */
-    unanswered = 0;
-    /** The same since the shell last printed, whichever client sent it: what may be queued ahead of new input. */
+    /** Input written since the shell last printed anything, whichever client sent it: what may be queued ahead of new input. */
     backlog = 0;
+    /** Times that input went past the bound with no answer in between. */
+    overBound = 0;
     exit: ControlExit | undefined;
     expiry: ReturnType<typeof setTimeout> | undefined;
     terminal: Bun.Terminal;
@@ -319,8 +339,8 @@ export function startControl(options: ControlOptions) {
     output(data: Uint8Array) {
       // The terminal beeping at a full input line (IMAXBEL) is not the shell answering.
       if (data.some((byte) => byte !== 7)) {
-        this.unanswered = 0;
         this.backlog = 0;
+        this.overBound = 0;
       }
       this.ring.write(data);
       this.flush();
@@ -352,8 +372,6 @@ export function startControl(options: ControlOptions) {
       }
       clearTimeout(this.expiry);
       this.attached = ws;
-      // A new client starts with a clean count: what the last one sent is not this one's.
-      this.unanswered = 0;
       const wanted = open.offset ?? this.ring.start;
       const from = Math.min(Math.max(wanted, this.ring.start), this.ring.end);
       this.sent = from;
@@ -374,17 +392,23 @@ export function startControl(options: ControlOptions) {
       if (channel === "stdin" && payload.length) {
         // Bun's terminal takes every write and queues what the PTY does not; it says nothing of how much, and a
         // WebSocket server cannot stop reading. So: input the shell answers with no output at all (not even the
-        // echo) past a generous bound is input nobody reads: the client is told and let go, the shell stays for
-        // a reattach. Ctrl-C, Ctrl-D and Ctrl-Z alone always go through, so a stuck shell can still be stopped.
-        const interrupt = payload.length === 1 && (payload[0] === 3 || payload[0] === 4 || payload[0] === 26);
-        // Behind a backlog, Ctrl-C or Ctrl-Z would wait its turn in the terminal's queue: deliver it as the signal
-        // the terminal would send, to its foreground job, now.
-        if (interrupt && payload[0] !== 4 && this.backlog > BACKLOG_BYTES && this.signalForeground(payload[0] === 3 ? "SIGINT" : "SIGTSTP")) return;
-        if (!interrupt) {
-          this.unanswered += payload.length;
-          this.backlog += payload.length;
-        }
-        if (this.unanswered > limits.shellInputBytes) {
+        // echo) past a generous bound, for the shell whoever sent it, is input nobody reads. The first time,
+        // the client is told and let go and the shell stays for a reattach; still over it, the shell is ended.
+        // With ISIG on, the terminal's interrupt, suspend and end-of-file characters alone never count, and
+        // behind a backlog interrupt and suspend go at once as the signals the terminal would send.
+        const lone = payload.length === 1 ? payload[0]! : undefined;
+        const keys = lone !== undefined && this.backlog > BACKLOG_BYTES ? this.signalKeys() : undefined;
+        if (keys && lone === keys.intr && this.signalForeground("SIGINT")) return;
+        if (keys && lone === keys.susp && this.signalForeground("SIGTSTP")) return;
+        const control = lone !== undefined && (keys ? [keys.intr, keys.susp, keys.eof].includes(lone) : lone === 3 || lone === 4 || lone === 26) && (this.terminal.localFlags & ISIG) !== 0;
+        if (!control) this.backlog += payload.length;
+        if (this.backlog > limits.shellInputBytes) {
+          if (++this.overBound >= 2) {
+            // It never read what it was given, through another connection either: end it, and say why.
+            this.output(new TextEncoder().encode(`\r\n[hangar: the shell did not read ${limits.shellInputBytes >> 20} MiB of its input, across connections, so it was ended; hangar shell opens a new one]\r\n`));
+            this.hangUp();
+            return;
+          }
           if (this.attached === ws) this.attached = undefined;
           refuse(ws, "quota_exceeded", "the shell is not reading its input; closing this connection", CONTROL_CLOSE.limit);
           this.expire(limits.reattachMs);
@@ -410,18 +434,58 @@ export function startControl(options: ControlOptions) {
       this.flush();
     }
 
-    /** The terminal's foreground process group (tpgid in /proc/<shell>/stat) gets `signal`; false if it cannot be found. */
-    signalForeground(signal: NodeJS.Signals): boolean {
+    /** The shell is still the process it was: not reaped, so its pid cannot have gone to someone else. */
+    get alive(): boolean {
+      return !this.exit && this.proc.exitCode === null && this.proc.signalCode === null;
+    }
+
+    /**
+     * With ISIG on, the characters that make the terminal send SIGINT and SIGTSTP (and end a line, EOF), from its
+     * termios (`stty -g` on its PTY); undefined with ISIG off (raw mode), where those bytes are input.
+     */
+    signalKeys(): { intr: number; susp: number; eof: number } | undefined {
+      if ((this.terminal.localFlags & ISIG) === 0 || !this.alive) return undefined;
+      const fallback = { intr: 3, susp: 26, eof: 4 };
       try {
-        const stat = readFileSync(`/proc/${this.proc.pid}/stat`, "utf8");
-        // Fields after the command's parenthesised name: state ppid pgrp session tty_nr tpgid …
-        const tpgid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[5]);
-        if (!(tpgid > 0)) return false;
-        process.kill(-tpgid, signal);
+        const pts = readlinkSync(`/proc/${this.proc.pid}/fd/0`);
+        if (!this.alive || !/^\/dev\/pts\/\d+$/.test(pts)) return fallback;
+        const got = Bun.spawnSync(["stty", "-F", pts, "-g"], { stderr: "ignore" });
+        return (got.exitCode === 0 && sttyKeys(got.stdout.toString())) || fallback;
+      } catch {
+        return fallback;
+      }
+    }
+
+    /**
+     * The terminal's foreground process group gets `signal`, as the terminal would send it. Only while the shell
+     * is not reaped, only for its own session (the stat line's session id is the shell's pid, which `setsid`
+     * made it), and only for a group in that session: a pid reused by another session is never signalled.
+     * Bun offers no pidfd to signal through, so these checks stand in. False when any of it does not hold.
+     */
+    signalForeground(signal: NodeJS.Signals): boolean {
+      const pid = this.proc.pid;
+      if (!this.alive || !pid) return false;
+      try {
+        const shell = parseStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
+        if (!shell || shell.session !== pid || !(shell.tpgid > 0)) return false;
+        const leader = parseStat(readFileSync(`/proc/${shell.tpgid}/stat`, "utf8"));
+        if (!leader || leader.session !== pid || !this.alive) return false;
+        process.kill(-shell.tpgid, signal);
         return true;
       } catch {
         return false;
       }
+    }
+
+    /** Hang the shell up, as a terminal closing does; its exit then reaches the attached client as usual. */
+    hangUp() {
+      if (!this.alive || !this.proc.pid) return;
+      try {
+        process.kill(-this.proc.pid, "SIGHUP");
+      } catch {
+        // gone
+      }
+      setTimeout(() => this.alive && this.proc.kill("SIGKILL"), 2000).unref?.();
     }
 
     closed(ws: Ws) {

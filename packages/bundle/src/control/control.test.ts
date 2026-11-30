@@ -8,7 +8,7 @@ import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from "j
 import { CONTROL_MAX_FRAME, type ControlExit, type ControlOpenInput } from "@hangar/protocol";
 import { encodeFrame, openControl, type ControlConnection } from "@hangar/core";
 import { Ring } from "./ring.ts";
-import { assertionVerifier, startControl, type ControlServer } from "./server.ts";
+import { assertionVerifier, parseStat, startControl, sttyKeys, type ControlServer } from "./server.ts";
 import { loginShell } from "./shell.ts";
 
 const ISSUER = "https://hangar.test";
@@ -391,6 +391,54 @@ describe("shell", () => {
     await again.closed;
   }, 60_000);
 
+  it("hands Ctrl-C to a raw-mode program as a byte, even behind a backlog", async () => {
+    await until("the other tests' shells to go", () => server.sessions().shells === 0);
+    const seen = await open({ type: "shell", cols: 80, rows: 24 });
+    await until("opened", () => !!seen.opened?.session);
+    const file = join(dir, "raw-input");
+    seen.connection.write(`stty raw -echo; cat > ${file}\n`);
+    await Bun.sleep(400);
+    seen.connection.write("r".repeat(100 * 1024));
+    seen.connection.write("\x03");
+    // cat reads the byte (raw mode turns off ISIG) and is still running.
+    await until("cat to have the byte", () => {
+      try {
+        const got = readFileSync(file);
+        return got.length === 100 * 1024 + 1 && got.at(-1) === 3;
+      } catch {
+        return false;
+      }
+    }, 10_000);
+    expect(Bun.spawnSync(["pgrep", "-f", `^cat$`]).exitCode).toBe(0);
+    seen.connection.close();
+    await seen.closed;
+  }, 30_000);
+
+  it("ends a shell that stays over its input bound across connections, and says so", async () => {
+    await until("the other tests' shells to go", () => server.sessions().shells === 0);
+    const first = await open({ type: "shell", cols: 80, rows: 24 });
+    await until("opened", () => !!first.opened?.session);
+    first.connection.write("stty -echo -icanon; sleep 34\n");
+    await Bun.sleep(400);
+    const chunk = new Uint8Array(1 << 20).fill(122);
+    let closed = false;
+    void first.closed.then(() => (closed = true));
+    for (let i = 0; i < 24 && !closed; i++) {
+      first.connection.write(chunk);
+      while (first.connection.buffered > 4 << 20 && !closed) await Bun.sleep(5);
+    }
+    await first.closed;
+    expect(first.error).toContain("not reading its input");
+    // The bound is the shell's, not the connection's: the next client's first input past it ends the shell.
+    const second = await open({ type: "shell", cols: 80, rows: 24, session: first.opened!.session!, offset: first.bytes });
+    await until("reattached", () => !!second.opened);
+    second.connection.write(chunk);
+    await second.closed;
+    expect(second.stdout).toContain("the shell did not read 16 MiB of its input, across connections, so it was ended");
+    expect(second.exit?.code).toBeGreaterThan(128);
+    await until("the shell to go", () => server.sessions().shells === 0);
+  }, 60_000);
+
   it("takes a paste into a program that reads it with echo off", async () => {
     await until("the other tests' shells to go", () => server.sessions().shells === 0);
     const seen = await open({ type: "shell", cols: 80, rows: 24 });
@@ -514,6 +562,15 @@ describe("pieces", () => {
     ring.write(new TextEncoder().encode("0123456789"));
     expect(decoder.decode(ring.read(0).data)).toBe("23456789");
     expect(decoder.decode(ring.read(19, 2).data)).toBe("89");
+  });
+
+  it("reads a stat line's session and foreground group, whatever the command's name holds, and stty's keys", () => {
+    expect(parseStat("4242 (sh) S 1 4242 4242 34816 4300 4194560 0 0")).toEqual({ session: 4242, tpgid: 4300 });
+    // A name with spaces and parentheses: fields count from the last ')'.
+    expect(parseStat("77 (a) b (c d) S 1 70 71 34817 80 0")).toEqual({ session: 71, tpgid: 80 });
+    expect(sttyKeys("2102:5:4bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0")).toEqual({ intr: 3, susp: 26, eof: 4 });
+    expect(sttyKeys("2102:5:4bf:8a3b:7:1c:7f:15:4:0:1:0:11:13:19:0")).toEqual({ intr: 7, susp: 25, eof: 4 });
+    expect(sttyKeys("garbage")).toBeUndefined();
   });
 
   it("frames carry their channel in the first byte", () => {
