@@ -304,11 +304,16 @@ paused (Bun's terminal has no way to), so it lives only in the ring buffer, and 
 behind is sent `dropped`, which `hangar shell` shows. Input a process or port does not read closes the session
 past 8 MiB. A shell's terminal does not say how much input it holds and a WebSocket server cannot stop
 reading, so a shell's bound is 64 MiB of input it answered with no output at all (not even the echo; the
-terminal's beep at a full line does not count), counted afresh for each client: past it the client is let go
-and the shell stays, and `hangar shell` says the input since was not delivered and reattaches. Ctrl-C and
-Ctrl-Z alone never count, and behind a backlog they go at once to the terminal's foreground process group as
-SIGINT and SIGTSTP, as the terminal would. So no client can make the runtime hold more than a bounded amount
-per session (64 MiB for a shell, a few MiB otherwise).
+terminal's beep at a full line does not count), counted for the shell across every client and reattach: past
+it the client is let go and the shell stays, and `hangar shell` says the input since was not delivered and
+reattaches; past it a second time without output in between, the shell is ended with a line saying so. When
+the terminal has ISIG on, its interrupt and suspend keys (read from its settings, Ctrl-C and Ctrl-Z by
+default) never count, and behind a backlog they go at once to the terminal's foreground process group as
+SIGINT and SIGTSTP, as the terminal would; with ISIG off (a raw-mode program) they are bytes like any other.
+The runtime signals only a shell that has not exited, whose process still leads the session it started
+(`/proc/<pid>/stat`), and a foreground group in that session, so a reused pid is never signalled (Bun has no
+pidfd to hold). So no client can make the runtime hold more than a bounded amount per session (64 MiB for a
+shell, a few MiB otherwise).
 
 **Activity.** While a command runs, a shell has a client or a tcp channel moved bytes in the last minute, the
 runtime touches `HANGAR_ACTIVITY_FILE` every 30 s (and when a session opens), so the busy signal keeps the
@@ -326,9 +331,14 @@ recreate it). The streamed output goes no faster than the caller reads it: the b
 runtime with a WebSocket it can pause, pauses while the response is full, and resumes on drain, so TCP
 backpressure reaches the runtime and the command; past 8 MiB queued anyway it hangs the command up and ends
 with an error line. The broker dials the gateway at `gatewayInternalUrl` when set (path form), else at
-`gatewayUrl`: with host routing a broker often cannot resolve `<envId>--control.<suffix>`, and a run that
-never connected says where it tried and to set it. Its log line for a run that ended without an exit carries
-the code only.
+`gatewayUrl`: with host routing a broker often cannot resolve `<envId>--control.<suffix>`. A run that never
+connected is put down to what the broker reached: an answer marked `X-Hangar-Gateway` is the gateway's
+(`upstream-unavailable`: the control runtime did not answer; `token-rejected`: the gateway's keys are not the
+broker's), one marked `X-Hangar-Control` the runtime's (`assertion-rejected`: the keys it was started with do
+not hold the broker's current one; `busy`), and anything else, an unmarked answer from an ingress in front of
+the gateway, a refused or reset connection or a TLS failure, is "could not reach the gateway" with the
+`gatewayInternalUrl` hint. A key mismatch is the instance's: a 503 naming the keys, never a 401 that would send
+the CLI to sign in again. Its log line for a run that ended without an exit carries the code only.
 
 **Telemetry.** Nothing a session carries is telemetry: not the command, its directory or variables, what is
 typed, the output, the bytes of a tcp channel, nor a shell's session id. The runtime's own log names only its
@@ -341,21 +351,23 @@ runtime's (`--port` for another). `hangar ssh setup <env>` installs the user's p
 `~/.ssh/authorized_keys` inside, through a run that also says which user to log in as, and writes a `Host
 hangar-<name>` block (`hangar-<owner>-<name>` for someone else's environment) first in `~/.ssh/config`, keyed
 by envId so it replaces its own earlier one (a rename too), with that ProxyCommand, a `HostKeyAlias` of the
-envId and its own known-hosts file. `hangar ssh <env>` uses a provider's own ssh address when this machine
+envId and its own known-hosts file; a block an earlier version keyed by name, for the same envId, goes too.
+`--server` is still taken as the old name of `--instance` (with a line on stderr), so a block that used it
+keeps working until setup rewrites it. `hangar ssh <env>` uses a provider's own ssh address when this machine
 reaches it (the ssh provider's certificate endpoint), else the same tunnel. An ssh address is used on the
 caller's machine, and its `proxyCommand` is a command run there and its `jump` a host logged in through: the
 broker hands one that has either only to the operator's providers' callers or to the owner of the user
 provider it came from; anyone else it is shared with gets a note in `:connect`'s `notes` instead, which
-`hangar ssh` prints, and the tunnel. sshd looks the user up in passwd, so an assigned uid without an entry can
+`hangar ssh` prints and the console's Connect dialog shows, and the tunnel. sshd looks the user up in passwd, so an assigned uid without an entry can
 use shell, run and tcp, but not ssh.
 
 **Renames.** A rename is pushed into a running environment at once (a `context` session): commands and login
 shells started after it see the new `HANGAR_ENV_NAME` (the profile reads `/run/hangar/control/name`). The
-broker pushes the name the row has after its rename, versioned by the time it read it (microseconds, strictly
-increasing within the broker, so a database restored to an older state still pushes forward), and the runtime
-ignores a push older than the last, so renames close together end on the last name. Brokers whose clocks
-disagree by more than the time between two renames can still push out of order (several brokers: phase 4). One that is
-not running, or does not answer in 5 s, gets it at its next start as before.
+broker pushes the name the row has after its rename with the row's `rename_version`, which the rename's own
+update sets to `greatest(rename_version + 1, now in microseconds)`: it only grows, across broker restarts,
+replicas and clocks set back, and stays near the clock so a database restored to an older state still pushes
+forward. The runtime ignores a push older than the last, so renames close together end on the last name. One
+that is not running, or does not answer in 5 s, gets it at its next start as before.
 
 **Older environments.** One created before every environment had a control runtime has no endpoint for it
 where the provider publishes only the ports it was created with (docker, ssh); a pause and resume does not
@@ -490,7 +502,8 @@ looked at again after a backoff that doubles from 15 s to 10 minutes. Archives a
 leaves out (the ssh provider's list skips a host that does not answer) is asked about with its own status, and
 keeps its last known state when that fails. A list gives those checks one 3 s budget, 16 at a time; one that
 fails, times out or is not reached is not asked again by a list for a minute (a GET of it asks at once), and the
-list logs one warning with the count. Seen gone, it loses its environment credential in the same update,
+list logs one warning with the count. Lists that come at the same time share each environment's status call,
+and a call is given up at its budget (a CLI provider is killed, an HTTP request aborted). Seen gone, it loses its environment credential in the same update,
 as a delete does.
 
 ## The kubernetes provider
@@ -1082,7 +1095,8 @@ It includes a create whose resolved secret the provider repeats, a recovery rest
 repeating the environment's record, a sign-in backend and a database whose errors repeat their inputs, and
 4xx and 5xx answers carrying names from the path. Removing any one of the scoped protections (a request's
 path names, an environment's owner and labels, a call's resolved secrets, a provider's request secrets, a
-sign-in password) makes it fail.
+sign-in password) makes it fail. The broker signs with a fixed key there, checked to hold none of the names
+the test looks for: random key material in every token and JWKS held a three-letter name now and then.
 
 **Traces** are OpenTelemetry spans, exported over OTLP/HTTP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set;
 otherwise the SDK is not even loaded and spans cost nothing. W3C context is always propagated, so a caller's
