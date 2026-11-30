@@ -55,8 +55,13 @@ A runtime is a process the bundle supervises in the environment, described by
 
 **Choosing.** `chosenRuntimes` (core) gives `control` first, then the resolved spec's runtimes, or the
 default set when no layer names any: `agents`, narrowed to what the broker offers and policy allows (control
-alone when that leaves nothing). An empty list is control alone (`runtimes: ["control"]` from a create says
-the same). A runtime named by two layers must meet both version ranges, joined (`>=0.1 >=0.2`), and the
+alone when that leaves nothing).
+
+An empty list means one thing per layer. In a template, a repo's config or a spec given whole,
+`customizations.hangar.runtimes: []` is a choice: control alone. In a create request, `runtimes: []` (or
+none) makes no choice: the template and repo decide, and the default set runs if they don't. A request asks
+for control alone with `runtimes: ["control"]` (`hangar new --runtime control`), and any list it gives
+replaces what the template and repo chose. A runtime named by two layers must meet both version ranges, joined (`>=0.1 >=0.2`), and the
 broker checks every range against what it offers with the rules bootstrap uses (core's `satisfies`). The broker sends that list to the provider, so the provider publishes control's port like any
 runtime's, and stores it as the environment's `runtimes`. Bootstrap also starts every `always` runtime when a
 provider called directly does not name it, and the docker provider publishes control's port regardless.

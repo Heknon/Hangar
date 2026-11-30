@@ -27,7 +27,9 @@ one (brisk-otter). Names are lower case letters, digits and hyphens.
   --region <region>       a region: eu, us, asia, or narrower (eu-de)
   --capacity <kind>       on-demand, spot or spot-with-fallback
   --provider <name>       where it runs (hangar provider list)
-  --runtime <name@range>  a runtime to start, e.g. t3-server (repeatable)
+  --runtime <name@range>  a runtime to start, e.g. t3-server (repeatable);
+                          without one, the template's or the agent CLIs;
+                          --runtime control: nothing but hangar shell and run
   --label <key=value>     a label (repeatable)
   --no-wait               return once Hangar has accepted it
   --timeout <seconds>     how long to wait until it is ready (default 600)

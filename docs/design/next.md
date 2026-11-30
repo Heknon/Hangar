@@ -446,8 +446,9 @@ built-in manifests are:
 | `t3-server` | no | T3 Code; opt-in, no longer a default |
 
 The default runtime set for a new environment is `agents` (plus `control`). Templates and
-`customizations.hangar.runtimes` choose others; a create's `runtimes` replaces what they chose, and
-`["control"]` is control alone. A runtime needing root is refused before create where the provider's
+`customizations.hangar.runtimes` choose others; a create's `runtimes` replaces what they chose. An empty list
+in a template or repo is control alone; in a create request it chooses nothing (the template, repo or default
+set decide), and `["control"]` (`hangar new --runtime control`) asks for control alone. A runtime needing root is refused before create where the provider's
 entrypoint is not root (`capabilities.root`), and skipped with a reason where a provider cannot tell. Built in
 phase 2d; [architecture.md](../architecture.md#runtimes) has the details.
 
