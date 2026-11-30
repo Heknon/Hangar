@@ -284,6 +284,24 @@ describe("hangar ssh", () => {
   });
   afterAll(() => echo.close());
 
+  it("still runs the ProxyCommand of a Host block an earlier version wrote (hangar --server <name> ssh …)", async () => {
+    const config = join(dir, "old-config.json");
+    writeFileSync(config, JSON.stringify({ current: "work", instances: { work: { url: broker.url, token: TOKENS.alice } } }));
+    const result = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const env = { ...process.env, HOME: dir, HANGAR_CONFIG: config };
+      const child = spawn(process.execPath, [BIN, "--server", "work", "ssh", envId, "--stdio", "--port", String(echoPort)], { env, stdio: ["pipe", "pipe", "pipe"] });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (chunk) => (out += chunk));
+      child.stderr.on("data", (chunk) => (err += chunk));
+      child.stdin.end("ssh-2.0-old\n");
+      child.on("close", (code) => resolve({ code, out, err }));
+    });
+    // stdout is ssh's, so only the bytes; the note is on stderr.
+    expect(result).toMatchObject({ code: 0, out: "SSH-2.0-OLD\n" });
+    expect(result.err).toContain("--server is now --instance");
+  });
+
   it("--stdio carries bytes both ways to a port inside the environment, as ssh's ProxyCommand", async () => {
     const result = await hangar(["ssh", envName, "--stdio", "--port", String(echoPort)], { stdin: "ssh-2.0-hello\n" });
     expect(result).toMatchObject({ code: 0, out: "SSH-2.0-HELLO\n" });
