@@ -699,8 +699,10 @@ environment leaves its credential able to do one thing, upload the snapshot take
 reads no forge tokens.
 
 **Resume.** `POST /v1/environments/{id}:resume` brings a paused environment back. For a deleted one it
-creates a new environment with the same template, repo, runtimes, labels and provider, restoring the
-newest snapshot (or `{ "snapshot": "<id>" }`); the request is idempotent. `restoreFrom` on create does
+creates a new environment from the deleted one's resolved spec and the runtimes it ran, with its labels and
+provider (as recreate does: nothing is re-resolved through today's template or the repo's config), restoring
+the newest snapshot (or `{ "snapshot": "<id>" }`); the request is idempotent. A row stored before every
+environment stored control (`runtimes` without it) ran control too, so it comes back with control added. `restoreFrom` on create does
 the same for any of the user's snapshots. Bootstrap's `restore` step runs on a fresh disk only, after
 the clone and before hooks, the materializer and runtimes: state paths still declared are put back,
 then the branch is set to the snapshot's commit and the working tree restored, changes left

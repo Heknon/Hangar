@@ -713,7 +713,7 @@ export class Broker {
       const provider = await this.providers.resolve(user, row.provider);
       if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
       const resolved = withoutRepoCredentials(unstamp(row.spec, this.policy));
-      const runtimes = this.#runtimes(resolved);
+      const runtimes = this.#rowRuntimes(row);
       const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
       audit(specHash(spec));
       // The old name if nobody took it since.
@@ -1084,6 +1084,7 @@ export class Broker {
       spec: row.spec,
       specHash: row.specHash,
       labels: row.labels,
+      // The same environment coming back: what it ran, control included for a row from before every row stored it.
       runtimes: withControl(row.runtimes),
       secrets,
       assertion: this.#assertion(),
@@ -1657,26 +1658,34 @@ export class Broker {
     const snapshots = await this.snapshots.list(row.envId);
     const chosen = typeof options.snapshot === "string" ? snapshots.find((s) => s.id === options.snapshot) : snapshots[0];
     if (!chosen) throw new HangarError("not_found", typeof options.snapshot === "string" ? `snapshot ${options.snapshot} is not one of ${envId}'s` : `environment ${envId} has no snapshot to resume from`);
-    // A URL stored with a credential in it (before those were refused) resumes without it: the repo
-    // credential for its host clones instead.
-    const stored = row.spec.customizations.hangar.repo;
-    const repo = stored && { ...stored, url: withoutUserinfo(stored.url) };
     // Its old name, unless a live environment has it now (then resume by name found that one instead).
     const name = row.owner === user.id && !(await this.store.nameTaken(user.id, row.name)) ? row.name : undefined;
     // The same request resumes once (a retry gets the same environment back); once that one is deleted
     // too, the snapshot can bring it back again, under the next free request id.
     let requestId = `resume:${row.envId}:${chosen.id}`;
     for (let n = 2; (await this.store.findByRequest(user.id, requestId))?.state === "deleted"; n++) requestId = `resume:${row.envId}:${chosen.id}:${n}`;
-    return this.create(user, {
-      requestId,
-      ...(name ? { name } : {}),
-      ...(row.template ? { template: row.template } : {}),
+    const existing = await this.store.findByRequest(user.id, requestId);
+    if (existing) return this.#view(existing);
+    if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
+    let specHashForAudit: string | null = null;
+    // Made from the deleted one's resolved spec and runtimes, as recreate is: not re-resolved through the template and
+    // the request, which could change what it runs (a template that locks its runtimes, a default that moved).
+    return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
+      const provider = await this.providers.resolve(user, row.provider);
+      if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
+      const resolved = withoutRepoCredentials(unstamp(row.spec, this.policy));
+
+      const runtimes = this.#rowRuntimes(row);
+      const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
+      specHashForAudit = specHash(spec);
+      const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
+      if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
+      const created = await this.#provision(user, { name: name ?? (await this.#freeName(user.id)), generatedName: !name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId });
       // As the deleted one was made: without the repo's own config when it was made without.
-      ...(repo ? { repo, ...(row.useRepoConfig === false ? { useRepoConfig: false } : {}) } : {}),
-      runtimes: row.runtimes,
-      labels: row.labels,
-      provider: row.provider,
-      restoreFrom: chosen.id,
+      if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
+      // Before the environment reaches its restore step, which asks for this.
+      await this.store.setRestoreFrom(created.envId, chosen.id);
+      return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
     });
   }
 
@@ -2059,7 +2068,20 @@ export class Broker {
    * any. A name this broker does not offer is refused with the ones it does.
    */
   #runtimes(spec: ResolvedSpec): RuntimeRequest[] {
-    const chosen = chosenRuntimes(spec.customizations.hangar.runtimes, this.#defaultRuntimes());
+    return this.#offered(chosenRuntimes(spec.customizations.hangar.runtimes, this.#defaultRuntimes()));
+  }
+
+  /**
+   * What an environment rebuilt from its row runs: exactly what it ran, its stored runtimes, never re-chosen (a
+   * template's lock, a changed default or an empty list read anew would change it). Rows from before every
+   * environment stored control (opt-in runtimes) lack it; it is added, as those environments ran it too.
+   */
+  #rowRuntimes(row: Pick<EnvRow, "runtimes">): RuntimeRequest[] {
+    return this.#offered(withControl(row.runtimes));
+  }
+
+  /** `chosen`, once each is one this broker offers at a version it meets (the rule bootstrap applies). */
+  #offered(chosen: RuntimeRequest[]): RuntimeRequest[] {
     for (const runtime of chosen) {
       const offered = this.runtimes.find((r) => r.name === runtime.name);
       if (!offered) {

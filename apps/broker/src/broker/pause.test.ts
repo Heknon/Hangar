@@ -137,6 +137,19 @@ describe("pause levels", () => {
     expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.state).toBe("ready");
   });
 
+  it("brings an archived environment from before control was stored back with what it ran", async () => {
+    const t = await setup();
+    const env = await t.create();
+    // As an older broker stored a create that named no runtime: [], which ran control alone.
+    await t.broker.store.db.query("update environments set runtimes = $1::jsonb where env_id = $2", [JSON.stringify([]), env.envId]);
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
+    t.advance(10_000);
+    await t.snapshot(env.envId, "the work");
+    await t.broker.reap();
+    expect((await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`, {})).body).toMatchObject({ envId: env.envId });
+    expect((t.calls("create").at(-1)!.request as VerbRequest<"create">).runtimes).toEqual([{ name: "control" }]);
+  });
+
   it("keeps the disk when no snapshot arrives, and says so", async () => {
     const t = await setup();
     const env = await t.create();
