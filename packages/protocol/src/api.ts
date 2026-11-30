@@ -89,8 +89,9 @@ export const CreateEnvironmentRequest = z.object({
   /** Read the repo's own devcontainer file at `ref` (default true when `repo` is set). */
   useRepoConfig: z.boolean().optional(),
   /**
-   * The runtimes to run, in place of what the template and repo choose; empty leaves it to them (`agents` when
-   * none does). The control runtime always runs, so `["control"]` asks for nothing else.
+   * The runtimes to run, in place of what the template and repo choose. Empty (unlike `[]` in a spec, which is
+   * control alone) chooses nothing: the template and repo decide, and the default set (`agents`) runs when neither
+   * does. The control runtime always runs, so `["control"]` asks for nothing else.
    */
   runtimes: z.array(z.union([z.string(), RuntimeRequest])).default([]),
   labels: Labels.default({}),
