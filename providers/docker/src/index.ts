@@ -542,7 +542,6 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   const runtimePorts = async (image: string, bundle: string[], runtimes: RuntimeRequest[]): Promise<Published[]> => {
     // Control is in every environment, asked for or not (a provider called directly may not name it).
     const names = [...new Set([CONTROL_RUNTIME, ...runtimes.map((r) => r.name)])];
-    if (!names.length) return [];
     const script = 'for n do echo "--- $n"; cat "/opt/hangar/runtimes/$n/runtime.json" 2>/dev/null; echo; done';
     const r = await run(["run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh", ...bundle, image, "-c", script, "sh", ...names]);
     if (r.code !== 0) logger.warn("Could not read the bundle's runtime manifests, so the default ports are used", { error: tail(r) });

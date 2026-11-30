@@ -82,9 +82,9 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     else memory = store;
   };
 
-  /** What a bundle would start: control first, then each requested runtime, all healthy. */
   /** As bootstrap does where the entrypoint is not root: sshd is not started, and says why. */
   const skips = (name: string) => options.root === false && name === "sshd";
+  /** What a bundle would start: control first, then each requested runtime but a skipped one, all healthy. */
   const started = (runtimes: readonly { name: string }[]) =>
     [...new Set([CONTROL_RUNTIME, ...runtimes.map((runtime) => runtime.name)])]
       .filter((name) => !skips(name))
