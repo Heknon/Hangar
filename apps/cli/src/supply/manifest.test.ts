@@ -30,6 +30,7 @@ describe("release manifest", () => {
       ["glab_1.133.0_linux_amd64.tar.gz", "file"],
       ["cpython-3.13.18+20261124-x86_64-unknown-linux-gnu-install_only.tar.gz", "file"],
       ["uv-x86_64-unknown-linux-musl.tar.gz", "file"],
+      ["code-server-4.146.0-linux-amd64.tar.gz", "file"],
     ]);
   });
 

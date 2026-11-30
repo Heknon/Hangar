@@ -8,8 +8,8 @@ import { profileScript } from "./bootstrap.ts";
 import { componentDirs, componentPath, componentStatus, componentsText, parseDetected, selectComponents, type BundleComponent } from "./components.ts";
 import { bundlePaths } from "./paths.ts";
 
-const RANGES: Record<ComponentName, string> = { node: ">=22.18", t3: "=0.1.13-dev.abc", "claude-code": "*", codex: "*", opencode: "*", python: ">=3.10", uv: "*" };
-const ENTRIES: Record<ComponentName, [string, string?]> = { node: ["bin/node", "bin"], t3: ["t3"], "claude-code": ["bin/claude", "bin"], codex: ["bin/codex", "bin"], opencode: ["bin/opencode", "bin"], python: ["bin/python3", "bin"], uv: ["bin/uv", "bin"] };
+const RANGES: Record<ComponentName, string> = { node: ">=22.18", t3: "=0.1.13-dev.abc", "claude-code": "*", codex: "*", opencode: "*", python: ">=3.10", uv: "*", "code-server": "*" };
+const ENTRIES: Record<ComponentName, [string, string?]> = { node: ["bin/node", "bin"], t3: ["t3"], "claude-code": ["bin/claude", "bin"], codex: ["bin/codex", "bin"], opencode: ["bin/opencode", "bin"], python: ["bin/python3", "bin"], uv: ["bin/uv", "bin"], "code-server": ["bin/code-server"] };
 
 /** A bundle home with the given components present on disk. */
 function bundle(present: readonly ComponentName[]) {
@@ -42,8 +42,9 @@ describe("component selection", () => {
       { name: "opencode", source: "bundle", version: "9.9.9", path: `${home}/components/opencode/bin/opencode` },
       { name: "python", source: "image", version: "3.12.3", path: "/usr/local/bin/python3" },
       { name: "uv", source: "bundle", version: "9.9.9", path: `${home}/components/uv/bin/uv` },
+      { name: "code-server", source: "bundle", version: "9.9.9", path: `${home}/components/code-server/bin/code-server` },
     ]);
-    // The image's dirs first, then the bundle bins it lacks; t3 is a runtime and stays off PATH.
+    // The image's dirs first, then the bundle bins it lacks; t3 and code-server are runtimes and stay off PATH.
     expect(componentPath("/usr/local/bin:/usr/bin:/bin", home, componentDirs(choices, [`${home}/tools/bin`]))).toBe(
       ["/usr/local/bin", "/usr/bin", "/bin", ...["node", "codex", "opencode", "uv"].map((name) => `${home}/components/${name}/bin`), `${home}/tools/bin`].join(":"),
     );

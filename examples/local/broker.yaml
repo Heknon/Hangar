@@ -62,13 +62,10 @@ userProviders:
 environmentBrokerUrl: http://172.17.0.1:8080
 images:
   - { ref: mirror.gcr.io/library/debian:bookworm-slim, label: Debian 12, defaultUser: dev }
-# Runtimes harnesses may request; list only what your bundle was built with
-# (drop t3-server for a bundle built with --no-t3).
-runtimes:
-  - { name: echo, version: 0.1.0, kind: ws, hidden: true } # a test runtime: requestable, not offered in the console
-  - { name: agents, version: 0.1.0, kind: none }
-  - { name: t3-server, version: 0.1.13, kind: ws }
-  - { name: sshd, version: 0.1.0, kind: ssh }
+# The runtimes environments may ask for: exactly what the bundle was built with, with the bytes each adds, read from
+# its manifest. Without it, `runtimes:` lists them by hand ({ name, version, kind, root?, hidden? }). Every environment
+# runs control; one whose template and request name none runs agents too.
+bundleManifest: ../../packages/bundle/dist/manifest.json
 # The audit trail (who did what, with real user ids): the file below is also the default; sinks: [] turns it off. Also: { kind: http, url, tokenEnv }
 # and { kind: otlp, endpoint }.
 audit:

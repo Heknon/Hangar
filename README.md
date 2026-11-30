@@ -62,6 +62,7 @@ No request leaves your network at runtime. Nothing pulls `latest` or checks for 
 
 ## Cloud coding environments
 
+- **Runtimes you choose.** Every environment has Hangar's control channel (for `hangar shell` and `hangar run`, as a regular user, on every provider). By default it also gets the agent CLIs; T3 Code, VS Code in the browser (`code-server`) and an SSH server (`sshd`, where the environment may run as root) are opt-in, per template or at create, and ship only when chosen.
 - **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/hangar` that brings its own compiled program (no Node or Bun needed in the image), T3 Code's server, the agent CLIs (`claude-code`, `codex`, `opencode`) with the Node they run on, Python and uv. An environment uses its image's own copy of each when it is compatible, and on Kubernetes only what the image lacks is copied. Your image needs only a POSIX shell and glibc 2.17 or later (`libc`, `libpthread`, `libdl`, `libm` and the loader); Alpine and other musl images are not supported yet.
 - **Configure agents once.** Declare HTTP and stdio MCP servers and OCI or Git skills under `customizations.hangar` in `devcontainer.json`. Hangar writes the native config for Claude Code, Codex and OpenCode, so switching agents changes nothing.
 - **Background work that stops when it is done.** Runtimes signal while an agent is working, so the idle reaper stops environments nobody is using without cutting a running turn short.
@@ -274,6 +275,7 @@ bun packages/bundle/src/build.ts
 The bundle carries Hangar's program compiled for linux x64 and arm64, T3 Code's server, the agent CLIs with Node, Python and uv. Those components are linux x64 builds, so an arm64 environment gets Hangar's program alone and takes its tools from its image. Options:
 - `--t3 <npm range>`, `--t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, such as from an internal mirror), `--t3-from <t3code checkout>` (built from source), or `--no-t3`
 - `--agents claude-code,codex` to narrow the agents, `--no-agents` to drop them (and Node with them), `--no-python` to drop Python and uv
+- `--code-server` to add VS Code in the browser (code-server's pinned release, about 740 MB) and its runtime
 - `--image` to build the bundle image for Kubernetes and `bundleImage`, tagged `hangar-bundle:dev` unless `--tag` names another. It is linux/amd64 and linux/arm64 under one tag when Docker has buildx and the containerd image store; otherwise it is built for Docker's own platform, and the build says why. `--platform linux/amd64` (or `linux/arm64`) builds that one with plain `docker build`
 
 ### 2. Build the CLI and run Hangar on this machine
@@ -293,7 +295,7 @@ this CLI in as you. Run in the repository, it mounts the bundle step 1 built; el
 names one. In another terminal:
 
 ```bash
-hangar new my-app --runtime echo             # or --repo https://github.com/you/app --runtime t3-server
+hangar new my-app                            # the agent CLIs; or --runtime t3-server, code-server, or control (nothing else)
 hangar open my-app                           # the runtime in your browser, through the gateway
 hangar pause my-app && hangar resume my-app
 hangar delete my-app                         # shows what goes, and asks you to type the name

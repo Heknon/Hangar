@@ -46,6 +46,10 @@ import {
   checkPolicy,
   openControl,
   choosePauseLevel,
+  chosenRuntimes,
+  DEFAULT_RUNTIMES as DEFAULT_RUNTIME_SET,
+  globAny,
+  satisfies,
   isPortableRegion,
   placementFor,
   unmetFields,
@@ -69,7 +73,7 @@ import {
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
 import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
-import type { BrokerConfig } from "../config.ts";
+import { DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
 import { auditor, auditSinks, type Audited, type AuditEntry, type AuditLog } from "./audit.ts";
@@ -314,6 +318,8 @@ export class Broker {
   readonly snapshots: Snapshots;
   readonly zones: Zones;
   readonly artifactory: Artifactory;
+  /** The runtimes environments may ask for: the config's, else the bundle manifest's, else DEFAULT_RUNTIMES. */
+  readonly runtimes: RuntimeInfo[];
   readonly #repoReader: RepoReader;
   readonly #envLimiter: EnvRateLimiter;
   readonly #audit: AuditLog;
@@ -339,6 +345,9 @@ export class Broker {
   constructor(options: BrokerOptions, store: Store, signer: Signer) {
     const { config } = options;
     this.config = config;
+    const offered = config.runtimes ?? (config.bundleManifest ? runtimesFromBundle(config.bundleManifest) : DEFAULT_RUNTIMES);
+    // Every environment runs control, so the broker always offers it (always on): a list written without it gets it.
+    this.runtimes = offered.some((r) => r.name === CONTROL_RUNTIME) ? offered : [DEFAULT_RUNTIMES.find((r) => r.name === CONTROL_RUNTIME)!, ...offered];
     this.store = store;
     this.signer = signer;
     this.policy = options.policy ?? (config.policy ? loadPolicy(config.policy) : permissivePolicy());
@@ -555,14 +564,19 @@ export class Broker {
       throw new HangarError("unsupported_protocol", `this broker speaks ${PROTOCOL}; client offered ${request.protocols.join(", ")}`);
     }
     const wanted = request.runtimes.map((ref) => parseRuntimeRef(ref));
-    const runtimes = wanted.length
-      ? this.config.runtimes.filter((r) => wanted.some((w) => w.name === r.name && versionSatisfies(r.version, w.version)))
-      : this.config.runtimes;
+    const runtimes = wanted.length ? this.runtimes.filter((r) => wanted.some((w) => w.name === r.name && satisfies(r.version, w.version))) : this.runtimes;
+    const defaults = this.#defaultRuntimes();
     return {
       protocol: PROTOCOL,
       user: { id: user.id, ...(user.name ? { name: user.name } : {}) },
       quotas: { ...this.policy.limits.perUser, used: await this.store.usage(user.id) },
-      runtimes: runtimes.map(({ hidden, ...runtime }) => ({ ...runtime, ...(hidden ? { hidden } : {}) })),
+      runtimes: runtimes.map(({ hidden, always, root, ...runtime }) => ({
+        ...runtime,
+        ...(hidden ? { hidden } : {}),
+        ...(always ? { always } : {}),
+        ...(defaults.includes(runtime.name) ? { default: true } : {}),
+        ...(root ? { root } : {}),
+      })),
     };
   }
 
@@ -582,7 +596,7 @@ export class Broker {
       const { template } = layers;
       specHashForAudit = specHash(spec);
       // What the provider cannot meet is refused here too, the same way for every provider, before it is asked.
-      const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name);
+      const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
       if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
 
       let restoreFrom: string | undefined;
@@ -657,7 +671,7 @@ export class Broker {
               this.logger.warn("Spec check could not ask a provider for its capabilities", { error: cause });
               return { ...base, ok: false, unsupported: [], error: "Hangar could not reach this provider to ask what it can run. Try again shortly, or pick another provider." };
             }
-            const unsupported = unmetFields(spec!, capabilities, target.name);
+            const unsupported = unmetFields(spec!, capabilities, target.name, this.#unmetOptions);
             return { ...base, ok: unsupported.length === 0, unsupported, ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }) };
           }),
         )
@@ -701,7 +715,7 @@ export class Broker {
       const provider = await this.providers.resolve(user, row.provider);
       if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
       const resolved = withoutRepoCredentials(unstamp(row.spec, this.policy));
-      const runtimes = this.#runtimes(resolved);
+      const runtimes = this.#rowRuntimes(row);
       const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
       audit(specHash(spec));
       // The old name if nobody took it since.
@@ -1072,6 +1086,7 @@ export class Broker {
       spec: row.spec,
       specHash: row.specHash,
       labels: row.labels,
+      // The same environment coming back: what it ran, control included for a row from before every row stored it.
       runtimes: withControl(row.runtimes),
       secrets,
       assertion: this.#assertion(),
@@ -1337,8 +1352,10 @@ export class Broker {
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
       const notes: string[] = [];
+      // Always-on runtimes (control) are Hangar's own: connect lists one only to a caller that names it (hangar shell).
+      const own = new Set([CONTROL_RUNTIME, ...this.runtimes.filter((r) => r.always).map((r) => r.name)]);
       for (const endpoint of endpoints) {
-        if (runtime ? endpoint.runtime !== runtime : endpoint.runtime === CONTROL_RUNTIME) continue;
+        if (runtime ? endpoint.runtime !== runtime : own.has(endpoint.runtime)) continue;
         if (endpoint.kind === "ssh") {
           // An ssh address is used on the caller's machine: its proxyCommand is a local command, its jump a host
           // to log in through. Only the operator's providers, or a user's own provider for that user, choose those.
@@ -1506,7 +1523,7 @@ export class Broker {
         if (!(error instanceof HangarError) || out.error) throw error;
         return { ok: false, error: { code: error.code, message: error.message, path: "provider" }, unsupported: [] };
       }
-      out.unsupported = unmetFields(fields, await this.providers.capabilities(provider.client), provider.name);
+      out.unsupported = unmetFields(fields, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
     }
     return out;
   }
@@ -1643,26 +1660,34 @@ export class Broker {
     const snapshots = await this.snapshots.list(row.envId);
     const chosen = typeof options.snapshot === "string" ? snapshots.find((s) => s.id === options.snapshot) : snapshots[0];
     if (!chosen) throw new HangarError("not_found", typeof options.snapshot === "string" ? `snapshot ${options.snapshot} is not one of ${envId}'s` : `environment ${envId} has no snapshot to resume from`);
-    // A URL stored with a credential in it (before those were refused) resumes without it: the repo
-    // credential for its host clones instead.
-    const stored = row.spec.customizations.hangar.repo;
-    const repo = stored && { ...stored, url: withoutUserinfo(stored.url) };
     // Its old name, unless a live environment has it now (then resume by name found that one instead).
     const name = row.owner === user.id && !(await this.store.nameTaken(user.id, row.name)) ? row.name : undefined;
     // The same request resumes once (a retry gets the same environment back); once that one is deleted
     // too, the snapshot can bring it back again, under the next free request id.
     let requestId = `resume:${row.envId}:${chosen.id}`;
     for (let n = 2; (await this.store.findByRequest(user.id, requestId))?.state === "deleted"; n++) requestId = `resume:${row.envId}:${chosen.id}:${n}`;
-    return this.create(user, {
-      requestId,
-      ...(name ? { name } : {}),
-      ...(row.template ? { template: row.template } : {}),
+    const existing = await this.store.findByRequest(user.id, requestId);
+    if (existing) return this.#view(existing);
+    if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
+    let specHashForAudit: string | null = null;
+    // Made from the deleted one's resolved spec and runtimes, as recreate is: not re-resolved through the template and
+    // the request, which could change what it runs (a template that locks its runtimes, a default that moved).
+    return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
+      const provider = await this.providers.resolve(user, row.provider);
+      if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
+      const resolved = withoutRepoCredentials(unstamp(row.spec, this.policy));
+
+      const runtimes = this.#rowRuntimes(row);
+      const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
+      specHashForAudit = specHash(spec);
+      const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
+      if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
+      const created = await this.#provision(user, { name: name ?? (await this.#freeName(user.id)), generatedName: !name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId });
       // As the deleted one was made: without the repo's own config when it was made without.
-      ...(repo ? { repo, ...(row.useRepoConfig === false ? { useRepoConfig: false } : {}) } : {}),
-      runtimes: row.runtimes,
-      labels: row.labels,
-      provider: row.provider,
-      restoreFrom: chosen.id,
+      if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
+      // Before the environment reaches its restore step, which asks for this.
+      await this.store.setRestoreFrom(created.envId, chosen.id);
+      return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
     });
   }
 
@@ -2040,16 +2065,51 @@ export class Broker {
     return file && parseSpecText(file.text, `${repo.url}:${file.path}`);
   }
 
+  /**
+   * What the environment runs: control, then the spec's runtimes, or the default set (agents) when no layer names
+   * any. A name this broker does not offer is refused with the ones it does.
+   */
   #runtimes(spec: ResolvedSpec): RuntimeRequest[] {
-    const byName = new Map<string, RuntimeRequest>();
-    for (const ref of spec.customizations.hangar.runtimes ?? []) {
-      const runtime = parseRuntimeRef(ref);
-      if (!this.config.runtimes.some((r) => r.name === runtime.name)) {
-        throw new HangarError("invalid_spec", `runtime ${runtime.name} is not available on this broker`, { path: "runtimes" });
+    return this.#offered(chosenRuntimes(spec.customizations.hangar.runtimes, this.#defaultRuntimes()));
+  }
+
+  /**
+   * What an environment rebuilt from its row runs: exactly what it ran, its stored runtimes, never re-chosen (a
+   * template's lock, a changed default or an empty list read anew would change it). Rows from before every
+   * environment stored control (opt-in runtimes) lack it; it is added, as those environments ran it too.
+   */
+  #rowRuntimes(row: Pick<EnvRow, "runtimes">): RuntimeRequest[] {
+    return this.#offered(withControl(row.runtimes));
+  }
+
+  /** `chosen`, once each is one this broker offers at a version it meets (the rule bootstrap applies). */
+  #offered(chosen: RuntimeRequest[]): RuntimeRequest[] {
+    for (const runtime of chosen) {
+      const offered = this.runtimes.find((r) => r.name === runtime.name);
+      if (!offered) {
+        if (runtime.name === CONTROL_RUNTIME && !runtime.version) continue;
+        const known = this.runtimes.filter((r) => !r.always && !r.hidden).map((r) => r.name);
+        throw new HangarError("invalid_spec", `runtime ${runtime.name} is not available on this broker; it offers ${known.join(", ") || "none"}`, { path: "runtimes" });
       }
-      byName.set(runtime.name, runtime);
+      // The same rule bootstrap applies, so a range nothing here meets is refused now, not at boot.
+      if (!satisfies(offered.version, runtime.version)) {
+        throw new HangarError("invalid_spec", `runtime ${runtime.name}@${runtime.version} was requested, and this broker offers ${runtime.name} ${offered.version}`, { path: "runtimes" });
+      }
     }
-    return [...byName.values()];
+    return chosen;
+  }
+
+  /**
+   * What runs when no layer names runtimes: the default set (agents), narrowed to what this broker offers and policy
+   * allows, so a broker without agents, or a policy that does not allow them, runs control alone instead of refusing.
+   */
+  #defaultRuntimes(): string[] {
+    return DEFAULT_RUNTIME_SET.filter((name) => this.runtimes.some((r) => r.name === name) && globAny(this.policy.runtimes.allow, name));
+  }
+
+  /** Runtimes that start only as root, for unmetFields: refused where the provider's entrypoint is not root. */
+  get #unmetOptions() {
+    return { rootRuntimes: this.runtimes.filter((r) => r.root).map((r) => r.name) };
   }
 
   async #secrets(user: string, spec: ResolvedSpec): Promise<{ secrets: Record<string, string>; git?: { username: string; secret: string } }> {
@@ -2135,7 +2195,7 @@ export class Broker {
 
   #toEnvironment(
     row: EnvRow,
-    status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem" | "placement"> & { lastActiveAt?: string },
+    status: Pick<Status, "state" | "phase" | "message" | "diagnostics" | "problem" | "placement" | "running" | "skipped"> & { lastActiveAt?: string },
     pauseLevels: PauseDescriptor[] = [],
   ): Environment & { spec: ResolvedSpec } {
     // A busy runtime counts as activity: show the later of the broker's and the provider's clocks while it runs.
@@ -2157,6 +2217,8 @@ export class Broker {
       ...(status.diagnostics ? { diagnostics: status.diagnostics } : {}),
       ...(recovery ? { recovery } : {}),
       ...(status.placement && Object.keys(status.placement).length ? { placement: status.placement } : {}),
+      ...(state === "ready" && status.running ? { running: status.running } : {}),
+      ...(state === "ready" && status.skipped?.length ? { skipped: status.skipped } : {}),
       createdAt: row.createdAt,
       lastActiveAt,
       specHash: row.specHash,
@@ -2265,16 +2327,3 @@ function runtimeRef(runtime: RuntimeRequest): string {
   return runtime.version ? `${runtime.name}@${runtime.version}` : runtime.name;
 }
 
-/** Exact versions and `>=x.y.z`; any other range is treated as satisfied. */
-export function versionSatisfies(version: string, range: string | undefined): boolean {
-  if (!range || range === "*" || range === "latest") return true;
-  const parts = (v: string) => v.replace(/^v/, "").split(/[.-]/).map((p) => Number.parseInt(p, 10) || 0);
-  const compare = (a: string, b: string) => {
-    const [x, y] = [parts(a), parts(b)];
-    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
-    return 0;
-  };
-  if (range.startsWith(">=")) return compare(version, range.slice(2).trim()) >= 0;
-  if (/^=?v?\d/.test(range)) return compare(version, range.replace(/^=/, "")) === 0;
-  return true;
-}

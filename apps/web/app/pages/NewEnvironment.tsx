@@ -1,20 +1,63 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import { EnvironmentName, type Environment, type SpecCheckResponse } from "@hangar/protocol";
+import { EnvironmentName, PROTOCOL, type Environment, type SpecCheckResponse } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { getHello } from "../lib/shared.ts";
 import { useResource } from "../lib/hooks.ts";
 import { watchEnvironment } from "../lib/sse.ts";
 import { parse as parseJsonc } from "jsonc-parser";
 import { sizeText } from "../components/Zones.tsx";
+import { bytes } from "../components/Snapshots.tsx";
 import { Link } from "../lib/router.tsx";
 import { KeyValueRows, type Pairs } from "../components/KeyValueRows.tsx";
 import { Button, Callout, Checkbox, Dialog, Field, Select, StateBadge, TextInput } from "../components/ui.tsx";
-import { FailureCallout, Progress } from "./Environments.tsx";
+import { canConnect, FailureCallout, Progress, useAlwaysOn } from "./Environments.tsx";
+
+/**
+ * Lock paths that hold the runtimes, as the broker reads them (`runtimes` is short for its full path), and the
+ * objects that contain them: a template that locks one of these sets its runtimes.
+ */
+const LOCKS_RUNTIMES = new Set(["runtimes", "customizations.hangar.runtimes", "customizations.hangar", "customizations"]);
 
 /** The request paths a field of the form shows its own error for. */
 const FIELD_PATHS = new Set(["name", "template", "provider", "repo.url", "repo.ref", "customizations.hangar.repo.url"]);
 /** The input each of those paths belongs to (its id suffix), to put the keyboard on the one to fix. */
 const FIELD_INPUTS: Record<string, string> = { name: "name", template: "tpl", provider: "prov", "repo.url": "repo", "customizations.hangar.repo.url": "repo", "repo.ref": "ref" };
+
+/** What a runtime is and what it costs: its description, what it brings, whether it needs root, and the space it adds. */
+function runtimeHint(runtime: { description?: string | undefined; root?: boolean | undefined; size?: number | undefined; requires?: string[] | undefined; version: string }): string {
+  const parts = [
+    runtime.description ?? `Version ${runtime.version}`,
+    runtime.requires?.length ? `Starts ${runtime.requires.join(" and ")} too.` : undefined,
+    runtime.root ? "Needs root: a provider that runs environments as a non-root user refuses it." : undefined,
+    runtime.size ? `Adds ${bytes(runtime.size)} when the image lacks it.` : undefined,
+  ];
+  return parts.filter(Boolean).join(" ");
+}
+
+/** What a provider cannot meet, why, and the next step: another provider that can, or what to change. */
+function CannotCallout({ title, unmet, elsewhere, onUse, fix }: { title: string; unmet: { field: string; reason: string }[]; elsewhere: string[] | undefined; onUse: (name: string) => void; fix: string }) {
+  return (
+    <Callout tone="warn" title={title}>
+      <ul className="check-list small">
+        {unmet.map((u) => (
+          <li key={`${u.field}:${u.reason}`}>
+            <code>{u.field.replace(/^customizations\.hangar\./, "")}</code>: {u.reason}
+          </li>
+        ))}
+      </ul>
+      {elsewhere?.length ? (
+        <p className="small">
+          {elsewhere.length === 1 ? `${elsewhere[0]} can run it.` : `These can run it: ${elsewhere.join(", ")}.`}{" "}
+          <Button size="sm" variant="ghost" onClick={() => onUse(elsewhere[0]!)}>
+            Use {elsewhere[0]}
+          </Button>
+        </p>
+      ) : (
+        <p className="small">No provider you can use runs it as it is. {fix}</p>
+      )}
+    </Callout>
+  );
+}
 
 /** A broker message ("you already have …") as a sentence. */
 const sentence = (text: string) => (text ? `${text[0]!.toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}` : text);
@@ -75,7 +118,8 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const [repoUrl, setRepoUrl] = useState("");
   const [repoRef, setRepoRef] = useState("");
   const [useRepoConfig, setUseRepoConfig] = useState(true);
-  const [runtimes, setRuntimes] = useState<string[] | undefined>();
+  // The runtimes the user picked; until they touch the list it follows the template (or the default set).
+  const [picked, setPicked] = useState<string[] | undefined>();
   const [labels, setLabels] = useState<Pairs>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | Error>();
@@ -91,10 +135,20 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
     const max = spec?.customizations?.hangar?.zones?.max;
     return max ? { max: { ...max, count: max.count ?? 1 } } : undefined;
   }, [chosen?.source]);
+  // The template's runtimes as it writes them (a version range kept), and whether it locks them.
+  const templateHangar = useMemo(() => {
+    if (!chosen?.source) return { runtimes: undefined, locked: false };
+    const hangar = (parseJsonc(chosen.source) as { customizations?: { hangar?: { runtimes?: unknown; locked?: unknown } } } | undefined)?.customizations?.hangar;
+    const runtimes = Array.isArray(hangar?.runtimes) ? hangar.runtimes.filter((r): r is string => typeof r === "string") : undefined;
+    return { runtimes, locked: Array.isArray(hangar?.locked) && hangar.locked.some((path) => typeof path === "string" && LOCKS_RUNTIMES.has(path)) };
+  }, [chosen?.source]);
+  const templateRuntimes = templateHangar.runtimes;
+  // A pick is for the template it was made with: another template starts from its own choice.
+  useEffect(() => setPicked(undefined), [template]);
   const knownRefs = useMemo(() => new Set([...(templates.data ?? []), ...(catalog.data ?? [])].map((t) => t.ref)), [templates.data, catalog.data]);
   const customRef = template && !knownRefs.has(template) && templates.data && catalog.data;
 
-  // Sensible defaults once the lists arrive: the first shared template, the first ready provider, t3-server.
+  // Sensible defaults once the lists arrive: the first shared template, the first ready provider.
   if (!template && templates.data && !initialTemplate) {
     const first = shared.find((t) => t.name === "default") ?? shared[0] ?? own[0];
     if (first) setTemplate(first.ref);
@@ -102,14 +156,31 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   // Prefer the user's own providers that last tested fine, then shared ones.
   const usable = (providers.data ?? []).filter((p) => p.lastTest?.ok !== false).sort((a, b) => Number(a.scope !== "user") - Number(b.scope !== "user"));
   if (!provider && providers.data?.length) setProvider((usable[0] ?? providers.data[0])!.name);
-  if (runtimes === undefined && hello.data) setRuntimes(hello.data.runtimes.some((r) => r.name === "t3-server") ? ["t3-server"] : []);
 
   const chosenProvider = providers.data?.find((p) => p.name === provider);
-  // Hidden runtimes (test ones like echo) stay requestable by API and CLI; offer them only once chosen.
-  const offered = (hello.data?.runtimes ?? []).filter((r) => !r.hidden || runtimes?.includes(r.name));
+  const defaults = (hello.data?.runtimes ?? []).filter((r) => r.default).map((r) => r.name);
+  // What will run besides control, as refs (`t3-server@>=0.1`): the user's pick, else the template's, else the default set.
+  const runtimes = picked ?? templateRuntimes ?? defaults;
+  const nameOf = (ref: string) => ref.split("@")[0]!;
+  const runs = (name: string) => runtimes.some((ref) => nameOf(ref) === name);
+  // A broker that speaks this protocol runs control in every environment (and lists it as always on), so ["control"]
+  // asks for nothing else. One that answers without the protocol is older: an empty list leaves the choice to it.
+  const hasControl = hello.data?.protocol === PROTOCOL || !!hello.data?.runtimes.some((r) => r.always);
+  // Untouched, the request leaves the choice to the template and repo; picked, it says exactly what runs.
+  const requested = picked === undefined ? [] : picked.length ? picked : hasControl ? ["control"] : [];
+  // Hidden runtimes (test ones like echo) stay requestable by API and CLI; offer them only once chosen. Control is in
+  // every environment, so it is never offered.
+  const ORDER = { none: 0, ws: 1, ssh: 2 } as const;
+  const offered = (hello.data?.runtimes ?? []).filter((r) => !r.always && (!r.hidden || runs(r.name))).sort((a, b) => ORDER[a.kind] - ORDER[b.kind]);
   const connectable = offered.filter((r) => r.kind !== "none");
-  const noConnection = !!hello.data && connectable.length > 0 && !connectable.some((r) => runtimes?.includes(r.name));
-  const KIND: Record<string, string> = { ws: "WebSocket", ssh: "SSH", none: "background" };
+  const noConnection = !!hello.data && connectable.length > 0 && !connectable.some((r) => runs(r.name));
+  const KIND: Record<string, string> = { ws: "server", ssh: "SSH server", none: "tools" };
+  const toggle = (name: string, on: boolean) => {
+    const kept = runtimes.filter((ref) => nameOf(ref) !== name);
+    // A ref the template pinned (name@range) keeps its range when it is picked again.
+    const pinned = templateRuntimes?.find((ref) => nameOf(ref) === name) ?? name;
+    setPicked(on ? [...kept, pinned] : kept);
+  };
   const fieldError = (path: string) =>
     error && isApiError(error) && error.path === path
       ? `${sentence(error.message)}${error.code === "conflict" && path === "name" ? " Pick another, or leave it empty for a generated one." : ""}`
@@ -130,15 +201,15 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const [check, setCheck] = useState<SpecCheckResponse>();
   const [checkFailed, setCheckFailed] = useState(false);
   // Every provider at once, so a refusal can point at one that would run it.
-  const checkKey = JSON.stringify([template, runtimes]);
+  const checkKey = JSON.stringify([template, requested]);
   useEffect(() => {
     // The last template's verdict is not this one's: none until the check answers.
     setCheck(undefined);
     setCheckFailed(false);
-    if (!template || runtimes === undefined) return;
+    if (!template) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      api.specs.check({ template, runtimes }, controller.signal).then(
+      api.specs.check({ template, runtimes: requested }, controller.signal).then(
         (answer) => setCheck(answer),
         () => !controller.signal.aborted && setCheckFailed(true),
       );
@@ -152,6 +223,18 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const verdict = check?.providers.find((p) => p.provider === provider);
   const cannot = verdict && !verdict.ok && verdict.unsupported.length ? verdict.unsupported : undefined;
   const elsewhere = cannot ? check?.providers.filter((p) => p.ok && p.provider !== provider).map((p) => p.provider) : undefined;
+  // What the runtime pick causes is said at the picker; the rest, at the provider.
+  const RUNTIMES_FIELD = "customizations.hangar.runtimes";
+  const cannotRuntimes = cannot?.filter((u) => u.field === RUNTIMES_FIELD);
+  const cannotSpec = cannot?.filter((u) => u.field !== RUNTIMES_FIELD);
+  // A spec or policy error the check found (a locked field, a runtime the broker does not offer): Create waits for it.
+  const checkError = check?.error;
+  const useProvider = (name: string) => {
+    setProvider(name);
+    setProviderPicked(true);
+    // The callout and its button go with the switch: the keyboard lands on what changed.
+    requestAnimationFrame(() => document.getElementById(`${id}-prov`)?.focus());
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -164,7 +247,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         ...(template ? { template } : {}),
         ...(provider ? { provider } : {}),
         ...(repoUrl.trim() ? { repo: { url: repoUrl.trim(), ...(repoRef.trim() ? { ref: repoRef.trim() } : {}) }, useRepoConfig } : {}),
-        runtimes: runtimes ?? [],
+        runtimes: requested,
         labels: Object.fromEntries(Object.entries(labels).filter((entry): entry is [string, string] => entry[1] !== null)),
       });
       onCreated(env);
@@ -259,36 +342,9 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         </Select>
       </Field>
 
-      {cannot && (
-        <Callout tone="warn" title={`${provider} can't run this template as it is`}>
-          <ul className="check-list small">
-            {cannot.map((u) => (
-              <li key={u.field}>
-                <code>{u.field.replace(/^customizations\.hangar\./, "")}</code>: {u.reason}
-              </li>
-            ))}
-          </ul>
-          {elsewhere?.length ? (
-            <p className="small">
-              {elsewhere.length === 1 ? `${elsewhere[0]} can run it.` : `These can run it: ${elsewhere.join(", ")}.`}{" "}
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setProvider(elsewhere[0]!);
-                  setProviderPicked(true);
-                  // The callout and this button go with the switch: the keyboard lands on what changed.
-                  requestAnimationFrame(() => document.getElementById(`${id}-prov`)?.focus());
-                }}
-              >
-                Use {elsewhere[0]}
-              </Button>
-            </p>
-          ) : (
-            <p className="small">No provider you can use runs it as it is. Pick a template that asks for less.</p>
-          )}
-        </Callout>
-      )}
+      {cannotSpec?.length ? (
+        <CannotCallout title={`${provider} can't run this template as it is`} unmet={cannotSpec} elsewhere={elsewhere} onUse={useProvider} fix="Pick a template that asks for less." />
+      ) : null}
       {checkFailed && <p className="small muted">Couldn't check which providers can run this template. Creating it still checks.</p>}
       {check?.notes.map((note) => (
         <p key={note.text} className={note.severity === "warning" ? "small text-warn" : "small muted"}>
@@ -316,36 +372,91 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
 
       <fieldset className="fieldset">
         <legend>Runtimes</legend>
+        <p className="muted small">
+          What runs in the environment.
+          {hasControl && (
+            <>
+              {" "}Hangar's own control channel is always there, so <code>hangar shell</code> and <code>hangar run</code> work with none of these.
+            </>
+          )}
+          {templateHangar.locked
+            ? ""
+            : picked === undefined && templateRuntimes
+              ? " The template chose these; your pick replaces them."
+              : picked !== undefined && templateRuntimes
+                ? " Your pick replaces the template's."
+                : ""}
+          {picked === undefined && repoUrl.trim() && useRepoConfig ? " The repo's config may add others." : ""}
+        </p>
         {!hello.data ? (
-          <p className="muted small">{hello.error ? "Couldn't load the broker's runtimes." : "Loading…"}</p>
+          hello.error ? (
+            <p className="small">
+              Couldn't load the broker's runtimes.{" "}
+              <Button size="sm" variant="ghost" onClick={hello.reload}>
+                Try again
+              </Button>
+            </p>
+          ) : (
+            <p className="muted small">Loading…</p>
+          )
+        ) : templateHangar.locked ? (
+          <p className="small">
+            This template sets its runtimes:{" "}
+            {runtimes.length ? (
+              runtimes.map((ref, i) => (
+                <span key={ref}>
+                  {i > 0 && ", "}
+                  <code>{ref}</code>
+                </span>
+              ))
+            ) : (
+              "none besides control"
+            )}
+            .
+          </p>
         ) : (
-          <div className="check-grid">
+          <div className="runtime-grid">
             {offered.map((r) => (
               <Checkbox
                 key={r.name}
                 label={
                   <>
-                    <span className="mono">{r.name}</span>
-                    <span className="runtime-kind">{KIND[r.kind] ?? r.kind}</span>
+                    <span className="mono">{r.name}</span> <span className="runtime-kind">{KIND[r.kind] ?? r.kind}</span>
                   </>
                 }
-                hint={`v${r.version}`}
-                checked={runtimes?.includes(r.name) ?? false}
-                onChange={(on) => setRuntimes((list = []) => (on ? [...list, r.name] : list.filter((x) => x !== r.name)))}
+                hint={runtimeHint(r)}
+                checked={runs(r.name)}
+                onChange={(on) => toggle(r.name, on)}
               />
             ))}
           </div>
         )}
+        {picked !== undefined && templateRuntimes && !templateHangar.locked && (
+          <p className="small">
+            <Button size="sm" variant="ghost" onClick={() => setPicked(undefined)}>
+              Use the template's
+            </Button>
+          </p>
+        )}
+        {cannotRuntimes?.length ? (
+          <CannotCallout title={`${provider} can't run the runtimes picked here`} unmet={cannotRuntimes} elsewhere={elsewhere} onUse={useProvider} fix="Pick other runtimes." />
+        ) : null}
+        {checkError && (
+          <Callout tone="bad" title="This can't be created as it is">
+            {sentence(checkError.message)}
+          </Callout>
+        )}
         {noConnection && (
-          <Callout tone="warn" title="You won't be able to connect">
-            No runtime that accepts connections is selected. Pick {connectable.map((r, i) => (
+          <p className="small muted">
+            Nothing here takes connections from the console. To work in it from T3 Code, a browser or an editor, pick{" "}
+            {connectable.map((r, i) => (
               <span key={r.name}>
                 {i > 0 && (i === connectable.length - 1 ? " or " : ", ")}
                 <code>{r.name}</code>
               </span>
-            ))}{" "}
-            to connect from T3 Code or a terminal. Without one, the environment only runs background work.
-          </Callout>
+            ))}
+            .
+          </p>
         )}
       </fieldset>
 
@@ -364,8 +475,8 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
       )}
       <div className="form-actions">
         <Button onClick={onCancel}>Cancel</Button>
-        <Button type="submit" variant="primary" busy={busy} disabled={!template || !provider || !!nameProblem || !!cannot}>
-          {noConnection ? "Create without a connection" : "Create environment"}
+        <Button type="submit" variant="primary" busy={busy} disabled={!template || !provider || !!nameProblem || !!cannot || !!checkError}>
+          Create environment
         </Button>
       </div>
     </form>
@@ -376,6 +487,8 @@ function CreateProgress({ initial, onDone, onConnect, onUpdate }: { initial: Env
   const [env, setEnv] = useState(initial);
   const [stream, setStream] = useState<string>("connecting");
   const topWarning = env.diagnostics?.events.find((e) => e.type === "Warning");
+  const alwaysOn = useAlwaysOn();
+  const connectable = canConnect(env, alwaysOn);
   useEffect(() => {
     const controller = new AbortController();
     watchEnvironment(
@@ -411,14 +524,19 @@ function CreateProgress({ initial, onDone, onConnect, onUpdate }: { initial: Env
           )}
         </FailureCallout>
       )}
-      {env.state === "ready" && <Callout tone="ok" title="Ready">Agents, MCP servers and skills are set up. Connect to start a session.</Callout>}
+      {env.state === "ready" && (
+        <Callout tone="ok" title="Ready">
+          {env.running?.some((r) => r.name === "agents") && "Agents, MCP servers and skills are set up. "}
+          {connectable ? "Connect to start a session." : <>It runs nothing to connect to: reach it with <code>hangar shell {env.name}</code>.</>}
+        </Callout>
+      )}
       {stream === "retrying" && <p className="muted small">Reconnecting to the status stream…</p>}
       <div className="form-actions">
         <Link href={`/environments/${encodeURIComponent(env.envId)}`} className="btn btn-ghost" onClick={onDone}>
           Details
         </Link>
         <Button onClick={onDone}>{env.state === "ready" || env.state === "failed" ? "Close" : "Continue in background"}</Button>
-        {env.state === "ready" && (
+        {connectable && (
           <Button variant="primary" icon="link" onClick={onConnect}>
             Connect
           </Button>

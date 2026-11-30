@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import {
   BootstrapReport,
+  CONTROL_PORT,
+  CONTROL_RUNTIME,
   HangarError,
   OPTIONAL_FIELDS,
   REQUIRED_FIELDS,
@@ -46,7 +48,9 @@ export const LABEL = {
 } as const;
 
 const DEFAULT_MANIFESTS: Record<string, { kind: "ws" | "ssh"; port: number }> = {
+  [CONTROL_RUNTIME]: { kind: "ws", port: CONTROL_PORT },
   echo: { kind: "ws", port: 8080 },
+  "code-server": { kind: "ws", port: 13337 },
   "t3-server": { kind: "ws", port: 3773 },
   sshd: { kind: "ssh", port: 2222 },
 };
@@ -204,7 +208,8 @@ function runtimeKind(name: string, config: DockerConfig): string | undefined {
 export function checkNetwork(spec: Spec, runtimes: readonly RuntimeRequest[], config: DockerConfig, kindOf = (name: string) => runtimeKind(name, config)): void {
   const profile = spec.customizations?.hangar?.network;
   if (profile === undefined || config.networks[profile] !== "host") return;
-  const ws = runtimes.map((runtime) => runtime.name).filter((name) => kindOf(name) === "ws");
+  // Control is in every environment, so the host network can run none: it would have no endpoint either.
+  const ws = [...new Set([CONTROL_RUNTIME, ...runtimes.map((runtime) => runtime.name)])].filter((name) => kindOf(name) === "ws");
   if (ws.length) {
     throw new HangarError(
       "invalid_spec",
@@ -360,7 +365,7 @@ export function containerProblem(info: Inspect, logTail: string | undefined): Pr
 }
 
 /** Map an inspected container (plus bootstrap.json when running) to a protocol state. */
-export function mapState(info: Inspect, report: unknown, logTail: string | undefined): { state: State; phase?: string; message?: string; problem?: Problem } {
+export function mapState(info: Inspect, report: unknown, logTail: string | undefined): { state: State; phase?: string; message?: string; problem?: Problem } & Pick<Status, "running" | "skipped"> {
   const s = info.State;
   switch (s.Status) {
     case "running": {
@@ -535,8 +540,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
   /** Ports to publish: each requested runtime's manifest from the bundle, else the defaults. */
   const runtimePorts = async (image: string, bundle: string[], runtimes: RuntimeRequest[]): Promise<Published[]> => {
-    const names = [...new Set(runtimes.map((r) => r.name))];
-    if (!names.length) return [];
+    // Control is in every environment, asked for or not (a provider called directly may not name it).
+    const names = [...new Set([CONTROL_RUNTIME, ...runtimes.map((r) => r.name)])];
     const script = 'for n do echo "--- $n"; cat "/opt/hangar/runtimes/$n/runtime.json" 2>/dev/null; echo; done';
     const r = await run(["run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh", ...bundle, image, "-c", script, "sh", ...names]);
     if (r.code !== 0) logger.warn("Could not read the bundle's runtime manifests, so the default ports are used", { error: tail(r) });
@@ -688,6 +693,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       connectKinds: ["ws"],
       maxResources: { gpu: false },
       persistentDisk: true,
+      // init starts as root and runs everything but root-only runtimes as remoteUser.
+      root: true,
       pause: DOCKER_PAUSE,
       // One host: its region, its architecture, and nothing to buy but what it has.
       placement: { regions: config.region ? [config.region] : [], arch: arch ? [arch] : [], capacity: ["on-demand"] },

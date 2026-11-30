@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
@@ -120,21 +120,56 @@ const ProviderConfig = z.union([
   z.strictObject({ http: z.url(), token: z.string().optional() }),
 ]);
 
-export const RuntimeInfo = z.strictObject({
-  name: z.string(),
-  version: z.string(),
-  kind: z.enum(["ws", "ssh", "none"]),
-  /** Still requestable, but the console doesn't offer it (test runtimes such as echo). */
-  hidden: z.boolean().default(false),
-});
-export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
+/**
+ * One runtime the broker offers. A list written by hand that leaves out `root`, `always` or `hidden` gets the
+ * built-in runtimes' own values by name (sshd needs root; control is always on; control and echo are hidden), so
+ * the refusal before create is not lost.
+ */
+export const RuntimeInfo = z
+  .strictObject({
+    name: z.string(),
+    version: z.string(),
+    kind: z.enum(["ws", "ssh", "none"]),
+    description: z.string().optional(),
+    /** Still requestable, but the console doesn't offer it (test runtimes such as echo). */
+    hidden: z.boolean().optional(),
+    /** In every environment whatever is asked (control): never offered, never listed by connect. */
+    always: z.boolean().optional(),
+    /** It starts only where the environment's entrypoint is root (sshd). */
+    root: z.boolean().optional(),
+    /** Bytes its components add to an environment whose image lacks them (the bundle manifest's runtimes). */
+    size: z.number().int().nonnegative().optional(),
+    /** Runtimes it starts with it (t3-server: agents). */
+    requires: z.array(z.string()).optional(),
+  })
+  .transform((runtime) => ({
+    ...runtime,
+    hidden: runtime.hidden ?? (runtime.name === "control" || runtime.name === "echo"),
+    always: runtime.always ?? runtime.name === "control",
+    root: runtime.root ?? runtime.name === "sshd",
+  }));
+export type RuntimeInfo = z.output<typeof RuntimeInfo>;
 
+/** What a bundle built with every runtime carries; `bundleManifest` takes the list from the bundle itself instead. */
 export const DEFAULT_RUNTIMES: RuntimeInfo[] = [
-  { name: "echo", version: "0.1.0", kind: "ws", hidden: true },
-  { name: "agents", version: "0.1.0", kind: "none", hidden: false },
-  { name: "t3-server", version: "0.1.13", kind: "ws", hidden: false },
-  { name: "sshd", version: "0.1.0", kind: "ssh", hidden: false },
+  { name: "control", version: "0.1.0", kind: "ws", description: "Hangar's own channel into the environment (run, shell, tcp).", hidden: true, always: true, root: false },
+  { name: "echo", version: "0.1.0", kind: "ws", hidden: true, always: false, root: false },
+  { name: "agents", version: "0.1.0", kind: "none", description: "Claude Code, Codex and OpenCode, set up with the environment's MCP servers and skills.", hidden: false, always: false, root: false },
+  { name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server: connect from the T3 Code app.", hidden: false, always: false, root: false, requires: ["agents"] },
+  { name: "code-server", version: "4.146.0", kind: "ws", description: "VS Code in the browser, opened on the workspace.", hidden: false, always: false, root: false },
+  { name: "sshd", version: "0.1.0", kind: "ssh", description: "The image's OpenSSH server, for hangar ssh and editors' Remote-SSH.", hidden: false, always: false, root: true },
 ];
+
+/** Test runtimes a bundle carries that consoles do not offer. */
+const TEST_RUNTIMES = new Set(["echo"]);
+
+/** The runtimes a built bundle carries, from its manifest.json (`runtimes`, written by the bundle build). */
+export function runtimesFromBundle(path: string): RuntimeInfo[] {
+  if (!existsSync(path)) throw new Error(`bundleManifest ${path} does not exist: build the bundle (bun packages/bundle/src/build.ts), or list runtimes in the config instead`);
+  const manifest = JSON.parse(readFileSync(path, "utf8")) as { runtimes?: unknown };
+  if (!Array.isArray(manifest.runtimes)) throw new Error(`${path} lists no runtimes; rebuild the bundle (bun packages/bundle/src/build.ts)`);
+  return manifest.runtimes.map((entry: { name: string }) => RuntimeInfo.parse({ ...entry, hidden: TEST_RUNTIMES.has(entry.name) || !!(entry as { always?: boolean }).always }));
+}
 
 /**
  * Prometheus `GET /metrics`, on a listener of its own, never on the API or gateway port. Off unless
@@ -209,7 +244,10 @@ export const BrokerConfig = z.strictObject({
       forgeRefreshIntervalSeconds: z.number().positive().default(60),
     })
     .default({ intervalSeconds: 60, recoverIntervalSeconds: 15, forgeRefreshIntervalSeconds: 60 }),
-  runtimes: z.array(RuntimeInfo).default(DEFAULT_RUNTIMES),
+  /** The runtimes environments may ask for. Default: `bundleManifest`'s when it is set, else DEFAULT_RUNTIMES. */
+  runtimes: z.array(RuntimeInfo).optional(),
+  /** The bundle's manifest.json (packages/bundle/dist/manifest.json once built): the runtimes it carries, with their sizes. */
+  bundleManifest: z.string().optional(),
   /** Deleted environments stay listed (and recreatable) this long, then their rows are pruned; the audit log keeps history. */
   retention: z.strictObject({ deletedDays: z.number().int().positive().default(30) }).default({ deletedDays: 30 }),
   gateway: GatewaySection.optional(),
@@ -310,6 +348,7 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
     ...config,
     dataDir: resolve(base, config.dataDir),
     templates: rel(config.templates),
+    ...(config.bundleManifest ? { bundleManifest: rel(config.bundleManifest) } : {}),
     policy: rel(config.policy),
     database: { url: env.HANGAR_DATABASE_URL || config.database.url },
     audit: { sinks: config.audit.sinks.map((sink) => (sink.kind === "file" && sink.path ? { ...sink, path: resolve(base, sink.path) } : sink)) },

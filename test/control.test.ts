@@ -437,10 +437,10 @@ function kubernetesClient(): ProviderClient {
 }
 
 describe.skipIf(!kubeconfig || !process.env.HANGAR_TEST_SSHD_IMAGE)("on kubernetes, restricted", () => {
-  checks("kubernetes restricted, uid 1000 in the image's passwd", () => system(kubernetesClient(), sshdSpec, []), { user: "dev", uid: "1000", sshd: "user" });
+  checks("kubernetes restricted, uid 1000 in the image's passwd", () => system(kubernetesClient(), sshdSpec, ["control"]), { user: "dev", uid: "1000", sshd: "user" });
   checks(
     "kubernetes restricted, an assigned uid with no passwd entry",
-    () => system(kubernetesClient(), { image: PLAIN_IMAGE, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } }, []),
+    () => system(kubernetesClient(), { image: PLAIN_IMAGE, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } }, ["control"]),
     { user: "nameless", uid: "1000", sshd: "none" },
   );
 });

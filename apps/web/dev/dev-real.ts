@@ -3,6 +3,7 @@
  * HANGAR_DEV_KUBECONFIG a real cluster too) behind Vite, seeded with environments, zones, apps, approvals
  * and snapshots. Sign in as alice, bob (an approver) or root (admin); the password is `hangar`.
  */
+import { existsSync } from "node:fs";
 import { createServer } from "vite";
 import { Policy, type Template, type VerbRequest } from "@hangar/protocol";
 import { inProcessClient, type ProviderClient } from "../../../packages/provider-kit/src/index.ts";
@@ -34,7 +35,8 @@ const capture = (inner: ProviderClient, records: boolean): ProviderClient => ({
 // Two record-only providers in different places, so the spec check has a yes and a no to show.
 const providers: Record<string, ProviderClient> = {
   local: capture(inProcessClient(memoryProvider({ readyAfterMs: 1500, regions: ["eu-de"], arch: ["amd64"] })), true),
-  "us-arm": capture(inProcessClient(memoryProvider({ readyAfterMs: 1500, regions: ["us-east"], arch: ["arm64"] })), true),
+  // Its environments run as a regular user, as on restricted Kubernetes: sshd cannot start there.
+  "us-arm": capture(inProcessClient(memoryProvider({ readyAfterMs: 1500, regions: ["us-east"], arch: ["arm64"], root: false })), true),
 };
 if (process.env.HANGAR_DEV_KUBECONFIG) {
   providers.k3s = capture(
@@ -80,6 +82,8 @@ const policy = Policy.parse({
 const templates = new Map<string, Template>([
   ["arm-build", { name: "arm-build", description: "Builds arm64 images natively", spec: { image: "registry.internal/base:1", customizations: { hangar: { arch: "arm64", region: "us" } } } }],
   ["default", { name: "default", description: "Debian with git", spec: { image: "registry.internal/base:1", customizations: { hangar: { lifecycle: { idleTimeout: "2h" } } } } }],
+  ["t3-code", { name: "t3-code", description: "Debian with T3 Code", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["t3-server"] } } } }],
+  ["kiosk", { name: "kiosk", description: "VS Code only, set by the operator", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["code-server"], locked: ["runtimes"] } } } }],
   [
     "perf",
     {
@@ -92,7 +96,9 @@ const templates = new Map<string, Template>([
 
 // Environments reach the broker from their containers: Docker's bridge gateway, when Docker is in play.
 const envBroker = process.env.HANGAR_DEV_DOCKER ? `http://172.17.0.1:${port}` : `http://127.0.0.1:${port}`;
-const config = testConfig(tempDir(), { listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
+// The runtimes, with their sizes, of the bundle built here (bun packages/bundle/src/build.ts), when there is one.
+const bundleManifest = new URL("../../../packages/bundle/dist/manifest.json", import.meta.url).pathname;
+const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
 const passwordBackend = {
   async verify(username: string, password: string) {
     if (password !== "hangar" || !["alice", "bob", "root"].includes(username)) throw Object.assign(new Error("invalid username or password"), { code: "unauthorized" });
@@ -157,8 +163,12 @@ await b.pause(alice, notes.envId, { level: "archive" });
 // Its pause snapshot comes in (see capture); once the record reports paused, a reaper pass finishes the archive.
 await new Promise((r) => setTimeout(r, 1000));
 await b.reap();
-// One with a generated name, as a create without one gets.
-await b.create(alice, { requestId: "seed-plain", template: "default", runtimes: ["t3-server"] });
+// One with a generated name, as a create without one gets; it runs the default set (the agent CLIs).
+await b.create(alice, { requestId: "seed-plain", template: "default" });
+// Control alone: nothing to connect to, reached with hangar shell.
+await b.create(alice, { requestId: "seed-bare", name: "shell-only", template: "default", runtimes: ["control"] });
+// VS Code in the browser, beside the agent CLIs.
+await b.create(alice, { requestId: "seed-code", name: "vscode-box", template: "default", runtimes: ["code-server", "agents"] });
 
 process.env.HANGAR_BROKER_URL = `http://127.0.0.1:${port}`;
 const vite = await createServer({ configFile: new URL("../vite.config.ts", import.meta.url).pathname, server: { port: Number(process.env.PORT ?? 5173), host: "127.0.0.1" } });

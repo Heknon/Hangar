@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
+import { CONTROL_RUNTIME, HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
 import { placementFor } from "@hangar/core";
 import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
 
@@ -50,6 +50,8 @@ export interface MemoryProviderOptions {
   regions?: string[];
   /** The architectures it says it runs; none by default, so a spec asking for one is refused. */
   arch?: Arch[];
+  /** Whether its environments' entrypoint is root (default true); false, it reports root-only runtimes (sshd) skipped. */
+  root?: boolean;
 }
 
 /**
@@ -80,6 +82,16 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     else memory = store;
   };
 
+  /** As bootstrap does where the entrypoint is not root: sshd is not started, and says why. */
+  const skips = (name: string) => options.root === false && name === "sshd";
+  /** What a bundle would start: control first, then each requested runtime but a skipped one, all healthy. */
+  const started = (runtimes: readonly { name: string }[]) =>
+    [...new Set([CONTROL_RUNTIME, ...runtimes.map((runtime) => runtime.name)])]
+      .filter((name) => !skips(name))
+      .map((name) => ({ name, kind: name === "agents" ? ("none" as const) : name === "sshd" ? ("ssh" as const) : ("ws" as const), healthy: true }));
+  const skipped = (runtimes: readonly { name: string }[]) =>
+    runtimes.filter((runtime) => skips(runtime.name)).map((runtime) => ({ name: runtime.name, reason: "it needs root, and this environment's entrypoint runs as uid 1000" }));
+
   const view = (record: Record_): Status => {
     if (record.crash) {
       const { state, phase, problem } = record.crash;
@@ -96,7 +108,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     } else if (record.target === "paused") {
       state = elapsed >= readyAfter / 3 ? "paused" : "pausing";
     }
-    return { ...record.status, state, ...(phase ? { phase } : {}) };
+    return { ...record.status, state, ...(phase ? { phase } : {}), ...(state === "ready" ? { running: started(record.status.runtimes), ...(skipped(record.status.runtimes).length ? { skipped: skipped(record.status.runtimes) } : {}) } : {}) };
   };
 
   const get = (store: Store, envId: string): Record_ => {
@@ -115,6 +127,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     connectKinds: ["ws"],
     maxResources: {},
     persistentDisk: true,
+    root: options.root ?? true,
     zoneKinds: options.zones === false ? [] : ["namespace"],
     zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
     zoneKindInfo: {},
@@ -261,8 +274,8 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       const record = get(load(), envId);
       if (view(record).state !== "ready") throw new HangarError("conflict", `environment ${envId} is ${view(record).state}, not ready`);
       return {
-        endpoints: record.status.runtimes
-          .filter((runtime) => runtime.name !== "agents")
+        endpoints: started(record.status.runtimes)
+          .filter((runtime) => runtime.kind !== "none")
           .map((runtime) => ({ runtime: runtime.name, kind: "ws" as const, url: `ws://memory.invalid/${envId}/${runtime.name}` })),
       };
     },

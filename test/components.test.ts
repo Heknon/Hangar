@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { BootstrapReport, ComponentStatus } from "../packages/protocol/src/index.ts";
 import { resolveSpec } from "../packages/core/src/index.ts";
 import { buildBundle } from "../packages/bundle/src/build.ts";
+import { assertFreshBundle } from "../packages/bundle/src/source.ts";
 import { parseConfig } from "../providers/kubernetes/src/config.ts";
 import { podSpec } from "../providers/kubernetes/src/manifests.ts";
 
@@ -73,6 +74,7 @@ async function start(suffix: string, image: string, mount: string, hangar: Recor
 describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "hangar-components-e2e-"));
+    if (PREBUILT) await assertFreshBundle(PREBUILT);
     bundle = PREBUILT ?? (await buildBundle({ ...(ARCHIVE ? { t3: { archive: resolve(ARCHIVE) } } : { t3: false }), outDir: join(dir, "bundle") })).root;
     // python:3.12-slim plus a Node >= 22.18 (the bundle's binary), so the image has both.
     if (spawnSync("docker", ["image", "inspect", PYTHON_IMAGE], { stdio: "ignore" }).status !== 0) docker(["pull", PYTHON_IMAGE]);

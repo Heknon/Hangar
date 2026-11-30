@@ -41,9 +41,11 @@ export function parseInputs(text: string): Inputs {
  * it runs as, the repository (its URL, every path segment, its name) and the ref checked out.
  */
 export function personalNames(inputs: Inputs): string[] {
-  const spec = inputs.spec as { remoteUser?: string; workspaceFolder?: string; customizations?: { hangar?: { repo?: { url?: string; ref?: string } } } };
+  const spec = inputs.spec as { remoteUser?: string; workspaceFolder?: string; customizations?: { hangar?: { repo?: { url?: string; ref?: string }; template?: string } } };
   const repo = spec.customizations?.hangar?.repo;
-  const names = [inputs.owner, inputs.context?.name, spec.remoteUser, repo?.ref, ...(repo?.ref ? repo.ref.split("/") : [])];
+  // A user's or the catalog's template (owner/name); an operator's shared one (a bare name) is not a person's.
+  const template = spec.customizations?.hangar?.template;
+  const names = [inputs.owner, inputs.context?.name, spec.remoteUser, repo?.ref, ...(repo?.ref ? repo.ref.split("/") : []), ...(template?.includes("/") ? [template, ...template.split("/")] : [])];
   if (repo?.url) {
     names.push(repo.url);
     // https://host/org/name.git, git@host:org/name.git, /srv/git/org/name.git: every segment after the host.

@@ -8,6 +8,7 @@ import { inProcessClient, runConformance, runContractConformance } from "@hangar
 import { kubernetesProvider } from "./index.ts";
 import { kubeClient, loadKubeAuth } from "./kube.ts";
 import { paths } from "./manifests.ts";
+import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 
 /**
  * The provider against a real cluster, with the real bundle (`bun packages/bundle/src/build.ts --image`,
@@ -41,6 +42,10 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
   const kube = kubeClient(() => loadKubeAuth({ kubeconfig: kubeconfig! }));
   const client = inProcessClient(kubernetesProvider({ config, client: kube }));
   const log = (line: string) => process.stdout.write(`  ${line}\n`);
+
+  it("runs a bundle image built from this tree", async () => {
+    await assertFreshBundleImage(config.bundleImage, log);
+  });
 
   it("passes conformance on the cold path", async () => {
     const results = await runConformance(client, { spec: spec(), runtimes: [{ name: "echo" }], timeoutMs: 300_000, log });
@@ -91,6 +96,36 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
     };
     const results = await runContractConformance(placed, { spec: contractSpec, exec, user: { uid: 1000 }, timeoutMs: 300_000, log });
     expect(results.filter((r) => !r.ok)).toEqual([]);
+  }, 600_000);
+
+  it("starts control alone restricted, as uid 1000, and skips sshd with the reason", async () => {
+    const restricted = inProcessClient(kubernetesProvider({ config: { ...config, restricted: true, runAsUser: 1000 }, client: kube }));
+    expect((await restricted.call("capabilities", {})).root).toBe(false);
+    const created = await Promise.all(
+      [[], [{ name: "sshd" }]].map((runtimes, i) => restricted.call("create", { requestId: `control-only-${i}-${Date.now()}`, owner: "e2e", spec: spec(undefined, false), specHash: "h", runtimes })),
+    );
+    try {
+      const ready = await Promise.all(
+        created.map(async ({ envId }) => {
+          for (let i = 0; i < 150; i++) {
+            const status = await restricted.call("status", { envId });
+            if (status.state === "ready" || status.state === "failed") return status;
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+          throw new Error(`${envId} did not become ready`);
+        }),
+      );
+      const [bare, withSshd] = ready;
+      expect(bare).toMatchObject({ state: "ready", running: [{ name: "control", kind: "ws", healthy: true }] });
+      expect(bare!.skipped).toBeUndefined();
+      expect(withSshd).toMatchObject({ state: "ready", running: [{ name: "control", healthy: true }], skipped: [{ name: "sshd", reason: "it needs root, and this environment's entrypoint runs as uid 1000" }] });
+      // The provider gives the gateway control's endpoint (the broker's connect lists none of it).
+      expect((await restricted.call("connect", { envId: created[0]!.envId })).endpoints.map((e) => e.runtime)).toEqual(["control"]);
+      const uid = await kube.exec(namespace, `hangar-${created[0]!.envId}`, "workspace", ["/bin/sh", "-c", "id -u"]);
+      expect(uid.stdout.trim()).toBe("1000");
+    } finally {
+      await Promise.all(created.map(({ envId }) => restricted.call("delete", { envId }).catch(() => undefined)));
+    }
   }, 600_000);
 
   /** A namespace the provider is admin of (and nothing else), shared with a team's own objects. */

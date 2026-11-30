@@ -1,7 +1,7 @@
 import { chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { CONTROL_RUNTIME, HangarError, MaterializedReport, type EnvironmentArtifactory } from "@hangar/protocol";
+import { HangarError, MaterializedReport, type EnvironmentArtifactory } from "@hangar/protocol";
 import { cloneRepo } from "./clone.ts";
 import { componentDirs, componentPath, componentStatus, detectImage, loadComponents, selectComponents, type Found } from "./components.ts";
 import { userEnv } from "./env.ts";
@@ -10,7 +10,7 @@ import { hookCommands } from "./hooks.ts";
 import { withSpan, type Logger } from "@hangar/telemetry";
 import type { Inputs } from "./inputs.ts";
 import { appendLog, tailLines } from "./step-log.ts";
-import { fillPlaceholders, INSTRUCTIONS_TITLE, joinInstructions, neededComponents } from "@hangar/core";
+import { AGENT_COMPONENTS, COMPONENT_COMMANDS, fillPlaceholders, INSTRUCTIONS_TITLE, joinInstructions, neededComponents } from "@hangar/core";
 import { materialize } from "./materialize/index.ts";
 import { pkgPaths } from "./pkg/config.ts";
 import { configure, placeholderValues, preparePackages } from "./pkg/environment.ts";
@@ -105,11 +105,6 @@ export function identityEnv(inputs: Inputs): Record<string, string> {
   };
 }
 
-/** The control runtime runs in every environment whose bundle has it, first, whatever was requested. */
-export function withControl(requests: Inputs["runtimes"], catalog: ReadonlyMap<string, unknown>): Inputs["runtimes"] {
-  if (!catalog.has(CONTROL_RUNTIME) || requests.some((request) => request.name === CONTROL_RUNTIME)) return requests;
-  return [{ name: CONTROL_RUNTIME }, ...requests];
-}
 
 /**
  * Who init runs as when it is not root. A platform that assigns the uid (OpenShift restricted, a pod's
@@ -215,8 +210,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     });
 
   const runtimes = await step("inputs", (log) => {
-    const catalog = loadRuntimes(paths.runtimes);
-    const resolved = resolveRuntimes(withControl(inputs.runtimes, catalog), catalog);
+    // Control's manifest is `always`: resolveRuntimes starts it first whether or not the request names it.
+    const resolved = resolveRuntimes(inputs.runtimes, loadRuntimes(paths.runtimes));
     log(`env ${inputs.envId} for ${inputs.owner}; runtimes: ${resolved.map((entry) => entry.manifest.name).join(", ") || "none"}`);
     return resolved;
   });
@@ -277,6 +272,14 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     reporter.components(choices.map(componentStatus));
     const t3 = choices.find((choice) => choice.name === "t3");
     if (t3?.source === "missing") throw new HangarError("not_found", `t3-server needs T3 Code, and neither the image (t3 ${t3Request ?? "at the bundle's version"}) nor the bundle has it`);
+    const agents = choices.filter((choice) => (AGENT_COMPONENTS as readonly string[]).includes(choice.name));
+    if (agents.length && agents.every((choice) => choice.source === "missing")) {
+      const which = agents.map((choice) => COMPONENT_COMMANDS[choice.name]).join(", ");
+      throw new HangarError("not_found", `the agents runtime needs an agent CLI, and neither the image nor the bundle has any of ${which} (build the bundle without --no-agents, or use an image that has one)`);
+    }
+    if (choices.find((choice) => choice.name === "code-server")?.source === "missing") {
+      throw new HangarError("not_found", "the code-server runtime needs code-server, and neither the image nor the bundle has it (build the bundle with --code-server)");
+    }
     return choices;
   });
   // The core's bin (hangar package) always, after gh and glab.
@@ -284,6 +287,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   let env: Record<string, string> = { ...base, PATH: componentPath(base.PATH, paths.home, dirs), HANGAR_HOME: paths.home };
   const t3 = components.find((choice) => choice.name === "t3" && choice.path);
   if (t3?.path) env.HANGAR_T3 = t3.path;
+  const codeServer = components.find((choice) => choice.name === "code-server" && choice.path);
+  if (codeServer?.path) env.HANGAR_CODE_SERVER = codeServer.path;
   const cwd = workspace;
 
   const pkg = pkgPaths(join(paths.run, "pkg"));
@@ -437,6 +442,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   await step("postStartCommand", (_, logPath) => runHook("postStartCommand", logPath));
 
   const notes: string[] = restoreNote ? [restoreNote] : [];
+  const skipped: { name: string; reason: string }[] = [];
   const started: Supervised[] = [];
   const statuses = (): RuntimeStatus[] =>
     started.map((runtime) => ({
@@ -451,9 +457,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   await step("runtimes", async (log) => {
     for (const entry of runtimes) {
       if (entry.manifest.start?.root && !isRoot) {
-        const note = `runtime ${entry.manifest.name} needs root and init is not root; skipped`;
-        notes.push(note);
-        log(note);
+        const reason = `it needs root, and this environment's entrypoint runs as uid ${process.getuid?.() ?? "unknown"}`;
+        skipped.push({ name: entry.manifest.name, reason });
+        notes.push(`runtime ${entry.manifest.name} skipped: ${reason}`);
+        log(`runtime ${entry.manifest.name} skipped: ${reason}`);
+        logger.warn("A runtime that needs root was skipped: the entrypoint is not root", { step: "runtimes" });
         continue;
       }
       const runtime = supervise(entry, {
@@ -481,7 +489,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     }
   });
   ready = true;
-  reporter.ready(statuses(), notes.length ? notes.join("; ") : undefined);
+  reporter.ready(statuses(), notes.length ? notes.join("; ") : undefined, skipped);
   logger.info("Environment is ready");
 
   const access = inputs.hangar;

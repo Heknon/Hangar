@@ -54,7 +54,7 @@ async function lifecycle(provider?: ProviderClient) {
   const created = await t.alice<Environment>("POST", "/v1/environments", { requestId: "r1", repo: { url: REPO, ref: "main" }, runtimes: ["echo"] });
   expect(created.status).toBe(202);
   const env = created.body;
-  expect(env).toMatchObject({ owner: "alice", provider: "local", template: "python", runtimes: [{ name: "echo" }] });
+  expect(env).toMatchObject({ owner: "alice", provider: "local", template: "python", runtimes: [{ name: "control" }, { name: "echo" }] });
   expect(t.repoReader.credentials).toEqual(["git-token"]);
 
   const createCall = t.provider.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">;
@@ -178,7 +178,7 @@ describe("broker over HTTP", () => {
       protocol: "hangar/1",
       user: { id: "alice" },
       quotas: { running: 2, total: 3, used: { running: 0, total: 0 } },
-      runtimes: [{ name: "t3-server", version: "0.1.13", kind: "ws" }],
+      runtimes: [{ name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server: connect from the T3 Code app.", requires: ["agents"] }],
     });
     const bad = await t.alice("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["hangar/2"] });
     expect([bad.status, bad.body.error?.code]).toEqual([400, "unsupported_protocol"]);

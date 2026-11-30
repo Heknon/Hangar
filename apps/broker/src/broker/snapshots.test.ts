@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type Snapshot, type VerbRequest } from "@hangar/protocol";
+import { Policy, type Environment, type Snapshot, type Template, type VerbRequest } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
@@ -19,12 +19,12 @@ afterEach(async () => {
   running = [];
 });
 
-async function setup(options: { enabled?: boolean; repoReader?: RepoReader } = {}) {
+async function setup(options: { enabled?: boolean; repoReader?: RepoReader; templates?: Map<string, Template> } = {}) {
   const dataDir = tempDir();
   const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0 })));
   let now = Date.parse("2026-11-01T10:00:00Z");
   const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: options.enabled ?? true, retention: "7d", keep: 3, maxSize: "1mb" } });
-  const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now, ...(options.repoReader ? { repoReader: options.repoReader } : {}) });
+  const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: options.templates ?? testTemplates(), eventPollMs: 20, reaper: false, now: () => now, ...(options.repoReader ? { repoReader: options.repoReader } : {}) });
   running.push(broker);
   const env = (token: string | undefined) => async (method: string, path: string, body?: Buffer) => {
     const response = await fetch(`${broker.url}${path}`, {
@@ -87,7 +87,7 @@ describe("snapshots", () => {
 
     const resumed = await t.alice<Environment>("POST", `/v1/environments/${created.envId}:resume`, {});
     expect(resumed.status).toBe(202);
-    expect(resumed.body).toMatchObject({ template: "default", runtimes: [{ name: "echo" }], provider: "local" });
+    expect(resumed.body).toMatchObject({ template: "default", runtimes: [{ name: "control" }, { name: "echo" }], provider: "local" });
     expect(resumed.body.envId).not.toBe(created.envId);
     const second = creates(t).at(-1)!;
     const restored = await t.env(second.hangar!.token)("GET", "/v1/environment/snapshot");
@@ -195,7 +195,7 @@ describe("snapshots", () => {
     expect(resumed.envId).not.toBe(env.envId);
   });
 
-  it("resumes a deleted environment as it was made: without the repo's own config when it was made without", async () => {
+  it("resumes a deleted environment as it was made: from its resolved spec, without the repo's own config when it was made without", async () => {
     const reads: string[] = [];
     const t = await setup({ repoReader: { read: async (repo) => (reads.push(repo.url), { path: ".devcontainer/devcontainer.json", text: '{ "image": "registry.internal/repo:1" }' }) } });
     const make = async (useRepoConfig: boolean) => {
@@ -209,8 +209,47 @@ describe("snapshots", () => {
     expect((await t.alice("POST", `/v1/environments/${without.envId}:resume`, {})).status).toBe(202);
     expect(reads).toEqual([]);
     const withConfig = await make(true);
-    expect((await t.alice("POST", `/v1/environments/${withConfig.envId}:resume`, {})).status).toBe(202);
-    expect(reads).toEqual(["https://git.internal/a.git", "https://git.internal/a.git"]);
+    const resumed = await t.alice<Environment & { spec: { image: string } }>("POST", `/v1/environments/${withConfig.envId}:resume`, {});
+    expect(resumed.status).toBe(202);
+    // Read once, at its create: the resume is made from the spec that resolved to, the repo's image included.
+    expect(reads).toEqual(["https://git.internal/a.git"]);
+    expect(resumed.body.spec.image).toBe("registry.internal/repo:1");
+  });
+
+  it("resumes what a deleted environment ran: a template that locks its runtimes, and rows from before control was stored", async () => {
+    const templates = new Map<string, Template>([
+      ...testTemplates(),
+      ["kiosk", { name: "kiosk", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["t3-server"], locked: ["runtimes"] } } } }],
+    ]);
+    const t = await setup({ templates });
+    const names = (env: { runtimes: { name: string }[] }) => env.runtimes.map((r) => r.name);
+    /** Create, upload a snapshot as the bundle would, delete; `stored` rewrites the row's runtimes as an older broker stored them. */
+    const made = async (body: object, stored?: { name: string }[]) => {
+      const env = (await t.alice<Environment>("POST", "/v1/environments", body)).body;
+      await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+      if (stored) await t.broker.store.db.query("update environments set runtimes = $1::jsonb where env_id = $2", [JSON.stringify(stored), env.envId]);
+      await t.alice("DELETE", `/v1/environments/${env.envId}`);
+      return env;
+    };
+    const resume = async (env: Environment) => {
+      const resumed = await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`, {});
+      expect(resumed.status, JSON.stringify(resumed.body)).toBe(202);
+      return { env: resumed.body, sent: (creates(t).at(-1)!.runtimes ?? []).map((r) => r.name) };
+    };
+
+    // The locked template: the resume asks for what it ran, which the lock allows (it was refused when re-resolved).
+    const kiosk = await resume(await made({ template: "kiosk" }));
+    expect([names(kiosk.env), kiosk.sent]).toEqual([["control", "t3-server"], ["control", "t3-server"]]);
+
+    // Before every row stored control: a create that named no runtime stored [] and ran control alone; one that
+    // named echo stored [echo] and ran control and echo. Each resumes to that, not to today's default set.
+    const bare = await resume(await made({ template: "default" }, []));
+    expect([names(bare.env), bare.sent]).toEqual([["control"], ["control"]]);
+    const echo = await resume(await made({ template: "default", runtimes: ["echo"] }, [{ name: "echo" }]));
+    expect([names(echo.env), echo.sent]).toEqual([["control", "echo"], ["control", "echo"]]);
+    // A row of today's: control and the default set, as stored.
+    const today = await resume(await made({ template: "default" }));
+    expect(names(today.env)).toEqual(["control", "agents"]);
   });
 
   it("keeps useRepoConfig through a recreate, and refuses a repo URL with a credential in it", async () => {

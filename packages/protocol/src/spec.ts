@@ -108,6 +108,10 @@ export const HangarCustomizations = z.strictObject({
   template: z.string().optional(),
   repo: z.strictObject({ url: z.string().min(1), ref: z.string().optional() }).optional(),
   agents: z.array(z.string()).optional(),
+  /**
+   * The runtimes to run besides control (`name` or `name@range`). Absent: the default set (agents). `[]`: control
+   * alone. Layers join their lists; a create request's list replaces them (see CreateEnvironmentRequest).
+   */
   runtimes: z.array(z.string()).optional(),
   env: EnvMap.optional(),
   secrets: z.array(z.string()).optional(),

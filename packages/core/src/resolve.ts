@@ -31,6 +31,12 @@ const UNION_LISTS = new Set([
   "customizations.hangar.state",
 ]);
 
+/** Who a layer is, in a sentence: what changed a field a template locks. */
+const LAYER_WORDS: Record<LayerName, string> = { defaults: "the operator's defaults", template: "the template", repo: "the repo's config", user: "your overrides", request: "what this create asks for" };
+
+/** A union list that the request layer replaces instead. */
+const REPLACED_BY_REQUEST = "customizations.hangar.runtimes";
+
 const HOOKS = new Set(["onCreateCommand", "postCreateCommand", "postStartCommand"]);
 /** Each layer adds its own section; policy joins them after the operator's. */
 const INSTRUCTIONS = "customizations.hangar.instructions";
@@ -51,6 +57,8 @@ export function expandLockPath(path: string): string {
 
 function mergeValue(path: string, base: unknown, next: unknown, layerIndex: number, layerName: string): unknown {
   if (HOOKS.has(path) || path === INSTRUCTIONS) return concatHooks(base, next, layerIndex, layerName);
+  // The runtimes a create asks for are the user's pick: they replace what the template and repo chose.
+  if (path === REPLACED_BY_REQUEST && layerName === "request" && Array.isArray(next)) return [...new Set(next)];
   if (UNION_LISTS.has(path) && Array.isArray(next)) {
     return [...new Set([...(Array.isArray(base) ? base : []), ...next])];
   }
@@ -170,7 +178,7 @@ export function resolveSpec(input: ResolveInput): Resolved {
         if (canonicalJson(getPath(before, path)) !== canonicalJson(getPath(after, path))) {
           throw new HangarError(
             "locked_field",
-            `${path} is locked by template ${input.template.name} and cannot be changed by the ${layers[i]!.name} layer`,
+            `${path} is locked by template ${input.template.name} and cannot be changed by ${LAYER_WORDS[layers[i]!.name]}`,
             { path },
           );
         }

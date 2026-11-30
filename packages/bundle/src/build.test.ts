@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { coreSizes, FORGE_CLIS, imagePlan, localT3Archive, PYTHON, UV } from "./build.ts";
+import { CODE_SERVER, coreSizes, FORGE_CLIS, imagePlan, localT3Archive, PYTHON, runtimeSummaries, UV } from "./build.ts";
 
 describe("forge CLIs", () => {
   it("the example release manifest pins the same archives the bundle build verifies", () => {
@@ -12,10 +12,27 @@ describe("forge CLIs", () => {
       expect(example).toContain(`ref: ${cli.base(cli.version)}/${cli.archive(cli.version)}`);
       expect(example).toContain(`digest: sha256:${cli.sha256}`);
     }
-    for (const download of [PYTHON, UV]) {
+    for (const download of [PYTHON, UV, CODE_SERVER]) {
       expect(example).toContain(`ref: ${download.base}/${download.archive}`);
       expect(example).toContain(`digest: sha256:${download.sha256}`);
     }
+  });
+});
+
+describe("the runtimes the bundle describes", () => {
+  it("says which need root, and counts only the components each brings itself", () => {
+    const root = join(import.meta.dirname, "..");
+    const component = (name: string, size: number) => ({ name, version: "1", digest: "sha256:x", size, entry: "bin/x", provides: ["x"], detect: { command: "x", range: "*" } }) as const;
+    const components = [component("node", 100), component("claude-code", 10), component("codex", 20), component("opencode", 30), component("python", 1000), component("uv", 1000), component("code-server", 700), component("t3", 400)];
+    // The package's own runtimes/ is laid out as a built bundle's.
+    expect(runtimeSummaries(root, ["control", "agents", "sshd", "code-server", "t3-server"], components as never)).toEqual([
+      { name: "control", version: "0.1.0", kind: "ws", description: expect.any(String), always: true, root: false, size: 0 },
+      { name: "agents", version: "0.1.0", kind: "none", description: expect.any(String), root: false, size: 160 },
+      { name: "sshd", version: "0.1.0", kind: "ssh", description: expect.any(String), root: true, size: 0 },
+      { name: "code-server", version: "0.0.0", kind: "ws", description: expect.any(String), root: false, size: 700 },
+      // Its own T3 Code only: the agents it brings count under agents, so a sum counts them once.
+      { name: "t3-server", version: "0.0.0", kind: "ws", description: expect.any(String), root: false, size: 400, requires: ["agents"] },
+    ]);
   });
 });
 

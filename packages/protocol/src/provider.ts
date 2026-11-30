@@ -166,6 +166,16 @@ export const Diagnostics = z.object({
 });
 export type Diagnostics = z.infer<typeof Diagnostics>;
 
+/** One started runtime, as the environment reports it. */
+export const RuntimeHealth = z.object({
+  name: z.string(),
+  kind: z.enum(["ws", "ssh", "none"]),
+  healthy: z.boolean(),
+  /** Its last log line while it is unhealthy. */
+  error: z.string().optional(),
+});
+export type RuntimeHealth = z.infer<typeof RuntimeHealth>;
+
 export const Status = z.object({
   envId: z.string(),
   owner: z.string(),
@@ -177,6 +187,10 @@ export const Status = z.object({
   specHash: z.string(),
   labels: Labels.default({}),
   runtimes: z.array(RuntimeRequest).default([]),
+  /** The runtimes a ready environment last reported started, and whether each is healthy. */
+  running: z.array(RuntimeHealth).optional(),
+  /** Requested runtimes it did not start, and why (sshd when the entrypoint is not root). */
+  skipped: z.array(z.object({ name: z.string(), reason: z.string() })).optional(),
   problem: Problem.optional(),
   diagnostics: Diagnostics.optional(),
   /** Set by the broker, never by providers. */
@@ -279,6 +293,11 @@ export const Verbs = {
         .object({ cpus: z.number().optional(), memory: z.string().optional(), storage: z.string().optional(), gpu: z.boolean().optional() })
         .default({}),
       persistentDisk: z.boolean().default(false),
+      /**
+       * Whether the environment's entrypoint runs as root (absent: it does). A runtime that needs root (sshd) cannot start where it
+       * does not (restricted Kubernetes, OpenShift), and a spec that asks for one is refused before create.
+       */
+      root: z.boolean().optional(),
       /** Zone kinds the provider builds; empty means it has no zone verbs. */
       zoneKinds: z.array(ZoneKind).default([]),
       zoneTargets: z.array(z.enum(["dynamic", "fixed"])).default([]),

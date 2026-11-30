@@ -30,11 +30,67 @@ Everything runs on Bun (see [Runtime](#runtime-bun)).
 The broker resolves a request into one spec before any provider sees it: operator defaults, then the
 template, then the repo's devcontainer file, then per-user overrides, then the request's own fields
 (repo and runtimes). Locked fields are checked against the template layer; policy runs on the result.
-Providers receive only the resolved spec and its `specHash`.
+Providers receive only the resolved spec and its `specHash`. `customizations.hangar.runtimes` unions across
+the layers, except that the request's list replaces it (a console's picker turns a template's runtime off);
+see [Runtimes](#runtimes).
 
 Lifecycle hooks from several layers are merged into the devcontainer object form with keys like
 `1-template` and `2-repo`. The devcontainer spec runs object-form commands in parallel; Hangar's
 bootstrap runs them **in key order**, because a template's hook must finish before the repo's.
+
+## Runtimes
+
+A runtime is a process the bundle supervises in the environment, described by
+`/opt/hangar/runtimes/<name>/runtime.json` (`RuntimeManifest`: kind, port, start command, `root`, health,
+`requires`, snapshot `state`, and `always`). The built-in ones:
+
+| Runtime | Kind, port | Root | Components it ships | Notes |
+| --- | --- | --- | --- | --- |
+| `control` | ws, 7022 | no | none | `always`: in every environment, first; `connect` lists it only when asked for by name (hangar shell, run, ssh). `hangar environment control` serves it (next.md section 3) |
+| `agents` | none | no | node and the agent CLIs | the default set; MCP, skills and instructions are materialized for them |
+| `t3-server` | ws, 3773 | no | t3 (and the agents') | opt-in; requires agents |
+| `code-server` | ws, 13337 | no | code-server (carries its own Node) | opt-in; VS Code at `<envId>--code-server.<suffix>`, opened on the workspace, `--auth none` behind the gateway |
+| `sshd` | ssh, 2222 | yes | none (the image's OpenSSH) | skipped with a reason where the entrypoint is not root |
+| `echo` | ws, 8080 | no | none | tests; hidden from consoles |
+
+**Choosing.** `chosenRuntimes` (core) gives `control` first, then the resolved spec's runtimes, or the
+default set when no layer names any: `agents`, narrowed to what the broker offers and policy allows (control
+alone when that leaves nothing).
+
+An empty list means one thing per layer. In a template, a repo's config or a spec given whole,
+`customizations.hangar.runtimes: []` is a choice: control alone. In a create request, `runtimes: []` (or
+none) makes no choice: the template and repo decide, and the default set runs if they don't. A request asks
+for control alone with `runtimes: ["control"]` (`hangar new --runtime control`), and any list it gives
+replaces what the template and repo chose. A runtime named by two layers must meet both version ranges, joined (`>=0.1 >=0.2`), and the
+broker checks every range against what it offers with the rules bootstrap uses (core's `satisfies`). The broker sends that list to the provider, so the provider publishes control's port like any
+runtime's, and stores it as the environment's `runtimes`. Bootstrap also starts every `always` runtime when a
+provider called directly does not name it, and the docker provider publishes control's port regardless.
+A name the broker does not offer is refused with the ones it does (`invalid_spec`, path `runtimes`).
+Policy's `runtimes.allow` never applies to control.
+
+**What the broker offers.** Its config's `runtimes`, else the runtimes in `bundleManifest` (the built
+bundle's `manifest.json`, which lists each runtime's kind, version, description, `root`, `requires` and
+`size`: the bytes of its own components, so t3-server's leaves out the agents it requires), else a
+built-in list. A hand-written list that leaves out `root`, `always` or `hidden` gets the built-in runtimes'
+values by name (sshd needs root). `hello` passes them on, marking `always`,
+`default` and `root`, for consoles' pickers.
+
+**Root.** Capabilities say whether the entrypoint is root (`root`, absent meaning yes; Kubernetes
+restricted says no). `unmetFields` reports a runtime the broker marks `root` (sshd) where it is not, so
+`specs:check` shows it and a create is refused before the provider is asked. Where a provider cannot know,
+bootstrap skips it: bootstrap.json's `skipped` and the ready message say why (`it needs root, and this
+environment's entrypoint runs as uid 1000`).
+
+**What runs.** A ready environment's status carries `running` (each started runtime, its kind and health)
+and `skipped`, from bootstrap.json, through every provider; the console lists them. `connect` lists every
+started runtime except the `always` ones.
+
+**Upgrade notes (phase 2d).** A create that names no runtime now runs `agents`, where it ran none before;
+the broker falls back to what it offers and policy allows (control alone when that leaves nothing). T3 Code
+is no longer started unless a template or the create asks for it. Every environment runs control, so the
+docker provider refuses Docker's host network for every environment (it published no ports for ws runtimes
+before, and control needs one); map such a profile to a bridge network.
+
 
 ## The bundle contract (provider ↔ environment)
 
@@ -57,7 +113,8 @@ container's entrypoint, as root when the backend allows it.
   runtimes/<name>/runtime.json   RuntimeManifest, plus that runtime's files
   tools/bin/            gh and glab (image builds)
   components.json       name, version, digest, size, bins and detection rule of each component
-  components/<name>/    node, t3, claude-code, codex, opencode, python, uv
+  components/<name>/    node, t3, claude-code, codex, opencode, python, uv, code-server
+  source.txt            a digest of the sources it was built from (tests refuse a stale bundle with it)
 ```
 
 **Core and components.** The core (the program, about 105 MB, plus a few MB) is what every environment
@@ -80,13 +137,22 @@ comes from one of three sources, recorded with the archive's sha256: `--t3-archi
 (a prebuilt archive, e.g. an air-gapped mirror; checked against a `SHA256SUMS` beside it when there is
 one), `--t3-from <checkout>` (runs that checkout's own `build-cli-archive.ts`), or `--t3 <npm range>`
 (default `latest`: the GitHub release's archive, checked against its `SHA256SUMS`). `--no-t3` leaves the
-runtime out; the broker's `runtimes` must then not list it.
+runtime out; the broker's `runtimes` must then not list it (with `bundleManifest` it does not).
+`--code-server` adds code-server's pinned standalone release (about 740 MB: it carries its own Node 24, built
+for glibc 2.28) and the code-server runtime; it is off by default, as its manifest is then left out.
+Every build records `source` in `manifest.json` and `source.txt`: a digest of the files the program is
+compiled from, as Bun's bundler resolves them from `apps/cli/src/environment-bin.ts` (repository files by
+content, dependencies by their resolved path, which names the version), plus the runtimes and the build that
+lays the bundle out; and the options it was built with. Tests that run
+`packages/bundle/dist` compare it with the tree and name the runtimes they need, failing with the command
+that rebuilds it. For a bundle image they check the one Docker holds, and say nothing was checked when the
+image was imported into a cluster alone.
 
 **Image first, bundle as fallback.** A plain `debian:bookworm-slim` must work, but an image built with
 everything it needs should not get a second copy of it. An environment needs python and uv always.
-A runtime's components ship only when it is requested: t3 with t3-server, the agent CLIs with the agents
-runtime (which t3-server requires), narrowed by `customizations.hangar.agents`, and node with any agent
-CLI (they run on it). Hangar's own program needs none of them.
+A runtime's components ship only when it is requested: t3 with t3-server, code-server with code-server, the
+agent CLIs with the agents runtime (which t3-server requires), narrowed by `customizations.hangar.agents`, and
+node with any agent CLI (they run on it). Hangar's own program needs none of them.
 Kubernetes copies nothing else into the pod (requested runtimes are part of the pod shape, so a warm pool
 serves one runtime set); Docker hides the rest of the mounted bundle behind empty mounts. Bootstrap's `components` step runs `components.sh detect` as `remoteUser`, with the login
 shell's PATH added to the container's and the bundle's own dirs left out, and takes the image's copy when
@@ -94,7 +160,7 @@ its `--version` fits the component's range: node `>=22.18`, python `>=3.10`,
 t3 the runtime request's version or else the bundle's, anything else at any version. Otherwise it takes
 the bundle's. The choice per component (`source: image | bundle | missing`, version, path) is in
 bootstrap.json's `components`, which `hangar package doctor` prints. PATH is the image's own dirs first, then the bundle bins it lacks, then
-`tools/bin` and the core's `bin` (`hangar package`); t3 stays off PATH (the runtime gets `HANGAR_T3`). An image copy at an incompatible version
+`tools/bin` and the core's `bin` (`hangar package`); t3 and code-server stay off PATH (their runtimes get `HANGAR_T3` and `HANGAR_CODE_SERVER`). An image copy at an incompatible version
 stays first on PATH for the user's shell (it is their image) while init and the runtimes use the bundle's
 by absolute path; the component's `note` says so. A template can force one side with
 `customizations.hangar.tools: { python: "bundle" }` (the bundle's goes ahead of the image's on PATH) or
@@ -148,7 +214,7 @@ etcd) remains the platform's copy; protect it with RBAC and etcd encryption like
 7. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/hangar/created`).
 8. Run the materializer (agent configs, MCP, skills, instructions); write `/run/hangar/materialized.json`.
 9. `postStartCommand` (every start).
-10. Start each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
+10. Start control, then each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
 11. Report `ready` once every runtime's health check passes; keep supervising them.
 
 Each step's own output (and the commands it runs) goes to its step log, plain text for a person to read
@@ -168,7 +234,8 @@ Kubernetes, add it to the provider's `brokerEgress` (the broker adds an IP-liter
 clusters); on Docker, an environment on a `none` network cannot reach it.
 
 User steps run as `remoteUser`. When init is not root (restricted platforms), everything runs as the
-current user and root-only runtimes such as `sshd` are skipped with a message.
+current user and root-only runtimes such as `sshd` are skipped, recorded in bootstrap.json's `skipped` with the
+reason.
 
 **Status.** Providers read `/run/hangar/bootstrap.json` to map state: `running` → `bootstrapping`
 (phase = step), `ready` → `ready`, `failed` → `failed` with the step and last log lines in `message`.
@@ -637,8 +704,10 @@ environment leaves its credential able to do one thing, upload the snapshot take
 reads no forge tokens.
 
 **Resume.** `POST /v1/environments/{id}:resume` brings a paused environment back. For a deleted one it
-creates a new environment with the same template, repo, runtimes, labels and provider, restoring the
-newest snapshot (or `{ "snapshot": "<id>" }`); the request is idempotent. `restoreFrom` on create does
+creates a new environment from the deleted one's resolved spec and the runtimes it ran, with its labels and
+provider (as recreate does: nothing is re-resolved through today's template or the repo's config), restoring
+the newest snapshot (or `{ "snapshot": "<id>" }`); the request is idempotent. A row stored before every
+environment stored control (`runtimes` without it) ran control too, so it comes back with control added. `restoreFrom` on create does
 the same for any of the user's snapshots. Bootstrap's `restore` step runs on a fresh disk only, after
 the clone and before hooks, the materializer and runtimes: state paths still declared are put back,
 then the branch is set to the snapshot's commit and the working tree restored, changes left

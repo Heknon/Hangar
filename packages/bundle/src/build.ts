@@ -5,12 +5,13 @@ import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, open
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import type { ComponentName } from "@hangar/protocol";
-import { COMPONENT_COMMANDS, componentsScript } from "@hangar/core";
+import { RuntimeManifest, type ComponentName } from "@hangar/protocol";
+import { COMPONENT_COMMANDS, componentsScript, neededComponents } from "@hangar/core";
 import { componentsText, type BundleComponent } from "./components.ts";
 import { GIT_CREDENTIAL_HELPER } from "./forge.ts";
 import { RUNTIME_VARIABLES } from "./image-env.ts";
 import { treeDigest } from "./materialize/skills.ts";
+import { sourceDigest } from "./source.ts";
 
 export const AGENT_PACKAGES: Record<string, string> = {
   "claude-code": "@anthropic-ai/claude-code",
@@ -74,6 +75,17 @@ export const NODE = {
   sha256: "c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1",
 } as const;
 
+/**
+ * code-server's standalone linux-amd64 release (it carries its own Node 24, built for glibc 2.28, like the bundle's
+ * Node). Its releases publish no checksum file, so the archive must match the sha256 pinned here.
+ */
+export const CODE_SERVER = {
+  version: "4.146.0",
+  base: "https://github.com/coder/code-server/releases/download/v4.146.0",
+  archive: "code-server-4.146.0-linux-amd64.tar.gz",
+  sha256: "cf7e82ca5fe1df664d43a43d900c3c9710f8f3403a5e8d0e18f6a12d10d7401b",
+} as const;
+
 /** The oldest image version each component may come from instead of the bundle (`*`: any). */
 const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
   // The agent CLIs run on it; Hangar's own programs do not.
@@ -83,6 +95,8 @@ const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
   opencode: "*",
   python: ">=3.10",
   uv: "*",
+  // A runtime, like T3 Code, but any version the image has will do.
+  "code-server": "*",
 };
 
 /**
@@ -353,6 +367,26 @@ async function downloadVerified(base: string, sums: string, archive: string, cac
   return data;
 }
 
+/** Download `base/archive`, which must match `pinned` (for releases that publish no checksum file); cached in `cacheDir`. */
+async function downloadPinned(base: string, archive: string, cacheDir: string, pinned: string): Promise<Buffer> {
+  const cached = join(cacheDir, archive);
+  if (existsSync(cached) && digest(readFileSync(cached)) === pinned) return readFileSync(cached);
+  const response = await fetch(`${base}/${archive}`);
+  if (!response.ok) throw new Error(`downloading ${base}/${archive} returned ${response.status}`);
+  const data = Buffer.from(await response.arrayBuffer());
+  if (digest(data) !== pinned) throw new Error(`${archive} does not match the pinned sha256 ${pinned}`);
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(cached, data);
+  return data;
+}
+
+/** code-server's pinned release into `dir`: bin/code-server runs it on the Node in lib/. */
+async function installCodeServer(dir: string, cacheDir: string): Promise<void> {
+  const data = await downloadPinned(CODE_SERVER.base, CODE_SERVER.archive, cacheDir, CODE_SERVER.sha256);
+  mkdirSync(dir, { recursive: true });
+  execFileSync("tar", ["-xzf", "-", "-C", dir, "--strip-components=1", "--no-same-owner"], { input: data, maxBuffer: Infinity });
+}
+
 /** The pinned official Node (NODE), unpacked into the cache. */
 async function officialNode(cacheDir: string): Promise<string> {
   const name = NODE.archive.replace(/\.tar\.gz$/, "");
@@ -472,6 +506,8 @@ export interface BuildOptions {
   imageTag?: string;
   /** Build the image for this platform only; default both, when this Docker can (see imagePlan). */
   imagePlatform?: Platform;
+  /** code-server (the code-server runtime), from its pinned release; off by default, as it adds about 740 MB. */
+  codeServer?: boolean;
   /** CPython and uv; on by default, `false` for neither. */
   python?: boolean;
   /** gh and glab in tools/bin; on by default for image builds. */
@@ -494,9 +530,14 @@ export async function buildBundle(options: BuildOptions = {}) {
   writeFileSync(join(root, "bin", "git-credential-hangar"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
   writeFileSync(join(root, "lib", "hangar"), LAUNCHER, { mode: 0o755 });
   writeFileSync(join(root, "lib", "components.sh"), componentsScript(), { mode: 0o644 });
+  // Which tree it was built from, so tests can refuse a stale bundle with a clear message (source.ts).
+  const source = await sourceDigest();
   const program = compileProgram(root);
 
-  for (const name of ["control", "agents", "echo", "sshd", ...(t3 ? ["t3-server"] : [])]) {
+  // A runtime's manifest ships only with what it runs: t3-server with T3 Code, code-server with code-server.
+  // agents ships only with agent CLIs; t3-server needs them too.
+  const runtimeNames = ["control", ...(agents.length ? ["agents"] : []), "echo", "sshd", ...(t3 && agents.length ? ["t3-server"] : []), ...(options.codeServer ? ["code-server"] : [])];
+  for (const name of runtimeNames) {
     cpSync(join(packageRoot, "runtimes", name), join(root, "runtimes", name), { recursive: true });
   }
   const forgeClis = (options.forgeClis ?? options.image) ? await installForgeClis(join(root, "tools", "bin"), cacheDir) : undefined;
@@ -553,6 +594,14 @@ export async function buildBundle(options: BuildOptions = {}) {
     record(name, installed, `bin/${shims.includes(COMPONENT_COMMANDS[name]) ? COMPONENT_COMMANDS[name] : shims[0]}`, RANGES[name as keyof typeof RANGES], "bin");
   }
 
+  if (options.codeServer) {
+    await installCodeServer(component("code-server"), cacheDir);
+    const manifestPath = join(root, "runtimes", "code-server", "runtime.json");
+    writeFileSync(manifestPath, `${JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, "utf8")), version: CODE_SERVER.version }, null, 2)}\n`);
+    // A runtime, not a tool: it stays off PATH, and bootstrap points HANGAR_CODE_SERVER at it.
+    record("code-server", CODE_SERVER.version, "bin/code-server", RANGES["code-server"]);
+  }
+
   if (options.python ?? true) {
     await installPython(component("python"), cacheDir);
     record("python", PYTHON.version, "bin/python3", RANGES.python, "bin");
@@ -561,12 +610,17 @@ export async function buildBundle(options: BuildOptions = {}) {
   }
 
   writeFileSync(join(root, "components.json"), `${JSON.stringify({ components }, null, 2)}\n`);
+  // The sources and the options it was built with: a test can tell a stale bundle, or one that leaves out what it runs.
+  const built = { agents: Object.keys(agentVersions), t3: t3Info?.version ?? false, codeServer: !!options.codeServer, python: options.python ?? true, forgeClis: !!forgeClis };
+  writeFileSync(join(root, "source.txt"), `${source}\n${JSON.stringify(built)}\n`, { mode: 0o644 });
   writeFileSync(join(root, "components.txt"), componentsText(components));
   const size = treeSize(root);
   const shared = size - components.reduce((sum, entry) => sum + entry.size, 0) - Object.values(program).reduce((sum, bytes) => sum + bytes, 0);
   const manifest = {
     name: "hangar-bundle",
     version: readPackage(packageRoot).version,
+    source,
+    options: built,
     digest: treeDigest(root),
     size,
     ...(nodeVersion ? { node: nodeVersion } : {}),
@@ -580,11 +634,39 @@ export async function buildBundle(options: BuildOptions = {}) {
     /** What every environment on each platform gets, as its bundle image carries it (coreSizes). */
     core: coreSizes(shared, program, (forgeClis ? treeSize(join(root, "tools")) : 0) + lstatSync(join(root, "components.json")).size + lstatSync(join(root, "components.txt")).size),
     components,
+    /** Each runtime this bundle carries, what it needs (root) and the bytes of the components only it brings. */
+    runtimes: runtimeSummaries(root, runtimeNames, components),
   };
   const image = options.image ? { tag: imageTag, platforms: buildImage(root, join(dist, "image"), imageTag, options.imagePlatform).map((platform) => IMAGE_PLATFORMS[platform]) } : undefined;
   Object.assign(manifest, image ? { image } : {});
   writeFileSync(join(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   return { root, manifest };
+}
+
+/**
+ * What a console shows for each runtime: its manifest's kind, version and description, whether it needs root, and
+ * `size`, the bytes of its own components (t3-server's is T3 Code's; the agents it requires count under agents, listed
+ * in `requires`). python and uv go to every environment, so they count for none.
+ */
+export function runtimeSummaries(root: string, names: readonly string[], components: readonly BundleComponent[]) {
+  const base = new Set<string>(neededComponents({}, []));
+  return names.map((name) => {
+    const manifest = RuntimeManifest.parse(JSON.parse(readFileSync(join(root, "runtimes", name, "runtime.json"), "utf8")));
+    // Its own components only: what a runtime it requires ships is that runtime's size, so a sum counts it once.
+    const inherited = new Set<string>(neededComponents({}, manifest.requires));
+    const own = neededComponents({}, [name]).filter((component) => !base.has(component) && !inherited.has(component));
+    const size = components.filter((component) => own.includes(component.name)).reduce((sum, component) => sum + component.size, 0);
+    return {
+      name,
+      version: manifest.version,
+      kind: manifest.kind,
+      ...(manifest.description ? { description: manifest.description } : {}),
+      ...(manifest.always ? { always: true } : {}),
+      root: !!manifest.start?.root,
+      size,
+      ...(manifest.requires.length ? { requires: manifest.requires } : {}),
+    };
+  });
 }
 
 /** `--platform`: Docker's name for a platform (linux/amd64, linux/arm64). */
@@ -602,6 +684,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       agents: { type: "string" },
       "no-agents": { type: "boolean" },
       "no-python": { type: "boolean" },
+      "code-server": { type: "boolean" },
       t3: { type: "string" },
       "t3-archive": { type: "string" },
       "t3-from": { type: "string" },
@@ -638,6 +721,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ...(values.tag ? { imageTag: values.tag } : {}),
     ...(values.platform ? { imagePlatform: imagePlatformOf(values.platform) } : {}),
     ...(values["no-python"] ? { python: false } : {}),
+    ...(values["code-server"] ? { codeServer: true } : {}),
     ...(values["forge-clis"] || values["no-forge-clis"] ? { forgeClis: !!values["forge-clis"] && !values["no-forge-clis"] } : {}),
   });
   process.stdout.write(`built ${root}\n${JSON.stringify(manifest, null, 2)}\n`);

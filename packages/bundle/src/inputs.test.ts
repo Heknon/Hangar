@@ -23,6 +23,12 @@ describe("personalNames", () => {
       expect(scrubText("git checkout adalovelace/thesis-draft failed in difference-engine for adas-lab")).not.toMatch(/adalovelace|thesis|difference|adas-lab/);
     });
   });
+
+  it("names a user's template, but not an operator's shared one", () => {
+    const withTemplate = (template: string) => personalNames(parseInputs(JSON.stringify({ ...base, spec: { image: "debian", customizations: { hangar: { template } } } })));
+    expect(withTemplate("adalovelace/thesis-workspace")).toEqual(expect.arrayContaining(["adalovelace/thesis-workspace", "thesis-workspace"]));
+    expect(withTemplate("default")).not.toContain("default");
+  });
 });
 
 describe("parseInputs", () => {

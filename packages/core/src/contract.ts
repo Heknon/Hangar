@@ -1,4 +1,5 @@
 import { OPTIONAL_FIELDS, PORTABLE_REGION, REQUIRED_FIELDS, type Arch, type Capabilities, type Capacity, type Placement, type Spec, type UnmetField } from "@hangar/protocol";
+import { chosenRuntimes } from "./runtimes.ts";
 import { parseSize } from "./util.ts";
 
 const KNOWN_FIELDS: ReadonlySet<string> = new Set([...REQUIRED_FIELDS, ...OPTIONAL_FIELDS]);
@@ -24,7 +25,7 @@ const hangarOf = (spec: Spec): Hangar => (spec.customizations?.hangar ?? {}) as 
  * fields it does not support, sizes beyond its largest, an architecture, capacity or region it cannot give.
  * A provider may do less than a spec asks only by refusing it, never by quietly giving less.
  */
-export function unmetFields(spec: Spec, capabilities: Capabilities, name = capabilities.provider.name): UnmetField[] {
+export function unmetFields(spec: Spec, capabilities: Capabilities, name = capabilities.provider.name, options: UnmetOptions = {}): UnmetField[] {
   const out: UnmetField[] = [];
   // The broker passes the name the caller chose the provider by (`local`), not its kind (`memory`).
   const provider = name;
@@ -53,7 +54,20 @@ export function unmetFields(spec: Spec, capabilities: Capabilities, name = capab
   if (region && !pickRegion(region, placement.regions)) {
     out.push({ field: "customizations.hangar.region", reason: placement.regions.length ? `the ${provider} provider places environments in ${placement.regions.join(", ")}, not ${region}` : `the ${provider} provider has no region to offer` });
   }
+  if (capabilities.root === false && options.rootRuntimes?.length) {
+    const runtimes = (spec.customizations?.hangar as { runtimes?: string[] } | undefined)?.runtimes;
+    for (const runtime of chosenRuntimes(runtimes)) {
+      if (options.rootRuntimes.includes(runtime.name)) {
+        out.push({ field: "customizations.hangar.runtimes", reason: `the ${runtime.name} runtime needs root, and the ${provider} provider runs environments as a non-root user` });
+      }
+    }
+  }
   return out;
+}
+
+export interface UnmetOptions {
+  /** Runtimes that start only as root (the broker's runtimes marked `root`): unmet where the entrypoint is not root. */
+  rootRuntimes?: readonly string[];
 }
 
 /** Where the provider places an environment for `spec`, assuming `unmetFields` found nothing. */

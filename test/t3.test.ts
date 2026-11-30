@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { WebSocket } from "ws";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 import { buildBundle } from "../packages/bundle/src/build.ts";
+import { assertFreshBundle } from "../packages/bundle/src/source.ts";
 
 /**
  * T3 Code inside a real Hangar environment, from an image that has no Node, T3 Code or agent CLIs:
@@ -88,6 +89,7 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "hangar-t3-e2e-"));
+    if (PREBUILT) await assertFreshBundle(PREBUILT, { runtimes: ["t3-server"] });
     bundle = PREBUILT ?? (await buildBundle({ t3: { archive: resolve(ARCHIVE!) }, outDir: join(dir, "bundle") })).root;
     const databaseUrl = await startPostgresContainer(POSTGRES);
     const [brokerPort, gatewayPort] = [await freePort(), await freePort()];
