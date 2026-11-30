@@ -99,6 +99,9 @@ const GONE_TIMEOUT_MS = 3000;
 const GONE_CONCURRENCY = 16;
 const GONE_RETRY_MS = 60_000;
 
+/** What one left-out environment's status said: its state (`deleted` for not_found), or why it said nothing. */
+type GoneCheck = { state: Status["state"] } | { error: unknown };
+
 /**
  * What a provider is asked to start: the runtimes requested, and the control runtime (`hangar shell`, `run`,
  * `ssh`), which every environment has. The environment's own record keeps what was requested.
@@ -324,6 +327,8 @@ export class Broker {
   readonly logger: Logger;
   /** Environments a list left out whose status then failed, and until when not to ask again. */
   readonly #goneUnknownUntil = new Map<string, number>();
+  /** The status call under way for each left-out environment, shared by every list that asks meanwhile. */
+  readonly #goneInFlight = new Map<string, Promise<GoneCheck>>();
   readonly metrics: BrokerMetrics;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
   #readiness: { at: number; answer: Promise<Readiness> } | undefined;
@@ -914,22 +919,15 @@ export class Broker {
       while (next < due.length && performance.now() < deadline) {
         const row = due[next++]!;
         let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const left = Math.max(0, deadline - performance.now());
-          const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new HangarError("backend_unavailable", `status did not answer within ${GONE_TIMEOUT_MS / 1000} s`)), left)));
-          out.set(row.envId, await Promise.race([client.call("status", { envId: row.envId }), timeout]));
-          this.#goneUnknownUntil.delete(row.envId);
-        } catch (error) {
-          if (error instanceof HangarError && error.code === "not_found") {
-            out.set(row.envId, { state: "deleted" });
-            continue;
-          }
+        const late = new Promise<GoneCheck>((resolve) => {
+          timer = setTimeout(() => resolve({ error: new HangarError("backend_unavailable", `status did not answer within ${GONE_TIMEOUT_MS / 1000} s`) }), Math.max(0, deadline - performance.now()));
+        });
+        const result = await Promise.race([this.#goneCheck(client, row.envId), late]);
+        clearTimeout(timer);
+        if ("error" in result) {
           failed++;
-          lastError = error;
-          this.#goneUnknownUntil.set(row.envId, this.#now() + GONE_RETRY_MS);
-        } finally {
-          clearTimeout(timer);
-        }
+          lastError = result.error;
+        } else out.set(row.envId, result);
       }
     };
     await Promise.all(Array.from({ length: Math.min(GONE_CONCURRENCY, due.length) }, worker));
@@ -940,6 +938,40 @@ export class Broker {
     }
     if (failed) this.logger.warn("A provider's list left out environments whose status did not answer; they show their last known state", { count: failed, error: lastError });
     return out;
+  }
+
+  /**
+   * One status call per left-out environment however many lists ask at once: a list that comes while one is under way
+   * waits on that call. The call is given up (a CLI provider killed, an HTTP request aborted) once its budget is spent.
+   */
+  #goneCheck(client: Awaited<ReturnType<Providers["forEnv"]>>, envId: string): Promise<GoneCheck> {
+    const running = this.#goneInFlight.get(envId);
+    if (running) return running;
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), GONE_TIMEOUT_MS);
+    // Settled at the budget even by a client that cannot stop its call, so the shared entry never outlives it.
+    const given = new Promise<never>((_, reject) => abort.signal.addEventListener("abort", () => reject(abort.signal.reason), { once: true }));
+    const check = Promise.race([client.call("status", { envId }, { signal: abort.signal }), given])
+      .then(
+        (status): GoneCheck => {
+          this.#goneUnknownUntil.delete(envId);
+          return { state: status.state };
+        },
+        (error: unknown): GoneCheck => {
+          if (error instanceof HangarError && error.code === "not_found") {
+            this.#goneUnknownUntil.delete(envId);
+            return { state: "deleted" };
+          }
+          this.#goneUnknownUntil.set(envId, this.#now() + GONE_RETRY_MS);
+          return { error: abort.signal.aborted ? new HangarError("backend_unavailable", `status did not answer within ${GONE_TIMEOUT_MS / 1000} s`) : error };
+        },
+      )
+      .finally(() => {
+        clearTimeout(timer);
+        this.#goneInFlight.delete(envId);
+      });
+    this.#goneInFlight.set(envId, check);
+    return check;
   }
 
   /** Every environment `list` shows the caller, page by page. */

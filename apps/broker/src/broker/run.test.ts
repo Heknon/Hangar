@@ -29,11 +29,14 @@ let db: Db;
 const memory = memoryProvider({ readyAfterMs: 0 });
 
 /** Failures to switch on: the provider's status, or its pause, throws. */
+/** How many status calls the provider was given, per environment. */
+const statusCalls = new Map<string, number>();
 const faults = { status: false, pause: false, listOmits: new Set<string>(), noControl: new Set<string>(), slowStatus: new Set<string>(), deadControl: new Set<string>() };
 const withControl = {
   ...memory,
   async status(request: Parameters<typeof memory.status>[0]) {
     if (faults.status) throw new HangarError("backend_unavailable", "the backend is down");
+    statusCalls.set(request.envId, (statusCalls.get(request.envId) ?? 0) + 1);
     if (faults.slowStatus.has(request.envId)) await Bun.sleep(30_000);
     return memory.status(request);
   },
@@ -458,6 +461,27 @@ describe("rename, drift and gone environments", () => {
       for (const envId of envIds) expect(second).toContain(envId);
       const states = (await db.query("select state from environments where env_id = any($1)", [envIds])).rows as { state: string }[];
       expect(states.every((row) => row.state !== "deleted")).toBe(true);
+    } finally {
+      for (const envId of envIds) {
+        faults.listOmits.delete(envId);
+        faults.slowStatus.delete(envId);
+      }
+    }
+  }, 40_000);
+
+  it("asks each left-out environment once, however many lists come at the same time", async () => {
+    const envIds = await Promise.all(Array.from({ length: 5 }, () => create()));
+    for (const envId of envIds) {
+      faults.listOmits.add(envId);
+      faults.slowStatus.add(envId);
+    }
+    try {
+      const started = performance.now();
+      const lists = await Promise.all(Array.from({ length: 10 }, () => broker.broker.list(alice, { limit: 200 })));
+      expect(performance.now() - started).toBeLessThan(4500);
+      for (const list of lists) for (const envId of envIds) expect(list.items.map((env) => env.envId)).toContain(envId);
+      // Ten lists, five environments: five status calls, not fifty.
+      expect(envIds.map((envId) => statusCalls.get(envId) ?? 0)).toEqual([1, 1, 1, 1, 1]);
     } finally {
       for (const envId of envIds) {
         faults.listOmits.delete(envId);
