@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,6 +14,8 @@ import { capturingLogger, LEAK_PERSONAL, LEAK_SECRETS, leakReport, memoryTracing
 import type { KubeObject } from "@hangar/provider-kubernetes";
 import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
 import type { Db } from "./broker/db.ts";
+import { loadEncryptionKey, secretBox } from "./broker/secretbox.ts";
+import { Store } from "./broker/store.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates } from "./testkit.ts";
 
@@ -29,6 +31,19 @@ import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates 
  * (as written, in another case, URL-encoded, JSON-escaped, or in part); no secret may come out of an
  * API response. Later phases add their paths here.
  */
+
+/**
+ * The broker's signing key, fixed: its JWK is in every JWKS response and token, and a fresh one each run held a
+ * three-letter fixture name now and then (about one run in eighty). The test checks it holds none.
+ */
+const SIGNING_KEY = {
+  crv: "P-256",
+  d: "YhwriHVTYkArlkNzEeXahOVLVFKZxEO-eTJJVi0W0l4",
+  kty: "EC",
+  x: "_XMYVVSyqjGhuKatab-F1mCmO138_nPCXWpBNzcCD0A",
+  y: "7WGUSc0b92xQoYlNvJTzDZAmxaXw_UBQLgubMbe-OgU",
+  kid: "wM1MRFkY31QxdIWxkhUZbda7Oy3JI_F7Cp8VEfI4F3o",
+};
 
 const TOKEN = LEAK_SECRETS.bearer;
 const { email, displayName, username, ldapDn, ipv4, ipv6, repoUrl, environmentName, homePath, userAgent } = LEAK_PERSONAL;
@@ -275,6 +290,9 @@ beforeAll(async () => {
   gatewayPort = await freePort();
   await userCluster();
   const db = testDb();
+  // The fixed signing key, stored before the broker looks for one.
+  mkdirSync(join(dir, "data"), { recursive: true, mode: 0o700 });
+  await (await Store.open(db, secretBox(loadEncryptionKey(undefined, join(dir, "data"))))).signingKey(async () => JSON.stringify(SIGNING_KEY));
   // The first broker leaves the database open for the restart.
   broker = await start({ ...db, close: async () => {} });
 
@@ -481,7 +499,7 @@ beforeAll(async () => {
   echoServer.close();
   responses["control-sessions"] = JSON.stringify({ socketRun, shell, tcp });
 
-  const jwt =await broker.broker.signer.sign({ envId: "env-leak", user: username, upstream: "ws://127.0.0.1:9/", runtime: "echo" }, new Date(Date.now() + 60_000));
+  const jwt = await broker.broker.signer.sign({ envId: "env-leak", user: username, upstream: "ws://127.0.0.1:9/", runtime: "echo" }, new Date(Date.now() + 60_000));
   for (const [name, path] of [
     ["gateway-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`],
     ["gateway-bad-token", `/e/env-leak/echo/?hangar_token=${LEAK_SECRETS.googleOauth}`],
@@ -629,6 +647,11 @@ describe("leak test: secrets and personal data", () => {
     };
     expect(leakReport(telemetry, responses, { ...NAMES, ...generated, ...controlIds, ...(localToken ? { localToken } : {}) })).toEqual({});
     for (const [name, text] of Object.entries(telemetry)) expect(text, name).not.toContain(CLIENT_IP);
+  });
+
+  it("signs with the fixed key, which holds none of the names it looks for", () => {
+    expect(broker.broker.signer.jwks.keys.map((key) => key.kid)).toEqual([SIGNING_KEY.kid]);
+    expect(leakReport({ "signing key": JSON.stringify(SIGNING_KEY) }, {}, { ...NAMES, ...generated, ...controlIds, ...(localToken ? { localToken } : {}) })).toEqual({});
   });
 
   it("still tells the caller what failed, with the names they chose", () => {
