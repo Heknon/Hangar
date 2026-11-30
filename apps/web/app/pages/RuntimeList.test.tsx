@@ -37,5 +37,7 @@ describe("the runtimes an environment lists", () => {
     // A broker that does not say what runs leaves it to connect.
     expect(canConnect({ state: "ready" })).toBe(true);
     expect(canConnect({ state: "paused", running: [{ name: "code-server", kind: "ws", healthy: true }] })).toBe(false);
+    // Every runtime the broker always runs (not only control) is Hangar's own, never something to connect to.
+    expect(canConnect({ state: "ready", running: [{ name: "control", kind: "ws", healthy: true }, { name: "relay", kind: "ws", healthy: true }] }, ["control", "relay"])).toBe(false);
   });
 });

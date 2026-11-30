@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
-import { EnvironmentName, type Endpoint, type Environment, type PauseDescriptor, type Resumable, type State, type ZoneCeiling } from "@hangar/protocol";
+import { CONTROL_RUNTIME, EnvironmentName, type Endpoint, type Environment, type PauseDescriptor, type Resumable, type State, type ZoneCeiling } from "@hangar/protocol";
 import { api, describeError, isApiError, type EnvironmentDetail } from "../lib/api.ts";
 import { applyEvent, filtersFrom, hasFilters, listQuery, STATE_FILTERS, type EnvFilters, type EnvPage, type StateFilter } from "../lib/envlist.ts";
 import { watchEnvironment, watchEnvironments } from "../lib/sse.ts";
 import { useNow, useResource, type Resource } from "../lib/hooks.ts";
 import { absoluteTime, failureSummary, relativeTime, shortHash } from "../lib/format.ts";
 import { loadSession } from "../lib/session.ts";
+import { getHello } from "../lib/shared.ts";
 import { Link, navigate, setQuery, useLocation } from "../lib/router.tsx";
 import { Icon } from "../components/icons.tsx";
 import { JsonEditor } from "../components/JsonEditor.tsx";
@@ -470,9 +471,10 @@ function RowActions({
     { label: "Delete", onSelect: () => onAction("delete"), danger: true, disabled: env.state === "pausing" || !!busy },
   ];
   const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
+  const alwaysOn = useAlwaysOn();
   return (
     <div className="actions" {...focus}>
-      {canConnect(env) && (
+      {canConnect(env, alwaysOn) && (
         <Button size="sm" onClick={onConnect}>
           Connect
         </Button>
@@ -491,9 +493,10 @@ function RowActions({
 function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy: string | undefined; onAction: (a: EnvAction) => void; onConnect: () => void }) {
   // A Pause replaced by Resume (or the other way) keeps the keyboard on the control that replaced it.
   const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
+  const alwaysOn = useAlwaysOn();
   return (
     <div className="actions" {...focus}>
-      {canConnect(env) && (
+      {canConnect(env, alwaysOn) && (
         <Button size="sm" variant="primary" onClick={onConnect}>
           Connect
         </Button>
@@ -693,7 +696,7 @@ function RecreateSummary({ env }: { env: EnvironmentDetail }) {
           </>
         )}
         <dt>Runtimes</dt>
-        <dd className="mono small">{runtimeRefs(env.runtimes) || <span className="muted">none besides control</span>}</dd>
+        <dd className="mono small">{runtimeRefs(env.runtimes, [CONTROL_RUNTIME]) || <span className="muted">none besides control</span>}</dd>
         <dt>Labels</dt>
         <dd>
           {Object.keys(env.labels).length ? (
@@ -732,6 +735,7 @@ function EnvironmentDrawer({
   const spec = detail.data?.spec;
   const specText = useMemo(() => (spec ? JSON.stringify(spec, null, 2) : ""), [spec]);
   const deadlines = env ? lifecycleDeadlines(env, now) : {};
+  const alwaysOn = useAlwaysOn();
 
   return (
     <Dialog
@@ -792,7 +796,7 @@ function EnvironmentDrawer({
             )}
             <dt>Runtimes</dt>
             <dd>
-              <RuntimeList env={env} />
+              <RuntimeList env={env} alwaysOn={alwaysOn} />
             </dd>
             <dt>Labels</dt>
             <dd>
@@ -1022,15 +1026,21 @@ export function Progress({ env }: { env: Environment }) {
  * Whether a ready environment runs something a client connects to (a web or SSH runtime besides control). A broker
  * that does not report what runs leaves the answer to connect.
  */
-export function canConnect(env: Pick<Environment, "state" | "running">): boolean {
+export function canConnect(env: Pick<Environment, "state" | "running">, alwaysOn: readonly string[] = [CONTROL_RUNTIME]): boolean {
   if (env.state !== "ready") return false;
-  return !env.running || env.running.some((r) => r.kind !== "none" && r.name !== "control");
+  return !env.running || env.running.some((r) => r.kind !== "none" && !alwaysOn.includes(r.name));
+}
+
+/** The runtimes the broker runs in every environment (control): Hangar's own, never listed as what an environment runs. */
+export function useAlwaysOn(): readonly string[] {
+  const hello = useResource(() => getHello(), []);
+  return hello.data?.runtimes.filter((r) => r.always).map((r) => r.name) ?? [CONTROL_RUNTIME];
 }
 
 /** The runtimes a create asked for, without control (every environment runs it). */
-const runtimeRefs = (runtimes: Environment["runtimes"]) =>
+const runtimeRefs = (runtimes: Environment["runtimes"], alwaysOn: readonly string[]) =>
   runtimes
-    .filter((r) => r.name !== "control")
+    .filter((r) => !alwaysOn.includes(r.name))
     .map((r) => (r.version ? `${r.name}@${r.version}` : r.name))
     .join(", ");
 
@@ -1038,12 +1048,12 @@ const runtimeRefs = (runtimes: Environment["runtimes"]) =>
  * What runs in the environment: once it is ready, each runtime it started with its health (a dot and a word) and
  * each it skipped with why; before that, what it asked for. Control is in every environment and is not listed.
  */
-export function RuntimeList({ env }: { env: Pick<Environment, "state" | "runtimes" | "running" | "skipped"> }) {
+export function RuntimeList({ env, alwaysOn = [CONTROL_RUNTIME] }: { env: Pick<Environment, "state" | "runtimes" | "running" | "skipped">; alwaysOn?: readonly string[] }) {
   if (env.state !== "ready" || !env.running) {
-    const refs = runtimeRefs(env.runtimes);
+    const refs = runtimeRefs(env.runtimes, alwaysOn);
     return refs ? <span className="mono small">{refs}</span> : <span className="muted small">None besides control</span>;
   }
-  const running = env.running.filter((r) => r.name !== "control");
+  const running = env.running.filter((r) => !alwaysOn.includes(r.name));
   const skipped = env.skipped ?? [];
   if (!running.length && !skipped.length) return <span className="muted small">None besides control: reach it with <code>hangar shell</code> or <code>hangar run</code></span>;
   return (

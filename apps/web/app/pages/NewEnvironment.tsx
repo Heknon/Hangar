@@ -10,7 +10,13 @@ import { bytes } from "../components/Snapshots.tsx";
 import { Link } from "../lib/router.tsx";
 import { KeyValueRows, type Pairs } from "../components/KeyValueRows.tsx";
 import { Button, Callout, Checkbox, Dialog, Field, Select, StateBadge, TextInput } from "../components/ui.tsx";
-import { canConnect, FailureCallout, Progress } from "./Environments.tsx";
+import { canConnect, FailureCallout, Progress, useAlwaysOn } from "./Environments.tsx";
+
+/**
+ * Lock paths that hold the runtimes, as the broker reads them (`runtimes` is short for its full path), and the
+ * objects that contain them: a template that locks one of these sets its runtimes.
+ */
+const LOCKS_RUNTIMES = new Set(["runtimes", "customizations.hangar.runtimes", "customizations.hangar", "customizations"]);
 
 /** The request paths a field of the form shows its own error for. */
 const FIELD_PATHS = new Set(["name", "template", "provider", "repo.url", "repo.ref", "customizations.hangar.repo.url"]);
@@ -134,7 +140,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
     if (!chosen?.source) return { runtimes: undefined, locked: false };
     const hangar = (parseJsonc(chosen.source) as { customizations?: { hangar?: { runtimes?: unknown; locked?: unknown } } } | undefined)?.customizations?.hangar;
     const runtimes = Array.isArray(hangar?.runtimes) ? hangar.runtimes.filter((r): r is string => typeof r === "string") : undefined;
-    return { runtimes, locked: Array.isArray(hangar?.locked) && hangar.locked.includes("runtimes") };
+    return { runtimes, locked: Array.isArray(hangar?.locked) && hangar.locked.some((path) => typeof path === "string" && LOCKS_RUNTIMES.has(path)) };
   }, [chosen?.source]);
   const templateRuntimes = templateHangar.runtimes;
   // A pick is for the template it was made with: another template starts from its own choice.
@@ -481,7 +487,8 @@ function CreateProgress({ initial, onDone, onConnect, onUpdate }: { initial: Env
   const [env, setEnv] = useState(initial);
   const [stream, setStream] = useState<string>("connecting");
   const topWarning = env.diagnostics?.events.find((e) => e.type === "Warning");
-  const connectable = canConnect(env);
+  const alwaysOn = useAlwaysOn();
+  const connectable = canConnect(env, alwaysOn);
   useEffect(() => {
     const controller = new AbortController();
     watchEnvironment(

@@ -10,6 +10,7 @@ const verdicts: Record<string, Record<string, boolean>> = {
   "arm-build": { local: false, "us-arm": true },
   web: { local: true, "us-arm": true },
   locked: { local: true, "us-arm": true },
+  "locked-long": { local: true, "us-arm": true },
   broken: { local: true, "us-arm": true },
 };
 let failChecks = false;
@@ -57,6 +58,7 @@ mock.module("../lib/api.ts", () => {
           shared("arm-build"),
           shared("web", { runtimes: ["t3-server@>=0.1"] }),
           shared("locked", { runtimes: ["agents"], locked: ["runtimes"] }),
+          shared("locked-long", { runtimes: ["code-server"], locked: ["customizations.hangar.runtimes"] }),
           shared("broken"),
         ],
       },
@@ -159,6 +161,11 @@ describe("the runtime picker, beyond the default set", () => {
     expect(host.textContent).toContain("This template sets its runtimes: agents.");
     expect(lastCheck()).toMatchObject({ template: "locked", runtimes: [] });
     close();
+    // Locked by its full path, as the broker also reads it.
+    const long = await open("locked-long");
+    expect(Object.keys(long.boxes())).toEqual([]);
+    expect(long.host.textContent).toContain("This template sets its runtimes: code-server.");
+    long.close();
   });
 
   it("says what the check refuses at the picker and holds Create, and names the pick when a provider cannot run it", async () => {
