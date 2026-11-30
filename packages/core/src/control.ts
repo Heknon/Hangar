@@ -1,5 +1,6 @@
 import {
   CONTROL_CHANNELS,
+  CONTROL_HEADER,
   CONTROL_MAX_FRAME,
   ControlExit,
   ControlMessage,
@@ -142,14 +143,31 @@ export function openControl(options: {
   // What the WebSocket itself said when it failed (the ws package says why: "Unexpected server response: 502",
   // "connect ECONNREFUSED …"); the close event that follows says how it ended.
   let transport: string | undefined;
+  // An answer other than the upgrade, where the WebSocket shows it (the ws package): its status and whose it says it is.
+  let answer: ControlAnswer | undefined;
+  const emitter = socket as unknown as { on?: (event: string, listener: (...args: never[]) => void) => void; terminate?: () => void };
+  if (typeof emitter.on === "function" && typeof emitter.terminate === "function") {
+    emitter.on("unexpected-response", (_request: unknown, response: { statusCode?: number; headers: Record<string, string | string[] | undefined>; resume(): void }) => {
+      const header = (name: string) => {
+        const value = response.headers[name];
+        return typeof value === "string" ? value : undefined;
+      };
+      answer = { status: response.statusCode ?? 0, gateway: header(GATEWAY_HEADER), control: header(CONTROL_HEADER) };
+      transport = `Unexpected server response: ${answer.status}`;
+      response.resume();
+      // With a listener the ws package leaves the handshake open; this ends it, with the error and close events.
+      emitter.terminate!();
+    });
+  }
   socket.addEventListener("error", (event) => {
     const detail = (event as { message?: string }).message ?? (event as { error?: { message?: string } }).error?.message;
-    if (detail) transport = detail;
+    // The answer said more than the error that ending the handshake raises.
+    if (detail && !answer) transport = detail;
   });
   socket.addEventListener("close", (event) => {
     if (!finished) {
       finished = true;
-      handlers.error?.(Object.assign(closeError(event.code, event.reason), transport ? { transport } : {}));
+      handlers.error?.(Object.assign(closeError(event.code, event.reason), transport ? { transport } : {}, answer ? { answer } : {}));
     }
     handlers.close?.(event.code, event.reason);
     resolveClosed();
@@ -175,19 +193,37 @@ export function openControl(options: {
 const KNOWN = new Set(["invalid_spec", "unauthorized", "forbidden", "not_found", "conflict", "quota_exceeded", "backend_unavailable", "internal"]);
 const errorCode = (code: string) => (KNOWN.has(code) ? code : "internal") as ConstructorParameters<typeof HangarError>[0];
 
-/** What a close without an exit frame means, for a person. */
-/**
- * Where a connection that never opened failed: `gateway` when the gateway answered something else than the
- * upgrade (its HTTP status), `network` when it was not reached at all, undefined when the WebSocket did not say.
- */
-export function controlFailure(error: HangarError): { at: "gateway"; status: number } | { at: "network" } | undefined {
-  const transport = (error as { transport?: string }).transport;
-  if (!transport) return undefined;
-  const status = /unexpected server response:?\s*(\d{3})/i.exec(transport)?.[1];
-  if (status) return { at: "gateway", status: Number(status) };
-  return /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|getaddrinfo/i.test(transport) ? { at: "network" } : undefined;
+/** The header the gateway marks its own answers with (apps/broker's gateway, GATEWAY_HEADER). */
+const GATEWAY_HEADER = "x-hangar-gateway";
+
+/** An HTTP answer instead of the upgrade: its status, and the gateway's or the control runtime's mark when it had one. */
+export interface ControlAnswer {
+  status: number;
+  gateway?: string | undefined;
+  control?: string | undefined;
 }
 
+/**
+ * Where a connection that never opened failed, by what it reached. `gateway`: the gateway answered itself (its
+ * verdict, `token-rejected` or `upstream-unavailable`). `runtime`: the control runtime answered (its verdict,
+ * `assertion-rejected` or `busy`). `unreached`: anything else, an answer without either mark (an ingress or proxy in
+ * front of the gateway), a refused or reset connection, a TLS failure; `status` when it was an answer. Undefined when
+ * the WebSocket did not say (Bun's own tells nothing).
+ */
+export type ControlFailure =
+  | { at: "gateway"; verdict: string; status: number }
+  | { at: "runtime"; verdict: string; status: number }
+  | { at: "unreached"; status?: number };
+
+export function controlFailure(error: HangarError): ControlFailure | undefined {
+  const answer = (error as { answer?: ControlAnswer }).answer;
+  if (answer?.gateway) return { at: "gateway", verdict: answer.gateway, status: answer.status };
+  if (answer?.control) return { at: "runtime", verdict: answer.control, status: answer.status };
+  if (answer) return { at: "unreached", status: answer.status };
+  return (error as { transport?: string }).transport ? { at: "unreached" } : undefined;
+}
+
+/** What a close without an exit frame means, for a person. */
 function closeError(code: number, reason: string): HangarError {
   if (code === CONTROL_CLOSE.replaced) return new HangarError("conflict", "another client attached to this shell");
   if (code === CONTROL_CLOSE.limit) return new HangarError("quota_exceeded", reason || "the environment has too many open sessions");

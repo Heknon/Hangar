@@ -2,7 +2,7 @@ import { request as httpRequest, type IncomingMessage, type ServerResponse } fro
 import { request as httpsRequest } from "node:https";
 import type { Duplex } from "node:stream";
 import { HangarError, RunRequest, type RunEvent } from "@hangar/protocol";
-import { controlFailure, openControl, parseOrThrow } from "@hangar/core";
+import { controlFailure, openControl, parseOrThrow, type ControlFailure } from "@hangar/core";
 import { addPersonal } from "@hangar/telemetry";
 import { WebSocket as WsWebSocket } from "ws";
 import type { Principal } from "./auth.ts";
@@ -67,14 +67,8 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
             // Never connected: say where the broker tried, and what to set, rather than a bare close code.
             if (error.code !== "backend_unavailable") return reject(error);
             const at = new URL(access.url.replace(/^ws/, "http")).host;
-            const failure = controlFailure(error);
-            // The gateway answered: it is the environment's runtime that did not (or the gateway refused the token).
-            if (failure?.at === "gateway") {
-              if (failure.status === 401) return reject(new HangarError("unauthorized", "the gateway refused the broker's token for the environment's control runtime"));
-              return reject(new HangarError("backend_unavailable", `the environment's control runtime did not answer (the gateway said ${failure.status}); it may be stopping, restarting or crashed: see hangar status ${ref}`));
-            }
-            const hint = failure?.at === "network" && !broker.config.gatewayInternalUrl ? "; if the broker cannot reach the gateway there, set gatewayInternalUrl in its config" : "";
-            return reject(new HangarError("backend_unavailable", `the broker could not reach the environment through the gateway at ${at}${hint}`));
+            reject(runFailure(controlFailure(error), at, ref, broker.config.gatewayInternalUrl !== undefined));
+            return;
           }
           line({ channel: "error", code: error.code, message: error.message });
           if (!ended) res.end();
@@ -86,6 +80,27 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
     // The caller hung up: the command is hung up too.
     res.once("close", () => connection.close());
   });
+}
+
+/**
+ * Why a run never reached its command, by what the broker reached. Only an answer the gateway or the control runtime
+ * marked as its own is put down to them; a key mismatch between the broker and either is the instance's fault, never
+ * the user's sign-in (503, not 401). Anything else did not come from the gateway at all.
+ */
+export function runFailure(failure: ControlFailure | undefined, at: string, ref: string, internalUrlSet: boolean): HangarError {
+  if (failure?.at === "gateway" && failure.verdict === "token-rejected") {
+    return new HangarError("backend_unavailable", `the gateway at ${at} did not accept the broker's token: it checks tokens against the broker's signing keys (its /.well-known/jwks.json), so the gateway's brokerUrl must reach this broker`);
+  }
+  if (failure?.at === "gateway") {
+    return new HangarError("backend_unavailable", `the environment's control runtime did not answer the gateway (it said ${failure.status}); it may be stopping, restarting or crashed: see hangar status ${ref}`);
+  }
+  if (failure?.at === "runtime" && failure.verdict === "assertion-rejected") {
+    return new HangarError("backend_unavailable", `the environment's control runtime did not accept the broker's token: the signing keys it was given (HANGAR_ASSERTION_KEYS, or the broker's JWKS) do not hold the key the broker signs with now; it takes them when it starts, so hangar pause ${ref} and hangar resume ${ref} give it the current ones`);
+  }
+  if (failure?.at === "runtime") return new HangarError("backend_unavailable", `the environment's control runtime is busy (it said ${failure.status}); try again shortly`);
+  const answered = failure?.status ? ` (something there that is not Hangar's gateway answered ${failure.status})` : "";
+  const hint = internalUrlSet ? "" : "; if the broker cannot reach the gateway there, set gatewayInternalUrl in its config";
+  return new HangarError("backend_unavailable", `the broker could not reach the gateway at ${at}${answered}${hint}`);
 }
 
 /** The words of a command, its directory and its variables: personal data of the request that runs it. */

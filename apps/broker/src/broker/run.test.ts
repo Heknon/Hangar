@@ -4,6 +4,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { exportJWK, generateKeyPair } from "jose";
 import { HangarError, PROTOCOL, RunEvent, type ControlOpenInput } from "@hangar/protocol";
 import { openControl } from "@hangar/core";
 import { inProcessClient } from "@hangar/provider-kit";
@@ -217,12 +218,66 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
         const response = await fetch(`${other.url}/v1/environments/${envId}:run`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.alice}`, "content-type": "application/json" }, body: JSON.stringify({ argv: ["echo", "inside"] }) });
         const text = await response.text();
         if (internal) expect(text).toContain('"channel":"exit","code":0');
-        else expect([response.status, text]).toEqual([503, expect.stringContaining(`the broker could not reach the environment through the gateway at ${envId}--control.envs.invalid:${closed}; if the broker cannot reach the gateway there, set gatewayInternalUrl`)]);
+        else expect([response.status, text]).toEqual([503, expect.stringContaining(`the broker could not reach the gateway at ${envId}--control.envs.invalid:${closed}; if the broker cannot reach the gateway there, set gatewayInternalUrl`)]);
       } finally {
         await gw.close();
         await other.close();
       }
     }
+  }, 30_000);
+
+  it("puts a failure down to the gateway or the runtime only when they wrote the answer", async () => {
+    // Something in front of the gateway (an ingress) that answers 502 itself, and a port that does not speak TLS.
+    const ingress = createServer((socket) => socket.end("HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"));
+    await new Promise<void>((resolve) => ingress.listen(0, "127.0.0.1", resolve));
+    const ingressPort = (ingress.address() as AddressInfo).port;
+    // A gateway that checks tokens against another broker's keys than the one that signs them.
+    const gwPort = await freePort();
+    const mismatched = await startGateway(
+      GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port: gwPort }, brokerUrl: broker.url } }),
+      { logger: silentLogger },
+    );
+    const cases: [string, string, (message: string) => void][] = [
+      [`http://127.0.0.1:${ingressPort}`, "ingress", (message) => {
+        expect(message).toContain(`the broker could not reach the gateway at 127.0.0.1:${ingressPort} (something there that is not Hangar's gateway answered 502)`);
+        expect(message).not.toContain("control runtime");
+      }],
+      [`https://127.0.0.1:${ingressPort}`, "tls", (message) => expect(message).toContain(`the broker could not reach the gateway at 127.0.0.1:${ingressPort}`)],
+      [`http://127.0.0.1:${gwPort}`, "keys", (message) => expect(message).toContain("did not accept the broker's token: it checks tokens against the broker's signing keys")],
+    ];
+    try {
+      for (const [internal, label, check] of cases) {
+        const other = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gwPort}`, gatewayHostSuffix: "envs.invalid", gatewayInternalUrl: internal }), {
+          db: testDb(),
+          providers: { local: inProcessClient(withControl) },
+          policy: testPolicy({ running: 5, total: 5 }),
+          templates: testTemplates(),
+          reaper: false,
+          logger: silentLogger,
+        });
+        try {
+          const { envId } = await other.broker.create(alice, { runtimes: ["echo"] });
+          const response = await fetch(`${other.url}/v1/environments/${envId}:run`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.alice}`, "content-type": "application/json" }, body: JSON.stringify({ argv: ["true"] }) });
+          const body = (await response.json()) as { error: { code: string; message: string } };
+          // Never the user's sign-in: a 401 here would send the CLI to log in again.
+          expect([label, response.status, body.error.code]).toEqual([label, 503, "backend_unavailable"]);
+          check(body.error.message);
+        } finally {
+          await other.close();
+        }
+      }
+    } finally {
+      await mismatched.close();
+      ingress.close();
+    }
+    // A control runtime given other keys than the broker's: its own refusal, through the real gateway.
+    const envId = await create();
+    const { publicKey } = await generateKeyPair("ES256");
+    const stale = { ...(await exportJWK(publicKey)), kid: "stale", alg: "ES256" };
+    controls.set(envId, startControl({ port: 0, hostname: "127.0.0.1", verify: assertionVerifier({ issuer: "https://hangar.test", audience: envId, keys: [stale] }), env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: dir, shell: "/bin/sh" }));
+    const result = await runOver(envId, { argv: ["true"] });
+    expect([result.status, result.error?.code]).toEqual([503, "backend_unavailable"]);
+    expect(result.error?.message).toContain("the environment's control runtime did not accept the broker's token");
   }, 30_000);
 });
 
@@ -330,7 +385,7 @@ describe("rename, drift and gone environments", () => {
     faults.deadControl.add(envId);
     const result = await runOver(envId, { argv: ["true"] });
     expect(result.status).toBe(503);
-    expect(result.error?.message).toContain("the environment's control runtime did not answer (the gateway said 502)");
+    expect(result.error?.message).toContain("the environment's control runtime did not answer the gateway (it said 502)");
     expect(result.error?.message).not.toContain("gatewayInternalUrl");
   });
 
