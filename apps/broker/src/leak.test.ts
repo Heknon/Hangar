@@ -627,7 +627,8 @@ async function previews(envId: string): Promise<void> {
     });
   const query = `${NAMES.previewQuery}=${encodeURIComponent(email)}`;
   await viaHost("preview-link", previewPort, `${linkUrl.pathname}${NAMES.previewPath}${homePath}?${query}&hangar_link=${controlIds.previewLink}`, { cookie: `${NAMES.previewCookie}=${displayName}` }, `${NAMES.previewBody} ${email} ${repoUrl}`);
-  const linkCookie = /hangar_link=[^;]+/.exec(responses["preview-link"]!)![0];
+  const linkCookie = /hangar_link=[^;]+/.exec(responses["preview-link"]!)?.[0];
+  if (!linkCookie) throw new Error(`the share link's visit set no cookie: ${responses["preview-link"]!.slice(0, 600)}`);
   await viaHost("preview-link-cookie", previewPort, `/${NAMES.previewPath}?${query}`, { cookie: `${linkCookie}; ${NAMES.previewCookie}=${username}`, accept: "text/html" });
   await viaHost("preview-link-madeup", previewPort, `/${NAMES.previewPath}?hangar_link=${LEAK_SECRETS.previewLink}`, { accept: "text/html" });
   await viaHost("preview-private-host", previewPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": token });
