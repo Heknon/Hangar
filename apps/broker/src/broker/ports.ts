@@ -81,7 +81,8 @@ export class Ports {
 
   /** Expose a port, or change an exposed one's visibility; back to `private` revokes its links. */
   async expose(envId: string, user: string, body: unknown, source: "forwardPorts" | "user" = "user"): Promise<ExposedPort> {
-    const request = parseOrThrow(ExposePortRequest, body, "request");
+    const parsed = parseOrThrow(ExposePortRequest, body, "request");
+    const request = { ...parsed, visibility: parsed.visibility ?? "private" };
     if (request.visibility === "link") this.#linksAllowed();
     await this.#db.query(
       `insert into env_ports (env_id, port, protocol, visibility, source, created_by, created_at) values ($1, $2, $3, $4, $5, $6, $7)

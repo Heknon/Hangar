@@ -21,11 +21,14 @@ export const PortNumber = z
 export const PortVisibility = z.enum(["private", "link"]);
 export type PortVisibility = z.infer<typeof PortVisibility>;
 
-/** POST /v1/environments/{id}/ports: expose a port (again: change its visibility; `private` revokes its links). */
+/**
+ * POST /v1/environments/{id}/ports: expose a port, `private` unless `visibility` says otherwise. Again for an
+ * exposed port: `visibility` changes it (`private` revokes its links); without one, it stays as it is.
+ */
 export const ExposePortRequest = z.object({
   port: PortNumber,
   protocol: z.literal("http").default("http"),
-  visibility: PortVisibility.default("private"),
+  visibility: PortVisibility.optional(),
 });
 export type ExposePortRequest = z.infer<typeof ExposePortRequest>;
 
