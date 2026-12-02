@@ -307,6 +307,26 @@ describe("what a preview's app may not do", () => {
     expect(response.headers["set-cookie"]).toEqual(["theme=dark; Path=/", "plain=1"]);
   });
 
+  it("does none of that in the answer to a WebSocket upgrade either", async () => {
+    const wsApp = createServer();
+    new WebSocketServer({ server: wsApp }).on("headers", (headers) =>
+      headers.push(`Set-Cookie: hangar_token=planted; Domain=${SUFFIX}; Path=/`, `Set-Cookie: theme=dark; Domain=${SUFFIX}; Path=/`, "X-Hangar-Gateway: token-rejected"),
+    );
+    await new Promise<void>((resolve) => wsApp.listen(0, "127.0.0.1", resolve));
+    const wsPort = (wsApp.address() as AddressInfo).port;
+    const envId = await environment();
+    await expose(envId, wsPort);
+    const token = await previewToken(envId, wsPort);
+    const got = await new Promise<IncomingHttpHeaders>((resolve, reject) => {
+      const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/ws`, { headers: { host: `${envId}--p${wsPort}.${SUFFIX}:${gatewayPort}`, "x-hangar-token": token } });
+      socket.on("upgrade", (res) => (resolve(res.headers), socket.close()));
+      socket.on("error", reject);
+    });
+    wsApp.close();
+    expect(got["x-hangar-gateway"]).toBeUndefined();
+    expect(got["set-cookie"]).toEqual(["theme=dark; Path=/"]);
+  });
+
   it("cannot shadow the gateway's cookie with one of the same name set for the whole suffix", async () => {
     const envId = await environment();
     await expose(envId, appPort);

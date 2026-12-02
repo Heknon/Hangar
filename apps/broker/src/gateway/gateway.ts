@@ -181,12 +181,29 @@ function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, 
 function downstreamHeaders(headers: IncomingHttpHeaders, preview: boolean): IncomingHttpHeaders {
   const out: IncomingHttpHeaders = { ...headers };
   delete out[GATEWAY_HEADER];
-  if (preview && out["set-cookie"]) {
-    out["set-cookie"] = out["set-cookie"]
-      .filter((cookie) => !OWN_COOKIES.includes(cookie.split("=")[0]!.trim()))
-      .map((cookie) => cookie.split(";").filter((attribute, i) => i === 0 || !/^\s*domain\s*=/i.test(attribute)).join(";"));
-  }
+  if (preview && out["set-cookie"]) out["set-cookie"] = previewCookies(out["set-cookie"]);
   return out;
+}
+
+/** A preview app's Set-Cookie values: none of the gateway's names, and every one host-only. */
+const previewCookies = (cookies: string[]) =>
+  cookies
+    .filter((cookie) => !OWN_COOKIES.includes(cookie.split("=")[0]!.trim()))
+    .map((cookie) => cookie.split(";").filter((attribute, i) => i === 0 || !/^\s*domain\s*=/i.test(attribute)).join(";"));
+
+/** The same, for a status line and raw headers written to a socket (an upgrade's answer, taken or refused). */
+function rawDownstream(statusLine: string, raw: string[], preview: boolean): string {
+  const lines = [statusLine];
+  for (let i = 0; i < raw.length; i += 2) {
+    const name = raw[i]!.toLowerCase();
+    if (name === GATEWAY_HEADER) continue;
+    if (preview && name === "set-cookie") {
+      for (const cookie of previewCookies([raw[i + 1]!])) lines.push(`${raw[i]}: ${cookie}`);
+      continue;
+    }
+    lines.push(`${raw[i]}: ${raw[i + 1]}`);
+  }
+  return `${lines.join("\r\n")}\r\n\r\n`;
 }
 
 /** The host a request came for, and the host its Origin names (a browser's page), lower case without a port. */
@@ -658,9 +675,8 @@ export function createGateway(options: GatewayOptions): Gateway {
     });
     upstreamReq.on("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
       tunnelled = true;
-      const lines = [`HTTP/1.1 101 ${upstreamRes.statusMessage ?? "Switching Protocols"}`];
-      for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) lines.push(`${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}`);
-      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+      // Filtered as any answer of an app is: never the gateway's verdict, and from a preview no gateway cookie or Domain.
+      socket.write(rawDownstream(`HTTP/1.1 101 ${upstreamRes.statusMessage ?? "Switching Protocols"}`, upstreamRes.rawHeaders, preview));
       if (upstreamHead.length) socket.write(upstreamHead);
       if (head.length) upstreamSocket.write(head);
       let unwatch = () => {};
@@ -686,14 +702,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       settled();
     });
     upstreamReq.on("response", (upstreamRes) => {
-      const lines = [`HTTP/1.1 ${upstreamRes.statusCode} ${upstreamRes.statusMessage ?? ""}`];
-      for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) {
-        // Never the gateway's own verdict from an app; and from a preview, no cookie at all on a refused upgrade.
-        const name = upstreamRes.rawHeaders[i]!.toLowerCase();
-        if (name === GATEWAY_HEADER || (preview && name === "set-cookie")) continue;
-        lines.push(`${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}`);
-      }
-      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+      socket.write(rawDownstream(`HTTP/1.1 ${upstreamRes.statusCode} ${upstreamRes.statusMessage ?? ""}`, upstreamRes.rawHeaders, preview));
       upstreamRes.pipe(socket);
       span.setAttribute("http.response.status_code", upstreamRes.statusCode ?? 502);
       call.outcome = "not_upgraded";
