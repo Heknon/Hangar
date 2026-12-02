@@ -115,6 +115,11 @@ export class Orgs {
     });
   }
 
+  /** Throws unless the caller is in the org with at least `needed` (not found when not in it at all). */
+  async require(user: Principal, slug: string, needed: OrgRole = "member"): Promise<void> {
+    await this.#member(user, slug, needed);
+  }
+
   async #owners(orgId: string): Promise<number> {
     return (await this.#store.orgMembers(orgId)).filter((m) => m.role === "owner").length;
   }

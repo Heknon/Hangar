@@ -92,6 +92,7 @@ import { ACTIVE_STATES, Store, type EnvRow, type PauseRecord, type RecoveryRecor
 import { highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
 import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
+import { Retention } from "./retention.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
@@ -345,6 +346,7 @@ export class Broker {
   /** Background work, run by timers or external ticks, at most once per interval across brokers. */
   readonly jobs: Jobs;
   readonly orgs: Orgs;
+  readonly retention: Retention;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
   #readiness: { at: number; answer: Promise<Readiness> } | undefined;
   /** Whether the snapshot store's readiness probe is written; a write in flight; when one was last tried. */
@@ -367,7 +369,7 @@ export class Broker {
     this.#leaseAt = driven ? () => new Date(driven()).toISOString() : undefined;
     this.#leaseMs = options.leaseMs ?? LEASE_MS;
     this.#env = options.env ?? process.env;
-    const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, onDrop: () => this.metrics.auditDropped.add(1), ...(options.fetch ? { fetch: options.fetch } : {}) });
+    const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, store, onDrop: () => this.metrics.auditDropped.add(1), ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#audit = sinks.log;
     this.#closeAudit = sinks.close;
     this.metrics = brokerMetrics({ env: this.#env, db: store.db });
@@ -385,6 +387,7 @@ export class Broker {
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
     this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member) });
+    this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
@@ -395,6 +398,7 @@ export class Broker {
       now: this.#now,
       envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
+      deletedRule: () => this.retention.rule("deletedDays"),
     });
     this.zones = new Zones({
       store,
@@ -441,6 +445,7 @@ export class Broker {
     });
     this.jobs.register({ name: "forge-refresh", everyMs: background.forgeRefreshSeconds * 1000, run: async () => void (await this.forges.refreshDue()) });
     this.jobs.register({ name: "offboarding", everyMs: background.reapSeconds * 1000, run: async (batch) => ({ counts: await this.offboardingTick(batch) }) });
+    this.jobs.register({ name: "retention", everyMs: background.retentionSeconds * 1000, run: async () => ({ counts: await this.prune() }) });
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune"]);
 
     // Gauges that count rows are read from a cache refreshed in the background, so a scrape never waits on Postgres.
@@ -751,8 +756,7 @@ export class Broker {
   /** A recreate, holding the deleted environment's lease (so two recreates of it never run at once). */
   async #recreateFrom(user: Principal, ref: string, row: EnvRow, audit: (hash: string) => void): Promise<{ result: Environment; envId: string }> {
     {
-      const since = this.#now() - this.config.retention.deletedDays * DAY_MS;
-      if (!row || row.state !== "deleted" || row.owner !== user.id || !row.deletedAt || Date.parse(row.deletedAt) < since) {
+      if (!row || row.state !== "deleted" || row.owner !== user.id || !row.deletedAt || (await this.retention.deletedUntil(row.owner, row.deletedAt)) <= this.#now()) {
         throw new HangarError("not_found", `no recently deleted environment ${ref}`);
       }
       const provider = await this.providers.resolve(user, row.provider);
@@ -927,7 +931,7 @@ export class Broker {
       limits: user.limits,
       orgs: { all: [...orgs.keys()], admin: [...orgs].filter(([, role]) => role !== "member").map(([slug]) => slug) },
       deleted: query.deleted,
-      deletedSince: new Date(this.#now() - this.config.retention.deletedDays * DAY_MS).toISOString(),
+      deletedKept: { now: new Date(this.#now()).toISOString(), rule: this.retention.rule("deletedDays") },
       states: query.state,
       template: query.template,
       provider: query.provider,
@@ -1990,10 +1994,8 @@ export class Broker {
   async reap(batch = 1000): Promise<string[]> {
     const now = this.#now();
     const acted: string[] = [];
-    await this.accounts.cleanup().catch(() => undefined);
     // A create or start nobody saw become ready within the cap stops waiting, so one first seen days later records nothing.
     await this.store.expireReadyWaits(new Date(now - READY_WAIT_MAX_MS).toISOString()).catch(() => undefined);
-    await this.prune().catch((error: unknown) => this.logger.warn("Pruning deleted environments failed; the next reaper pass tries again", { error }));
     for (const row of await this.store.reapCandidates(new Date(now).toISOString(), batch)) {
       const idleMs = row.idleTimeout && ACTIVE.has(row.state) ? parseDuration(row.idleTimeout) : undefined;
       const ttlMs = row.ttl ? parseDuration(row.ttl) : undefined;
@@ -2068,12 +2070,19 @@ export class Broker {
     return acted;
   }
 
-  /** Forgets environments deleted longer ago than `retention.deletedDays`; the audit log keeps their history. Returns how many. */
-  async prune(): Promise<number> {
-    const before = new Date(this.#now() - this.config.retention.deletedDays * DAY_MS).toISOString();
-    const pruned = await this.store.pruneDeleted(before);
-    if (pruned) this.metrics.reaperActions.add(pruned, { action: "prune_environment" });
-    if (pruned) this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "retention.prune", envId: null, specHash: null, result: "ok", count: pruned });
+  /**
+   * The retention job: forgets, per owner, environments deleted longer ago than they keep them (the audit
+   * log keeps their history) and the audit table's entries older than they keep those; also ended sign-in
+   * sessions and failure windows. Returns how many environments and audit entries went.
+   */
+  async prune(): Promise<{ environments: number; audit: number }> {
+    await this.accounts.cleanup().catch((error: unknown) => this.logger.warn("Forgetting ended sessions failed; the next retention pass tries again", { error }));
+    const pruned = await this.retention.prune();
+    if (pruned.environments) this.metrics.reaperActions.add(pruned.environments, { action: "prune_environment" });
+    if (pruned.audit) this.metrics.reaperActions.add(pruned.audit, { action: "prune_audit" });
+    if (pruned.environments || pruned.audit) {
+      this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "retention.prune", envId: null, specHash: null, result: "ok", count: pruned.environments, auditCount: pruned.audit });
+    }
     return pruned;
   }
 

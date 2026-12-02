@@ -5,6 +5,7 @@ import { HangarError } from "@hangar/protocol";
 import { redactSecrets, type Logger } from "@hangar/telemetry";
 import { otlpRecordSink } from "@hangar/telemetry/otlp-logs";
 import type { BrokerConfig } from "../config.ts";
+import type { Store } from "./store.ts";
 
 export interface AuditEntry {
   ts: string;
@@ -19,6 +20,8 @@ export interface AuditEntry {
   from?: string;
   /** For retention.prune: how many deleted environments were forgotten. */
   count?: number;
+  /** For retention.prune: how many audit entries were forgotten (from the broker's own table). */
+  auditCount?: number;
   /** The API token that acted, when one did (next.md section 17: every entry records which token acted). */
   token?: string;
 }
@@ -114,7 +117,10 @@ export interface AuditSinks {
  * telemetry: entries carry real user ids, so they never go through the log or trace pipelines, and
  * telemetry never carries them. Secrets are removed either way.
  */
-export function auditSinks(config: BrokerConfig, options: { env?: NodeJS.ProcessEnv; logger: Logger; fetch?: typeof fetch; onDrop?: () => void; retryDelaysMs?: number[] }): AuditSinks {
+export function auditSinks(
+  config: BrokerConfig,
+  options: { env?: NodeJS.ProcessEnv; logger: Logger; fetch?: typeof fetch; onDrop?: () => void; retryDelaysMs?: number[]; store?: Pick<Store, "insertAudit"> },
+): AuditSinks {
   const env = options.env ?? process.env;
   const fetchImpl = options.fetch ?? fetch;
   const writers: AuditLog[] = [];
@@ -127,11 +133,26 @@ export function auditSinks(config: BrokerConfig, options: { env?: NodeJS.Process
       const http = httpAuditSink(sink.url, token, { logger: options.logger, fetch: fetchImpl, onDrop: options.onDrop ?? (() => {}), ...(options.retryDelaysMs ? { retryDelaysMs: options.retryDelaysMs } : {}) });
       writers.push((entry) => http.write(entry));
       closers.push(() => http.close());
-    } else {
+    } else if (sink.kind === "otlp") {
       // Its own endpoint only: the audit trail never goes to the telemetry collector by default.
       const records = otlpRecordSink({ service: "hangar-broker", endpoint: sink.endpoint });
       writers.push((entry) => records.emit("hangar.audit", Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== null && value !== undefined)) as Record<string, string | number>));
       closers.push(() => records.shutdown());
+    } else if (sink.kind === "postgres") {
+      // The broker's own table, kept per owner for as long as each owner chooses (auditDays). Written in order,
+      // after the call it records; a failed write is logged and counted, never the caller's failure.
+      if (!options.store) throw new Error("the postgres audit sink needs the broker's database");
+      const store = options.store;
+      let chain: Promise<void> = Promise.resolve();
+      writers.push((entry) => {
+        chain = chain.then(() =>
+          store.insertAudit(entry, entry).catch((error: unknown) => {
+            options.onDrop?.();
+            options.logger.warn("Writing an audit entry to Postgres failed; it is only in the other sinks", { error });
+          }),
+        );
+      });
+      closers.push(() => chain);
     }
   }
   return {

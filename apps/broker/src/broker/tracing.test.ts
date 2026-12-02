@@ -67,6 +67,7 @@ describe("background tracing", () => {
     try {
       await t.broker.reap();
       await t.broker.recover();
+      await t.broker.prune();
     } finally {
       await t.close();
     }

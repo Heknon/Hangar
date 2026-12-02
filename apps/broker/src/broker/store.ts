@@ -4,6 +4,7 @@ import { probe, type Db, type Queryable } from "./db.ts";
 import { heldLease, leaseLost } from "./lease.ts";
 import { migrate } from "./migrations.ts";
 import type { SecretBox } from "./secretbox.ts";
+import type { RetentionKind, RetentionRule } from "./retention.ts";
 
 export type ProviderScope = "shared" | "user";
 
@@ -118,8 +119,8 @@ export interface EnvListFilter {
   /** The viewer's orgs (slugs): org shares reach their members; an org's own environments, its admins and their makers. */
   orgs?: { all: string[]; admin: string[] };
   deleted: boolean;
-  /** With `deleted`: only deletions at or after this time. */
-  deletedSince?: string | undefined;
+  /** With `deleted`: only deletions each owner still keeps at this time, by their `deletedDays`. */
+  deletedKept?: { now: string; rule: RetentionRule } | undefined;
   states: readonly State[];
   template?: string | undefined;
   provider?: string | undefined;
@@ -321,6 +322,16 @@ export interface CatalogFilter {
 }
 
 type Raw = Record<string, unknown>;
+
+/**
+ * How long the owner in `column` keeps `kind`, as an SQL interval: their choice from the retention table, else
+ * the default, clamped to policy's bounds (a choice made before policy narrowed them still obeys them).
+ * `column` must be qualified by its table: the retention table has an `owner` column too.
+ */
+function keptFor(p: (value: unknown) => string, column: string, kind: RetentionKind, rule: RetentionRule): string {
+  const chosen = `(select (r.settings->>'${kind}')::int from retention r where r.owner = ${column})`;
+  return `make_interval(days => greatest(${p(rule.min)}::int, least(${p(rule.max)}::int, coalesce(${chosen}, ${p(rule.default)}::int))))`;
+}
 
 const iso = (value: unknown): string => (value instanceof Date ? value : new Date(String(value))).toISOString();
 const isoOpt = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : iso(value));
@@ -619,7 +630,7 @@ export class Store {
     const p = (value: unknown) => (params.push(value), `$${params.length}`);
     const at = filter.deleted ? "deleted_at" : "created_at";
     const where = [filter.deleted ? "state = 'deleted' and deleted_at is not null" : "state <> 'deleted'"];
-    if (filter.deleted && filter.deletedSince) where.push(`deleted_at >= ${p(filter.deletedSince)}`);
+    if (filter.deleted && filter.deletedKept) where.push(`deleted_at >= ${p(filter.deletedKept.now)}::timestamptz - ${keptFor(p, "environments.owner", "deletedDays", filter.deletedKept.rule)}`);
     if (filter.viewer !== undefined) {
       // Shared environments are someone else's; only their owner sees them once deleted.
       const viewer = p(filter.viewer);
@@ -768,16 +779,50 @@ export class Store {
     return rows.map(envFrom);
   }
 
-  /** Removes the rows of environments deleted before `before`, except those with snapshots left to resume from. */
-  async pruneDeleted(before: string): Promise<number> {
+  /** Removes the rows of environments deleted longer ago than their owner keeps them, except those with snapshots left to resume from. */
+  async pruneDeleted(now: string, rule: RetentionRule): Promise<number> {
+    const params: unknown[] = [now];
+    const p = (value: unknown) => (params.push(value), `$${params.length}`);
     return (
       await this.db.query(
-        `with gone as (delete from environments e where state = 'deleted' and deleted_at < $1 and not exists (select 1 from snapshots s where s.env_id = e.env_id) returning env_id),
+        `with gone as (delete from environments e where state = 'deleted' and deleted_at < $1::timestamptz - ${keptFor(p, "e.owner", "deletedDays", rule)}
+             and not exists (select 1 from snapshots s where s.env_id = e.env_id) returning env_id),
            unshared as (delete from shares where env_id in (select env_id from gone))
          select env_id from gone`,
-        [before],
+        params,
       )
     ).rows.length;
+  }
+
+  // Retention and the audit table
+
+  async getRetention(owner: string): Promise<Partial<Record<RetentionKind, number>> | undefined> {
+    const raw = await this.#one("select settings from retention where owner = $1", [owner]);
+    return raw ? (raw.settings as Partial<Record<RetentionKind, number>>) : undefined;
+  }
+
+  async putRetention(owner: string, settings: Partial<Record<RetentionKind, number>>, by: string): Promise<void> {
+    await this.db.query(
+      "insert into retention (owner, settings, updated_by) values ($1, $2, $3) on conflict (owner) do update set settings = excluded.settings, updated_by = excluded.updated_by, updated_at = now()",
+      [owner, jsonb(settings), by],
+    );
+  }
+
+  /** One audit entry, owned by the owner of the environment it is about, else by whoever acted. */
+  async insertAudit(entry: { ts: string; user: string; envId: string | null }, json: unknown): Promise<void> {
+    await this.db.query("insert into audit_entries (ts, owner, env_id, entry) values ($1, coalesce((select owner from environments where env_id = $2), $3), $2, $4)", [entry.ts, entry.envId, entry.user, jsonb(json)]);
+  }
+
+  /** The owner's audit entries, newest first. */
+  async auditOf(owner: string, limit: number): Promise<unknown[]> {
+    return (await this.db.query("select entry from audit_entries where owner = $1 order by ts desc, id desc limit $2", [owner, limit])).rows.map((r) => r.entry);
+  }
+
+  /** Forgets audit entries older than their owner keeps them. */
+  async pruneAudit(now: string, rule: RetentionRule): Promise<number> {
+    const params: unknown[] = [now];
+    const p = (value: unknown) => (params.push(value), `$${params.length}`);
+    return (await this.db.query(`delete from audit_entries a where ts < $1::timestamptz - ${keptFor(p, "a.owner", "auditDays", rule)} returning id`, params)).rows.length;
   }
 
   /** Live environment counts per provider for one owner, keyed `scope/providerOwner/name`. */
@@ -1505,12 +1550,21 @@ export class Store {
    * Snapshots to delete: beyond each environment's newest `keep`, and every snapshot older than `before` of
    * an environment that no longer exists (resuming a deleted environment is possible until then).
    */
-  async expiredSnapshots(before: string, keep: number): Promise<SnapshotRow[]> {
+  /**
+   * Snapshots past `keep` per environment, and those of environments gone or deleted from before `before`.
+   * With `deleted`, a deleted environment's snapshots instead last as long as its owner keeps what they delete.
+   */
+  async expiredSnapshots(before: string, keep: number, deleted?: { now: string; rule: RetentionRule }): Promise<SnapshotRow[]> {
+    const params: unknown[] = [before, keep];
+    const p = (value: unknown) => (params.push(value), `$${params.length}`);
+    const ofDeleted = deleted
+      ? `(e.env_id is null and ranked.created_at < $1) or (e.state = 'deleted' and e.deleted_at < ${p(deleted.now)}::timestamptz - ${keptFor(p, "e.owner", "deletedDays", deleted.rule)})`
+      : `(ranked.created_at < $1 and (e.env_id is null or e.state = 'deleted'))`;
     const { rows } = await this.db.query(
       `select ranked.* from (select *, row_number() over (partition by env_id order by created_at desc, id desc) as n from snapshots) ranked
        left join environments e on e.env_id = ranked.env_id
-       where ranked.n > $2 or (ranked.created_at < $1 and (e.env_id is null or e.state = 'deleted'))`,
-      [before, keep],
+       where ranked.n > $2 or ${ofDeleted}`,
+      params,
     );
     return rows.map(snapshotFrom);
   }

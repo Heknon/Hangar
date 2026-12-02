@@ -145,8 +145,11 @@ describe("snapshots", () => {
     t.advance(30 * DAY);
     await t.broker.reap();
     expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items).toHaveLength(3);
-    // Deleted, they last for retention, then go.
+    // Deleted, they last as long as the owner keeps what they delete (policy.retention.deletedDays, 30 by default), then go.
     await t.alice("DELETE", `/v1/environments/${env.envId}`);
+    await t.broker.reap();
+    expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items).toHaveLength(3);
+    t.advance(31 * DAY);
     await t.broker.reap();
     expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items).toEqual([]);
   });

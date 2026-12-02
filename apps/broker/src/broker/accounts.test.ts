@@ -112,7 +112,8 @@ describe("sign-in and sessions", () => {
     const { body } = await t.anon<LoginResponse>("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
     clock += 13 * 3_600_000;
     expect((await t.as(body.token)("GET", "/v1/me")).status).toBe(401);
-    await t.broker.reap();
+    // The retention job forgets ended sessions.
+    await t.broker.prune();
     expect((await t.broker.store.db.query("select * from sessions")).rows).toEqual([]);
 
     const plain = await testBroker();

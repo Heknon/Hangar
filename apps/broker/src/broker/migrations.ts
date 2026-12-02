@@ -388,6 +388,14 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table environments add column offboarding jsonb`,
     `create index environments_offboarding on environments ((offboarding->>'next')) where offboarding is not null and state <> 'deleted'`,
   ],
+  // 27: retention each owner chooses (next.md section 17), and the audit trail kept in Postgres (the `postgres`
+  // audit sink) so it can follow it: each entry belongs to the owner of what it is about.
+  [
+    `create table retention (owner text primary key, settings jsonb not null, updated_by text not null, updated_at timestamptz not null default now())`,
+    `create table audit_entries (id bigserial primary key, ts timestamptz not null, owner text not null, env_id text, entry jsonb not null)`,
+    `create index audit_entries_owner on audit_entries (owner, ts)`,
+    `create index audit_entries_ts on audit_entries (ts)`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

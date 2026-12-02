@@ -699,7 +699,8 @@ the same one it uses for forge tokens; with snapshots on, every environment gets
 metadata in its database and archives in `snapshots.store` in broker.yaml: a directory (default
 `<dataDir>/snapshots`) or S3 and S3-compatible stores (MinIO, Ceph RGW), signed with SigV4 and keyed
 `<prefix><owner-hash>/<envId>/<id>.tar.gz`. Each upload trims the environment to its newest `keep`.
-The reaper deletes snapshots older than `retention` of environments that no longer exist. Deleting an
+The reaper deletes the snapshots of a deleted environment once its owner no longer keeps it (their
+`deletedDays`, below), and those older than `retention` of environments with no row left. Deleting an
 environment leaves its credential able to do one thing, upload the snapshot taken as it shuts down; it
 reads no forge tokens.
 
@@ -1230,7 +1231,18 @@ never passes through the logger or the trace pipeline, and telemetry never carri
 removed from its action and result. The OTLP sink sends only to its endpoint, with none of the
 `OTEL_EXPORTER_OTLP_*` settings (headers, certificates) the collector uses. The HTTP sink sends in order,
 retries with backoff, and holds at most 1000 entries, dropping the oldest; what is still queued five seconds
-into shutdown is dropped too; both are counted in `hangar_audit_dropped_total`.
+into shutdown is dropped too; both are counted in `hangar_audit_dropped_total`. The `postgres` sink writes
+to the broker's own `audit_entries` table, each entry owned by the owner of the environment it is about (else
+by whoever acted), and is the one sink that follows the retention owners choose.
+
+**Retention** is each owner's choice (next.md section 17). `GET/PUT /v1/me/retention`, and
+`/v1/orgs/{slug}/retention` for an org's (its members read it, its admins set it), hold `deletedDays` (how
+long deleted environments and their snapshots stay resumable and listed), `costLedgerDays` and `auditDays`.
+`policy.retention` sets a floor, a ceiling and the default for each; a choice outside them is refused, and
+one made before policy narrowed them is clamped. Pruning runs in Postgres, one statement per kind with each
+owner's window joined in, from the `retention` background job (every `background.retentionSeconds`), which
+also forgets ended sign-in sessions and login-failure windows. broker.yaml's older `retention.deletedDays`
+still sets the default for owners who chose nothing.
 
 ## Runtime: Bun
 

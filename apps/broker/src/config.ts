@@ -315,7 +315,11 @@ export const BrokerConfig = z.strictObject({
   /** The bundle's manifest.json (packages/bundle/dist/manifest.json once built): the runtimes it carries, with their sizes. */
   bundleManifest: z.string().optional(),
   /** Deleted environments stay listed (and recreatable) this long, then their rows are pruned; the audit log keeps history. */
-  retention: z.strictObject({ deletedDays: z.number().int().positive().default(30) }).default({ deletedDays: 30 }),
+  /**
+   * Deprecated: retention is each owner's choice within policy.retention's bounds now. When set, deletedDays
+   * is the default for owners who chose nothing, in place of policy.retention.deletedDays.default.
+   */
+  retention: z.strictObject({ deletedDays: z.number().int().positive().optional() }).optional(),
   gateway: GatewaySection.optional(),
   userProviders: UserProviders.default({
     enabled: false,
@@ -378,6 +382,8 @@ export const BrokerConfig = z.strictObject({
             z.strictObject({ kind: z.literal("http"), url: z.url(), tokenEnv: z.string().optional() }),
             /** OTLP log records, to this endpoint only: never the telemetry collector by default. */
             z.strictObject({ kind: z.literal("otlp"), endpoint: z.url({ protocol: /^https?$/ }) }),
+            /** The broker's own Postgres table: kept per owner for the `auditDays` each owner chooses (policy.retention). */
+            z.strictObject({ kind: z.literal("postgres") }),
           ]),
         )
         .default([{ kind: "file" }]),

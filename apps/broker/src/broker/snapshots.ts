@@ -3,6 +3,7 @@ import { HangarError, durationMs, type Policy, type Snapshot } from "@hangar/pro
 import { parseSize, sha256 } from "@hangar/core";
 import type { EnvRow, SnapshotRow, Store } from "./store.ts";
 import type { SnapshotStore } from "./snapshot-store.ts";
+import type { RetentionRule } from "./retention.ts";
 
 /** gzip of incompressible data is slightly larger than its input. */
 const GZIP_SLACK = 1024 * 1024;
@@ -16,6 +17,8 @@ export interface SnapshotsOptions {
   /** The environment an environment credential belongs to (deleted ones included, for the last snapshot of a delete). */
   envFromToken: (authorization: string | undefined, options: { includeDeleted?: boolean }) => Promise<EnvRow>;
   audit: (actor: string, action: string, envId: string, result: string) => void;
+  /** How long owners keep what they delete (retention): a deleted environment's snapshots last that long. */
+  deletedRule?: () => RetentionRule;
 }
 
 export const snapshotView = (row: SnapshotRow): Snapshot => ({ id: row.id, envId: row.envId, owner: row.owner, createdAt: row.createdAt, size: row.size, reason: row.reason });
@@ -112,7 +115,8 @@ export class Snapshots {
   async prune(): Promise<string[]> {
     const { retention, keep } = this.#o.policy.snapshots;
     const before = new Date(this.#o.now() - durationMs(retention)).toISOString();
-    const expired = await this.#o.store.expiredSnapshots(before, keep);
+    const rule = this.#o.deletedRule?.();
+    const expired = await this.#o.store.expiredSnapshots(before, keep, rule && { now: new Date(this.#o.now()).toISOString(), rule });
     for (const row of expired) await this.#remove(row);
     return expired.map((row) => row.id);
   }
