@@ -105,6 +105,21 @@ describe("kubernetes probe", () => {
     expect([...fake.objects.keys()].filter((key) => key.includes("hangar-probe"))).toEqual([]);
   });
 
+  it("tries with test objects when this identity may not read storage classes", async () => {
+    csiCluster();
+    fake.routes.unshift(({ method, path }) => (method === "GET" && path.startsWith("/apis/storage.k8s.io/") ? { status: 403, body: { message: "storageclasses.storage.k8s.io is forbidden" } } : undefined));
+    try {
+      // The config names the class, which cannot be read: its provisioner and binding are unknown, so it is tried.
+      fake.objects.delete(`${SC}/csi-hostpath`);
+      fake.put(`${SC}/csi-hostpath`, sc("csi-hostpath", "hostpath.csi.k8s.io", "Immediate", true));
+      const result = await provider("csi-hostpath").call("probe", {});
+      expect(result.results["fork.volume-clone"]).toEqual({ available: true });
+      expect(posts(paths.pvcs(NS))).toBe(2);
+    } finally {
+      fake.routes.shift();
+    }
+  });
+
   it("reports RBAC on volumesnapshots, and a driver without a snapshot class", async () => {
     csiCluster();
     cluster.denied.add("create volumesnapshots");

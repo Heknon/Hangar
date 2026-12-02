@@ -48,6 +48,8 @@ interface StorageClass {
   binding?: string | undefined;
   /** Why the class could not be read. */
   error?: string | undefined;
+  /** This identity may not read StorageClasses: the class is unknown, not missing. */
+  unreadable?: boolean | undefined;
 }
 
 /** The storage class a disk gets: the named one, else the cluster's default. */
@@ -62,7 +64,7 @@ async function storageClass(ctx: DiskContext, name: string | undefined): Promise
     const fallback = (list.items ?? []).find((sc) => sc.metadata.annotations?.[DEFAULT_CLASS] === "true");
     return fallback ? of(fallback) : { error: "the cluster has no default storage class, and the provider names none (storageClass)" };
   } catch (error) {
-    if (is(error, "forbidden")) return { ...(name ? { name } : {}), error: `cannot read storage class ${name ?? "(the default)"}: this identity may not read StorageClasses` };
+    if (is(error, "forbidden")) return { ...(name ? { name } : {}), unreadable: true };
     throw error;
   }
 }
@@ -130,16 +132,16 @@ export async function probeDisks(ctx: DiskContext, scope: ProbeScope): Promise<P
   // Cloning: PVCs may be created here, and the class's provisioner is a CSI driver.
   let clone: ProbeCheck | undefined;
   if (!(await allowed(ctx, "create", "", "persistentvolumeclaims"))) clone = { available: false, reason: `RBAC: cannot create persistentvolumeclaims in ${ns}` };
-  else if (sc.error || !sc.provisioner) clone = { available: false, reason: sc.error ?? "the storage class names no provisioner" };
-  else if ((await isCsi(ctx, sc.provisioner)) === false) clone = { available: false, reason: notCsi(sc) };
+  else if (!sc.unreadable && (sc.error || !sc.provisioner)) clone = { available: false, reason: sc.error ?? "the storage class names no provisioner" };
+  else if (sc.provisioner && (await isCsi(ctx, sc.provisioner)) === false) clone = { available: false, reason: notCsi(sc) };
 
   // Snapshots: the API, RBAC on volumesnapshots, and a class for the driver.
   let snapshot: ProbeCheck | undefined;
   if (!(await hasSnapshotApi(ctx))) snapshot = { available: false, reason: NO_SNAPSHOT_API };
   else if (!(await Promise.all(["create", "get", "delete"].map((verb) => allowed(ctx, verb, SNAPSHOT_GROUP, "volumesnapshots")))).every(Boolean)) {
     snapshot = { available: false, reason: `RBAC: cannot create, get and delete volumesnapshots in ${ns}` };
-  } else if (sc.error || !sc.provisioner) snapshot = { available: false, reason: sc.error ?? "the storage class names no provisioner" };
-  else if ((await snapshotClassFor(ctx, sc.provisioner)) === undefined) snapshot = { available: false, reason: `no VolumeSnapshotClass for driver ${sc.provisioner}` };
+  } else if (!sc.unreadable && (sc.error || !sc.provisioner)) snapshot = { available: false, reason: sc.error ?? "the storage class names no provisioner" };
+  else if (sc.provisioner && (await snapshotClassFor(ctx, sc.provisioner)) === undefined) snapshot = { available: false, reason: `no VolumeSnapshotClass for driver ${sc.provisioner}` };
 
   if (!clone || !snapshot) {
     const tried = await tryForReal(ctx, sc, { clone: !clone, snapshot: !snapshot });
@@ -158,7 +160,9 @@ export async function probeDisks(ctx: DiskContext, scope: ProbeScope): Promise<P
  */
 async function tryForReal(ctx: DiskContext, sc: StorageClass, want: { clone: boolean; snapshot: boolean }): Promise<{ clone: ProbeCheck; snapshot: ProbeCheck }> {
   const untried = { available: true, untried: "the storage class binds a volume only once a pod uses it, so this was checked but not tried" };
-  if (sc.binding !== "Immediate") return { clone: untried, snapshot: untried };
+  // A class that binds only for a pod cannot be tried without one. One this identity cannot read is tried: a
+  // claim that never binds then says so.
+  if (!sc.unreadable && sc.binding !== "Immediate") return { clone: untried, snapshot: untried };
   const ns = ctx.config.namespace;
   const id = `hangar-probe-${ctx.now().toString(36)}`;
   const labels = { [LABEL.managed]: "true", [LABEL.role]: PROBE_ROLE };
@@ -166,7 +170,7 @@ async function tryForReal(ctx: DiskContext, sc: StorageClass, want: { clone: boo
     apiVersion: "v1",
     kind: "PersistentVolumeClaim",
     metadata: { name, namespace: ns, labels },
-    spec: { accessModes: ["ReadWriteOnce"], storageClassName: sc.name, resources: { requests: { storage: "1Gi" } }, ...(dataSource ? { dataSource } : {}) },
+    spec: { accessModes: ["ReadWriteOnce"], ...(sc.name ? { storageClassName: sc.name } : {}), resources: { requests: { storage: "1Gi" } }, ...(dataSource ? { dataSource } : {}) },
   });
   const bound = (name: string) => async () => {
     const pvc = await ctx.kube.request<KubeObject | undefined>("GET", `${paths.pvcs(ns)}/${name}`, undefined, { allow404: true });
@@ -181,7 +185,7 @@ async function tryForReal(ctx: DiskContext, sc: StorageClass, want: { clone: boo
     made.push(`${paths.pvcs(ns)}/${id}-source`);
     const source = await until(ctx, wait, bound(`${id}-source`));
     if (!source.done) {
-      const why = (await warnings(ctx, `${id}-source`)) ?? `a test claim of storage class ${sc.name} did not bind within ${Math.round(wait / 1000)} s`;
+      const why = (await warnings(ctx, `${id}-source`)) ?? `a test claim of storage class ${sc.name ?? "(the default)"} did not bind within ${Math.round(wait / 1000)} s${sc.unreadable ? "; this identity may not read StorageClasses to tell why (grant get and list on storageclasses to find out)" : ""}`;
       return { clone: { available: false, reason: why }, snapshot: { available: false, reason: why } };
     }
     if (want.clone) {
@@ -191,7 +195,7 @@ async function tryForReal(ctx: DiskContext, sc: StorageClass, want: { clone: boo
       if (!cloned.done) clone = { available: false, reason: (await warnings(ctx, `${id}-clone`)) ?? `cloning a test claim did not finish within ${Math.round(wait / 1000)} s` };
     }
     if (want.snapshot) {
-      const snapshotClass = await snapshotClassFor(ctx, sc.provisioner!);
+      const snapshotClass = sc.provisioner ? await snapshotClassFor(ctx, sc.provisioner) : undefined;
       await ctx.kube.request("POST", volumeSnapshots(ns), {
         apiVersion: `${SNAPSHOT_GROUP}/v1`,
         kind: "VolumeSnapshot",
