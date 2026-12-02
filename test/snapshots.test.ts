@@ -147,11 +147,26 @@ function hangar(s: System, args: string[]) {
   });
 }
 
-function checks(label: string, client: () => ProviderClient, expected: { fork: "light" | "volume-clone"; disk?: boolean }) {
+/** Records the disk sources a provider is asked to create from: a fork that knows a method cannot work never asks. */
+function recording(client: ProviderClient): ProviderClient & { sources: string[] } {
+  const sources: string[] = [];
+  return {
+    description: client.description,
+    sources,
+    call(verb, request, options) {
+      if (verb === "create" && (request as VerbRequest<"create">).source) sources.push((request as VerbRequest<"create">).source!.method);
+      return client.call(verb, request, options);
+    },
+  } as ProviderClient & { sources: string[] };
+}
+
+function checks(label: string, client: () => ProviderClient, expected: { fork: "light" | "volume-clone"; skipped?: string[]; disk?: boolean }) {
   describe(label, () => {
     let s: System;
+    let provider: ReturnType<typeof recording>;
     beforeAll(async () => {
-      s = await system(client());
+      provider = recording(client());
+      s = await system(provider);
     }, 600_000);
     afterAll(async () => {
       await s?.close();
@@ -185,6 +200,9 @@ function checks(label: string, client: () => ProviderClient, expected: { fork: "
       const result = JSON.parse(forked.out) as ForkResponse;
       expect(result).toMatchObject({ method: expected.fork, fidelity: expected.fork === "light" ? "workspace" : "disk", environment: { name: copy, state: "ready" } });
       expect(result.envId).not.toBe(created.body.envId);
+      // What it passed over, from the stored probe, without trying it: the provider was asked for no copy it cannot make.
+      expect(result.skipped.map((x): string => x.method)).toEqual(expected.skipped ?? []);
+      expect(provider.sources).toEqual(expected.fork === "light" ? [] : [expected.fork]);
       const inFork = await hangar(s, ["run", copy, "--", "sh", "-c", "id -u; cat ~/notes/plan.txt"]);
       expect([inFork.code, inFork.out]).toEqual([0, "1000\nforked\n"]);
 
@@ -304,5 +322,5 @@ function kubernetesClient(): ProviderClient {
 }
 
 describe.skipIf(!kubeconfig)("on kubernetes, restricted", () => {
-  checks(`kubernetes restricted${storageClass ? `, storage class ${storageClass}` : ""}`, kubernetesClient, storageClass ? { fork: "volume-clone", disk: true } : { fork: "light" });
+  checks(`kubernetes restricted${storageClass ? `, storage class ${storageClass}` : ""}`, kubernetesClient, storageClass ? { fork: "volume-clone", disk: true } : { fork: "light", skipped: ["volume-clone", "volume-snapshot"] });
 });
