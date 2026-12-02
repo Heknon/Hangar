@@ -1,5 +1,6 @@
 import { planned, type Command } from "../registry.ts";
 import { runCommand } from "./run.ts";
+import { forkCommandEntry } from "./snapshots.ts";
 import { shellCommand } from "./shell.ts";
 import { sshCommand } from "./ssh.ts";
 
@@ -10,7 +11,7 @@ import { sshCommand } from "./ssh.ts";
  */
 export const plannedCommands: Command[] = [
   planned(["logs"], "Environments", "2b", "bootstrap and runtime logs"),
-  planned(["fork"], "Environments", "3", "forking an environment"),
+  forkCommandEntry,
   planned(["move"], "Environments", "4b", "moving an environment to another provider"),
 
   // The control runtime's commands (phase 2b).
@@ -31,10 +32,6 @@ export const plannedCommands: Command[] = [
   planned(["network", "expose"], "Networks", "4b", "environment networks"),
   planned(["network", "unexpose"], "Networks", "4b", "environment networks"),
   planned(["network", "status"], "Networks", "4b", "environment networks"),
-
-  planned(["snapshot", "save"], "Snapshots", "3", "named snapshots"),
-  planned(["snapshot", "restore"], "Snapshots", "3", "named snapshots"),
-  planned(["snapshot", "delete"], "Snapshots", "3", "named snapshots"),
 
   planned(["share", "add"], "Sharing", "4", "sharing"),
   planned(["share", "list"], "Sharing", "4", "sharing"),

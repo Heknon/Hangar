@@ -308,36 +308,44 @@ async function renameCommand(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const deleteUsage = `usage: hangar delete [<env>] [--keep-disk] [-y] [--json]
+const deleteUsage = `usage: hangar delete [<env>] [options]
 
 Delete an environment. It shows what goes and asks you to type the name.
+Its named snapshots go with it unless you keep them; automatic snapshots
+stay for a while either way, so hangar resume can bring it back.
 
-  --keep-disk   keep its disk on the provider
-  -y, --yes     do not ask (needed without a terminal)
-  --json        print the deleted environment as JSON
+  --keep-disk        keep its disk on the provider
+  --keep-snapshots   keep its named snapshots (hangar snapshot list)
+  -y, --yes          do not ask (needed without a terminal)
+  --json             print the deleted environment as JSON
 `;
 
 async function deleteCommand(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { "keep-disk": { type: "boolean" }, yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, deleteUsage);
+  const { values, positionals: rest } = parse(argv, { "keep-disk": { type: "boolean" }, "keep-snapshots": { type: "boolean" }, yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, deleteUsage);
   const [given] = positionals(rest, ["env"], deleteUsage, 1);
   const api = environments(clientFor(ctx));
   const ref = await envArg(ctx, given, deleteUsage, api);
   const env = await api.get(ref);
   const snapshots = await api.snapshots(env.envId).catch(() => []);
-  const kept = snapshots.length;
+  const named = snapshots.filter((s) => s.name);
+  const keepNamed = values["keep-snapshots"] ?? false;
+  // What a resume can bring it back from: automatic snapshots, and named ones only if they are kept.
+  const kept = snapshots.length - (keepNamed ? 0 : named.length);
   if (!values.yes && interactive(ctx)) {
+    const plural = (n: number) => `${n} named snapshot${n === 1 ? "" : "s"}`;
     ctx.err(
       [
         `This deletes ${env.name} (${env.envId}) on ${env.provider}:`,
         "  - the environment, and everything running in it",
         values["keep-disk"] ? "  - but not its disk, which stays on the provider (--keep-disk)" : "  - its disk",
-        kept ? `It keeps ${kept} snapshot${kept === 1 ? "" : "s"}: hangar resume ${env.name} brings it back.` : "It has no snapshot, so it cannot be brought back.",
+        ...(named.length ? [keepNamed ? `  - but not its ${plural(named.length)} (--keep-snapshots)` : `  - its ${plural(named.length)} (${named.map((s) => s.name).join(", ")}); --keep-snapshots keeps them`] : []),
+        kept ? `It keeps ${kept} snapshot${kept === 1 ? "" : "s"}: hangar resume ${env.name} brings it back.` : "It has no snapshot left, so it cannot be brought back.",
         "",
       ].join("\n"),
     );
   }
   await confirmByName(ctx, env.name, values.yes, deleteUsage, `hangar delete ${env.name}`);
-  const gone = await api.delete(env.envId, values["keep-disk"] ?? false);
+  const gone = await api.delete(env.envId, { keepDisk: values["keep-disk"] ?? false, keepSnapshots: keepNamed });
   ctx.out(values.json ? json(gone) : `${env.name} deleted\n${next(kept ? `hangar resume ${env.name}, to bring it back` : "hangar new <name>")}`);
   return 0;
 }

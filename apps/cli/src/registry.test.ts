@@ -71,7 +71,8 @@ describe("the command tree", () => {
     expect((await cli(["frobnicate"])).err).toBe("error usage: unknown command frobnicate; hangar help lists the commands\n");
     expect((await cli(["token", "lst"])).err).toBe('error usage: hangar token has no verb lst. Did you mean "hangar token list"?\nusage: hangar token <verb> [options]\nRun hangar token --help for more.\n');
     // Never a command that only says it is not built yet.
-    expect((await cli(["fokr"])).err).toBe("error usage: unknown command fokr; hangar help lists the commands\n");
+    expect((await cli(["mvoe"])).err).toBe("error usage: unknown command mvoe; hangar help lists the commands\n");
+    expect((await cli(["fokr"])).err).toBe('error usage: unknown command fokr. Did you mean "hangar fork"?\n');
     // Inside-only commands are suggested inside.
     expect((await cli(["zoen"], { env: inside })).err).toBe('error usage: unknown command zoen. Did you mean "hangar zone"?\n');
     expect(closest("pasue", ["pause", "resume"])).toBe("pause");
@@ -81,14 +82,16 @@ describe("the command tree", () => {
   it("never lets a group act without its verb", async () => {
     const group = await cli(["snapshot"]);
     expect(group).toMatchObject({ code: 2, out: "" });
-    expect(group.err).toBe("usage: hangar snapshot <verb> [options]\n\nAn environment's snapshots.\n\n  list [<env>]              an environment's snapshots\n\nNot available yet: save (phase 3), restore (phase 3), delete (phase 3).\n\nRun hangar snapshot <verb> --help for a verb's options.\n");
+    expect(group.err).toBe(
+      "usage: hangar snapshot <verb> [options]\n\nNamed snapshots of an environment.\n\n  save <env> <name>         save a named snapshot, kept until you delete it\n  list [<env>]              an environment's snapshots\n  restore <env> <snapshot>  put it back to one of its snapshots\n  delete <env> <snapshot>   delete one of its snapshots\n\nRun hangar snapshot <verb> --help for a verb's options.\n",
+    );
     expect(await cli(["snapshot", "--help"])).toMatchObject({ code: 0, out: group.err });
     expect(await cli(["help", "snapshot"])).toMatchObject({ code: 0, out: group.err });
     expect((await cli(["help", "new"])).out).toMatch(/^usage: hangar new \[<name>\] \[options\]\n/);
   });
 
   it("says what is not built yet, and exits 1", async () => {
-    expect(await cli(["fork", "a", "b"])).toMatchObject({ code: 1, err: "error: hangar fork is not available yet (phase 3: forking an environment)\n" });
+    expect(await cli(["move", "a", "--provider", "b"])).toMatchObject({ code: 1, err: "error: hangar move is not available yet (phase 4b: moving an environment to another provider)\n" });
     expect(await cli(["logs", "a"])).toMatchObject({ code: 1, err: "error: hangar logs is not available yet (phase 2b: bootstrap and runtime logs)\n" });
     expect((await cli(["share", "add", "--help"])).out).toBe("usage: hangar share add\n\nNot available yet (phase 4: sharing).\n");
   });
