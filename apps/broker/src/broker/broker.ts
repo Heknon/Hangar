@@ -629,8 +629,6 @@ export class Broker {
       }
 
       const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
-      // devcontainer.json's forwardPorts: exposed privately, previewed through the gateway on every provider.
-      await this.ports.exposeForwarded(row.envId, user.id, spec.forwardPorts);
       if (request.repo && request.useRepoConfig === false) await this.store.setUseRepoConfig(row.envId, false);
       // Before the environment reaches its restore step, which asks for this.
       if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
@@ -751,7 +749,7 @@ export class Broker {
     }
   }
 
-  /** Quotas, secrets, the provider's create and the row: what creating and recreating share once policy has passed. */
+  /** Quotas, secrets, the provider's create, the row and its forwarded ports: what creating and recreating share once policy has passed. */
   async #provision(
     user: Principal,
     input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string },
@@ -828,6 +826,9 @@ export class Broker {
       throw new HangarError("conflict", `you already have an environment named ${input.name}`, { path: "name" });
     }
     if (access) await this.store.setEnvToken(created.envId, access.hash);
+    // devcontainer.json's forwardPorts: exposed privately, previewed through the gateway on every provider. Here,
+    // so a recreate and a resume of a deleted environment get them as a create does.
+    await this.ports.exposeForwarded(created.envId, user.id, spec.forwardPorts);
     await this.store.awaitReady(created.envId, "create", since);
     return (await this.store.findByRequest(user.id, requestId))!;
   }

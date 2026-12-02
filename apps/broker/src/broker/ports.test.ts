@@ -68,6 +68,15 @@ describe("exposed ports", () => {
     expect(rows).toEqual([]);
     expect((await redeem({ envId, port: 3000, link: new URL(link.url).searchParams.get("hangar_link") })).status).toBe(401);
   });
+
+  it("come back from forwardPorts when a deleted environment is recreated", async () => {
+    const envId = await create({ image: "registry.internal/base:1", forwardPorts: [5173] });
+    expect((await alice()("DELETE", `/v1/environments/${envId}`)).status).toBe(200);
+    const again = await alice()<{ envId: string }>("POST", `/v1/environments/${envId}:recreate`, {});
+    expect(again.status).toBeLessThan(300);
+    const { body } = await alice()<{ items: ExposedPort[] }>("GET", `/v1/environments/${again.body.envId}/ports`);
+    expect(body.items.map((p) => `${p.port} ${p.source}`)).toEqual(["5173 forwardPorts"]);
+  });
 });
 
 describe("a private preview's token", () => {
