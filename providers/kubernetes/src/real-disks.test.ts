@@ -47,11 +47,28 @@ async function objectsOf(kube: KubeClient, envId: string): Promise<string[]> {
   return found.flat();
 }
 
+/**
+ * The probe deletes its test claims and snapshot as it finishes, without waiting: a source claim stays
+ * Terminating (pvc-protection) until its clone and snapshot are gone. Wait for all of them to go.
+ */
+async function probeObjectsGone(kube: KubeClient): Promise<void> {
+  const selector = `?labelSelector=${encodeURIComponent("hangar.dev/role=probe")}`;
+  const left = async () => {
+    const lists = await Promise.all(
+      [paths.pvcs(namespace), `/apis/snapshot.storage.k8s.io/v1/namespaces/${namespace}/volumesnapshots`].map((kind) =>
+        kube.request<{ items?: KubeObject[] } | undefined>("GET", `${kind}${selector}`, undefined, { allow404: true }).then((list) => (list?.items ?? []).map((o) => o.metadata.name)),
+      ),
+    );
+    return lists.flat();
+  };
+  await until("the probe's test objects to be deleted", async () => ((await left()).length === 0 ? true : undefined));
+}
+
 describe.skipIf(!kubeconfig)("disks on a real cluster", () => {
   const admin = kubeClient(() => loadKubeAuth({ kubeconfig: kubeconfig! }));
   const made: { client: ProviderClient; envId: string }[] = [];
   afterAll(async () => {
-    for (const { client, envId } of made) await client.call("delete", { envId }).catch(() => undefined);
+    for (const { client, envId } of made) await client.call("delete", { envId }).catch((error: unknown) => log(`could not delete ${envId}: ${String(error)}`));
   });
 
   it("probes the default storage class, saying why what does not work does not", async () => {
@@ -65,7 +82,7 @@ describe.skipIf(!kubeconfig)("disks on a real cluster", () => {
     if (result.scope.storageClass === "local-path") {
       expect(result.results["fork.volume-clone"]).toEqual({ available: false, reason: "storage class local-path uses provisioner rancher.io/local-path, which is not a CSI driver; cloning a disk needs one" });
       // Read-only: nothing was made to find that out.
-      expect((await admin.request<{ items?: KubeObject[] }>("GET", `${paths.pvcs(namespace)}?labelSelector=hangar.dev%2Frole%3Dprobe`)).items ?? []).toEqual([]);
+      await probeObjectsGone(admin);
     }
   }, 180_000);
 
@@ -107,19 +124,21 @@ describe.skipIf(!kubeconfig)("disks on a real cluster", () => {
       const adminAuth = loadKubeAuth({ kubeconfig: kubeconfig! });
       kube = kubeClient(kubeAuthFromValues({ server: adminAuth.server, ...(adminAuth.ca ? { ca: adminAuth.ca.toString("utf8") } : {}), token }));
       client = inProcessClient(kubernetesProvider({ config: { namespace, bundleImage: "hangar-bundle:dev", storageClass }, client: kube, diskWaitMs: 90_000 }));
+      // The account loses rights below, and its Role goes before the cleanup runs: delete as the admin.
+      const cleaner = inProcessClient(kubernetesProvider({ config: { namespace, bundleImage: "hangar-bundle:dev", storageClass }, client: admin }));
 
       const probe = await client.call("probe", {});
       log(`probe as ${SA}: ${JSON.stringify(probe.results)}`);
       expect(probe.results).toEqual({ "fork.volume-clone": { available: true }, "fork.volume-snapshot": { available: true }, "snapshots.disk": { available: true } });
-      expect((await admin.request<{ items?: KubeObject[] }>("GET", `${paths.pvcs(namespace)}?labelSelector=hangar.dev%2Frole%3Dprobe`)).items ?? []).toEqual([]);
+      await probeObjectsGone(admin);
 
       const { envId: source } = await client.call("create", create("csi-source"));
-      made.push({ client, envId: source });
+      made.push({ client: cleaner, envId: source });
       const bound = (envId: string) => until(`${envId}'s disk bound`, async () => ((await admin.request("GET", `${paths.pvcs(namespace)}/${diskName(objectName(envId))}`)).status as { phase?: string } | undefined)?.phase === "Bound" ? true : undefined);
       await bound(source);
       for (const method of ["volume-clone", "volume-snapshot"] as const) {
         const { envId } = await client.call("create", create(`csi-${method}`, { source: { method, envId: source } }));
-        made.push({ client, envId });
+        made.push({ client: cleaner, envId });
         await bound(envId);
         const disk = await admin.request("GET", `${paths.pvcs(namespace)}/${diskName(objectName(envId))}`);
         log(`${method}: ${JSON.stringify((disk.spec as { dataSource?: unknown }).dataSource)}`);
