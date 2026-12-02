@@ -24,7 +24,7 @@ import { ensureOwnedDir, ensureUser, lookupUser, type UserInfo } from "./user.ts
 import { applySnapshot, downloadSnapshot, statePaths, takeSnapshot, uploadSnapshot } from "./snapshot.ts";
 
 /** Takes a snapshot and uploads it; set once bootstrap is ready when policy enables snapshots. */
-export type Snapshotter = (reason: "pause" | "periodic" | "manual") => Promise<{ size: number }>;
+export type Snapshotter = (reason: "pause" | "periodic" | "manual") => Promise<{ size: number; id?: string | undefined }>;
 
 /** Thrown after a step failure has been recorded in bootstrap.json. Its message never carries a command's output. */
 export class StepFailed extends Error {}
@@ -497,8 +497,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   return async (reason) => {
     if (isRoot) ensureOwnedDir(dirname(scratch), user);
     const { archive } = await takeSnapshot({ envId: inputs.envId, home: user.home, paths: snapshotPaths, maxSize: snapshots.maxSize, ...(gitContext ? { git: gitContext } : {}), scratch, owner });
-    await uploadSnapshot(access, archive, reason);
-    return { size: archive.length };
+    const stored = await uploadSnapshot(access, archive, reason);
+    return { size: archive.length, id: stored.id };
   };
 }
 

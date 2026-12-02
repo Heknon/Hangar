@@ -314,7 +314,8 @@ export async function applySnapshot(archive: Buffer, options: ApplyOptions): Pro
 
 const base = (access: HangarAccess) => access.url.replace(/\/$/, "");
 
-export async function uploadSnapshot(access: HangarAccess, archive: Buffer, reason: "pause" | "periodic" | "manual", fetchImpl: typeof fetch = fetch): Promise<void> {
+/** Uploads an archive; the broker answers with the snapshot it stored (its id). */
+export async function uploadSnapshot(access: HangarAccess, archive: Buffer, reason: "pause" | "periodic" | "manual", fetchImpl: typeof fetch = fetch): Promise<{ id?: string }> {
   const response = await fetchImpl(`${base(access)}/v1/environment/snapshot?reason=${reason}`, {
     method: "PUT",
     headers: { authorization: `Bearer ${access.token}`, "content-type": "application/gzip" },
@@ -322,6 +323,8 @@ export async function uploadSnapshot(access: HangarAccess, archive: Buffer, reas
     signal: AbortSignal.timeout(60_000),
   });
   if (!response.ok) throw new HangarError(response.status === 413 ? "quota_exceeded" : "backend_unavailable", `uploading the snapshot failed: ${response.status} ${(await response.text()).slice(0, 200)}`);
+  const stored = (await response.json().catch(() => ({}))) as { id?: unknown };
+  return typeof stored.id === "string" ? { id: stored.id } : {};
 }
 
 /** The snapshot the broker chose to restore into this environment, or undefined (204). */

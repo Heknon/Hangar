@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from "jose";
 import { CONTROL_MAX_FRAME, type ControlExit, type ControlOpenInput } from "@hangar/protocol";
 import { encodeFrame, openControl, type ControlConnection } from "@hangar/core";
+import { serveSnapshotRequests } from "../snapshot-requests.ts";
 import { Ring } from "./ring.ts";
 import { assertionVerifier, parseStat, startControl, sttyKeys, type ControlServer } from "./server.ts";
 import { loginShell } from "./shell.ts";
@@ -549,6 +550,44 @@ describe("context", () => {
     expect(readFileSync(join(dir, "state", "name"), "utf8")).toBe("fifth\n");
     await push("sixth", 6);
     expect(readFileSync(join(dir, "state", "name"), "utf8")).toBe("sixth\n");
+  });
+});
+
+describe("snapshot", () => {
+  it("hands the broker's request to init and answers with the snapshot's id; a user's token cannot ask", async () => {
+    const user = await open({ type: "snapshot" });
+    await user.closed;
+    expect(user.error).toContain("only the broker");
+    const runToken = await open({ type: "snapshot" }, await token({ control: "run" }));
+    await runToken.closed;
+    expect(runToken.error).toContain("only run commands");
+    const snapshotToken = await open({ type: "run", argv: ["true"] }, await token({ control: "snapshot" }));
+    await snapshotToken.closed;
+    expect(snapshotToken.error).toContain("only ask for a snapshot");
+
+    let taken = 0;
+    const stop = serveSnapshotRequests(join(dir, "state", "snapshots"), async () => ({ id: `snap-taken${++taken}` }), { intervalMs: 20 });
+    try {
+      const broker = await open({ type: "snapshot" }, await token({ control: "snapshot" }));
+      await broker.closed;
+      expect(broker.exit?.code).toBe(0);
+      expect(JSON.parse(broker.stdout)).toEqual({ id: "snap-taken1" });
+    } finally {
+      stop();
+    }
+    const failing = serveSnapshotRequests(join(dir, "state", "snapshots"), async () => {
+      throw new Error("the snapshot is larger than 256mb");
+    }, { intervalMs: 20 });
+    try {
+      const broker = await open({ type: "snapshot" }, await token({ control: "snapshot" }));
+      await broker.closed;
+      expect(broker.exit?.code).toBe(1);
+      expect(broker.stderr).toBe("the snapshot is larger than 256mb\n");
+    } finally {
+      failing();
+    }
+    // Nothing is left in the hand-over directory.
+    expect(readdirSync(join(dir, "state", "snapshots"))).toEqual([]);
   });
 });
 

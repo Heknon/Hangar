@@ -9,6 +9,7 @@ import { parseInputs, personalNames, type Inputs } from "./inputs.ts";
 import { bundlePaths } from "./paths.ts";
 import { terminateAll } from "./proc.ts";
 import { createReporter, writeJsonAtomic } from "./report.ts";
+import { serveSnapshotRequests } from "./snapshot-requests.ts";
 import type { Supervised } from "./runtimes/supervisor.ts";
 
 const GRACE_MS = 3000;
@@ -41,18 +42,27 @@ const SNAPSHOT_ON_STOP_MS = Number(process.env.HANGAR_SNAPSHOT_TIMEOUT_MS ?? 20_
 /** On tmpfs that survives a container restart in the same pod: the traceparent a boot already used. */
 const TRACE_MARKER = join(paths.run, ".traceparent-used");
 
+/** One snapshot at a time: each waits for the one before it. */
+const takeInTurn = (reason: "pause" | "periodic" | "manual") => {
+  const taking = (inFlight ?? Promise.resolve()).catch(() => undefined).then(() => snapshotter!(reason));
+  inFlight = taking;
+  return taking;
+};
+
 const snapshot = (reason: "pause" | "periodic") => {
   if (!snapshotter) return Promise.resolve();
-  const run = (inFlight ?? Promise.resolve())
-    .catch(() => undefined)
-    .then(() => snapshotter!(reason))
-    .then(
-      () => logger.info("Snapshot uploaded"),
-      (error: unknown) => logger.warn("Snapshot failed; the next one tries again", { error: HangarError.wrap(error) }),
-    );
-  inFlight = run;
-  return run;
+  return takeInTurn(reason).then(
+    () => logger.info("Snapshot uploaded"),
+    (error: unknown) => logger.warn("Snapshot failed; the next one tries again", { error: HangarError.wrap(error) }),
+  );
 };
+
+// The broker's requests for a snapshot now (a named one, a fork's), through the control runtime.
+serveSnapshotRequests(join(paths.control, "snapshots"), async () => {
+  if (shuttingDown) throw new HangarError("conflict", "the environment is stopping");
+  if (!snapshotter) throw new HangarError("conflict", "the environment is not ready, or snapshots are off");
+  return takeInTurn("manual");
+}, { log: (line) => logger.info(line) });
 
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
