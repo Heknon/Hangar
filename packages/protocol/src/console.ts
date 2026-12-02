@@ -6,8 +6,13 @@ import { PlacementCapabilities, UnmetField } from "./placement.ts";
  * Harness-facing environment endpoints live in api.ts.
  */
 
-/** POST /v1/auth/login — LDAP (or any password backend) sign-in; returns a session token. */
-export const LoginRequest = z.object({ username: z.string().min(1), password: z.string().min(1) });
+/** POST /v1/auth/login: sign-in with a password (LDAP or a local account) for the CLI; returns a session token. */
+export const LoginRequest = z.object({
+  username: z.string().min(1),
+  password: z.string().min(1),
+  /** Which sign-in provider checks it (GET /v1/auth/providers); omitted: the first that takes passwords. */
+  provider: z.string().min(1).optional(),
+});
 export const LoginResponse = z.object({
   token: z.string(),
   expiresAt: z.string(),
