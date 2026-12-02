@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
-import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
+import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, telemetryKey, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
@@ -111,6 +111,8 @@ function secretMatches(header: string | undefined, secret: string): boolean {
 
 const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover)|\/(events|snapshots|shares))?$/;
 /** An org, its members, one member: `/v1/orgs/{slug}[/members[/{user}]]`. */
+/** A registered gateway: `/v1/gateways/{id}[:check]`. */
+const GATEWAY_ROUTE = /^\/v1\/gateways\/([^/:]+)(?::(check))?$/;
 const ORG_ROUTE = /^\/v1\/orgs\/([^/]+)(?:\/(members|retention)(?:\/([^/]+))?)?$/;
 /** One share of an environment: `/v1/environments/{id}/shares/{user or org:slug}`. */
 const SHARE_ROUTE = /^\/v1\/environments\/([^/:]+)\/shares\/([^/]+)$/;
@@ -151,7 +153,7 @@ const STATIC_PATHS = new Set([
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials",
-  "/v1/orgs", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
+  "/v1/orgs", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -170,6 +172,7 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [PROVIDER_ROUTE, (m) => `/v1/providers/{id}${m[2] ?? ""}`],
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
   [TICK_ROUTE, () => "/internal/tick/{id}"],
+  [GATEWAY_ROUTE, (m) => `/v1/gateways/{id}${m[2] ? ":check" : ""}`],
   [ORG_ROUTE, (m) => `/v1/orgs/{id}${m[2] ? `/${m[2]}` : ""}${m[3] ? "/{id}" : ""}`],
   [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
 ];
@@ -190,7 +193,7 @@ export function routeTemplate(path: string): string {
 }
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
 const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
@@ -280,11 +283,22 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       return sendJson(res, 200, await broker.jobs.tick(decodeSegment(tick[1]!)));
     }
     if (method === "POST" && path === "/v1/internal/activity") {
-      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      // The operator's gateway (the deployment's secret), or a registered one (its own token, its own environments).
+      const registered = /^Bearer\s+hgw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
+      if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
       const body = (await readJson(req)) as { envIds?: unknown };
       const envIds = Array.isArray(body.envIds) ? body.envIds.filter((id): id is string => typeof id === "string") : [];
-      await broker.recordActivity(envIds);
+      if (registered) await broker.recordGatewayActivity(registered.id, envIds);
+      else await broker.recordActivity(envIds);
       return sendJson(res, 200, { ok: true });
+    }
+    // A registered gateway starting up: who it is and whose keys to trust.
+    if (method === "GET" && path === "/v1/gateway/self") return sendJson(res, 200, await broker.gateways.self(req.headers.authorization));
+    // The operator's own standalone gateway, without telemetry.hashKey, takes the deployment's telemetry key from
+    // here so its pseudonyms match the broker's. Never a registered gateway: their owners are not the operator.
+    if (method === "GET" && path === "/v1/internal/telemetry-key") {
+      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      return sendJson(res, 200, { key: (broker.telemetryKey ?? telemetryKey()).toString("base64url") });
     }
     if (method === "GET" && path === "/v1/environment/credentials") return sendJson(res, 200, await broker.environmentCredentials(req.headers.authorization));
     if (path === "/v1/environment/snapshot") {
@@ -424,6 +438,16 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (path === "/v1/me/retention") {
       if (method === "GET") return sendJson(res, 200, await broker.retention.view(user.id));
       if (method === "PUT") return sendJson(res, 200, await broker.retention.put(user.id, user.id, await readJson(req)));
+    }
+    if (path === "/v1/gateways") {
+      if (method === "GET") return sendJson(res, 200, { items: await broker.gateways.list(user) });
+      if (method === "POST") return sendJson(res, 201, await broker.gateways.create(user, await readJson(req)));
+    }
+    const gw = GATEWAY_ROUTE.exec(path);
+    if (gw) {
+      const id = decodeSegment(gw[1]!);
+      if (gw[2] === "check" && method === "POST") return sendJson(res, 200, await broker.gateways.check(user, id));
+      if (!gw[2] && method === "DELETE") return (await broker.gateways.delete(user, id), sendJson(res, 200, {}));
     }
     if (path === "/v1/orgs") {
       if (method === "GET") return sendJson(res, 200, { items: await broker.orgs.list(user) });

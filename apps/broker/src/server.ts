@@ -110,14 +110,58 @@ export interface RunningGateway {
   close(): Promise<void>;
 }
 
+/**
+ * A gateway someone runs for their own providers (`hangar gateway start --broker <url>`), registered with
+ * POST /v1/gateways: it learns its id and the broker's issuer with its token, accepts only tokens minted
+ * for it, and reports activity with the token. It never has the deployment's telemetry key: its pseudonyms
+ * are its own.
+ */
+export async function startRegisteredGateway(options: { brokerUrl: string; token: string; listen: { host: string; port: number }; hostSuffix?: string; fetch?: typeof fetch; logger?: Logger }): Promise<RunningGateway> {
+  const logger = options.logger ?? createLogger({ service: "hangar-gateway" });
+  registerSecret(options.token);
+  const brokerUrl = options.brokerUrl.replace(/\/$/, "");
+  const response = await (options.fetch ?? fetch)(`${brokerUrl}/v1/gateway/self`, { headers: { authorization: `Bearer ${options.token}` }, signal: AbortSignal.timeout(10_000) });
+  if (response.status === 401) throw new Error(`${brokerUrl} does not know this gateway token; register the gateway (the console's Gateways page, or POST /v1/gateways) and use the token it shows`);
+  if (!response.ok) throw new Error(`${brokerUrl} answered ${response.status} when asked who this gateway is`);
+  const self = (await response.json()) as { id: string; issuer: string; hostSuffix?: string };
+  const gateway = createGateway({
+    brokerUrl,
+    issuer: self.issuer,
+    registered: { id: self.id, token: options.token },
+    hostSuffix: options.hostSuffix ?? self.hostSuffix,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    logger,
+  });
+  try {
+    await listen(gateway.server, options.listen.port, options.listen.host);
+  } catch (error) {
+    await gateway.close().catch(() => undefined);
+    throw error;
+  }
+  logger.info("Registered gateway listening; check it from the broker before connect uses it", { gateway_id: self.id });
+  return { gateway, url: urlOf(gateway.server, options.listen.host), close: () => gateway.close() };
+}
+
 export async function startGateway(config: GatewayFileConfig, overrides: { fetch?: typeof fetch; logger?: Logger } = {}): Promise<RunningGateway> {
   const section = config.gateway;
   const logger = overrides.logger ?? createLogger({ service: "hangar-gateway" });
-  // A gateway in the broker's process uses the broker's key. A gateway of its own needs telemetry.hashKey for
-  // its pseudonyms to match the broker's; without one it uses a key of its own and says so.
-  if (config.telemetry.hashKey && !telemetryKeyConfigured()) setTelemetryKey(config.telemetry.hashKey);
-  else if (!telemetryKeyConfigured()) logger.warn("telemetry.hashKey is not set, so the gateway's user pseudonyms do not match the broker's; set the broker's hashKey here too");
+  // A gateway in the broker's process uses the broker's key. A gateway of its own uses telemetry.hashKey when set,
+  // else asks the broker for the deployment's key with the gateway secret, so its pseudonyms match the broker's;
+  // if the broker cannot be asked it uses a key of its own and says so.
   registerSecret(config.gatewaySecret);
+  if (config.telemetry.hashKey && !telemetryKeyConfigured()) setTelemetryKey(config.telemetry.hashKey);
+  else if (!telemetryKeyConfigured()) {
+    const brokerUrl = (section.brokerUrl ?? config.publicUrl).replace(/\/$/, "");
+    try {
+      const response = await (overrides.fetch ?? fetch)(`${brokerUrl}/v1/internal/telemetry-key`, { headers: { authorization: `Bearer ${config.gatewaySecret}` }, signal: AbortSignal.timeout(10_000) });
+      if (!response.ok) throw new Error(`the broker answered ${response.status}`);
+      const key = Buffer.from(((await response.json()) as { key: string }).key, "base64url");
+      registerSecret(key.toString("base64url"));
+      setTelemetryKey(key);
+    } catch (error) {
+      logger.warn("The gateway could not get the deployment's telemetry key from the broker, so its user pseudonyms do not match the broker's; set telemetry.hashKey here, or check brokerUrl and gatewaySecret", { error });
+    }
+  }
   const token = metricsToken(config.telemetry.metrics.tokenEnv, process.env);
   registerSecret(token);
   const gateway = createGateway({

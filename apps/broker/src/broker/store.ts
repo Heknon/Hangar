@@ -235,7 +235,37 @@ export interface ApiTokenRow {
   limits: TokenLimits | undefined;
 }
 
+export interface GatewayRow {
+  id: string;
+  owner: string;
+  url: string;
+  hostSuffix?: string | undefined;
+  tokenHash: string;
+  createdBy: string;
+  createdAt: string;
+  checkedAt?: string | undefined;
+  /** The last check that worked. */
+  verifiedAt?: string | undefined;
+  /** The last check's error, when it failed (cleared by one that works). */
+  lastError?: string | undefined;
+}
+
+const gatewayFrom = (r: Record<string, unknown>): GatewayRow => ({
+  id: String(r.id),
+  owner: String(r.owner),
+  url: String(r.url),
+  hostSuffix: (r.host_suffix as string | null) ?? undefined,
+  tokenHash: String(r.token_hash),
+  createdBy: String(r.created_by),
+  createdAt: iso(r.created_at),
+  checkedAt: isoOpt(r.checked_at),
+  verifiedAt: isoOpt(r.verified_at),
+  lastError: (r.last_error as string | null) ?? undefined,
+});
+
 export interface ProviderSettingsRow {
+  /** A registered gateway (POST /v1/gateways) its environments are reached through instead of the broker's. */
+  gateway?: string | undefined;
   apiServer?: string | undefined;
   namespace: string;
   caCertificate?: string | undefined;
@@ -792,6 +822,53 @@ export class Store {
         params,
       )
     ).rows.length;
+  }
+
+  // Gateways people run
+
+  async insertGateway(row: Omit<GatewayRow, "createdAt" | "checkedAt" | "verifiedAt" | "lastError">): Promise<GatewayRow> {
+    const raw = await this.#one("insert into gateways (id, owner, url, host_suffix, token_hash, created_by) values ($1, $2, $3, $4, $5, $6) returning *", [
+      row.id,
+      row.owner,
+      row.url,
+      row.hostSuffix ?? null,
+      row.tokenHash,
+      row.createdBy,
+    ]);
+    return gatewayFrom(raw!);
+  }
+
+  async getGateway(id: string): Promise<GatewayRow | undefined> {
+    const raw = await this.#one("select * from gateways where id = $1", [id]);
+    return raw && gatewayFrom(raw);
+  }
+
+  async gatewayByTokenHash(hash: string): Promise<GatewayRow | undefined> {
+    const raw = await this.#one("select * from gateways where token_hash = $1", [hash]);
+    return raw && gatewayFrom(raw);
+  }
+
+  async gatewaysOf(owners: string[]): Promise<GatewayRow[]> {
+    return (await this.db.query("select * from gateways where owner = any($1::text[]) order by created_at, id", [owners])).rows.map(gatewayFrom);
+  }
+
+  async deleteGateway(id: string): Promise<void> {
+    await this.db.query("delete from gateways where id = $1", [id]);
+  }
+
+  /** A check's outcome: one that worked sets verifiedAt and clears the error; one that failed keeps verifiedAt and sets it. */
+  async setGatewayCheck(id: string, at: string, error: string | undefined): Promise<void> {
+    await this.db.query(
+      error === undefined
+        ? "update gateways set checked_at = $2, verified_at = $2, last_error = null where id = $1"
+        : "update gateways set checked_at = $2, last_error = $3 where id = $1",
+      error === undefined ? [id, at] : [id, at, error],
+    );
+  }
+
+  /** `owner/name` of the user providers attached to gateway `id`. */
+  async providersOnGateway(id: string): Promise<string[]> {
+    return (await this.db.query("select owner, name from providers where settings->>'gateway' = $1 order by owner, name", [id])).rows.map((r) => `${String(r.owner)}/${String(r.name)}`);
   }
 
   // Retention and the audit table

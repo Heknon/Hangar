@@ -269,6 +269,7 @@ ES256 JWT:
 | `exp` | now + 15 minutes |
 | `upstream` | the provider's endpoint URL |
 | `runtime` | the runtime name |
+| `gw` | only for a registered gateway (below): its id |
 
 and returns a gateway URL with that token. The gateway is stateless: it verifies the JWT against the
 broker's JWKS (`/.well-known/jwks.json`) and proxies HTTP and WebSocket traffic to `upstream`.
@@ -303,6 +304,24 @@ token; the second, resumes the environment and connects again (a restart can cha
 old tokens never revive). A response without the header came from the app.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
+
+**Bring your own gateway.** Someone whose cluster the operator's gateway cannot reach runs a gateway of
+their own: `POST /v1/gateways {url, hostSuffix?, org?}` registers it to them (or to an org, by its admins)
+and answers once with an `hgw_` token (stored as SHA-256) and the command to run,
+`HANGAR_GATEWAY_TOKEN=… hangar gateway start --broker <publicUrl>`. That gateway asks
+`GET /v1/gateway/self` who it is, trusts the broker's JWKS and issuer like any gateway, and reports
+activity with its token; the broker counts that activity only for environments of providers attached
+to it. A user provider names it in `gateway` (only the user's own gateways or their orgs'). Connect
+then returns URLs on it (its `url` and `hostSuffix`) and puts its id in the token as `gw`: a registered
+gateway accepts only tokens with its own id, and the operator's gateway refuses every token that has
+one, so a token handed to one person's gateway opens nothing elsewhere. `:run` dials it too.
+Before connect uses it, `POST /v1/gateways/{id}:check` must work: the broker sends a token it signed
+(audience `hangar-gateway-check`, which is never an envId, with `gw` and a nonce) to
+`<url>/.hangar/check`; the gateway verifies it and answers with the nonce keyed by its own token's hash,
+which only it and the broker know. Until a check has worked, and after one fails, connect answers
+`backend_unavailable` and names the gateway and what to do. The kubernetes provider's network policy
+admits ingress from `userProviders.gateway`, so a cluster behind its own gateway sets that selector to
+match it.
 
 ## The control runtime
 
@@ -1147,8 +1166,10 @@ removed. Each API request is logged once, when it closes, by route template.
 - *User and org ids* are pseudonyms: HMAC-SHA256 with the deployment's telemetry key, cut to 16 hex
   characters, so one user's requests correlate. The key is `telemetry.hashKey`, or derived from the
   encryption key with a fixed label; it is never logged. A gateway in the broker's process uses the broker's
-  key; a gateway of its own takes `telemetry.hashKey`, and warns at startup without one, since its pseudonyms
-  then match nobody's.
+  key; the operator's gateway of its own takes `telemetry.hashKey`, or else asks the broker for the
+  deployment's key at `GET /v1/internal/telemetry-key` with the gateway secret, and warns at startup when
+  it can do neither, since its pseudonyms then match nobody's. A registered gateway (someone's own) never
+  gets the deployment's key: its pseudonyms are its own.
 - *IP addresses* are hashed with a random key that each process generates for one UTC day and discards at
   midnight: a hash correlates requests within one process and one day, and nobody, the operator included, can
   recompute an earlier day's.

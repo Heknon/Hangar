@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { Socket } from "node:net";
@@ -8,6 +9,7 @@ import { HangarError } from "@hangar/protocol";
 import { addContext, context, contextFromCarrier, createLogger, currentCarrier, SpanKind, withContext, withSpan, type Logger, type Span } from "@hangar/telemetry";
 import { ENV_ID } from "../broker/broker.ts";
 import { gatewayMetrics, type GatewayMetrics } from "../broker/metrics.ts";
+import { CHECK_AUDIENCE, CHECK_PATH, checkProof } from "../broker/gateways.ts";
 
 export const TOKEN_COOKIE = "hangar_token";
 const TOKEN_PARAM = "hangar_token";
@@ -19,7 +21,13 @@ export interface GatewayOptions {
   brokerUrl: string;
   /** Expected `iss`: the broker's public URL. */
   issuer: string;
-  gatewaySecret: string;
+  /** The operator's gateway: the deployment's gateway secret, for its activity reports. */
+  gatewaySecret?: string;
+  /**
+   * A registered gateway (`hangar gateway start --broker`): its id and its `hgw_` token. It accepts only
+   * tokens minted for it (`gw` claim), answers the broker's check, and reports activity with the token.
+   */
+  registered?: { id: string; token: string };
   /** Route `<envId>--<runtime>.<hostSuffix>` hosts without path rewriting. */
   hostSuffix?: string | undefined;
   idleTimeoutMs?: number;
@@ -243,6 +251,8 @@ export function createGateway(options: GatewayOptions): Gateway {
 
   const verifyOne = async (token: string, route: Route) => {
     const { payload } = await jwtVerify(token, jwks, { issuer: options.issuer, audience: route.envId, algorithms: ["ES256"] });
+    // A token minted for one gateway opens nothing on another: a registered gateway's owner holds its tokens.
+    if ((payload.gw ?? undefined) !== options.registered?.id) throw new Error(payload.gw ? "token is for another gateway" : "token is for the broker's gateway");
     if (payload.runtime !== route.runtime) throw new Error(`token is for runtime ${String(payload.runtime)}`);
     if (typeof payload.upstream !== "string" || typeof payload.sub !== "string") throw new Error("token lacks upstream or sub");
     const upstream = new URL(payload.upstream);
@@ -268,7 +278,24 @@ export function createGateway(options: GatewayOptions): Gateway {
     throw new HangarError("unauthorized", `invalid token: ${firstError instanceof Error ? firstError.message : String(firstError)}`);
   };
 
+  /** The broker's signed round trip: its token for this gateway, answered with the nonce keyed by this gateway's own token. */
+  const answerCheck = async (req: IncomingMessage, res: ServerResponse) => {
+    const registered = options.registered;
+    const reply = (status: number, body: unknown) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(body)));
+    if (!registered) return reply(404, { error: { code: "not_found", message: "this is the broker's own gateway; it is never checked" } });
+    try {
+      const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] ?? "";
+      const { payload } = await jwtVerify(token, jwks, { issuer: options.issuer, audience: CHECK_AUDIENCE, algorithms: ["ES256"] });
+      if (payload.gw !== registered.id || typeof payload.nonce !== "string") throw new Error("the check is for another gateway");
+      reply(200, { gateway: registered.id, proof: checkProof(createHash("sha256").update(registered.token).digest("hex"), payload.nonce) });
+    } catch (error) {
+      logger.warn("Refused a check that the broker did not sign for this gateway", { error });
+      reply(401, { error: { code: "unauthorized", message: "not a check the broker signed for this gateway" } });
+    }
+  };
+
   const onRequest = (req: IncomingMessage, res: ServerResponse) => {
+    if (req.url === CHECK_PATH && !routeOf(req, options.hostSuffix)) return answerCheck(req, res);
     if (req.url === "/healthz" && !routeOf(req, options.hostSuffix)) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end('{"ok":true}');
@@ -431,7 +458,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     try {
       const response = await fetchImpl(`${brokerUrl}/v1/internal/activity`, {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${options.gatewaySecret}` },
+        headers: { "content-type": "application/json", authorization: `Bearer ${options.registered?.token ?? options.gatewaySecret ?? ""}` },
         body: JSON.stringify({ envIds }),
       });
       if (!response.ok) throw new Error(`broker returned ${response.status}`);

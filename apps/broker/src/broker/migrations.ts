@@ -396,6 +396,22 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `create index audit_entries_owner on audit_entries (owner, ts)`,
     `create index audit_entries_ts on audit_entries (ts)`,
   ],
+  // 28: gateways people run themselves, registered to a user or an org; providers name one in their settings.
+  [
+    `create table gateways (
+      id text primary key,
+      owner text not null,
+      url text not null,
+      host_suffix text,
+      token_hash text not null unique,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      checked_at timestamptz,
+      verified_at timestamptz,
+      last_error text
+    )`,
+    `create index gateways_owner on gateways (owner)`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

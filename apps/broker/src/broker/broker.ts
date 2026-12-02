@@ -93,6 +93,8 @@ import { highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
 import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
 import { Retention } from "./retention.ts";
+import { Gateways } from "./gateways.ts";
+import type { GatewayRow } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
@@ -152,6 +154,8 @@ const ENV_TOKEN_FETCHES_PER_MINUTE = 30;
 
 export interface BrokerOptions {
   config: BrokerConfig;
+  /** Set by createBroker: the deployment's telemetry key, which the operator's own gateways may ask for. */
+  telemetryKey?: Buffer;
   /** Defaults to a pool on `config.database.url`. */
   db?: Db;
   /** Shared provider clients by name; defaults to clients built from `config.providers`. */
@@ -213,7 +217,8 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
   const encryptionKey = loadEncryptionKey(config.encryptionKey, config.dataDir);
   const box = secretBox(encryptionKey);
-  setTelemetryKey(config.telemetry.hashKey ?? deriveTelemetryKey(encryptionKey));
+  const telemetryKey = config.telemetry.hashKey ? Buffer.from(config.telemetry.hashKey, "utf8") : deriveTelemetryKey(encryptionKey);
+  setTelemetryKey(telemetryKey);
   const env = options.env ?? process.env;
   registerConfiguredSecrets(config, env);
   metricsToken(config.telemetry.metrics.tokenEnv, env);
@@ -224,7 +229,7 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   }
   try {
     const store = await Store.open(tracedDb(db), box);
-    return new Broker(options, store, await loadSigner(store, config.publicUrl));
+    return new Broker({ ...options, telemetryKey }, store, await loadSigner(store, config.publicUrl));
   } catch (error) {
     await db.close().catch(() => undefined);
     throw error;
@@ -347,6 +352,9 @@ export class Broker {
   readonly jobs: Jobs;
   readonly orgs: Orgs;
   readonly retention: Retention;
+  readonly gateways: Gateways;
+  /** The deployment's telemetry key, for GET /v1/internal/telemetry-key (the operator's standalone gateways). */
+  readonly telemetryKey: Buffer | undefined;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
   #readiness: { at: number; answer: Promise<Readiness> } | undefined;
   /** Whether the snapshot store's readiness probe is written; a write in flight; when one was last tried. */
@@ -383,10 +391,12 @@ export class Broker {
       ...(options.failureFloorMs === undefined ? {} : { failureFloorMs: options.failureFloorMs }),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
-    this.providers = new Providers({ ...common, onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }), shared: options.providers ?? providerClients(config.providers), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
+    this.providers = new Providers({ ...common, onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }), shared: options.providers ?? providerClients(config.providers), attachGateway: (user, id) => this.gateways.attachable(user, id), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
     this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member) });
+    this.telemetryKey = options.telemetryKey;
+    this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
@@ -1429,6 +1439,8 @@ export class Broker {
       const envId = row.envId;
       if (row.pause?.archived) throw new HangarError("conflict", `environment ${envId} is archived; resume it first`);
       if (runtime === CONTROL_RUNTIME && row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
+      // Before the provider: an unusable gateway of the owner's says so whatever the environment's state.
+      const gateway = await this.#gatewayFor(row);
       const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
@@ -1447,8 +1459,8 @@ export class Broker {
           out.push(endpoint);
           continue;
         }
-        const token = await this.signer.sign({ envId, user: user.id, upstream: endpoint.url, runtime: endpoint.runtime }, expiresAt);
-        out.push({ runtime: endpoint.runtime, kind: "ws", url: this.#gatewayUrl(envId, endpoint.runtime), token, expiresAt: expiresAt.toISOString() });
+        const token = await this.signer.sign({ envId, user: user.id, upstream: endpoint.url, runtime: endpoint.runtime, ...(gateway ? { gw: gateway.id } : {}) }, expiresAt);
+        out.push({ runtime: endpoint.runtime, kind: "ws", url: this.#gatewayUrl(envId, endpoint.runtime, gateway), token, expiresAt: expiresAt.toISOString() });
       }
       if (runtime && !out.length) {
         if (runtime === CONTROL_RUNTIME) throw noControl(ref);
@@ -1475,12 +1487,21 @@ export class Broker {
 
   /** The control runtime's gateway URL and a token for it, scoped to `scope` (`run`, or `context` for the broker's own rename push). */
   async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context"): Promise<{ url: string; token: string }> {
+    const gateway = await this.#gatewayFor(row);
     const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
     const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
     if (!endpoint) throw noControl(row.name);
-    const token = await this.signer.sign({ envId: row.envId, user: sub, upstream: endpoint.url, runtime: CONTROL_RUNTIME, control: scope }, new Date(this.#now() + TOKEN_TTL_MS));
-    const internal = this.config.gatewayInternalUrl;
-    return { url: internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME), token };
+    const token = await this.signer.sign({ envId: row.envId, user: sub, upstream: endpoint.url, runtime: CONTROL_RUNTIME, control: scope, ...(gateway ? { gw: gateway.id } : {}) }, new Date(this.#now() + TOKEN_TTL_MS));
+    // The broker dials a registered gateway where its users do; the operator's, where it is nearest.
+    const internal = gateway ? undefined : this.config.gatewayInternalUrl;
+    return { url: internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME, gateway), token };
+  }
+
+  /** The registered gateway the environment's provider names, if any; refused (backend_unavailable) until it passes a check. */
+  async #gatewayFor(row: EnvRow): Promise<GatewayRow | undefined> {
+    if (row.providerScope !== "user") return undefined;
+    const id = (await this.store.getProvider(row.providerOwner, row.provider))?.settings.gateway;
+    return id ? this.gateways.usable(id, row.provider) : undefined;
   }
 
   /** What the environment needs to verify the gateway's assertion: the issuer, its JWKS URL and, so it need not fetch them, the keys. */
@@ -2244,11 +2265,22 @@ export class Broker {
     return { recovery, gaveUp: { ...record.lastProblem, message: `${record.lastProblem.message}. Gave up after ${n} attempt${n === 1 ? "" : "s"}` } };
   }
 
-  #gatewayUrl(envId: string, runtime: string): string {
-    const base = new URL(this.config.gatewayUrl);
-    const suffix = this.config.gatewayHostSuffix;
+  #gatewayUrl(envId: string, runtime: string, gateway?: GatewayRow): string {
+    const url = gateway ? gateway.url : this.config.gatewayUrl;
+    const base = new URL(url);
+    const suffix = gateway ? gateway.hostSuffix : this.config.gatewayHostSuffix;
     if (suffix) return `${base.protocol}//${envId}--${runtime}.${suffix}${base.port ? `:${base.port}` : ""}/`;
-    return `${this.config.gatewayUrl.replace(/\/$/, "")}/e/${envId}/${runtime}/`;
+    return `${url.replace(/\/$/, "")}/e/${envId}/${runtime}/`;
+  }
+
+  /**
+   * Activity a registered gateway reports: only for environments whose provider names that gateway, so one
+   * person's gateway cannot keep anyone else's environments awake.
+   */
+  async recordGatewayActivity(gatewayId: string, envIds: string[]): Promise<void> {
+    const attached = new Set(await this.store.providersOnGateway(gatewayId));
+    const rows = (await Promise.all(envIds.slice(0, 1000).map((id) => this.store.getEnv(id)))).filter((row): row is EnvRow => !!row);
+    await this.recordActivity(rows.filter((row) => row.providerScope === "user" && attached.has(`${row.providerOwner}/${row.provider}`)).map((row) => row.envId));
   }
 
   /** A fresh environment credential, when there are forge or Artifactory tokens to fetch. Only its hash is stored. */

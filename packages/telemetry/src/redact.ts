@@ -140,7 +140,7 @@ export function redactForTelemetry(text: string, limit: number): string {
 
 // ---- Telemetry keys: one deployment key for pseudonyms; a random key per UTC day for addresses ----
 
-export { setTelemetryKey, telemetryKeyConfigured } from "./key.ts";
+export { setTelemetryKey, telemetryKey, telemetryKeyConfigured } from "./key.ts";
 
 /** The telemetry key a deployment gets from its encryption key when `telemetry.hashKey` is unset. */
 export function deriveTelemetryKey(encryptionKey: Buffer): Buffer {
