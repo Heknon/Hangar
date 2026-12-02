@@ -54,6 +54,8 @@ interface Route {
   cookiePath: string;
   /** For a preview (`p<port>`): the port inside the environment. */
   preview?: number | undefined;
+  /** At `<envId>--<runtime>.<hostSuffix>`, an origin of its own; otherwise at a path of the gateway's origin. */
+  hostRouted: boolean;
 }
 
 type TokenSource = "authorization" | "header" | "query" | "cookie" | "link-query" | "link-cookie";
@@ -84,13 +86,15 @@ function routeOf(req: IncomingMessage, hostSuffix: string | undefined): Route | 
     const label = host.slice(0, -(hostSuffix.length + 1));
     const parts = label.split("--");
     if (!label.includes(".") && parts.length === 2 && ENV_ID.test(parts[0]!) && parts[1]) {
-      return { envId: parts[0]!, runtime: parts[1], rest: url, cookiePath: "/", preview: previewPort(parts[1]) };
+      return { envId: parts[0]!, runtime: parts[1], rest: url, cookiePath: "/", preview: previewPort(parts[1]), hostRouted: true };
     }
     return undefined;
   }
   const match = /^\/e\/([^/?]+)\/([^/?]+)(\/[^?]*)?(\?.*)?$/.exec(url);
   if (!match || !ENV_ID.test(match[1]!)) return undefined;
-  return { envId: match[1]!, runtime: match[2]!, rest: `${match[3] ?? "/"}${match[4] ?? ""}`, cookiePath: `/e/${match[1]}/${match[2]}/`, preview: previewPort(match[2]!) };
+  // With host routing, a preview is served at its own hostname only, never on the gateway's shared origin.
+  if (hostSuffix && previewPort(match[2]!) !== undefined) return undefined;
+  return { envId: match[1]!, runtime: match[2]!, rest: `${match[3] ?? "/"}${match[4] ?? ""}`, cookiePath: `/e/${match[1]}/${match[2]}/`, preview: previewPort(match[2]!), hostRouted: false };
 }
 
 /**
@@ -119,7 +123,9 @@ function findTokens(req: IncomingMessage, route: Route): { candidates: { token: 
   const url = new URL(route.rest, "http://gateway");
   const query = url.searchParams.get(TOKEN_PARAM);
   url.searchParams.delete(TOKEN_PARAM);
-  const link = route.preview !== undefined ? url.searchParams.get(PREVIEW_LINK_PARAM) : null;
+  // Share links only open a preview on its own origin: at a path, its cookie would be the gateway origin's.
+  const links = route.preview !== undefined && route.hostRouted;
+  const link = links ? url.searchParams.get(PREVIEW_LINK_PARAM) : null;
   if (route.preview !== undefined) url.searchParams.delete(PREVIEW_LINK_PARAM);
   const header = req.headers["x-hangar-token"];
   const found: [string | undefined, TokenSource][] = [
@@ -127,7 +133,7 @@ function findTokens(req: IncomingMessage, route: Route): { candidates: { token: 
     [typeof header === "string" ? header : undefined, "header"],
     [query ?? undefined, "query"],
     ...readCookies(req.headers.cookie, TOKEN_COOKIE).map((token): [string, TokenSource] => [token, "cookie"]),
-    ...(route.preview !== undefined
+    ...(links
       ? [[link ?? undefined, "link-query"] as [string | undefined, TokenSource], ...readCookies(req.headers.cookie, LINK_COOKIE).map((secret): [string, TokenSource] => [secret, "link-cookie"])]
       : []),
   ];

@@ -632,11 +632,13 @@ async function previews(envId: string): Promise<void> {
   await viaHost("preview-closed", previewClosedPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": closedToken, accept: "text/html" });
   // A page on another origin posting with the visitor's cookie.
   await viaHost("preview-cross-origin", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org` }, email);
+  await viaHost("preview-private-query", previewPort, `/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, {}, `${NAMES.previewBody} ${email}`);
+  // With host routing, a preview at the gateway's path is no route at all.
   const atPath = await fetch(`${gatewayUrl}/e/${envId}/p${previewPort}/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, { method: "POST", headers: personalHeaders, body: `${NAMES.previewBody} ${email}` });
   responses["preview-private-path"] = `${atPath.status} ${await atPath.text()}`;
   responses["preview-app-saw"] = JSON.stringify(previewAppSaw);
   responses["preview-ws"] = await new Promise<string>((resolve) => {
-    const socket = new WebSocket(`${gatewayUrl.replace("http", "ws")}/e/${envId}/p${previewPort}/${NAMES.previewPath}?${query}`, { headers: { ...personalHeaders, "x-hangar-token": token } });
+    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/${NAMES.previewPath}?${query}`, { headers: { ...personalHeaders, host: `${envId}--p${previewPort}.${PREVIEW_SUFFIX}:${gatewayPort}`, "x-hangar-token": token } });
     socket.on("open", () => socket.send(`${NAMES.previewWsWord} ${email} ${ipv4}`));
     socket.on("message", (data) => (socket.close(), resolve(String(data))));
     socket.on("error", (error) => resolve(`error ${error.message}`));
@@ -746,7 +748,8 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["preview-no-token"]).toMatch(/^302 /);
     expect(responses["preview-closed"]).toMatch(/^502 .*port-unavailable/);
     expect(responses["preview-cross-origin"]).toMatch(/^403 /);
-    expect(responses["preview-private-path"]).toMatch(new RegExp(`^200 ${NAMES.previewAnswer}`));
+    expect(responses["preview-private-query"]).toMatch(new RegExp(`^200 .*${NAMES.previewAnswer}`));
+    expect(responses["preview-private-path"]).toMatch(/^404 /);
     expect(responses["preview-ws"]).toBe(`${NAMES.previewAnswer} ${NAMES.previewWsWord} ${email} ${ipv4}`);
     expect(responses["port-close-again"]).toMatch(/^404 /);
     expect(gatewayLines.join("\n")).toContain("Gateway found nothing listening on a preview's port");

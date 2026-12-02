@@ -221,13 +221,27 @@ describe("private previews", () => {
     expect(Date.parse(after)).toBeGreaterThan(Date.parse(before));
   });
 
-  it("works at a path too, with the cookie scoped to the preview's path", async () => {
+  it("works at a path on a gateway without host routing, with the cookie scoped to the preview's path, and never at a path on one with", async () => {
     const envId = await environment();
     await expose(envId, appPort);
     const token = await previewToken(envId, appPort);
-    const response = await fetch(`http://127.0.0.1:${gatewayPort}/e/${envId}/p${appPort}/sub/page?hangar_token=${token}`);
-    expect(await response.text()).toBe("app at /sub/page");
-    expect(response.headers.get("set-cookie")).toContain(`Path=/e/${envId}/p${appPort}/`);
+    const pathOnly = await startGateway(
+      GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url } }),
+      { logger: silentLogger },
+    );
+    try {
+      const response = await fetch(`${pathOnly.url}/e/${envId}/p${appPort}/sub/page?hangar_token=${token}`);
+      expect(await response.text()).toBe("app at /sub/page");
+      expect(response.headers.get("set-cookie")).toContain(`Path=/e/${envId}/p${appPort}/`);
+    } finally {
+      await pathOnly.close();
+    }
+    // With host routing, a preview at a path would share the gateway's origin with every other route there.
+    const refused = await fetch(`http://127.0.0.1:${gatewayPort}/e/${envId}/p${appPort}/sub/page?hangar_token=${token}`);
+    expect(refused.status).toBe(404);
+    // Other runtimes keep their path form.
+    const control = ((await alice()<ConnectResponse>("POST", `/v1/environments/${envId}:connect`, { runtime: "control" })).body.endpoints[0] as { token: string }).token;
+    expect((await fetch(`http://127.0.0.1:${gatewayPort}/e/${envId}/control/?hangar_token=${control}`)).status).not.toBe(404);
   });
 
   it("refuses without a token, with another runtime's or port's token, or another environment's, and sends a browser to the console", async () => {
@@ -405,6 +419,18 @@ describe("share links", () => {
     const closed = await make();
     await alice()("DELETE", `/v1/environments/${envId}/ports/${appPort}`);
     expect((await at(closed)).status).toBe(401);
+  });
+
+  it("opens nothing at a path of the gateway's origin, by query or by cookie", async () => {
+    const envId = await environment();
+    await expose(envId, appPort, "link");
+    const url = (await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/${appPort}/links`, {})).body.url;
+    const secret = new URL(url).searchParams.get("hangar_link")!;
+    const byQuery = await fetch(`http://127.0.0.1:${gatewayPort}/e/${envId}/p${appPort}/page?hangar_link=${secret}`);
+    expect(byQuery.status).toBe(404);
+    expect(byQuery.headers.get("set-cookie")).toBeNull();
+    const byCookie = await fetch(`http://127.0.0.1:${gatewayPort}/e/${envId}/p${appPort}/page`, { headers: { cookie: `hangar_link=${secret}` } });
+    expect(byCookie.status).toBe(404);
   });
 
   it("refuses a made-up link like an invalid token", async () => {
