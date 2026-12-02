@@ -1456,12 +1456,12 @@ export class Broker {
 
   /** DELETE /v1/environments/{id}/ports/{port} */
   async closePort(user: Principal, ref: string, port: number): Promise<void> {
-    return this.#verb(user, "ports.close", ref, (row) => this.ports.close(row.envId, port));
+    return this.#verb(user, "ports.close", ref, (row) => this.ports.close(row.envId, port, ref));
   }
 
   /** POST /v1/environments/{id}/ports/{port}/links */
   async createPortLink(user: Principal, ref: string, port: number, body: unknown): Promise<PreviewLink> {
-    return this.#verb(user, "ports.link", ref, (row) => this.ports.createLink(row.envId, user.id, port, body));
+    return this.#verb(user, "ports.link", ref, (row) => this.ports.createLink(row.envId, user.id, port, body, ref));
   }
 
   /** DELETE /v1/environments/{id}/ports/{port}/links */

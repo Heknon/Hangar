@@ -103,10 +103,10 @@ export class Ports {
     return ports;
   }
 
-  /** Close a port: its previews stop answering (a link at once, a token within its lifetime) and its links go. */
-  async close(envId: string, port: number): Promise<void> {
+  /** Close a port: its previews stop answering (a link at once, a token within its lifetime) and its links go. `ref` names it in errors. */
+  async close(envId: string, port: number, ref = envId): Promise<void> {
     const { rows } = await this.#db.query("delete from env_ports where env_id = $1 and port = $2 returning port", [envId, port]);
-    if (!rows.length) throw notExposed(envId, port);
+    if (!rows.length) throw notExposed(ref, port);
   }
 
   /** Every port of an environment that is deleted: nothing of it can be previewed any more. */
@@ -114,13 +114,13 @@ export class Ports {
     await this.#db.query("delete from env_ports where env_id = $1", [envId]);
   }
 
-  async createLink(envId: string, user: string, port: number, body: unknown): Promise<PreviewLink> {
+  async createLink(envId: string, user: string, port: number, body: unknown, ref = envId): Promise<PreviewLink> {
     const request = parseOrThrow(CreatePreviewLinkRequest, body ?? {}, "request");
     this.#linksAllowed();
     const exposed = await this.get(envId, port);
-    if (!exposed) throw notExposed(envId, port);
+    if (!exposed) throw notExposed(ref, port);
     if (exposed.visibility !== "link") {
-      throw new HangarError("conflict", `port ${port} is private, so it takes no share links; expose it with visibility link first (hangar port preview <env> ${port} --link 1h)`, { path: "visibility" });
+      throw new HangarError("conflict", `port ${port} is private, so it takes no share links; expose it with visibility link first (hangar port preview ${ref} ${port} --link 1h)`, { path: "visibility" });
     }
     const ttl = durationMs(request.expiresIn ?? DEFAULT_LINK_TTL);
     const max = durationMs(this.#policy.ports.linkMaxTtl);
