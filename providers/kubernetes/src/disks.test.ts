@@ -1,0 +1,182 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { resolveSpec } from "@hangar/core";
+import { inProcessClient } from "@hangar/provider-kit";
+import type { ResolvedSpec, VerbRequest } from "@hangar/protocol";
+import { FakeKubeApi } from "./fake-api.ts";
+import { kubernetesProvider } from "./index.ts";
+import { kubeClient, type KubeObject } from "./kube.ts";
+import { diskName, objectName, paths } from "./manifests.ts";
+
+/**
+ * Disk fork and snapshots against a fake API server that plays the cluster's part: storage classes, CSI
+ * drivers, the VolumeSnapshot API when installed, access reviews, and a controller that binds claims and
+ * readies snapshots of CSI classes with immediate binding.
+ */
+
+const NS = "hangar-disks";
+const SC = "/apis/storage.k8s.io/v1/storageclasses";
+const CSI = "/apis/storage.k8s.io/v1/csidrivers";
+const VS_API = "/apis/snapshot.storage.k8s.io/v1";
+const VS = `${VS_API}/namespaces/${NS}/volumesnapshots`;
+const VSC = `${VS_API}/volumesnapshotclasses`;
+
+const spec = (): ResolvedSpec => resolveSpec({ defaults: { image: "registry.internal/base:1", hostRequirements: { cpus: 1, memory: "1gb", storage: "1gb" } } }).spec;
+const create = (requestId: string, extra: Partial<VerbRequest<"create">> = {}): VerbRequest<"create"> => ({ requestId, owner: "alice", spec: spec(), specHash: "h", runtimes: [], ...extra });
+
+const fake = new FakeKubeApi();
+let url = "";
+/** What the cluster has and what this identity may do, per test. */
+const cluster = { snapshotApi: false, denied: new Set<string>(), forbidPost: new Set<string>() };
+let controller: ReturnType<typeof setInterval>;
+
+const sc = (name: string, provisioner: string, binding: string, isDefault = false): KubeObject => ({
+  apiVersion: "storage.k8s.io/v1",
+  kind: "StorageClass",
+  metadata: { name, ...(isDefault ? { annotations: { "storageclass.kubernetes.io/is-default-class": "true" } } : {}) },
+  provisioner,
+  volumeBindingMode: binding,
+});
+
+beforeAll(async () => {
+  url = await fake.listen();
+  fake.routes.push(({ method, path, body }) => {
+    if (method === "POST" && path === "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews") {
+      const a = (body!.spec as { resourceAttributes: { verb: string; resource: string } }).resourceAttributes;
+      return { status: 201, body: { ...body, status: { allowed: !cluster.denied.has(`${a.verb} ${a.resource}`) } } };
+    }
+    if (path.startsWith(VS_API) && !cluster.snapshotApi) return { status: 404, body: { message: "the server could not find the requested resource" } };
+    if (method === "GET" && path === VS_API) return { status: 200, body: { kind: "APIResourceList", groupVersion: "snapshot.storage.k8s.io/v1" } };
+    if (method === "GET" && (path === VSC || path === SC)) return { status: 200, body: { items: fake.list(path) } };
+    if (method === "POST" && cluster.forbidPost.has(path)) return { status: 403, body: { message: `volumesnapshots.snapshot.storage.k8s.io is forbidden: User "system:serviceaccount:${NS}:hangar" cannot create resource "volumesnapshots"` } };
+    return undefined;
+  });
+  // The cluster's controllers: claims of an immediate CSI class bind, and their snapshots become ready.
+  controller = setInterval(() => {
+    for (const pvc of fake.list(paths.pvcs(NS))) {
+      const klass = fake.objects.get(`${SC}/${(pvc.spec as { storageClassName?: string }).storageClassName}`);
+      if (klass?.volumeBindingMode === "Immediate" && fake.objects.has(`${CSI}/${klass.provisioner}`) && !pvc.status) pvc.status = { phase: "Bound" };
+    }
+    for (const vs of fake.list(VS)) if (!vs.status) vs.status = { readyToUse: true, restoreSize: "2Gi" };
+  }, 5);
+});
+afterAll(() => (clearInterval(controller), fake.close()));
+beforeEach(() => {
+  fake.objects.clear();
+  fake.requests.length = 0;
+  cluster.snapshotApi = false;
+  cluster.denied.clear();
+  cluster.forbidPost.clear();
+});
+
+const provider = (storageClass?: string) =>
+  inProcessClient(kubernetesProvider({ config: { namespace: NS, bundleImage: "registry.internal/hangar-bundle:1", ...(storageClass ? { storageClass } : {}), suspendPollMs: 5 }, client: kubeClient({ server: url, token: fake.token }), diskWaitMs: 2000 }));
+
+/** A k3s-like cluster: only local-path, which is not a CSI driver and binds once a pod uses a claim. */
+const k3sLike = () => fake.put(`${SC}/local-path`, sc("local-path", "rancher.io/local-path", "WaitForFirstConsumer", true));
+/** A cluster with a CSI driver that clones and snapshots, and the external-snapshotter installed. */
+const csiCluster = () => {
+  fake.put(`${SC}/csi-hostpath`, sc("csi-hostpath", "hostpath.csi.k8s.io", "Immediate", true));
+  fake.put(`${CSI}/hostpath.csi.k8s.io`, { apiVersion: "storage.k8s.io/v1", kind: "CSIDriver", metadata: { name: "hostpath.csi.k8s.io" } });
+  cluster.snapshotApi = true;
+  fake.put(`${VSC}/csi-hostpath-snapclass`, { apiVersion: "snapshot.storage.k8s.io/v1", kind: "VolumeSnapshotClass", metadata: { name: "csi-hostpath-snapclass" }, driver: "hostpath.csi.k8s.io" } as KubeObject);
+};
+const posts = (collection: string) => fake.requests.filter((r) => r === `POST ${collection}`).length;
+
+describe("kubernetes probe", () => {
+  it("on a cluster without VolumeSnapshot reports it unavailable with a reason, read-only", async () => {
+    k3sLike();
+    const result = await provider().call("probe", {});
+    expect(result.scope).toEqual({ namespace: NS, storageClass: "local-path" });
+    expect(result.results).toEqual({
+      "fork.volume-clone": { available: false, reason: "storage class local-path uses provisioner rancher.io/local-path, which is not a CSI driver; cloning a disk needs one" },
+      "fork.volume-snapshot": { available: false, reason: "no VolumeSnapshot API on this cluster: the external-snapshotter CRDs (snapshot.storage.k8s.io) are not installed" },
+      "snapshots.disk": { available: false, reason: "no VolumeSnapshot API on this cluster: the external-snapshotter CRDs (snapshot.storage.k8s.io) are not installed" },
+    });
+    // Nothing was made to find that out.
+    expect(fake.requests.filter((r) => r.startsWith("POST") && !r.includes("selfsubjectaccessreviews"))).toEqual([]);
+  });
+
+  it("tries a CSI class for real with test objects, and deletes them", async () => {
+    csiCluster();
+    const result = await provider().call("probe", {});
+    expect(result.results).toEqual({ "fork.volume-clone": { available: true }, "fork.volume-snapshot": { available: true }, "snapshots.disk": { available: true } });
+    expect(posts(paths.pvcs(NS))).toBe(2);
+    expect(posts(VS)).toBe(1);
+    expect([...fake.objects.keys()].filter((key) => key.includes("hangar-probe"))).toEqual([]);
+  });
+
+  it("reports RBAC on volumesnapshots, and a driver without a snapshot class", async () => {
+    csiCluster();
+    cluster.denied.add("create volumesnapshots");
+    expect((await provider().call("probe", {})).results["fork.volume-snapshot"]).toEqual({ available: false, reason: `RBAC: cannot create, get and delete volumesnapshots in ${NS}` });
+    cluster.denied.clear();
+    fake.objects.delete(`${VSC}/csi-hostpath-snapclass`);
+    expect((await provider().call("probe", {})).results["snapshots.disk"]).toEqual({ available: false, reason: "no VolumeSnapshotClass for driver hostpath.csi.k8s.io" });
+  });
+});
+
+describe("kubernetes disk copies", () => {
+  it("clones the source's claim into the fork's, in its class and never smaller", async () => {
+    csiCluster();
+    const client = provider();
+    const { envId: source } = await client.call("create", create("r-source"));
+    // The source's disk grew to 5Gi since.
+    const sourceDisk = fake.objects.get(`${paths.pvcs(NS)}/${diskName(objectName(source))}`)!;
+    (sourceDisk.spec as { resources: { requests: { storage: string } } }).resources.requests.storage = "5Gi";
+    const { envId } = await client.call("create", create("r-fork", { source: { method: "volume-clone", envId: source } }));
+    const disk = fake.objects.get(`${paths.pvcs(NS)}/${diskName(objectName(envId))}`)!;
+    expect(disk.spec).toMatchObject({ storageClassName: "csi-hostpath", dataSource: { kind: "PersistentVolumeClaim", name: diskName(objectName(source)) }, resources: { requests: { storage: "5Gi" } } });
+  });
+
+  it("forks from a snapshot taken now, which goes with the fork", async () => {
+    csiCluster();
+    const client = provider();
+    const { envId: source } = await client.call("create", create("r-source"));
+    const { envId } = await client.call("create", create("r-fork", { source: { method: "volume-snapshot", envId: source } }));
+    const snapshot = fake.objects.get(`${VS}/${objectName(envId)}-source`)!;
+    expect(snapshot.spec).toEqual({ source: { persistentVolumeClaimName: diskName(objectName(source)) }, volumeSnapshotClassName: "csi-hostpath-snapclass" });
+    expect(snapshot.metadata.labels?.["hangar.dev/env-id"]).toBe(envId);
+    expect(fake.objects.get(`${paths.pvcs(NS)}/${diskName(objectName(envId))}`)!.spec).toMatchObject({ dataSource: { apiGroup: "snapshot.storage.k8s.io", kind: "VolumeSnapshot", name: `${objectName(envId)}-source` } });
+    await client.call("delete", { envId });
+    expect(fake.objects.has(`${VS}/${objectName(envId)}-source`)).toBe(false);
+  });
+
+  it("answers unsupported, having made nothing, when a method does not work here", async () => {
+    k3sLike();
+    const client = provider();
+    const { envId: source } = await client.call("create", create("r-source"));
+    const before = fake.objects.size;
+    await expect(client.call("create", create("r-clone", { source: { method: "volume-clone", envId: source } }))).rejects.toMatchObject({ code: "unsupported", retryable: false, message: "storage class local-path uses provisioner rancher.io/local-path, which is not a CSI driver; cloning a disk needs one" });
+    await expect(client.call("create", create("r-snap", { source: { method: "volume-snapshot", envId: source } }))).rejects.toMatchObject({ code: "unsupported", message: expect.stringContaining("no VolumeSnapshot API") });
+    expect(fake.objects.size).toBe(before);
+
+    // RBAC revoked after a probe said it worked: the create is refused as unsupported, not failed.
+    fake.objects.clear();
+    csiCluster();
+    const { envId: other } = await client.call("create", create("r-source-2"));
+    cluster.forbidPost.add(VS);
+    const count = fake.objects.size;
+    const refused = client.call("create", create("r-snap-2", { source: { method: "volume-snapshot", envId: other } }));
+    await expect(refused).rejects.toMatchObject({ code: "unsupported", message: expect.stringContaining("RBAC: cannot create volumesnapshots") });
+    expect(fake.objects.size).toBe(count);
+  });
+
+  it("takes, restores onto a paused environment, and deletes disk snapshots", async () => {
+    csiCluster();
+    const client = provider();
+    const { envId } = await client.call("create", create("r-env"));
+    const taken = await client.call("snapshotCreate", { envId, snapshotId: "snap-abcdef12" });
+    expect(taken).toMatchObject({ state: "ready", size: 2 * 2 ** 30 });
+    expect(fake.objects.get(`${VS}/${taken.handle}`)!.metadata.labels).toMatchObject({ "hangar.dev/role": "disk-snapshot" });
+    // Not while it runs.
+    await expect(client.call("snapshotRestore", { envId, handle: taken.handle })).rejects.toMatchObject({ code: "conflict" });
+    await client.call("pause", { envId });
+    await client.call("snapshotRestore", { envId, handle: taken.handle });
+    expect(fake.objects.get(`${paths.pvcs(NS)}/${diskName(objectName(envId))}`)!.spec).toMatchObject({ dataSource: { kind: "VolumeSnapshot", name: taken.handle } });
+    // A disk snapshot outlives its environment until it is deleted itself.
+    await client.call("delete", { envId });
+    expect(fake.objects.has(`${VS}/${taken.handle}`)).toBe(true);
+    await client.call("snapshotDelete", { handle: taken.handle });
+    expect(fake.objects.has(`${VS}/${taken.handle}`)).toBe(false);
+  });
+});

@@ -100,7 +100,7 @@ describe("user-defined providers", () => {
     ]);
   });
 
-  it("tests reachability, credentials, namespace and namespace-scoped RBAC (no CRDs), and keeps the last result", async () => {
+  it("tests reachability, credentials, namespace and namespace-scoped RBAC (a CRD only for disk snapshots), probes, and keeps the last result", async () => {
     const t = await setup();
     await t.alice("POST", "/v1/providers", input());
     const result = await t.alice<ProviderTestResult>("POST", "/v1/providers/team-a:test");
@@ -117,7 +117,10 @@ describe("user-defined providers", () => {
       "rbac:networkpolicies",
       "rbac:events",
       "rbac:pods/log",
+      "rbac:volumesnapshots",
     ]);
+    // The probe ran with the test: what works for disk snapshots and fork, and why not.
+    expect(Object.keys(result.body.probe?.results ?? {}).sort()).toEqual(["fork.volume-clone", "fork.volume-snapshot", "snapshots.disk"]);
     expect(result.body.checks.slice(0, 2).map((c) => c.message)).toEqual(["reached the API server (Kubernetes v1.31.2)", "authenticated as system:serviceaccount:team-a:hangar"]);
     expect((await t.alice<ProviderView>("GET", "/v1/providers/team-a")).body.lastTest).toEqual(result.body);
 

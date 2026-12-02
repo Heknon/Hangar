@@ -77,9 +77,10 @@ export async function testCluster(kube: KubeClient, namespace: string, now: () =
           }),
         );
         const verbs: readonly string[] = access.verbs.filter((v) => !denied.includes(v));
-        const warning = "diagnostics" in access ? { warning: true } : {};
+        const warning = "diagnostics" in access || "disks" in access ? { warning: true } : {};
+        const without = "diagnostics" in access ? " (failures will be explained without them)" : "disks" in access ? " (disk snapshots and disk fork are off without them; light ones work)" : "";
         return denied.length
-          ? { name, ok: false, message: `missing ${denied.join(", ")} on ${access.name} in ${namespace}${"diagnostics" in access ? " (failures will be explained without them)" : ""}`, ...warning }
+          ? { name, ok: false, message: `missing ${denied.join(", ")} on ${access.name} in ${namespace}${without}`, ...warning }
           : { name, ok: true, message: `can ${verbs.join(", ")} ${access.name}` };
       } catch (error) {
         return { name, ok: false, message: message(error) };

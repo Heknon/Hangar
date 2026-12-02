@@ -22,6 +22,7 @@ import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./ku
 import {
   ANNOTATION,
   DELIVERED,
+  quantityBytes,
   cleanupPod,
   diskPlan,
   volumeClaim,
@@ -49,6 +50,7 @@ import {
   type InputsFile,
 } from "./manifests.ts";
 import { lastActiveAt, observe, withBootstrap, withFallbackProblem, type Observed } from "./status.ts";
+import { prepareSource, probeDisks, snapshotOf, snapshotReady, volumeSnapshots, type DiskContext, type PreparedSource } from "./disks.ts";
 import { zoneHandlers } from "./zones.ts";
 
 export { parseConfig, loadConfig, KubernetesConfig, OPENSHIFT_DEFAULTS, type KubernetesConfigInput } from "./config.ts";
@@ -92,6 +94,8 @@ export interface KubernetesProviderOptions {
   /** Defaults to credentials from the config's kubeconfig or the in-cluster service account. */
   client?: KubeClient;
   now?: () => number;
+  /** How long a probe's test objects, and a disk snapshot, are waited for (tests shorten it). */
+  diskWaitMs?: number;
 }
 
 const isPodDone = (pod: KubeObject | undefined) => {
@@ -106,6 +110,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
   const ns = config.namespace;
   const now = options.now ?? Date.now;
   const diagnosticsCache = new Map<string, { at: number; key: string; value: { observed: Observed; diagnostics: Diagnostics } }>();
+  const disks: DiskContext = { kube, config, now, ...(options.diskWaitMs !== undefined ? { probeWaitMs: options.diskWaitMs } : {}), pollMs: Math.min(config.suspendPollMs, 1000) };
+  const diskWaitMs = options.diskWaitMs ?? 60_000;
 
   const get = (path: string) => kube.request(`GET`, path, undefined, { allow404: true }) as Promise<KubeObject | undefined>;
   const remove = (path: string) => kube.request("DELETE", path, { propagationPolicy: "Background" }, { allow404: true });
@@ -319,6 +325,9 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     }
   };
 
+  /** The environment's own disk (not a directory on a shared volume), if it has one. */
+  const ownDisk = (env: Env): string | undefined => (env.anchor.metadata.annotations?.[ANNOTATION.diskPrefix] ? undefined : env.disk);
+
   /** The spec the environment was created with, from its inputs. */
   const specOf = (env: Env): ResolvedSpec => (JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8")) as InputsFile).spec;
 
@@ -417,6 +426,9 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     zoneKinds: [],
     zoneTargets: [],
     zoneKindInfo: {},
+    // What a cluster may allow; probe says what this identity, namespace and storage class actually can.
+    fork: { methods: ["volume-clone", "volume-snapshot"] },
+    snapshots: { disk: true },
     ...(zonesOn ? { zoneKindInfo: { namespace: { description: "A Kubernetes namespace", apps: true, format: "Kubernetes manifests (YAML)", units: [], options: {} } }, zoneKinds: ["namespace"], zoneTargets: [...(config.zones.dynamic !== "off" ? ["dynamic" as const] : []), ...(config.zones.fixedNamespaces.length ? ["fixed" as const] : [])] } : {}),
   });
 
@@ -425,7 +437,46 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
     ...(zonesOn ? zoneHandlers({ kube, config, now }) : {}),
 
-    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry, context }) {
+    probe: ({ scope }) => probeDisks(disks, scope),
+
+    async snapshotCreate({ envId, snapshotId }) {
+      const env = await mustFind(envId);
+      const disk = ownDisk(env);
+      if (!disk) throw new HangarError("unsupported", `environment ${envId} has no disk of its own to snapshot (it is on a shared volume, or not persistent)`, { retryable: false });
+      const name = `hangar-disk-${sha256(snapshotId).slice(0, 20)}`;
+      const taken = await snapshotOf(disks, disk, name, { [LABEL.managed]: "true", [LABEL.role]: "disk-snapshot" });
+      const ready = taken.ready ? { ready: true } : await snapshotReady(disks, name, diskWaitMs);
+      if ("error" in ready && ready.error) {
+        await kube.request("DELETE", `${volumeSnapshots(ns)}/${name}`, undefined, { allow404: true }).catch(() => undefined);
+        throw new HangarError("backend_unavailable", `the disk snapshot failed: ${ready.error}`);
+      }
+      const size = "size" in ready && ready.size ? Math.round(quantityBytes(ready.size)) : taken.size ? Math.round(quantityBytes(taken.size)) : undefined;
+      return { handle: name, state: ready.ready ? ("ready" as const) : ("pending" as const), ...(size !== undefined ? { size } : {}) };
+    },
+
+    async snapshotDelete({ handle }) {
+      await kube.request("DELETE", `${volumeSnapshots(ns)}/${handle}`, undefined, { allow404: true });
+      return { state: "deleted" as const };
+    },
+
+    async snapshotRestore({ envId, handle }) {
+      const env = await mustFind(envId);
+      if (env.anchor.metadata.annotations?.[ANNOTATION.desired] !== "paused") throw new HangarError("conflict", `environment ${envId} must be paused before its disk is replaced`);
+      const disk = ownDisk(env);
+      if (!disk) throw new HangarError("unsupported", `environment ${envId} has no disk of its own to restore onto`, { retryable: false });
+      const from = await prepareSource(disks, { method: "volume-snapshot", handle }, envId, async () => disk, objectName(envId));
+      await untilPodGone(env);
+      await remove(`${paths.pvcs(ns)}/${disk}`);
+      const deadline = now() + config.suspendTimeoutSeconds * 1000;
+      while (await get(`${paths.pvcs(ns)}/${disk}`)) {
+        if (now() > deadline) throw new HangarError("backend_unavailable", `the old disk of ${envId} did not go within ${config.suspendTimeoutSeconds}s; try again`);
+        await sleep(config.suspendPollMs);
+      }
+      await createOrKeep(paths.pvcs(ns), diskClaim(disk, specOf(env), config, envLabels(envId, identity(env).owner), from));
+      return { state: (await status(envId)).state };
+    },
+
+    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry, context, source }) {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined) throw new HangarError("unsupported_field", `the kubernetes provider does not support ${field}`, { path: field });
       }
@@ -452,6 +503,17 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       if (reuse !== undefined) await untilLeftoversGone(envId);
       const { persistent } = podInputs(resolved, config);
       const plan = diskPlan(resolved, objectName(envId), envId);
+      // A copy of another disk: checked (and a source snapshot taken) before anything else is made, so a method
+      // that does not work here is `unsupported` with nothing left behind.
+      let from: PreparedSource | undefined;
+      if (source) {
+        if (plan?.shared || !persistent) throw new HangarError("unsupported", "a disk copy needs a disk of its own, and this environment's spec puts it on a shared volume or none", { retryable: false });
+        from = await prepareSource(disks, source, envId, async () => {
+          const of = await findEnv(source.envId!);
+          if (!of) throw new HangarError("not_found", `environment ${source.envId} not found`);
+          return ownDisk(of);
+        }, objectName(envId));
+      }
       const id: EnvIdentity = { envId, owner, requestId, specHash, labels, runtimes };
       const childLabels = envLabels(envId, owner);
       const trace = inputsTelemetry(telemetry);
@@ -465,7 +527,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const pool = template === undefined ? undefined : config.warmPools[template];
       const shape = shapeHash(resolved, config);
       // Warm pods bring a disk of their own: a template on a shared volume always starts cold.
-      const warm = template !== undefined && pool !== undefined && !plan?.shared;
+      const warm = template !== undefined && pool !== undefined && !plan?.shared && !from;
       if (plan?.shared) {
         await createOrKeep(paths.pvcs(ns), volumeClaim(plan.claim, resolved, config));
         if (plan.exclusive) await assertVolumeFree(plan.claim, envId);
@@ -487,7 +549,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       if (!(await createOrKeep(paths.secrets(ns), secret))) await kube.request("PUT", `${secretPath}?fieldValidation=Strict`, secret);
 
       if (!claimed) {
-        if (disk && !disk.subPathPrefix) await createOrKeep(paths.pvcs(ns), diskClaim(disk.claimName, resolved, config, childLabels));
+        if (disk && !disk.subPathPrefix) await createOrKeep(paths.pvcs(ns), diskClaim(disk.claimName, resolved, config, childLabels, from));
         await createEnvPod(envId, owner, resolved, disk);
       }
       // Top the pool up, replacing the pod just claimed (or warming it for the next create after a miss).
@@ -553,6 +615,12 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         remove(`${paths.networkPolicies(ns)}/${objectName(envId)}`),
       ]);
       if (sharedDisk && !keepDisk) await cleanUpShared(envId, sharedDisk);
+      // The snapshot a disk fork was made from goes with the fork. A cluster without the API has none.
+      const forkSources = await listBy(volumeSnapshots(ns), selector).catch((error: unknown) => {
+        if (error instanceof HangarError && (error.code === "not_found" || error.code === "forbidden")) return [];
+        throw error;
+      });
+      await Promise.all(forkSources.map((s) => remove(`${volumeSnapshots(ns)}/${s.metadata.name}`)));
       return { state: "deleted" as const };
     },
 
