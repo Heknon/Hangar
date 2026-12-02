@@ -12,6 +12,8 @@ import {
   CONTROL_RUNTIME,
   CONTROL_SIGNALS,
   ControlOpen,
+  PREVIEW_CONTROL_SCOPE,
+  previewPort,
   type ControlContext,
   type ControlExit,
   type ControlMessage,
@@ -67,10 +69,15 @@ export const DEFAULT_LIMITS: ControlLimits = {
   openTimeoutMs: 10_000,
 };
 
-/** Who connected, from the assertion: the user, and what the token was minted for (`run` only, or `context` for the broker). */
+/**
+ * Who connected, from the assertion: the user, and what the token was minted for (`run` only, `context` for the
+ * broker, or `port`: a preview's, a tcp channel to `port` only).
+ */
 export interface Caller {
   sub: string;
-  scope?: "run" | "context" | undefined;
+  scope?: "run" | "context" | "port" | undefined;
+  /** For `port`: the one port it may reach. */
+  port?: number | undefined;
 }
 export type Verifier = (token: string) => Promise<Caller>;
 
@@ -94,10 +101,14 @@ export function assertionVerifier(options: { issuer: string; audience: string; j
       result = await jwtVerify(token, remote, check);
     }
     const { payload } = result;
-    if (payload.runtime !== CONTROL_RUNTIME) throw new Error("the token is for another runtime");
+    // A preview's token (runtime p<port>) reaches the runtime through the gateway's preview route, scoped to its port.
+    const port = typeof payload.runtime === "string" ? previewPort(payload.runtime) : undefined;
+    const preview = port !== undefined && payload.control === PREVIEW_CONTROL_SCOPE;
+    if (payload.runtime !== CONTROL_RUNTIME && !preview) throw new Error("the token is for another runtime");
     if (typeof payload.sub !== "string" || !payload.sub) throw new Error("the token names no user");
-    // A scope this runtime does not know is refused, never taken for no scope at all.
-    if (payload.control !== undefined && payload.control !== "run" && payload.control !== "context") throw new Error("the token has a scope this runtime does not know");
+    // A scope this runtime does not know is refused, never taken for no scope at all; `port` only with a preview's runtime.
+    if (payload.control !== undefined && payload.control !== "run" && payload.control !== "context" && !preview) throw new Error("the token has a scope this runtime does not know");
+    if (preview) return { sub: payload.sub, scope: "port", port };
     const scope = payload.control as Caller["scope"];
     return { sub: payload.sub, scope };
   };
@@ -624,6 +635,8 @@ export function startControl(options: ControlOptions) {
     const scope = ws.data.caller.scope;
     if (scope === "run" && open.type !== "run") return refuse(ws, "forbidden", "this token may only run commands", CONTROL_CLOSE.refused);
     if (scope === "context" && open.type !== "context") return refuse(ws, "forbidden", "this token may only set the environment's name", CONTROL_CLOSE.refused);
+    // A preview's token: a tcp channel to its own port, nothing else.
+    if (scope === "port" && (open.type !== "tcp" || open.port !== ws.data.caller.port)) return refuse(ws, "forbidden", "this token may only reach its preview's port", CONTROL_CLOSE.refused);
     const session = open.type === "run" ? run(ws, open) : open.type === "shell" ? shell(ws, open) : open.type === "tcp" ? tcp(ws, open) : context(ws, open);
     if (!session) return;
     ws.data.session = session;

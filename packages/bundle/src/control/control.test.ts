@@ -527,6 +527,31 @@ describe("tcp", () => {
     await self.closed;
     expect(self.error).toContain("own port");
   });
+
+  it("lets a preview's token reach its own port and nothing else", async () => {
+    const preview = await token({ runtime: `p${echoPort}`, control: "port" }, "link:abc");
+    const seen = await open({ type: "tcp", port: echoPort }, preview);
+    await until("opened", () => !!seen.opened);
+    seen.connection.write("via preview\n");
+    await until("the echo", () => seen.stdout === "VIA PREVIEW\n");
+    seen.connection.close();
+    await seen.closed;
+    // Another port, a run, a shell: refused, each with nothing started.
+    for (const request of [{ type: "tcp", port: echoPort + 1 }, { type: "run", argv: ["id"] }, { type: "shell", cols: 80, rows: 24 }] as ControlOpenInput[]) {
+      const refused = await open(request, preview);
+      await refused.closed;
+      expect(refused.error).toBe("this token may only reach its preview's port");
+      expect(refused.stdout).toBe("");
+    }
+    // A preview runtime without the port scope, and the scope without a preview runtime: not tokens this runtime takes.
+    for (const assertion of [await token({ runtime: `p${echoPort}` }), await token({ control: "port" }), await token({ runtime: `p${echoPort}`, control: "run" })]) {
+      const refused = await open({ type: "tcp", port: echoPort }, assertion);
+      await refused.closed;
+      expect(refused.opened).toBeUndefined();
+      expect(refused.stdout).toBe("");
+    }
+    expect(server.sessions().tcp).toBe(0);
+  });
 });
 
 describe("context", () => {
