@@ -158,6 +158,7 @@ async function forward(argv: string[], ctx: Ctx): Promise<number> {
 
   const open = new Set<Socket>();
   let count = 0;
+  let stopping = false;
   // Half-open: a client that has sent all it will (a half-close) still gets the answer.
   const server: Server = createServer({ allowHalfOpen: true }, (socket) => {
     const id = ++count;
@@ -187,7 +188,8 @@ async function forward(argv: string[], ctx: Ctx): Promise<number> {
             },
             exit: () => socket.end(),
             error: (error) => {
-              ctx.err(`connection ${id}: ${error.message}${opened ? "" : nothingListens(error, env, port)}\n`);
+              // Closed from this side (the local client left, or Ctrl-C): nothing to report.
+              if (!socket.destroyed && !stopping) ctx.err(`connection ${id}: ${error.message}${opened ? "" : nothingListens(error, env, port)}\n`);
               done();
             },
             close: () => (opened ? socket.end() : done()),
@@ -220,6 +222,7 @@ async function forward(argv: string[], ctx: Ctx): Promise<number> {
   ctx.err(`Forwarding localhost:${listening} to port ${port} in ${env}. Nothing is public. Ctrl-C stops.\n`);
   await new Promise<void>((resolve) => {
     const stop = () => {
+      stopping = true;
       process.off("SIGINT", stop);
       process.off("SIGTERM", stop);
       for (const socket of open) socket.destroy();

@@ -202,7 +202,14 @@ describe("hangar port forward", () => {
     expect(small).toBe("HELLObye");
     expect(large).toBe(`${"X".repeat(1_500_000)}bye`);
     expect(third).toBe("THIRDbye");
+    // A connection still open at Ctrl-C ends quietly.
+    const held = connect(local, "127.0.0.1");
+    held.on("error", () => undefined);
+    await new Promise((resolve) => held.once("connect", resolve));
+    await Bun.sleep(300);
     expect(await f.stop()).toBe(0);
+    held.destroy();
+    expect(f.err()).not.toContain("connection 4");
     expect(f.err()).toEndWith("Stopped forwarding.\n");
   }, 30_000);
 
