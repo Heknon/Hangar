@@ -203,7 +203,8 @@ export class Providers {
       guarded = {
         description: client.description,
         call: ((verb, request, options) => {
-          assertLeaseHeld();
+          const envId = (request as { envId?: unknown } | undefined)?.envId;
+          assertLeaseHeld(typeof envId === "string" ? envId : undefined);
           return client.call(verb, request, options);
         }) as ProviderClient["call"],
       };

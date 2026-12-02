@@ -3,6 +3,7 @@ import { Policy, type Environment } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
+import { assertLeaseHeld, holding } from "./lease.ts";
 import { api, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
 /**
@@ -236,10 +237,28 @@ describe("the lifecycle lease", () => {
 
     // Directly: a look from a state the row has left does not apply, nor one while someone else holds the lease.
     const at = new Date(t.now()).toISOString();
-    expect(await store.observeState(env.envId, "failed", "paused", at, at)).toBe(false);
+    const current = (await store.getEnv(env.envId))!;
+    expect(await store.observeState(env.envId, { ...current, state: "failed" }, "paused", at, at)).toBe(false);
     await store.acquireLease(env.envId, "someone", LEASE_MS, at);
-    expect(await store.observeState(env.envId, restarted, "paused", at, at)).toBe(false);
+    expect(await store.observeState(env.envId, current, "paused", at, at)).toBe(false);
     expect((await store.getEnv(env.envId))!.state).toBe(restarted);
+  });
+
+  it("writes nothing a look saw before a pause and a resume brought the environment back to the same state (ABA)", async () => {
+    const t = await setup();
+    const env = await t.create();
+    const store = t.broker.store;
+    const before = (await store.getEnv(env.envId))!;
+    // A pause and a resume happen while the look is out: the state is what the look read again, the generation is not.
+    await store.setState(env.envId, "paused");
+    await store.setState(env.envId, before.state);
+    const after = (await store.getEnv(env.envId))!;
+    expect([after.state, after.generation > before.generation]).toEqual([before.state, true]);
+    const at = new Date(t.now()).toISOString();
+    expect(await store.observeState(env.envId, before, "failed", at, at)).toBe(false);
+    expect((await store.getEnv(env.envId))!.state).toBe(before.state);
+    // The same look from the current generation applies.
+    expect(await store.observeState(env.envId, after, "failed", at, at)).toBe(true);
   });
 
   it("stops a holder that lost its lease: its late writes do not apply, and it answers a retryable conflict (E2)", async () => {
@@ -264,6 +283,19 @@ describe("the lifecycle lease", () => {
     expect([row.desiredState, row.pause?.level]).toEqual(["paused", "stop"]);
     expect(await store.leaseHolder(env.envId)).toBe("next-holder");
     store.renewLease = renew;
+  });
+});
+
+describe("assertLeaseHeld", () => {
+  it("stops a call for the environment whose lease was lost, and only that one", async () => {
+    const lease = { envId: "env-a", token: "t", lost: true };
+    await holding(lease, async () => {
+      expect(() => assertLeaseHeld("env-a")).toThrow(/lost its lease/);
+      // Another environment's call, or one for no environment, is not this lease's to stop.
+      expect(() => assertLeaseHeld("env-b")).not.toThrow();
+      expect(() => assertLeaseHeld(undefined)).not.toThrow();
+    });
+    expect(() => assertLeaseHeld("env-a")).not.toThrow();
   });
 });
 

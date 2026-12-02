@@ -283,6 +283,23 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 17: the version a rename is pushed into the running environment with: kept in the row so it only grows,
   // whatever any broker's clock says.
   [`alter table environments add column rename_version bigint not null default 0`],
+  // 18, 19: reserved for phase 2e (ports and previews).
+  [],
+  [],
+  // 20: a generation every lifecycle change bumps, so a look at the provider that started before a change writes
+  // nothing after it, even when the state has come back to what the look read (paused, then running again).
+  [
+    `alter table environments add column generation bigint not null default 0`,
+    `create function environments_bump_generation() returns trigger language plpgsql as $$
+     begin
+       if new.state is distinct from old.state or new.desired_state is distinct from old.desired_state
+          or new.pause is distinct from old.pause or new.restore_from is distinct from old.restore_from then
+         new.generation := old.generation + 1;
+       end if;
+       return new;
+     end $$`,
+    `create trigger environments_generation before update on environments for each row execute function environments_bump_generation()`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

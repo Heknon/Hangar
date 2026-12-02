@@ -2190,7 +2190,7 @@ export class Broker {
     if (state === row.state) return;
     // Whoever looks (a GET, a list, the reaper), an archive's own delete is not the environment going away.
     if (state === "deleted" && (row.pause?.archive || row.pause?.archived)) return;
-    await this.store.observeState(row.envId, row.state, state, new Date(this.#now()).toISOString(), this.#leaseAt?.());
+    await this.store.observeState(row.envId, row, state, new Date(this.#now()).toISOString(), this.#leaseAt?.());
   }
 
   #toEnvironment(

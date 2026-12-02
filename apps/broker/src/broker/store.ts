@@ -55,6 +55,8 @@ export interface EnvRow {
   deletedAt?: string | undefined;
   deletedBy?: string | undefined;
   deletedReason?: DeletedReason | undefined;
+  /** Bumped by every lifecycle change (state, desired state, pause, restore): what a late observation is checked against. */
+  generation: number;
 }
 
 export interface SnapshotRow {
@@ -300,6 +302,7 @@ const envFrom = (r: Raw): EnvRow => ({
   deletedAt: isoOpt(r.deleted_at),
   deletedBy: str(r.deleted_by),
   deletedReason: (r.deleted_reason ?? undefined) as DeletedReason | undefined,
+  generation: Number(r.generation ?? 0),
 });
 
 const zoneFrom = (r: Raw): ZoneRow => ({
@@ -471,7 +474,7 @@ export class Store {
 
   // Environments
 
-  async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery">): Promise<void> {
+  async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery" | "generation">): Promise<void> {
     await this.db.query(
       `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at,
          idle_timeout, ttl, share_with, idle_seconds, ttl_seconds, idle_at, ttl_at, name)
@@ -663,13 +666,13 @@ export class Store {
 
   /**
    * What a look at the provider saw (a GET, the list, an event stream), written only if it still applies:
-   * the row is still in the state the look started from, no other lifecycle change holds the lease (the
-   * looker's own does not count), and for `deleted` no archive is in progress or done (an archive deletes
-   * on the provider on purpose). An environment seen gone loses its credential, as a delete takes it (nothing
-   * of it is left to upload a snapshot). False when it did not apply. `leaseAt` stands in for the database's clock
-   * where a test drives it.
+   * the row is still at the generation the look started from (no lifecycle change since, even one that came
+   * back to the same state), no other lifecycle change holds the lease (the looker's own does not count), and
+   * for `deleted` no archive is in progress or done (an archive deletes on the provider on purpose). An
+   * environment seen gone loses its credential, as a delete takes it (nothing of it is left to upload a
+   * snapshot). False when it did not apply. `leaseAt` stands in for the database's clock where a test drives it.
    */
-  async observeState(envId: string, observed: State, next: State, at: string, leaseAt?: string): Promise<boolean> {
+  async observeState(envId: string, seen: Pick<EnvRow, "state" | "generation">, next: State, at: string, leaseAt?: string): Promise<boolean> {
     const { rows } = await this.db.query(
       `update environments set state = $3,
          desired_state = case when $3 = 'deleted' then 'deleted' else desired_state end,
@@ -677,11 +680,11 @@ export class Store {
          deleted_by = case when $3 = 'deleted' then coalesce(deleted_by, 'system') else deleted_by end,
          deleted_reason = case when $3 = 'deleted' then coalesce(deleted_reason, 'gone') else deleted_reason end,
          env_token_hash = case when $3 = 'deleted' then null else env_token_hash end
-       where env_id = $1 and state = $2
+       where env_id = $1 and state = $2 and generation = $7
          and (lease_until is null or lease_until <= coalesce($5::timestamptz, now()) or lease_token = $6)
          and ($3 <> 'deleted' or (pause->'archive' is null and pause->'archived' is null))
        returning env_id`,
-      [envId, observed, next, at, leaseAt ?? null, heldLease(envId)?.token ?? null],
+      [envId, seen.state, next, at, leaseAt ?? null, heldLease(envId)?.token ?? null, seen.generation],
     );
     return rows.length > 0;
   }
