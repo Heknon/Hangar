@@ -295,6 +295,18 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       created_at timestamptz not null default now(),
       primary key (env_id, port)
     )`,
+    // Environments from before ports get their forwardPorts exposed privately, as create does now (what create
+    // would skip is skipped: another host's port, control's 7022, anything that is not a port number).
+    `insert into env_ports (env_id, port, protocol, visibility, source, created_by)
+     select distinct e.env_id, p.port, 'http', 'private', 'forwardPorts', e.owner
+     from environments e
+     cross join lateral (
+       select regexp_replace(f #>> '{}', '^(localhost|127[.]0[.]0[.]1):', '')::integer as port
+       from jsonb_array_elements(case when jsonb_typeof(e.spec -> 'forwardPorts') = 'array' then e.spec -> 'forwardPorts' else '[]'::jsonb end) f
+       where jsonb_typeof(f) in ('number', 'string') and (f #>> '{}') ~ '^((localhost|127[.]0[.]0[.]1):)?[0-9]{1,5}$'
+     ) p
+     where e.state <> 'deleted' and p.port between 1 and 65535 and p.port <> 7022
+     on conflict do nothing`,
   ],
   // 19: share links to a port's preview; only the secret's hash is kept, and a revoked link stays until it expires.
   [
