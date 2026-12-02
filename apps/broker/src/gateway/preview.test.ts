@@ -327,6 +327,30 @@ describe("what a preview's app may not do", () => {
     expect((await at(previewUrl(victim, appPort, "/echo"), { method: "POST", headers: { "x-hangar-token": victimToken, origin: attacker }, body: "y" })).text).toBe("y");
     expect((await at(previewUrl(envId, appPort, "/echo"), { method: "POST", headers: { cookie: `hangar_token=${own}`, origin: attacker }, body: "z" })).text).toBe("z");
   });
+
+  it("cannot pass for the victim's origin with an X-Forwarded-Host of its own, nor get a credentialed preflight", async () => {
+    const envId = await environment();
+    const victim = await environment();
+    await expose(victim, appPort);
+    const victimToken = await previewToken(victim, appPort);
+    const attacker = `http://${envId}--p${appPort}.${SUFFIX}:${gatewayPort}`;
+    const victimHost = `${victim}--p${appPort}.${SUFFIX}`;
+    // The header names the attacker's own host (or the victim's): the gateway goes by the Host the browser sent.
+    for (const forwarded of [`${envId}--p${appPort}.${SUFFIX}`, victimHost]) {
+      const post = await at(previewUrl(victim, appPort, "/echo"), { method: "POST", headers: { cookie: `hangar_token=${victimToken}`, origin: attacker, "x-forwarded-host": forwarded }, body: "csrf" });
+      expect(post.status).toBe(403);
+    }
+    // A page on another origin gets no credentials for a request that changes something; the victim's own page does.
+    const preflight = (origin: string, method = "POST") =>
+      at(previewUrl(victim, appPort, "/echo"), { method: "OPTIONS", headers: { origin, "access-control-request-method": method, "access-control-request-headers": "x-forwarded-host, content-type" } });
+    const foreign = await preflight(attacker);
+    expect(foreign.status).toBe(204);
+    expect(foreign.headers["access-control-allow-credentials"]).toBeUndefined();
+    const own = await preflight(`http://${victimHost}:${gatewayPort}`);
+    expect(own.headers["access-control-allow-credentials"]).toBe("true");
+    // A read may carry the cookie from anywhere (the check lets it through), so its preflight allows credentials.
+    expect((await preflight(attacker, "GET")).headers["access-control-allow-credentials"]).toBe("true");
+  });
 });
 
 describe("share links", () => {

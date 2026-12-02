@@ -29,6 +29,12 @@ export interface GatewayOptions {
   gatewaySecret: string;
   /** Route `<envId>--<runtime>.<hostSuffix>` hosts without path rewriting. */
   hostSuffix?: string | undefined;
+  /**
+   * The gateway's public address (the broker's gatewayUrl). A page there is the gateway's own origin for the
+   * cross-origin check even when a proxy in front rewrites the Host header. The client's X-Forwarded-Host is
+   * never trusted for that: a page could send any.
+   */
+  publicUrl?: string | undefined;
   idleTimeoutMs?: number;
   activityIntervalMs?: number;
   fetch?: typeof fetch;
@@ -284,6 +290,7 @@ export function createGateway(options: GatewayOptions): Gateway {
   const tunnels = new Set<Duplex>();
   const logger = options.logger ?? createLogger({ service: "hangar-gateway" });
   const metrics = options.metrics ?? gatewayMetrics();
+  const publicHost = options.publicUrl ? new URL(options.publicUrl).hostname.toLowerCase() : undefined;
   const redeemLink = linkRedeemer({ brokerUrl, gatewaySecret: options.gatewaySecret, fetch: fetchImpl, ...(options.linkCheckMs !== undefined ? { checkMs: options.linkCheckMs } : {}) });
   /** Hosts of previews (`<envId>--p<port>.<suffix>`) and the envId each belongs to, for the cross-origin check. */
   const previewOf = (host: string): string | undefined => {
@@ -386,13 +393,20 @@ export function createGateway(options: GatewayOptions): Gateway {
   const crossOrigin = (req: IncomingMessage, verified: Verified, upgrade: boolean): HangarError | undefined => {
     if (!fromCookie(verified.source) || (!upgrade && SAFE_METHODS.has(req.method ?? "GET"))) return undefined;
     const from = originHost(typeof req.headers.origin === "string" ? req.headers.origin : undefined);
-    if (from === undefined) return undefined;
-    const to = hostOf(req.headers.host);
-    const forwarded = hostOf(typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"] : undefined);
-    if (from === to || (forwarded && from === forwarded)) return undefined;
-    const fromEnv = previewOf(from);
-    if (fromEnv && fromEnv === previewOf(to)) return undefined;
+    if (from === undefined || sameSite(req, from)) return undefined;
     return new HangarError("forbidden", "a page on another origin may not use this route's Hangar cookie; open it from its own address, or send a token");
+  };
+
+  /**
+   * Whether a page at `from` (an Origin's host) may use this request's cookie for a change: the host the browser
+   * sent the request to (which a page cannot choose), the gateway's configured public host, or another preview
+   * of the same environment. Never the client's X-Forwarded-Host.
+   */
+  const sameSite = (req: IncomingMessage, from: string): boolean => {
+    const to = hostOf(req.headers.host);
+    if (from === to || (publicHost && from === publicHost)) return true;
+    const fromEnv = previewOf(from);
+    return !!fromEnv && fromEnv === previewOf(to);
   };
 
   /** How the gateway reaches the upstream: a socket to the runtime, or for a preview a tcp channel through the control runtime. */
@@ -469,11 +483,16 @@ export function createGateway(options: GatewayOptions): Gateway {
       errorResponse(req, res, new HangarError("not_found", "no such route"));
       return;
     }
-    // Browsers send preflights without credentials, so the gateway answers them; the real request still needs a token.
+    // Browsers send preflights without credentials, so the gateway answers them; the real request still needs a
+    // token. Credentials only for a request the cross-origin check could let through with the cookie: a read
+    // from anywhere, a change from the route's own site. Anything else may still send a token of its own.
     if (req.method === "OPTIONS" && req.headers.origin && req.headers["access-control-request-method"]) {
+      const method = String(req.headers["access-control-request-method"]).toUpperCase();
+      const from = originHost(req.headers.origin);
+      const credentials = SAFE_METHODS.has(method) || (from !== undefined && sameSite(req, from));
       res.writeHead(204, {
         "access-control-allow-origin": req.headers.origin,
-        "access-control-allow-credentials": "true",
+        ...(credentials ? { "access-control-allow-credentials": "true" } : {}),
         "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
         "access-control-allow-headers": req.headers["access-control-request-headers"] ?? "",
         "access-control-max-age": "600",

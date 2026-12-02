@@ -129,6 +129,7 @@ export async function startGateway(config: GatewayFileConfig, overrides: { fetch
     issuer: config.publicUrl,
     gatewaySecret: config.gatewaySecret,
     hostSuffix: section.hostSuffix ?? config.gatewayHostSuffix,
+    publicUrl: config.gatewayUrl,
     idleTimeoutMs: section.idleTimeoutMinutes * 60_000,
     activityIntervalMs: section.activityIntervalSeconds * 1000,
     ...overrides,

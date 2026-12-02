@@ -76,6 +76,7 @@ beforeAll(async () => {
   gateway = await startGateway(
     GatewayFileConfig.parse({
       publicUrl: "https://hangar.test",
+      gatewayUrl: "https://gw.public.test",
       gatewaySecret: GATEWAY_SECRET,
       gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url, hostSuffix: "envs.test" },
       telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 } } },
@@ -130,6 +131,15 @@ describe("gateway", () => {
     expect(preflight.headers["access-control-allow-origin"]).toBe("http://localhost:5733");
     expect(preflight.headers["access-control-allow-headers"]).toBe("traceparent, b3");
     expect((await get("/e/env-abc/echo/.well-known/t3/environment", origin)).status).toBe(401);
+  });
+
+  it("takes the configured public host as its own origin behind a proxy that rewrites Host, and nothing a client claims", async () => {
+    const token = await mint();
+    const post = (origin: string, extra: Record<string, string> = {}) =>
+      rawRequest(`${gateway.url}/e/env-abc/echo/change`, { method: "POST", headers: { cookie: `hangar_token=${token}`, origin, ...extra } });
+    expect((await post("https://gw.public.test")).status).toBe(200);
+    expect((await post("https://elsewhere.test")).status).toBe(403);
+    expect((await post("https://elsewhere.test", { "x-forwarded-host": "elsewhere.test" })).status).toBe(403);
   });
 
   it("proxies HTTP by path with a bearer token, forwarding the assertion and stripping client hangar headers", async () => {
