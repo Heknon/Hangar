@@ -101,6 +101,12 @@ const NAMES = {
   portRegistry: "myregbox",
   singleImage: "private-orchid-app",
   digest: "c".repeat(64),
+  /** Phase 3: a snapshot's name (the user's word), and a fork's source and its new name. */
+  snapshotName: "plover-snapshot-label",
+  /** A snapshot named only in a restore's or a fork's `snapshot` field, whose lookup fails repeating it. */
+  snapshotRef: "sandpiper-restore-ref",
+  forkSource: "puffin-fork-origin",
+  forkName: "gannet-fork-copy",
 } as const;
 const generated: Record<string, string> = {};
 /** Ids the control runtime gave (a shell's session): never telemetry. */
@@ -116,6 +122,8 @@ const statusFailed = join(dir, "status-failed");
 const failStart = join(dir, "fail-start");
 const failCreate = join(dir, "fail-create");
 const failPause = join(dir, "fail-pause");
+const failSource = join(dir, "fail-source");
+const failProbe = join(dir, "fail-probe");
 const controlUrl = join(dir, "control-url");
 /** The gateway's port, known before the broker starts: the broker dials it for `:run`. */
 let gatewayPort = 0;
@@ -226,7 +234,11 @@ function leakyDb(db: Db): Db {
       (/insert into credentials/.test(text) && params?.includes(environmentName)) ||
       // A rename, and looking up someone else's owner/name, fail the same way: the error repeats the new name, the owner and the name apart.
       (/update environments set former_names/.test(text) && params?.includes(NAMES.renameDb)) ||
-      (/where owner = \$1 and name = \$2/.test(text) && (params?.includes(NAMES.otherName) || params?.includes(NAMES.shortPath)))
+      (/where owner = \$1 and name = \$2/.test(text) && (params?.includes(NAMES.otherName) || params?.includes(NAMES.shortPath))) ||
+      // A named snapshot whose insert fails, the error repeating the row (its name).
+      (/insert into snapshots/.test(text) && params?.includes(NAMES.snapshotName)) ||
+      // Looking one up by the name a restore or a fork gave fails the same way.
+      (/from snapshots where env_id = \$1 and \(id = \$2 or name = \$2\)/.test(text) && params?.includes(NAMES.snapshotRef))
         ? Promise.reject(new Error(`could not store ${params!.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
         : db.query(text, params),
   };
@@ -252,6 +264,8 @@ function start(db: Db) {
             LEAK_FAIL_START: failStart,
             LEAK_FAIL_CREATE: failCreate,
             LEAK_FAIL_PAUSE: failPause,
+            LEAK_FAIL_SOURCE: failSource,
+            LEAK_FAIL_PROBE: failProbe,
             LEAK_CONTROL_URL: controlUrl,
             OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
           },
@@ -425,6 +439,28 @@ beforeAll(async () => {
   await broker.broker.recover();
   rmSync(failPause);
 
+  // Phase 3, named snapshots and fork. The provider's probe repeats its user's names in its reasons; a disk
+  // snapshot's name reaches a database error; a fork's disk copy is refused (`unsupported`, repeating the
+  // request with the fork's name), so it falls back to light; then the probe itself fails, repeating everything.
+  const forkSource = idOf(await call("create-fork-source", "POST", "/v1/environments", { template: "default", name: NAMES.forkSource, labels: { task: NAMES.label } }));
+  await call("probe-check", "POST", "/v1/providers/leaky:check");
+  await call("snapshot-disk-db-error", "POST", path(NAMES.forkSource, "/snapshots"), { name: NAMES.snapshotName, kind: "disk" });
+  await call("pause-fork-source", "POST", path(NAMES.forkSource, ":pause"), {});
+  await broker.broker.store.insertSnapshot({ id: "snap-leakfork", envId: forkSource, owner: username, key: "k-fork", size: 1, reason: "pause", createdAt: new Date().toISOString() });
+  await call("fork-dry-run", "POST", path(NAMES.forkSource, ":fork"), { name: NAMES.forkName, dryRun: true });
+  writeFileSync(failSource, "");
+  await call("fork-falls-back", "POST", path(NAMES.forkSource, ":fork"), { name: NAMES.forkName });
+  rmSync(failSource);
+  await broker.broker.probesSettled();
+  await call("fork-taken", "POST", path(NAMES.forkSource, ":fork"), { name: NAMES.forkName });
+  await call("restore-missing", "POST", path(NAMES.forkSource, ":restore"), { snapshot: NAMES.snapshotName });
+  await call("restore-db-error", "POST", path(NAMES.forkSource, ":restore"), { snapshot: NAMES.snapshotRef });
+  await call("fork-from-db-error", "POST", path(NAMES.forkSource, ":fork"), { name: `${NAMES.forkName}-two`, snapshot: NAMES.snapshotRef });
+  await call("snapshots-of-fork-source", "GET", path(NAMES.forkSource, "/snapshots"));
+  writeFileSync(failProbe, "");
+  await call("probe-check-fails", "POST", "/v1/providers/leaky:check");
+  rmSync(failProbe);
+
   // A restart: nothing the first process learnt carries over, and the second must be as clean.
   await broker.close();
   forgetSecrets();
@@ -592,6 +628,19 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).toMatch(/the cluster behind \[name\] is down/);
     expect(brokerLogger.text()).toMatch(/provider \[name\]\/\[name\] no longer exists/);
     expect(responses["resume-deleted-fails"]).toMatch(/^503/);
+    // Phase 3: the probe's own words are shown, the snapshot's name reached a database error, the fork fell back to light.
+    expect(responses["probe-check"]).toMatch(/^200 .*no rate card for/);
+    expect(responses["snapshot-disk-db-error"]).toMatch(/^500/);
+    expect(responses["fork-dry-run"]).toMatch(/^200 .*"method":"volume-clone"/);
+    expect(responses["fork-falls-back"]).toMatch(/^202 .*"method":"light".*"skipped":\[\{"method":"volume-clone","reason":"RBAC: cannot copy the disk/);
+    expect(responses["fork-taken"]).toMatch(/^409/);
+    expect(responses["restore-missing"]).toMatch(/^404/);
+    expect(responses["restore-db-error"]).toMatch(/^500/);
+    expect(responses["fork-from-db-error"]).toMatch(/^500/);
+    expect(responses["probe-check-fails"]).toMatch(/^200 .*the probe could not run/);
+    expect(brokerLogger.text()).toContain("A provider could not use a capability its probe said worked");
+    expect(brokerLogger.text()).toContain("A provider's probe could not run");
+    expect(readFileSync(providerLog, "utf8")).toContain("Disk copy refused");
     expect(Object.values(generated).every((name) => /^[a-z]+-[a-z]+$/.test(name))).toBe(true);
     expect(readFileSync(providerLog, "utf8")).toContain("Pause failed");
     expect(responses["get-by-owner-name"]).toMatch(/^200/);
@@ -667,6 +716,8 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["template-by-name"]).toContain(environmentName);
     expect(responses["create-named-taken"]).toContain(NAMES.named);
     expect(responses["provider-error"]).toContain("provider failed");
+    expect(responses["fork-taken"]).toContain(NAMES.forkName);
+    expect(responses["restore-missing"]).toContain(NAMES.snapshotName);
   });
 
   it("carries the same pseudonym for the same user and one hash for the client address on one day", () => {

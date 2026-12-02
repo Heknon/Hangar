@@ -6,8 +6,10 @@
  * plus shapes that look like personal data. Its log lines go to LEAK_LOG; its spans to
  * OTEL_EXPORTER_OTLP_ENDPOINT. Files switch failures on: LEAK_FAIL_STATUS (status throws),
  * LEAK_STATUS_FAILED (status reports the environment failed), LEAK_FAIL_START (start throws),
- * LEAK_FAIL_CREATE (create throws), LEAK_FAIL_PAUSE (pause throws). It remembers each environment's name
- * (LEAK_NAMES) and repeats it in every error, as a backend that keeps it would.
+ * LEAK_FAIL_CREATE (create throws), LEAK_FAIL_PAUSE (pause throws), LEAK_FAIL_SOURCE (a create from a disk
+ * answers `unsupported`, as one whose RBAC was revoked after its probe would), LEAK_FAIL_PROBE (probe throws).
+ * Its pretend disks can be cloned and snapshotted, and its probe's reasons repeat personal data. It remembers
+ * each environment's name (LEAK_NAMES) and repeats it in every error, as a backend that keeps it would.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { HangarError } from "@hangar/protocol";
@@ -21,7 +23,7 @@ const { secretValue: _, awsSecretAccessKey: __, bearer: ___, ...shaped } = LEAK_
 const { displayName: _d, username: _u, environmentName: _e, userAgent: _a, surname: _s, ...shapedPersonal } = LEAK_PERSONAL;
 const noise = [...Object.values(shaped), ...Object.values(shapedPersonal)].join(" | ");
 const logger = createLogger({ service: "hangar-provider-leaky", level: "debug", write: (line) => appendFileSync(process.env.LEAK_LOG!, `${line}\n`) });
-const { name: _name, ...inner } = memoryProvider({ readyAfterMs: 0, stateFile: process.env.HANGAR_MEMORY_STATE! });
+const { name: _name, ...inner } = memoryProvider({ readyAfterMs: 0, stateFile: process.env.HANGAR_MEMORY_STATE!, disk: { methods: ["volume-clone"], snapshots: true } });
 const on = (variable: string) => !!process.env[variable] && existsSync(process.env[variable]!);
 const names = (): Record<string, string> => {
   try {
@@ -46,6 +48,10 @@ const provider = defineProvider("leaky", {
   create: async (request) => {
     const echo = `${JSON.stringify(request)} | ${noise}`;
     logger.info("Creating", { error: echo, secrets: request.secrets, name: request.owner, buffer: Buffer.from(JSON.stringify(request.secrets)) });
+    if (request.source && on("LEAK_FAIL_SOURCE")) {
+      logger.warn("Disk copy refused", { error: echo });
+      throw new HangarError("unsupported", `RBAC: cannot copy the disk of ${await record(request.source.envId ?? "")} for ${echo}`, { retryable: false });
+    }
     if (request.labels?.fail === "yes" || on("LEAK_FAIL_CREATE")) throw new HangarError("backend_unavailable", `provider failed: ${echo}`);
     if (request.labels?.fail === "pull") {
       // A daemon's own words: the repository without its tag, as Docker prints it, and the whole reference.
@@ -86,6 +92,15 @@ const provider = defineProvider("leaky", {
       throw new HangarError("backend_unavailable", `list of ${JSON.stringify(request)} failed: ${all.join(", ")} | ${noise}`);
     }
     return inner.list(request);
+  },
+  // What works here, in words that repeat what it knows of its user: shown as they are, never telemetry.
+  probe: async (request) => {
+    if (on("LEAK_FAIL_PROBE")) {
+      logger.warn("Probe failed", { error: `probe of ${JSON.stringify(request)} failed | ${noise}` });
+      throw new HangarError("backend_unavailable", `probe of ${JSON.stringify(request)} failed | ${noise}`);
+    }
+    const found = await inner.probe!(request);
+    return { ...found, results: { ...found.results, estimate: { available: false, reason: `no rate card for ${JSON.stringify(request)} | ${noise}` } } };
   },
   // Its environments' control runtime: one the test runs, at the URL in LEAK_CONTROL_URL once that file exists.
   connect: async (request) => {
