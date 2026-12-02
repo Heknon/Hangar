@@ -264,6 +264,10 @@ describe("signing in", () => {
     expect(broker.requests.filter((r) => r.path === "/v1/auth/login").at(-1)?.body).toEqual({ username: "alice", password: "s3cret" });
     const host = new URL(broker.url).host;
     expect(loadConfig(env.HANGAR_CONFIG).instances[host]).toEqual({ url: broker.url, token: "hgs_session", expiresAt: "2099-01-01T00:00:00.000Z" });
+    // --provider names who checks the password (an LDAP directory, or Hangar's own accounts), and needs --username.
+    expect((await cli(["login", broker.url, "--username", "alice", "--password-stdin", "--provider", "ldap"], { env, stdin: "s3cret\n" })).code).toBe(0);
+    expect(broker.requests.filter((r) => r.path === "/v1/auth/login").at(-1)?.body).toEqual({ username: "alice", password: "s3cret", provider: "ldap" });
+    expect(await cli(["login", broker.url, "--provider", "ldap"], { env })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: --provider picks who checks a password: give --username too\n/) });
   });
 });
 
@@ -454,6 +458,9 @@ describe("--json", () => {
     "environment control": "the control runtime, started by the environment",
     run: "commands/work.test.ts runs it with --json against a real control runtime",
     shell: "a terminal session: --json is a usage error (commands/work.test.ts)",
+    "share add": "commands/access.test.ts runs it with --json against a real broker",
+    "share list": "commands/access.test.ts runs it with --json against a real broker",
+    "share remove": "commands/access.test.ts runs it with --json against a real broker",
     ssh: "a session; ssh setup --json in commands/work.test.ts",
   };
 
@@ -625,7 +632,7 @@ describe("account and project", () => {
     expect(created.out).toBe("hgt_secret_value\n");
     expect(created.err).toMatch(/^token tok_1 created, works until 2026-01-08T00:00:00Z; it is not shown again\n/);
     expect(await cli(["token", "create", "ci", "--expires", "soon"], { env })).toMatchObject({ code: 2 });
-    expect((await cli(["token", "list"], { env })).out).toMatch(/^ID\s+NAME\s+CREATED\s+LAST USED\s+EXPIRES\ntok_1\s+ci\s+2026-01-01\s+never\s+2026-01-08\n$/);
+    expect((await cli(["token", "list"], { env })).out).toMatch(/^ID\s+NAME\s+SCOPES\s+LIMITS\s+LAST USED\s+EXPIRES\ntok_1\s+ci\s+admin\s+-\s+never\s+2026-01-08\n$/);
     expect(await cli(["token", "revoke", "tok_1"], { env })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
     expect((await cli(["token", "revoke", "tok_1", "--yes"], { env })).out).toBe("token tok_1 revoked\nnext: hangar token list\n");
     expect((await cli(["token", "revoke", "tok_9", "-y"], { env })).code).toBe(3);

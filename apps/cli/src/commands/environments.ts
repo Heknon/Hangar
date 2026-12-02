@@ -106,9 +106,10 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
 
 const listUsage = `usage: hangar list [--all] [options]
 
-Your environments, newest first.
+Your environments and your orgs', newest first.
 
-  --all                 also the deleted ones a snapshot can bring back
+  --all                 also those shared with you (as owner/name), and the
+                        deleted ones a snapshot can bring back
   --state <s,...>       only these states (ready, paused, failed, ...)
   --template <name>     only those made from this template
   --provider <name>     only those on this provider
@@ -143,6 +144,8 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
   do {
     const page = await api.list({
       all: values.everyone,
+      // Plain list: your own and your orgs'; --all (and --everyone) adds those shared with you.
+      ...(values.all || values.everyone ? {} : { scope: "own" as const }),
       state: states,
       template: values.template,
       provider: values.provider,
