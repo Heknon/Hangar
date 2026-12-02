@@ -2896,6 +2896,9 @@ a.cell-main:hover {
 .probe-list li:last-child {
   border-bottom: none;
 }
+.test-results .probe-list li {
+  font-size: 13px;
+}
 .probe-reason {
   grid-column: 1 / -1;
   margin-top: 2px;

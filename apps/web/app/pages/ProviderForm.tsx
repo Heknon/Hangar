@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { ProbesSection } from "../components/Probes.tsx";
+import { ProbesSection, ProbeTable, Waiting } from "../components/Probes.tsx";
 import type { ClusterAuth, ProviderInput, ProviderTestResult, ProviderUpdate, ProviderView } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import type { ParsedKubeconfig } from "../lib/kubeconfig.ts";
@@ -96,7 +96,7 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
   const [advanced, setAdvanced] = useState(!!(existing && (existing.bundleImage || existing.storageClass || existing.runtimeClassName || existing.imagePullSecrets.length)));
   const [error, setError] = useState<ApiError | { path: string; message: string }>();
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
+  const [testing, setTesting] = useState<number>();
   const [test, setTest] = useState<ProviderTestResult | undefined>(existing?.lastTest);
   const [testIsDraft, setTestIsDraft] = useState(false);
   const up = <K extends keyof Form>(key: K, value: Form[K]) => setForm((f) => ({ ...f, [key]: value }));
@@ -162,7 +162,7 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
       return;
     }
     setError(undefined);
-    setTesting(true);
+    setTesting(Date.now());
     try {
       const a = auth();
       if (existing && !a) {
@@ -179,7 +179,7 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
       if (isApiError(e) && e.path) setError(e);
       else toast.error(e);
     } finally {
-      setTesting(false);
+      setTesting(undefined);
     }
   };
 
@@ -389,11 +389,13 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
 
           <div aria-live="polite">{test && <TestResults result={test} draft={testIsDraft} now={now} />}</div>
 
+          {testing !== undefined && <Waiting since={testing}>Testing the connection and access, then what it allows for disk snapshots and fork.</Waiting>}
+
           <div className="form-actions">
             <Link className="btn btn-ghost" href="/providers">
               Cancel
             </Link>
-            <Button icon="refresh" busy={testing} onClick={runTest}>
+            <Button icon="refresh" busy={testing !== undefined} onClick={runTest}>
               Test connection
             </Button>
             <Button type="submit" variant="primary" busy={saving}>
@@ -476,6 +478,9 @@ function PemField({
 }
 
 function TestResults({ result, draft, now }: { result: ProviderTestResult; draft: boolean; now: number }) {
+  // Unsaved settings: what they would allow for disk snapshots and fork, before saving. Saved ones show it
+  // below the form ("Snapshots and fork"), so it is not said twice.
+  const probe = draft ? result.probe : undefined;
   return (
     <section className={cx("test-results", result.ok ? "test-ok" : "test-bad")}>
       <header>
@@ -502,6 +507,12 @@ function TestResults({ result, draft, now }: { result: ProviderTestResult; draft
           );
         })}
       </ul>
+      {probe && (
+        <div className="stack-xs">
+          <strong className="small">Snapshots and fork</strong>
+          <ProbeTable probe={probe} now={now} />
+        </div>
+      )}
     </section>
   );
 }
