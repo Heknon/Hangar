@@ -413,3 +413,45 @@ describe("share links", () => {
     await expect(redeem("env-a", 3000, "hgl_one")).rejects.toThrow("paused");
   });
 });
+
+describe("a preview's channels", () => {
+  /** An app that answers with a stream it never ends (server-sent events), and keeps each response. */
+  async function streamingApp() {
+    const pending: import("node:http").ServerResponse[] = [];
+    const server = createServer((_req, res) => {
+      pending.push(res);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("data: hi\n\n");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { port: (server.address() as AddressInfo).port, pending, close: () => (pending.forEach((res) => res.end()), server.close()) };
+  }
+
+  /** A request that resolves once its headers arrive, with a way to walk away from it. */
+  function open(url: string, headers: Record<string, string>) {
+    const p = new URL(url);
+    return new Promise<{ status: number; abort: () => void }>((resolve) => {
+      const r = httpRequest({ host: "127.0.0.1", port: gatewayPort, path: p.pathname, headers: { host: p.host, ...headers } }, (res) => resolve({ status: res.statusCode ?? 0, abort: () => r.destroy() }));
+      r.on("error", () => resolve({ status: -1, abort: () => {} }));
+      r.end();
+    });
+  }
+
+  it("are closed when the visitor goes away mid-response, so the environment's channels are not used up", async () => {
+    const app = await streamingApp();
+    const envId = await environment();
+    await expose(envId, app.port);
+    const token = await previewToken(envId, app.port);
+    const first = await Promise.all(Array.from({ length: 32 }, () => open(previewUrl(envId, app.port, "/events"), { "x-hangar-token": token })));
+    expect(first.every((f) => f.status === 200)).toBe(true);
+    for (const f of first) f.abort();
+    const deadline = Date.now() + 5000;
+    while (controls.get(envId)!.sessions().tcp > 0 && Date.now() < deadline) await Bun.sleep(25);
+    expect(controls.get(envId)!.sessions().tcp).toBe(0);
+    expect(app.pending.every((res) => res.destroyed || (res.socket?.destroyed ?? true))).toBe(true);
+    const next = await open(previewUrl(envId, app.port, "/events"), { "x-hangar-token": token });
+    expect(next.status).toBe(200);
+    next.abort();
+    app.close();
+  }, 30_000);
+});

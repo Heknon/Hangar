@@ -530,6 +530,13 @@ export function createGateway(options: GatewayOptions): Gateway {
       answered();
     });
     if (!preview) req.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_environment" }));
+    // A client that goes away before the answer is done takes the upstream request with it: for a preview, its
+    // channel (one of the environment's few), which would otherwise stay open as long as the app keeps writing.
+    res.once("close", () => {
+      if (res.writableFinished) return;
+      upstreamReq.destroy();
+      channel()?.destroy();
+    });
     req.pipe(upstreamReq);
     await done;
   };
@@ -580,7 +587,15 @@ export function createGateway(options: GatewayOptions): Gateway {
     const { target, connection, channel } = upstreamFor(route, verified);
     const preview = route.preview !== undefined;
     const upstreamReq = request(target, connection, { method: req.method, headers: upstreamHeaders(req, verified, target, true) });
+    // A client gone before the runtime answers takes the attempt (and a preview's channel) with it.
+    let tunnelled = false;
+    socket.once("close", () => {
+      if (tunnelled) return;
+      upstreamReq.destroy();
+      channel()?.destroy();
+    });
     upstreamReq.on("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
+      tunnelled = true;
       const lines = [`HTTP/1.1 101 ${upstreamRes.statusMessage ?? "Switching Protocols"}`];
       for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) lines.push(`${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}`);
       socket.write(`${lines.join("\r\n")}\r\n\r\n`);
