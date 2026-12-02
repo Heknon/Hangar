@@ -25,6 +25,11 @@ if (!dockerOk) console.warn("ldap.test.ts: Docker is unavailable, skipping the O
 let url = "";
 
 async function seed(): Promise<void> {
+  // The image first runs a temporary server for its setup, then restarts: a connection to the first one is
+  // closed under the seed when the machine is busy. Wait for the server it keeps.
+  for (let i = 0; i < 120 && !/\*\* Starting slapd \*\*/.test(`${docker("logs", NAME).stdout}${docker("logs", NAME).stderr}`); i++) {
+    await new Promise((r) => setTimeout(r, 500));
+  }
   let lastError: unknown;
   for (let i = 0; i < 60; i++) {
     const probe = new Client({ url });
