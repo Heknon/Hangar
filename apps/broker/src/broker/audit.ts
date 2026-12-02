@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { HangarError } from "@hangar/protocol";
@@ -18,6 +19,15 @@ export interface AuditEntry {
   from?: string;
   /** For retention.prune: how many deleted environments were forgotten. */
   count?: number;
+  /** The API token that acted, when one did (next.md section 17: every entry records which token acted). */
+  token?: string;
+}
+
+const acting = new AsyncLocalStorage<{ token: string }>();
+
+/** Runs `fn` as the work of API token `token`: every audit entry it causes names the token. */
+export function actingAs<T>(token: string | undefined, fn: () => T): T {
+  return token ? acting.run({ token }, fn) : fn();
 }
 
 export type AuditLog = (entry: AuditEntry) => void;
@@ -126,7 +136,8 @@ export function auditSinks(config: BrokerConfig, options: { env?: NodeJS.Process
   }
   return {
     log: (entry) => {
-      const clean = withoutSecrets(entry);
+      const token = acting.getStore()?.token;
+      const clean = withoutSecrets(token && !entry.token ? { ...entry, token } : entry);
       for (const write of writers) {
         try {
           write(clean);

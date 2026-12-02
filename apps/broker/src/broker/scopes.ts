@@ -1,0 +1,110 @@
+import { HangarError, type TokenLimits, type TokenScope } from "@hangar/protocol";
+import type { Principal } from "./auth.ts";
+
+/**
+ * The scope each route needs from an API token (next.md section 17), by method and route template. A
+ * session, a static token or an OIDC token can do everything its user can; an API token only what its
+ * scopes say. `admin` is everything the user can do. A route missing here needs `admin`: new routes are
+ * closed to narrow tokens until someone decides otherwise.
+ */
+const ROUTES: Record<string, TokenScope | "any"> = {
+  "POST /v1/auth/logout": "any",
+  "GET /v1/auth/session": "any",
+  "DELETE /v1/auth/session": "any",
+  "GET /v1/me": "any",
+  "POST /v1/hello": "any",
+
+  "GET /v1/forges": "envs:read",
+  "GET /v1/artifactory": "envs:read",
+  "GET /v1/artifactory/repositories": "envs:read",
+  "GET /v1/secrets": "envs:read",
+  "GET /v1/network-profiles": "envs:read",
+  "GET /v1/storage-volumes": "envs:read",
+  "GET /v1/environments/events": "envs:read",
+  "POST /v1/specs:preview": "envs:read",
+  "POST /v1/specs:check": "envs:read",
+  "GET /v1/templates": "envs:read",
+  "GET /v1/templates/{id}": "envs:read",
+  "GET /v1/catalog/templates": "envs:read",
+  "GET /v1/catalog/templates/{id}/{id}": "envs:read",
+  "GET /v1/images": "envs:read",
+  "GET /v1/providers": "envs:read",
+  "GET /v1/providers/{id}": "envs:read",
+  "GET /v1/me/overrides": "envs:read",
+  "GET /v1/me/credentials": "envs:read",
+
+  "GET /v1/environments": "envs:read",
+  "GET /v1/environments:resumable": "envs:read",
+  "POST /v1/environments": "envs:create",
+  "GET /v1/environments/{id}": "envs:read",
+  "GET /v1/environments/{id}/events": "envs:read",
+  "GET /v1/environments/{id}/snapshots": "envs:read",
+  "GET /v1/environments/{id}/shares": "envs:read",
+  "POST /v1/environments/{id}:pause": "envs:pause",
+  // Bringing back a deleted one also needs envs:create (the broker checks).
+  "POST /v1/environments/{id}:resume": "envs:pause",
+  "POST /v1/environments/{id}:connect": "envs:run",
+  "POST /v1/environments/{id}:run": "envs:run",
+  "GET /v1/environments/{id}:run": "envs:run",
+  "POST /v1/environments/{id}:recreate": "envs:create",
+  "DELETE /v1/environments/{id}": "envs:delete",
+  "DELETE /v1/snapshots/{id}": "snapshots:write",
+
+  "GET /v1/environments/{id}/zones": "envs:read",
+  "DELETE /v1/environments/{id}/zones/{id}": "zones:request",
+  "POST /v1/environments/{id}/zones/{id}:extend": "zones:request",
+  "POST /v1/environments/{id}/zones/{id}:touch": "zones:request",
+  "GET /v1/environments/{id}/zones/{id}/apps": "envs:read",
+  "GET /v1/environments/{id}/zones/{id}/apps/{id}/logs": "envs:read",
+  "POST /v1/environments/{id}/zones/{id}/apps": "zones:request",
+  "DELETE /v1/environments/{id}/zones/{id}/apps/{id}": "zones:request",
+
+  "GET /v1/orgs": "envs:read",
+  "GET /v1/orgs/{id}": "envs:read",
+  "GET /v1/me/retention": "envs:read",
+  "GET /v1/orgs/{id}/retention": "envs:read",
+  "GET /v1/gateways": "envs:read",
+};
+
+/** The scope `method` on `route` (a route template) needs; `any`: every authenticated caller. */
+export function requiredScope(method: string, route: string): TokenScope | "any" {
+  return ROUTES[`${method} ${route}`] ?? "admin";
+}
+
+/** Scopes that act on environments: each lets its token see them too, since nothing acts blind (`hangar run --temporary` waits for ready). */
+const SEES: readonly TokenScope[] = ["envs:create", "envs:run", "envs:pause", "envs:delete", "snapshots:write", "zones:request"];
+
+/** Whether the principal's scopes cover `scope`. */
+export function hasScope(user: Principal, scope: TokenScope | "any"): boolean {
+  if (scope === "any" || !user.scopes || user.scopes.includes("admin") || user.scopes.includes(scope)) return true;
+  return scope === "envs:read" && user.scopes.some((each) => SEES.includes(each));
+}
+
+export function requireScope(user: Principal, scope: TokenScope | "any", what: string): void {
+  if (hasScope(user, scope)) return;
+  throw new HangarError("forbidden", `this token's scopes (${user.scopes!.join(", ")}) do not include ${scope}, which ${what} needs; create a token with it: hangar token create --scope ${scope}`);
+}
+
+/** Whether an environment is within a token's limits: its template, provider and name prefix. */
+export function withinLimits(limits: TokenLimits | undefined, env: { template?: string | undefined; provider: string; name: string }): boolean {
+  if (!limits) return true;
+  if (limits.template && env.template !== limits.template) return false;
+  if (limits.provider && env.provider !== limits.provider) return false;
+  if (limits.name && !env.name.startsWith(limits.name.slice(0, -1))) return false;
+  return true;
+}
+
+/** A new token's scopes and limits may only narrow its maker's. */
+export function narrower(maker: Principal, scopes: TokenScope[], limits: TokenLimits | undefined): void {
+  if (maker.scopes && !maker.scopes.includes("admin")) {
+    const extra = scopes.filter((scope) => !maker.scopes!.includes(scope));
+    if (extra.length) throw new HangarError("forbidden", `a token cannot make a token with scopes it does not have (${extra.join(", ")})`, { path: "scopes" });
+  }
+  const from = maker.limits;
+  if (!from) return;
+  const keeps = (key: "template" | "provider") => !from[key] || limits?.[key] === from[key];
+  const prefix = !from.name || (limits?.name !== undefined && limits.name.slice(0, -1).startsWith(from.name.slice(0, -1)));
+  if (!keeps("template") || !keeps("provider") || !prefix) {
+    throw new HangarError("forbidden", "a token cannot make a token with wider limits than its own (template, provider, name)", { path: "limits" });
+  }
+}

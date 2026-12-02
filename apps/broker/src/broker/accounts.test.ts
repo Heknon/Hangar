@@ -138,7 +138,7 @@ describe("personal API tokens", () => {
     expect([duplicate.status, duplicate.body.error?.code]).toEqual([409, "conflict"]);
 
     const viaToken = t.as(created.body.token);
-    expect((await viaToken<Me>("GET", "/v1/me")).body).toEqual({ ...session.user, via: "api-token" });
+    expect((await viaToken<Me>("GET", "/v1/me")).body).toEqual({ ...session.user, via: "api-token", tokenId: created.body.id, scopes: ["admin"] });
     const listed = await carol<{ items: ApiToken[] }>("GET", "/v1/me/tokens");
     expect(listed.body.items).toHaveLength(1);
     expect(listed.body.items[0]).not.toHaveProperty("token");
@@ -159,8 +159,8 @@ describe("personal API tokens", () => {
     const t = await setup();
     const root = t.as(TOKENS.root);
     expect((await root<Me>("GET", "/v1/me")).body).toEqual({ id: "root", admin: true, via: "static-token" });
-    const { body } = await root<{ token: string }>("POST", "/v1/me/tokens", { name: "ci" });
-    expect((await t.as(body.token)<Me>("GET", "/v1/me")).body).toEqual({ id: "root", admin: true, via: "api-token" });
+    const { body } = await root<{ token: string; id: string }>("POST", "/v1/me/tokens", { name: "ci" });
+    expect((await t.as(body.token)<Me>("GET", "/v1/me")).body).toEqual({ id: "root", admin: true, via: "api-token", tokenId: expect.stringMatching(/^tok_/), scopes: ["admin"] });
     expect((await t.as("hgr_not-a-real-token")("GET", "/v1/me")).status).toBe(401);
   });
 });

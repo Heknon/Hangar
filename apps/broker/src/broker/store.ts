@@ -1,4 +1,4 @@
-import { HangarError, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import { HangarError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
 import { parseDuration } from "@hangar/core";
 import { probe, type Db, type Queryable } from "./db.ts";
 import { heldLease, leaseLost } from "./lease.ts";
@@ -100,6 +100,8 @@ export interface EnvListFilter {
   viewer: string | undefined;
   /** `own`: the viewer's; `shared`: shared with the viewer; `any`: both. Deleted ones are only ever the owner's. */
   scope?: "own" | "shared" | "any";
+  /** A token's limits: its template, provider and name prefix. */
+  limits?: TokenLimits | undefined;
   deleted: boolean;
   /** With `deleted`: only deletions at or after this time. */
   deletedSince?: string | undefined;
@@ -213,6 +215,8 @@ export interface ApiTokenRow {
   createdAt: string;
   lastUsedAt: string | undefined;
   expiresAt: string | undefined;
+  scopes: TokenScope[];
+  limits: TokenLimits | undefined;
 }
 
 export interface ProviderSettingsRow {
@@ -393,6 +397,8 @@ const snapshotFrom = (r: Raw): SnapshotRow => ({
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true });
 
 const tokenFrom = (r: Raw): ApiTokenRow => ({
+  scopes: (r.scopes ?? ["admin"]) as TokenScope[],
+  limits: (r.limits ?? undefined) as TokenLimits | undefined,
   id: String(r.id),
   userId: String(r.user_id),
   name: String(r.name),
@@ -609,6 +615,9 @@ export class Store {
       where.push(`(state = any(${p([...filter.states])}::text[])${gaveUp})`);
     }
     if (filter.template) where.push(`template = ${p(filter.template)}`);
+    if (filter.limits?.template) where.push(`template = ${p(filter.limits.template)}`);
+    if (filter.limits?.provider) where.push(`provider = ${p(filter.limits.provider)}`);
+    if (filter.limits?.name) where.push(`name like ${p(`${filter.limits.name.slice(0, -1).replace(/[\\%_]/g, "\\$&")}%`)}`);
     if (filter.provider) where.push(`provider = ${p(filter.provider)}`);
     if (Object.keys(filter.labels).length) where.push(`labels @> ${p(jsonb(filter.labels))}::jsonb`);
     if (filter.q) {
@@ -977,12 +986,14 @@ export class Store {
 
   async insertApiToken(token: Omit<ApiTokenRow, "lastUsedAt" | "createdAt">, tokenHash: string): Promise<ApiTokenRow> {
     const raw = await unique(`you already have a token named ${token.name}`, () =>
-      this.#one("insert into api_tokens (id, user_id, name, token_hash, expires_at) values ($1, $2, $3, $4, $5) returning *", [
+      this.#one("insert into api_tokens (id, user_id, name, token_hash, expires_at, scopes, limits) values ($1, $2, $3, $4, $5, $6, $7) returning *", [
         token.id,
         token.userId,
         token.name,
         tokenHash,
         token.expiresAt ?? null,
+        jsonb(token.scopes),
+        token.limits ? jsonb(token.limits) : null,
       ]),
     );
     return tokenFrom(raw!);

@@ -90,6 +90,7 @@ import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { ACTIVE_STATES, Store, type EnvRow, type PauseRecord, type RecoveryRecord, type ShareRow } from "./store.ts";
 import { highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
+import { requireScope, withinLimits } from "./scopes.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
@@ -374,6 +375,7 @@ export class Broker {
       ...common,
       passwordBackend: options.passwordBackend,
       env: this.#env,
+      policy: () => this.policy,
       ...(options.failureFloorMs === undefined ? {} : { failureFloorMs: options.failureFloorMs }),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
@@ -614,7 +616,7 @@ export class Broker {
   }
 
   async create(user: Principal, body: unknown): Promise<Environment> {
-    const request = parseOrThrow(CreateEnvironmentRequest, body, "request");
+    const request = this.#withinLimits(user, parseOrThrow(CreateEnvironmentRequest, body, "request"));
     const requestId = request.requestId ?? randomUUID();
     const existing = await this.store.findByRequest(user.id, requestId);
     if (existing) return this.#view(existing);
@@ -622,7 +624,7 @@ export class Broker {
     let specHashForAudit: string | null = null;
     return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
       if (request.name !== undefined && (await this.store.nameTaken(user.id, request.name))) throw new HangarError("conflict", `you already have an environment named ${request.name}`, { path: "name" });
-      const name = request.name ?? (await this.#freeName(user.id));
+      const name = request.name ?? (await this.#freeName(user.id, user.limits?.name?.slice(0, -1)));
       const generatedName = request.name === undefined;
       const provider = await this.providers.resolve(user, request.provider);
       const { layers, spec, runtimes } = await this.#resolveRequest(user, request);
@@ -843,8 +845,24 @@ export class Broker {
   }
 
   /** A generated name (`brisk-otter`) the owner has no live environment by. */
-  #freeName(owner: string): Promise<string> {
-    return freeName((name) => this.store.nameTaken(owner, name));
+  /** A generated name free among the owner's; with a token's name limit (`ci-*`), one that starts with its prefix. */
+  #freeName(owner: string, prefix = ""): Promise<string> {
+    if (!prefix) return freeName((name) => this.store.nameTaken(owner, name));
+    return freeName((name) => this.store.nameTaken(owner, `${prefix}${name}`.slice(0, 39).replace(/-+$/, ""))).then((name) => `${prefix}${name}`.slice(0, 39).replace(/-+$/, ""));
+  }
+
+  /**
+   * A create by a token with limits: only from its template, on its provider, named with its prefix. What the
+   * request leaves out the limits fill in; what it asks for otherwise is refused, saying which limit.
+   */
+  #withinLimits<R extends { template?: string | undefined; provider?: string | undefined; name?: string | undefined }>(user: Principal, request: R): R {
+    const limits = user.limits;
+    if (!limits) return request;
+    const refuse = (what: string, path: string) => new HangarError("forbidden", `this token may only create environments ${what}`, { path });
+    if (limits.template && request.template !== undefined && request.template !== limits.template) throw refuse(`from template ${limits.template}`, "template");
+    if (limits.provider && request.provider !== undefined && request.provider !== limits.provider) throw refuse(`on provider ${limits.provider}`, "provider");
+    if (limits.name && request.name !== undefined && !request.name.startsWith(limits.name.slice(0, -1))) throw refuse(`named ${limits.name}`, "name");
+    return { ...request, ...(limits.template ? { template: limits.template } : {}), ...(limits.provider ? { provider: limits.provider } : {}) };
   }
 
   /** PATCH /v1/environments/{id}: a new name, unique among the owner's environments. The envId, and share links, stay. */
@@ -893,6 +911,7 @@ export class Broker {
     const { rows, nextCursor } = await this.store.listEnvs({
       viewer: query.all && user.admin ? undefined : user.id,
       scope: query.scope,
+      limits: user.limits,
       deleted: query.deleted,
       deletedSince: new Date(this.#now() - this.config.retention.deletedDays * DAY_MS).toISOString(),
       states: query.state,
@@ -1755,6 +1774,7 @@ export class Broker {
     if (row.state !== "deleted") return this.#resumePaused(user, row.envId);
     // A deleted environment comes back as a new one of the caller's: only its owner's snapshots bring it back.
     if (row.owner !== user.id) throw new HangarError("not_found", `environment ${ref} not found`);
+    requireScope(user, "envs:create", "bringing back a deleted environment");
     const envId = row.envId;
     const options = (body ?? {}) as { snapshot?: unknown };
     const snapshots = await this.snapshots.list(row.envId);
@@ -2261,6 +2281,8 @@ export class Broker {
 
   async #find(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean }): Promise<EnvRow> {
     const visible = async (row: EnvRow | undefined) => {
+      // Outside a token's limits reads as not there, as someone else's does.
+      if (row && !withinLimits(user.limits, row)) return false;
       const role = row && (await this.#roleFor(user, row));
       if (role) this.#roles.set(row!, role);
       return !!role;

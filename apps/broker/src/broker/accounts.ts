@@ -14,14 +14,17 @@ import {
   type Invite,
   type LoginResponse,
   type Me,
+  type Policy,
+  type TokenScope,
 } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
+import { parseDuration, parseOrThrow } from "@hangar/core";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import { bearer, chainAuthenticator, staticTokenVerifier, type Authenticator, type Principal, type Verifier } from "./auth.ts";
 import { INVALID_LOGIN, ldapBackend, type PasswordBackend } from "./ldap.ts";
 import { OidcProvider, randomToken } from "./oidc.ts";
 import { checkNewPassword, hashPassword, localPasswordBackend } from "./passwords.ts";
+import { narrower } from "./scopes.ts";
 import { sha256Hex } from "./secretbox.ts";
 import type { ApiTokenRow, Store, UserSource } from "./store.ts";
 
@@ -100,10 +103,13 @@ export interface AccountsOptions {
   limiter?: LoginLimiter;
   fetch?: typeof fetch;
   env?: NodeJS.ProcessEnv;
+  /** Policy as it is now (tokens.maxExpiry). */
+  policy: () => Policy;
 }
 
 const tokenView = (row: ApiTokenRow): ApiToken => ({
-  scopes: ["admin"],
+  scopes: row.scopes,
+  ...(row.limits ? { limits: row.limits } : {}),
   id: row.id,
   name: row.name,
   createdAt: row.createdAt,
@@ -171,8 +177,10 @@ export class Accounts {
   readonly #floorMs: number;
   readonly #limiter: LoginLimiter;
   readonly #touched = new Map<string, number>();
+  readonly #policy: () => Policy;
 
   constructor(options: AccountsOptions) {
+    this.#policy = options.policy;
     this.#store = options.store;
     this.#config = options.config;
     this.#audited = options.audited;
@@ -244,8 +252,10 @@ export class Accounts {
       this.#touched.set(found.token.id, now);
       await this.#store.touchApiToken(found.token.id, this.#iso());
     }
-    const { user } = found;
-    return { id: user.id, name: user.name, email: user.email, admin: user.admin, via: "api-token" };
+    const { user, token: row } = found;
+    const full = row.scopes.includes("admin");
+    // A token without `admin` cannot use its user's operator powers either: an admin's CI token is a CI token.
+    return { id: user.id, name: user.name, email: user.email, admin: user.admin && full, via: "api-token", tokenId: row.id, ...(full ? {} : { scopes: row.scopes }), ...(row.limits ? { limits: row.limits } : {}) };
   }
 
   /** An ID token from the CLI's device flow: the identity it names, mapped to its Hangar user like any sign-in. */
@@ -490,7 +500,15 @@ export class Accounts {
   }
 
   me(user: Principal): Me {
-    return { id: user.id, ...(user.name ? { name: user.name } : {}), ...(user.email ? { email: user.email } : {}), admin: user.admin, via: user.via };
+    return {
+      id: user.id,
+      ...(user.name ? { name: user.name } : {}),
+      ...(user.email ? { email: user.email } : {}),
+      admin: user.admin,
+      via: user.via,
+      ...(user.tokenId ? { tokenId: user.tokenId, scopes: user.scopes ?? ["admin"] } : {}),
+      ...(user.limits ? { limits: user.limits } : {}),
+    };
   }
 
   async listTokens(user: Principal): Promise<ApiToken[]> {
@@ -501,13 +519,21 @@ export class Accounts {
     const request = parseOrThrow(CreateApiTokenRequest, body, "token");
     const id = `tok_${randomBytes(8).toString("hex")}`;
     return this.#audited(user.id, `tokens.create:${id}`, async () => {
+      narrower(user, request.scopes, request.limits);
+      // Every token expires: policy's longest when none is asked for, and never later.
+      const maxDays = Math.floor(parseDuration(this.#policy().tokens.maxExpiry) / 86_400_000);
+      if (request.expiresInDays !== undefined && request.expiresInDays > maxDays) {
+        throw new HangarError("policy_denied", `tokens expire within ${maxDays} days here (policy tokens.maxExpiry)`, { path: "expiresInDays" });
+      }
+      const days = request.expiresInDays ?? maxDays;
       // Session and API-token users already have a row; static-token and OIDC users get one now.
       if (user.via === "static-token" || user.via === "oidc") {
         await this.#store.upsertUser({ id: user.id, name: user.name, email: user.email, admin: user.admin, source: user.via === "oidc" ? "oidc" : "static" }, false);
       }
       const token = newSecret(API_TOKEN_PREFIX);
-      const expiresAt = request.expiresInDays === undefined ? undefined : this.#iso(request.expiresInDays * 86_400_000);
-      const row = await this.#store.insertApiToken({ id, userId: user.id, name: request.name, expiresAt }, sha256Hex(token));
+      const expiresAt = this.#iso(days * 86_400_000);
+      const scopes = request.scopes.includes("admin") ? (["admin"] as TokenScope[]) : [...new Set(request.scopes)];
+      const row = await this.#store.insertApiToken({ id, userId: user.id, name: request.name, expiresAt, scopes, limits: request.limits }, sha256Hex(token));
       return { ...tokenView(row), token };
     });
   }

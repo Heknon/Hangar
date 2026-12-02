@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { HangarError } from "@hangar/protocol";
+import { HangarError, type TokenLimits, type TokenScope } from "@hangar/protocol";
 import type { AuthConfig } from "../config.ts";
 
 export type AuthVia = "session" | "api-token" | "static-token" | "oidc";
@@ -12,6 +12,10 @@ export interface Principal {
   via: AuthVia;
   /** A session's expiry (the console shows it). */
   sessionExpiresAt?: string | undefined;
+  /** An API token's id, what it may do and touch; unset for sessions and static tokens, which may do everything their user can. */
+  tokenId?: string | undefined;
+  scopes?: TokenScope[] | undefined;
+  limits?: TokenLimits | undefined;
 }
 
 export type Authenticator = (authorization: string | undefined) => Promise<Principal>;

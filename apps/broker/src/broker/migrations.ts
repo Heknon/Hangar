@@ -368,6 +368,8 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `drop index environments_share_with`,
     `alter table environments drop column share_with`,
   ],
+  // 25: what an API token may do (scopes) and touch (limits). Tokens made before scopes could do everything.
+  [`alter table api_tokens add column scopes jsonb not null default '["admin"]'::jsonb, add column limits jsonb`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"
