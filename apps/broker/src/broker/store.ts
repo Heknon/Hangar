@@ -592,17 +592,22 @@ export class Store {
   }
 
   /** Environments the reaper may act on: past their idle deadline while active, or their ttl deadline. */
-  async reapCandidates(now: string): Promise<EnvRow[]> {
+  async reapCandidates(now: string, limit = 1000): Promise<EnvRow[]> {
     const { rows } = await this.db.query(
-      "select * from environments where state <> 'deleted' and ((idle_at < $1 and state = any($2::text[])) or ttl_at < $1) order by env_id",
-      [now, [...ACTIVE_STATES]],
+      "select * from environments where state <> 'deleted' and ((idle_at < $1 and state = any($2::text[])) or ttl_at < $1) order by coalesce(least(idle_at, ttl_at), idle_at, ttl_at), env_id limit $3",
+      [now, [...ACTIVE_STATES], limit],
     );
     return rows.map(envFrom);
   }
 
-  /** Environments meant to be running: the only ones recovery looks at. */
-  async recoveryCandidates(): Promise<EnvRow[]> {
-    return (await this.db.query("select * from environments where state <> 'deleted' and desired_state = 'running' order by env_id")).rows.map(envFrom);
+  /**
+   * Environments meant to be running: the only ones recovery looks at, `limit` at a time in envId order
+   * after `after`, so a bounded tick still reaches every one in turn.
+   */
+  async recoveryCandidates(options: { after?: string; limit?: number } = {}): Promise<EnvRow[]> {
+    return (
+      await this.db.query("select * from environments where state <> 'deleted' and desired_state = 'running' and env_id > $1 order by env_id limit $2", [options.after ?? "", options.limit ?? 1000])
+    ).rows.map(envFrom);
   }
 
   /**

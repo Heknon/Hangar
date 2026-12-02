@@ -117,7 +117,10 @@ function cookie(req: IncomingMessage, name: string): string | undefined {
   return undefined;
 }
 
-const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path === "/healthz" || path === "/readyz";
+const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path.startsWith("/internal/") || path === "/healthz" || path === "/readyz";
+
+/** A scheduler's tick for one background job (next.md section 11). */
+const TICK_ROUTE = /^\/internal\/tick\/([^/]+)$/;
 
 /** Every path the API answers that has no variable part. */
 const STATIC_PATHS = new Set([
@@ -143,6 +146,7 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [IMAGE_ROUTE, () => "/v1/images/{id}"],
   [PROVIDER_ROUTE, (m) => `/v1/providers/{id}${m[2] ?? ""}`],
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
+  [TICK_ROUTE, () => "/internal/tick/{id}"],
 ];
 
 /**
@@ -161,7 +165,7 @@ export function routeTemplate(path: string): string {
 }
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
 const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
@@ -224,6 +228,14 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const detailed = !!token && secretMatches(req.headers.authorization, token);
       const readiness = await broker.readiness();
       return sendJson(res, readiness.ready ? 200 : 503, detailed ? readiness : { ready: readiness.ready, checks: readiness.checks });
+    }
+    const tick = TICK_ROUTE.exec(path);
+    // GET too: Vercel Cron calls with GET and `Authorization: Bearer $CRON_SECRET`.
+    if (tick && (method === "POST" || method === "GET")) {
+      const secret = broker.cronSecret;
+      if (!secret) throw new HangarError("not_found", `no route ${method} /internal/tick/{job}: set ${broker.config.background.cronSecretEnv} to enable ticks`);
+      if (!secretMatches(req.headers.authorization, secret)) throw new HangarError("unauthorized", "invalid tick secret");
+      return sendJson(res, 200, await broker.jobs.tick(decodeSegment(tick[1]!)));
     }
     if (method === "POST" && path === "/v1/internal/activity") {
       if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");

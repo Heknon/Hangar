@@ -42,7 +42,7 @@ async function startMetricsListener(metrics: Metrics, listenAt: { host: string; 
 
 export interface StartBrokerOptions extends Omit<BrokerOptions, "config"> {
   eventPollMs?: number;
-  /** Disable the reaper and recovery timers (tests call `broker.reap()` and `broker.recover()` directly). */
+  /** Disable the background timers (tests call `broker.reap()` and `broker.recover()`, or tick, directly). */
   reaper?: boolean;
 }
 
@@ -65,10 +65,10 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
     throw error;
   }
   const extra: Server[] = [];
-  const timers: NodeJS.Timeout[] = [];
   let metricsServer: Server | undefined;
+  let stopTimers = () => {};
   const close = async () => {
-    for (const timer of timers) clearInterval(timer);
+    stopTimers();
     for (const each of [server, ...extra, ...(metricsServer ? [metricsServer] : [])]) {
       if (!each.listening) continue;
       each.closeAllConnections();
@@ -92,12 +92,8 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
     await close().catch(() => undefined);
     throw error;
   }
-  if (reaper !== false) {
-    timers.push(setInterval(() => void broker.reap().catch(() => undefined), config.reaper.intervalSeconds * 1000));
-    timers.push(setInterval(() => void broker.recover().catch(() => undefined), config.reaper.recoverIntervalSeconds * 1000));
-    timers.push(setInterval(() => void broker.forges.refreshDue().catch(() => undefined), config.reaper.forgeRefreshIntervalSeconds * 1000));
-    for (const timer of timers) timer.unref();
-  }
+  // In external mode nothing runs until a scheduler calls POST /internal/tick/<job>.
+  stopTimers = reaper !== false && config.background.mode === "in-process" ? broker.jobs.startTimers() : () => {};
   return {
     broker,
     server,

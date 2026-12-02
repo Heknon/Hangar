@@ -108,7 +108,7 @@ const passwordBackend = {
 // The clock is the real one, except while the seed below backdates its snapshots.
 let pinned: number | undefined;
 // The reaper runs as it does in production, every 15 s: idle pauses, archive steps, expired zones.
-const reaperConfig = { ...config, reaper: { ...config.reaper, intervalSeconds: 15 } };
+const reaperConfig = { ...config, background: { ...config.background, reapSeconds: 15 } };
 const broker = await startBroker(reaperConfig, { db: testDb(), providers, policy, templates, passwordBackend: passwordBackend as never, eventPollMs: 500, now: () => pinned ?? Date.now() });
 uploadPauseSnapshot = (token) => broker.broker.snapshots.upload(`Bearer ${token}`, "pause", Buffer.from("a memory environment's disk"));
 console.log(`real broker on http://127.0.0.1:${port} (alice, bob or root; password hangar)`);

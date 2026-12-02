@@ -95,6 +95,7 @@ import { Zones } from "./zones.ts";
 import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
+import { Jobs } from "./jobs.ts";
 
 export { SHARE_LABEL };
 const TOKEN_TTL_MS = 15 * 60_000;
@@ -244,6 +245,7 @@ function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv)
   const store = config.snapshots.store;
   if (store.kind === "s3") for (const name of [store.secretAccessKeyEnv, store.sessionTokenEnv]) registerSecret(fromEnv(name));
   registerSecret(fromEnv(config.telemetry.metrics.tokenEnv));
+  registerSecret(fromEnv(config.background.cronSecretEnv));
   for (const sink of config.audit.sinks) if (sink.kind === "http") registerSecret(fromEnv(sink.tokenEnv));
   if (config.database.url && URL.canParse(config.database.url)) registerSecret(decodeURIComponent(new URL(config.database.url).password) || undefined);
 }
@@ -336,6 +338,8 @@ export class Broker {
   /** The status call under way for each left-out environment, shared by every list that asks meanwhile. */
   readonly #goneInFlight = new Map<string, Promise<GoneCheck>>();
   readonly metrics: BrokerMetrics;
+  /** Background work, run by timers or external ticks, at most once per interval across brokers. */
+  readonly jobs: Jobs;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
   #readiness: { at: number; answer: Promise<Readiness> } | undefined;
   /** Whether the snapshot store's readiness probe is written; a write in flight; when one was last tried. */
@@ -412,6 +416,22 @@ export class Broker {
       method === "upload" ? { "hangar.snapshot.reason": SNAPSHOT_REASONS.has(String(args[1])) ? String(args[1]) : "invalid", "hangar.snapshot.bytes": (args[2] as Buffer).length } : {},
     );
     traceMethods(this.forges, "forges", ["refreshDue"]);
+    const { background } = config;
+    if (background.mode === "external" && !this.cronSecret) {
+      throw new Error(`background.mode is external, so jobs run only when ticked, but ${background.cronSecretEnv} is not set (at least 16 characters): set it, or use in-process`);
+    }
+    this.jobs = new Jobs({ db: store.db, logger: this.logger, batch: background.batch, ...(this.#leaseAt ? { at: this.#leaseAt } : {}) });
+    this.jobs.register({ name: "reap", everyMs: background.reapSeconds * 1000, run: async (batch) => ({ counts: { acted: (await this.reap(batch)).length } }) });
+    this.jobs.register({
+      name: "recover",
+      everyMs: background.recoverSeconds * 1000,
+      run: async (batch, after) => {
+        const page: { after: string | undefined; limit: number; next?: string | undefined } = { after, limit: batch };
+        const restarted = await this.recover(page);
+        return { counts: { restarted: restarted.length }, next: page.next };
+      },
+    });
+    this.jobs.register({ name: "forge-refresh", everyMs: background.forgeRefreshSeconds * 1000, run: async () => void (await this.forges.refreshDue()) });
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune"]);
 
     // Gauges that count rows are read from a cache refreshed in the background, so a scrape never waits on Postgres.
@@ -440,6 +460,15 @@ export class Broker {
   /** The bearer token for /metrics and /readyz details, when `telemetry.metrics.tokenEnv` names one. */
   get metricsToken(): string | undefined {
     return metricsToken(this.config.telemetry.metrics.tokenEnv, this.#env);
+  }
+
+  /**
+   * The bearer secret `POST /internal/tick/<job>` takes, from `background.cronSecretEnv`. Unset: the tick
+   * endpoint answers not found. External mode without one is refused at startup (nothing would ever run).
+   */
+  get cronSecret(): string | undefined {
+    const secret = this.#env[this.config.background.cronSecretEnv];
+    return secret && secret.length >= 16 ? secret : undefined;
   }
 
   get issuer(): string {
@@ -1765,14 +1794,14 @@ export class Broker {
    * agent turn), so each candidate's provider is asked first; unreachable means skip, never act on a guess.
    * Returns the envIds paused or deleted.
    */
-  async reap(): Promise<string[]> {
+  async reap(batch = 1000): Promise<string[]> {
     const now = this.#now();
     const acted: string[] = [];
     await this.accounts.cleanup().catch(() => undefined);
     // A create or start nobody saw become ready within the cap stops waiting, so one first seen days later records nothing.
     await this.store.expireReadyWaits(new Date(now - READY_WAIT_MAX_MS).toISOString()).catch(() => undefined);
     await this.prune().catch((error: unknown) => this.logger.warn("Pruning deleted environments failed; the next reaper pass tries again", { error }));
-    for (const row of await this.store.reapCandidates(new Date(now).toISOString())) {
+    for (const row of await this.store.reapCandidates(new Date(now).toISOString(), batch)) {
       const idleMs = row.idleTimeout && ACTIVE.has(row.state) ? parseDuration(row.idleTimeout) : undefined;
       const ttlMs = row.ttl ? parseDuration(row.ttl) : undefined;
       const quietFor = (at: string) => now - Date.parse(at);
@@ -1860,9 +1889,16 @@ export class Broker {
    * degraded for a while. Retryable problems get up to four attempts with backoff; a few uncertain
    * ones get one; deterministic ones (bad config, missing image, denied) none. Returns the envIds restarted.
    */
-  async recover(): Promise<string[]> {
+  /**
+   * A tick passes `page`: up to `limit` environments meant to run, after `after` in envId order (then the
+   * paused ones to check for drift), and `page.next` is set to where the following tick starts (undefined:
+   * from the start).
+   */
+  async recover(page?: { after?: string | undefined; limit: number; next?: string | undefined }): Promise<string[]> {
     const restarted: string[] = [];
-    for (const candidate of await this.store.recoveryCandidates()) {
+    const candidates = await this.store.recoveryCandidates(page ? { ...(page.after ? { after: page.after } : {}), limit: page.limit } : {});
+    if (page) page.next = candidates.length === page.limit ? candidates.at(-1)?.envId : undefined;
+    for (const candidate of candidates) {
       // Under the lifecycle lease, from the row as it is then: one a user is resuming, or another replica is
       // restarting, is left alone this pass.
       const did = await this.#withLease(candidate.envId, (row) => this.#recoverOne(row), { background: true }).catch((error: unknown) => {

@@ -300,6 +300,18 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
      end $$`,
     `create trigger environments_generation before update on environments for each row execute function environments_bump_generation()`,
   ],
+  // 21: background jobs: who runs each one now, and when it last ran, so every broker and every external tick
+  // runs it at most once per interval.
+  [
+    `create table jobs (
+      name text primary key,
+      holder text,
+      held_until timestamptz,
+      last_started_at timestamptz,
+      last_finished_at timestamptz,
+      cursor text
+    )`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

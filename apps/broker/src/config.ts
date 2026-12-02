@@ -236,14 +236,31 @@ export const BrokerConfig = z.strictObject({
   gatewaySecret: z.string().min(16),
   /** Browser origins allowed to call the API (harnesses like T3 Code's web app). Bearer auth only, so "*" is safe. */
   corsOrigins: z.array(z.string()).default(["*"]),
-  reaper: z
+  /**
+   * `self-hosted` (default) or `cloud` (next.md section 14, billing.md). HANGAR_MODE takes precedence. In
+   * cloud mode, sharing is between members of the same org.
+   */
+  mode: z.enum(["self-hosted", "cloud"]).default("self-hosted"),
+  /**
+   * Background work: the reaper, recovery, forge token refresh, retention. Each job runs at most once per
+   * its interval across every broker. `in-process`: each broker's own timers ask. `external`: nothing runs
+   * until a scheduler calls `POST /internal/tick/<job>` with the bearer secret in `cronSecretEnv`.
+   */
+  background: z
     .strictObject({
-      intervalSeconds: z.number().positive().default(60),
-      recoverIntervalSeconds: z.number().positive().default(15),
+      mode: z.enum(["in-process", "external"]).default("in-process"),
+      /** The variable holding the tick endpoint's bearer secret; the endpoint answers only when it is set. */
+      cronSecretEnv: z.string().default("CRON_SECRET"),
+      /** At most this many environments per job per tick. */
+      batch: z.number().int().positive().default(100),
+      reapSeconds: z.number().positive().default(60),
+      recoverSeconds: z.number().positive().default(15),
       /** How often OAuth forge tokens near expiry are refreshed. */
-      forgeRefreshIntervalSeconds: z.number().positive().default(60),
+      forgeRefreshSeconds: z.number().positive().default(60),
+      /** Retention: deleted environments, snapshots, sessions, audit entries. */
+      retentionSeconds: z.number().positive().default(600),
     })
-    .default({ intervalSeconds: 60, recoverIntervalSeconds: 15, forgeRefreshIntervalSeconds: 60 }),
+    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600 }),
   /** The runtimes environments may ask for. Default: `bundleManifest`'s when it is set, else DEFAULT_RUNTIMES. */
   runtimes: z.array(RuntimeInfo).optional(),
   /** The bundle's manifest.json (packages/bundle/dist/manifest.json once built): the runtimes it carries, with their sizes. */
@@ -353,6 +370,7 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
     database: { url: env.HANGAR_DATABASE_URL || config.database.url },
     audit: { sinks: config.audit.sinks.map((sink) => (sink.kind === "file" && sink.path ? { ...sink, path: resolve(base, sink.path) } : sink)) },
     ...(encryptionKey ? { encryptionKey } : {}),
+    ...(env.HANGAR_MODE ? { mode: parseOrThrow(BrokerConfig.shape.mode, env.HANGAR_MODE, "HANGAR_MODE") } : {}),
     ui: { ...(config.ui.dir ? { dir: resolve(base, config.ui.dir) } : {}) },
     snapshots: config.snapshots.store.kind === "filesystem" && config.snapshots.store.dir ? { store: { kind: "filesystem", dir: resolve(base, config.snapshots.store.dir) } } : config.snapshots,
   };
