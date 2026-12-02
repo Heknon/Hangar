@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ForkPlan, SnapshotKind } from "./fork.ts";
 import { Note, PauseDescriptor, PauseLevel } from "./pause.ts";
 import { Placement, UnmetField } from "./placement.ts";
 import { Endpoint, Labels, RuntimeRequest, State, Status } from "./provider.ts";
@@ -164,11 +165,27 @@ export const Snapshot = z.object({
   envId: z.string(),
   owner: z.string(),
   createdAt: z.string(),
+  /** Bytes: the compressed archive of a light snapshot; what the provider reports for a disk one (0 when it does not say). */
   size: z.number().int(),
-  /** `stop` (taken while stopping), `periodic`, or `manual`. */
+  /** `pause` (taken as it paused), `periodic`, or `manual` (a named one). */
   reason: z.string(),
+  /** A named snapshot's name: kept until deleted, never pruned. Automatic ones have none. */
+  name: z.string().optional(),
+  /** Absent: light. */
+  kind: SnapshotKind.optional(),
+  /** Where it is kept: the snapshot store (`filesystem`, `s3`), or `provider` for a disk snapshot. */
+  store: z.string().optional(),
+  /** A disk snapshot the provider is still taking. */
+  pending: z.boolean().optional(),
 });
 export type Snapshot = z.infer<typeof Snapshot>;
+
+/** POST /v1/environments/{id}:fork's answer: the plan, and (unless `dryRun`) the new environment. */
+export const ForkResponse = ForkPlan.extend({
+  envId: z.string().optional(),
+  environment: z.lazy(() => Environment).optional(),
+});
+export type ForkResponse = z.infer<typeof ForkResponse>;
 
 /** GET /v1/environments:resumable: deleted environments a snapshot can bring back. */
 export const Resumable = z.object({

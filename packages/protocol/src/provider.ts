@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DiskSource, ForkCapabilities, ProbeResult, ProbeScope, SnapshotCapabilities } from "./fork.ts";
 import { PauseDescriptor, PauseLevel, PauseState } from "./pause.ts";
 import { Placement, PlacementCapabilities } from "./placement.ts";
 import { Spec } from "./spec.ts";
@@ -19,6 +20,12 @@ export const ErrorCode = z.enum([
   "conflict",
   "unauthorized",
   "forbidden",
+  /**
+   * The provider cannot do this here and trying again will not help (a method its probe said worked, whose
+   * RBAC was revoked since). Distinct from a failure: the broker falls back to the next method in the same
+   * request, and checks the scope again.
+   */
+  "unsupported",
   "internal",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
@@ -312,6 +319,10 @@ export const Verbs = {
         .refine((levels) => levels.every((l) => l.level !== "archive"), "archive is the broker's level, added when snapshots are on"),
       /** The regions, architectures and capacity it can place environments in; a spec asking for more is refused before create. */
       placement: PlacementCapabilities.default({ regions: [], arch: [], capacity: ["on-demand"] }),
+      /** Disk snapshots (absent: none). Light snapshots are the broker's and need nothing from the provider. */
+      snapshots: SnapshotCapabilities.optional(),
+      /** The disk methods `create` takes a `source` by, best first (absent: none; the broker forks light). */
+      fork: ForkCapabilities.optional(),
     }),
   },
   create: {
@@ -334,6 +345,11 @@ export const Verbs = {
       hangar: HangarAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
       context: EnvironmentContext.optional(),
+      /**
+       * Start from a copy of this disk instead of an empty one, by a method in `capabilities.fork.methods`.
+       * A method that does not work here fails with `unsupported`, having created nothing.
+       */
+      source: DiskSource.optional(),
     }),
     response: z.object({ envId: z.string(), state: State }),
   },
@@ -369,6 +385,25 @@ export const Verbs = {
   list: {
     request: Req({ owner: z.string().optional(), labels: Labels.optional() }),
     response: z.object({ items: z.array(Status) }),
+  },
+  probe: {
+    /** Check each advertised capability for real in `scope` (empty: the provider's default scope). */
+    request: Req({ scope: ProbeScope.default({}) }),
+    response: ProbeResult,
+  },
+  snapshotCreate: {
+    /** A disk snapshot of the environment's data disk, named after `snapshotId` (the broker's id for it). */
+    request: Req({ envId: z.string(), snapshotId: z.string().regex(/^snap-[A-Za-z0-9]{6,32}$/) }),
+    response: z.object({ handle: z.string(), state: z.enum(["pending", "ready"]), size: z.number().int().nonnegative().optional() }),
+  },
+  snapshotDelete: {
+    request: Req({ handle: z.string() }),
+    response: z.object({ state: z.literal("deleted") }),
+  },
+  snapshotRestore: {
+    /** Replace a paused environment's disk with the snapshot's; the broker resumes it after. */
+    request: Req({ envId: z.string(), handle: z.string() }),
+    response: z.object({ state: State }),
   },
   zoneCreate: {
     request: Req({
@@ -429,6 +464,13 @@ export const Verbs = {
 export const CORE_VERBS = ["capabilities", "create", "resume", "pause", "delete", "status", "connect", "list"] as const;
 export const ZONE_VERBS = ["zoneCreate", "zoneResize", "zoneDelete", "zoneStatus", "zoneCredentials", "zoneDeploy", "zoneApps", "zoneRemoveApp", "zoneLogs"] as const;
 export type ZoneVerb = (typeof ZONE_VERBS)[number];
+/**
+ * Optional verbs for disk snapshots and fork: a provider that advertises `capabilities.snapshots` or
+ * `capabilities.fork` implements `probe`, and the snapshot verbs with `snapshots.disk`.
+ */
+export const SNAPSHOT_VERBS = ["probe", "snapshotCreate", "snapshotDelete", "snapshotRestore"] as const;
+export type SnapshotVerb = (typeof SNAPSHOT_VERBS)[number];
+export type OptionalVerb = ZoneVerb | SnapshotVerb;
 
 export type Verb = keyof typeof Verbs;
 export const VERBS = Object.keys(Verbs) as Verb[];

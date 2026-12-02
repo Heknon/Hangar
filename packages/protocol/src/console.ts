@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ProbeResult } from "./fork.ts";
 import { PlacementCapabilities, UnmetField } from "./placement.ts";
 
 /**
@@ -98,6 +99,8 @@ export const ProviderView = ProviderSettings.extend({
   updatedAt: z.string().optional(),
   environments: z.number().int().default(0),
   lastTest: z.lazy(() => ProviderTestResult).optional(),
+  /** What its probe found, per scope checked, newest first (next.md section 6). */
+  probes: z.array(ProbeResult).optional(),
   /** Where it can run environments (regions, architectures), when it answered quickly enough to say. */
   placement: PlacementCapabilities.optional(),
 });
@@ -109,6 +112,8 @@ export const ProviderTestResult = z.object({
   testedAt: z.string(),
   /** A failed `warning` check does not fail the test: it only limits diagnostics. */
   checks: z.array(z.object({ name: z.string(), ok: z.boolean(), message: z.string(), warning: z.boolean().optional() })),
+  /** What works with these credentials: snapshots and fork methods, each with the provider's reason when not. */
+  probe: z.lazy(() => ProbeResult).optional(),
 });
 export type ProviderTestResult = z.infer<typeof ProviderTestResult>;
 
