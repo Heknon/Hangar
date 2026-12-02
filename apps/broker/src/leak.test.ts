@@ -587,7 +587,10 @@ async function previews(envId: string): Promise<void> {
       res.end(`${NAMES.previewAnswer} ${req.url} ${body} ${displayName}`);
     });
   });
-  new WebSocketServer({ server: previewApp }).on("connection", (socket) => socket.on("message", (data) => socket.send(`${NAMES.previewAnswer} ${String(data)}`)));
+  const previewWs = new WebSocketServer({ server: previewApp });
+  previewWs.on("connection", (socket) => socket.on("message", (data) => socket.send(`${NAMES.previewAnswer} ${String(data)}`)));
+  // An app that answers an upgrade with a cookie for every preview, the gateway's cookie name and its verdict header.
+  previewWs.on("headers", (headers) => headers.push(`Set-Cookie: ${NAMES.previewCookie}=${email}; Domain=${PREVIEW_SUFFIX}`, `Set-Cookie: hangar_token=${username}`, "X-Hangar-Gateway: token-rejected"));
   await new Promise<void>((resolve) => previewApp!.listen(0, "127.0.0.1", resolve));
   previewPort = (previewApp.address() as { port: number }).port;
   previewClosedPort = await freePort();
@@ -632,6 +635,8 @@ async function previews(envId: string): Promise<void> {
   await viaHost("preview-closed", previewClosedPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": closedToken, accept: "text/html" });
   // A page on another origin posting with the visitor's cookie.
   await viaHost("preview-cross-origin", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org` }, email);
+  // The same page naming itself in X-Forwarded-Host, which the gateway never takes for the request's origin.
+  await viaHost("preview-cross-origin-xfh", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org`, "x-forwarded-host": `${NAMES.previewPath}.example.org` }, email);
   await viaHost("preview-private-query", previewPort, `/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, {}, `${NAMES.previewBody} ${email}`);
   // With host routing, a preview at the gateway's path is no route at all.
   const atPath = await fetch(`${gatewayUrl}/e/${envId}/p${previewPort}/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, { method: "POST", headers: personalHeaders, body: `${NAMES.previewBody} ${email}` });
@@ -639,6 +644,7 @@ async function previews(envId: string): Promise<void> {
   responses["preview-app-saw"] = JSON.stringify(previewAppSaw);
   responses["preview-ws"] = await new Promise<string>((resolve) => {
     const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/${NAMES.previewPath}?${query}`, { headers: { ...personalHeaders, host: `${envId}--p${previewPort}.${PREVIEW_SUFFIX}:${gatewayPort}`, "x-hangar-token": token } });
+    socket.on("upgrade", (res) => (responses["preview-ws-upgrade"] = JSON.stringify({ "set-cookie": res.headers["set-cookie"], gateway: res.headers["x-hangar-gateway"] })));
     socket.on("open", () => socket.send(`${NAMES.previewWsWord} ${email} ${ipv4}`));
     socket.on("message", (data) => (socket.close(), resolve(String(data))));
     socket.on("error", (error) => resolve(`error ${error.message}`));
@@ -748,6 +754,9 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["preview-no-token"]).toMatch(/^302 /);
     expect(responses["preview-closed"]).toMatch(/^502 .*port-unavailable/);
     expect(responses["preview-cross-origin"]).toMatch(/^403 /);
+    expect(responses["preview-cross-origin-xfh"]).toMatch(/^403 /);
+    // The upgrade's answer is filtered like any other: no verdict header, no gateway cookie, no Domain.
+    expect(JSON.parse(responses["preview-ws-upgrade"]!)).toEqual({ "set-cookie": [`${NAMES.previewCookie}=${email}`] });
     expect(responses["preview-private-query"]).toMatch(new RegExp(`^200 .*${NAMES.previewAnswer}`));
     expect(responses["preview-private-path"]).toMatch(/^404 /);
     expect(responses["preview-ws"]).toBe(`${NAMES.previewAnswer} ${NAMES.previewWsWord} ${email} ${ipv4}`);
