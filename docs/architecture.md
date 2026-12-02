@@ -1264,7 +1264,7 @@ records nothing, and the reaper clears it),
 `hangar_recovery_attempts_total` (problem, result), `hangar_reaper_actions_total`, `hangar_snapshot_size_bytes`,
 `hangar_snapshot_store_duration_seconds`, `hangar_zone_approval_wait_seconds`, `hangar_forks_total` (method,
 result), `hangar_fork_duration_seconds` (method), `hangar_capability_drift_total` (provider, with user-defined
-ones as `user`, and capability) and `hangar_audit_dropped_total`. Recovery and reaper counters count each replica's own actions; until background
+ones as `user`, and kind: the capability) and `hangar_audit_dropped_total`. Recovery and reaper counters count each replica's own actions; until background
 work takes advisory locks (phase 4), replicas acting on the same environment both count. The gateway:
 `hangar_gateway_request_duration_seconds` (kind, outcome), `hangar_gateway_websockets` and
 `hangar_gateway_proxied_bytes_total` (direction). Environments: `hangar_bootstrap_step_duration_seconds` (step,

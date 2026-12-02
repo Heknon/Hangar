@@ -26,7 +26,7 @@ export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
     snapshotDuration: metrics.histogram("hangar_snapshot_store_duration_seconds", "Time to receive and store a snapshot, by reason and result", { unit: "s", buckets: SECONDS_BUCKETS }),
     approvalWait: metrics.histogram("hangar_zone_approval_wait_seconds", "Time from a zone request needing approval until it is decided or expires", { unit: "s", buckets: SECONDS_BUCKETS }),
     auditDropped: metrics.counter("hangar_audit_dropped", "Audit entries the HTTP sink dropped because its queue was full"),
-    capabilityDrift: metrics.counter("hangar_capability_drift", "A provider answered unsupported for a capability its probe said worked, by provider (user-defined ones count as `user`) and capability"),
+    capabilityDrift: metrics.counter("hangar_capability_drift", "A provider answered unsupported for a capability its probe said worked, by provider (user-defined ones count as `user`) and capability (the `kind` label)"),
     forks: metrics.counter("hangar_forks", "Fork attempts by method (volume-clone, volume-snapshot, light) and result (ok, unsupported, or the error code)"),
     forkDuration: metrics.histogram("hangar_fork_duration_seconds", "Time for a fork's create to be accepted, by the method that made it", { unit: "s", buckets: SECONDS_BUCKETS }),
     /** Re-reads the row counts the gauges report: on a timer, never on a scrape, untraced, and never two at once. */

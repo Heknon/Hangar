@@ -1783,8 +1783,8 @@ export class Broker {
    */
   async #drifted(row: EnvRow, client: ProviderClient, capability: string, error: HangarError): Promise<void> {
     const key = probeKey(row);
-    this.metrics.capabilityDrift.add(1, { provider: row.providerScope === "shared" ? row.provider : "user", capability });
-    this.logger.warn("A provider could not use a capability its probe said worked; falling back and probing again", { env_id: row.envId, capability, error });
+    this.metrics.capabilityDrift.add(1, { provider: row.providerScope === "shared" ? row.provider : "user", kind: capability });
+    this.logger.warn("A provider could not use a capability its probe said worked; falling back and probing again", { env_id: row.envId, kind: capability, error });
     await this.probes.markUnavailable(key, {}, capability, error.message);
     const again = this.probe(key, client).catch((cause: unknown) => this.logger.warn("Probing a provider again failed; the reaper tries later", { error: cause }));
     this.#probing.add(again);

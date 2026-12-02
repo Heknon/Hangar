@@ -62,7 +62,13 @@ serveSnapshotRequests(join(paths.control, "snapshots"), async () => {
   if (shuttingDown) throw new HangarError("conflict", "the environment is stopping");
   if (!snapshotter) throw new HangarError("conflict", "the environment is not ready, or snapshots are off");
   return takeInTurn("manual");
-}, { log: (line) => logger.info(line) });
+}, {
+  report: (event, error) => {
+    if (event === "uploaded") logger.info("A requested snapshot was uploaded");
+    else if (event === "failed") logger.warn("A requested snapshot failed", { error: HangarError.wrap(error) });
+    else logger.warn("Reading snapshot requests failed", { error: HangarError.wrap(error) });
+  },
+});
 
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;

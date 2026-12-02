@@ -53,10 +53,10 @@ export async function requestSnapshot(dir: string, options: { timeoutMs: number;
 
 /**
  * Init's side: look for requests every `intervalMs` and take each with `take` (which serializes with the
- * environment's other snapshots). Answers nobody collected (the control runtime gave up) are removed after a
+ * environment's other snapshots) and say how each went through `report`. Answers nobody collected (the control runtime gave up) are removed after a
  * while. Returns a stop function.
  */
-export function serveSnapshotRequests(dir: string, take: () => Promise<{ id?: string | undefined }>, options: { intervalMs?: number; log?: (line: string) => void } = {}): () => void {
+export function serveSnapshotRequests(dir: string, take: () => Promise<{ id?: string | undefined }>, options: { intervalMs?: number; report?: (event: "uploaded" | "failed" | "unreadable", error?: unknown) => void } = {}): () => void {
   let busy = false;
   const tick = async () => {
     if (busy || !existsSync(dir)) return;
@@ -94,10 +94,10 @@ export function serveSnapshotRequests(dir: string, take: () => Promise<{ id?: st
         writeFileSync(tmp, `${JSON.stringify(answer)}\n`, { mode: 0o644 });
         renameSync(tmp, join(dir, `${id}${DONE}`));
         rmSync(taking, { force: true });
-        options.log?.("error" in answer ? "A requested snapshot failed" : "A requested snapshot was uploaded");
+        options.report?.("error" in answer ? "failed" : "uploaded", "error" in answer ? answer.error : undefined);
       }
     } catch (error) {
-      options.log?.(`Reading snapshot requests failed: ${(error as Error).message}`);
+      options.report?.("unreadable", error);
     } finally {
       busy = false;
     }

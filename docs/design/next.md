@@ -392,7 +392,7 @@ provider that hits a method it can't use returns `unsupported` with `retryable: 
 That is a new `ErrorCode`, distinct from `failed`. The broker marks that result unavailable,
 schedules a re-probe of the scope, and falls back to the next method in the same request. That
 should be rare, and it is logged and counted
-(`hangar_capability_drift_total{provider,capability}`).
+(`hangar_capability_drift_total{provider,kind}`).
 
 **The response says what happened:** `{ envId, name, method: "volume-clone" | "light" | …,
 fidelity: "disk" | "workspace", notes: [...] }`.
