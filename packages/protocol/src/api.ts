@@ -175,7 +175,7 @@ export const Snapshot = z.object({
   kind: SnapshotKind.optional(),
   /** Where it is kept: the snapshot store (`filesystem`, `s3`), or `provider` for a disk snapshot. */
   store: z.string().optional(),
-  /** A disk snapshot the provider is still taking. */
+  /** A disk snapshot the provider was still taking when it was saved; a restore or a fork from it waits for it. */
   pending: z.boolean().optional(),
 });
 export type Snapshot = z.infer<typeof Snapshot>;

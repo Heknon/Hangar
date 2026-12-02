@@ -1914,7 +1914,6 @@ export class Broker {
     return this.#verb(user, "snapshot.restore", ref, (found) => this.#leased(found.envId, async (row) => {
       if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can restore ${ref}`);
       const snapshot = await this.#snapshotOf(row, request.snapshot);
-      if (snapshot.pending) throw new HangarError("conflict", `snapshot ${request.snapshot} is still being taken; try again shortly`, { retryable: true });
       const client = await this.providers.forEnv(row);
       if (snapshot.kind === "disk") {
         if (row.pause?.archived) throw new HangarError("conflict", `${row.name} is archived and has no disk to restore onto; fork from the snapshot instead: hangar fork ${row.name} <new-name> --from ${request.snapshot}`);
@@ -2019,7 +2018,6 @@ export class Broker {
       if (await this.store.nameTaken(user.id, name)) throw new HangarError("conflict", `you already have an environment named ${name}`, { path: "name" });
       const client = await this.providers.forEnv(row);
       const from = request.snapshot ? await this.#snapshotOf(row, request.snapshot) : undefined;
-      if (from?.pending) throw new HangarError("conflict", `snapshot ${request.snapshot} is still being taken; try again shortly`, { retryable: true });
       const plan = await this.#forkPlan(row, client, from);
       const skipped: { method: ForkMethod; reason: string }[] = [...plan.skipped];
       const describe = (method: ForkMethod) => ({
