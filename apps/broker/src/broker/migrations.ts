@@ -283,6 +283,34 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 17: the version a rename is pushed into the running environment with: kept in the row so it only grows,
   // whatever any broker's clock says.
   [`alter table environments add column rename_version bigint not null default 0`],
+  // 18: an environment's exposed ports (next.md section 4), each previewed through the gateway at p<port>.
+  [
+    `create table env_ports (
+      env_id text not null references environments (env_id) on delete cascade,
+      port integer not null check (port between 1 and 65535),
+      protocol text not null default 'http' check (protocol in ('http')),
+      visibility text not null check (visibility in ('private', 'link')),
+      source text not null check (source in ('forwardPorts', 'user')),
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      primary key (env_id, port)
+    )`,
+  ],
+  // 19: share links to a port's preview; only the secret's hash is kept, and a revoked link stays until it expires.
+  [
+    `create table env_port_links (
+      id text primary key,
+      env_id text not null,
+      port integer not null,
+      secret_hash text not null unique,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      expires_at timestamptz not null,
+      revoked_at timestamptz,
+      foreign key (env_id, port) references env_ports (env_id, port) on delete cascade
+    )`,
+    `create index env_port_links_env on env_port_links (env_id, port)`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

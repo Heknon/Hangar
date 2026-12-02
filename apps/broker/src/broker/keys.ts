@@ -6,8 +6,11 @@ export interface ConnectClaims {
   user: string;
   upstream: string;
   runtime: string;
-  /** For the control runtime: what the token may open (`run` only, or `context` for the broker's rename push); absent, run, shell and tcp. */
-  control?: "run" | "context";
+  /**
+   * For the control runtime: what the token may open (`run` only, `context` for the broker's rename push, or `port`
+   * for a preview's, whose runtime is `p<port>`: a tcp channel to that port); absent, run, shell and tcp.
+   */
+  control?: "run" | "context" | "port";
 }
 
 export interface Signer {

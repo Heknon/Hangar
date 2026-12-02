@@ -9,13 +9,19 @@ import {
   HelloRequest,
   ListEnvironmentsQuery,
   PauseRequest,
+  PREVIEW_CONTROL_SCOPE,
   PROTOCOL,
+  previewPort,
+  RedeemPreviewLinkRequest,
   RenameEnvironmentRequest,
   parseRuntimeRef,
   SpecCheckRequest,
   SpecPreviewRequest,
   type ConnectResponse,
   type Endpoint,
+  type ExposedPort,
+  type PreviewLink,
+  type RedeemPreviewLinkResponse,
   type EnvironmentCredentials,
   type EnvironmentForgeToken,
   type HangarAccess,
@@ -92,12 +98,15 @@ import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRe
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
+import { notExposed, Ports } from "./ports.ts";
 import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 
 export { SHARE_LABEL };
 const TOKEN_TTL_MS = 15 * 60_000;
+/** A share link's visitors get a token this short-lived, so a revoked link stops working soon after (the gateway asks again). */
+const LINK_TOKEN_TTL_MS = 5 * 60_000;
 /** Asking the environments a list left out: how long a list waits for all of them, how many at once, and how long a failed one is not asked again. */
 const GONE_TIMEOUT_MS = 3000;
 const GONE_CONCURRENCY = 16;
@@ -121,6 +130,16 @@ const noControl = (ref: string) =>
     `${ref} has no control runtime, which hangar shell, run and ssh need: it was created before Hangar had one, or with an older bundle. To add one, recreate it: hangar pause ${ref} --level archive, then hangar resume ${ref} (it keeps its snapshot's files), or create a new environment`,
   );
 
+
+/**
+ * The spec a provider is given: forwardPorts is Hangar's (previews through the gateway, the same on every
+ * provider), so no provider publishes those ports on a host of its own.
+ */
+function forProvider<S extends object>(spec: S): S {
+  if (!("forwardPorts" in spec)) return spec;
+  const { forwardPorts: _forwardPorts, ...rest } = spec as S & { forwardPorts?: unknown };
+  return rest as S;
+}
 
 export const withControl = (runtimes: RuntimeRequest[]): RuntimeRequest[] =>
   runtimes.some((runtime) => runtime.name === CONTROL_RUNTIME) ? runtimes : [{ name: CONTROL_RUNTIME }, ...runtimes];
@@ -318,6 +337,7 @@ export class Broker {
   readonly snapshots: Snapshots;
   readonly zones: Zones;
   readonly artifactory: Artifactory;
+  readonly ports: Ports;
   /** The runtimes environments may ask for: the config's, else the bundle manifest's, else DEFAULT_RUNTIMES. */
   readonly runtimes: RuntimeInfo[];
   readonly #repoReader: RepoReader;
@@ -384,6 +404,7 @@ export class Broker {
       envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
     });
+    this.ports = new Ports({ db: store.db, policy: this.policy, now: this.#now, gatewayUrl: (envId, runtime) => this.#gatewayUrl(envId, runtime), hostRouting: !!config.gatewayHostSuffix });
     this.zones = new Zones({
       store,
       policy: this.policy,
@@ -608,6 +629,8 @@ export class Broker {
       }
 
       const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
+      // devcontainer.json's forwardPorts: exposed privately, previewed through the gateway on every provider.
+      await this.ports.exposeForwarded(row.envId, user.id, spec.forwardPorts);
       if (request.repo && request.useRepoConfig === false) await this.store.setUseRepoConfig(row.envId, false);
       // Before the environment reaches its restore step, which asks for this.
       if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
@@ -754,7 +777,7 @@ export class Broker {
     const created = await provider.client.call("create", {
       requestId: sha256(`${user.id}\0${requestId}`).slice(0, 32),
       owner: user.id,
-      spec,
+      spec: forProvider(spec),
       specHash: hash,
       labels,
       runtimes: withControl(runtimes),
@@ -1083,7 +1106,7 @@ export class Broker {
       requestId: sha256(`${row.owner}\0archive:${row.envId}:${row.pause!.since}`).slice(0, 32),
       envId: row.envId,
       owner: row.owner,
-      spec: row.spec,
+      spec: forProvider(row.spec),
       specHash: row.specHash,
       labels: row.labels,
       // The same environment coming back: what it ran, control included for a row from before every row stored it.
@@ -1334,6 +1357,8 @@ export class Broker {
       await this.zones.releaseAll(row, user.id, "its environment was deleted");
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
       await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
+      // Its previews and share links go with it.
+      await this.ports.forget(envId);
       return this.#toEnvironment(row, { state: "deleted" });
     }));
   }
@@ -1346,6 +1371,9 @@ export class Broker {
     const { runtime } = parseOrThrow(ConnectRequest, body ?? {}, "connect");
     return this.#verb(user, "connect", ref, async (row) => {
       const envId = row.envId;
+      // A port's preview (`p3000`): an exposed port, reached through the control runtime's tcp channel.
+      const port = runtime ? previewPort(runtime) : undefined;
+      if (port !== undefined) return this.#previewAccess(user, ref, row, port);
       if (row.pause?.archived) throw new HangarError("conflict", `environment ${envId} is archived; resume it first`);
       if (runtime === CONTROL_RUNTIME && row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
       const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
@@ -1390,6 +1418,76 @@ export class Broker {
       await this.store.touch([row.envId], new Date(this.#now()).toISOString());
       return { envId: row.envId, ...access };
     });
+  }
+
+  /**
+   * A private preview: a gateway token for `p<port>`, whose upstream is the control runtime and whose scope lets it
+   * open a tcp channel to that port only. The port must be exposed; the caller may connect to the environment.
+   */
+  async #previewAccess(user: Principal, ref: string, row: EnvRow, port: number): Promise<ConnectResponse> {
+    if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
+    if (!(await this.ports.get(row.envId, port))) throw notExposed(ref, port);
+    const runtime = `p${port}`;
+    const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
+    const token = await this.#previewToken(row, user.id, port, expiresAt);
+    await this.store.touch([row.envId], new Date(this.#now()).toISOString());
+    return { endpoints: [{ runtime, kind: "ws", url: this.#gatewayUrl(row.envId, runtime), token, expiresAt: expiresAt.toISOString() }] };
+  }
+
+  async #previewToken(row: EnvRow, sub: string, port: number, expiresAt: Date): Promise<string> {
+    const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
+    const control = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
+    if (!control) throw noControl(row.name);
+    return this.signer.sign({ envId: row.envId, user: sub, upstream: control.url, runtime: `p${port}`, control: PREVIEW_CONTROL_SCOPE }, expiresAt);
+  }
+
+  /** GET /v1/environments/{id}/ports */
+  async listPorts(user: Principal, ref: string): Promise<ExposedPort[]> {
+    return this.#verb(user, "ports.list", ref, (row) => this.ports.list(row.envId));
+  }
+
+  /** POST /v1/environments/{id}/ports */
+  async exposePort(user: Principal, ref: string, body: unknown): Promise<ExposedPort> {
+    return this.#verb(user, "ports.expose", ref, async (row) => {
+      if (row.state === "deleted") throw new HangarError("conflict", `${ref} is deleted`);
+      return this.ports.expose(row.envId, user.id, body);
+    });
+  }
+
+  /** DELETE /v1/environments/{id}/ports/{port} */
+  async closePort(user: Principal, ref: string, port: number): Promise<void> {
+    return this.#verb(user, "ports.close", ref, (row) => this.ports.close(row.envId, port));
+  }
+
+  /** POST /v1/environments/{id}/ports/{port}/links */
+  async createPortLink(user: Principal, ref: string, port: number, body: unknown): Promise<PreviewLink> {
+    return this.#verb(user, "ports.link", ref, (row) => this.ports.createLink(row.envId, user.id, port, body));
+  }
+
+  /** DELETE /v1/environments/{id}/ports/{port}/links */
+  async revokePortLinks(user: Principal, ref: string, port: number): Promise<{ revoked: number }> {
+    return this.#verb(user, "ports.revoke", ref, async (row) => {
+      if (!(await this.ports.get(row.envId, port))) throw notExposed(ref, port);
+      return { revoked: await this.ports.revokeLinks(row.envId, port) };
+    });
+  }
+
+  /**
+   * POST /v1/internal/preview-links (the gateway): a share link's secret, for a short-lived token to its preview.
+   * The visitor never holds the token: the gateway keeps it and asks again before it runs out, so a revoked link
+   * or a closed port stops answering within the gateway's cache lifetime. Refused alike whatever is wrong with the
+   * link, so a secret cannot be probed for which part failed.
+   */
+  async redeemPreviewLink(body: unknown): Promise<RedeemPreviewLinkResponse> {
+    const request = parseOrThrow(RedeemPreviewLinkRequest, body, "request");
+    addSecrets([request.link]);
+    const link = await this.ports.redeem(request.envId, request.port, request.link);
+    const row = link && (await this.store.getEnv(request.envId));
+    if (!link || !row || row.state === "deleted") throw new HangarError("unauthorized", "the share link is not valid: it expired, was revoked, or is for another preview");
+    if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", "the environment is paused; its owner can resume it");
+    const tokenExpiresAt = new Date(Math.min(this.#now() + LINK_TOKEN_TTL_MS, Date.parse(link.expiresAt)));
+    const token = await this.#previewToken(row, `link:${link.id}`, request.port, tokenExpiresAt);
+    return { token, tokenExpiresAt: tokenExpiresAt.toISOString(), expiresAt: link.expiresAt };
   }
 
   /** The control runtime's gateway URL and a token for it, scoped to `scope` (`run`, or `context` for the broker's own rename push). */

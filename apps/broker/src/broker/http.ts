@@ -95,6 +95,8 @@ function secretMatches(header: string | undefined, secret: string): boolean {
 
 const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run)|\/(events|snapshots))?$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
+/** An environment's exposed ports, one port, and its share links. */
+const PORT_ROUTE = /^\/v1\/environments\/([^/:]+)\/ports(?:\/([0-9]{1,5})(\/links)?)?$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
 /** A zone's apps, the same for an environment's credential and for its owner. */
@@ -121,7 +123,7 @@ const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") ||
 
 /** Every path the API answers that has no variable part. */
 const STATIC_PATHS = new Set([
-  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/environment/credentials",
+  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/internal/preview-links", "/v1/environment/credentials",
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
@@ -132,6 +134,7 @@ const STATIC_PATHS = new Set([
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [ENV_ROUTE, (m) => `/v1/environments/{id}${m[2] ? `:${m[2]}` : m[3] ? `/${m[3]}` : ""}`],
   [SNAPSHOT_ROUTE, () => "/v1/snapshots/{id}"],
+  [PORT_ROUTE, (m) => `/v1/environments/{id}/ports${m[2] ? "/{port}" : ""}${m[3] ?? ""}`],
   [ENV_ZONE_ROUTE, (m) => `/v1/environment/zones${m[1] ? "/{id}" : ""}${m[2] ? `:${m[2]}` : m[3] ? `/${m[3]}` : ""}`],
   [APP_ROUTE, (m) => `/v1/${m[1] ? "environments/{id}" : "environment"}/zones/{id}/apps${m[3] ? "/{id}" : ""}${m[4] ? "/logs" : ""}`],
   [USER_ZONE_ROUTE, (m) => `/v1/environments/{id}/zones${m[2] ? "/{id}" : ""}${m[3] ? `:${m[3]}` : ""}`],
@@ -161,7 +164,7 @@ export function routeTemplate(path: string): string {
 }
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
 const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
@@ -176,7 +179,7 @@ export function pathNames(path: string): string[] {
   return segments
     // An id only where the route puts ids (after environments, snapshots, zones): a template or provider
     // named like one before that was refused is still a name.
-    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")))
+    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")) && !(segments[i - 1] === "ports" && /^[0-9]+$/.test(segment)))
     .flatMap((segment) => {
       try {
         const decoded = decodeURIComponent(segment);
@@ -231,6 +234,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const envIds = Array.isArray(body.envIds) ? body.envIds.filter((id): id is string => typeof id === "string") : [];
       await broker.recordActivity(envIds);
       return sendJson(res, 200, { ok: true });
+    }
+    if (method === "POST" && path === "/v1/internal/preview-links") {
+      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      return sendJson(res, 200, await broker.redeemPreviewLink(await readJson(req)));
     }
     if (method === "GET" && path === "/v1/environment/credentials") return sendJson(res, 200, await broker.environmentCredentials(req.headers.authorization));
     if (path === "/v1/environment/snapshot") {
@@ -419,6 +426,17 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
         return sendJson(res, 200, await broker.delete(user, envId, keepDisk));
       }
+    }
+    const portRoute = PORT_ROUTE.exec(path);
+    if (portRoute) {
+      const envId = decodeSegment(portRoute[1]!);
+      const port = portRoute[2] === undefined ? undefined : Number(portRoute[2]);
+      const links = !!portRoute[3];
+      if (port === undefined && method === "GET") return sendJson(res, 200, { items: await broker.listPorts(user, envId) });
+      if (port === undefined && method === "POST") return sendJson(res, 200, await broker.exposePort(user, envId, await readJson(req)));
+      if (port !== undefined && !links && method === "DELETE") return (await broker.closePort(user, envId, port), sendJson(res, 200, {}));
+      if (port !== undefined && links && method === "POST") return sendJson(res, 201, await broker.createPortLink(user, envId, port, await readJson(req)));
+      if (port !== undefined && links && method === "DELETE") return sendJson(res, 200, await broker.revokePortLinks(user, envId, port));
     }
     if (appRoute && appRoute[1]) {
       const env = await broker.zoneEnvForUser(user, decodeSegment(appRoute[1]));
