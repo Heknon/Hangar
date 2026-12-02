@@ -14,7 +14,7 @@ import { controlEndpoint } from "./control.ts";
  * runtime's tcp channel, and the ports an environment exposes.
  */
 
-export const previewUsage = `usage: hangar port preview [<env>] <port> [--link <time>] [--json]
+export const previewUsage = `usage: hangar port preview [<env>] <port> [--link <time> | --private] [--json]
 
 Expose a port of the environment and print its preview URL, served through
 Hangar's gateway. Only people who may connect to the environment can open it;
@@ -22,9 +22,11 @@ a browser without access is sent to sign in first.
 
   --link <time>  also make a share link that lets anyone with it in, for
                  that long: 30m, 2h or 1d (the operator's policy caps it)
+  --private      make a port that has share links private again: its links
+                 stop working
 
-Without --link, a port that had share links becomes private again and its
-links stop working. The app must listen on 127.0.0.1 or 0.0.0.0 inside.
+Without either, a port already exposed stays as it is. The app must listen
+on 127.0.0.1 or 0.0.0.0 inside.
 
 Example: hangar port preview my-app 3000
 `;
@@ -77,12 +79,14 @@ const clock = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
 
 async function preview(argv: string[], ctx: Ctx): Promise<number> {
   const client = clientFor(ctx);
-  const { values, positionals: rest } = parse(argv, { link: { type: "string" }, json: { type: "boolean" } }, previewUsage);
+  const { values, positionals: rest } = parse(argv, { link: { type: "string" }, private: { type: "boolean" }, json: { type: "boolean" } }, previewUsage);
   const { env: given, port } = envAndPort(rest, previewUsage);
   if (values.link !== undefined && !/^\d+[smhd]$/.test(values.link)) throw new UsageError(`--link takes a time like 30m, 2h or 1d, not ${values.link}`, previewUsage);
+  if (values.link !== undefined && values.private) throw new UsageError("--link and --private go one way each; give one", previewUsage);
   const env = await envArg({ ...ctx, json: values.json === true }, given, previewUsage, environments(client));
-  const visibility = values.link === undefined ? "private" : "link";
-  const exposed = await client.json(ExposedPort, "POST", portsPath(env), { body: { port, protocol: "http", visibility } });
+  // Neither flag: a port already exposed keeps its visibility (and its links); a new one is private.
+  const visibility = values.link !== undefined ? "link" : values.private ? "private" : undefined;
+  const exposed = await client.json(ExposedPort, "POST", portsPath(env), { body: { port, protocol: "http", ...(visibility ? { visibility } : {}) } });
   const link = values.link === undefined ? undefined : await client.json(PreviewLink, "POST", `${portsPath(env)}/${port}/links`, { body: { expiresIn: values.link } });
   if (values.json) {
     ctx.out(json({ ...exposed, ...(link ? { link } : {}) }));
@@ -91,7 +95,7 @@ async function preview(argv: string[], ctx: Ctx): Promise<number> {
   if (link) {
     ctx.out(`Share link to port ${port} of ${env}, for ${inWords(values.link!)} (until ${clock(link.expiresAt)}):\n${link.url}\n`);
     ctx.out("Anyone with the link can open the preview until then. It is shown only once.\n");
-    ctx.out(next(`hangar port preview ${env} ${port} makes it private again and revokes the link`));
+    ctx.out(next(`hangar port preview ${env} ${port} --private makes it private again and revokes the link`));
     return 0;
   }
   ctx.out(`Preview of port ${port} of ${env}, for people who may connect to it:\n${exposed.url}\n`);

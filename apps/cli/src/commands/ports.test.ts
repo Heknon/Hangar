@@ -153,6 +153,15 @@ describe("hangar port preview, list and close", () => {
     expect((await hangar(["port", "preview", envName, String(appPort), "--link", "soon"])).code).toBe(2);
   });
 
+  it("makes a port private with --private, and takes --link or --private, not both", async () => {
+    const result = await hangar(["port", "preview", envName, String(appPort), "--private", "--json"]);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({ port: appPort, visibility: "private" });
+    const both = await hangar(["port", "preview", envName, String(appPort), "--private", "--link", "1h"]);
+    expect(both.code).toBe(2);
+    expect(both.err).toContain("--link and --private");
+  });
+
   it("lists the exposed ports, and says what to do when there are none", async () => {
     const listed = await hangar(["port", "list", envName]);
     expect(listed.code).toBe(0);

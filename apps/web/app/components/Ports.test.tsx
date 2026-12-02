@@ -16,7 +16,7 @@ mock.module("../lib/api.ts", () => ({
     ...realApi.api,
     ports: {
       list: async () => listed,
-      expose: async (_env: string, n: number, visibility = "private") => (calls.push(`expose ${n} ${visibility}`), port(n, { visibility: visibility as "private" })),
+      expose: async (_env: string, n: number, visibility?: string) => (calls.push(`expose ${n} ${visibility ?? "as-is"}`), port(n, { visibility: (visibility ?? "private") as "private" })),
       close: async (_env: string, n: number) => calls.push(`close ${n}`),
       link: async (_env: string, n: number, expiresIn: string): Promise<PreviewLink> => (calls.push(`link ${n} ${expiresIn}`), { id: "lnk-1", port: n, createdAt: "2026-12-01T10:00:00Z", expiresAt: "2099-01-01T00:00:00Z", url: `https://env-1--p${n}.envs.test/?hangar_link=hgl_secret` }),
       revokeLinks: async () => ({ revoked: 1 }),
@@ -61,7 +61,8 @@ describe("the Ports section", () => {
       expect(calls).toEqual([]);
       await act(async () => (set.call(input, "3000"), input.dispatchEvent(new Event("input", { bubbles: true }))));
       await click(host.querySelector("button[type=submit]"));
-      expect(calls).toEqual(["expose 3000 private"]);
+      // No visibility: a port already shared by link stays so.
+      expect(calls).toEqual(["expose 3000 as-is"]);
     } finally {
       done();
     }

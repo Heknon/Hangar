@@ -105,6 +105,21 @@ describe("a private preview's token", () => {
 });
 
 describe("share links", () => {
+  it("live on when their port is exposed again without a visibility, and stop when it is made private", async () => {
+    const envId = await create();
+    await alice()("POST", `/v1/environments/${envId}/ports`, { port: 3000, visibility: "link" });
+    const link = (await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/3000/links`, {})).body;
+    const secret = new URL(link.url).searchParams.get("hangar_link");
+    const again = await alice()<ExposedPort>("POST", `/v1/environments/${envId}/ports`, { port: 3000 });
+    expect([again.status, again.body.visibility, again.body.links.length]).toEqual([200, "link", 1]);
+    expect((await redeem({ envId, port: 3000, link: secret })).status).toBe(200);
+    // A new port without one is private.
+    expect((await alice()<ExposedPort>("POST", `/v1/environments/${envId}/ports`, { port: 3001 })).body.visibility).toBe("private");
+    const madePrivate = await alice()<ExposedPort>("POST", `/v1/environments/${envId}/ports`, { port: 3000, visibility: "private" });
+    expect([madePrivate.body.visibility, madePrivate.body.links.length]).toEqual(["private", 0]);
+    expect((await redeem({ envId, port: 3000, link: secret })).status).toBe(401);
+  });
+
   it("are made for a port open to links, last 1h by default and as asked up to policy's cap, and are listed without their secret", async () => {
     const envId = await create();
     await alice()("POST", `/v1/environments/${envId}/ports`, { port: 3000 });

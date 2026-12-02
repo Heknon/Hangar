@@ -79,15 +79,17 @@ export class Ports {
     return rows[0] && this.#view(rows[0], await this.#liveLinks(envId, port));
   }
 
-  /** Expose a port, or change an exposed one's visibility; back to `private` revokes its links. */
+  /**
+   * Expose a port (private unless asked otherwise), or change an exposed one's visibility when one is given;
+   * back to `private` revokes its links. Exposing an exposed port without a visibility changes nothing.
+   */
   async expose(envId: string, user: string, body: unknown, source: "forwardPorts" | "user" = "user"): Promise<ExposedPort> {
-    const parsed = parseOrThrow(ExposePortRequest, body, "request");
-    const request = { ...parsed, visibility: parsed.visibility ?? "private" };
+    const request = parseOrThrow(ExposePortRequest, body, "request");
     if (request.visibility === "link") this.#linksAllowed();
     await this.#db.query(
       `insert into env_ports (env_id, port, protocol, visibility, source, created_by, created_at) values ($1, $2, $3, $4, $5, $6, $7)
-       on conflict (env_id, port) do update set visibility = excluded.visibility`,
-      [envId, request.port, request.protocol, request.visibility, source, user, new Date(this.#now()).toISOString()],
+       on conflict (env_id, port) do ${request.visibility === undefined ? "nothing" : "update set visibility = excluded.visibility"}`,
+      [envId, request.port, request.protocol, request.visibility ?? "private", source, user, new Date(this.#now()).toISOString()],
     );
     if (request.visibility === "private") await this.revokeLinks(envId, request.port);
     return (await this.get(envId, request.port))!;

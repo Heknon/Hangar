@@ -132,7 +132,7 @@ environment are listed only there.
 
 | Command | Does |
 | --- | --- |
-| `hangar port preview <env> <port> [--link 1h]` | a preview URL; `--link` makes a share link that expires |
+| `hangar port preview <env> <port> [--link 1h \| --private]` | a preview URL; `--link` makes a share link that expires, `--private` revokes them |
 | `hangar port forward <env> <port> [--local-port N]` | tunnel to `localhost`, nothing public |
 | `hangar port list <env>` / `hangar port close <env> <port>` | |
 

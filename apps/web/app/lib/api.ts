@@ -256,8 +256,9 @@ export function createClient(options: ClientOptions = {}) {
     },
     ports: {
       list: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/ports`, { schema: PortList }).then((r) => r.items),
-      expose: (envId: string, port: number, visibility: PortVisibility = "private") =>
-        call("POST", `/v1/environments/${seg(envId)}/ports`, { body: { port, protocol: "http", visibility }, schema: ExposedPort }),
+      /** Without a visibility, a port already exposed keeps its own (and its links); a new one is private. */
+      expose: (envId: string, port: number, visibility?: PortVisibility) =>
+        call("POST", `/v1/environments/${seg(envId)}/ports`, { body: { port, protocol: "http", ...(visibility ? { visibility } : {}) }, schema: ExposedPort }),
       close: (envId: string, port: number) => call("DELETE", `/v1/environments/${seg(envId)}/ports/${port}`),
       link: (envId: string, port: number, expiresIn: string) => call("POST", `/v1/environments/${seg(envId)}/ports/${port}/links`, { body: { expiresIn }, schema: PreviewLink }),
       revokeLinks: (envId: string, port: number) => call("DELETE", `/v1/environments/${seg(envId)}/ports/${port}/links`, { schema: z.object({ revoked: z.number() }) }),
