@@ -35,10 +35,13 @@ export const ForkCapabilities = z.object({ methods: z.array(DiskMethod).default(
 export const ProbeScope = z.record(z.string().max(64), z.string().max(253));
 export type ProbeScope = z.infer<typeof ProbeScope>;
 
-/** One capability's answer for one scope. `reason` is the provider's own words, shown verbatim. */
+/** One capability's answer for one scope. `reason` is the provider's own words, shown verbatim (a long one cut at 500 characters). */
 export const ProbeCheck = z.looseObject({
   available: z.boolean(),
-  reason: z.string().max(500).optional(),
+  reason: z
+    .string()
+    .transform((reason) => (reason.length > 500 ? `${reason.slice(0, 499)}…` : reason))
+    .optional(),
 });
 export type ProbeCheck = z.infer<typeof ProbeCheck>;
 
