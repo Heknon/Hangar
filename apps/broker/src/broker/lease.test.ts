@@ -22,7 +22,8 @@ afterEach(async () => {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function setup() {
+/** `leaseWaitMs`: these tests see a held lease refuse at once, but for the one about waiting. */
+async function setup(leaseWaitMs = 0) {
   let now = Date.parse("2026-11-01T10:00:00Z");
   const memory = memoryProvider({ readyAfterMs: 0, now: () => now });
   const provider = spyClient(inProcessClient(memory));
@@ -56,7 +57,7 @@ async function setup() {
     return { release, arrived };
   };
   const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" } });
-  const broker = await startBroker(testConfig(tempDir()), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now, leaseMs: LEASE_MS });
+  const broker = await startBroker(testConfig(tempDir()), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now, leaseMs: LEASE_MS, leaseWaitMs });
   running.push(broker);
   const alice = api(broker.url, TOKENS.alice);
   const create = async (body: Record<string, unknown> = {}) => (await alice<Environment>("POST", "/v1/environments", { template: "default", ...body })).body;
@@ -144,6 +145,20 @@ describe("the lifecycle lease", () => {
     slow.release();
     expect(await recovering).toEqual([env.envId]);
     expect(t.calls("resume", env.envId)).toHaveLength(1);
+  });
+
+  it("lets a user's change wait out a short look by recovery instead of refusing it", async () => {
+    const t = await setup(3000);
+    const env = await t.create();
+    // Recovery looks at every running environment, under its lease, for as long as its provider's status takes.
+    const look = t.hold("status");
+    const recovering = t.broker.recover();
+    await look.arrived;
+    const deleting = t.alice<{ error?: { code: string } }>("DELETE", `/v1/environments/${env.envId}`);
+    await wait(150);
+    look.release();
+    expect(await recovering).toEqual([]);
+    expect((await deleting).status).toBe(200);
   });
 
   it("makes every other lifecycle change wait while one runs, in each order", async () => {
