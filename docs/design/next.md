@@ -252,6 +252,13 @@ for the idle reaper. A long `run` also touches the busy-signal file.
 - `hangar port forward <env> 5432 --local-port 15432` opens a local listener and tunnels each connection over the
   control runtime's `tcp` channel. Nothing is exposed publicly.
 
+Built in phase 2e as above (docs/architecture.md, "Ports and previews"), with these decisions: a preview is the
+control runtime's `tcp` channel (its token is scoped to its port), so it needs no provider change; a browser
+without a token on a private preview is sent to the console's `/open/<envId>/p<port>`; share links need
+`gatewayHostSuffix` (a path shares the gateway's origin); a link's secret is redeemed by the gateway, which keeps
+the token, so revoking takes at most 30 s; policy is `ports.links` and `ports.linkMaxTtl` (24h); `forwardPorts` is
+met by the broker on every provider and no longer reaches providers.
+
 ## 5. Pause and resume
 
 **Pause** is the user-facing verb for "stop paying for this, but keep it". Each provider offers some
@@ -1197,7 +1204,10 @@ Found in review, not blocking, each owned by the phase named:
 - Bundle (from phase B): the components (Node, Python, uv, the agents, T3 Code, gh, glab) are
   linux-x64 builds, so an arm64 environment gets Hangar's program alone; the arm64 bundle image has
   been built and inspected but not run on arm64 hardware. musl images (Alpine) are not supported.
-- Phase 2b (from 2c): `shell`, `run`, `ssh`, `logs` and the `port` verbs are `planned(...)` lines in
+- Phase 2e: one tcp channel (a WebSocket to the control runtime) per preview request; a page of many small
+  files pays a handshake each. Pooling channels per token would cut it. Sharing roles (phase 4) should decide
+  who may expose ports and make share links (today anyone who may connect).
+- Phase 2b (from 2c): `shell`, `run`, `ssh` and `logs` (the `port` verbs came in 2e) are `planned(...)` lines in
   `apps/cli/src/commands/planned.ts`; each is replaced by its command in place, and `new`, `resume` and
   `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
