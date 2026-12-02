@@ -3,7 +3,7 @@ import { EnvironmentName, Policy, ProviderInput, TemplateInput, type Environment
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { api, readAudit, readEvents, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { api, readAudit, readEvents, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, shareEnv } from "../testkit.ts";
 import { generatedName } from "./names.ts";
 
 let running: RunningBroker[] = [];
@@ -64,7 +64,9 @@ describe("environment names", () => {
 
   it("address every {id} route: an envId, then the caller's name, then owner/name when shared", async () => {
     const t = await setup();
-    const env = await t.create({ name: "my-app", labels: { "hangar.dev/share-with": "bob" } });
+    const env = await t.create({ name: "my-app" });
+    // Admin: bob pauses it below.
+    await shareEnv(t.broker.store, env.envId, ["bob"], "admin");
     const other = await t.create({ name: "secret-app" });
 
     expect((await t.alice<Environment>("GET", path("my-app"))).body.envId).toBe(env.envId);
@@ -94,7 +96,8 @@ describe("environment names", () => {
 
   it("rename keeps the envId, so share links and connections keep working; only the owner renames", async () => {
     const t = await setup();
-    const env = await t.create({ name: "my-app", labels: { "hangar.dev/share-with": "bob" } });
+    const env = await t.create({ name: "my-app" });
+    await shareEnv(t.broker.store, env.envId, ["bob"]);
     await t.create({ name: "taken" });
     const renamed = await t.alice<Environment>("PATCH", path("my-app"), { name: "new-app" });
     expect([renamed.status, renamed.body.envId, renamed.body.name]).toEqual([200, env.envId, "new-app"]);

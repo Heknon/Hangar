@@ -3,7 +3,7 @@ import { Policy, type Environment, type EnvironmentPage } from "@hangar/protocol
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { api, principal, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { api, principal, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, shareEnv } from "../testkit.ts";
 import { silentLogger } from "@hangar/telemetry";
 
 let running: RunningBroker[] = [];
@@ -45,7 +45,8 @@ describe("environment list", () => {
   it("is scoped to the caller: their own and those shared with them, never another user's; admins see all with all=1", async () => {
     const t = await setup();
     const mine = await t.create(alice);
-    const shared = await t.create(alice, { labels: { "hangar.dev/share-with": "carol, bob" } });
+    const shared = await t.create(alice);
+    await shareEnv(t.broker.store, shared, ["carol", "bob"]);
     const bobs = await t.create(bob);
     expect(t.ids(await t.broker.list(bob))).toEqual([bobs, shared]);
     expect(t.ids(await t.broker.list(bob, { all: "1" }))).toEqual([bobs, shared]);
@@ -118,7 +119,8 @@ describe("recently deleted", () => {
     const t = await setup();
     const byUser = await t.create(alice);
     const byTtl = await t.create(alice, { spec: { customizations: { hangar: { lifecycle: { idleTimeout: "1h", ttl: "1d" } } } } });
-    const shared = await t.create(alice, { labels: { "hangar.dev/share-with": "bob" } });
+    const shared = await t.create(alice);
+    await shareEnv(t.broker.store, shared, ["bob"]);
     await t.broker.delete(alice, byUser);
     // Distinct deletion times: equal ones would order by the random envId.
     t.clock.now += 1000;

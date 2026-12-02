@@ -250,6 +250,12 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
       expect(health.status).toBe(200);
       const page = await fetch(`${base}?folder=/workspace`, { headers: { "x-hangar-token": token } });
       expect([page.status, (await page.text()).includes("vscode")]).toEqual([200, true]);
+      // Why a share cannot leave out the control runtime and keep the account (next.md section 17): code-server
+      // (like T3 Code and the agents) runs as the environment's user too, and its terminal is a shell as that user.
+      const container = `${PREFIX}-${code.envId}`;
+      const dev = spawnSync("docker", ["exec", container, "id", "-u", "dev"], { encoding: "utf8" }).stdout.trim();
+      const uids = spawnSync("docker", ["exec", container, "sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "code-se", "rver"], { encoding: "utf8" }).stdout.trim();
+      expect(uids).toBe(dev);
       expect(hangar("delete", "e2e-code", "--yes").code).toBe(0);
     } else console.warn("this bundle has no code-server (build it with --code-server): the code-server part is not run");
   }, 10 * 60_000);

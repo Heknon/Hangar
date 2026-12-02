@@ -196,6 +196,11 @@ export async function testBroker(options: StartBrokerOptions & { config?: Record
   return { ...running, dataDir, as: (token) => api(running.url, token) };
 }
 
+/** Shares an environment straight in the store (tests): `role` for each user, granted by its owner. */
+export async function shareEnv(store: { putShare(row: { envId: string; kind: "user" | "org"; subject: string; role: "viewer" | "user" | "admin"; grantedBy: string }): Promise<void> }, envId: string, users: string[], role: "viewer" | "user" | "admin" = "user"): Promise<void> {
+  for (const subject of users) await store.putShare({ envId, kind: "user", subject, role, grantedBy: "test" });
+}
+
 /** Starts `mirror.gcr.io/library/postgres:16` as container `name` and returns its URL once it accepts connections. Remove it with `docker rm -f name`. */
 export async function startPostgresContainer(name: string): Promise<string> {
   const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });

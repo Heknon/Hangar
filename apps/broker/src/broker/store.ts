@@ -7,13 +7,7 @@ import type { SecretBox } from "./secretbox.ts";
 
 export type ProviderScope = "shared" | "user";
 
-export const SHARE_LABEL = "hangar.dev/share-with";
 export const ACTIVE_STATES: readonly State[] = ["pending", "provisioning", "bootstrapping", "ready"];
-
-/** The users an environment is shared with, from its `hangar.dev/share-with` label. */
-export const shareWith = (labels: Record<string, string>): string[] => [
-  ...new Set((labels[SHARE_LABEL] ?? "").split(",").map((name) => name.trim()).filter(Boolean)),
-];
 
 export type DeletedReason = "user" | "ttl" | "gone";
 
@@ -104,6 +98,8 @@ export type ZoneRequestRow = Omit<ZoneApproval, "size" | "until" | "decidedBy" |
 /** One page of `GET /v1/environments`. `viewer` undefined lists everyone's (admins). */
 export interface EnvListFilter {
   viewer: string | undefined;
+  /** `own`: the viewer's; `shared`: shared with the viewer; `any`: both. Deleted ones are only ever the owner's. */
+  scope?: "own" | "shared" | "any";
   deleted: boolean;
   /** With `deleted`: only deletions at or after this time. */
   deletedSince?: string | undefined;
@@ -172,6 +168,24 @@ export interface UserRow {
 }
 
 export type UserSource = "ldap" | "oidc" | "static" | "password";
+
+export interface ShareRow {
+  envId: string;
+  kind: "user" | "org";
+  subject: string;
+  role: "viewer" | "user" | "admin";
+  grantedBy: string;
+  createdAt: string;
+}
+
+const shareFrom = (r: Record<string, unknown>): ShareRow => ({
+  envId: String(r.env_id),
+  kind: r.kind as ShareRow["kind"],
+  subject: String(r.subject),
+  role: r.role as ShareRow["role"],
+  grantedBy: String(r.granted_by),
+  createdAt: (r.created_at instanceof Date ? r.created_at : new Date(String(r.created_at))).toISOString(),
+});
 
 export interface InviteRow {
   userId: string;
@@ -498,9 +512,9 @@ export class Store {
   async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery" | "generation">): Promise<void> {
     await this.db.query(
       `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at,
-         idle_timeout, ttl, share_with, idle_seconds, ttl_seconds, idle_at, ttl_at, name)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::integer, $19::integer,
-         $14::timestamptz + make_interval(secs => $18::integer), $14::timestamptz + make_interval(secs => $19::integer), $20) on conflict do nothing`,
+         idle_timeout, ttl, idle_seconds, ttl_seconds, idle_at, ttl_at, name)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::integer, $18::integer,
+         $14::timestamptz + make_interval(secs => $17::integer), $14::timestamptz + make_interval(secs => $18::integer), $19) on conflict do nothing`,
       [
         row.envId,
         row.providerScope,
@@ -518,7 +532,6 @@ export class Store {
         row.lastActiveAt,
         row.idleTimeout ?? null,
         row.ttl ?? null,
-        shareWith(row.labels),
         seconds(row.idleTimeout),
         seconds(row.ttl),
         row.name,
@@ -586,7 +599,9 @@ export class Store {
     if (filter.viewer !== undefined) {
       // Shared environments are someone else's; only their owner sees them once deleted.
       const viewer = p(filter.viewer);
-      where.push(filter.deleted ? `owner = ${viewer}` : `(owner = ${viewer} or share_with @> array[${viewer}]::text[])`);
+      const shared = `env_id in (select env_id from shares where kind = 'user' and subject = ${viewer})`;
+      const scope = filter.deleted ? "own" : (filter.scope ?? "any");
+      where.push(scope === "own" ? `owner = ${viewer}` : scope === "shared" ? `owner <> ${viewer} and ${shared}` : `(owner = ${viewer} or ${shared})`);
     }
     if (filter.states.length) {
       // Recovery that gave up shows as failed whatever the last observed state.
@@ -725,7 +740,9 @@ export class Store {
   async pruneDeleted(before: string): Promise<number> {
     return (
       await this.db.query(
-        "delete from environments e where state = 'deleted' and deleted_at < $1 and not exists (select 1 from snapshots s where s.env_id = e.env_id) returning env_id",
+        `with gone as (delete from environments e where state = 'deleted' and deleted_at < $1 and not exists (select 1 from snapshots s where s.env_id = e.env_id) returning env_id),
+           unshared as (delete from shares where env_id in (select env_id from gone))
+         select env_id from gone`,
         [before],
       )
     ).rows.length;
@@ -1013,6 +1030,42 @@ export class Store {
 
   async pruneLoginFailures(since: string): Promise<void> {
     await this.db.query("delete from login_failures where since <= $1", [since]);
+  }
+
+  // Shares
+
+  async listShares(envId: string): Promise<ShareRow[]> {
+    return (await this.db.query("select * from shares where env_id = $1 order by created_at, kind, subject", [envId])).rows.map(shareFrom);
+  }
+
+  /** A share with `kind`/`subject` at `role`; sharing again changes the role. */
+  async putShare(row: Omit<ShareRow, "createdAt">): Promise<void> {
+    await this.db.query(
+      `insert into shares (env_id, kind, subject, role, granted_by) values ($1, $2, $3, $4, $5)
+       on conflict (env_id, kind, subject) do update set role = excluded.role, granted_by = excluded.granted_by`,
+      [row.envId, row.kind, row.subject, row.role, row.grantedBy],
+    );
+  }
+
+  async deleteShare(envId: string, kind: ShareRow["kind"], subject: string): Promise<boolean> {
+    return (await this.db.query("delete from shares where env_id = $1 and kind = $2 and subject = $3 returning env_id", [envId, kind, subject])).rows.length > 0;
+  }
+
+  /** The roles shares give `user` (directly, or through the orgs named) on each of these environments. */
+  async shareRoles(envIds: readonly string[], user: string, orgs: readonly string[] = []): Promise<Map<string, ShareRow["role"][]>> {
+    if (!envIds.length) return new Map();
+    const { rows } = await this.db.query(
+      "select env_id, role from shares where env_id = any($1::text[]) and ((kind = 'user' and subject = $2) or (kind = 'org' and subject = any($3::text[])))",
+      [[...envIds], user, [...orgs]],
+    );
+    const out = new Map<string, ShareRow["role"][]>();
+    for (const r of rows) out.set(String(r.env_id), [...(out.get(String(r.env_id)) ?? []), r.role as ShareRow["role"]]);
+    return out;
+  }
+
+  /** A user row for someone who authenticates without one (a static token), so they can be shared with. */
+  async ensureUser(user: UserRow & { source: UserSource }): Promise<void> {
+    await this.db.query("insert into users (id, name, email, admin, source) values ($1, $2, $3, $4, $5) on conflict do nothing", [user.id, user.name ?? null, user.email ?? null, user.admin, user.source]);
   }
 
   async touchApiToken(id: string, at: string): Promise<void> {

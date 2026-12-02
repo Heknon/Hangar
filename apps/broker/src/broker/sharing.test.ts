@@ -1,0 +1,117 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { Policy, type Environment, type ShareList } from "@hangar/protocol";
+import { inProcessClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { startBroker, type RunningBroker } from "../server.ts";
+import { api, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+
+const CAROL = "carol-token-0123456789a";
+let running: RunningBroker[] = [];
+afterEach(async () => {
+  await Promise.all(running.map((r) => r.close()));
+  running = [];
+});
+
+async function setup(policyExtra: Record<string, unknown> = {}) {
+  const dataDir = tempDir();
+  const policy = Policy.parse({ ...testPolicy({ running: 10, total: 20 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" }, ...policyExtra });
+  const config = testConfig(dataDir, { auth: { tokens: { [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "bob" }, [CAROL]: { user: "carol" }, [TOKENS.root]: { user: "root", admin: true } } } });
+  const broker = await startBroker(config, { db: testDb(), providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false });
+  running.push(broker);
+  const [alice, bob, carol] = [api(broker.url, TOKENS.alice), api(broker.url, TOKENS.bob), api(broker.url, CAROL)];
+  // Everyone has signed in once, so they can be shared with.
+  for (const as of [alice, bob, carol]) await as("GET", "/v1/me");
+  const create = async (name: string) => (await alice<Environment>("POST", "/v1/environments", { template: "default", name, spec: { remoteUser: "dev" } })).body;
+  return { ...broker, dataDir, alice, bob, carol, create };
+}
+
+const env = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
+
+describe("sharing with roles", () => {
+  it("gives each role what it may do, and says what user and admin let people do", async () => {
+    const t = await setup();
+    const app = await t.create("app");
+
+    const asViewer = await t.alice<ShareList>("POST", env("app", "/shares"), { with: "bob", role: "viewer" });
+    expect(asViewer.status).toBe(200);
+    expect(asViewer.body.items).toEqual([{ with: "bob", kind: "user", role: "viewer", grantedBy: "alice", createdAt: expect.any(String) }]);
+    expect(asViewer.body.notes).toEqual(["bob can see alice/app (status, logs, cost) and open its previews; nothing runs in it as them."]);
+    // A viewer sees it, as alice/app, with its role; connects to nothing and changes nothing.
+    expect((await t.bob<Environment>("GET", env("alice/app"))).body).toMatchObject({ envId: app.envId, access: "viewer" });
+    expect((await t.bob<ShareList>("GET", env("alice/app", "/shares"))).body.items).toHaveLength(1);
+    for (const [method, suffix, body] of [["POST", ":connect", {}], ["POST", ":pause", {}], ["DELETE", "", undefined], ["POST", "/shares", { with: "carol", role: "viewer" }], ["PATCH", "", { name: "x" }]] as const) {
+      const refused = await t.bob(method, env("alice/app", suffix), body);
+      expect([refused.status, refused.body.error?.code], `${method} ${suffix}`).toEqual([403, "forbidden"]);
+    }
+    expect((await t.bob("POST", env("alice/app", ":connect"))).body.error?.message).toBe("connecting to its runtimes needs the user role, and you have viewer access to alice/app; ask its owner to share it with you at that role");
+
+    const asUser = await t.alice<ShareList>("POST", env("app", "/shares"), { with: "bob", role: "user" });
+    expect(asUser.body.notes[0]).toBe("bob can run commands in alice/app as its Linux user (dev), the same account as its owner: they can read every file and secret there, and read, write into and stop the owner's shells. Share as viewer to let them look without that.");
+    expect((await t.bob("POST", env("alice/app", ":connect"))).status).toBe(200);
+    expect((await t.bob("POST", env("alice/app", ":pause"), {})).status).toBe(403);
+
+    await t.alice("POST", env("app", "/shares"), { with: "bob", role: "admin" });
+    expect((await t.bob<Environment>("GET", env("alice/app"))).body.access).toBe("admin");
+    expect((await t.bob("POST", env("alice/app", ":pause"), {})).status).toBe(202);
+    // An admin re-shares up to user, never admin, and cannot rename.
+    expect((await t.bob("POST", env("alice/app", "/shares"), { with: "carol", role: "user" })).status).toBe(200);
+    expect((await t.bob("POST", env("alice/app", "/shares"), { with: "carol", role: "admin" })).body.error?.message).toContain("you can share it up to user");
+    expect((await t.bob("PATCH", env("alice/app"), { name: "bobs" })).body.error?.code).toBe("forbidden");
+    expect((await t.carol<Environment>("GET", env("alice/app"))).body.access).toBe("user");
+
+    // The audit names the environment even when a role refused.
+    expect(readAudit(t.dataDir).filter((e) => e.user === "bob" && e.result === "forbidden").every((e) => e.envId === app.envId)).toBe(true);
+  });
+
+  it("refuses nobody, the owner, unknown people and what policy forbids", async () => {
+    const t = await setup();
+    await t.create("app");
+    const share = (body: unknown) => t.alice("POST", env("app", "/shares"), body);
+    expect((await share({ with: "alice", role: "viewer" })).body.error).toMatchObject({ code: "invalid_spec", message: "alice owns app" });
+    expect((await share({ with: "mallory", role: "viewer" })).body.error?.message).toContain("nobody called mallory has signed in to this Hangar yet");
+    expect((await share({ with: "bob", role: "owner" })).status).toBe(400);
+    // Not shared with you reads as not found, by id or by name.
+    expect((await t.bob("GET", env("alice/app"))).status).toBe(404);
+    expect((await t.bob("POST", env("alice/app", "/shares"), { with: "bob", role: "admin" })).status).toBe(404);
+
+    const capped = await setup({ sharing: { maxRole: "user" } });
+    await capped.create("app");
+    expect((await capped.alice("POST", env("app", "/shares"), { with: "bob", role: "admin" })).body.error).toMatchObject({ code: "policy_denied", message: "policy lets environments be shared up to user (sharing.maxRole)" });
+    const off = await setup({ sharing: { enabled: false } });
+    await off.create("app");
+    expect((await off.alice("POST", env("app", "/shares"), { with: "bob", role: "viewer" })).body.error?.code).toBe("policy_denied");
+  });
+
+  it("lists the caller's own, shared, or both, with each one's role; deleted ones are the owner's alone", async () => {
+    const t = await setup();
+    const app = await t.create("app");
+    const mine = (await t.bob<Environment>("POST", "/v1/environments", { template: "default", name: "bobs" })).body;
+    await t.alice("POST", env("app", "/shares"), { with: "bob", role: "user" });
+    const ids = async (query: string) => (await t.bob<{ items: Environment[] }>("GET", `/v1/environments${query}`)).body.items.map((e) => [e.name, e.access]);
+    expect(await ids("")).toEqual([["bobs", "owner"], ["app", "user"]]);
+    expect(await ids("?scope=own")).toEqual([["bobs", "owner"]]);
+    expect(await ids("?scope=shared")).toEqual([["app", "user"]]);
+    expect(mine.name).toBe("bobs");
+
+    await t.alice("DELETE", env("app"));
+    expect(await ids("?scope=shared")).toEqual([]);
+    // Bringing it back is the owner's: a sharee's resume finds nothing.
+    expect((await t.bob("POST", env(app.envId, ":resume"), {})).status).toBe(404);
+    expect((await t.bob("GET", env(app.envId, "/snapshots"))).status).toBe(404);
+  });
+
+  it("lets the owner remove anyone, an admin those up to user, and anyone leave", async () => {
+    const t = await setup();
+    await t.create("app");
+    await t.alice("POST", env("app", "/shares"), { with: "bob", role: "admin" });
+    await t.alice("POST", env("app", "/shares"), { with: "carol", role: "admin" });
+    // An admin cannot remove another admin, nor lower them.
+    expect((await t.bob("DELETE", env("alice/app", "/shares/carol"))).body.error?.message).toBe("carol is an admin of alice/app; only its owner can remove that");
+    expect((await t.bob("POST", env("alice/app", "/shares"), { with: "carol", role: "viewer" })).body.error?.message).toBe("carol is an admin of alice/app; only its owner can change that");
+    // Anyone can leave.
+    expect((await t.carol<ShareList>("DELETE", env("alice/app", "/shares/carol"))).body.items.map((s) => s.with)).toEqual(["bob"]);
+    expect((await t.carol("GET", env("alice/app"))).status).toBe(404);
+    expect((await t.alice<ShareList>("DELETE", env("app", "/shares/bob"))).body.items).toEqual([]);
+    expect((await t.alice("DELETE", env("app", "/shares/bob"))).status).toBe(404);
+  });
+});

@@ -4,7 +4,7 @@ import type { ConnectResponse, Environment, HelloResponse, Spec, Template, VerbR
 import { cliClient, inProcessClient, type ProviderClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { api, fakeRepoReader, principal, readAudit, readEvents, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody } from "../testkit.ts";
+import { api, fakeRepoReader, principal, readAudit, readEvents, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody, shareEnv } from "../testkit.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -205,7 +205,8 @@ describe("broker over HTTP", () => {
   it("hides environments from other users unless shared, and lets admins see all", async () => {
     const t = await setup();
     const { body: env } = await t.alice<Environment>("POST", "/v1/environments", {});
-    const { body: shared } = await t.alice<Environment>("POST", "/v1/environments", { labels: { "hangar.dev/share-with": "carol, bob" } });
+    const { body: shared } = await t.alice<Environment>("POST", "/v1/environments", {});
+    await shareEnv(t.broker.store, shared.envId, ["carol", "bob"]);
 
     for (const [method, path] of [
       ["GET", `/v1/environments/${env.envId}`],

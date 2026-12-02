@@ -350,6 +350,24 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       expires_at timestamptz not null
     )`,
   ],
+  // 24: shares with roles (next.md section 17), with a user or an org, in place of the share-with label, which
+  // gave everyone it named full access. Those become `user` shares, what they could do short of deleting.
+  [
+    `create table shares (
+      env_id text not null,
+      kind text not null check (kind in ('user', 'org')),
+      subject text not null,
+      role text not null check (role in ('viewer', 'user', 'admin')),
+      granted_by text not null,
+      created_at timestamptz not null default now(),
+      primary key (env_id, kind, subject)
+    )`,
+    `create index shares_subject on shares (kind, subject)`,
+    `insert into shares (env_id, kind, subject, role, granted_by)
+       select env_id, 'user', unnest(share_with), 'user', owner from environments where share_with <> '{}' on conflict do nothing`,
+    `drop index environments_share_with`,
+    `alter table environments drop column share_with`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

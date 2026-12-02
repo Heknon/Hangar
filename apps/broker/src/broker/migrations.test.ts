@@ -44,11 +44,13 @@ describe("migrations", () => {
     await insert("env-gone", "deleted", {}, null, null);
 
     expect(await migrate(db)).toEqual(from(5));
-    const { rows } = await db.query<Record<string, unknown>>("select env_id, share_with, deleted_at, idle_seconds, ttl_seconds, idle_at, ttl_at from environments order by env_id");
-    expect(rows[0]).toMatchObject({ env_id: "env-gone", share_with: [], idle_seconds: null, idle_at: null });
+    const { rows } = await db.query<Record<string, unknown>>("select env_id, deleted_at, idle_seconds, ttl_seconds, idle_at, ttl_at from environments order by env_id");
+    expect(rows[0]).toMatchObject({ env_id: "env-gone", idle_seconds: null, idle_at: null });
     expect((rows[0]!.deleted_at as Date).toISOString()).toBe("2026-05-01T10:00:00.000Z");
     expect(rows[1]).toMatchObject({ env_id: "env-shared", idle_seconds: 5400, ttl_seconds: 604800, deleted_at: null });
-    expect([...(rows[1]!.share_with as string[])].sort()).toEqual(["bob", "carol"]);
+    // The share-with label became a column (5), then shares with roles (24): what it gave short of deleting, `user`.
+    const shares = await db.query("select env_id, kind, subject, role, granted_by from shares order by subject");
+    expect(shares.rows).toEqual(["bob", "carol"].map((subject) => ({ env_id: "env-shared", kind: "user", subject, role: "user", granted_by: "alice" })));
     expect((rows[1]!.idle_at as Date).toISOString()).toBe("2026-05-01T11:30:00.000Z");
     expect((rows[1]!.ttl_at as Date).toISOString()).toBe("2026-05-08T10:00:00.000Z");
     await pg.close();

@@ -192,7 +192,19 @@ export class Accounts {
       else this.#providers.unshift({ id: "ldap", kind: "ldap", label: "Directory (LDAP)", password: options.passwordBackend });
     }
     const verifiers: Verifier[] = [(token) => this.#session(token), (token) => this.#apiToken(token)];
-    if (auth.tokens) verifiers.push(staticTokenVerifier(auth.tokens));
+    if (auth.tokens) {
+      const verifyStatic = staticTokenVerifier(auth.tokens);
+      // A static token's user gets a row the first time it is seen, so it can be shared with and added to orgs.
+      const seen = new Set<string>();
+      verifiers.push(async (token) => {
+        const principal = await verifyStatic(token);
+        if (principal && !seen.has(principal.id)) {
+          await this.#store.ensureUser({ id: principal.id, name: principal.name, email: undefined, admin: principal.admin, source: "static" });
+          seen.add(principal.id);
+        }
+        return principal;
+      });
+    }
     for (const provider of this.#providers) if (provider.oidc?.bearerAudiences.length) verifiers.push((token) => this.#oidcBearer(provider.oidc!, token));
     this.authenticate = chainAuthenticator(verifiers);
   }

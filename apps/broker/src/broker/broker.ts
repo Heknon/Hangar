@@ -40,7 +40,7 @@ import {
   type SpecPreviewResponse,
   type State,
   type Status,
-  type WellKnown,
+  type WellKnown, ShareRequest, type AccessRole, type Share, type ShareList, type ShareRole
 } from "@hangar/protocol";
 import {
   checkPolicy,
@@ -88,7 +88,8 @@ import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
-import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRecord, type RecoveryRecord } from "./store.ts";
+import { ACTIVE_STATES, Store, type EnvRow, type PauseRecord, type RecoveryRecord, type ShareRow } from "./store.ts";
+import { highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
@@ -97,7 +98,6 @@ import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 import { Jobs } from "./jobs.ts";
 
-export { SHARE_LABEL };
 const TOKEN_TTL_MS = 15 * 60_000;
 /** Asking the environments a list left out: how long a list waits for all of them, how many at once, and how long a failed one is not asked again. */
 const GONE_TIMEOUT_MS = 3000;
@@ -851,8 +851,7 @@ export class Broker {
   async rename(user: Principal, ref: string, body: unknown): Promise<Environment> {
     const { name } = parseOrThrow(RenameEnvironmentRequest, body, "rename");
     return this.#verb(user, "rename", ref, async (row) => {
-      // The name is the owner's to choose: someone it is shared with addresses it as owner/name.
-      if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can rename ${ref}`);
+      // The name is the owner's to choose (the role check: rename needs the owner); others address it as owner/name.
       if (name !== row.name) {
         await this.store.rename(row.envId, name);
         // What the row says after the rename (another may have come between), with the version kept with it: the
@@ -893,6 +892,7 @@ export class Broker {
     const labels = Object.fromEntries(query.label.map((label) => [label.slice(0, label.indexOf("=")), label.slice(label.indexOf("=") + 1)]));
     const { rows, nextCursor } = await this.store.listEnvs({
       viewer: query.all && user.admin ? undefined : user.id,
+      scope: query.scope,
       deleted: query.deleted,
       deletedSince: new Date(this.#now() - this.config.retention.deletedDays * DAY_MS).toISOString(),
       states: query.state,
@@ -907,7 +907,10 @@ export class Broker {
     const items = query.deleted
       ? rows.map((row) => this.#toEnvironment(row, { state: "deleted" }))
       : (await this.#live(rows)).map((env) => (zones?.has(env.envId) ? { ...env, zones: zones.get(env.envId)! } : env));
-    return { items, ...(nextCursor ? { nextCursor } : {}) };
+    // What the caller may do with each: owner, or the role its shares give.
+    const shared = await this.store.shareRoles(rows.filter((row) => row.owner !== user.id).map((row) => row.envId), user.id);
+    const access = (env: Environment): AccessRole => (user.admin || env.owner === user.id ? "owner" : (highest(shared.get(env.envId) ?? []) ?? "viewer"));
+    return { items: items.map((env) => ({ ...env, access: access(env) })), ...(nextCursor ? { nextCursor } : {}) };
   }
 
   /** Each row with its provider's current status: one `list` call per provider. */
@@ -1056,7 +1059,8 @@ export class Broker {
   }
 
   async get(user: Principal, envId: string): Promise<Environment> {
-    return this.#view(await this.#access(user, envId));
+    const row = await this.#access(user, envId);
+    return { ...(await this.#view(row)), access: this.#roles.get(row)! };
   }
 
   /** Brings a paused (or failed) environment back on its provider; an archived one, from its snapshot. */
@@ -1674,6 +1678,67 @@ export class Broker {
     return (await this.snapshots.list(row.envId)).map(snapshotView);
   }
 
+  /** GET /v1/environments/{id}/shares: who it is shared with; anyone it is shared with may look. */
+  async shares(user: Principal, ref: string): Promise<ShareList> {
+    const row = await this.#access(user, ref);
+    return { items: (await this.store.listShares(row.envId)).map(shareView), notes: [] };
+  }
+
+  /**
+   * POST /v1/environments/{id}/shares: share with a user (or `org:<slug>`) at a role, or change the role.
+   * Its owner may give any role policy allows; someone it is shared with as admin, up to `user`. The answer
+   * says what the role lets them do, for clients to show as is.
+   */
+  async share(user: Principal, ref: string, body: unknown): Promise<ShareList> {
+    const request = parseOrThrow(ShareRequest, body, "share");
+    return this.#verb(user, "share", ref, async (row) => {
+      const role = this.#roles.get(row) ?? "owner";
+      requireRole(role, "share", ref);
+      const sharing = this.policy.sharing;
+      if (!sharing.enabled) throw new HangarError("policy_denied", "sharing is turned off by policy (sharing.enabled)");
+      if (!atMost(request.role, sharing.maxRole)) {
+        throw new HangarError("policy_denied", `policy lets environments be shared up to ${sharing.maxRole} (sharing.maxRole)`, { path: "role" });
+      }
+      if (role !== "owner" && request.role === "admin") throw new HangarError("forbidden", `as an admin of ${ref} you can share it up to user; its owner can make someone an admin`, { path: "role" });
+      const target = await this.#shareTarget(request.with, row);
+      if (target.kind === "user" && target.subject === row.owner) throw new HangarError("invalid_spec", `${request.with} owns ${ref}`, { path: "with" });
+      if (role !== "owner") {
+        // An admin may not lower or remove what the owner gave someone above them.
+        const current = (await this.store.listShares(row.envId)).find((s) => s.kind === target.kind && s.subject === target.subject);
+        if (current?.role === "admin") throw new HangarError("forbidden", `${request.with} is an admin of ${ref}; only its owner can change that`);
+      }
+      await this.store.putShare({ envId: row.envId, kind: target.kind, subject: target.subject, role: request.role, grantedBy: user.id });
+      const items = (await this.store.listShares(row.envId)).map(shareView);
+      return { items, notes: [shareNote(request.with, request.role, `${row.owner}/${row.name}`, row.spec.remoteUser)] };
+    });
+  }
+
+  /** DELETE /v1/environments/{id}/shares/{with}: its owner removes anyone; an admin, shares up to user; anyone, their own. */
+  async unshare(user: Principal, ref: string, subject: string): Promise<ShareList> {
+    return this.#verb(user, "unshare", ref, async (row) => {
+      const role = this.#roles.get(row) ?? "owner";
+      const target = await this.#shareTarget(subject, row, { existing: true });
+      const current = (await this.store.listShares(row.envId)).find((s) => s.kind === target.kind && s.subject === target.subject);
+      if (!current) throw new HangarError("not_found", `${ref} is not shared with ${subject}`);
+      const own = target.kind === "user" && target.subject === user.id;
+      if (!own) {
+        requireRole(role, "share", ref);
+        if (role !== "owner" && current.role === "admin") throw new HangarError("forbidden", `${subject} is an admin of ${ref}; only its owner can remove that`);
+      }
+      await this.store.deleteShare(row.envId, target.kind, target.subject);
+      return { items: (await this.store.listShares(row.envId)).map(shareView), notes: [] };
+    });
+  }
+
+  /** `alice` or `org:acme`: someone who has signed in at least once, so a typo never shares with nobody. */
+  async #shareTarget(subject: string, _row: EnvRow, options: { existing?: boolean } = {}): Promise<{ kind: "user" | "org"; subject: string }> {
+    if (subject.startsWith("org:")) throw new HangarError("invalid_spec", "sharing with an org needs orgs, which this broker does not have yet", { path: "with" });
+    if (!options.existing && !(await this.store.getUser(subject))) {
+      throw new HangarError("not_found", `nobody called ${subject} has signed in to this Hangar yet; they need to sign in once before you can share with them`, { path: "with" });
+    }
+    return { kind: "user", subject };
+  }
+
   async deleteSnapshot(user: Principal, id: string): Promise<void> {
     const snapshot = await this.snapshots.get(id);
     if (!snapshot || !(user.admin || snapshot.owner === user.id)) throw new HangarError("not_found", `snapshot ${id} not found`);
@@ -1688,6 +1753,8 @@ export class Broker {
   async resume(user: Principal, ref: string, body: unknown): Promise<Environment> {
     const row = await this.#access(user, ref, { includeDeleted: true, resume: true });
     if (row.state !== "deleted") return this.#resumePaused(user, row.envId);
+    // A deleted environment comes back as a new one of the caller's: only its owner's snapshots bring it back.
+    if (row.owner !== user.id) throw new HangarError("not_found", `environment ${ref} not found`);
     const envId = row.envId;
     const options = (body ?? {}) as { snapshot?: unknown };
     const snapshots = await this.snapshots.list(row.envId);
@@ -1748,23 +1815,23 @@ export class Broker {
 
   /** GET /v1/environments/{id}/zones: what an environment holds, for its owner (and admins). */
   async listZones(user: Principal, envId: string) {
-    return this.zones.list(await this.#access(user, envId, { includeDeleted: true }));
+    return this.zones.list(await this.#access(user, envId, { includeDeleted: true, action: "read" }));
   }
 
   /** The environment whose zone's apps the owner (or an admin) is looking at. */
-  zoneEnvForUser(user: Principal, envId: string): Promise<EnvRow> {
-    return this.#access(user, envId);
+  zoneEnvForUser(user: Principal, envId: string, write: boolean): Promise<EnvRow> {
+    return this.#access(user, envId, { action: write ? "zones" : "read" });
   }
 
   /** The owner answers a zone's checkpoint, or keeps it past the environment going idle, as its agent can. */
   async zoneAction(user: Principal, envId: string, zoneId: string, action: "extend" | "touch", body: unknown) {
-    const row = await this.#access(user, envId);
+    const row = await this.#access(user, envId, { action: "zones" });
     return action === "extend" ? this.zones.extend(row, zoneId, body) : this.zones.touch(row, zoneId, body);
   }
 
   /** DELETE /v1/environments/{id}/zones/{zoneId}: the owner releases a zone. */
   async releaseZone(user: Principal, envId: string, zoneId: string) {
-    return this.zones.release(await this.#access(user, envId), zoneId, user.id, `released by ${user.id}`);
+    return this.zones.release(await this.#access(user, envId, { action: "zones" }), zoneId, user.id, `released by ${user.id}`);
   }
 
   async zoneApprovals(user: Principal) {
@@ -2172,18 +2239,43 @@ export class Broker {
    * name, then `owner/name` (an owner's live environment, shared with the caller), then for `resume` only the
    * caller's newest deleted environment of that name that has a snapshot.
    */
-  async #access(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean } = {}): Promise<EnvRow> {
-    const visible = (row: EnvRow | undefined) => !!row && (user.admin || row.owner === user.id || sharedWith(row, user.id));
+  async #access(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean; action?: EnvAction } = {}): Promise<EnvRow> {
+    const found = await this.#find(user, ref, options);
+    const role = this.#roles.get(found)!;
+    requireRole(role, options.action ?? "read", ref);
+    return found;
+  }
+
+  /** The caller's role on each environment it may see (`#access` records it here). */
+  readonly #roles = new WeakMap<EnvRow, AccessRole>();
+
+  /**
+   * The caller's role on `row`: owner (or an operator admin), else the highest a share gives them. A deleted
+   * environment is its owner's alone: shares end with it.
+   */
+  async #roleFor(user: Principal, row: EnvRow): Promise<AccessRole | undefined> {
+    if (user.admin || row.owner === user.id) return "owner";
+    if (row.state === "deleted") return undefined;
+    return highest((await this.store.shareRoles([row.envId], user.id)).get(row.envId) ?? []);
+  }
+
+  async #find(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean }): Promise<EnvRow> {
+    const visible = async (row: EnvRow | undefined) => {
+      const role = row && (await this.#roleFor(user, row));
+      if (role) this.#roles.set(row!, role);
+      return !!role;
+    };
     const byId = await this.store.getEnv(ref);
-    if (visible(byId) && (byId!.state !== "deleted" || options.includeDeleted)) return byId!;
+    if ((byId?.state !== "deleted" || options.includeDeleted) && (await visible(byId))) return byId!;
     const slash = ref.indexOf("/");
     const [owner, name] = slash === -1 ? [user.id, ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
     const byName = await this.store.liveEnvByName(owner, name);
-    if (visible(byName)) return byName!;
+    if (await visible(byName)) return byName!;
     if (options.resume && owner === user.id) {
       const deleted = await this.store.resumableEnvByName(owner, name);
-      if (deleted) return deleted;
+      if (deleted && (await visible(deleted))) return deleted;
     }
+    // Not found and not shared with the caller read the same: an id or a name says nothing about someone else's.
     throw new HangarError("not_found", `environment ${ref} not found`);
   }
 
@@ -2329,10 +2421,14 @@ export class Broker {
     // Until it resolves, the audit names only what is shaped like an envId; a name is the caller's word.
     let envId: string | null = ref.startsWith("env-") ? ref : null;
     return this.#auditedEnv(user === "system" ? "system" : user.id, action, envId, () => hash, async () => {
-      const row = user === "system" ? await this.store.getEnv(ref) : await this.#access(user, ref);
+      const envAction = VERB_ACTIONS[action];
+      if (user !== "system" && !envAction) throw new Error(`verb ${action} has no role-checked action`);
+      const row = user === "system" ? await this.store.getEnv(ref) : await this.#find(user, ref, {});
       if (!row) throw new HangarError("not_found", `environment ${ref} not found`);
       hash = row.specHash;
       envId = row.envId;
+      // Refused for its role, the audit still names the environment it saw.
+      if (user !== "system") requireRole(this.#roles.get(row)!, envAction!, ref);
       return { result: await fn(row), envId: row.envId };
     }, {}, () => envId);
   }
@@ -2359,9 +2455,13 @@ export class Broker {
   }
 }
 
-function sharedWith(row: EnvRow, user: string): boolean {
-  return shareWith(row.labels).includes(user);
-}
+const SHARE_RANK = { viewer: 1, user: 2, admin: 3 } as const;
+const atMost = (role: ShareRole, max: ShareRole) => SHARE_RANK[role] <= SHARE_RANK[max];
+
+const shareView = (row: ShareRow): Share => ({ with: row.kind === "org" ? `org:${row.subject}` : row.subject, kind: row.kind, role: row.role, grantedBy: row.grantedBy, createdAt: row.createdAt });
+
+/** The role-checked action each verb on an environment is. */
+const VERB_ACTIONS: Record<string, EnvAction> = { rename: "rename", resume: "pause", pause: "pause", delete: "delete", connect: "connect", run: "control", share: "read", unshare: "read" };
 
 function runtimeRef(runtime: RuntimeRequest): string {
   return runtime.version ? `${runtime.name}@${runtime.version}` : runtime.name;

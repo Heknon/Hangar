@@ -106,7 +106,9 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run)|\/(events|snapshots))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run)|\/(events|snapshots|shares))?$/;
+/** One share of an environment: `/v1/environments/{id}/shares/{user or org:slug}`. */
+const SHARE_ROUTE = /^\/v1\/environments\/([^/:]+)\/shares\/([^/]+)$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
@@ -150,6 +152,7 @@ const STATIC_PATHS = new Set([
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [ENV_ROUTE, (m) => `/v1/environments/{id}${m[2] ? `:${m[2]}` : m[3] ? `/${m[3]}` : ""}`],
   [SNAPSHOT_ROUTE, () => "/v1/snapshots/{id}"],
+  [SHARE_ROUTE, () => "/v1/environments/{id}/shares/{id}"],
   [ENV_ZONE_ROUTE, (m) => `/v1/environment/zones${m[1] ? "/{id}" : ""}${m[2] ? `:${m[2]}` : m[3] ? `/${m[3]}` : ""}`],
   [APP_ROUTE, (m) => `/v1/${m[1] ? "environments/{id}" : "environment"}/zones/{id}/apps${m[3] ? "/{id}" : ""}${m[4] ? "/logs" : ""}`],
   [USER_ZONE_ROUTE, (m) => `/v1/environments/{id}/zones${m[2] ? "/{id}" : ""}${m[3] ? `:${m[3]}` : ""}`],
@@ -181,7 +184,7 @@ export function routeTemplate(path: string): string {
 }
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
 const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
@@ -506,6 +509,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const [, , action, sub] = env;
       const events = sub === "events" ? sub : undefined;
       if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
+      if (method === "GET" && sub === "shares") return sendJson(res, 200, await broker.shares(user, envId));
+      if (method === "POST" && sub === "shares") return sendJson(res, 200, await broker.share(user, envId, await readJson(req)));
       if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
       if (method === "POST" && action === "pause") return sendJson(res, 202, await broker.pause(user, envId, await readJson(req)));
       if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
@@ -519,8 +524,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         return sendJson(res, 200, await broker.delete(user, envId, keepDisk));
       }
     }
+    const share = SHARE_ROUTE.exec(path);
+    if (share && method === "DELETE") return sendJson(res, 200, await broker.unshare(user, decodeSegment(share[1]!), decodeSegment(share[2]!)));
     if (appRoute && appRoute[1]) {
-      const env = await broker.zoneEnvForUser(user, decodeSegment(appRoute[1]));
+      const env = await broker.zoneEnvForUser(user, decodeSegment(appRoute[1]), method !== "GET");
       return appRoutes(broker.zones, env, appRoute[2]!, appRoute[3], appRoute[4], user.id);
     }
     const userZone = USER_ZONE_ROUTE.exec(path);
