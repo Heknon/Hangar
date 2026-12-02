@@ -16,9 +16,25 @@ export interface SnapshotsOptions {
   /** The environment an environment credential belongs to (deleted ones included, for the last snapshot of a delete). */
   envFromToken: (authorization: string | undefined, options: { includeDeleted?: boolean }) => Promise<EnvRow>;
   audit: (actor: string, action: string, envId: string, result: string) => void;
+  /** Deletes a disk snapshot on its provider (the row's `handle`); a light one is only an archive in the store. */
+  deleteDisk?: (row: SnapshotRow) => Promise<void>;
 }
 
-export const snapshotView = (row: SnapshotRow): Snapshot => ({ id: row.id, envId: row.envId, owner: row.owner, createdAt: row.createdAt, size: row.size, reason: row.reason });
+export const snapshotView = (row: SnapshotRow): Snapshot => ({
+  id: row.id,
+  envId: row.envId,
+  owner: row.owner,
+  createdAt: row.createdAt,
+  size: row.size,
+  reason: row.reason,
+  ...(row.name ? { name: row.name } : {}),
+  kind: row.kind ?? "light",
+  ...(row.kind === "disk" ? { store: "provider" } : row.store ? { store: row.store } : {}),
+  ...(row.pending ? { pending: true } : {}),
+});
+
+/** A new snapshot id: never shaped like a name (names cannot start with `snap-`). */
+export const newSnapshotId = () => `snap-${randomBytes(9).toString("base64url").replace(/[-_]/g, "x")}`;
 
 /**
  * Snapshots of environments' state, taken by the bundle inside each environment and uploaded with its
@@ -54,6 +70,10 @@ export class Snapshots {
     return parseSize(this.#o.policy.snapshots.maxSize) + GZIP_SLACK;
   }
 
+  mustBeEnabled(): void {
+    this.#mustBeEnabled();
+  }
+
   #mustBeEnabled(): void {
     if (!this.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)");
   }
@@ -67,16 +87,51 @@ export class Snapshots {
     if (!SNAPSHOT_REASONS.has(reason)) throw new HangarError("invalid_spec", "the snapshot reason must be pause, periodic or manual");
     if (body.length === 0) throw new HangarError("invalid_spec", "the snapshot is empty");
     if (body.length > this.maxBytes) throw new HangarError("quota_exceeded", `the snapshot is larger than ${this.#o.policy.snapshots.maxSize} (policy snapshots.maxSize)`);
-    const id = `snap-${randomBytes(9).toString("base64url").replace(/[-_]/g, "x")}`;
+    const id = newSnapshotId();
     const key = `${sha256(env.owner).slice(0, 16)}/${env.envId}/${id}.tar.gz`;
     await this.#o.objects.put(key, body);
-    const row: SnapshotRow = { id, envId: env.envId, owner: env.owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString() };
+    const row: SnapshotRow = { id, envId: env.envId, owner: env.owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), store: this.kind };
     await this.#o.store.insertSnapshot(row);
     this.#o.audit(`env:${env.envId}`, `snapshots.upload:${id}`, env.envId, "ok");
-    // Keep each environment to its newest `keep` at once; age-based expiry is the reaper's.
-    const all = await this.#o.store.listSnapshots(env.envId);
-    for (const old of all.slice(this.#o.policy.snapshots.keep)) await this.#remove(old);
+    // Keep each environment to its newest `keep` automatic ones at once (named ones are kept until deleted);
+    // age-based expiry is the reaper's. One just taken for a name the broker is about to give it is kept too.
+    const all = (await this.#o.store.listSnapshots(env.envId)).filter((s) => !s.name && s.id !== id);
+    // A manual one is the broker's request for a named snapshot or a fork: it does not take an automatic one's place.
+    for (const old of all.slice(reason === "manual" ? this.#o.policy.snapshots.keep : this.#o.policy.snapshots.keep - 1)) await this.#remove(old);
     return snapshotView(row);
+  }
+
+  /**
+   * A named copy of a stored light snapshot (a paused environment's newest): the archive is copied, so
+   * pruning the automatic one never takes the named one with it.
+   */
+  async copyAs(source: SnapshotRow, name: string): Promise<SnapshotRow> {
+    const body = await this.#o.objects.get(source.key);
+    if (!body) throw new HangarError("not_found", `snapshot ${source.id} is gone from the ${this.kind} store`);
+    const id = newSnapshotId();
+    const key = `${sha256(source.owner).slice(0, 16)}/${source.envId}/${id}.tar.gz`;
+    await this.#o.objects.put(key, body);
+    const row: SnapshotRow = { id, envId: source.envId, owner: source.owner, key, size: body.length, reason: "manual", createdAt: new Date(this.#o.now()).toISOString(), name, store: this.kind };
+    try {
+      await this.#o.store.insertSnapshot(row);
+    } catch (error) {
+      await this.#o.objects.delete(key).catch(() => undefined);
+      if ((error as { code?: string }).code === "23505") throw new HangarError("conflict", `the environment already has a snapshot named ${name}`, { path: "name" });
+      throw error;
+    }
+    return row;
+  }
+
+  /** A disk snapshot the provider holds: a row without an archive. */
+  async recordDisk(row: Omit<SnapshotRow, "key" | "kind">): Promise<SnapshotRow> {
+    const full: SnapshotRow = { ...row, key: "", kind: "disk" };
+    try {
+      await this.#o.store.insertSnapshot(full);
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") throw new HangarError("conflict", `the environment already has a snapshot named ${row.name}`, { path: "name" });
+      throw error;
+    }
+    return full;
   }
 
   /** GET /v1/environment/snapshot: the snapshot this environment was created to restore, if any. */
@@ -104,7 +159,10 @@ export class Snapshots {
   }
 
   async #remove(row: SnapshotRow): Promise<void> {
-    await this.#o.objects.delete(row.key);
+    if (row.kind === "disk") {
+      if (!this.#o.deleteDisk) throw new HangarError("internal", "this broker cannot delete disk snapshots");
+      await this.#o.deleteDisk(row);
+    } else await this.#o.objects.delete(row.key);
     await this.#o.store.deleteSnapshot(row.id);
   }
 

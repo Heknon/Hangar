@@ -283,6 +283,25 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 17: the version a rename is pushed into the running environment with: kept in the row so it only grows,
   // whatever any broker's clock says.
   [`alter table environments add column rename_version bigint not null default 0`],
+  // 18 (phase 3): named snapshots, kept until deleted and never pruned; disk snapshots the provider holds
+  // (`handle`, no archive); the store each snapshot is in; and what each provider's probe found per scope.
+  [
+    `alter table snapshots add column name text, add column kind text not null default 'light' check (kind in ('light', 'disk')),
+      add column store text, add column handle text, add column pending boolean not null default false`,
+    `create unique index snapshots_env_name on snapshots (env_id, name) where name is not null`,
+    `create index snapshots_owner_named on snapshots (owner) where name is not null`,
+    `create table probe_results (
+      provider_scope text not null check (provider_scope in ('shared', 'user')),
+      provider_owner text not null,
+      provider text not null,
+      request_scope text not null,
+      scope jsonb not null,
+      checked_at timestamptz not null,
+      results jsonb not null,
+      stale boolean not null default false,
+      primary key (provider_scope, provider_owner, provider, request_scope)
+    )`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

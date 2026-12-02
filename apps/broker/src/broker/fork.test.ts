@@ -1,0 +1,353 @@
+import { mkdtempSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "bun:test";
+import { GatewayFileConfig } from "../config.ts";
+import { Policy, type Environment, type ForkResponse, type ProviderView, type Snapshot, type VerbRequest } from "@hangar/protocol";
+import { inProcessClient, type Provider } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { silentLogger } from "@hangar/telemetry";
+import { assertionVerifier, startControl, type ControlServer } from "../../../../packages/bundle/src/control/server.ts";
+import { serveSnapshotRequests } from "../../../../packages/bundle/src/snapshot-requests.ts";
+import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
+import { api, GATEWAY_SECRET, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+
+/**
+ * Named snapshots and fork end to end without a container: the broker, a real gateway, and for each
+ * environment the bundle's real control server plus a stand-in for init that answers snapshot requests by
+ * uploading an archive with the environment's own credential, as the bundle does.
+ */
+
+type Items<T> = { items: T[] };
+const DAY = 86_400_000;
+
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const probe = createServer();
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+
+let cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const step of cleanup.reverse()) await step();
+  cleanup = [];
+});
+
+async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-snapshot")[]; snapshots?: boolean }; named?: { max: number; maxBytes: string }; snapshots?: boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "hangar-fork-"));
+  const memory = memoryProvider({ readyAfterMs: 0, ...(options.disk ? { disk: options.disk } : {}) });
+  const controls = new Map<string, { server: ControlServer; stop: () => void }>();
+  /** Each environment's credential, from its create, and the archives it uploaded. */
+  const tokens = new Map<string, string>();
+  let broker: RunningBroker;
+  const withControl: Provider = {
+    ...memory,
+    async connect(request) {
+      const { endpoints } = await memory.connect(request);
+      let control = controls.get(request.envId);
+      if (!control) {
+        const stateDir = join(dir, request.envId);
+        const server = startControl({
+          port: 0,
+          hostname: "127.0.0.1",
+          verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir },
+          cwd: dir,
+          shell: "/bin/sh",
+          stateDir,
+          snapshotTimeoutMs: 5000,
+        });
+        // init's part: take the snapshot (an archive naming the environment) and upload it with its credential.
+        let n = 0;
+        const stop = serveSnapshotRequests(join(stateDir, "snapshots"), async () => {
+          const response = await fetch(`${broker.url}/v1/environment/snapshot?reason=manual`, {
+            method: "PUT",
+            headers: { authorization: `Bearer ${tokens.get(request.envId)}`, "content-type": "application/gzip" },
+            body: `archive of ${request.envId} #${++n}`,
+          });
+          if (!response.ok) throw new Error(`upload failed: ${response.status} ${await response.text()}`);
+          return (await response.json()) as { id: string };
+        }, { intervalMs: 20 });
+        control = { server, stop };
+        controls.set(request.envId, control);
+      }
+      return { endpoints: [...endpoints.filter((e) => e.runtime !== "control"), { runtime: "control", kind: "ws" as const, url: `http://127.0.0.1:${control.server.port}` }] };
+    },
+  };
+  const provider = spyClient(inProcessClient(withControl));
+  const recording = {
+    description: provider.description,
+    async call(verb: Parameters<typeof provider.call>[0], request: Parameters<typeof provider.call>[1]) {
+      const out = await provider.call(verb, request);
+      if (verb === "create") {
+        const create = request as VerbRequest<"create">;
+        if (create.hangar) tokens.set((out as { envId: string }).envId, create.hangar.token);
+      }
+      return out;
+    },
+  } as typeof provider;
+  const gatewayPort = await freePort();
+  // The real clock (the gateway checks token expiry against it), moved on by `advance`.
+  let offset = 0;
+  const policy = Policy.parse({
+    ...testPolicy({ running: 20, total: 40 }),
+    snapshots: { enabled: options.snapshots ?? true, retention: "7d", keep: 2, maxSize: "1mb", ...(options.named ? { named: options.named } : {}) },
+  });
+  const dataDir = tempDir();
+  broker = await startBroker(testConfig(dataDir, { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
+    db: testDb(),
+    providers: { local: recording },
+    policy,
+    templates: testTemplates(),
+    reaper: false,
+    logger: silentLogger,
+    now: () => Date.now() + offset,
+  });
+  const gateway: RunningGateway = await startGateway(
+    GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
+    { logger: silentLogger },
+  );
+  cleanup.push(async () => {
+    for (const control of controls.values()) (control.stop(), await control.server.stop());
+    await gateway.close();
+    await broker.close();
+  });
+  const alice = api(broker.url, TOKENS.alice);
+  const restoreFor = async (envId: string) => {
+    const response = await fetch(`${broker.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${tokens.get(envId)}` } });
+    return response.status === 200 ? await response.text() : `HTTP ${response.status}`;
+  };
+  return {
+    ...broker,
+    dataDir,
+    memory,
+    provider,
+    alice,
+    bob: api(broker.url, TOKENS.bob),
+    tokens,
+    restoreFor,
+    advance: (ms: number) => (offset += ms),
+    create: async (name: string) => (await alice<Environment>("POST", "/v1/environments", { name, runtimes: ["echo"] })).body,
+    creates: () => provider.calls.filter((c) => c.verb === "create").map((c) => c.request as VerbRequest<"create">),
+    verbs: () => provider.calls.map((c) => c.verb),
+  };
+}
+
+describe("named snapshots", () => {
+  it("are taken now from a running environment, listed by name, never pruned, and limited by policy", async () => {
+    const t = await setup({ named: { max: 2, maxBytes: "1mb" } });
+    const env = await t.create("app");
+    const saved = await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "before-migration" });
+    expect(saved.status).toBe(201);
+    expect(saved.body).toMatchObject({ name: "before-migration", kind: "light", reason: "manual", envId: env.envId, store: "filesystem", size: `archive of ${env.envId} #1`.length });
+
+    // One name per environment.
+    const again = await t.alice("POST", "/v1/environments/app/snapshots", { name: "before-migration" });
+    expect([again.status, again.body.error?.code]).toEqual([409, "conflict"]);
+    expect(again.body.error?.message).toContain("hangar snapshot delete app before-migration");
+    // Names look like names, never like ids.
+    expect((await t.alice("POST", "/v1/environments/app/snapshots", { name: "snap-1" })).status).toBe(400);
+
+    // Automatic snapshots come and go with retention (keep 2); the named one stays.
+    const put = (reason: string) => fetch(`${t.url}/v1/environment/snapshot?reason=${reason}`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(env.envId)}` }, body: "auto" });
+    for (let i = 0; i < 4; i++) (t.advance(60_000), expect((await put("periodic")).status).toBe(201));
+    t.advance(30 * DAY);
+    await t.broker.snapshots.prune();
+    const listed = (await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items;
+    expect(listed.filter((s) => !s.name)).toHaveLength(2);
+    expect(listed.filter((s) => s.name).map((s) => s.name)).toEqual(["before-migration"]);
+
+    // The quota: two named snapshots per user here.
+    expect((await t.alice("POST", "/v1/environments/app/snapshots", { name: "second" })).status).toBe(201);
+    const over = await t.alice("POST", "/v1/environments/app/snapshots", { name: "third" });
+    expect([over.status, over.body.error?.code]).toEqual([429, "quota_exceeded"]);
+    expect(over.body.error?.message).toContain("snapshots.named.max");
+
+    // Someone else cannot save one of alice's environment.
+    expect((await t.bob("POST", `/v1/environments/${env.envId}/snapshots`, { name: "mine" })).status).toBe(404);
+    // The audit names the snapshot by its id only: its name is alice's word.
+    expect(readAudit(t.dataDir).filter((e) => e.action === "snapshot.save").map((e) => e.result)).toEqual(["ok", "conflict", "ok", "quota_exceeded", "not_found"]);
+    expect(JSON.stringify(readAudit(t.dataDir))).not.toContain("before-migration");
+  });
+
+  it("of a paused environment keeps its newest snapshot under the name, and say so when there is none", async () => {
+    const t = await setup();
+    const env = await t.create("app");
+    expect((await t.alice("POST", "/v1/environments/app:pause", {})).status).toBe(202);
+    const none = await t.alice("POST", "/v1/environments/app/snapshots", { name: "kept" });
+    expect([none.status, none.body.error?.code]).toEqual([409, "conflict"]);
+    expect(none.body.error?.message).toContain("hangar resume app");
+    // The snapshot the environment took as it paused.
+    await fetch(`${t.url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(env.envId)}` }, body: "paused state" });
+    const saved = await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "kept" });
+    expect(saved.status).toBe(201);
+    expect(saved.body).toMatchObject({ name: "kept", reason: "manual", size: "paused state".length });
+    // It never asked the paused environment for anything.
+    expect(t.verbs()).not.toContain("probe");
+  });
+
+  it("restore puts the environment back on a fresh disk that restores the snapshot", async () => {
+    const t = await setup();
+    const env = await t.create("app");
+    const saved = (await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "good" })).body;
+    const restored = await t.alice<Environment>("POST", "/v1/environments/app:restore", { snapshot: "good" });
+    expect(restored.status).toBe(202);
+    expect(restored.body.envId).toBe(env.envId);
+    // Deleted on its provider, then made again under the same envId.
+    const after = t.provider.calls.slice(t.provider.calls.findIndex((c) => c.verb === "delete"));
+    expect(after.map((c) => c.verb).filter((v) => v === "delete" || v === "create")).toEqual(["delete", "create"]);
+    expect((t.creates().at(-1) as { envId?: string }).envId).toBe(env.envId);
+    expect(await t.restoreFor(env.envId)).toBe(`archive of ${env.envId} #1`);
+    expect(saved.id).toMatch(/^snap-/);
+    const missing = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "nope" });
+    expect([missing.status, missing.body.error?.message]).toEqual([404, "app has no snapshot nope; hangar snapshot list app shows its snapshots"]);
+  });
+
+  it("go with their environment unless kept; automatic ones stay for resume either way", async () => {
+    const t = await setup();
+    const one = await t.create("one");
+    const two = await t.create("two");
+    for (const name of ["one", "two"]) expect((await t.alice("POST", `/v1/environments/${name}/snapshots`, { name: "named" })).status).toBe(201);
+    expect((await t.alice("DELETE", "/v1/environments/one")).status).toBe(200);
+    expect((await t.alice("DELETE", "/v1/environments/two?keepSnapshots=1")).status).toBe(200);
+    const names = async (envId: string) => (await t.alice<Items<Snapshot>>("GET", `/v1/environments/${envId}/snapshots`)).body.items.map((s) => s.name ?? "auto");
+    expect(await names(one.envId)).toEqual([]);
+    expect(await names(two.envId)).toEqual(["named"]);
+    // A kept named snapshot brings the deleted environment back.
+    const kept = (await t.alice<Items<Snapshot>>("GET", `/v1/environments/${two.envId}/snapshots`)).body.items[0]!;
+    const resumed = await t.alice<Environment>("POST", `/v1/environments/${two.envId}:resume`, { snapshot: kept.id });
+    expect(resumed.status).toBe(202);
+    expect(await t.restoreFor(resumed.body.envId)).toBe(`archive of ${two.envId} #1`);
+  });
+
+  it("disk ones are the provider's: taken, restored, forked from and deleted through it", async () => {
+    const t = await setup({ disk: { methods: ["volume-snapshot"], snapshots: true } });
+    const env = await t.create("app");
+    const saved = await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "disk-one", kind: "disk" });
+    expect(saved.status).toBe(201);
+    expect(saved.body).toMatchObject({ name: "disk-one", kind: "disk", store: "provider", size: 4096 });
+    const handle = `mem-${saved.body.id}`;
+    expect((await t.alice("POST", "/v1/environments/app:restore", { snapshot: "disk-one" })).status).toBe(202);
+    expect(t.memory.diskOf(env.envId).restored).toBe(handle);
+    const forked = await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy", snapshot: "disk-one" });
+    expect(forked.body).toMatchObject({ method: "volume-snapshot", fidelity: "disk" });
+    expect(t.memory.diskOf(forked.body.envId!).source).toEqual({ method: "volume-snapshot", handle });
+    expect((await t.alice("DELETE", "/v1/environments/app")).status).toBe(200);
+    expect(t.provider.calls.filter((c) => c.verb === "snapshotDelete").map((c) => (c.request as { handle: string }).handle)).toEqual([handle]);
+
+    // A provider without disk snapshots says so, and names the light one instead.
+    const light = await setup();
+    await light.create("plain");
+    const refused = await light.alice("POST", "/v1/environments/plain/snapshots", { name: "d", kind: "disk" });
+    expect([refused.status, refused.body.error?.code]).toEqual([501, "unsupported"]);
+    expect(refused.body.error?.message).toBe("plain cannot take a disk snapshot: its provider does not take disk snapshots. A light snapshot keeps the workspace and agent history: hangar snapshot save plain d");
+  });
+});
+
+describe("fork", () => {
+  it("is light on a provider that copies no disks: a snapshot taken now, restored into a new environment", async () => {
+    const t = await setup();
+    const source = await t.create("app");
+    const plan = await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "app-copy", dryRun: true });
+    expect(plan.status).toBe(200);
+    expect(plan.body).toMatchObject({ name: "app-copy", method: "light", fidelity: "workspace", skipped: [] });
+    expect(plan.body.environment).toBeUndefined();
+
+    const forked = await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "app-copy" });
+    expect(forked.status).toBe(202);
+    expect(forked.body).toMatchObject({ name: "app-copy", method: "light", fidelity: "workspace", environment: { name: "app-copy" } });
+    expect(forked.body.notes[0]).toContain("uncommitted work included");
+    expect(forked.body.envId).not.toBe(source.envId);
+    // Its own credential, and the source's state on its fresh disk.
+    expect(t.tokens.get(forked.body.envId!)).not.toBe(t.tokens.get(source.envId));
+    expect(await t.restoreFor(forked.body.envId!)).toBe(`archive of ${source.envId} #1`);
+    // Nothing tried that could not work: no probe of a provider that advertises nothing, no create with a source.
+    expect(t.verbs()).not.toContain("probe");
+    expect(t.creates().filter((c) => c.source)).toEqual([]);
+
+    const taken = await t.alice("POST", "/v1/environments/app:fork", { name: "app-copy" });
+    expect([taken.status, taken.body.error?.code]).toEqual([409, "conflict"]);
+    expect((await t.bob("POST", `/v1/environments/${source.envId}:fork`, { name: "mine" })).status).toBe(404);
+  });
+
+  it("refuses when snapshots are off and the provider copies no disks, and says why", async () => {
+    const t = await setup({ snapshots: false });
+    await t.create("app");
+    const refused = await t.alice("POST", "/v1/environments/app:fork", { name: "copy" });
+    expect([refused.status, refused.body.error?.code]).toEqual([403, "policy_denied"]);
+    expect(refused.body.error?.message).toContain("snapshots.enabled");
+  });
+
+  it("uses the best disk method the stored probe found available", async () => {
+    const t = await setup({ disk: { methods: ["volume-clone", "volume-snapshot"] } });
+    const source = await t.create("app");
+    const forked = await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy" });
+    expect(forked.body).toMatchObject({ method: "volume-clone", fidelity: "disk", skipped: [] });
+    expect(t.memory.diskOf(forked.body.envId!).source).toEqual({ method: "volume-clone", envId: source.envId });
+    // Probed once, the first time the scope was used; the result is stored and shown on the provider.
+    expect(t.verbs().filter((v) => v === "probe")).toHaveLength(1);
+    const view = (await t.alice<ProviderView>("GET", "/v1/providers/local")).body;
+    expect(view.probes?.[0]?.results).toEqual({ "fork.volume-clone": { available: true }, "fork.volume-snapshot": { available: true } });
+  });
+
+  it("on a scope whose probe found the disk methods unavailable picks light, without a failed attempt", async () => {
+    const t = await setup({ disk: { methods: ["volume-clone", "volume-snapshot"] } });
+    t.memory.revoke("fork.volume-clone", "the storage class's provisioner is not a CSI driver, so it cannot clone");
+    t.memory.revoke("fork.volume-snapshot", "no VolumeSnapshot API on this cluster (snapshot.storage.k8s.io)");
+    await t.create("app");
+    const checked = await t.alice<{ probe: { results: Record<string, { available: boolean; reason?: string }> } }>("POST", "/v1/providers/local:check");
+    expect(checked.body.probe.results["fork.volume-snapshot"]).toEqual({ available: false, reason: "no VolumeSnapshot API on this cluster (snapshot.storage.k8s.io)" });
+    const before = t.provider.calls.length;
+    const forked = await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy" });
+    expect(forked.body).toMatchObject({
+      method: "light",
+      fidelity: "workspace",
+      skipped: [
+        { method: "volume-clone", reason: "the storage class's provisioner is not a CSI driver, so it cannot clone" },
+        { method: "volume-snapshot", reason: "no VolumeSnapshot API on this cluster (snapshot.storage.k8s.io)" },
+      ],
+    });
+    // One create, without a source: no attempt that was known to fail.
+    const calls = t.provider.calls.slice(before);
+    expect(calls.filter((c) => c.verb === "create").map((c) => (c.request as VerbRequest<"create">).source)).toEqual([undefined]);
+  });
+
+  it("falls back in the same request when a method stopped working after the probe, and probes again", async () => {
+    const t = await setup({ disk: { methods: ["volume-clone", "volume-snapshot"] } });
+    await t.create("app");
+    // Probed while everything worked.
+    expect((await t.alice("POST", "/v1/providers/local:check")).status).toBe(200);
+    const stored = await t.broker.probes.get({ providerScope: "shared", providerOwner: "", provider: "local" });
+    expect(stored?.results["fork.volume-clone"]).toEqual({ available: true });
+    // Then RBAC is revoked: the stored result is stale.
+    t.memory.revoke("fork.volume-clone", "RBAC: cannot create persistentvolumeclaims with a dataSource in hangar-alice");
+    t.memory.revoke("fork.volume-snapshot", "RBAC: cannot create volumesnapshots in hangar-alice");
+    t.advance(1000);
+    const forked = await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy" });
+    expect(forked.status).toBe(202);
+    expect(forked.body).toMatchObject({
+      method: "light",
+      skipped: [
+        { method: "volume-clone", reason: "RBAC: cannot create persistentvolumeclaims with a dataSource in hangar-alice" },
+        { method: "volume-snapshot", reason: "RBAC: cannot create volumesnapshots in hangar-alice" },
+      ],
+    });
+    expect(forked.body.environment?.name).toBe("copy");
+    // Each disk method tried once (the provider said unsupported), then light.
+    expect(t.creates().slice(1).map((c) => c.source?.method ?? "light")).toEqual(["volume-clone", "volume-snapshot", "light"]);
+    // The scope was probed again, and now says what the provider found.
+    await t.broker.probesSettled();
+    const again = await t.broker.probes.get({ providerScope: "shared", providerOwner: "", provider: "local" });
+    expect(again?.stale).toBe(false);
+    expect(Date.parse(again!.checkedAt)).toBeGreaterThanOrEqual(Date.parse(stored!.checkedAt));
+    expect(again?.results["fork.volume-snapshot"]).toEqual({ available: false, reason: "RBAC: cannot create volumesnapshots in hangar-alice" });
+    // The next fork goes straight to light.
+    const before = t.creates().length;
+    expect((await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy-two" })).body.method).toBe("light");
+    expect(t.creates().slice(before).map((c) => c.source?.method ?? "light")).toEqual(["light"]);
+  });
+});

@@ -93,7 +93,7 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run)|\/(events|snapshots))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|fork|restore)|\/(events|snapshots))?$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
@@ -106,7 +106,7 @@ const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
 const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
 const CATALOG_ROUTE = /^\/v1\/catalog\/templates\/([^/]+)\/([^/:]+)(:copy)?$/;
 const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
-const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test)?$/;
+const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test|:check)?$/;
 const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 
 function cookie(req: IncomingMessage, name: string): string | undefined {
@@ -373,7 +373,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const provider = PROVIDER_ROUTE.exec(path);
     if (provider) {
       const name = decodeSegment(provider[1]!);
-      if (method === "POST" && provider[2]) return sendJson(res, 200, await providers.test(user, name, await readJson(req)));
+      if (method === "POST" && provider[2] === ":test") return sendJson(res, 200, await providers.test(user, name, await readJson(req)));
+      if (method === "POST" && provider[2] === ":check") return sendJson(res, 200, { probe: (await providers.check(user, name)) ?? null });
       if (method === "GET" && !provider[2]) return sendJson(res, 200, await providers.get(user, name));
       if (method === "PUT" && !provider[2]) return sendJson(res, 200, await providers.update(user, name, await readJson(req)));
       if (method === "DELETE" && !provider[2]) return (await providers.delete(user, name), sendJson(res, 200, {}));
@@ -407,6 +408,13 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const [, , action, sub] = env;
       const events = sub === "events" ? sub : undefined;
       if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
+      if (method === "POST" && sub === "snapshots") return sendJson(res, 201, await broker.saveSnapshot(user, envId, await readJson(req)));
+      if (method === "POST" && action === "fork") {
+        const body = await readJson(req);
+        const dryRun = (body as { dryRun?: unknown } | undefined)?.dryRun === true;
+        return sendJson(res, dryRun ? 200 : 202, await broker.fork(user, envId, body));
+      }
+      if (method === "POST" && action === "restore") return sendJson(res, 202, await broker.restoreSnapshot(user, envId, await readJson(req)));
       if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
       if (method === "POST" && action === "pause") return sendJson(res, 202, await broker.pause(user, envId, await readJson(req)));
       if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
@@ -417,7 +425,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "PATCH" && !action && !sub) return sendJson(res, 200, await broker.rename(user, envId, await readJson(req)));
       if (method === "DELETE" && !action) {
         const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
-        return sendJson(res, 200, await broker.delete(user, envId, keepDisk));
+        const keepSnapshots = ["1", "true"].includes(url.searchParams.get("keepSnapshots") ?? "");
+        return sendJson(res, 200, await broker.delete(user, envId, keepDisk, keepSnapshots));
       }
     }
     if (appRoute && appRoute[1]) {

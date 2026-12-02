@@ -61,10 +61,21 @@ export interface SnapshotRow {
   id: string;
   envId: string;
   owner: string;
+  /** The archive's key in its store; empty for a disk snapshot, which the provider holds. */
   key: string;
   size: number;
   reason: string;
   createdAt: string;
+  /** A named snapshot's name: kept until deleted, never pruned. */
+  name?: string | undefined;
+  /** Absent: light. */
+  kind?: "light" | "disk" | undefined;
+  /** The snapshot store's kind when it was stored (`filesystem`, `s3`), so a later config change never strands it. */
+  store?: string | undefined;
+  /** A disk snapshot's provider handle. */
+  handle?: string | undefined;
+  /** A disk snapshot the provider is still taking. */
+  pending?: boolean | undefined;
 }
 
 export interface ZoneRow {
@@ -350,6 +361,11 @@ const snapshotFrom = (r: Raw): SnapshotRow => ({
   size: Number(r.size),
   reason: String(r.reason),
   createdAt: iso(r.created_at),
+  ...(r.name ? { name: String(r.name) } : {}),
+  ...(r.kind === "disk" ? { kind: "disk" as const } : {}),
+  ...(r.store ? { store: String(r.store) } : {}),
+  ...(r.handle ? { handle: String(r.handle) } : {}),
+  ...(r.pending === true ? { pending: true } : {}),
 });
 
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true });
@@ -1190,7 +1206,7 @@ export class Store {
   }
 
   async insertSnapshot(row: SnapshotRow): Promise<void> {
-    await this.db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at) values ($1, $2, $3, $4, $5, $6, $7)", [
+    await this.db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name, kind, store, handle, pending) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", [
       row.id,
       row.envId,
       row.owner,
@@ -1198,7 +1214,36 @@ export class Store {
       row.size,
       row.reason,
       row.createdAt,
+      row.name ?? null,
+      row.kind ?? "light",
+      row.store ?? null,
+      row.handle ?? null,
+      row.pending ?? false,
     ]);
+  }
+
+  /**
+   * Names a snapshot. False when the environment already has a snapshot of that name (the unique index), so
+   * two saves racing for one name cannot both win.
+   */
+  async nameSnapshot(id: string, name: string): Promise<boolean> {
+    try {
+      const { rows } = await this.db.query("update snapshots set name = $2 where id = $1 returning id", [id, name]);
+      return rows.length > 0;
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") return false;
+      throw error;
+    }
+  }
+
+  async setSnapshotReady(id: string, size: number | undefined): Promise<void> {
+    await this.db.query("update snapshots set pending = false, size = coalesce($2, size) where id = $1", [id, size ?? null]);
+  }
+
+  /** A user's named snapshots: how many, and their bytes, for the quota. */
+  async namedSnapshotUsage(owner: string): Promise<{ count: number; bytes: number }> {
+    const { rows } = await this.db.query("select count(*) as n, coalesce(sum(size), 0) as bytes from snapshots where owner = $1 and name is not null", [owner]);
+    return { count: Number(rows[0]?.n ?? 0), bytes: Number(rows[0]?.bytes ?? 0) };
   }
 
   async getSnapshot(id: string): Promise<SnapshotRow | undefined> {
@@ -1221,8 +1266,9 @@ export class Store {
    * an environment that no longer exists (resuming a deleted environment is possible until then).
    */
   async expiredSnapshots(before: string, keep: number): Promise<SnapshotRow[]> {
+    // Named snapshots are never pruned, and do not count toward `keep`.
     const { rows } = await this.db.query(
-      `select ranked.* from (select *, row_number() over (partition by env_id order by created_at desc, id desc) as n from snapshots) ranked
+      `select ranked.* from (select *, row_number() over (partition by env_id order by created_at desc, id desc) as n from snapshots where name is null) ranked
        left join environments e on e.env_id = ranked.env_id
        where ranked.n > $2 or (ranked.created_at < $1 and (e.env_id is null or e.state = 'deleted'))`,
       [before, keep],
