@@ -314,6 +314,42 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   ],
   // 22: failed sign-ins, so every replica counts the same (they were in each broker's memory). Keys are hashes.
   [`create table login_failures (key_hash text primary key, count integer not null, since timestamptz not null)`],
+  // 23: sign-in providers. Each person's identity at a provider (its id and their subject there) maps to one
+  // Hangar user; local accounts' password hashes; one-time invite links; OIDC sign-ins in progress.
+  [
+    `alter table users drop constraint users_source_check`,
+    `alter table users add constraint users_source_check check (source in ('ldap', 'oidc', 'static', 'password'))`,
+    `create index users_email on users (lower(email)) where email is not null`,
+    `create table identities (
+      provider_id text not null,
+      subject text not null,
+      user_id text not null references users (id) on delete cascade,
+      created_at timestamptz not null default now(),
+      last_login_at timestamptz,
+      primary key (provider_id, subject)
+    )`,
+    `create index identities_user on identities (user_id)`,
+    `create table passwords (user_id text primary key references users (id) on delete cascade, hash text not null, updated_at timestamptz not null default now())`,
+    `create table invites (
+      token_hash text primary key,
+      user_id text not null,
+      name text,
+      email text,
+      admin boolean not null default false,
+      created_by text not null,
+      expires_at timestamptz not null
+    )`,
+    `create table oidc_flows (
+      state_hash text primary key,
+      provider_id text not null,
+      nonce text not null,
+      verifier text not null,
+      browser_hash text not null,
+      return_to text not null,
+      remember boolean not null default false,
+      expires_at timestamptz not null
+    )`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

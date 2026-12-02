@@ -1,0 +1,280 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import type { ConsoleSession, Invite, Me } from "@hangar/protocol";
+import { startFakeIdp, type FakeIdp } from "../fake-idp.ts";
+import { readAudit, testBroker, TOKENS } from "../testkit.ts";
+
+const CLIENT = { id: "hangar-console", secret: "console-secret-0123456789" };
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  await Promise.all(closers.splice(0).map((close) => close()));
+});
+
+async function setup(options: { person?: Parameters<typeof startFakeIdp>[0]["person"]; oidc?: Record<string, unknown>; password?: boolean; now?: () => number } = {}) {
+  const idp = await startFakeIdp({ clientId: CLIENT.id, clientSecret: CLIENT.secret, cliClientId: "hangar-cli", person: options.person ?? { sub: "g-1001", preferred_username: "ada", email: "ada@example.test", email_verified: true, name: "Ada L" } });
+  closers.push(idp.close);
+  const providers: Record<string, unknown>[] = [
+    { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: CLIENT.id, clientSecret: CLIENT.secret, cliClientId: "hangar-cli", ...options.oidc },
+    ...(options.password ? [{ kind: "password", label: "Hangar account" }] : []),
+  ];
+  const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true }, [TOKENS.bob]: { user: "bob" } }, providers } }, ...(options.now ? { now: options.now } : {}) });
+  closers.push(t.close);
+  return { ...t, idp };
+}
+
+const cookieOf = (response: Response, name: string) => {
+  for (const header of response.headers.getSetCookie()) {
+    const [pair] = header.split(";");
+    const [key, ...value] = pair!.split("=");
+    if (key === name) return { value: value.join("="), header };
+  }
+  return undefined;
+};
+
+/** The browser's part of the code flow: start at the broker, through the IdP, back to the callback with the flow cookie. */
+async function browserSignIn(t: Awaited<ReturnType<typeof setup>>, options: { returnTo?: string; dropFlowCookie?: boolean; replay?: boolean } = {}) {
+  const start = await fetch(`${t.url}/v1/auth/oidc/idp/start?return=${encodeURIComponent(options.returnTo ?? "/environments")}`, { redirect: "manual" });
+  expect(start.status).toBe(302);
+  const flow = cookieOf(start, "hangar_oidc")!;
+  expect(flow.header).toContain("HttpOnly");
+  expect(flow.header).toContain("Path=/v1/auth/oidc/callback");
+  const authorize = new URL(start.headers.get("location")!);
+  expect(authorize.origin).toBe(t.idp.url);
+  const atIdp = await fetch(authorize, { redirect: "manual" });
+  const back = new URL(atIdp.headers.get("location")!);
+  // The IdP sends the browser to publicUrl; the test's broker listens elsewhere.
+  const callback = `${t.url}${back.pathname}${back.search}`;
+  const headers: Record<string, string> = options.dropFlowCookie ? {} : { cookie: `hangar_oidc=${flow.value}` };
+  const done = await fetch(callback, { redirect: "manual", headers });
+  if (options.replay) await fetch(callback, { redirect: "manual", headers }).then((r) => Object.assign(done, { replayed: r }));
+  return { done, authorize, callback, headers, session: cookieOf(done, "hangar_session") };
+}
+
+const withCookie = (t: { url: string }, session: string, csrf?: string) => (method: string, path: string, body?: unknown) =>
+  fetch(`${t.url}${path}`, {
+    method,
+    headers: { cookie: `hangar_session=${session}`, ...(csrf ? { "x-hangar-csrf": csrf } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+
+describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
+  it("signs the console in with an HttpOnly session cookie, and needs the CSRF token for changes", async () => {
+    const t = await setup();
+    const providers = await (await fetch(`${t.url}/v1/auth/providers`)).json();
+    expect(providers).toEqual({ items: [{ id: "idp", kind: "oidc", label: "Example IdP" }] });
+
+    const { done, authorize, session } = await browserSignIn(t);
+    // What the broker asked the IdP for: the code flow, S256 PKCE, a state and a nonce, its own redirect URI.
+    expect(Object.fromEntries(authorize.searchParams)).toMatchObject({
+      response_type: "code",
+      client_id: CLIENT.id,
+      redirect_uri: "https://hangar.test/v1/auth/oidc/callback",
+      scope: "openid email profile",
+      code_challenge_method: "S256",
+    });
+    expect(authorize.searchParams.get("state")).toMatch(/^[\w-]{43}$/);
+    expect(authorize.searchParams.get("nonce")).toMatch(/^[\w-]{43}$/);
+    // The token request carried the PKCE verifier that matches the challenge.
+    expect(t.idp.tokenRequests[0]!.get("code_verifier")).toMatch(/^[\w-]{43}$/);
+
+    expect([done.status, done.headers.get("location")]).toEqual([302, "/environments"]);
+    expect(session!.value).toMatch(/^hgs_/);
+    expect(session!.header).toMatch(/HttpOnly/);
+    expect(session!.header).toMatch(/SameSite=Lax/);
+    expect(session!.header).toMatch(/Secure/);
+    // Without "remember", the cookie ends with the browser.
+    expect(session!.header).not.toMatch(/Max-Age/);
+
+    const asCookie = withCookie(t, session!.value);
+    const view = (await (await asCookie("GET", "/v1/auth/session")).json()) as ConsoleSession;
+    expect(view.user).toEqual({ id: "ada", name: "Ada L", email: "ada@example.test", admin: false, via: "session" });
+    expect(view.csrf).toMatch(/^[\w-]{43}$/);
+    // The token itself never comes back in a body.
+    expect(JSON.stringify(view)).not.toContain(session!.value);
+
+    // A change through the cookie without the CSRF token is refused; with it, it goes through.
+    const forged = await asCookie("POST", "/v1/me/tokens", { name: "x" });
+    expect([forged.status, ((await forged.json()) as { error: { code: string } }).error.code]).toEqual([403, "forbidden"]);
+    const wrong = await withCookie(t, session!.value, "x".repeat(43))("POST", "/v1/me/tokens", { name: "x" });
+    expect(wrong.status).toBe(403);
+    const made = await withCookie(t, session!.value, view.csrf)("POST", "/v1/me/tokens", { name: "laptop" });
+    expect(made.status).toBe(201);
+    // Reads need no CSRF token.
+    expect((await asCookie("GET", "/v1/environments")).status).toBe(200);
+
+    const out = await withCookie(t, session!.value, view.csrf)("DELETE", "/v1/auth/session");
+    expect(cookieOf(out, "hangar_session")!.header).toContain("Max-Age=0");
+    expect((await asCookie("GET", "/v1/me")).status).toBe(401);
+    expect(readAudit(t.dataDir).filter((e) => e.action.startsWith("auth.")).map((e) => `${e.user}:${e.action}:${e.result}`)).toEqual(["oidc:idp:auth.oidc:ok", "ada:auth.logout:ok"]);
+  });
+
+  it("refuses a state used twice, a flow started in another browser, and an open redirect", async () => {
+    const t = await setup();
+    const replayed = await browserSignIn(t, { replay: true });
+    expect(replayed.done.status).toBe(302);
+    const second = (replayed.done as Response & { replayed: Response }).replayed;
+    expect(decodeURIComponent(second.headers.get("location")!)).toMatch(/^\/\?signin_error=the sign-in did not complete: it is unknown, already used or expired/);
+    expect(cookieOf(second, "hangar_session")).toBeUndefined();
+
+    const elsewhere = await browserSignIn(t, { dropFlowCookie: true });
+    expect(decodeURIComponent(elsewhere.done.headers.get("location")!)).toContain("it was started in another browser");
+    expect(elsewhere.session).toBeUndefined();
+
+    for (const target of ["//evil.example/x", "https://evil.example/", "/\\evil.example"]) {
+      const { done } = await browserSignIn(t, { returnTo: target });
+      expect(done.headers.get("location")).toBe("/");
+    }
+  });
+
+  const bad: [string, FakeIdp["tamper"], RegExp][] = [
+    ["another issuer", { claims: { iss: "https://evil.example" } }, /unexpected "iss"/],
+    ["another audience", { claims: { aud: "someone-else" } }, /unexpected "aud"/],
+    ["several audiences without azp", { claims: { aud: [CLIENT.id, "other"] } }, /several audiences/],
+    ["azp of another client", { claims: { azp: "other" } }, /azp is another client/],
+    ["a wrong nonce", { claims: { nonce: "not-this-flow" } }, /nonce does not match/],
+    ["expired beyond the clock skew", { claims: { exp: Math.floor(Date.now() / 1000) - 120 } }, /"exp" claim timestamp check failed/],
+    ["issued in the future", { claims: { iat: Math.floor(Date.now() / 1000) + 600 } }, /issued in the future/],
+    ["no subject", { claims: { sub: null } }, /missing required "sub" claim/],
+    ["alg none", { alg: "none" }, /did not return an ID token|Unsupported|alg/i],
+    ["a discovery document naming another issuer", { issuerInDiscovery: "https://evil.example" }, /discovery document names issuer/],
+    ["no S256 PKCE", { noS256: true }, /does not support PKCE with S256/],
+  ];
+  for (const [what, tamper, message] of bad) {
+    it(`refuses an ID token with ${what}`, async () => {
+      const t = await setup();
+      t.idp.tamper = tamper;
+      const start = await fetch(`${t.url}/v1/auth/oidc/idp/start`, { redirect: "manual" });
+      if (start.status !== 302) {
+        // A bad discovery document stops the flow before the browser leaves.
+        const body = (await start.json()) as { error: { message: string } };
+        expect(body.error.message).toMatch(message);
+        return;
+      }
+      const atIdp = await fetch(start.headers.get("location")!, { redirect: "manual" });
+      const back = new URL(atIdp.headers.get("location")!);
+      const done = await fetch(`${t.url}${back.pathname}${back.search}`, { redirect: "manual", headers: { cookie: `hangar_oidc=${cookieOf(start, "hangar_oidc")!.value}` } });
+      expect(decodeURIComponent(done.headers.get("location") ?? "")).toMatch(message);
+      expect(cookieOf(done, "hangar_session")).toBeUndefined();
+    });
+  }
+
+  it("accepts a token within the clock skew", async () => {
+    const t = await setup();
+    t.idp.tamper = { claims: { exp: Math.floor(Date.now() / 1000) - 30 } };
+    const { session } = await browserSignIn(t);
+    expect(session?.value).toMatch(/^hgs_/);
+  });
+
+  it("only lets in verified addresses at allowed domains", async () => {
+    const t = await setup({ oidc: { allowedDomains: ["corp.example"] } });
+    const outside = await browserSignIn(t);
+    expect(decodeURIComponent(outside.done.headers.get("location")!)).toContain("only lets in verified addresses at corp.example");
+    t.idp.person = { sub: "g-2", preferred_username: "cy", email: "cy@corp.example", email_verified: false };
+    expect(decodeURIComponent((await browserSignIn(t)).done.headers.get("location")!)).toContain("only lets in verified addresses");
+    t.idp.person = { ...t.idp.person, email_verified: true };
+    expect((await browserSignIn(t)).session?.value).toMatch(/^hgs_/);
+  });
+});
+
+describe("identities", () => {
+  it("never makes one provider's identity another's user of the same name; links by verified email only when allowed", async () => {
+    const t = await setup({ password: true });
+    const root = t.as(TOKENS.root);
+    // A local account `ada` exists first.
+    const invite = await root<Invite>("POST", "/v1/auth/invites", { user: "ada", email: "ada@example.test", name: "Ada Local" });
+    const token = new URL(invite.body.url).hash.slice(1);
+    expect((await t.as(undefined)("POST", "/v1/auth/invites:accept", { token, password: "correct horse battery" })).status).toBe(200);
+
+    // The IdP's `ada` is someone else unless linking by email is on: a user of its own.
+    const first = await browserSignIn(t);
+    const me = (await (await withCookie(t, first.session!.value)("GET", "/v1/me")).json()) as Me;
+    expect(me.id).toBe("ada-2");
+    // Signing in again is the same identity, the same user.
+    const again = await browserSignIn(t);
+    expect(((await (await withCookie(t, again.session!.value)("GET", "/v1/me")).json()) as Me).id).toBe("ada-2");
+    const rows = (await t.broker.store.db.query<{ provider_id: string; subject: string; user_id: string }>("select provider_id, subject, user_id from identities order by provider_id")).rows;
+    expect(rows).toEqual([
+      { provider_id: "idp", subject: "g-1001", user_id: "ada-2" },
+      { provider_id: "password", subject: "ada", user_id: "ada" },
+    ]);
+  });
+
+  it("links a first sign-in to the user with the same verified email when the provider allows it", async () => {
+    const t = await setup({ password: true, oidc: { linkByEmail: true }, person: { sub: "g-7", preferred_username: "lin", email: "Lin@Example.test", email_verified: true } });
+    const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "lin", email: "lin@example.test" });
+    await t.as(undefined)("POST", "/v1/auth/invites:accept", { token: new URL(invite.body.url).hash.slice(1), password: "correct horse battery" });
+    const { session } = await browserSignIn(t);
+    expect(((await (await withCookie(t, session!.value)("GET", "/v1/me")).json()) as Me).id).toBe("lin");
+
+    // An unverified email links nothing.
+    t.idp.person = { sub: "g-8", preferred_username: "lin", email: "lin@example.test", email_verified: false };
+    const other = await browserSignIn(t);
+    expect(((await (await withCookie(t, other.session!.value)("GET", "/v1/me")).json()) as Me).id).toBe("lin-2");
+  });
+
+  it("accepts the CLI's ID tokens as bearer tokens, for the CLI's client only", async () => {
+    const t = await setup();
+    const wellKnown = (await (await fetch(`${t.url}/.well-known/hangar`)).json()) as { auth: unknown; mode: string };
+    expect(wellKnown).toMatchObject({ auth: { kind: "oidc", issuer: t.idp.issuer, clientId: "hangar-cli" }, mode: "self-hosted" });
+    const cli = await t.idp.idToken();
+    expect(((await t.as(cli)<Me>("GET", "/v1/me")).body)).toMatchObject({ id: "ada", via: "oidc" });
+    // A token for the console's confidential client is not a bearer token.
+    const consoleToken = await t.idp.idToken({}, CLIENT.id);
+    expect((await t.as(consoleToken)("GET", "/v1/me")).status).toBe(401);
+    // Expired, or alg none: refused.
+    expect((await t.as(await t.idp.idToken({ exp: Math.floor(Date.now() / 1000) - 600 }))("GET", "/v1/me")).status).toBe(401);
+    t.idp.tamper = { alg: "none" };
+    expect((await t.as(await t.idp.idToken())("GET", "/v1/me")).status).toBe(401);
+  });
+});
+
+describe("local accounts", () => {
+  it("invites with a one-time link, hashes with argon2id, signs in with a cookie, and changes the password", async () => {
+    const t = await setup({ password: true });
+    const anon = t.as(undefined);
+    expect((await t.as(TOKENS.bob)("POST", "/v1/auth/invites", { user: "eve" })).status).toBe(403);
+    const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "carol", name: "Carol C", email: "carol@example.test" });
+    expect(invite.status).toBe(201);
+    expect(invite.body.url).toMatch(/^https:\/\/hangar\.test\/invite#hgi_/);
+    const token = new URL(invite.body.url).hash.slice(1);
+
+    // Refused passwords leave the invite usable; the one that is set uses it up.
+    expect((await anon("POST", "/v1/auth/invites:accept", { token, password: "short" })).status).toBe(400);
+    expect((await anon("POST", "/v1/auth/invites:accept", { token, password: "carol carol? no: correct horse" })).status).toBe(400);
+    const ok = await fetch(`${t.url}/v1/auth/invites:accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, password: "correct horse battery" }) });
+    expect(ok.status).toBe(200);
+    expect((await anon("POST", "/v1/auth/invites:accept", { token, password: "correct horse battery" })).status).toBe(401);
+    // An expired link does nothing.
+    const stale = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "dan", expiresInHours: 1 });
+    await t.broker.store.db.query("update invites set expires_at = now() - interval '1 minute'");
+    expect((await anon("POST", "/v1/auth/invites:accept", { token: new URL(stale.body.url).hash.slice(1), password: "correct horse battery" })).status).toBe(401);
+    expect(cookieOf(ok, "hangar_session")!.value).toMatch(/^hgs_/);
+
+    const hash = (await t.broker.store.db.query<{ hash: string }>("select hash from passwords where user_id = 'carol'")).rows[0]!.hash;
+    expect(hash).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
+
+    const signIn = (password: string, remember = false) =>
+      fetch(`${t.url}/v1/auth/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "password", username: "carol", password, remember }) });
+    const wrong = await signIn("wrong password here");
+    const nobody = await fetch(`${t.url}/v1/auth/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "password", username: "nobody", password: "wrong password here" }) });
+    expect([wrong.status, await wrong.json()]).toEqual([nobody.status, await nobody.json()]);
+    const signed = await signIn("correct horse battery", true);
+    expect(signed.status).toBe(200);
+    const cookie = cookieOf(signed, "hangar_session")!;
+    expect(cookie.header).toMatch(/Max-Age=4\d{4}/);
+    const session = (await signed.json()) as ConsoleSession;
+    expect(session.user).toMatchObject({ id: "carol", name: "Carol C" });
+
+    // A password change ends the other sessions, not this one.
+    const other = cookieOf(await signIn("correct horse battery"), "hangar_session")!.value;
+    const change = await withCookie(t, cookie.value, session.csrf)("PUT", "/v1/me/password", { current: "correct horse battery", password: "a whole new passphrase" });
+    expect(change.status).toBe(200);
+    expect((await withCookie(t, other)("GET", "/v1/me")).status).toBe(401);
+    expect((await withCookie(t, cookie.value)("GET", "/v1/me")).status).toBe(200);
+    expect((await signIn("a whole new passphrase")).status).toBe(200);
+    // The CLI's password sign-in names the provider too.
+    expect((await anon("POST", "/v1/auth/login", { provider: "password", username: "carol", password: "a whole new passphrase" })).status).toBe(200);
+    expect((await anon("POST", "/v1/auth/login", { provider: "idp", username: "carol", password: "a whole new passphrase" })).status).toBe(400);
+    // No password ever reaches the audit trail.
+    expect(JSON.stringify(readAudit(t.dataDir))).not.toMatch(/horse|passphrase/);
+  });
+});

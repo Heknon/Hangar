@@ -1,13 +1,29 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { CreateApiTokenRequest, HangarError, LoginRequest, type ApiToken, type LoginResponse, type Me } from "@hangar/protocol";
+import {
+  AcceptInviteRequest,
+  ChangePasswordRequest,
+  CreateApiTokenRequest,
+  CreateInviteRequest,
+  HangarError,
+  LoginRequest,
+  SessionRequest,
+  type ApiToken,
+  type AuthProviderInfo,
+  type ConsoleSession,
+  type Invite,
+  type LoginResponse,
+  type Me,
+} from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
-import { bearer, chainAuthenticator, oidcVerifier, staticTokenVerifier, type Authenticator, type Principal, type Verifier } from "./auth.ts";
-import { INVALID_LOGIN, type PasswordBackend } from "./ldap.ts";
+import { bearer, chainAuthenticator, staticTokenVerifier, type Authenticator, type Principal, type Verifier } from "./auth.ts";
+import { INVALID_LOGIN, ldapBackend, type PasswordBackend } from "./ldap.ts";
+import { OidcProvider, randomToken } from "./oidc.ts";
+import { checkNewPassword, hashPassword, localPasswordBackend } from "./passwords.ts";
 import { sha256Hex } from "./secretbox.ts";
-import type { ApiTokenRow, Store } from "./store.ts";
+import type { ApiTokenRow, Store, UserSource } from "./store.ts";
 
 export const SESSION_PREFIX = "hgs_";
 export const API_TOKEN_PREFIX = "hgr_";
@@ -76,12 +92,14 @@ export interface AccountsOptions {
   store: Store;
   config: BrokerConfig;
   audited: Audited;
+  /** Replaces the first LDAP provider's directory (tests); without an LDAP provider, adds one with id `ldap`. */
   passwordBackend?: PasswordBackend | undefined;
   now: () => number;
   /** Every failed sign-in takes at least this long, so timing does not reveal which check failed. */
   failureFloorMs?: number;
   limiter?: LoginLimiter;
   fetch?: typeof fetch;
+  env?: NodeJS.ProcessEnv;
 }
 
 const tokenView = (row: ApiTokenRow): ApiToken => ({
@@ -93,13 +111,62 @@ const tokenView = (row: ApiTokenRow): ApiToken => ({
   ...(row.expiresAt ? { expiresAt: row.expiresAt } : {}),
 });
 
+/** A configured sign-in provider: one that takes passwords (LDAP, local accounts), or an OIDC issuer. */
+interface SignInProvider {
+  id: string;
+  kind: "ldap" | "oidc" | "password";
+  label: string;
+  password?: PasswordBackend;
+  oidc?: OidcProvider;
+}
+
+/** An identity a provider vouched for, before it is mapped to a Hangar user. */
+interface VerifiedIdentity {
+  providerId: string;
+  source: UserSource;
+  subject: string;
+  preferredId: string | undefined;
+  name: string | undefined;
+  email: string | undefined;
+  emailVerified: boolean;
+  /** The provider says this person is an admin (LDAP's adminGroup). */
+  admin: boolean;
+  linkByEmail: boolean;
+}
+
+/** A new session's token and expiry, and the user it is for. */
+export interface StartedSession {
+  token: string;
+  expiresAt: string;
+  user: Me;
+  remember: boolean;
+}
+
+/** Where an OIDC sign-in ends: the session, and the console path to go back to. */
+export interface FinishedSignIn extends StartedSession {
+  returnTo: string;
+}
+
+/** The console's session cookie (HttpOnly) and the OIDC flow's browser cookie. */
+export const SESSION_COOKIE = "hangar_session";
+export const OIDC_COOKIE = "hangar_oidc";
+export const OIDC_CALLBACK_PATH = "/v1/auth/oidc/callback";
+const FLOW_TTL_MS = 10 * 60_000;
+const USER_ID = /^[a-z0-9][a-z0-9._@+-]{0,62}$/;
+
+/** A console path to go back to after signing in: same origin only, never `//host` or a scheme. */
+export function safeReturnPath(value: string | null | undefined): string {
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\") || /[\r\n]/.test(value) || value.length > 500) return "/";
+  return value;
+}
+
 /** Sign-in, sessions and personal API tokens. */
 export class Accounts {
   readonly authenticate: Authenticator;
   readonly #store: Store;
   readonly #config: BrokerConfig;
   readonly #audited: Audited;
-  readonly #password: PasswordBackend | undefined;
+  readonly #providers: SignInProvider[];
   readonly #now: () => number;
   readonly #floorMs: number;
   readonly #limiter: LoginLimiter;
@@ -109,19 +176,40 @@ export class Accounts {
     this.#store = options.store;
     this.#config = options.config;
     this.#audited = options.audited;
-    this.#password = options.passwordBackend;
     this.#now = options.now;
     this.#floorMs = options.failureFloorMs ?? 500;
     this.#limiter = options.limiter ?? new LoginLimiter(options.store, { now: options.now });
+    const env = options.env ?? process.env;
     const { auth } = options.config;
+    this.#providers = auth.providers.map((p): SignInProvider => {
+      if (p.kind === "ldap") return { id: p.id, kind: "ldap", label: p.label ?? "Directory (LDAP)", password: ldapBackend(p, env) };
+      if (p.kind === "password") return { id: p.id, kind: "password", label: p.label ?? "Hangar account", password: localPasswordBackend(options.store) };
+      return { id: p.id, kind: "oidc", label: p.label ?? p.id, oidc: new OidcProvider(p, { ...(options.fetch ? { fetch: options.fetch } : {}), env, now: options.now }) };
+    });
+    if (options.passwordBackend) {
+      const ldap = this.#providers.find((p) => p.kind === "ldap");
+      if (ldap) ldap.password = options.passwordBackend;
+      else this.#providers.unshift({ id: "ldap", kind: "ldap", label: "Directory (LDAP)", password: options.passwordBackend });
+    }
     const verifiers: Verifier[] = [(token) => this.#session(token), (token) => this.#apiToken(token)];
     if (auth.tokens) verifiers.push(staticTokenVerifier(auth.tokens));
-    if (auth.oidc) verifiers.push(oidcVerifier(auth.oidc, auth.admins, options.fetch));
+    for (const provider of this.#providers) if (provider.oidc?.bearerAudiences.length) verifiers.push((token) => this.#oidcBearer(provider.oidc!, token));
     this.authenticate = chainAuthenticator(verifiers);
   }
 
+  /** Whether any provider takes a username and password. */
   get passwordLogin(): boolean {
-    return this.#password !== undefined;
+    return this.#providers.some((p) => p.password);
+  }
+
+  /** The OIDC provider the CLI signs in with (device flow), for /.well-known/hangar. */
+  get cliOidc(): { issuer: string; clientId: string } | undefined {
+    const provider = this.#providers.find((p) => p.oidc?.config.cliClientId);
+    return provider ? { issuer: provider.oidc!.config.issuer, clientId: provider.oidc!.config.cliClientId! } : undefined;
+  }
+
+  providers(): AuthProviderInfo[] {
+    return this.#providers.map((p) => ({ id: p.id, kind: p.kind, label: p.label }));
   }
 
   #iso(offsetMs = 0): string {
@@ -132,7 +220,7 @@ export class Accounts {
     if (!token.startsWith(SESSION_PREFIX)) return undefined;
     const user = await this.#store.sessionUser(sha256Hex(token), this.#iso());
     if (!user) throw new HangarError("unauthorized", "the session has expired or was signed out; sign in again");
-    return { id: user.id, name: user.name, email: user.email, admin: user.admin, via: "session" };
+    return { id: user.id, name: user.name, email: user.email, admin: user.admin, via: "session", sessionExpiresAt: user.sessionExpiresAt };
   }
 
   async #apiToken(token: string): Promise<Principal | undefined> {
@@ -148,39 +236,236 @@ export class Accounts {
     return { id: user.id, name: user.name, email: user.email, admin: user.admin, via: "api-token" };
   }
 
+  /** An ID token from the CLI's device flow: the identity it names, mapped to its Hangar user like any sign-in. */
+  async #oidcBearer(oidc: OidcProvider, token: string): Promise<Principal | undefined> {
+    if (!/^[\w-]+\.[\w-]+\.[\w-]*$/.test(token)) return undefined;
+    const identity = await oidc.verifyBearer(token);
+    if (!identity) return undefined;
+    const user = await this.#userFor({ ...identity, source: "oidc", admin: false, linkByEmail: oidc.config.linkByEmail });
+    return { ...user, via: "oidc" };
+  }
+
+  /**
+   * The Hangar user an identity belongs to. Seen before: that user, its name and email refreshed. New: the
+   * user with the same verified email when the provider links by email and exactly one has it; otherwise a
+   * new user, whose id is the provider's preferred one when it is free and usable, else that with a
+   * number, so an identity at one provider never becomes another provider's user of the same name.
+   */
+  async #userFor(identity: VerifiedIdentity): Promise<Principal> {
+    let userId = await this.#store.identityUser(identity.providerId, identity.subject);
+    if (!userId) {
+      if (identity.linkByEmail && identity.emailVerified && identity.email) {
+        const matches = await this.#store.usersByEmail(identity.email);
+        if (matches.length === 1) userId = matches[0]!.id;
+      }
+      userId ??= await this.#freeUserId(identity);
+      const existing = await this.#store.getUser(userId);
+      const admin = (existing?.admin ?? false) || identity.admin || this.#config.auth.admins.includes(userId);
+      if (!existing) await this.#store.upsertUser({ id: userId, name: identity.name, email: identity.email, admin, source: identity.source }, true);
+      if (!(await this.#store.insertIdentity(identity.providerId, identity.subject, userId))) {
+        // Another broker (or tab) signed this identity in first: use the user it made.
+        userId = (await this.#store.identityUser(identity.providerId, identity.subject))!;
+      }
+    }
+    const existing = await this.#store.getUser(userId);
+    const admin = identity.admin || this.#config.auth.admins.includes(userId) || (identity.source === "password" && (existing?.admin ?? false));
+    const name = identity.name ?? existing?.name;
+    const email = identity.email ?? existing?.email;
+    await this.#store.upsertUser({ id: userId, name, email, admin, source: identity.source }, true);
+    return { id: userId, name, email, admin, via: "session" };
+  }
+
+  async #freeUserId(identity: VerifiedIdentity): Promise<string> {
+    const preferred = identity.preferredId?.toLowerCase();
+    const base = preferred && USER_ID.test(preferred) && !preferred.startsWith("org:") ? preferred : `user-${sha256Hex(`${identity.providerId}\0${identity.subject}`).slice(0, 12)}`;
+    for (let n = 1; n < 50; n++) {
+      const candidate = n === 1 ? base : `${base.slice(0, 58)}-${n}`;
+      if (!(await this.#store.getUser(candidate))) return candidate;
+    }
+    return `user-${randomBytes(6).toString("hex")}`;
+  }
+
+  #passwordProvider(id: string | undefined): SignInProvider {
+    const provider = id ? this.#providers.find((p) => p.id === id) : this.#providers.find((p) => p.password);
+    if (!provider) {
+      if (!this.passwordLogin) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
+      throw new HangarError("not_found", `no sign-in provider ${id}; GET /v1/auth/providers lists them`);
+    }
+    if (!provider.password) throw new HangarError("invalid_spec", `sign-in provider ${provider.id} signs in through the browser, not with a password`, { path: "provider" });
+    return provider;
+  }
+
+  /** A username and password, checked by `provider` (or the first that takes passwords), rate-limited, then a session. */
+  async #passwordSignIn(input: { username: string; password: string; provider?: string | undefined }, clientAddress: string, remember: boolean): Promise<StartedSession> {
+    const provider = this.#passwordProvider(input.provider);
+    const { username, password } = input;
+    const retryAfterSeconds = await this.#limiter.retryAfter(username, clientAddress);
+    if (retryAfterSeconds > 0) {
+      // The HTTP layer turns retryAfterSeconds into a Retry-After header.
+      throw Object.assign(new HangarError("quota_exceeded", `too many failed sign-ins; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
+    }
+    const started = this.#now();
+    let identity;
+    try {
+      identity = await provider.password!.verify(username, password);
+    } catch (error) {
+      const wrong = error instanceof HangarError && error.code === "unauthorized";
+      if (wrong) await this.#limiter.fail(username, clientAddress);
+      const wait = this.#floorMs - (this.#now() - started);
+      if (wait > 0) await sleep(wait);
+      throw wrong ? new HangarError("unauthorized", INVALID_LOGIN, { retryable: false }) : error;
+    }
+    await this.#limiter.reset(username, clientAddress);
+    const source: UserSource = provider.kind === "password" ? "password" : "ldap";
+    const user = await this.#userFor({ providerId: provider.id, source, subject: identity.id, preferredId: identity.id, name: identity.name, email: identity.email, emailVerified: false, admin: identity.admin, linkByEmail: false });
+    return this.#start(user, remember);
+  }
+
+  async #start(user: Principal, remember: boolean): Promise<StartedSession> {
+    const token = newSecret(SESSION_PREFIX);
+    const expiresAt = this.#iso(this.#config.auth.sessionTtlHours * 3_600_000);
+    await this.#store.createSession(sha256Hex(token), user.id, expiresAt);
+    return { token, expiresAt, user: this.me({ ...user, via: "session" }), remember };
+  }
+
+  /** POST /v1/auth/login: the CLI's password sign-in; the token comes back in the body. */
   async login(body: unknown, clientAddress: string): Promise<LoginResponse> {
     const raw = (body ?? {}) as { username?: unknown };
     const attempted = typeof raw.username === "string" ? raw.username.slice(0, 200) : "";
     return this.#audited(attempted || "(none)", "auth.login", async () => {
-      const backend = this.#password;
-      if (!backend) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
-      const { username, password } = parseOrThrow(LoginRequest, body, "login");
-      const retryAfterSeconds = await this.#limiter.retryAfter(username, clientAddress);
-      if (retryAfterSeconds > 0) {
-        // The HTTP layer turns retryAfterSeconds into a Retry-After header.
-        throw Object.assign(new HangarError("quota_exceeded", `too many failed sign-ins; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
-      }
-
-      const started = this.#now();
-      let identity;
-      try {
-        identity = await backend.verify(username, password);
-      } catch (error) {
-        const wrong = error instanceof HangarError && error.code === "unauthorized";
-        if (wrong) await this.#limiter.fail(username, clientAddress);
-        const wait = this.#floorMs - (this.#now() - started);
-        if (wait > 0) await sleep(wait);
-        throw wrong ? new HangarError("unauthorized", INVALID_LOGIN, { retryable: false }) : error;
-      }
-      await this.#limiter.reset(username, clientAddress);
-
-      const admin = identity.admin || this.#config.auth.admins.includes(identity.id);
-      await this.#store.upsertUser({ id: identity.id, name: identity.name, email: identity.email, admin, source: "ldap" }, true);
-      const token = newSecret(SESSION_PREFIX);
-      const expiresAt = this.#iso(this.#config.auth.sessionTtlHours * 3_600_000);
-      await this.#store.createSession(sha256Hex(token), identity.id, expiresAt);
-      const user: Me = { id: identity.id, ...(identity.name ? { name: identity.name } : {}), ...(identity.email ? { email: identity.email } : {}), admin, via: "session" };
+      if (!this.passwordLogin) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
+      const request = parseOrThrow(LoginRequest, body, "login");
+      const { token, expiresAt, user } = await this.#passwordSignIn(request, clientAddress, false);
       return { token, expiresAt, user };
+    });
+  }
+
+  /** POST /v1/auth/session: the console's password sign-in; the HTTP layer puts the token in an HttpOnly cookie. */
+  async consoleLogin(body: unknown, clientAddress: string): Promise<StartedSession> {
+    const raw = (body ?? {}) as { username?: unknown };
+    const attempted = typeof raw.username === "string" ? raw.username.slice(0, 200) : "";
+    return this.#audited(attempted || "(none)", "auth.login", async () => {
+      if (!this.passwordLogin) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
+      const request = parseOrThrow(SessionRequest, body, "session");
+      return this.#passwordSignIn(request, clientAddress, request.remember);
+    });
+  }
+
+  /** The CSRF token for a console session: an HMAC of its token, the same on every replica. */
+  csrf(sessionToken: string): string {
+    return this.#store.mac(`csrf\0${sessionToken}`);
+  }
+
+  /** A request authenticated by the session cookie that changes something must carry the session's CSRF token. */
+  checkCsrf(sessionToken: string, header: string | undefined): void {
+    const expected = Buffer.from(this.csrf(sessionToken));
+    const presented = Buffer.from(header ?? "");
+    if (presented.length !== expected.length || !timingSafeEqual(presented, expected)) {
+      throw new HangarError("forbidden", "this request needs the X-Hangar-CSRF header from GET /v1/auth/session; reload the console");
+    }
+  }
+
+  /** GET /v1/auth/session: the console's view of its own session. */
+  consoleSession(user: Principal, sessionToken: string): ConsoleSession {
+    if (user.via !== "session" || !user.sessionExpiresAt) throw new HangarError("unauthorized", "no console session; sign in");
+    return { user: this.me(user), expiresAt: user.sessionExpiresAt, csrf: this.csrf(sessionToken) };
+  }
+
+  /** GET /v1/auth/oidc/{id}/start: where to send the browser, and the nonce for its flow cookie. */
+  async oidcStart(providerId: string, returnTo: string | null, remember: boolean): Promise<{ location: string; browserNonce: string }> {
+    const provider = this.#providers.find((p) => p.id === providerId && p.oidc);
+    if (!provider) throw new HangarError("not_found", `no browser sign-in provider ${providerId}; GET /v1/auth/providers lists them`);
+    const [state, nonce, verifier, browserNonce] = [randomToken(), randomToken(), randomToken(), randomToken()];
+    await this.#store.insertOidcFlow(sha256Hex(state), {
+      providerId,
+      nonce,
+      verifier,
+      browserHash: sha256Hex(browserNonce),
+      returnTo: safeReturnPath(returnTo),
+      remember,
+      expiresAt: this.#iso(FLOW_TTL_MS),
+    });
+    const location = await provider.oidc!.authorizeUrl({ state, nonce, verifier, redirectUri: this.#redirectUri() });
+    return { location, browserNonce };
+  }
+
+  #redirectUri(): string {
+    return `${this.#config.publicUrl.replace(/\/$/, "")}${OIDC_CALLBACK_PATH}`;
+  }
+
+  /**
+   * GET /v1/auth/oidc/callback: the state must be one this broker issued, unused, unexpired, and started in
+   * this browser (its cookie); then the code is exchanged with the PKCE verifier and the ID token checked
+   * against the flow's nonce. Any failure says so without saying which secret was wrong.
+   */
+  async oidcCallback(params: URLSearchParams, browserNonce: string | undefined): Promise<FinishedSignIn> {
+    const state = params.get("state") ?? "";
+    const flow = state ? await this.#store.takeOidcFlow(sha256Hex(state), this.#iso()) : undefined;
+    return this.#audited(flow ? `oidc:${flow.providerId}` : "(none)", "auth.oidc", async () => {
+      const failed = (why: string) => new HangarError("unauthorized", `the sign-in did not complete: ${why}; start again from the sign-in page`);
+      if (!flow) throw failed("it is unknown, already used or expired");
+      if (!browserNonce || sha256Hex(browserNonce) !== flow.browserHash) throw failed("it was started in another browser");
+      const error = params.get("error");
+      if (error) throw failed(/^[a-z_]{1,40}$/.test(error) ? `the provider answered ${error}` : "the provider refused");
+      const code = params.get("code");
+      if (!code) throw failed("the provider sent no code");
+      const provider = this.#providers.find((p) => p.id === flow.providerId && p.oidc);
+      if (!provider) throw failed(`sign-in provider ${flow.providerId} is no longer configured`);
+      const identity = await provider.oidc!.exchange({ code, verifier: flow.verifier, redirectUri: this.#redirectUri(), nonce: flow.nonce });
+      const user = await this.#userFor({ ...identity, source: "oidc", admin: false, linkByEmail: provider.oidc!.config.linkByEmail });
+      return { ...(await this.#start(user, flow.remember)), returnTo: flow.returnTo };
+    });
+  }
+
+  /** POST /v1/auth/invites (admins): a one-time link to set a local account's password. */
+  async createInvite(user: Principal, body: unknown): Promise<Invite> {
+    const request = parseOrThrow(CreateInviteRequest, body, "invite");
+    return this.#audited(user.id, `auth.invite:${request.user}`, async () => {
+      if (!user.admin) throw new HangarError("forbidden", "only admins invite people");
+      const provider = this.#providers.find((p) => p.kind === "password");
+      if (!provider) throw new HangarError("not_found", "local accounts are not enabled: add a password sign-in provider to auth.providers");
+      // An existing user (from LDAP or OIDC) gets a local password only by an admin's choice: this invite is that choice.
+      const token = newSecret("hgi_");
+      const expiresAt = this.#iso(request.expiresInHours * 3_600_000);
+      await this.#store.insertInvite(sha256Hex(token), { userId: request.user, name: request.name, email: request.email, admin: request.admin, createdBy: user.id, expiresAt });
+      return { user: request.user, url: `${this.#config.publicUrl.replace(/\/$/, "")}/invite#${token}`, expiresAt };
+    });
+  }
+
+  /** POST /v1/auth/invites:accept: sets the password the invite is for, ends the account's other sessions, and signs in. */
+  async acceptInvite(body: unknown): Promise<StartedSession> {
+    const request = parseOrThrow(AcceptInviteRequest, body, "invite");
+    const peeked = await this.#store.peekInvite(sha256Hex(request.token), this.#iso());
+    return this.#audited(peeked?.userId ?? "(none)", "auth.invite.accept", async () => {
+      const unknown = () => new HangarError("unauthorized", "this invite link is unknown, already used or expired; ask for a new one");
+      if (!peeked) throw unknown();
+      const provider = this.#providers.find((p) => p.kind === "password");
+      if (!provider) throw new HangarError("not_found", "local accounts are not enabled on this broker");
+      // A password that will be refused leaves the invite to try again with; only one that is set uses it up.
+      checkNewPassword(peeked.userId, request.password);
+      const invite = await this.#store.takeInvite(sha256Hex(request.token), this.#iso());
+      if (!invite) throw unknown();
+      const existing = await this.#store.getUser(invite.userId);
+      await this.#store.upsertUser({ id: invite.userId, name: invite.name ?? existing?.name, email: invite.email ?? existing?.email, admin: invite.admin || (existing?.admin ?? false), source: "password" }, false);
+      await this.#store.setPasswordHash(invite.userId, await hashPassword(request.password));
+      await this.#store.insertIdentity(provider.id, invite.userId, invite.userId);
+      await this.#store.deleteSessionsOf(invite.userId);
+      const user = await this.#userFor({ providerId: provider.id, source: "password", subject: invite.userId, preferredId: invite.userId, name: invite.name, email: invite.email, emailVerified: false, admin: false, linkByEmail: false });
+      return this.#start(user, request.remember);
+    });
+  }
+
+  /** PUT /v1/me/password: a local account changes its password; its other sessions end. */
+  async changePassword(user: Principal, body: unknown, currentSession: string | undefined): Promise<void> {
+    const request = parseOrThrow(ChangePasswordRequest, body, "password");
+    await this.#audited(user.id, "auth.password", async () => {
+      const provider = this.#providers.find((p) => p.kind === "password");
+      const hash = await this.#store.passwordHash(user.id);
+      if (!provider || !hash) throw new HangarError("not_found", "this account has no Hangar password: it signs in through its directory or identity provider");
+      if (!(await Bun.password.verify(request.current, hash).catch(() => false))) throw new HangarError("unauthorized", "the current password is wrong");
+      checkNewPassword(user.id, request.password);
+      await this.#store.setPasswordHash(user.id, await hashPassword(request.password));
+      await this.#store.deleteSessionsOf(user.id, currentSession ? sha256Hex(currentSession) : undefined);
     });
   }
 
@@ -223,6 +508,7 @@ export class Accounts {
 
   async cleanup(): Promise<void> {
     await this.#store.deleteExpiredSessions(this.#iso());
+    await this.#store.deleteExpiredSignIns(this.#iso());
     await this.#limiter.prune();
   }
 }

@@ -82,7 +82,7 @@ import { Images, Templates } from "./catalog.ts";
 import { EnvRateLimiter, Forges } from "./forges.ts";
 import { postgresDb, tracedDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
-import { ldapBackend, type PasswordBackend } from "./ldap.ts";
+import type { PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
 import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
@@ -164,7 +164,7 @@ export interface BrokerOptions {
   leaseMs?: number;
   /** For `env:` secrets and the LDAP service password. */
   env?: NodeJS.ProcessEnv;
-  /** Defaults to LDAP when `auth.ldap` is configured. */
+  /** Replaces the LDAP provider's directory (tests). */
   passwordBackend?: PasswordBackend;
   failureFloorMs?: number;
   /** Builds API clients for user-defined clusters. */
@@ -239,8 +239,10 @@ function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv)
   registerSecret(config.gatewaySecret);
   registerSecret(config.encryptionKey);
   registerSecret(config.telemetry.hashKey);
-  registerSecret(config.auth.ldap?.bindPassword);
-  registerSecret(fromEnv(config.auth.ldap?.bindPasswordEnv));
+  for (const provider of config.auth.providers) {
+    if (provider.kind === "ldap") registerSecret(provider.bindPassword ?? fromEnv(provider.bindPasswordEnv));
+    if (provider.kind === "oidc") registerSecret(provider.clientSecret ?? fromEnv(provider.clientSecretEnv));
+  }
   for (const forge of config.forges) registerSecret(forge.oauth?.clientSecret ?? fromEnv(forge.oauth?.clientSecretEnv));
   const store = config.snapshots.store;
   if (store.kind === "s3") for (const name of [store.secretAccessKeyEnv, store.sessionTokenEnv]) registerSecret(fromEnv(name));
@@ -370,7 +372,8 @@ export class Broker {
     const common = { store, config, audited: this.#audited, now: this.#now };
     this.accounts = new Accounts({
       ...common,
-      passwordBackend: options.passwordBackend ?? (config.auth.ldap ? ldapBackend(config.auth.ldap, this.#env) : undefined),
+      passwordBackend: options.passwordBackend,
+      env: this.#env,
       ...(options.failureFloorMs === undefined ? {} : { failureFloorMs: options.failureFloorMs }),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
@@ -576,7 +579,7 @@ export class Broker {
 
   /** `auth.password` (beyond the contract's fields) tells clients that POST /v1/auth/login works. */
   wellKnown(): WellKnown & { auth: { password: boolean } } {
-    const { oidc } = this.config.auth;
+    const oidc = this.accounts.cliOidc;
     const password = this.accounts.passwordLogin;
     return {
       name: "hangar",
@@ -584,6 +587,7 @@ export class Broker {
       protocols: [PROTOCOL],
       apiBase: `${this.config.publicUrl.replace(/\/$/, "")}/v1`,
       auth: oidc ? { kind: "oidc", issuer: oidc.issuer, clientId: oidc.clientId, password } : { kind: "token", password },
+      mode: this.config.mode,
     };
   }
 

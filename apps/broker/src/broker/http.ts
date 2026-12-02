@@ -7,6 +7,7 @@ import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSe
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
+import { OIDC_CALLBACK_PATH, OIDC_COOKIE, SESSION_COOKIE, SESSION_PREFIX, type StartedSession } from "./accounts.ts";
 import type { StaticHandler } from "./static.ts";
 import { statusClass } from "./metrics.ts";
 import { runUpgrade, streamRun } from "./run.ts";
@@ -120,6 +121,7 @@ const CATALOG_ROUTE = /^\/v1\/catalog\/templates\/([^/]+)\/([^/:]+)(:copy)?$/;
 const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
 const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test)?$/;
 const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
+const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
 
 function cookie(req: IncomingMessage, name: string): string | undefined {
   for (const part of (req.headers.cookie ?? "").split(";")) {
@@ -142,6 +144,7 @@ const STATIC_PATHS = new Set([
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials",
+  "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -159,6 +162,7 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [PROVIDER_ROUTE, (m) => `/v1/providers/{id}${m[2] ?? ""}`],
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
   [TICK_ROUTE, () => "/internal/tick/{id}"],
+  [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
 ];
 
 /**
@@ -177,7 +181,7 @@ export function routeTemplate(path: string): string {
 }
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
 const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
@@ -211,6 +215,23 @@ const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-r
 /** Where a failed request's error code is kept for its log line, span and metric. */
 const ERROR_CODE = Symbol("hangar error code");
 type WithCode = ServerResponse & { [ERROR_CODE]?: string };
+
+/** Methods that change nothing: a cookie-authenticated request needs no CSRF token for them. */
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/** The console's session cookie: HttpOnly, SameSite=Lax, Secure on https, and persistent only when asked to be. */
+function sessionCookie(broker: Broker, session: { token: string; expiresAt: string; remember: boolean } | undefined): string {
+  const secure = broker.config.publicUrl.startsWith("https:") ? "; Secure" : "";
+  if (!session) return `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure}`;
+  const maxAge = session.remember ? `; Max-Age=${Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000))}` : "";
+  return `${SESSION_COOKIE}=${session.token}; Path=/${maxAge}; HttpOnly; SameSite=Lax${secure}`;
+}
+
+/** The answer to a console sign-in: the session (never its token) and the cookie that carries it. */
+function sendSession(res: ServerResponse, broker: Broker, started: StartedSession): void {
+  addSecrets([started.token]);
+  sendJson(res, 200, { user: started.user, expiresAt: started.expiresAt, csrf: broker.accounts.csrf(started.token) }, { "set-cookie": sessionCookie(broker, started) });
+}
 
 /** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
 export function createBrokerHandler(broker: Broker, options: HttpOptions) {
@@ -319,15 +340,69 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       addSecrets([(body as { password?: unknown } | null)?.password as string | undefined]);
       return sendJson(res, 200, await broker.accounts.login(body, clientAddress(req, broker.config.trustedProxyHops)));
     }
+    if (method === "GET" && path === "/v1/auth/providers") return sendJson(res, 200, { items: broker.accounts.providers() });
+    if (method === "POST" && path === "/v1/auth/session") {
+      const body = await readJson(req);
+      addSecrets([(body as { password?: unknown } | null)?.password as string | undefined]);
+      return sendSession(res, broker, await broker.accounts.consoleLogin(body, clientAddress(req, broker.config.trustedProxyHops)));
+    }
+    if (method === "POST" && path === "/v1/auth/invites:accept") {
+      const body = (await readJson(req)) as { password?: unknown; token?: unknown } | null;
+      addSecrets([body?.password as string | undefined, body?.token as string | undefined]);
+      return sendSession(res, broker, await broker.accounts.acceptInvite(body));
+    }
+    const oidcStart = OIDC_START_ROUTE.exec(path);
+    if (method === "GET" && oidcStart) {
+      const remember = ["1", "true"].includes(url.searchParams.get("remember") ?? "");
+      const { location, browserNonce } = await broker.accounts.oidcStart(decodeSegment(oidcStart[1]!), url.searchParams.get("return"), remember);
+      const secure = broker.config.publicUrl.startsWith("https:") ? "; Secure" : "";
+      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": `${OIDC_COOKIE}=${browserNonce}; Path=${OIDC_CALLBACK_PATH}; Max-Age=600; HttpOnly; SameSite=Lax${secure}` });
+      return void res.end();
+    }
+    if (method === "GET" && path === OIDC_CALLBACK_PATH) {
+      // A top-level redirect from the identity provider: the state and this browser's flow cookie identify it.
+      const clearFlow = `${OIDC_COOKIE}=; Path=${OIDC_CALLBACK_PATH}; Max-Age=0; HttpOnly; SameSite=Lax`;
+      try {
+        const signedIn = await broker.accounts.oidcCallback(url.searchParams, cookie(req, OIDC_COOKIE));
+        addSecrets([signedIn.token]);
+        res.writeHead(302, { location: signedIn.returnTo, "cache-control": "no-store", "set-cookie": [clearFlow, sessionCookie(broker, signedIn)] });
+      } catch (cause) {
+        // The console's sign-in page says what failed; the message is the broker's own, never the provider's text.
+        const error = HangarError.wrap(cause);
+        (res as WithCode)[ERROR_CODE] = error.code;
+        res.writeHead(302, { location: `/?signin_error=${encodeURIComponent(redactSecrets(error.message))}`, "cache-control": "no-store", "set-cookie": clearFlow });
+      }
+      return void res.end();
+    }
 
+    // The console's session cookie stands in for a bearer token, only when there is none and only for an `hgs_` session.
+    const fromCookie = req.headers.authorization ? undefined : cookie(req, SESSION_COOKIE);
+    const cookieSession = fromCookie?.startsWith(SESSION_PREFIX) ? fromCookie : undefined;
+    const authorization = req.headers.authorization ?? (cookieSession ? `Bearer ${cookieSession}` : undefined);
     // The caller's own token is a secret of this request: redacted from everything it causes, its own error response included.
-    addSecrets([/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1]]);
-    const user: Principal = await broker.accounts.authenticate(req.headers.authorization);
+    addSecrets([/^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1]]);
+    const user: Principal = await broker.accounts.authenticate(authorization);
+    // A cookie is sent by the browser whoever made the request: anything that changes state needs the session's CSRF token too.
+    if (cookieSession && !SAFE_METHODS.has(method)) {
+      const header = req.headers["x-hangar-csrf"];
+      broker.accounts.checkCsrf(cookieSession, typeof header === "string" ? header : undefined);
+    }
     // Telemetry carries a pseudonym of the id, never the id, name, email or User-Agent, not even inside an error message.
     addContext({ user_id: user.id });
     addPersonal([user.id, user.name, user.email, ...(user.name ? user.name.split(/\s+/) : [])]);
     const { accounts, providers, templates, images } = broker;
-    if (method === "POST" && path === "/v1/auth/logout") return (await accounts.logout(user, req.headers.authorization), sendJson(res, 200, {}));
+    if (method === "POST" && path === "/v1/auth/logout") return (await accounts.logout(user, authorization), sendJson(res, 200, {}));
+    if (path === "/v1/auth/session") {
+      const token = /^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1] ?? "";
+      if (method === "GET") return sendJson(res, 200, accounts.consoleSession(user, token));
+      if (method === "DELETE") return (await accounts.logout(user, authorization), sendJson(res, 200, {}, { "set-cookie": sessionCookie(broker, undefined) }));
+    }
+    if (method === "POST" && path === "/v1/auth/invites") return sendJson(res, 201, await accounts.createInvite(user, await readJson(req)));
+    if (method === "PUT" && path === "/v1/me/password") {
+      const body = (await readJson(req)) as { current?: unknown; password?: unknown } | null;
+      addSecrets([body?.current as string | undefined, body?.password as string | undefined]);
+      return (await accounts.changePassword(user, body, cookieSession ?? /^Bearer\s+(hgs_\S+)$/i.exec(authorization ?? "")?.[1]), sendJson(res, 200, {}));
+    }
     if (method === "GET" && path === "/v1/me") return sendJson(res, 200, accounts.me(user));
     if (path === "/v1/me/tokens") {
       if (method === "GET") return sendJson(res, 200, { items: await accounts.listTokens(user) });

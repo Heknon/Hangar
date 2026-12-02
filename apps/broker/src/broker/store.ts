@@ -171,6 +171,27 @@ export interface UserRow {
   admin: boolean;
 }
 
+export type UserSource = "ldap" | "oidc" | "static" | "password";
+
+export interface InviteRow {
+  userId: string;
+  name: string | undefined;
+  email: string | undefined;
+  admin: boolean;
+  createdBy: string;
+  expiresAt: string;
+}
+
+export interface OidcFlowRow {
+  providerId: string;
+  nonce: string;
+  verifier: string;
+  browserHash: string;
+  returnTo: string;
+  remember: boolean;
+  expiresAt: string;
+}
+
 export interface ApiTokenRow {
   id: string;
   userId: string;
@@ -825,7 +846,12 @@ export class Store {
 
   // Users, sessions and API tokens
 
-  async upsertUser(user: UserRow & { source: "ldap" | "oidc" | "static" }, login: boolean): Promise<void> {
+  /** HMAC with the deployment's key (CSRF tokens). */
+  mac(value: string): string {
+    return this.#box.mac(value);
+  }
+
+  async upsertUser(user: UserRow & { source: UserSource }, login: boolean): Promise<void> {
     await this.db.query(
       `insert into users (id, name, email, admin, source, last_login_at) values ($1, $2, $3, $4, $5, case when $6 then now() end)
        on conflict (id) do update set name = excluded.name, email = excluded.email, admin = excluded.admin, source = excluded.source,
@@ -838,9 +864,90 @@ export class Store {
     await this.db.query("insert into sessions (token_hash, user_id, expires_at) values ($1, $2, $3)", [tokenHash, userId, expiresAt]);
   }
 
-  async sessionUser(tokenHash: string, now: string): Promise<UserRow | undefined> {
-    const raw = await this.#one("select u.* from sessions s join users u on u.id = s.user_id where s.token_hash = $1 and s.expires_at > $2", [tokenHash, now]);
+  async sessionUser(tokenHash: string, now: string): Promise<(UserRow & { sessionExpiresAt: string }) | undefined> {
+    const raw = await this.#one("select u.*, s.expires_at as session_expires_at from sessions s join users u on u.id = s.user_id where s.token_hash = $1 and s.expires_at > $2", [tokenHash, now]);
+    return raw && { ...userFrom(raw), sessionExpiresAt: iso(raw.session_expires_at) };
+  }
+
+  async getUser(id: string): Promise<UserRow | undefined> {
+    const raw = await this.#one("select * from users where id = $1", [id]);
     return raw && userFrom(raw);
+  }
+
+  /** Users with this email, compared without case. */
+  async usersByEmail(email: string): Promise<UserRow[]> {
+    return (await this.db.query("select * from users where lower(email) = lower($1)", [email])).rows.map(userFrom);
+  }
+
+  /** The user an identity at a sign-in provider belongs to, marking it signed in. */
+  async identityUser(providerId: string, subject: string): Promise<string | undefined> {
+    const raw = await this.#one("update identities set last_login_at = now() where provider_id = $1 and subject = $2 returning user_id", [providerId, subject]);
+    return str(raw?.user_id);
+  }
+
+  /** False when the identity already belongs to someone (a concurrent first sign-in). */
+  async insertIdentity(providerId: string, subject: string, userId: string): Promise<boolean> {
+    const { rows } = await this.db.query("insert into identities (provider_id, subject, user_id, last_login_at) values ($1, $2, $3, now()) on conflict do nothing returning user_id", [providerId, subject, userId]);
+    return rows.length > 0;
+  }
+
+  async passwordHash(userId: string): Promise<string | undefined> {
+    return str((await this.#one("select hash from passwords where user_id = $1", [userId]))?.hash);
+  }
+
+  async setPasswordHash(userId: string, hash: string): Promise<void> {
+    await this.db.query("insert into passwords (user_id, hash) values ($1, $2) on conflict (user_id) do update set hash = excluded.hash, updated_at = now()", [userId, hash]);
+  }
+
+  /** Every session of a user (a password change ends the others). */
+  async deleteSessionsOf(userId: string, except?: string): Promise<void> {
+    await this.db.query("delete from sessions where user_id = $1 and token_hash <> $2", [userId, except ?? ""]);
+  }
+
+  async insertInvite(tokenHash: string, invite: InviteRow): Promise<void> {
+    await this.db.query("insert into invites (token_hash, user_id, name, email, admin, created_by, expires_at) values ($1, $2, $3, $4, $5, $6, $7)", [
+      tokenHash, invite.userId, invite.name ?? null, invite.email ?? null, invite.admin, invite.createdBy, invite.expiresAt,
+    ]);
+  }
+
+  /** The invite, if it is still valid, without using it. */
+  async peekInvite(tokenHash: string, now: string): Promise<InviteRow | undefined> {
+    const raw = await this.#one("select * from invites where token_hash = $1 and expires_at > $2", [tokenHash, now]);
+    return raw && { userId: String(raw.user_id), name: str(raw.name), email: str(raw.email), admin: raw.admin === true, createdBy: String(raw.created_by), expiresAt: iso(raw.expires_at) };
+  }
+
+  /** The invite, deleted in the same statement: one use. */
+  async takeInvite(tokenHash: string, now: string): Promise<InviteRow | undefined> {
+    const raw = await this.#one("delete from invites where token_hash = $1 returning *", [tokenHash]);
+    if (!raw || iso(raw.expires_at) <= now) return undefined;
+    return { userId: String(raw.user_id), name: str(raw.name), email: str(raw.email), admin: raw.admin === true, createdBy: String(raw.created_by), expiresAt: iso(raw.expires_at) };
+  }
+
+  async insertOidcFlow(stateHash: string, flow: OidcFlowRow): Promise<void> {
+    await this.db.query(
+      "insert into oidc_flows (state_hash, provider_id, nonce, verifier, browser_hash, return_to, remember, expires_at) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+      [stateHash, flow.providerId, this.#box.encrypt(flow.nonce), this.#box.encrypt(flow.verifier), flow.browserHash, flow.returnTo, flow.remember, flow.expiresAt],
+    );
+  }
+
+  /** The sign-in in progress for this state, deleted in the same statement: a state works once. */
+  async takeOidcFlow(stateHash: string, now: string): Promise<OidcFlowRow | undefined> {
+    const raw = await this.#one("delete from oidc_flows where state_hash = $1 returning *", [stateHash]);
+    if (!raw || iso(raw.expires_at) <= now) return undefined;
+    return {
+      providerId: String(raw.provider_id),
+      nonce: this.#box.decrypt(String(raw.nonce)),
+      verifier: this.#box.decrypt(String(raw.verifier)),
+      browserHash: String(raw.browser_hash),
+      returnTo: String(raw.return_to),
+      remember: raw.remember === true,
+      expiresAt: iso(raw.expires_at),
+    };
+  }
+
+  async deleteExpiredSignIns(now: string): Promise<void> {
+    await this.db.query("delete from oidc_flows where expires_at <= $1", [now]);
+    await this.db.query("delete from invites where expires_at <= $1", [now]);
   }
 
   async deleteSession(tokenHash: string): Promise<void> {

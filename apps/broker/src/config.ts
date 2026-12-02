@@ -11,57 +11,100 @@ const StaticTokens = z.record(
   z.string().min(16),
   z.strictObject({ user: z.string().min(1), name: z.string().optional(), admin: z.boolean().default(false) }),
 );
-const Oidc = z.strictObject({
-  issuer: z.url(),
-  clientId: z.string(),
-  audience: z.string().optional(),
-  userClaim: z.string().default("preferred_username"),
-});
-export const LdapConfig = z
-  .strictObject({
-    url: z.string().regex(/^ldaps?:\/\//, "must be ldap:// or ldaps://"),
-    bindDN: z.string().min(1),
-    bindPassword: z.string().optional(),
-    /** Name of the environment variable holding the service account's password. */
-    bindPasswordEnv: z.string().optional(),
-    userSearchBase: z.string().min(1),
-    /** `{username}` is replaced with the RFC 4515-escaped username. */
-    userFilter: z.string().default("(uid={username})"),
-    /** Group DNs. Membership comes from the user's memberOf attribute, or a group search when groupSearchBase is set. */
-    requiredGroup: z.string().optional(),
-    adminGroup: z.string().optional(),
-    groupSearchBase: z.string().optional(),
-    /** `{dn}` is replaced with the escaped user DN. */
-    groupFilter: z.string().default("(|(member={dn})(uniqueMember={dn}))"),
-    attributes: z
-      .strictObject({
-        username: z.string().default("uid"),
-        name: z.string().default("cn"),
-        email: z.string().default("mail"),
-        memberOf: z.string().default("memberOf"),
-      })
-      .default({ username: "uid", name: "cn", email: "mail", memberOf: "memberOf" }),
-    tls: z
-      .strictObject({ ca: z.string().optional(), rejectUnauthorized: z.boolean().default(true) })
-      .default({ rejectUnauthorized: true }),
-    startTLS: z.boolean().default(false),
-    timeoutSeconds: z.number().positive().default(10),
-  })
-  .refine((l) => l.bindPassword !== undefined || l.bindPasswordEnv !== undefined, "ldap needs bindPassword or bindPasswordEnv");
-export type LdapConfig = z.infer<typeof LdapConfig>;
+/** A sign-in provider's id: what users pick and identities are keyed by. */
+const ProviderId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/, "lowercase letters, digits and dashes, at most 31");
 
-/** Any combination of sign-in methods; at least one. */
+/**
+ * An OpenID Connect issuer (Google, Entra ID, ADFS 2016+, Okta, Keycloak, Authentik): the console signs in
+ * with the authorization code flow (state, nonce, PKCE), and the CLI with the device flow against
+ * `cliClientId`, whose ID tokens the broker then accepts as bearer tokens.
+ */
+export const OidcProviderConfig = z
+  .strictObject({
+    kind: z.literal("oidc"),
+    id: ProviderId,
+    label: z.string().max(60).optional(),
+    /** Exactly as the issuer's discovery document says it (`iss` is checked against it). */
+    issuer: z.url(),
+    /** The confidential client the console's code flow uses. */
+    clientId: z.string().min(1),
+    clientSecret: z.string().optional(),
+    clientSecretEnv: z.string().optional(),
+    clientSecretFile: z.string().optional(),
+    scopes: z.array(z.string()).default(["openid", "email", "profile"]),
+    /** The claim a new user's id is taken from; without it, a verified email's local part; else one derived from `sub`. */
+    userClaim: z.string().default("preferred_username"),
+    /** A public client for the CLI's device flow; its ID tokens are accepted as bearer tokens. */
+    cliClientId: z.string().optional(),
+    /** More client ids whose ID tokens are accepted as bearer tokens (a harness of your own). */
+    bearerClientIds: z.array(z.string()).default([]),
+    /** Link a first sign-in to the existing user with the same verified email (`email_verified`), instead of a new user. */
+    linkByEmail: z.boolean().default(false),
+    /** Only these email domains may sign in (Google Workspace: your domain). Empty: anyone the issuer signs in. */
+    allowedDomains: z.array(z.string()).default([]),
+    /** Seconds of clock difference allowed when checking `exp`, `iat` and `nbf`. */
+    clockSkewSeconds: z.number().int().min(0).max(300).default(60),
+  })
+  .refine((o) => [o.clientSecret, o.clientSecretEnv, o.clientSecretFile].filter((v) => v !== undefined).length === 1, "oidc needs exactly one of clientSecret, clientSecretEnv or clientSecretFile");
+export type OidcProviderConfig = z.infer<typeof OidcProviderConfig>;
+
+const LdapFields = z.strictObject({
+  url: z.string().regex(/^ldaps?:\/\//, "must be ldap:// or ldaps://"),
+  bindDN: z.string().min(1),
+  bindPassword: z.string().optional(),
+  /** Name of the environment variable holding the service account's password. */
+  bindPasswordEnv: z.string().optional(),
+  userSearchBase: z.string().min(1),
+  /** `{username}` is replaced with the RFC 4515-escaped username. */
+  userFilter: z.string().default("(uid={username})"),
+  /** Group DNs. Membership comes from the user's memberOf attribute, or a group search when groupSearchBase is set. */
+  requiredGroup: z.string().optional(),
+  adminGroup: z.string().optional(),
+  groupSearchBase: z.string().optional(),
+  /** `{dn}` is replaced with the escaped user DN. */
+  groupFilter: z.string().default("(|(member={dn})(uniqueMember={dn}))"),
+  attributes: z
+    .strictObject({
+      username: z.string().default("uid"),
+      name: z.string().default("cn"),
+      email: z.string().default("mail"),
+      memberOf: z.string().default("memberOf"),
+    })
+    .default({ username: "uid", name: "cn", email: "mail", memberOf: "memberOf" }),
+  tls: z
+    .strictObject({ ca: z.string().optional(), rejectUnauthorized: z.boolean().default(true) })
+    .default({ rejectUnauthorized: true }),
+  startTLS: z.boolean().default(false),
+  timeoutSeconds: z.number().positive().default(10),
+});
+const needsBindPassword = (l: { bindPassword?: string | undefined; bindPasswordEnv?: string | undefined }) => l.bindPassword !== undefined || l.bindPasswordEnv !== undefined;
+export const LdapConfig = LdapFields.refine(needsBindPassword, "ldap needs bindPassword or bindPasswordEnv");
+export type LdapConfig = z.infer<typeof LdapConfig>;
+const LdapProviderConfig = LdapFields.extend({ kind: z.literal("ldap"), id: ProviderId, label: z.string().max(60).optional() }).refine(needsBindPassword, "ldap needs bindPassword or bindPasswordEnv");
+
+/**
+ * Local accounts: argon2id password hashes in Postgres. Admins invite people with one-time links (POST
+ * /v1/auth/invites); self-signup needs email verification, so it waits for SMTP support.
+ */
+const PasswordProviderConfig = z.strictObject({ kind: z.literal("password"), id: ProviderId.default("password"), label: z.string().max(60).optional() });
+
+export const AuthProviderConfig = z.union([OidcProviderConfig, LdapProviderConfig, PasswordProviderConfig]);
+export type AuthProviderConfig = z.infer<typeof AuthProviderConfig>;
+
+/** Any combination of sign-in methods; at least one. HANGAR_AUTH_PROVIDERS (a JSON list) replaces `providers`. */
 const Auth = z
   .strictObject({
     /** Static bearer tokens (CI, a bootstrap admin). */
     tokens: StaticTokens.optional(),
-    oidc: Oidc.optional(),
-    ldap: LdapConfig.optional(),
-    /** User ids that are admins when they sign in with OIDC or LDAP (LDAP can also use adminGroup). */
+    /** Sign-in providers, in the order the sign-in page offers them. */
+    providers: z.array(AuthProviderConfig).default([]),
+    /** User ids that are admins when they sign in (LDAP can also use adminGroup). */
     admins: z.array(z.string()).default([]),
     sessionTtlHours: z.number().positive().default(12),
   })
-  .refine((a) => a.tokens || a.oidc || a.ldap, "auth needs at least one of tokens, oidc or ldap");
+  .refine((a) => a.tokens || a.providers.length, "auth needs static tokens or at least one sign-in provider")
+  .refine((a) => new Set(a.providers.map((p) => p.id)).size === a.providers.length, "sign-in provider ids must be unique")
+  .refine((a) => a.providers.filter((p) => p.kind === "password").length <= 1, "at most one password provider");
 
 const Selector = z.strictObject({ namespaceSelector: z.record(z.string(), z.string()).optional(), podSelector: z.record(z.string(), z.string()).optional() });
 
@@ -367,6 +410,7 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
   const base = dirname(resolve(path));
   const rel = (p: string | undefined) => (p === undefined ? undefined : resolve(base, p));
   const encryptionKey = env.HANGAR_ENCRYPTION_KEY ? parseOrThrow(Base64Key, env.HANGAR_ENCRYPTION_KEY, "HANGAR_ENCRYPTION_KEY") : config.encryptionKey;
+  const providers = env.HANGAR_AUTH_PROVIDERS ? parseOrThrow(z.array(AuthProviderConfig), JSON.parse(env.HANGAR_AUTH_PROVIDERS), "HANGAR_AUTH_PROVIDERS") : config.auth.providers;
   return {
     ...config,
     dataDir: resolve(base, config.dataDir),
@@ -376,6 +420,8 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
     database: { url: env.HANGAR_DATABASE_URL || config.database.url },
     audit: { sinks: config.audit.sinks.map((sink) => (sink.kind === "file" && sink.path ? { ...sink, path: resolve(base, sink.path) } : sink)) },
     ...(encryptionKey ? { encryptionKey } : {}),
+    // A client secret file is read relative to broker.yaml, like every other path in it.
+    auth: { ...config.auth, providers: providers.map((p) => (p.kind === "oidc" && p.clientSecretFile ? { ...p, clientSecretFile: resolve(base, p.clientSecretFile) } : p)) },
     ...(env.HANGAR_MODE ? { mode: parseOrThrow(BrokerConfig.shape.mode, env.HANGAR_MODE, "HANGAR_MODE") } : {}),
     ui: { ...(config.ui.dir ? { dir: resolve(base, config.ui.dir) } : {}) },
     snapshots: config.snapshots.store.kind === "filesystem" && config.snapshots.store.dir ? { store: { kind: "filesystem", dir: resolve(base, config.snapshots.store.dir) } } : config.snapshots,
