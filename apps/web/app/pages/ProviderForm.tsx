@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ProbesSection } from "../components/Probes.tsx";
 import type { ClusterAuth, ProviderInput, ProviderTestResult, ProviderUpdate, ProviderView } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import type { ParsedKubeconfig } from "../lib/kubeconfig.ts";
@@ -399,6 +400,16 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
               {existing ? "Save" : "Add provider"}
             </Button>
           </div>
+
+          {/* What its saved settings can do, after the form: it is about the provider, not the edit. */}
+          {existing && (
+            <ProbesSection
+              key={test?.testedAt ?? ""}
+              provider={existing.name}
+              probes={!testIsDraft && test?.probe ? [test.probe, ...(existing.probes ?? []).filter((p) => JSON.stringify(p.scope) !== JSON.stringify(test.probe!.scope))] : existing.probes}
+              now={now}
+            />
+          )}
         </form>
         <aside className="help card">
           <RbacHelp kind={form.kind} namespace={namespace} />
@@ -532,6 +543,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
+  # Optional: disk snapshots and forks that copy the whole disk, where the
+  # cluster has the VolumeSnapshot API. Light ones work without it.
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots"]
+    verbs: ["create", "get", "list", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
