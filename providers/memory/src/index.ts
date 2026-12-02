@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { CONTROL_RUNTIME, HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
+import { CONTROL_RUNTIME, HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type DiskMethod, type DiskSource, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
 import { placementFor } from "@hangar/core";
 import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
 
@@ -12,6 +12,9 @@ interface Record_ {
   target: "ready" | "paused" | "deleted";
   /** Set by `crash`; cleared by the next start or stop. */
   crash?: { state: State; phase?: string; problem: Problem };
+  /** The disk it was made from (`create` with a `source`), and the disk snapshot restored onto it last. */
+  source?: DiskSource;
+  restored?: string;
 }
 
 interface ZoneRecord {
@@ -36,6 +39,10 @@ function manifestObjects(manifest: string): { kind: string; name: string }[] {
 interface Store {
   envs: Record<string, Record_>;
   zones?: Record<string, ZoneRecord>;
+  /** Disk snapshots by handle: the environment they were taken of. */
+  diskSnapshots?: Record<string, { envId: string }>;
+  /** Capabilities that stopped working (`revoke`), with the reason the probe and the verbs give. */
+  revoked?: Record<string, string>;
 }
 
 export interface MemoryProviderOptions {
@@ -52,6 +59,11 @@ export interface MemoryProviderOptions {
   arch?: Arch[];
   /** Whether its environments' entrypoint is root (default true); false, it reports root-only runtimes (sshd) skipped. */
   root?: boolean;
+  /**
+   * Pretend disks it can copy: the fork methods and disk snapshots it advertises, which its probe reports
+   * available until `revoke` takes one away (as RBAC revoked after a probe would). None by default.
+   */
+  disk?: { methods?: DiskMethod[]; snapshots?: boolean };
 }
 
 /**
@@ -62,6 +74,10 @@ export interface MemoryTestHooks {
   setLastActiveAt(envId: string, at: string): void;
   /** Take a ready environment down as `problem` would (`degraded`: stay ready with an unhealthy runtime). */
   crash(envId: string, problem: Problem, options?: { state?: "failed" | "paused"; degraded?: boolean }): void;
+  /** A capability (`fork.volume-clone`, `snapshots.disk`) stops working with `reason`; undefined gives it back. */
+  revoke(capability: string, reason: string | undefined): void;
+  /** The disk an environment was made from, and the disk snapshot last restored onto it. */
+  diskOf(envId: string): { source?: DiskSource; restored?: string };
 }
 
 export function memoryProvider(options: MemoryProviderOptions = {}): Provider & MemoryTestHooks {
@@ -133,10 +149,51 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     zoneKindInfo: {},
     pause,
     placement: { regions: options.regions ?? [], arch: options.arch ?? [], capacity: ["on-demand"] },
+    ...(options.disk?.methods?.length ? { fork: { methods: options.disk.methods } } : {}),
+    ...(options.disk?.snapshots ? { snapshots: { disk: true } } : {}),
   });
+  /** Throws `unsupported` when `capability` was revoked: the provider finding out at the call, as a real one would. */
+  const usable = (store: Store, capability: string) => {
+    const reason = store.revoked?.[capability];
+    if (reason) throw new HangarError("unsupported", reason, { retryable: false });
+  };
+  const diskVerbs = options.disk
+    ? {
+        probe: ({ scope }: { scope: Record<string, string> }) => {
+          const store = load();
+          const names = [...(options.disk!.methods ?? []).map((m) => `fork.${m}`), ...(options.disk!.snapshots ? ["snapshots.disk"] : [])];
+          const check = (name: string) => (store.revoked?.[name] ? { available: false, reason: store.revoked[name] } : { available: true });
+          return { checkedAt: new Date(now()).toISOString(), scope: { pool: "memory", ...scope }, results: Object.fromEntries(names.map((name) => [name, check(name)])) };
+        },
+        snapshotCreate: ({ envId, snapshotId }: { envId: string; snapshotId: string }) => {
+          const store = load();
+          get(store, envId);
+          usable(store, "snapshots.disk");
+          const handle = `mem-${snapshotId}`;
+          (store.diskSnapshots ??= {})[handle] = { envId };
+          save(store);
+          return { handle, state: "ready" as const, size: 4096 };
+        },
+        snapshotDelete: ({ handle }: { handle: string }) => {
+          const store = load();
+          delete store.diskSnapshots?.[handle];
+          save(store);
+          return { state: "deleted" as const };
+        },
+        snapshotRestore: ({ envId, handle }: { envId: string; handle: string }) => {
+          const store = load();
+          const record = get(store, envId);
+          if (!store.diskSnapshots?.[handle]) throw new HangarError("not_found", `disk snapshot ${handle} not found`);
+          record.restored = handle;
+          save(store);
+          return { state: view(record).state };
+        },
+      }
+    : {};
 
   const provider = defineProvider("memory", {
     capabilities,
+    ...diskVerbs,
     // Zones are records too: a "namespace" named after the zone (or the fixed one), with fake credentials.
     zoneCreate: ({ zoneId, envId, target, size, env }) => {
       const store = load();
@@ -211,7 +268,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       const expiresAt = new Date(now() + 3_600_000).toISOString();
       return { kind: "kubeconfig" as const, namespace: zone.handle, expiresAt, kubeconfig: `apiVersion: v1\nkind: Config\n# memory provider: no cluster\ncontexts: [{ name: ${zone.handle}, context: { namespace: ${zone.handle} } }]\n` };
     },
-    create: ({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes }) => {
+    create: ({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, source }) => {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined && !supported.includes(field)) {
           throw new HangarError("unsupported_field", `memory provider does not support ${field}`, { path: field });
@@ -222,6 +279,13 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       const existing = Object.entries(store.envs).find(([, r]) => r.requestId === requestId && r.target !== "deleted");
       if (existing) return { envId: existing[0], state: view(existing[1]).state };
       if (reuse !== undefined && store.envs[reuse] && store.envs[reuse].target !== "deleted") throw new HangarError("conflict", `environment ${reuse} still exists`);
+      if (source) {
+        // A method it does not advertise, or one revoked since its probe: `unsupported`, and nothing is made.
+        if (!options.disk?.methods?.includes(source.method)) throw new HangarError("unsupported", `the memory provider has no ${source.method}`);
+        usable(store, `fork.${source.method}`);
+        if (source.envId) get(store, source.envId);
+        if (source.handle && !store.diskSnapshots?.[source.handle]) throw new HangarError("not_found", `disk snapshot ${source.handle} not found`);
+      }
       const envId = reuse ?? `env-${randomUUID().slice(0, 8)}`;
       const at = new Date(now()).toISOString();
       store.envs[envId] = {
@@ -229,6 +293,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
         since: now(),
         target: "ready",
         status: { envId, owner, state: "pending", createdAt: at, lastActiveAt: at, specHash, labels, runtimes, placement: placementFor(spec, capabilities()) },
+        ...(source ? { source } : {}),
       };
       save(store);
       return { envId, state: "pending" };
@@ -299,5 +364,16 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     record.crash = crashOptions.degraded ? { state: "ready", phase: "degraded", problem } : { state: crashOptions.state ?? "failed", problem };
     save(store);
   };
-  return Object.assign(provider, { setLastActiveAt, crash });
+  const revoke: MemoryTestHooks["revoke"] = (capability, reason) => {
+    const store = load();
+    store.revoked ??= {};
+    if (reason === undefined) delete store.revoked[capability];
+    else store.revoked[capability] = reason;
+    save(store);
+  };
+  const diskOf: MemoryTestHooks["diskOf"] = (envId) => {
+    const record = load().envs[envId];
+    return { ...(record?.source ? { source: record.source } : {}), ...(record?.restored ? { restored: record.restored } : {}) };
+  };
+  return Object.assign(provider, { setLastActiveAt, crash, revoke, diskOf });
 }
