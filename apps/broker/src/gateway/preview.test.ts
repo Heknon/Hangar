@@ -88,7 +88,8 @@ beforeAll(async () => {
   });
   await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
   appPort = (app.address() as AddressInfo).port;
-  closedPort = await freePort();
+  // A port nothing listens on, and nothing in this run can take (a free port found now could be any server's later).
+  closedPort = 1;
   gatewayPort = await freePort();
   broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gatewayPort}`, gatewayHostSuffix: SUFFIX }), {
     db: testDb(),
@@ -419,6 +420,83 @@ describe("share links", () => {
     const closed = await make();
     await alice()("DELETE", `/v1/environments/${envId}/ports/${appPort}`);
     expect((await at(closed)).status).toBe(401);
+  });
+
+  it("cuts a visitor's open WebSocket and stream once the link is revoked, its port is closed, or it expires", async () => {
+    const echo = (socket: WebSocket, text: string) =>
+      new Promise<string>((resolve) => {
+        const timer = setTimeout(() => resolve("(no answer)"), 2000);
+        socket.once("message", (data: Buffer) => (clearTimeout(timer), resolve(data.toString())));
+        socket.send(text);
+      });
+    const closed = (socket: WebSocket) => new Promise<boolean>((resolve) => {
+      if (socket.readyState === WebSocket.CLOSED) return resolve(true);
+      const timer = setTimeout(() => resolve(false), 5000);
+      socket.once("close", () => (clearTimeout(timer), resolve(true)));
+    });
+    const envId = await environment();
+    await expose(envId, appPort, "link");
+    const visit = async () => {
+      const url = (await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/${appPort}/links`, { expiresIn: "2h" })).body.url;
+      const cookie = `hangar_link=${new URL(url).searchParams.get("hangar_link")}`;
+      const { socket } = await socketTo(previewUrl(envId, appPort, "/ws"), { cookie, origin: `http://${envId}--p${appPort}.${SUFFIX}:${gatewayPort}` });
+      expect(await echo(socket!, "one")).toBe("one");
+      return socket!;
+    };
+    const revoked = await visit();
+    await alice()("DELETE", `/v1/environments/${envId}/ports/${appPort}/links`);
+    expect(await closed(revoked)).toBe(true);
+
+    const portClosed = await visit();
+    await alice()("DELETE", `/v1/environments/${envId}/ports/${appPort}`);
+    expect(await closed(portClosed)).toBe(true);
+
+    await expose(envId, appPort, "link");
+    const expiring = await visit();
+    clock += 2 * 3600_000 + 1000;
+    expect(await closed(expiring)).toBe(true);
+
+    // A response the app keeps writing (server-sent events) ends the same way.
+    const stream = createServer((_req, res) => (res.writeHead(200, { "content-type": "text/event-stream" }), res.write("data: hi\n\n")));
+    await new Promise<void>((resolve) => stream.listen(0, "127.0.0.1", resolve));
+    const streamPort = (stream.address() as AddressInfo).port;
+    await expose(envId, streamPort, "link");
+    const url = (await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/${streamPort}/links`, {})).body.url;
+    const p = new URL(url);
+    const ended = await new Promise<boolean>((resolve) => {
+      const r = httpRequest({ host: "127.0.0.1", port: gatewayPort, path: `${p.pathname}${p.search}`, headers: { host: p.host } }, (res) => {
+        res.resume();
+        void alice()("DELETE", `/v1/environments/${envId}/ports/${streamPort}/links`);
+        const timer = setTimeout(() => resolve(false), 5000);
+        res.once("close", () => (clearTimeout(timer), resolve(true)));
+      });
+      r.on("error", () => resolve(true));
+      r.end();
+    });
+    expect(ended).toBe(true);
+    stream.closeAllConnections();
+    stream.close();
+  }, 30_000);
+
+  it("ends any preview's WebSocket after the longest a tunnel may live", async () => {
+    const short = await startGateway(
+      GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url, hostSuffix: SUFFIX } }),
+      { logger: silentLogger, previewTunnelMaxMs: 300 },
+    );
+    try {
+      const envId = await environment();
+      await expose(envId, appPort);
+      const token = await previewToken(envId, appPort);
+      const socket = new WebSocket(`${short.url.replace("http", "ws")}/ws`, { headers: { host: `${envId}--p${appPort}.${SUFFIX}`, "x-hangar-token": token } });
+      await new Promise((resolve, reject) => (socket.once("open", resolve), socket.once("error", reject)));
+      const ended = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), 3000);
+        socket.once("close", () => (clearTimeout(timer), resolve(true)));
+      });
+      expect(ended).toBe(true);
+    } finally {
+      await short.close();
+    }
   });
 
   it("opens nothing at a path of the gateway's origin, by query or by cookie", async () => {

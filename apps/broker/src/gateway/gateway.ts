@@ -42,8 +42,13 @@ export interface GatewayOptions {
   logger?: Logger;
   /** Defaults to a fresh set, pushed over OTLP when OTEL_EXPORTER_OTLP_ENDPOINT is set. */
   metrics?: GatewayMetrics;
-  /** How long a share link's answer from the broker is reused: revoking a link takes at most this long. */
+  /**
+   * How long a share link's answer from the broker is reused, and how often a link visitor's open WebSocket or
+   * response is checked again: revoking a link, making its port private or closing it takes about this long.
+   */
   linkCheckMs?: number;
+  /** The longest a preview's WebSocket (or streamed response) may stay open, whoever opened it. Default 12 h. */
+  previewTunnelMaxMs?: number;
 }
 
 interface Route {
@@ -297,7 +302,37 @@ export function createGateway(options: GatewayOptions): Gateway {
   const logger = options.logger ?? createLogger({ service: "hangar-gateway" });
   const metrics = options.metrics ?? gatewayMetrics();
   const publicHost = options.publicUrl ? new URL(options.publicUrl).hostname.toLowerCase() : undefined;
+  const linkCheckMs = options.linkCheckMs ?? 30_000;
+  const previewTunnelMaxMs = options.previewTunnelMaxMs ?? 12 * 3600_000;
   const redeemLink = linkRedeemer({ brokerUrl, gatewaySecret: options.gatewaySecret, fetch: fetchImpl, ...(options.linkCheckMs !== undefined ? { checkMs: options.linkCheckMs } : {}) });
+  /**
+   * Keeps a preview's open connection honest: `cut` once it has lived previewTunnelMaxMs, and for a share link's
+   * visitor once the link stops opening it (revoked, expired, its port private or closed), asked again every
+   * linkCheckMs. Returns what stops the watch.
+   */
+  const watchPreview = (route: Route, verified: Verified, cut: () => void): (() => void) => {
+    if (route.preview === undefined) return () => {};
+    const timers: ReturnType<typeof setTimeout>[] = [setTimeout(cut, previewTunnelMaxMs)];
+    const link = verified.link;
+    let recheck: ReturnType<typeof setInterval> | undefined;
+    if (link) {
+      timers.push(setTimeout(cut, Math.max(0, Math.min(link.expiresAt - Date.now(), 2 ** 31 - 1))));
+      recheck = setInterval(() => {
+        redeemLink(route.envId, route.preview!, link.secret).then(
+          (redeemed) => redeemed.expiresAt <= Date.now() && cut(),
+          // A broker that does not answer is not the link's fault; a refusal is.
+          (error: unknown) => HangarError.wrap(error).code === "unauthorized" && cut(),
+        );
+      }, Math.max(linkCheckMs, 200));
+    }
+    for (const timer of timers) timer.unref();
+    recheck?.unref();
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+      clearInterval(recheck);
+    };
+  };
+
   /** Hosts of previews (`<envId>--p<port>.<suffix>`) and the envId each belongs to, for the cross-origin check. */
   const previewOf = (host: string): string | undefined => {
     const suffix = options.hostSuffix?.toLowerCase();
@@ -557,7 +592,9 @@ export function createGateway(options: GatewayOptions): Gateway {
     if (!preview) req.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_environment" }));
     // A client that goes away before the answer is done takes the upstream request with it: for a preview, its
     // channel (one of the environment's few), which would otherwise stay open as long as the app keeps writing.
+    const unwatch = watchPreview(route, verified, () => (upstreamReq.destroy(), channel()?.destroy(), res.destroy()));
     res.once("close", () => {
+      unwatch();
       if (res.writableFinished) return;
       upstreamReq.destroy();
       channel()?.destroy();
@@ -626,10 +663,13 @@ export function createGateway(options: GatewayOptions): Gateway {
       socket.write(`${lines.join("\r\n")}\r\n\r\n`);
       if (upstreamHead.length) socket.write(upstreamHead);
       if (head.length) upstreamSocket.write(head);
+      let unwatch = () => {};
       const close = () => {
+        unwatch();
         socket.destroy();
         upstreamSocket.destroy();
       };
+      unwatch = watchPreview(route, verified, close);
       tunnels.add(socket);
       metrics.websockets.add(1);
       upstreamSocket.on("error", close).on("close", close);
