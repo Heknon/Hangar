@@ -50,13 +50,23 @@ describe("exposed ports", () => {
   });
 
   it("come from devcontainer.json's forwardPorts at create, which the provider never sees", async () => {
-    const envId = await create({ image: "registry.internal/base:1", forwardPorts: [5173, "localhost:8080", "127.0.0.1:9000", "db:5432", 7022, "x"] });
+    const envId = await create({ image: "registry.internal/base:1", forwardPorts: [5173, "localhost:8080", "127.0.0.1:9000", "5173"] });
     const { body } = await alice()<{ items: ExposedPort[] }>("GET", `/v1/environments/${envId}/ports`);
     expect(body.items.map((p) => `${p.port} ${p.source} ${p.visibility}`)).toEqual(["5173 forwardPorts private", "8080 forwardPorts private", "9000 forwardPorts private"]);
     const created = provider.calls.filter((c) => c.verb === "create").at(-1)!.request as { spec: Record<string, unknown> };
     expect(created.spec.forwardPorts).toBeUndefined();
     expect(forwardedPorts([3000, 3000, "3000"])).toEqual([3000]);
     expect(forwardedPorts("3000")).toEqual([]);
+  });
+
+  it("refuse at create a forwardPorts entry that is not one of the environment's own ports, saying which", async () => {
+    const creates = provider.calls.filter((c) => c.verb === "create").length;
+    for (const [entry, says] of [["db:5432", "another host's port"], [{ port: 3000 }, "a port number"], [7022, "control runtime"], [70000, "1 to 65535"], ["x", "a port number"]] as const) {
+      const refused = await alice()<{ error: { code: string; message: string; path: string } }>("POST", "/v1/environments", { spec: { image: "registry.internal/base:1", forwardPorts: [3000, entry] } });
+      expect([refused.status, refused.body.error.code, refused.body.error.path]).toEqual([400, "unsupported_field", "forwardPorts.1"]);
+      expect(refused.body.error.message).toContain(says);
+    }
+    expect(provider.calls.filter((c) => c.verb === "create").length).toBe(creates);
   });
 
   it("go with their environment when it is deleted", async () => {

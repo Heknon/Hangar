@@ -195,6 +195,29 @@ export class Ports {
   }
 }
 
+/**
+ * Refuses, at create, a `forwardPorts` entry that is not one of the environment's own ports: a preview reaches
+ * the environment's loopback only, so another host's port (`"db:5432"`) or an object would silently be no
+ * preview at all. Environments made before keep theirs: `forwardedPorts` skips what it cannot expose.
+ */
+export function checkForwardPorts(value: unknown): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) throw new HangarError("unsupported_field", "forwardPorts must be a list of ports", { path: "forwardPorts" });
+  value.forEach((entry: unknown, i) => {
+    const path = `forwardPorts.${i}`;
+    const text = typeof entry === "number" ? String(entry) : typeof entry === "string" ? entry : undefined;
+    if (text !== undefined && /^[^:]+:\d+$/.test(text) && !/^(localhost|127\.0\.0\.1):/.test(text)) {
+      throw new HangarError("unsupported_field", `forwardPorts[${i}] ${JSON.stringify(entry)} is another host's port; Hangar previews the environment's own ports only (3000, "localhost:3000")`, { path });
+    }
+    const bare = text?.replace(/^(localhost|127\.0\.0\.1):/, "");
+    if (bare === undefined || !/^\d+$/.test(bare)) throw new HangarError("unsupported_field", `forwardPorts[${i}] ${JSON.stringify(entry)} is not a port number (3000, or "localhost:3000")`, { path });
+    const port = Number(bare);
+    if (port < 1 || port > 65_535) throw new HangarError("unsupported_field", `forwardPorts[${i}] ${port} is not a port: ports go from 1 to 65535`, { path });
+    const own = PortNumber.safeParse(port);
+    if (!own.success) throw new HangarError("unsupported_field", `forwardPorts[${i}]: ${own.error.issues[0]?.message ?? "not a port"}`, { path });
+  });
+}
+
 /** The ports in a `forwardPorts` value that are this environment's own. */
 export function forwardedPorts(value: unknown): number[] {
   if (!Array.isArray(value)) return [];

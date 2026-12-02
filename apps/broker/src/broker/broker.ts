@@ -98,7 +98,7 @@ import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRe
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
-import { notExposed, Ports } from "./ports.ts";
+import { checkForwardPorts, notExposed, Ports } from "./ports.ts";
 import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
@@ -619,6 +619,8 @@ export class Broker {
       // What the provider cannot meet is refused here too, the same way for every provider, before it is asked.
       const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
       if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
+      // forwardPorts are Hangar's to meet (previews), so Hangar says what it cannot preview.
+      checkForwardPorts(spec.forwardPorts);
 
       let restoreFrom: string | undefined;
       if (request.restoreFrom !== undefined) {
