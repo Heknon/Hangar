@@ -312,6 +312,8 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       cursor text
     )`,
   ],
+  // 22: failed sign-ins, so every replica counts the same (they were in each broker's memory). Keys are hashes.
+  [`create table login_failures (key_hash text primary key, count integer not null, since timestamptz not null)`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

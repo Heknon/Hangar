@@ -234,6 +234,12 @@ export const BrokerConfig = z.strictObject({
   defaultTemplate: z.string().default("default"),
   policy: z.string().optional(),
   gatewaySecret: z.string().min(16),
+  /**
+   * How many proxies in front of the broker append to X-Forwarded-For (a load balancer: 1). The client's
+   * address, for sign-in rate limits and the access log's hashed address, is that many entries from the
+   * right; 0 (default) uses the connection's own address and ignores the header, which a client can forge.
+   */
+  trustedProxyHops: z.number().int().min(0).max(5).default(0),
   /** Browser origins allowed to call the API (harnesses like T3 Code's web app). Bearer auth only, so "*" is safe. */
   corsOrigins: z.array(z.string()).default(["*"]),
   /**

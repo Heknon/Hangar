@@ -87,6 +87,18 @@ async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/**
+ * The client's address: the connection's, or with `hops` trusted proxies in front, the entry they appended
+ * to X-Forwarded-For (`hops` from the right). Entries further left are the client's own claim and never used.
+ */
+export function clientAddress(req: IncomingMessage, hops: number): string {
+  const direct = req.socket.remoteAddress ?? "";
+  if (hops <= 0) return direct;
+  const header = req.headers["x-forwarded-for"];
+  const entries = (Array.isArray(header) ? header.join(",") : (header ?? "")).split(",").map((entry) => entry.trim()).filter(Boolean);
+  return entries[entries.length - hops] ?? direct;
+}
+
 function secretMatches(header: string | undefined, secret: string): boolean {
   const presented = Buffer.from(header?.replace(/^Bearer\s+/i, "") ?? "");
   const expected = Buffer.from(secret);
@@ -305,7 +317,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "POST" && path === "/v1/auth/login") {
       const body = await readJson(req);
       addSecrets([(body as { password?: unknown } | null)?.password as string | undefined]);
-      return sendJson(res, 200, await broker.accounts.login(body, req.socket.remoteAddress ?? ""));
+      return sendJson(res, 200, await broker.accounts.login(body, clientAddress(req, broker.config.trustedProxyHops)));
     }
 
     // The caller's own token is a secret of this request: redacted from everything it causes, its own error response included.
@@ -519,7 +531,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         const code = (res as WithCode)[ERROR_CODE];
         if (route !== "ui") broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method, status_class: statusClass(res.statusCode), code: code ?? "ok" });
         if (QUIET_ROUTES.has(route)) return;
-        context.with(caller, () => withContext({ request_id: requestId }, () => logger.info("Request", { method, route, status: res.statusCode, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: req.socket.remoteAddress })));
+        context.with(caller, () => withContext({ request_id: requestId }, () => logger.info("Request", { method, route, status: res.statusCode, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: clientAddress(req, broker.config.trustedProxyHops) })));
       });
       await context.with(caller, () =>
         withContext({ request_id: requestId }, () => {
@@ -628,7 +640,7 @@ export function createUpgradeHandler(broker: Broker, options: HttpOptions) {
         socket.end(`HTTP/1.1 ${status} ${code}\r\ncontent-type: application/json\r\nx-hangar-error-code: ${code}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
       }
       broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method: "GET", status_class: statusClass(status), code: code ?? "ok" });
-      logger.info("Request", { method: "GET", route, status, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: req.socket.remoteAddress });
+      logger.info("Request", { method: "GET", route, status, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: clientAddress(req, broker.config.trustedProxyHops) });
     });
   };
 }

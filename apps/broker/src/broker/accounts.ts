@@ -15,47 +15,60 @@ const TOUCH_EVERY_MS = 60_000;
 
 const newSecret = (prefix: string) => `${prefix}${randomBytes(32).toString("base64url")}`;
 
-/** In-memory failed sign-in counter per key (username + client address). Per broker replica. */
-export class FailureLimiter {
-  readonly #failures = new Map<string, { count: number; since: number }>();
+/**
+ * Failed sign-ins, counted in Postgres so every broker replica sees the same counts (next.md sections 8
+ * and 11). Two counters: per username and client address (`max` in `windowMs`), and per username alone
+ * (`accountMax`, higher), which slows a guess spread over many addresses. The account counter lets anyone
+ * slow one account's sign-in down for the window; it never locks the account for longer. Keys are hashed:
+ * the table holds no usernames or addresses.
+ */
+export class LoginLimiter {
+  readonly #store: Store;
   readonly #max: number;
+  readonly #accountMax: number;
   readonly #windowMs: number;
   readonly #now: () => number;
 
-  constructor(options: { max?: number; windowMs?: number; now?: () => number } = {}) {
+  constructor(store: Store, options: { max?: number; accountMax?: number; windowMs?: number; now?: () => number } = {}) {
+    this.#store = store;
     this.#max = options.max ?? 5;
+    this.#accountMax = options.accountMax ?? 20;
     this.#windowMs = options.windowMs ?? 15 * 60_000;
     this.#now = options.now ?? Date.now;
   }
 
-  /** Seconds until `key` may try again (0 when it is not blocked). */
-  retryAfter(key: string): number {
-    if (!this.blocked(key)) return 0;
-    return Math.max(1, Math.ceil((this.#failures.get(key)!.since + this.#windowMs - this.#now()) / 1000));
+  #keys(username: string, address: string): [string, string] {
+    const user = username.toLowerCase();
+    return [sha256Hex(`login\0${user}\0${address}`), sha256Hex(`login\0${user}`)];
   }
 
-  blocked(key: string): boolean {
-    const entry = this.#failures.get(key);
-    if (!entry) return false;
-    if (this.#now() - entry.since > this.#windowMs) {
-      this.#failures.delete(key);
-      return false;
-    }
-    return entry.count >= this.#max;
+  /** Seconds until this username may try again from this address (0 when it is not blocked). */
+  async retryAfter(username: string, address: string): Promise<number> {
+    const [pair, account] = this.#keys(username, address);
+    const since = new Date(this.#now() - this.#windowMs).toISOString();
+    const counts = await this.#store.loginFailures([pair, account], since);
+    const blockedUntil = (key: string, max: number) => {
+      const entry = counts.get(key);
+      return entry && entry.count >= max ? Date.parse(entry.since) + this.#windowMs : 0;
+    };
+    const until = Math.max(blockedUntil(pair, this.#max), blockedUntil(account, this.#accountMax));
+    return until ? Math.max(1, Math.ceil((until - this.#now()) / 1000)) : 0;
   }
 
-  fail(key: string): void {
-    const now = this.#now();
-    if (this.#failures.size > 10_000) {
-      for (const [k, v] of this.#failures) if (now - v.since > this.#windowMs) this.#failures.delete(k);
-    }
-    const entry = this.#failures.get(key);
-    if (!entry || now - entry.since > this.#windowMs) this.#failures.set(key, { count: 1, since: now });
-    else entry.count++;
+  async fail(username: string, address: string): Promise<void> {
+    const at = new Date(this.#now()).toISOString();
+    const since = new Date(this.#now() - this.#windowMs).toISOString();
+    for (const key of this.#keys(username, address)) await this.#store.loginFailed(key, at, since);
   }
 
-  reset(key: string): void {
-    this.#failures.delete(key);
+  /** A successful sign-in clears both counters. */
+  async reset(username: string, address: string): Promise<void> {
+    await this.#store.clearLoginFailures(this.#keys(username, address));
+  }
+
+  /** Forget windows that have ended (the retention job). */
+  async prune(): Promise<void> {
+    await this.#store.pruneLoginFailures(new Date(this.#now() - this.#windowMs).toISOString());
   }
 }
 
@@ -67,7 +80,7 @@ export interface AccountsOptions {
   now: () => number;
   /** Every failed sign-in takes at least this long, so timing does not reveal which check failed. */
   failureFloorMs?: number;
-  limiter?: FailureLimiter;
+  limiter?: LoginLimiter;
   fetch?: typeof fetch;
 }
 
@@ -88,7 +101,7 @@ export class Accounts {
   readonly #password: PasswordBackend | undefined;
   readonly #now: () => number;
   readonly #floorMs: number;
-  readonly #limiter: FailureLimiter;
+  readonly #limiter: LoginLimiter;
   readonly #touched = new Map<string, number>();
 
   constructor(options: AccountsOptions) {
@@ -98,7 +111,7 @@ export class Accounts {
     this.#password = options.passwordBackend;
     this.#now = options.now;
     this.#floorMs = options.failureFloorMs ?? 500;
-    this.#limiter = options.limiter ?? new FailureLimiter({ now: options.now });
+    this.#limiter = options.limiter ?? new LoginLimiter(options.store, { now: options.now });
     const { auth } = options.config;
     const verifiers: Verifier[] = [(token) => this.#session(token), (token) => this.#apiToken(token)];
     if (auth.tokens) verifiers.push(staticTokenVerifier(auth.tokens));
@@ -141,8 +154,7 @@ export class Accounts {
       const backend = this.#password;
       if (!backend) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
       const { username, password } = parseOrThrow(LoginRequest, body, "login");
-      const key = `${username.toLowerCase()}\0${clientAddress}`;
-      const retryAfterSeconds = this.#limiter.retryAfter(key);
+      const retryAfterSeconds = await this.#limiter.retryAfter(username, clientAddress);
       if (retryAfterSeconds > 0) {
         // The HTTP layer turns retryAfterSeconds into a Retry-After header.
         throw Object.assign(new HangarError("quota_exceeded", `too many failed sign-ins; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
@@ -154,12 +166,12 @@ export class Accounts {
         identity = await backend.verify(username, password);
       } catch (error) {
         const wrong = error instanceof HangarError && error.code === "unauthorized";
-        if (wrong) this.#limiter.fail(key);
+        if (wrong) await this.#limiter.fail(username, clientAddress);
         const wait = this.#floorMs - (this.#now() - started);
         if (wait > 0) await sleep(wait);
         throw wrong ? new HangarError("unauthorized", INVALID_LOGIN, { retryable: false }) : error;
       }
-      this.#limiter.reset(key);
+      await this.#limiter.reset(username, clientAddress);
 
       const admin = identity.admin || this.#config.auth.admins.includes(identity.id);
       await this.#store.upsertUser({ id: identity.id, name: identity.name, email: identity.email, admin, source: "ldap" }, true);
@@ -210,5 +222,6 @@ export class Accounts {
 
   async cleanup(): Promise<void> {
     await this.#store.deleteExpiredSessions(this.#iso());
+    await this.#limiter.prune();
   }
 }

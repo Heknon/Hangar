@@ -883,6 +883,31 @@ export class Store {
     return { token, user: userFrom({ id: token.userId, name: raw.user_name, email: raw.user_email, admin: raw.user_admin }) };
   }
 
+  /** Failed sign-ins per key within the window that started at `since`. */
+  async loginFailures(keys: string[], since: string): Promise<Map<string, { count: number; since: string }>> {
+    const { rows } = await this.db.query("select key_hash, count, since from login_failures where key_hash = any($1::text[]) and since > $2", [keys, since]);
+    return new Map(rows.map((r) => [String(r.key_hash), { count: Number(r.count), since: iso(r.since) }]));
+  }
+
+  /** One more failure for `key`; a window that ended before `since` starts again at `at`. */
+  async loginFailed(key: string, at: string, since: string): Promise<void> {
+    await this.db.query(
+      `insert into login_failures (key_hash, count, since) values ($1, 1, $2)
+       on conflict (key_hash) do update set
+         count = case when login_failures.since <= $3 then 1 else login_failures.count + 1 end,
+         since = case when login_failures.since <= $3 then $2::timestamptz else login_failures.since end`,
+      [key, at, since],
+    );
+  }
+
+  async clearLoginFailures(keys: string[]): Promise<void> {
+    await this.db.query("delete from login_failures where key_hash = any($1::text[])", [keys]);
+  }
+
+  async pruneLoginFailures(since: string): Promise<void> {
+    await this.db.query("delete from login_failures where since <= $1", [since]);
+  }
+
   async touchApiToken(id: string, at: string): Promise<void> {
     await this.db.query("update api_tokens set last_used_at = $2 where id = $1", [id, at]);
   }

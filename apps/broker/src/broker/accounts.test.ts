@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { HangarError, type ApiToken, type LoginResponse, type Me } from "@hangar/protocol";
 import { readAudit, testBroker, TOKENS } from "../testkit.ts";
-import { FailureLimiter } from "./accounts.ts";
+import type { IncomingMessage } from "node:http";
+import { LoginLimiter } from "./accounts.ts";
+import { clientAddress } from "./http.ts";
 import { INVALID_LOGIN, type PasswordBackend } from "./ldap.ts";
 
 const USERS: Record<string, { password: string; name: string; email?: string; admin?: boolean }> = {
@@ -163,16 +165,55 @@ describe("personal API tokens", () => {
   });
 });
 
-it("FailureLimiter forgets failures after the window and on success", () => {
-  let clock = 0;
-  const limiter = new FailureLimiter({ max: 2, windowMs: 1000, now: () => clock });
-  limiter.fail("a");
-  limiter.fail("a");
-  expect(limiter.blocked("a")).toBe(true);
-  expect(limiter.blocked("b")).toBe(false);
-  clock += 1001;
-  expect(limiter.blocked("a")).toBe(false);
-  limiter.fail("a");
-  limiter.reset("a");
-  expect(limiter.blocked("a")).toBe(false);
+describe("the client's address", () => {
+  const req = (remoteAddress: string, forwarded?: string) => ({ socket: { remoteAddress }, headers: forwarded ? { "x-forwarded-for": forwarded } : {} }) as unknown as IncomingMessage;
+  it("is the connection's unless proxies are trusted, and never what the client wrote further left", () => {
+    expect(clientAddress(req("10.0.0.9", "6.6.6.6"), 0)).toBe("10.0.0.9");
+    expect(clientAddress(req("10.0.0.9", "6.6.6.6, 203.0.113.7"), 1)).toBe("203.0.113.7");
+    expect(clientAddress(req("10.0.0.9", "6.6.6.6, 203.0.113.7, 10.0.0.8"), 2)).toBe("203.0.113.7");
+    expect(clientAddress(req("10.0.0.9"), 1)).toBe("10.0.0.9");
+  });
+});
+
+describe("LoginLimiter", () => {
+  it("counts in Postgres, so a second broker on the same database sees the same failures", async () => {
+    let clock = Date.parse("2026-12-01T00:00:00Z");
+    // Replicas share the database and its encryption key.
+    const encryptionKey = Buffer.alloc(32, 7).toString("base64");
+    const first = await setup({ now: () => clock, config: { encryptionKey } });
+    const second = await testBroker({ db: first.broker.store.db, passwordBackend: first.directory, failureFloorMs: 0, now: () => clock, config: { encryptionKey } });
+    for (let i = 0; i < 5; i++) await (i % 2 ? first : second).as(undefined)("POST", "/v1/auth/login", { username: "carol", password: "nope" });
+    const limited = await second.as(undefined)("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
+    expect([limited.status, limited.body.error?.code]).toEqual([429, "quota_exceeded"]);
+    // No username or address is stored: only hashes.
+    const rows = (await first.broker.store.db.query<{ key_hash: string }>("select key_hash from login_failures")).rows;
+    expect(rows.length).toBe(2);
+    expect(JSON.stringify(rows)).not.toContain("carol");
+    // The window ends: allowed again, and the retention job forgets it.
+    clock += 16 * 60_000;
+    expect((await first.as(undefined)("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" })).status).toBe(200);
+    await first.broker.reap();
+    expect((await first.broker.store.db.query("select * from login_failures")).rows).toEqual([]);
+    second.server.closeAllConnections();
+    second.server.close();
+  });
+
+  it("slows one account guessed from many addresses, after more tries than one address gets", async () => {
+    let clock = Date.parse("2026-12-01T00:00:00Z");
+    const t = await setup({ now: () => clock });
+    const limiter = new LoginLimiter(t.broker.store, { max: 2, accountMax: 3, windowMs: 1000, now: () => clock });
+    await limiter.fail("carol", "10.0.0.1");
+    await limiter.fail("carol", "10.0.0.2");
+    expect(await limiter.retryAfter("carol", "10.0.0.3")).toBe(0);
+    await limiter.fail("Carol", "10.0.0.3");
+    expect(await limiter.retryAfter("carol", "10.0.0.4")).toBe(1);
+    expect(await limiter.retryAfter("dave", "10.0.0.4")).toBe(0);
+    clock += 1001;
+    expect(await limiter.retryAfter("carol", "10.0.0.4")).toBe(0);
+    await limiter.fail("carol", "10.0.0.1");
+    await limiter.fail("carol", "10.0.0.1");
+    expect(await limiter.retryAfter("carol", "10.0.0.1")).toBe(1);
+    await limiter.reset("carol", "10.0.0.1");
+    expect(await limiter.retryAfter("carol", "10.0.0.1")).toBe(0);
+  });
 });
