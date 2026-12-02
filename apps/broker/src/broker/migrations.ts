@@ -370,6 +370,24 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   ],
   // 25: what an API token may do (scopes) and touch (limits). Tokens made before scopes could do everything.
   [`alter table api_tokens add column scopes jsonb not null default '["admin"]'::jsonb, add column limits jsonb`],
+  // 26: orgs (optional, next.md section 17). An org's environments are owned by `org:<slug>`; who made each is
+  // kept, because when they leave the org what they made is paused, then archived, then deleted (offboarding).
+  [
+    `create table orgs (id text primary key, slug text not null unique, name text not null, created_by text not null, created_at timestamptz not null default now())`,
+    `create table org_members (
+      org_id text not null references orgs (id) on delete cascade,
+      user_id text not null,
+      role text not null check (role in ('owner', 'admin', 'member')),
+      joined_at timestamptz not null default now(),
+      primary key (org_id, user_id)
+    )`,
+    `create index org_members_user on org_members (user_id)`,
+    `alter table environments add column created_by text`,
+    `update environments set created_by = owner`,
+    `alter table environments alter column created_by set not null`,
+    `alter table environments add column offboarding jsonb`,
+    `create index environments_offboarding on environments ((offboarding->>'next')) where offboarding is not null and state <> 'deleted'`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

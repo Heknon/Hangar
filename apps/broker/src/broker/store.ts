@@ -51,6 +51,19 @@ export interface EnvRow {
   deletedReason?: DeletedReason | undefined;
   /** Bumped by every lifecycle change (state, desired state, pause, restore): what a late observation is checked against. */
   generation: number;
+  /** Who made it: its owner, or for an org's environment, the member who made it. */
+  createdBy: string;
+  /** Its maker left the org that owns it: when it is archived, then deleted, unless an admin takes it over. */
+  offboarding?: Offboarding | undefined;
+}
+
+export interface Offboarding {
+  member: string;
+  since: string;
+  archiveAt: string;
+  deleteAt: string;
+  /** The next step's time: archiveAt, then deleteAt. */
+  next: string;
 }
 
 export interface SnapshotRow {
@@ -102,6 +115,8 @@ export interface EnvListFilter {
   scope?: "own" | "shared" | "any";
   /** A token's limits: its template, provider and name prefix. */
   limits?: TokenLimits | undefined;
+  /** The viewer's orgs (slugs): org shares reach their members; an org's own environments, its admins and their makers. */
+  orgs?: { all: string[]; admin: string[] };
   deleted: boolean;
   /** With `deleted`: only deletions at or after this time. */
   deletedSince?: string | undefined;
@@ -342,6 +357,8 @@ const envFrom = (r: Raw): EnvRow => ({
   deletedBy: str(r.deleted_by),
   deletedReason: (r.deleted_reason ?? undefined) as DeletedReason | undefined,
   generation: Number(r.generation ?? 0),
+  createdBy: String(r.created_by ?? r.owner),
+  offboarding: (r.offboarding ?? undefined) as Offboarding | undefined,
 });
 
 const zoneFrom = (r: Raw): ZoneRow => ({
@@ -515,12 +532,12 @@ export class Store {
 
   // Environments
 
-  async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery" | "generation">): Promise<void> {
+  async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery" | "generation" | "offboarding">): Promise<void> {
     await this.db.query(
       `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at,
-         idle_timeout, ttl, idle_seconds, ttl_seconds, idle_at, ttl_at, name)
+         idle_timeout, ttl, idle_seconds, ttl_seconds, idle_at, ttl_at, name, created_by)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::integer, $18::integer,
-         $14::timestamptz + make_interval(secs => $17::integer), $14::timestamptz + make_interval(secs => $18::integer), $19) on conflict do nothing`,
+         $14::timestamptz + make_interval(secs => $17::integer), $14::timestamptz + make_interval(secs => $18::integer), $19, $20) on conflict do nothing`,
       [
         row.envId,
         row.providerScope,
@@ -541,6 +558,7 @@ export class Store {
         seconds(row.idleTimeout),
         seconds(row.ttl),
         row.name,
+        row.createdBy,
       ],
     );
   }
@@ -605,9 +623,14 @@ export class Store {
     if (filter.viewer !== undefined) {
       // Shared environments are someone else's; only their owner sees them once deleted.
       const viewer = p(filter.viewer);
-      const shared = `env_id in (select env_id from shares where kind = 'user' and subject = ${viewer})`;
+      // Their own: theirs, their orgs' for an org admin, and what they made in an org they are still in.
+      const adminOf = p((filter.orgs?.admin ?? []).map((slug) => `org:${slug}`));
+      const made = p((filter.orgs?.all ?? []).map((slug) => `org:${slug}`));
+      const own = `(owner = ${viewer} or owner = any(${adminOf}::text[]) or (created_by = ${viewer} and owner = any(${made}::text[])))`;
       const scope = filter.deleted ? "own" : (filter.scope ?? "any");
-      where.push(scope === "own" ? `owner = ${viewer}` : scope === "shared" ? `owner <> ${viewer} and ${shared}` : `(owner = ${viewer} or ${shared})`);
+      // Only bound when used: Postgres cannot type a parameter the statement never mentions.
+      const shared = scope === "own" ? "" : `env_id in (select env_id from shares where (kind = 'user' and subject = ${viewer}) or (kind = 'org' and subject = any(${p(filter.orgs?.all ?? [])}::text[])))`;
+      where.push(scope === "own" ? own : scope === "shared" ? `not ${own} and ${shared}` : `(${own} or ${shared})`);
     }
     if (filter.states.length) {
       // Recovery that gave up shows as failed whatever the last observed state.
@@ -1041,6 +1064,64 @@ export class Store {
 
   async pruneLoginFailures(since: string): Promise<void> {
     await this.db.query("delete from login_failures where since <= $1", [since]);
+  }
+
+  // Orgs
+
+  async insertOrg(org: { id: string; slug: string; name: string; createdBy: string }): Promise<boolean> {
+    const { rows } = await this.db.query("insert into orgs (id, slug, name, created_by) values ($1, $2, $3, $4) on conflict do nothing returning id", [org.id, org.slug, org.name, org.createdBy]);
+    return rows.length > 0;
+  }
+
+  async orgBySlug(slug: string): Promise<{ id: string; slug: string; name: string; createdAt: string } | undefined> {
+    const raw = await this.#one("select * from orgs where slug = $1", [slug]);
+    return raw && { id: String(raw.id), slug: String(raw.slug), name: String(raw.name), createdAt: iso(raw.created_at) };
+  }
+
+  async renameOrg(id: string, name: string): Promise<void> {
+    await this.db.query("update orgs set name = $2 where id = $1", [id, name]);
+  }
+
+  async deleteOrg(id: string): Promise<void> {
+    const raw = await this.#one("delete from orgs where id = $1 returning slug", [id]);
+    if (raw) await this.db.query("delete from shares where kind = 'org' and subject = $1", [String(raw.slug)]);
+  }
+
+  /** The orgs `user` is in, with their role in each. */
+  async orgsOf(user: string): Promise<{ slug: string; name: string; role: "owner" | "admin" | "member"; createdAt: string }[]> {
+    const { rows } = await this.db.query("select o.slug, o.name, o.created_at, m.role from org_members m join orgs o on o.id = m.org_id where m.user_id = $1 order by o.slug", [user]);
+    return rows.map((r) => ({ slug: String(r.slug), name: String(r.name), role: r.role as "owner" | "admin" | "member", createdAt: iso(r.created_at) }));
+  }
+
+  async membershipsOf(user: string): Promise<Map<string, "owner" | "admin" | "member">> {
+    return new Map((await this.orgsOf(user)).map((org) => [org.slug, org.role]));
+  }
+
+  async orgMembers(orgId: string): Promise<{ user: string; name?: string; role: "owner" | "admin" | "member"; joinedAt: string }[]> {
+    const { rows } = await this.db.query("select m.user_id, m.role, m.joined_at, u.name from org_members m left join users u on u.id = m.user_id where m.org_id = $1 order by m.user_id", [orgId]);
+    return rows.map((r) => ({ user: String(r.user_id), ...(r.name ? { name: String(r.name) } : {}), role: r.role as "owner" | "admin" | "member", joinedAt: iso(r.joined_at) }));
+  }
+
+  async putOrgMember(orgId: string, user: string, role: "owner" | "admin" | "member"): Promise<void> {
+    await this.db.query("insert into org_members (org_id, user_id, role) values ($1, $2, $3) on conflict (org_id, user_id) do update set role = excluded.role", [orgId, user, role]);
+  }
+
+  async removeOrgMember(orgId: string, user: string): Promise<void> {
+    await this.db.query("delete from org_members where org_id = $1 and user_id = $2", [orgId, user]);
+  }
+
+  /** The live environments `member` made in the org `owner` is. */
+  async envsMadeBy(owner: string, member: string): Promise<EnvRow[]> {
+    return (await this.db.query("select * from environments where owner = $1 and created_by = $2 and state <> 'deleted' order by env_id", [owner, member])).rows.map(envFrom);
+  }
+
+  async setOffboarding(envId: string, offboarding: Offboarding | undefined, createdBy?: string): Promise<void> {
+    await this.db.query(`update environments set offboarding = $2${createdBy ? ", created_by = $3" : ""} where env_id = $1`, [envId, offboarding ? jsonb(offboarding) : null, ...(createdBy ? [createdBy] : [])]);
+  }
+
+  /** Environments whose offboarding has a step due. */
+  async offboardingDue(now: string, limit: number): Promise<EnvRow[]> {
+    return (await this.db.query("select * from environments where offboarding is not null and state <> 'deleted' and offboarding->>'next' <= $1 order by env_id limit $2", [now, limit])).rows.map(envFrom);
   }
 
   // Shares

@@ -91,6 +91,7 @@ import { unstamp } from "./recreate.ts";
 import { ACTIVE_STATES, Store, type EnvRow, type PauseRecord, type RecoveryRecord, type ShareRow } from "./store.ts";
 import { highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
+import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
@@ -343,6 +344,7 @@ export class Broker {
   readonly metrics: BrokerMetrics;
   /** Background work, run by timers or external ticks, at most once per interval across brokers. */
   readonly jobs: Jobs;
+  readonly orgs: Orgs;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
   #readiness: { at: number; answer: Promise<Readiness> } | undefined;
   /** Whether the snapshot store's readiness probe is written; a write in flight; when one was last tried. */
@@ -382,6 +384,7 @@ export class Broker {
     this.providers = new Providers({ ...common, onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }), shared: options.providers ?? providerClients(config.providers), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
+    this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member) });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
@@ -437,6 +440,7 @@ export class Broker {
       },
     });
     this.jobs.register({ name: "forge-refresh", everyMs: background.forgeRefreshSeconds * 1000, run: async () => void (await this.forges.refreshDue()) });
+    this.jobs.register({ name: "offboarding", everyMs: background.reapSeconds * 1000, run: async (batch) => ({ counts: await this.offboardingTick(batch) }) });
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune"]);
 
     // Gauges that count rows are read from a cache refreshed in the background, so a scrape never waits on Postgres.
@@ -618,13 +622,17 @@ export class Broker {
   async create(user: Principal, body: unknown): Promise<Environment> {
     const request = this.#withinLimits(user, parseOrThrow(CreateEnvironmentRequest, body, "request"));
     const requestId = request.requestId ?? randomUUID();
-    const existing = await this.store.findByRequest(user.id, requestId);
+    // In an org: the caller must be one of its members; anyone else is told there is no such org.
+    const owner = request.org === undefined ? user.id : await this.#orgOwnerFor(user, request.org);
+    const existing = await this.store.findByRequest(owner, requestId);
     if (existing) return this.#view(existing);
 
     let specHashForAudit: string | null = null;
     return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
-      if (request.name !== undefined && (await this.store.nameTaken(user.id, request.name))) throw new HangarError("conflict", `you already have an environment named ${request.name}`, { path: "name" });
-      const name = request.name ?? (await this.#freeName(user.id, user.limits?.name?.slice(0, -1)));
+      if (request.name !== undefined && (await this.store.nameTaken(owner, request.name))) {
+        throw new HangarError("conflict", owner === user.id ? `you already have an environment named ${request.name}` : `${request.org} already has an environment named ${request.name}`, { path: "name" });
+      }
+      const name = request.name ?? (await this.#freeName(owner, user.limits?.name?.slice(0, -1)));
       const generatedName = request.name === undefined;
       const provider = await this.providers.resolve(user, request.provider);
       const { layers, spec, runtimes } = await this.#resolveRequest(user, request);
@@ -642,7 +650,7 @@ export class Broker {
         restoreFrom = snapshot.id;
       }
 
-      const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
+      const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId, owner });
       if (request.repo && request.useRepoConfig === false) await this.store.setUseRepoConfig(row.envId, false);
       // Before the environment reaches its restore step, which asks for this.
       if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
@@ -766,9 +774,11 @@ export class Broker {
   /** Quotas, secrets, the provider's create and the row: what creating and recreating share once policy has passed. */
   async #provision(
     user: Principal,
-    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string },
+    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string; owner?: string },
   ): Promise<EnvRow> {
     const { provider, spec, runtimes, labels, requestId } = input;
+    // An org's environment is the org's (`org:<slug>`): its names, its quota; the member who made it is kept.
+    const owner = input.owner ?? user.id;
     // The name (given, generated, or carried over from a deleted environment) and labels reach the provider in
     // this call, which may repeat them in an error: they are personal data of this call, whoever chose them.
     addPersonal([input.name, ...Object.values(labels)]);
@@ -776,10 +786,11 @@ export class Broker {
     addEnvironmentNames([input.name]);
     // The resolved image (from the template, the repo or the request) may come back in the provider's error.
     addImageReferences([spec.image]);
-    const used = await this.store.usage(user.id);
+    const used = await this.store.usage(owner);
     const limits = this.policy.limits.perUser;
-    if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);
-    if (used.running >= limits.running) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.running} of ${limits.running} running environments`);
+    const who = owner === user.id ? `user ${user.id}` : `org ${orgSlugOf(owner)}`;
+    if (used.total >= limits.total) throw new HangarError("quota_exceeded", `${who} already has ${used.total} of ${limits.total} environments`);
+    if (used.running >= limits.running) throw new HangarError("quota_exceeded", `${who} already has ${used.running} of ${limits.running} running environments`);
 
     const hash = specHash(spec);
     const { secrets, git } = await this.#secrets(user.id, spec);
@@ -787,7 +798,7 @@ export class Broker {
     // Create-to-ready counts from before the provider's create, which can take most of it.
     const since = new Date(this.#now()).toISOString();
     const created = await provider.client.call("create", {
-      requestId: sha256(`${user.id}\0${requestId}`).slice(0, 32),
+      requestId: sha256(`${owner}\0${requestId}`).slice(0, 32),
       owner: user.id,
       spec,
       specHash: hash,
@@ -812,7 +823,8 @@ export class Broker {
       providerScope: provider.scope,
       providerOwner: provider.owner,
       provider: provider.name,
-      owner: user.id,
+      owner,
+      createdBy: user.id,
       template: input.template,
       requestId,
       specHash: hash,
@@ -826,13 +838,13 @@ export class Broker {
       ttl: lifecycle?.ttl,
     });
     await insert(input.name);
-    let row = await this.store.findByRequest(user.id, requestId);
+    let row = await this.store.findByRequest(owner, requestId);
     // A name the broker picked that another create took meanwhile: pick another rather than refuse.
     for (let attempt = 0; !row && input.generatedName && attempt < 5; attempt++) {
-      const name = await this.#freeName(user.id);
+      const name = await this.#freeName(owner);
       addEnvironmentNames([name]);
       await insert(name);
-      row = await this.store.findByRequest(user.id, requestId);
+      row = await this.store.findByRequest(owner, requestId);
     }
     if (!row) {
       // Someone took the name while the provider created this: it goes again rather than linger unrecorded.
@@ -841,7 +853,7 @@ export class Broker {
     }
     if (access) await this.store.setEnvToken(created.envId, access.hash);
     await this.store.awaitReady(created.envId, "create", since);
-    return (await this.store.findByRequest(user.id, requestId))!;
+    return (await this.store.findByRequest(owner, requestId))!;
   }
 
   /** A generated name (`brisk-otter`) the owner has no live environment by. */
@@ -908,10 +920,12 @@ export class Broker {
   async list(user: Principal, input: unknown = {}): Promise<EnvironmentPage> {
     const query = parseOrThrow(ListEnvironmentsQuery, input, "query");
     const labels = Object.fromEntries(query.label.map((label) => [label.slice(0, label.indexOf("=")), label.slice(label.indexOf("=") + 1)]));
+    const orgs = await this.orgs.memberships(user.id);
     const { rows, nextCursor } = await this.store.listEnvs({
       viewer: query.all && user.admin ? undefined : user.id,
       scope: query.scope,
       limits: user.limits,
+      orgs: { all: [...orgs.keys()], admin: [...orgs].filter(([, role]) => role !== "member").map(([slug]) => slug) },
       deleted: query.deleted,
       deletedSince: new Date(this.#now() - this.config.retention.deletedDays * DAY_MS).toISOString(),
       states: query.state,
@@ -927,8 +941,15 @@ export class Broker {
       ? rows.map((row) => this.#toEnvironment(row, { state: "deleted" }))
       : (await this.#live(rows)).map((env) => (zones?.has(env.envId) ? { ...env, zones: zones.get(env.envId)! } : env));
     // What the caller may do with each: owner, or the role its shares give.
-    const shared = await this.store.shareRoles(rows.filter((row) => row.owner !== user.id).map((row) => row.envId), user.id);
-    const access = (env: Environment): AccessRole => (user.admin || env.owner === user.id ? "owner" : (highest(shared.get(env.envId) ?? []) ?? "viewer"));
+    const shared = await this.store.shareRoles(rows.filter((row) => row.owner !== user.id).map((row) => row.envId), user.id, [...orgs.keys()]);
+    const byId = new Map(rows.map((row) => [row.envId, row]));
+    const access = (env: Environment): AccessRole => {
+      const row = byId.get(env.envId)!;
+      const slug = orgSlugOf(row.owner);
+      const inOrg = slug ? orgs.get(slug) : undefined;
+      if (user.admin || row.owner === user.id || (inOrg && (inOrg !== "member" || row.createdBy === user.id))) return "owner";
+      return highest(shared.get(env.envId) ?? []) ?? "viewer";
+    };
     return { items: items.map((env) => ({ ...env, access: access(env) })), ...(nextCursor ? { nextCursor } : {}) };
   }
 
@@ -1697,6 +1718,64 @@ export class Broker {
     return (await this.snapshots.list(row.envId)).map(snapshotView);
   }
 
+  /**
+   * Someone left an org: what they made in it is paused at once, archived after policy's
+   * `orgs.offboarding.archiveAfter` and deleted after `deleteAfter`, unless an admin takes it over first.
+   */
+  async #offboard(slug: string, member: string): Promise<void> {
+    const { archiveAfter, deleteAfter } = this.policy.orgs.offboarding;
+    const now = this.#now();
+    for (const row of await this.store.envsMadeBy(orgOwner(slug), member)) {
+      const archiveAt = new Date(now + parseDuration(archiveAfter)).toISOString();
+      await this.store.setOffboarding(row.envId, { member, since: new Date(now).toISOString(), archiveAt, deleteAt: new Date(now + parseDuration(deleteAfter)).toISOString(), next: archiveAt });
+      if (row.desiredState === "running") {
+        await this.pause("system", row.envId).catch((error: unknown) => this.logger.warn("Could not pause an environment whose maker left its org; the offboarding job tries again", { env_id: row.envId, error }));
+      }
+    }
+  }
+
+  /** The offboarding job: archive, then delete, what members who left made, when each step is due. */
+  async offboardingTick(batch: number): Promise<{ archived: number; deleted: number }> {
+    const counts = { archived: 0, deleted: 0 };
+    const now = new Date(this.#now()).toISOString();
+    for (const row of await this.store.offboardingDue(now, batch)) {
+      const off = row.offboarding!;
+      try {
+        if (off.deleteAt <= now) {
+          await this.#verb("system", "offboard.delete", row.envId, async (held) =>
+            this.#leased(held.envId, async (leased) => {
+              await this.zones.releaseAll(leased, "system", "its maker left the org that owns it");
+              await (await this.providers.forEnv(leased)).call("delete", { envId: leased.envId });
+              await this.store.markDeleted(leased.envId, "system", "user", now, { keepToken: this.snapshots.enabled });
+            }),
+          );
+          counts.deleted++;
+        } else {
+          // Archived when this deployment can archive; otherwise it stays paused until it is deleted.
+          const levels = await this.#pauseLevels(row);
+          if (levels.some((level) => level.level === "archive") && !row.pause?.archived) await this.pause("system", row.envId, { level: "archive" });
+          else if (row.desiredState === "running") await this.pause("system", row.envId);
+          await this.store.setOffboarding(row.envId, { ...off, next: off.deleteAt });
+          counts.archived++;
+        }
+      } catch (error) {
+        this.logger.warn("An offboarding step failed; the next tick tries again", { env_id: row.envId, error });
+      }
+    }
+    return counts;
+  }
+
+  /** POST /v1/environments/{id}:takeover: an org admin makes an environment theirs, ending its offboarding. */
+  async takeover(user: Principal, ref: string): Promise<Environment> {
+    return this.#verb(user, "takeover", ref, async (row) => {
+      const slug = orgSlugOf(row.owner);
+      const role = slug ? (await this.orgs.memberships(user.id)).get(slug) : undefined;
+      if (!slug || !(role === "owner" || role === "admin" || user.admin)) throw new HangarError("forbidden", `only an admin of the org that owns ${ref} can take it over`);
+      await this.store.setOffboarding(row.envId, undefined, user.id);
+      return { ...(await this.#view((await this.store.getEnv(row.envId))!)), access: "owner" as const };
+    });
+  }
+
   /** GET /v1/environments/{id}/shares: who it is shared with; anyone it is shared with may look. */
   async shares(user: Principal, ref: string): Promise<ShareList> {
     const row = await this.#access(user, ref);
@@ -1719,8 +1798,10 @@ export class Broker {
         throw new HangarError("policy_denied", `policy lets environments be shared up to ${sharing.maxRole} (sharing.maxRole)`, { path: "role" });
       }
       if (role !== "owner" && request.role === "admin") throw new HangarError("forbidden", `as an admin of ${ref} you can share it up to user; its owner can make someone an admin`, { path: "role" });
-      const target = await this.#shareTarget(request.with, row);
+      const target = await this.#shareTarget(request.with, row, { sharer: user });
       if (target.kind === "user" && target.subject === row.owner) throw new HangarError("invalid_spec", `${request.with} owns ${ref}`, { path: "with" });
+      // Sharing an org's environment with that org is how its plain members get a role in it: only its maker and
+      // the org's owners and admins have one otherwise.
       if (role !== "owner") {
         // An admin may not lower or remove what the owner gave someone above them.
         const current = (await this.store.listShares(row.envId)).find((s) => s.kind === target.kind && s.subject === target.subject);
@@ -1728,7 +1809,8 @@ export class Broker {
       }
       await this.store.putShare({ envId: row.envId, kind: target.kind, subject: target.subject, role: request.role, grantedBy: user.id });
       const items = (await this.store.listShares(row.envId)).map(shareView);
-      return { items, notes: [shareNote(request.with, request.role, `${row.owner}/${row.name}`, row.spec.remoteUser)] };
+      const who = target.kind === "org" ? `Every member of ${target.subject}` : request.with;
+      return { items, notes: [shareNote(who, request.role, `${orgSlugOf(row.owner) ?? row.owner}/${row.name}`, row.spec.remoteUser)] };
     });
   }
 
@@ -1750,10 +1832,30 @@ export class Broker {
   }
 
   /** `alice` or `org:acme`: someone who has signed in at least once, so a typo never shares with nobody. */
-  async #shareTarget(subject: string, _row: EnvRow, options: { existing?: boolean } = {}): Promise<{ kind: "user" | "org"; subject: string }> {
-    if (subject.startsWith("org:")) throw new HangarError("invalid_spec", "sharing with an org needs orgs, which this broker does not have yet", { path: "with" });
+  async #shareTarget(subject: string, row: EnvRow, options: { existing?: boolean; sharer?: Principal } = {}): Promise<{ kind: "user" | "org"; subject: string }> {
+    // Sharing stays inside orgs when policy says so, and always in cloud mode (sharing is a Team feature there).
+    const sameOrg = this.policy.sharing.sameOrg || this.config.mode === "cloud";
+    const ownerOrgs = async () => {
+      const slug = orgSlugOf(row.owner);
+      return new Set(slug ? [slug] : (await this.orgs.memberships(row.owner)).keys());
+    };
+    if (subject.startsWith("org:")) {
+      const slug = subject.slice(4);
+      if (options.existing) return { kind: "org", subject: slug };
+      // Only into an org the sharer is in: an org outside one's own is not to be found by guessing its slug.
+      if (!options.sharer || !(await this.orgs.memberships(options.sharer.id)).has(slug)) throw new HangarError("not_found", `no org ${slug}`, { path: "with" });
+      if (sameOrg && !(await ownerOrgs()).has(slug)) throw new HangarError("policy_denied", `${row.name} can only be shared within its owner's orgs here`, { path: "with" });
+      return { kind: "org", subject: slug };
+    }
     if (!options.existing && !(await this.store.getUser(subject))) {
       throw new HangarError("not_found", `nobody called ${subject} has signed in to this Hangar yet; they need to sign in once before you can share with them`, { path: "with" });
+    }
+    if (!options.existing && sameOrg) {
+      const theirs = await this.orgs.memberships(subject);
+      const shared = [...(await ownerOrgs())].some((slug) => theirs.has(slug));
+      if (!shared) {
+        throw new HangarError("policy_denied", this.config.mode === "cloud" ? `sharing is between members of the same org: add ${subject} to one of yours first` : `policy shares environments only within an org (sharing.sameOrg): ${subject} is not in one with its owner`, { path: "with" });
+      }
     }
     return { kind: "user", subject };
   }
@@ -2275,8 +2377,19 @@ export class Broker {
    */
   async #roleFor(user: Principal, row: EnvRow): Promise<AccessRole | undefined> {
     if (user.admin || row.owner === user.id) return "owner";
+    const orgs = await this.orgs.memberships(user.id);
+    const slug = orgSlugOf(row.owner);
+    // An org's environment: its owners and admins own it, and so does the member who made it while they are one.
+    const inOrg = slug ? orgs.get(slug) : undefined;
+    if (inOrg && (inOrg !== "member" || row.createdBy === user.id)) return "owner";
     if (row.state === "deleted") return undefined;
-    return highest((await this.store.shareRoles([row.envId], user.id)).get(row.envId) ?? []);
+    return highest((await this.store.shareRoles([row.envId], user.id, [...orgs.keys()])).get(row.envId) ?? []);
+  }
+
+  /** `org:<slug>` for a create in an org the caller is in; not found for any other, whether or not it exists. */
+  async #orgOwnerFor(user: Principal, slug: string): Promise<string> {
+    if (!(await this.orgs.memberships(user.id)).has(slug)) throw new HangarError("not_found", `no org ${slug}`, { path: "org" });
+    return orgOwner(slug);
   }
 
   async #find(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean }): Promise<EnvRow> {
@@ -2291,7 +2404,8 @@ export class Broker {
     if ((byId?.state !== "deleted" || options.includeDeleted) && (await visible(byId))) return byId!;
     const slash = ref.indexOf("/");
     const [owner, name] = slash === -1 ? [user.id, ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
-    const byName = await this.store.liveEnvByName(owner, name);
+    // `owner/name`: a user's, or an org's (a slug is never a user id).
+    const byName = (await this.store.liveEnvByName(owner, name)) ?? (slash === -1 ? undefined : await this.store.liveEnvByName(orgOwner(owner), name));
     if (await visible(byName)) return byName!;
     if (options.resume && owner === user.id) {
       const deleted = await this.store.resumableEnvByName(owner, name);
@@ -2363,7 +2477,9 @@ export class Broker {
     return {
       envId: row.envId,
       name: row.name,
-      owner: row.owner,
+      // An org's environment shows the org's slug: what `slug/name` addresses it by.
+      owner: orgSlugOf(row.owner) ?? row.owner,
+      ...(orgSlugOf(row.owner) ? { org: orgSlugOf(row.owner)! } : {}),
       state,
       ...(archiving ? { phase: "archiving" } : status.phase ? { phase: status.phase } : {}),
       ...(status.message ? { message: status.message } : {}),
@@ -2483,7 +2599,7 @@ const atMost = (role: ShareRole, max: ShareRole) => SHARE_RANK[role] <= SHARE_RA
 const shareView = (row: ShareRow): Share => ({ with: row.kind === "org" ? `org:${row.subject}` : row.subject, kind: row.kind, role: row.role, grantedBy: row.grantedBy, createdAt: row.createdAt });
 
 /** The role-checked action each verb on an environment is. */
-const VERB_ACTIONS: Record<string, EnvAction> = { rename: "rename", resume: "pause", pause: "pause", delete: "delete", connect: "connect", run: "control", share: "read", unshare: "read" };
+const VERB_ACTIONS: Record<string, EnvAction> = { rename: "rename", resume: "pause", pause: "pause", delete: "delete", connect: "connect", run: "control", share: "read", unshare: "read", takeover: "read" };
 
 function runtimeRef(runtime: RuntimeRequest): string {
   return runtime.version ? `${runtime.name}@${runtime.version}` : runtime.name;

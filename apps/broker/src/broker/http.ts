@@ -108,7 +108,9 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run)|\/(events|snapshots|shares))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover)|\/(events|snapshots|shares))?$/;
+/** An org, its members, one member: `/v1/orgs/{slug}[/members[/{user}]]`. */
+const ORG_ROUTE = /^\/v1\/orgs\/([^/]+)(?:\/(members)(?:\/([^/]+))?)?$/;
 /** One share of an environment: `/v1/environments/{id}/shares/{user or org:slug}`. */
 const SHARE_ROUTE = /^\/v1\/environments\/([^/:]+)\/shares\/([^/]+)$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
@@ -148,7 +150,7 @@ const STATIC_PATHS = new Set([
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials",
-  "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
+  "/v1/orgs", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -167,6 +169,7 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [PROVIDER_ROUTE, (m) => `/v1/providers/{id}${m[2] ?? ""}`],
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
   [TICK_ROUTE, () => "/internal/tick/{id}"],
+  [ORG_ROUTE, (m) => `/v1/orgs/{id}${m[2] ? "/members" : ""}${m[3] ? "/{id}" : ""}`],
   [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
 ];
 
@@ -186,7 +189,7 @@ export function routeTemplate(path: string): string {
 }
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
 const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
@@ -413,7 +416,24 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         addSecrets([body?.current as string | undefined, body?.password as string | undefined]);
         return (await accounts.changePassword(user, body, cookieSession ?? /^Bearer\s+(hgs_\S+)$/i.exec(authorization ?? "")?.[1]), sendJson(res, 200, {}));
       }
-      if (method === "GET" && path === "/v1/me") return sendJson(res, 200, accounts.me(user));
+      if (method === "GET" && path === "/v1/me") {
+      const orgs = [...(await broker.orgs.memberships(user.id))].map(([slug, role]) => ({ slug, role }));
+      return sendJson(res, 200, { ...accounts.me(user), ...(orgs.length ? { orgs } : {}) });
+    }
+    if (path === "/v1/orgs") {
+      if (method === "GET") return sendJson(res, 200, { items: await broker.orgs.list(user) });
+      if (method === "POST") return sendJson(res, 201, await broker.orgs.create(user, await readJson(req)));
+    }
+    const org = ORG_ROUTE.exec(path);
+    if (org) {
+      const [, slugRaw, members, memberRaw] = org;
+      const slug = decodeSegment(slugRaw!);
+      if (!members && method === "GET") return sendJson(res, 200, await broker.orgs.get(user, slug));
+      if (!members && method === "PATCH") return sendJson(res, 200, await broker.orgs.rename(user, slug, await readJson(req)));
+      if (!members && method === "DELETE") return (await broker.orgs.delete(user, slug), sendJson(res, 200, {}));
+      if (members && !memberRaw && method === "POST") return sendJson(res, 200, await broker.orgs.putMember(user, slug, await readJson(req)));
+      if (members && memberRaw && method === "DELETE") return (await broker.orgs.removeMember(user, slug, decodeSegment(memberRaw)), sendJson(res, 200, {}));
+    }
       if (path === "/v1/me/tokens") {
         if (method === "GET") return sendJson(res, 200, { items: await accounts.listTokens(user) });
         if (method === "POST") return sendJson(res, 201, await accounts.createToken(user, await readJson(req)));
@@ -523,6 +543,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
         if (method === "POST" && action === "run") return streamRun(broker, user, envId, await readJson(req), req, res);
         if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
+      if (method === "POST" && action === "takeover") return sendJson(res, 200, await broker.takeover(user, envId));
         if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
         if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
         if (method === "PATCH" && !action && !sub) return sendJson(res, 200, await broker.rename(user, envId, await readJson(req)));

@@ -1,0 +1,126 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { Policy, type Environment, type Me, type Org, type ShareList } from "@hangar/protocol";
+import { inProcessClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { startBroker, type RunningBroker } from "../server.ts";
+import { api, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+
+const CAROL = "carol-token-0123456789a";
+const DAVE = "dave-token-0123456789ab";
+let running: RunningBroker[] = [];
+afterEach(async () => {
+  await Promise.all(running.map((r) => r.close()));
+  running = [];
+});
+
+async function setup(options: { policy?: Record<string, unknown>; mode?: "cloud" } = {}) {
+  const dataDir = tempDir();
+  const clock = { now: Date.now() };
+  const policy = Policy.parse({ ...testPolicy({ running: 10, total: 20 }), ...options.policy });
+  const config = testConfig(dataDir, {
+    ...(options.mode ? { mode: options.mode } : {}),
+    auth: { tokens: { [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "bob" }, [CAROL]: { user: "carol" }, [DAVE]: { user: "dave" }, [TOKENS.root]: { user: "root", admin: true } } },
+  });
+  const broker = await startBroker(config, { db: testDb(), providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => clock.now });
+  running.push(broker);
+  const [alice, bob, carol, dave] = [api(broker.url, TOKENS.alice), api(broker.url, TOKENS.bob), api(broker.url, CAROL), api(broker.url, DAVE)];
+  for (const as of [alice, bob, carol, dave]) await as("GET", "/v1/me");
+  return { ...broker, dataDir, clock, alice, bob, carol, dave };
+}
+
+/** acme: carol owns it, alice and bob are members. */
+async function acme(t: Awaited<ReturnType<typeof setup>>) {
+  expect((await t.carol<Org>("POST", "/v1/orgs", { slug: "acme", name: "Acme" })).status).toBe(201);
+  for (const user of ["alice", "bob"]) expect((await t.carol("POST", "/v1/orgs/acme/members", { user })).status).toBe(200);
+}
+
+const env = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
+
+describe("orgs", () => {
+  it("are made by anyone, joined by people who signed in, and run by their owners and admins", async () => {
+    const t = await setup();
+    // A slug is never a user id: `alice/app` must mean one thing.
+    expect((await t.carol("POST", "/v1/orgs", { slug: "alice", name: "Not alice" })).body.error).toMatchObject({ code: "conflict", message: "alice is taken; choose another" });
+    await acme(t);
+    expect((await t.carol("POST", "/v1/orgs", { slug: "acme", name: "Again" })).status).toBe(409);
+    const view = (await t.alice<Org>("GET", "/v1/orgs/acme")).body;
+    expect(view).toMatchObject({ slug: "acme", name: "Acme", role: "member" });
+    expect(view.members!.map((m) => [m.user, m.role])).toEqual([["alice", "member"], ["bob", "member"], ["carol", "owner"]]);
+    expect((await t.alice<Me>("GET", "/v1/me")).body.orgs).toEqual([{ slug: "acme", role: "member" }]);
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "nobody" })).body.error?.message).toContain("nobody called nobody has signed in");
+
+    // Members do not run it; admins add members and admins, never owners.
+    expect((await t.alice("POST", "/v1/orgs/acme/members", { user: "dave" })).body.error?.message).toBe("that needs the admin role in acme, and you are a member");
+    await t.carol("POST", "/v1/orgs/acme/members", { user: "bob", role: "admin" });
+    expect((await t.bob("POST", "/v1/orgs/acme/members", { user: "dave", role: "owner" })).body.error?.message).toBe("only an owner of acme can make or change owners");
+    expect((await t.bob("DELETE", "/v1/orgs/acme/members/carol")).body.error?.message).toBe("only an owner of acme can remove an owner");
+    // The last owner stays until there is another.
+    expect((await t.carol("DELETE", "/v1/orgs/acme/members/carol")).body.error?.message).toBe("carol is the last owner of acme; make someone else an owner first");
+  });
+
+  it("keep their environments to themselves: no listing, no access by id, no telling a slug from a missing one", async () => {
+    const t = await setup();
+    await acme(t);
+    const app = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "app", org: "acme" })).body;
+    expect([app.owner, app.org]).toEqual(["acme", "acme"]);
+    // Dave is in no org: nothing about acme exists for him.
+    const missing = await t.dave("GET", "/v1/orgs/nope");
+    const hidden = await t.dave("GET", "/v1/orgs/acme");
+    expect([hidden.status, hidden.body.error?.message.replace("acme", "nope")]).toEqual([missing.status, missing.body.error?.message]);
+    expect((await t.dave<{ items: Org[] }>("GET", "/v1/orgs")).body.items).toEqual([]);
+    expect((await t.dave("GET", env(app.envId))).status).toBe(404);
+    expect((await t.dave("GET", env("acme/app"))).status).toBe(404);
+    expect((await t.dave("POST", "/v1/environments", { template: "default", org: "acme" })).body.error).toMatchObject({ code: "not_found", message: "no org acme" });
+    expect((await t.dave<{ items: Environment[] }>("GET", "/v1/environments")).body.items).toEqual([]);
+    // Its maker and the org's owner own it; another member sees nothing until it is shared with the org.
+    expect((await t.alice<Environment>("GET", env("acme/app"))).body.access).toBe("owner");
+    expect((await t.carol<Environment>("GET", env("acme/app"))).body.access).toBe("owner");
+    expect((await t.carol<{ items: Environment[] }>("GET", "/v1/environments")).body.items.map((e) => e.name)).toEqual(["app"]);
+    expect((await t.bob("GET", env("acme/app"))).status).toBe(404);
+    const shared = await t.alice<ShareList>("POST", env("acme/app", "/shares"), { with: "org:acme", role: "viewer" });
+    expect(shared.body.notes).toEqual(["Every member of acme can see acme/app (status, logs, cost) and open its previews; nothing runs in it as them."]);
+    expect((await t.bob<Environment>("GET", env("acme/app"))).body.access).toBe("viewer");
+    expect((await t.bob<{ items: Environment[] }>("GET", "/v1/environments?scope=shared")).body.items.map((e) => e.name)).toEqual(["app"]);
+    // Sharing into an org you are not in reads as no such org.
+    const personal = (await t.dave<Environment>("POST", "/v1/environments", { template: "default", name: "mine" })).body;
+    expect((await t.dave("POST", env(personal.envId, "/shares"), { with: "org:acme", role: "viewer" })).body.error?.message).toBe("no org acme");
+    expect((await t.carol("DELETE", "/v1/orgs/acme")).body.error?.message).toBe("acme still owns 1 environment; delete them first");
+  });
+
+  it("pause, then archive, then delete what a member made when they leave, unless an admin takes it over", async () => {
+    const t = await setup({ policy: { orgs: { offboarding: { archiveAfter: "1d", deleteAfter: "3d" } } } });
+    await acme(t);
+    const kept = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "kept", org: "acme" })).body;
+    const gone = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "gone", org: "acme" })).body;
+    const personal = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "personal" })).body;
+    expect((await t.carol("DELETE", "/v1/orgs/acme/members/alice")).status).toBe(200);
+    const state = async (id: string) => (await t.broker.store.getEnv(id))!;
+    expect((await state(kept.envId)).desiredState).toBe("paused");
+    expect((await state(gone.envId)).offboarding).toMatchObject({ member: "alice" });
+    // What alice owns herself stays hers, running; what she made in acme is no longer hers to reach.
+    expect((await state(personal.envId)).desiredState).toBe("running");
+    expect((await t.alice("GET", env("acme/kept"))).status).toBe(404);
+
+    expect((await t.bob("POST", env("acme/kept", ":takeover"))).status).toBe(404);
+    const taken = await t.carol<Environment>("POST", env("acme/kept", ":takeover"));
+    expect([taken.status, (await state(kept.envId)).createdBy, (await state(kept.envId)).offboarding]).toEqual([200, "carol", undefined]);
+
+    t.clock.now += 1.1 * 86_400_000;
+    expect(await t.broker.offboardingTick(10)).toEqual({ archived: 1, deleted: 0 });
+    t.clock.now += 2 * 86_400_000;
+    expect(await t.broker.offboardingTick(10)).toEqual({ archived: 0, deleted: 1 });
+    expect((await state(gone.envId)).state).toBe("deleted");
+    expect((await state(kept.envId)).state).not.toBe("deleted");
+    expect(readAudit(t.dataDir).filter((e) => e.action === "offboard.delete").map((e) => [e.envId, e.result])).toEqual([[gone.envId, "ok"]]);
+  });
+
+  it("keep sharing within orgs when policy says so, and always in cloud mode", async () => {
+    for (const options of [{ policy: { sharing: { sameOrg: true } } }, { mode: "cloud" as const }]) {
+      const t = await setup(options);
+      await acme(t);
+      await t.alice("POST", "/v1/environments", { template: "default", name: "app" });
+      expect((await t.alice("POST", env("app", "/shares"), { with: "dave", role: "viewer" })).body.error?.code).toBe("policy_denied");
+      expect((await t.alice("POST", env("app", "/shares"), { with: "bob", role: "viewer" })).status).toBe(200);
+    }
+  });
+});
