@@ -255,9 +255,14 @@ for the idle reaper. A long `run` also touches the busy-signal file.
 Built in phase 2e as above (docs/architecture.md, "Ports and previews"), with these decisions: a preview is the
 control runtime's `tcp` channel (its token is scoped to its port), so it needs no provider change; a browser
 without a token on a private preview is sent to the console's `/open/<envId>/p<port>`; share links need
-`gatewayHostSuffix` (a path shares the gateway's origin); a link's secret is redeemed by the gateway, which keeps
-the token, so revoking takes at most 30 s; policy is `ports.links` and `ports.linkMaxTtl` (24h); `forwardPorts` is
-met by the broker on every provider and no longer reaches providers.
+`gatewayHostSuffix` (a path shares the gateway's origin), and with a suffix set previews are served at their
+hostnames only; a link's secret is redeemed by the gateway, which keeps the token, so revoking takes at most 30 s,
+for open WebSockets and streams too (rechecked on the same clock), and every preview tunnel ends after 12 h;
+share links' visitors share one pool of 16 channels per environment; policy is `ports.links` and
+`ports.linkMaxTtl` (24h); `forwardPorts` is met by the broker on every provider (create, recreate, resume of a
+deleted environment) and no longer reaches providers, and an entry it cannot preview is refused at create; the
+gateway's cross-origin check never trusts a client's `X-Forwarded-Host`. The operator's `gatewayHostSuffix` must
+be a domain of its own, ideally on the Public Suffix List, since previews' pages can set cookies for all of it.
 
 ## 5. Pause and resume
 

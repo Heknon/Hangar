@@ -306,9 +306,13 @@ the port). A response without the header came from the app: the gateway strips o
 **Cookies across origins.** A browser sends the gateway's cookie with any request to its route, including ones
 a page on another origin makes it send (a form post, a fetch with credentials, a WebSocket, which CORS never
 covers). A request that only the cookie lets in is refused (403) when its `Origin` is another host's and it
-changes something: any method but GET, HEAD and OPTIONS, and every upgrade. Previews of one environment may
+changes something: any method but GET, HEAD and OPTIONS, and every upgrade. The `Origin` is compared with the
+`Host` the browser sent (which a page cannot choose) and the gateway's configured public host (`gatewayUrl`, for
+a proxy in front that rewrites `Host`), never with a client's `X-Forwarded-Host`. Previews of one environment may
 call each other (`<envId>--p3000` and `<envId>--p8080`). A token sent in a header or the query is the page's
-own to use and is never checked this way. Every value of a cookie named `hangar_token` is tried, so one set for
+own to use and is never checked this way. The gateway answers CORS preflights itself, with credentials only for
+a request this check could let through with the cookie (a read from anywhere, a change from the route's own
+site); any other origin gets CORS without credentials, enough for a page that sends its own token. Every value of a cookie named `hangar_token` is tried, so one set for
 the whole host suffix by a page on a sibling host cannot shadow the gateway's.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
@@ -461,11 +465,15 @@ host, and the envId and name from the broker and a provider's direct address are
 next.md section 4. A port of an environment is **exposed** (`POST /v1/environments/{id}/ports` with `{ port,
 protocol: "http", visibility }`, `hangar port preview`, the console's Ports), and then previewed through the
 gateway at the reserved runtime name `p<port>`: `https://<envId>--p3000.<gatewayHostSuffix>/`, or
-`<gateway>/e/<envId>/p3000/` without a host suffix. Runtime manifests may not take such a name, and port 7022
-(control's own) cannot be exposed. `devcontainer.json`'s `forwardPorts` (numbers, `"3000"`, `"localhost:3000"`)
-is exposed privately at create on every provider and taken out of the spec providers get, so no provider
-publishes them on a host of its own or refuses the field. Exposed ports and share links are rows of their own
-(migrations 18 and 19), removed with the environment.
+`<gateway>/e/<envId>/p3000/` on a gateway without a host suffix (one with a suffix serves previews at their
+hostnames only, never at a path of its shared origin). Runtime manifests may not take such a name, and port 7022
+(control's own) cannot be exposed. Exposing an exposed port again changes its visibility only when the request
+gives one. `devcontainer.json`'s `forwardPorts` (numbers, `"3000"`, `"localhost:3000"`) is exposed privately on
+every provider whenever an environment is provisioned (create, recreate, the resume of a deleted one) and taken
+out of the spec providers get, so no provider publishes them on a host of its own or refuses the field. An entry
+Hangar cannot preview (another host's `"db:5432"`, an object, 7022) is refused at create (`unsupported_field` at
+`forwardPorts.<i>`). Exposed ports and share links are rows of their own (migrations 18 and 19; 18 also exposes
+the `forwardPorts` of environments made before it), removed with the environment.
 
 **Transport.** A preview is the control runtime's `tcp` channel, not a second protocol. Its token says runtime
 `p<port>`, `control: "port"`, and upstream the control runtime's address; the gateway takes only such a token on
@@ -486,20 +494,30 @@ at most policy's `ports.linkMaxTtl`, 24h by default; `ports.links: false` turns 
 (`?hangar_link=hgl_…`, kept only as a hash) that the gateway turns into an HttpOnly cookie on the preview's own
 origin and redeems with the broker (`POST /v1/internal/preview-links`, the gateway secret) for a 5-minute token
 the visitor never holds; it asks again every 30 s, so revoking the links (`DELETE …/links`), making the port
-private or closing it (`DELETE …/ports/{port}`) takes effect within that. A visitor by link is nobody the
+private or closing it (`DELETE …/ports/{port}`) takes effect within that, for open connections too: a link
+visitor's WebSocket or streamed response is checked again on the same clock and cut when the link no longer
+opens it, or when it expires. Every preview WebSocket or streamed response also ends after 12 hours
+(`previewTunnelMaxMs`), whoever opened it. A visitor by link is nobody the
 environment knows: the app gets no user and no assertion. A private token already handed out lasts its 15
 minutes after a port closes; anyone who holds one may connect to the environment anyway.
 
-**Separate origins.** Share links need `gatewayHostSuffix`: at a path, a preview shares the gateway's origin
-with every runtime opened there, and its page could use a visitor's cookies for them. Private previews work at
-a path too, with that caveat for apps you do not trust; use a host suffix of its own (not the console's
-domain). On a preview's responses the gateway drops any `Domain` from the app's cookies (an app on
-`<envId>--p3000.<suffix>` cannot set one for every environment) and any cookie named like its own.
+**Separate origins.** Share links need `gatewayHostSuffix`, and the gateway takes a link (by query or cookie)
+only at a preview's own hostname: at a path, a preview shares the gateway's origin with every runtime opened
+there, and its page could use a visitor's cookies for them. For the same reason a gateway with a host suffix
+serves no preview at a path; one without serves private previews there, with that caveat for apps you do not
+trust. On a preview's responses, and on its answer to a WebSocket upgrade, the gateway drops any `Domain` from
+the app's cookies (an app on `<envId>--p3000.<suffix>` cannot set one for every environment) and any cookie named
+like its own. A page's script can still set a cookie for the whole suffix itself, which every other preview then
+receives (enough of them make requests too large, 431). So `gatewayHostSuffix` must be a domain the operator
+owns and uses for nothing else (not the console's), ideally registered as a private entry in the Public Suffix
+List, which makes browsers refuse such cookies outright.
 
 **Activity and limits.** A preview's bytes, both ways, are the gateway's client traffic for the idle reaper, and
 the control runtime's channel touches the busy signal as any tcp channel does. Each request is a tcp channel, so
-the control runtime's limits apply: 64 channels per environment, 32 per user (a share link's visitors are one
-user, `link:<id>`); past them the gateway answers 429 `quota_exceeded`.
+the control runtime's limits apply: 64 channels per environment, 32 per user, and 16 for all share links'
+visitors together (`link:<id>` callers), so they never take the channels of the people who may connect; past
+them the gateway answers 429 `quota_exceeded`. A channel closes as soon as its visitor goes away, mid-response
+included.
 
 **Telemetry.** A preview's port is the environment's own business: logs and spans call its runtime `preview`,
 never `p<port>`, and carry no hostname, path, query, header, cookie or body. A link visitor has no user id. Share
@@ -566,8 +584,9 @@ next one takes it. Released only by its token, so a dead holder's late release l
 every lifecycle write made under the lease is fenced by it (`and lease_token = …`, the lease travelling
 with the work): a holder that lost its lease writes nothing, and stops with a retryable 409 `conflict`,
 as it does before a provider call once renewal found another holder or the deadline passed. Lease times
-are the database's `now()`, never one broker's clock against another's. A user's request that cannot get
-the lease is a retryable 409 `conflict`; background work leaves the environment for its next pass, and
+are the database's `now()`, never one broker's clock against another's. A user's request waits up to 3 s for
+the lease (recovery takes it for a look at every running environment, a provider's status, which a pause,
+resume or delete should wait out); one that still cannot get it is a retryable 409 `conflict`; background work leaves the environment for its next pass, and
 the reaper audits and counts only what it did. What a look at the provider saw (a GET, the list, an event
 stream) is written only if it still applies: the row is in the state the look read, no other change holds
 the lease, and a deletion never lands on an archive in progress or done.
