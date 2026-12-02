@@ -1188,6 +1188,22 @@ stay, so nothing built now closes them off.
 
 Found in review, not blocking, each owned by the phase named:
 
+- Phase 3, not built: `hangar new` does not print the snapshot and fork fidelity ahead of time (section 6);
+  `hangar fork` and the console's fork do, from a dry run. `ForkRequest.overrides` (section 6, Fork API) is
+  not taken: a fork has its source's spec; with `move` (4b), which needs the same "a copy, but changed"
+  path. Docker and ssh advertise no disk methods, so they fork and snapshot light only; a disk copy of
+  their own would be theirs to add.
+- Phase 3: the console offers "Whole disk" on Save snapshot whatever the provider's probe says, and shows
+  the broker's refusal (with the probe's reason) when it cannot; it could read the stored probe first.
+  The provider test's "Connection works · 1 minute ago" is when the test started, so after a probe that
+  waited for a test disk it reads older than the probe's "Checked just now".
+- Phase 3: a Kubernetes probe whose identity cannot read StorageClasses waits up to 60 s for its test
+  claim, and with a `WaitForFirstConsumer` class that claim never binds, so it reports the clone
+  unavailable with that reason (granting get and list on storageclasses gives the real answer). Run in
+  the provider test, that minute is part of Test connection.
+- Phase 3, at its merge: the broker's `probe_results` and the named-snapshot columns are migration 18 on
+  this branch; migrations are numbered by position, so it is renumbered to follow 2e's and 4's when merged.
+
 - Phase 2d: the sshd runtime needs root, so a restricted environment has no sshd for `hangar ssh`
   (phase 2b tests it against an sshd the user starts); sshd also refuses an assigned uid without a
   passwd entry, which shell, run and tcp do not need.
@@ -1202,10 +1218,10 @@ Found in review, not blocking, each owned by the phase named:
   `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
   `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
-- CLI (from 2c), not built yet, each with its phase: the hourly rate in `new` and `pause` (7);
-  `delete --keep-snapshots` (3: today every snapshot is kept for the retention period); `token create
-  --scope --template` (4); `provider add` (6a); `fork` (3), `move` (4b), `share`, `network`, `cost`,
-  `storage`, `budget`, `webhook`, `identity token`. `hangar init` asks only for the image and the user.
+- CLI (from 2c), not built yet, each with its phase: the hourly rate in `new` and `pause` (7); `token create
+  --scope --template` (4); `provider add` (6a); `move` (4b), `share`, `network`, `cost`, `storage`,
+  `budget`, `webhook`, `identity token`. (`fork`, `snapshot save|restore|delete` and
+  `delete --keep-snapshots` came with phase 3.) `hangar init` asks only for the image and the user.
   `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console
   keep it. `list --everyone` (admins) is not in section 2.
 - `hangar server start --local` (from 2c) uses PGlite: one connection, so one person on one machine. Outside
