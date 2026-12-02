@@ -20,7 +20,8 @@ export type ComponentStatus = z.infer<typeof ComponentStatus>;
  * Paths in `start.command` may use `${HANGAR_HOME}` (the bundle root) and `${PORT}`.
  */
 export const RuntimeManifest = z.object({
-  name: z.string(),
+  /** Never `p` followed by digits: those names are previews' (`p3000` is port 3000's, ports.ts). */
+  name: z.string().refine((name) => !/^p[0-9]+$/.test(name), { message: "runtime names of the form p<digits> are reserved for port previews" }),
   version: z.string(),
   description: z.string().optional(),
   /** What `connect` returns for it: a WebSocket server, an SSH server, or nothing (supporting runtime). */
