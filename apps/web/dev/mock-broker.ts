@@ -433,9 +433,9 @@ const deletedEnvs: DeletedEnv[] = [
 ];
 
 const tokens: (ApiToken & { owner: string; secret: string })[] = [
-  { id: "tok-1", owner: "alice", name: "laptop CLI", createdAt: ago(60 * 24 * 40), lastUsedAt: ago(15), secret: "hgr_laptop" },
-  { id: "tok-2", owner: "alice", name: "T3 Code (desktop)", createdAt: ago(60 * 24 * 9), lastUsedAt: ago(60 * 3), expiresAt: new Date(Date.now() + 86400e3 * 81).toISOString(), secret: "hgr_t3" },
-  { id: "tok-3", owner: "alice", name: "CI: nightly evals", createdAt: ago(60 * 24 * 70), expiresAt: new Date(Date.now() + 86400e3 * 20).toISOString(), secret: "hgr_ci" },
+  { id: "tok-1", owner: "alice", name: "laptop CLI", createdAt: ago(60 * 24 * 40), lastUsedAt: ago(15), secret: "hgr_laptop", scopes: ["admin"] },
+  { id: "tok-2", owner: "alice", name: "T3 Code (desktop)", createdAt: ago(60 * 24 * 9), lastUsedAt: ago(60 * 3), expiresAt: new Date(Date.now() + 86400e3 * 81).toISOString(), secret: "hgr_t3", scopes: ["envs:read", "envs:run"] },
+  { id: "tok-3", owner: "alice", name: "CI: nightly evals", createdAt: ago(60 * 24 * 70), expiresAt: new Date(Date.now() + 86400e3 * 20).toISOString(), secret: "hgr_ci", scopes: ["envs:create", "envs:run", "envs:delete"], limits: { template: "ci" } },
 ];
 const FORGES = [
   { host: "gitlab.corp.internal", kind: "gitlab", label: "GitLab (gitlab.corp.internal)", oauth: true },
@@ -693,10 +693,10 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   // Tokens
   if (path === "/v1/me/tokens" && method === "GET") return send(res, 200, { items: tokens.filter((t) => t.owner === user).map(({ owner: _o, secret: _s, ...t }) => t) });
   if (path === "/v1/me/tokens" && method === "POST") {
-    const { name, expiresInDays } = (await body(req)) as { name?: string; expiresInDays?: number };
+    const { name, expiresInDays, scopes, limits } = (await body(req)) as { name?: string; expiresInDays?: number; scopes?: ApiToken["scopes"]; limits?: ApiToken["limits"] };
     if (!name?.trim()) fail("invalid_spec", "name: required", "name");
     const secret = `hgr_${randomBytes(24).toString("base64url")}`;
-    const token = { id: id("tok"), owner: user, name: name!.trim(), createdAt: now(), ...(expiresInDays ? { expiresAt: new Date(Date.now() + expiresInDays * 86400e3).toISOString() } : {}), secret };
+    const token = { id: id("tok"), owner: user, name: name!.trim(), createdAt: now(), expiresAt: new Date(Date.now() + (expiresInDays ?? 90) * 86400e3).toISOString(), scopes: scopes ?? ["admin" as const], ...(limits ? { limits } : {}), secret };
     tokens.push(token);
     const { owner: _o, secret: _s, ...rest } = token;
     return send(res, 201, { ...rest, token: secret });

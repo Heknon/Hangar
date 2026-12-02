@@ -85,6 +85,7 @@ export interface AccountsOptions {
 }
 
 const tokenView = (row: ApiTokenRow): ApiToken => ({
+  scopes: ["admin"],
   id: row.id,
   name: row.name,
   createdAt: row.createdAt,
