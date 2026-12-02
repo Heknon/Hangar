@@ -100,7 +100,7 @@ import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
-import { failedProbe, forkCapability, PROBE_MAX_AGE_MS, ProbeStore, probes, usableMethods, type ProbeKey } from "./probes.ts";
+import { failedProbe, forkCapability, PROBE_MAX_AGE_MS, ProbeStore, probes, usableMethods, withoutSecrets, type ProbeKey } from "./probes.ts";
 import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRecord, type RecoveryRecord, type SnapshotRow } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { newSnapshotId, SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
@@ -1761,14 +1761,14 @@ export class Broker {
       result = failedProbe(capabilities, scope, error, this.#now());
     }
     await this.probes.put(key, scope, result);
-    return result;
+    return withoutSecrets(result);
   }
 
   /** A provider definition not saved yet (the wizard's test): probed, and nothing stored. */
   async #probeUnsaved(client: ProviderClient): Promise<ProbeResult | undefined> {
     const capabilities = await client.call("capabilities", {});
     if (!probes(capabilities)) return undefined;
-    return client.call("probe", { scope: {} }).catch((error: unknown) => failedProbe(capabilities, {}, error, this.#now()));
+    return withoutSecrets(await client.call("probe", { scope: {} }).catch((error: unknown) => failedProbe(capabilities, {}, error, this.#now())));
   }
 
   /** The stored result for an environment's provider and scope; the first use of a scope probes it now. */
@@ -1834,7 +1834,7 @@ export class Broker {
 
   /** A snapshot of `row` by id or name, or not_found naming the environment. */
   async #snapshotOf(row: EnvRow, ref: string): Promise<SnapshotRow> {
-    const found = (await this.snapshots.list(row.envId)).find((s) => s.id === ref || s.name === ref);
+    const found = await this.store.findSnapshot(row.envId, ref);
     if (!found) throw new HangarError("not_found", `${row.name} has no snapshot ${ref}; hangar snapshot list ${row.name} shows its snapshots`, { path: "snapshot" });
     return found;
   }
@@ -2056,7 +2056,8 @@ export class Broker {
           if (method !== "light" && error instanceof HangarError && error.code === "unsupported") {
             this.metrics.forks.add(1, { method, result: "unsupported" });
             await this.#drifted(row, client, forkCapability(method), error);
-            skipped.push({ method, reason: error.message });
+            // The provider's own words, without any credential it repeated: they go back to the caller.
+            skipped.push({ method, reason: redactSecrets(error.message) });
             continue;
           }
           this.metrics.forks.add(1, { method, result: HangarError.wrap(error).code });

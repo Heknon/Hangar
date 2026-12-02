@@ -1240,6 +1240,12 @@ export class Store {
     await this.db.query("update snapshots set pending = false, size = coalesce($2, size) where id = $1", [id, size ?? null]);
   }
 
+  /** One of an environment's snapshots, by its id or its name. */
+  async findSnapshot(envId: string, ref: string): Promise<SnapshotRow | undefined> {
+    const raw = await this.#one("select * from snapshots where env_id = $1 and (id = $2 or name = $2) order by created_at desc limit 1", [envId, ref]);
+    return raw && snapshotFrom(raw);
+  }
+
   /** A user's named snapshots: how many, and their bytes, for the quota. */
   async namedSnapshotUsage(owner: string): Promise<{ count: number; bytes: number }> {
     const { rows } = await this.db.query("select count(*) as n, coalesce(sum(size), 0) as bytes from snapshots where owner = $1 and name is not null", [owner]);

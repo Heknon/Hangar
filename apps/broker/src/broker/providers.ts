@@ -204,6 +204,8 @@ export class Providers {
     }
     const own = this.#enabled ? await this.#store.getProvider(row.providerOwner, row.provider) : undefined;
     if (!own) throw new HangarError("backend_unavailable", `provider ${row.providerOwner}/${row.provider} no longer exists`);
+    // Its stored probe results may name its namespace and identity, before any call to it adds them.
+    addPersonal(kubeIdentity(own));
     return this.#guarded(this.#instance(own));
   }
 
@@ -218,6 +220,7 @@ export class Providers {
     addPersonal([key.provider], { idShaped: true });
     const own = this.#enabled ? await this.#store.getProvider(key.providerOwner, key.provider) : undefined;
     if (!own) throw new HangarError("backend_unavailable", `provider ${key.providerOwner}/${key.provider} no longer exists`);
+    addPersonal(kubeIdentity(own));
     return this.#guarded(this.#instance(own));
   }
 

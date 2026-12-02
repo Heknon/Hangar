@@ -1,4 +1,5 @@
 import { HangarError, ProbeResult, type Capabilities, type DiskMethod, type ProbeCheck, type ProbeScope } from "@hangar/protocol";
+import { redactSecrets } from "@hangar/telemetry";
 import type { Db, Row } from "./db.ts";
 import type { ProviderScope } from "./store.ts";
 
@@ -57,7 +58,7 @@ export class ProbeStore {
 
   /** Stores what a probe of `requested` found (the provider fills in its defaults in `result.scope`). */
   async put(key: ProbeKey, requested: ProbeScope, result: ProbeResult): Promise<void> {
-    const parsed = ProbeResult.parse(result);
+    const parsed = withoutSecrets(ProbeResult.parse(result));
     await this.#db.query(
       `insert into probe_results (provider_scope, provider_owner, provider, request_scope, scope, checked_at, results, stale) values ($1, $2, $3, $4, $5, $6, $7, false)
        on conflict (provider_scope, provider_owner, provider, request_scope) do update set scope = excluded.scope, checked_at = excluded.checked_at, results = excluded.results, stale = false`,
@@ -73,7 +74,7 @@ export class ProbeStore {
     await this.#db.query(
       `update probe_results set results = jsonb_set(results, array[$5::text], $6::jsonb, true), stale = true
        where provider_scope = $1 and provider_owner = $2 and provider = $3 and request_scope = $4`,
-      [key.providerScope, key.providerOwner, key.provider, scopeKey(requested), capability, JSON.stringify({ available: false, reason })],
+      [key.providerScope, key.providerOwner, key.provider, scopeKey(requested), capability, JSON.stringify({ available: false, reason: redactSecrets(reason) })],
     );
   }
 
@@ -92,6 +93,15 @@ export class ProbeStore {
   async forget(key: ProbeKey): Promise<void> {
     await this.#db.query("delete from probe_results where provider_scope = $1 and provider_owner = $2 and provider = $3", [key.providerScope, key.providerOwner, key.provider]);
   }
+}
+
+/**
+ * A probe's results are the provider's own words, shown to users as they are and stored: a careless provider
+ * that repeats a credential in a reason must not have it stored or shown.
+ */
+export function withoutSecrets(result: ProbeResult): ProbeResult {
+  const results = Object.fromEntries(Object.entries(result.results).map(([name, check]) => [name, Object.fromEntries(Object.entries(check).map(([k, v]) => [k, typeof v === "string" ? redactSecrets(v) : v]))]));
+  return { ...result, results: results as ProbeResult["results"] };
 }
 
 /** Whether the provider says anything a probe can check: disk snapshots or a disk fork method. */
