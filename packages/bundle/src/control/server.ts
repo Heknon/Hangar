@@ -39,6 +39,11 @@ export interface ControlLimits {
   perUser: { shells: number; runs: number; tcp: number };
   runs: number;
   tcp: number;
+  /**
+   * Tcp channels every share link's visitors (callers `link:<id>`) hold at once, all links together: they are
+   * nobody the environment knows, and must never take the channels of the people who may connect.
+   */
+  linkTcp: number;
   /** Connections that have not yet said what they open. */
   pending: number;
   /** A shell's output kept for a reconnect. */
@@ -55,11 +60,15 @@ export interface ControlLimits {
   openTimeoutMs: number;
 }
 
+/** The caller a share link's visitor comes as (the broker's preview token for a link has sub `link:<id>`). */
+const LINK_CALLER = "link:";
+
 export const DEFAULT_LIMITS: ControlLimits = {
   shells: 16,
   perUser: { shells: 8, runs: 16, tcp: 32 },
   runs: 32,
   tcp: 64,
+  linkTcp: 16,
   pending: 32,
   ringBytes: 256 * 1024,
   reattachMs: 10 * 60_000,
@@ -556,6 +565,9 @@ export function startControl(options: ControlOptions) {
   const tcp = (ws: Ws, open: ControlTcp): Session | undefined => {
     if (count("tcp") >= limits.tcp) return void refuse(ws, "quota_exceeded", `this environment already has ${limits.tcp} tcp channels open`, CONTROL_CLOSE.limit);
     if (count("tcp", ws.data.caller.sub) >= limits.perUser.tcp) return void refuse(ws, "quota_exceeded", `you already have ${limits.perUser.tcp} tcp channels open in this environment`, CONTROL_CLOSE.limit);
+    if (ws.data.caller.sub.startsWith(LINK_CALLER) && [...live].filter((session) => session.kind === "tcp" && session.owner.startsWith(LINK_CALLER)).length >= limits.linkTcp) {
+      return void refuse(ws, "quota_exceeded", `share links' visitors already hold ${limits.linkTcp} connections to this environment; try again in a moment`, CONTROL_CLOSE.limit);
+    }
     if (open.port === server.port) return void refuse(ws, "forbidden", "the control runtime's own port cannot be tunnelled");
     let client: Ws | undefined = ws;
     let connected = false;

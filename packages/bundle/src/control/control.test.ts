@@ -552,6 +552,25 @@ describe("tcp", () => {
     }
     expect(server.sessions().tcp).toBe(0);
   });
+
+  it("gives every share link's visitors one small pool of channels together, so they cannot lock the people who may connect out", async () => {
+    const asLink = (id: string) => token({ runtime: `p${echoPort}`, control: "port" }, `link:${id}`);
+    const held: Seen[] = [];
+    // Two links, each under the per-user limit (32), fill the links' pool of 16 between them.
+    for (const [id, n] of [["one", 10], ["two", 6]] as const) {
+      for (let i = 0; i < n; i++) held.push(await open({ type: "tcp", port: echoPort }, await asLink(id)));
+    }
+    await until("sixteen opened", () => held.every((seen) => !!seen.opened));
+    const third = await open({ type: "tcp", port: echoPort }, await asLink("three"));
+    await third.closed;
+    expect(third.error).toContain("share links");
+    // Someone who may connect still gets a channel.
+    const owner = await open({ type: "tcp", port: echoPort });
+    await until("the owner's channel", () => !!owner.opened || !!owner.error);
+    expect(owner.error).toBeUndefined();
+    for (const seen of [...held, owner]) seen.connection.close();
+    await until("all closed", () => server.sessions().tcp === 0);
+  }, 20_000);
 });
 
 describe("context", () => {
