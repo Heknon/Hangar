@@ -113,7 +113,21 @@ export function pinnedLookup(pinned: { address: string; family: 4 | 6 }) {
  * at most `maxBytes` of the body are read. `ws:`/`wss:` are asked over `http:`/`https:`.
  */
 export async function checkedGet(url: URL, options: { headers: Record<string, string>; allow: BlockList; timeoutMs: number; maxBytes?: number }): Promise<{ status: number; body: string }> {
-  if (url.username || url.password || url.search || url.hash) throw new OutboundRefused("a URL with credentials, a query or a fragment");
+  if (url.search) throw new OutboundRefused("a URL with credentials, a query or a fragment");
+  return checkedRequest(url, { ...options, method: "GET" });
+}
+
+/**
+ * A request to `url` at the address it resolves to now, checked as `resolveAllowed` does and dialled at that address
+ * (pinned), so DNS cannot answer otherwise between the check and the connection. No redirect is followed (a 3xx is
+ * the answer), at most `maxBytes` of the answer are read, and a URL with credentials or a fragment is refused. A query
+ * is sent as given (a webhook receiver's own).
+ */
+export async function checkedRequest(
+  url: URL,
+  options: { method: string; headers: Record<string, string>; body?: string | Buffer; allow: BlockList; timeoutMs: number; maxBytes?: number },
+): Promise<{ status: number; body: string }> {
+  if (url.username || url.password || url.hash) throw new OutboundRefused("a URL with credentials, a query or a fragment");
   const secure = url.protocol === "https:" || url.protocol === "wss:";
   const pinned = await resolveAllowed(url.hostname, options.allow);
   const maxBytes = options.maxBytes ?? 64 * 1024;
@@ -122,8 +136,8 @@ export async function checkedGet(url: URL, options: { headers: Record<string, st
       {
         host: url.hostname.replace(/^\[|\]$/g, ""),
         port: url.port || (secure ? 443 : 80),
-        path: url.pathname,
-        method: "GET",
+        path: `${url.pathname}${url.search}`,
+        method: options.method,
         headers: options.headers,
         timeout: options.timeoutMs,
         // The address checked above, not a second lookup that could answer otherwise.
@@ -142,6 +156,6 @@ export async function checkedGet(url: URL, options: { headers: Record<string, st
     );
     request.on("timeout", () => request.destroy(new OutboundRefused("no answer in time")));
     request.on("error", reject);
-    request.end();
+    request.end(options.body);
   });
 }
