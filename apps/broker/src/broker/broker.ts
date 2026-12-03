@@ -429,7 +429,7 @@ export class Broker {
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
     this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), onJoin: (slug, member) => this.#onboard(slug, member), reserved: (id) => this.accounts.reserved(id) });
     this.telemetryKey = options.telemetryKey;
-    this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, logger: this.logger, allowPrivate: config.gateways.allowPrivate });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });

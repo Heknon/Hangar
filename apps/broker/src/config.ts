@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
@@ -325,6 +326,16 @@ export const BrokerConfig = z.strictObject({
    */
   retention: z.strictObject({ deletedDays: z.number().int().positive().optional() }).optional(),
   gateway: GatewaySection.optional(),
+  /**
+   * Gateways people register (`POST /v1/gateways`): the broker checks each at its address, which must be public
+   * (not loopback, link-local, private or another reserved range, after DNS resolution) unless it is in
+   * `allowPrivate`, CIDRs the operator names for gateways inside their own network (`10.20.0.0/16`).
+   */
+  gateways: z
+    .strictObject({
+      allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+    })
+    .default({ allowPrivate: [] }),
   userProviders: UserProviders.default({
     enabled: false,
     bundleImage: "ghcr.io/heknon/hangar-bundle:0.1.0",

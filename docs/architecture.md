@@ -337,7 +337,12 @@ Before connect uses it, `POST /v1/gateways/{id}:check` must work: the broker sen
 (audience `hangar-gateway-check`, which is never an envId, with `gw` and a nonce) to
 `<url>/.hangar/check`; the gateway verifies it and answers with the nonce keyed by its own token's hash,
 which only it and the broker know. Until a check has worked, and after one fails, connect answers
-`backend_unavailable` and names the gateway and what to do. The kubernetes provider's network policy
+`backend_unavailable` and names the gateway and what to do. Since anyone may register a URL, the check is
+no way into the broker's network (`outbound.ts`): a registered URL is an address and a path (no query,
+fragment or credentials); the check resolves it and refuses loopback, link-local, private and other
+reserved ranges (IPv4-mapped included) unless broker.yaml's `gateways.allowPrivate` names their CIDR,
+connects to the address it checked (no second lookup to rebind), follows no redirect, and reads at most
+64 KB. Every failure reads the same to the caller; the broker's log says which by gateway id. The kubernetes provider's network policy
 admits ingress from `userProviders.gateway`, so a cluster behind its own gateway sets that selector to
 match it.
 

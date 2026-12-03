@@ -291,6 +291,8 @@ function start(db: Db) {
         ],
       },
       telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
+      // The gateway the person runs listens on loopback, which broker.yaml must allow by name.
+      gateways: { allowPrivate: ["127.0.0.1/32"] },
       userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] } } },
       snapshots: { store: { kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "snapshots" } },
       providers: {

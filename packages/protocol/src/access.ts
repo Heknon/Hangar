@@ -145,7 +145,11 @@ export type RetentionView = z.infer<typeof RetentionView>;
 
 /** POST /v1/gateways: a gateway someone runs (`hangar gateway start --broker <url>`), registered to them or their org. */
 export const GatewayRequest = z.object({
-  url: z.url({ protocol: /^(https?|wss?)$/ }),
+  /** Where it listens: an address and a path, nothing the broker's check could append to (no query, fragment or credentials). */
+  url: z.url({ protocol: /^(https?|wss?)$/ }).refine((value) => {
+    const url = new URL(value);
+    return !url.search && !url.hash && !value.includes("#") && !value.includes("?") && !url.username && !url.password;
+  }, "a gateway URL is an address and a path, without a query, a fragment or credentials"),
   hostSuffix: z.string().max(200).optional(),
   /** Register it for this org (its admins) instead of for yourself. */
   org: z.string().optional(),

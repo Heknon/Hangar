@@ -7,6 +7,8 @@ import type { Principal } from "./auth.ts";
 import type { Signer } from "./keys.ts";
 import { orgOwner, orgSlugOf, type Orgs } from "./orgs.ts";
 import type { GatewayRow, Store } from "./store.ts";
+import type { Logger } from "@hangar/telemetry";
+import { allowList, checkedGet, OutboundRefused } from "./outbound.ts";
 
 /** What a registered gateway's activity token starts with, so it is never taken for a user's API token. */
 export const GATEWAY_TOKEN_PREFIX = "hgw_";
@@ -16,6 +18,14 @@ export const CHECK_AUDIENCE = "hangar-gateway-check";
 export const CHECK_PATH = "/.hangar/check";
 
 const sha256Hex = (value: string) => createHash("sha256").update(value).digest("hex");
+
+/**
+ * What a failed check says, whatever failed: the address refused, nothing listening, another server, another
+ * registration, a wrong proof. One answer for all, so a check tells its caller nothing about what is at an
+ * address; the broker's log says which, by gateway id.
+ */
+export const GATEWAY_CHECK_FAILED =
+  "the gateway did not pass the check: start it with this registration's token, at this address, reachable from the broker at a public address (or one broker.yaml's gateways.allowPrivate allows), then check again";
 
 /** The gateway's answer to a check: the nonce, keyed by (the hash of) its token, which only it and the broker hold. */
 export const checkProof = (tokenHash: string, nonce: string) => createHmac("sha256", tokenHash).update(`hangar gateway check\0${nonce}`).digest("base64url");
@@ -28,10 +38,10 @@ export const checkProof = (tokenHash: string, nonce: string) => createHmac("sha2
  * Connect uses a gateway only after a signed round trip (`:check`) has worked, and stops when one fails.
  */
 export class Gateways {
-  readonly #o: { store: Store; audited: Audited; orgs: Orgs; signer: Signer; publicUrl: string; now: () => number; fetch: typeof fetch };
+  readonly #o: { store: Store; audited: Audited; orgs: Orgs; signer: Signer; publicUrl: string; now: () => number; logger: Logger; allowPrivate: ReturnType<typeof allowList> };
 
-  constructor(options: { store: Store; audited: Audited; orgs: Orgs; signer: Signer; publicUrl: string; now: () => number; fetch?: typeof fetch }) {
-    this.#o = { ...options, fetch: options.fetch ?? fetch };
+  constructor(options: { store: Store; audited: Audited; orgs: Orgs; signer: Signer; publicUrl: string; now: () => number; logger: Logger; allowPrivate?: readonly string[] }) {
+    this.#o = { ...options, allowPrivate: allowList(options.allowPrivate ?? []) };
   }
 
   async create(user: Principal, body: unknown): Promise<GatewayCreated> {
@@ -84,18 +94,24 @@ export class Gateways {
       owner = row.owner;
       const nonce = randomBytes(16).toString("base64url");
       const token = await this.#o.signer.sign({ envId: CHECK_AUDIENCE, user: user.id, upstream: "http://check.invalid", runtime: "check", gw: row.id, nonce }, new Date(this.#o.now() + 60_000));
-      let error: string | undefined;
+      // Why it failed, for the broker's log only (`reason` is one of a few fixed words, never the address).
+      let reason: string | undefined;
       try {
-        const response = await this.#o.fetch(`${row.url}${CHECK_PATH}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000), redirect: "manual" });
-        const body = (await response.json().catch(() => ({}))) as { gateway?: unknown; proof?: unknown };
-        if (response.status === 401) error = "the gateway refused the check: it runs with another registration's token, or does not trust this broker's keys";
-        else if (!response.ok) error = `the gateway answered ${response.status}`;
-        else if (body.gateway !== row.id) error = "the gateway answered for another registration; start it with this gateway's token";
-        else if (typeof body.proof !== "string" || !safeEqual(body.proof, checkProof(row.tokenHash, nonce))) error = "the gateway could not prove it holds this registration's token";
+        const response = await checkedGet(new URL(`${row.url}${CHECK_PATH}`), { headers: { authorization: `Bearer ${token}` }, allow: this.#o.allowPrivate, timeoutMs: 5000 });
+        let body: { gateway?: unknown; proof?: unknown } = {};
+        try {
+          body = JSON.parse(response.body) as typeof body;
+        } catch {
+          // Not JSON: no proof.
+        }
+        if (response.status !== 200) reason = `status-${response.status}`;
+        else if (body.gateway !== row.id) reason = "other-registration";
+        else if (typeof body.proof !== "string" || !safeEqual(body.proof, checkProof(row.tokenHash, nonce))) reason = "bad-proof";
       } catch (cause) {
-        error = `the gateway did not answer at ${row.url}: ${cause instanceof Error ? cause.message : String(cause)}`;
+        reason = cause instanceof OutboundRefused ? "refused" : "no-answer";
       }
-      await this.#o.store.setGatewayCheck(row.id, new Date(this.#o.now()).toISOString(), error);
+      if (reason) this.#o.logger.info("A gateway check failed", { gateway_id: row.id, reason });
+      await this.#o.store.setGatewayCheck(row.id, new Date(this.#o.now()).toISOString(), reason ? GATEWAY_CHECK_FAILED : undefined);
       return view((await this.#o.store.getGateway(row.id))!);
     }, () => owner);
   }

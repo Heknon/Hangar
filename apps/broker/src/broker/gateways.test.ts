@@ -9,6 +9,7 @@ import { FakeKubeApi } from "../../../../providers/kubernetes/src/fake-api.ts";
 import { startGateway, startRegisteredGateway, type RunningGateway } from "../server.ts";
 import { silentLogger } from "@hangar/telemetry";
 import { readAudit, testBroker, TOKENS } from "../testkit.ts";
+import { GATEWAY_CHECK_FAILED } from "./gateways.ts";
 
 let fake: FakeKubeApi;
 const closers: (() => Promise<void> | void)[] = [];
@@ -28,9 +29,10 @@ afterEach(async () => {
   for (const close of closers.splice(0).reverse()) await close();
 });
 
-async function setup() {
+/** `allowPrivate`: these tests run their gateways on loopback, which broker.yaml must allow by name. */
+async function setup(allowPrivate: string[] = ["127.0.0.0/8"]) {
   const t = await testBroker({
-    config: { userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] }, open: { egress: ["0.0.0.0/0"] } } } },
+    config: { gateways: { allowPrivate }, userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] }, open: { egress: ["0.0.0.0/0"] } } } },
     providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
   });
   closers.push(t.close);
@@ -57,6 +59,45 @@ async function registered(t: Awaited<ReturnType<typeof setup>>, token: string): 
 }
 
 describe("gateways people run", () => {
+  it("are checked only at a public address, or one broker.yaml allows: no query, no redirects, one answer for every failure (S1)", async () => {
+    // Something internal the broker can reach, that nobody outside should.
+    const seen: string[] = [];
+    const internal = createServer((req, res) => {
+      seen.push(`${req.headers.host} ${req.url}`);
+      if (req.url!.startsWith("/redirect")) return void res.writeHead(302, { location: `http://127.0.0.2:${(internal.address() as AddressInfo).port}/admin` }).end();
+      res.writeHead(403).end();
+    });
+    await new Promise<void>((resolve) => internal.listen(0, "0.0.0.0", resolve));
+    closers.push(() => new Promise<void>((resolve) => internal.close(() => resolve())));
+    const port = (internal.address() as AddressInfo).port;
+
+    const t = await setup([]);
+    const check = async (url: string) => {
+      const made = await t.bob<GatewayCreated>("POST", "/v1/gateways", { url });
+      expect(made.status, url).toBe(201);
+      return (await t.bob<GatewayView>("POST", `/v1/gateways/${made.body.id}:check`)).body.lastError;
+    };
+    const failures = new Set<string | undefined>();
+    for (const url of [`http://127.0.0.1:${port}/admin`, `http://localhost:${port}`, `http://[::1]:${port}`, `http://[::ffff:127.0.0.1]:${port}`, `http://169.254.169.254`, `http://10.255.255.1:${port}`, `http://127.0.0.1:1`]) {
+      failures.add(await check(url));
+    }
+    // Nothing was asked of it, and every failure reads the same: the answer tells nothing about what is there.
+    expect(seen).toEqual([]);
+    expect([...failures]).toEqual([GATEWAY_CHECK_FAILED]);
+
+    // Only an address and a path: nothing a check could append to.
+    for (const url of [`http://gw.example.test/x?a=`, `http://gw.example.test/#x`, `http://user:pass@gw.example.test`]) {
+      const refused = await t.bob("POST", "/v1/gateways", { url });
+      expect([refused.status, refused.body.error?.path], url).toEqual([400, "url"]);
+    }
+
+    // What broker.yaml allows is checked, and a redirect is not followed anywhere.
+    const allowed = await setup(["127.0.0.1/32"]);
+    const made = (await allowed.bob<GatewayCreated>("POST", "/v1/gateways", { url: `http://127.0.0.1:${port}/redirect` })).body;
+    expect((await allowed.bob<GatewayView>("POST", `/v1/gateways/${made.id}:check`)).body.lastError).toBe(GATEWAY_CHECK_FAILED);
+    expect(seen).toEqual([`127.0.0.1:${port} /redirect/.hangar/check`]);
+  });
+
   it("are registered with a token shown once, kept to their owner, and used only after a signed round trip works", async () => {
     const t = await setup();
     // Registered at the address it will listen on: start it first on a port of its own choosing.
@@ -68,10 +109,10 @@ describe("gateways people run", () => {
 
     // Nobody answers at the first one's address.
     const down = (await t.alice<GatewayView>("POST", `/v1/gateways/${placeholder.id}:check`)).body;
-    expect(down.lastError).toStartWith("the gateway did not answer at http://127.0.0.1:9");
+    expect(down.lastError).toBe(GATEWAY_CHECK_FAILED);
     // At the second's address runs the first's gateway: it answers, but for another registration.
     const other = (await t.alice<GatewayView>("POST", `/v1/gateways/${real.id}:check`)).body;
-    expect(other.lastError).toBe("the gateway refused the check: it runs with another registration's token, or does not trust this broker's keys");
+    expect(other.lastError).toBe(GATEWAY_CHECK_FAILED);
     // Point the first registration at where its gateway runs, and it checks out.
     await t.alice("DELETE", `/v1/gateways/${placeholder.id}`);
     const right = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: gateway.url })).body;
