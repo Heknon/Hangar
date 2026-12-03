@@ -449,6 +449,14 @@ beforeAll(async () => {
   await broker.broker.store.insertSnapshot({ id: "snap-leakfork", envId: forkSource, owner: username, key: "k-fork", size: 1, reason: "pause", createdAt: new Date().toISOString() });
   await call("fork-dry-run", "POST", path(NAMES.forkSource, ":fork"), { name: NAMES.forkName, dryRun: true });
   writeFileSync(failSource, "");
+  // The S3 store here is unreachable (its errors are a path of their own), so the light fork's copy of the
+  // snapshot it starts from is stood in for: a row under the fork, as the copy makes.
+  const snapshots = broker.broker.snapshots;
+  snapshots.copyTo = async (source, envId) => {
+    const row = { ...source, id: `snap-leakcopy${envId.slice(-4)}`, envId, key: `k-${envId}`, reason: "manual" };
+    await broker.broker.store.insertSnapshot(row);
+    return row;
+  };
   await call("fork-falls-back", "POST", path(NAMES.forkSource, ":fork"), { name: NAMES.forkName });
   rmSync(failSource);
   await broker.broker.probesSettled();
