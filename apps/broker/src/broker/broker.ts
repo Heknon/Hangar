@@ -1644,7 +1644,7 @@ export class Broker {
   async #gatewayFor(row: EnvRow): Promise<GatewayRow | undefined> {
     if (row.providerScope !== "user") return undefined;
     const id = (await this.store.getProvider(row.providerOwner, row.provider))?.settings.gateway;
-    return id ? this.gateways.usable(id, row.provider) : undefined;
+    return id ? this.gateways.usable(id, row.provider, row.providerOwner) : undefined;
   }
 
   /** What the environment needs to verify the gateway's assertion: the issuer, its JWKS URL and, so it need not fetch them, the keys. */
@@ -1891,6 +1891,7 @@ export class Broker {
    * `orgs.offboarding.archiveAfter` and deleted after `deleteAfter`, unless an admin takes it over first.
    */
   async #offboard(slug: string, member: string): Promise<void> {
+    await this.gateways.left(slug, member);
     const { archiveAfter, deleteAfter } = this.policy.orgs.offboarding;
     const now = this.#now();
     for (const row of await this.store.envsMadeBy(orgOwner(slug), member)) {

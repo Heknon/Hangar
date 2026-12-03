@@ -329,7 +329,10 @@ and answers once with an `hgw_` token (stored as SHA-256) and the command to run
 `HANGAR_GATEWAY_TOKEN=… hangar gateway start --broker <publicUrl>`. That gateway asks
 `GET /v1/gateway/self` who it is, trusts the broker's JWKS and issuer like any gateway, and reports
 activity with its token; the broker counts that activity only for environments of providers attached
-to it. A user provider names it in `gateway` (only the user's own gateways or their orgs'). Connect
+to it. A user provider names it in `gateway`: the user's own gateways, or an org's they are an owner or
+admin of (a plain member's is refused as not there). Once its owner is no longer an admin of that org,
+connect through it answers `backend_unavailable`, and leaving the org detaches it; deleting a gateway
+detaches it from whatever it served, without telling its owners whose providers those were. Connect
 then returns URLs on it (its `url` and `hostSuffix`) and puts its id in the token as `gw`: a registered
 gateway accepts only tokens with its own id, and the operator's gateway refuses every token that has
 one, so a token handed to one person's gateway opens nothing elsewhere. `:run` dials it too.

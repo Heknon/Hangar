@@ -179,8 +179,42 @@ describe("gateways people run", () => {
     // A failed check stops it again.
     await t.broker.store.setGatewayCheck(gw.id, new Date().toISOString(), "the gateway answered 502");
     expect((await t.alice("POST", `/v1/environments/${env.envId}:connect`)).body.error?.message).toBe(`gateway ${gw.id} failed its last check (the gateway answered 502); fix it, then check it again`);
-    // Attached, it stays: removing the gateway first means detaching it.
-    expect((await t.alice("DELETE", `/v1/gateways/${gw.id}`)).body.error?.message).toBe(`gateway ${gw.id} is attached to provider alice/team-a; detach it first`);
+    // Removing the gateway detaches it from what it served: connect then says it is gone.
+    expect((await t.alice("DELETE", `/v1/gateways/${gw.id}`)).status).toBe(200);
+    expect((await t.alice<ProviderView>("GET", "/v1/providers/team-a")).body.gateway).toBeUndefined();
+  });
+
+  it("of an org attach only by its admins, and stop serving someone who is no longer one (O1)", async () => {
+    const t = await setup();
+    await t.bob("GET", "/v1/me");
+    expect((await t.alice("POST", "/v1/orgs", { slug: "acme", name: "Acme" })).status).toBe(201);
+    const gw = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: "http://127.0.0.1:9", org: "acme" })).body;
+    await t.broker.store.setGatewayCheck(gw.id, new Date().toISOString(), undefined);
+    const bobs = (gateway: string) => t.bob("POST", "/v1/providers", provider({ name: "team-b", gateway }));
+    // An outsider learns nothing about it: it reads as a gateway that does not exist.
+    const outsider = await bobs(gw.id);
+    const missing = await bobs("gw-000000000000");
+    expect([outsider.status, outsider.body.error?.message.replace(gw.id, "gw-000000000000")]).toEqual([missing.status, missing.body.error?.message]);
+    // A plain member does not attach the org's gateway to a provider of their own.
+    expect((await t.alice("POST", "/v1/orgs/acme/members", { user: "bob" })).status).toBe(200);
+    const member = await bobs(gw.id);
+    expect([member.status, member.body.error?.path]).toEqual([400, "gateway"]);
+    // As an admin, he does; once he is not one, his provider no longer goes through it, and leaving detaches it.
+    await t.alice("POST", "/v1/orgs/acme/members", { user: "bob", role: "admin" });
+    expect((await bobs(gw.id)).status).toBe(201);
+    const env = (await t.bob<Environment>("POST", "/v1/environments", { provider: "team-b" })).body;
+    expect((await t.bob("POST", `/v1/environments/${env.envId}:connect`)).body.error?.code).not.toBe("backend_unavailable");
+    await t.alice("POST", "/v1/orgs/acme/members", { user: "bob", role: "member" });
+    const demoted = await t.bob("POST", `/v1/environments/${env.envId}:connect`);
+    expect([demoted.status, demoted.body.error?.code]).toEqual([503, "backend_unavailable"]);
+    await t.alice("DELETE", "/v1/orgs/acme/members/bob");
+    expect((await t.bob<ProviderView>("GET", "/v1/providers/team-b")).body.gateway).toBeUndefined();
+    // Nothing about who uses it reaches the org's admins: deleting it just detaches whatever still does.
+    await t.alice("POST", "/v1/orgs/acme/members", { user: "bob", role: "admin" });
+    expect((await t.bob("PUT", "/v1/providers/team-b", provider({ name: "team-b", gateway: gw.id }))).status).toBe(200);
+    const deleted = await t.alice("DELETE", `/v1/gateways/${gw.id}`);
+    expect([deleted.status, JSON.stringify(deleted.body)]).toEqual([200, "{}"]);
+    expect((await t.bob<ProviderView>("GET", "/v1/providers/team-b")).body.gateway).toBeUndefined();
   });
 
   it("report activity only for the environments they serve", async () => {

@@ -878,6 +878,16 @@ export class Store {
     );
   }
 
+  /** Detaches gateway `id` from every provider attached to it. */
+  async detachGateway(id: string): Promise<void> {
+    await this.db.query("update providers set settings = settings - 'gateway', updated_at = now() where settings->>'gateway' = $1", [id]);
+  }
+
+  /** Detaches `owner`'s providers from the gateways `gatewayOwner` (an org) registered. */
+  async detachGatewaysOf(gatewayOwner: string, owner: string): Promise<void> {
+    await this.db.query("update providers set settings = settings - 'gateway', updated_at = now() where owner = $2 and settings->>'gateway' in (select id from gateways where owner = $1)", [gatewayOwner, owner]);
+  }
+
   /** `owner/name` of the user providers attached to gateway `id`. */
   async providersOnGateway(id: string): Promise<string[]> {
     return (await this.db.query("select owner, name from providers where settings->>'gateway' = $1 order by owner, name", [id])).rows.map((r) => `${String(r.owner)}/${String(r.name)}`);

@@ -76,8 +76,9 @@ export class Gateways {
     await this.#o.audited(user.id, `gateways.delete:${id}`, async () => {
       const row = await this.#manage(user, id);
       owner = row.owner;
-      const providers = await this.#o.store.providersOnGateway(row.id);
-      if (providers.length) throw new HangarError("conflict", `gateway ${id} is attached to provider${providers.length === 1 ? "" : "s"} ${providers.join(", ")}; detach ${providers.length === 1 ? "it" : "them"} first`);
+      // Whatever it serves is detached (whose providers those are is theirs, not the gateway's owners', to know);
+      // their connects then say the gateway is gone.
+      await this.#o.store.detachGateway(row.id);
       await this.#o.store.deleteGateway(row.id);
     }, () => owner);
   }
@@ -131,21 +132,40 @@ export class Gateways {
     return { id: row.id, issuer, jwksUrl: `${issuer.replace(/\/$/, "")}/.well-known/jwks.json`, ...(row.hostSuffix ? { hostSuffix: row.hostSuffix } : {}) };
   }
 
-  /** For a provider: the gateway `id`, when the user may attach it (theirs, or an org's they are in). */
+  /**
+   * For a provider: the gateway `id`, when the user may attach it: theirs, or an org's they are an owner or
+   * admin of (what an org's gateway serves is the org's admins' to decide). Anyone else, a plain member
+   * included, reads it as not there.
+   */
   async attachable(user: Principal, id: string): Promise<void> {
     const row = await this.#o.store.getGateway(id);
-    const slug = row && orgSlugOf(row.owner);
-    const mine = row && (row.owner === user.id || (slug !== undefined && (await this.#o.orgs.memberships(user.id)).has(slug)));
-    if (!mine) throw new HangarError("invalid_spec", `no gateway ${id}; register one with POST /v1/gateways`, { path: "gateway" });
+    if (!row || !(await this.#mayUse(user.id, row))) throw new HangarError("invalid_spec", `no gateway ${id} you can attach; register one with POST /v1/gateways`, { path: "gateway" });
   }
 
-  /** The gateway connect uses for a provider, refusing (backend_unavailable) until a check has worked. */
-  async usable(id: string, provider: string): Promise<GatewayRow> {
+  /** Whether `owner`'s providers may go through gateway `row`: their own, or an org's they administer now. */
+  async #mayUse(owner: string, row: GatewayRow): Promise<boolean> {
+    if (row.owner === owner) return true;
+    const slug = orgSlugOf(row.owner);
+    const role = slug === undefined ? undefined : (await this.#o.orgs.memberships(owner)).get(slug);
+    return role === "owner" || role === "admin";
+  }
+
+  /**
+   * The gateway connect uses for `owner`'s provider, refusing (backend_unavailable) until a check has worked,
+   * and once its owner may no longer use it (no longer an admin of the org it is registered to).
+   */
+  async usable(id: string, provider: string, owner: string): Promise<GatewayRow> {
     const row = await this.#o.store.getGateway(id);
     if (!row) throw new HangarError("backend_unavailable", `provider ${provider} names gateway ${id}, which is gone; attach another or none`);
+    if (!(await this.#mayUse(owner, row))) throw new HangarError("backend_unavailable", `provider ${provider} names gateway ${id}, which you may no longer use; attach another or none`);
     if (!row.verifiedAt) throw new HangarError("backend_unavailable", `gateway ${id} has not passed a check yet; start it, then check it (POST /v1/gateways/${id}:check)`);
     if (row.lastError) throw new HangarError("backend_unavailable", `gateway ${id} failed its last check (${row.lastError}); fix it, then check it again`);
     return row;
+  }
+
+  /** Someone left org `slug`: their providers stop going through its gateways. */
+  async left(slug: string, member: string): Promise<void> {
+    await this.#o.store.detachGatewaysOf(orgOwner(slug), member);
   }
 
   /** The gateway's own registration, or an org's the caller administers; anyone else gets not found. */
