@@ -988,7 +988,10 @@ stay theirs.
 - a required expiry (maximum set by policy).
 
 The token shows its scopes when listed, and every audit entry records which token acted. A CI token
-for `hangar run --temporary` is `envs:create,envs:run,envs:delete` limited to one template.
+for `hangar run --temporary` is `envs:create,envs:run,envs:delete` limited to one template. An
+`envs:create` token can fork (with the `snapshots` role on the source), and the fresh light snapshot a fork
+takes of a running source needs no `snapshots:write`. Roles and scopes are checked when a fork starts,
+not during it.
 
 **Retention is the user's choice.** Users, and orgs for what they own, choose how long deleted
 environments' snapshots, the cost ledger and the audit log are kept. Self-hosted operators can set a

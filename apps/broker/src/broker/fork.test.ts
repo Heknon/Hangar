@@ -214,6 +214,19 @@ describe("an org's data stays in the org", () => {
     expect((await t.alice("GET", `/v1/environments/${restored.body.envId}`)).status).toBe(404);
   });
 
+  it("an envs:create token forks, and the light snapshot it takes of the source needs no snapshots:write", async () => {
+    const t = await setup();
+    const env = await t.create("app");
+    const token = (await t.alice<{ token: string }>("POST", "/v1/me/tokens", { name: "ci", scopes: ["envs:create"] })).body.token;
+    const ci = api(t.url, token);
+    expect((await ci("POST", `/v1/environments/${env.envId}/snapshots`, { name: "kept" })).body.error?.message).toContain("do not include snapshots:write");
+    const fork = await ci<ForkResponse>("POST", `/v1/environments/${env.envId}:fork`, { name: "ci-copy" });
+    expect([fork.status, fork.body.method]).toEqual([202, "light"]);
+    // Taken now, as an unnamed one of the source's own, and copied to the fork as its own.
+    expect((await t.broker.snapshots.list(env.envId)).map((s) => [s.name, s.reason])).toEqual([[undefined, "manual"]]);
+    expect(await t.restoreFor(fork.body.envId!)).toBe(`archive of ${env.envId} #1`);
+  });
+
   it("a person's environment forks to the forker, as before, and personal there changes nothing", async () => {
     const t = await setup();
     const env = await t.create("app");

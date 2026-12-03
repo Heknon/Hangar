@@ -35,6 +35,7 @@ const ROUTES: Record<string, TokenScope | "any"> = {
 
   "GET /v1/environments": "envs:read",
   "GET /v1/environments:resumable": "envs:read",
+  // With restoreFrom too: the snapshot is reached by the caller's role on its environment (`snapshots`), not a scope.
   "POST /v1/environments": "envs:create",
   "GET /v1/environments/{id}": "envs:read",
   "GET /v1/environments/{id}/events": "envs:read",
@@ -52,6 +53,10 @@ const ROUTES: Record<string, TokenScope | "any"> = {
   // Named snapshots (phase 3): saving and restoring are snapshot writes; a fork makes an environment (envs:create).
   "POST /v1/environments/{id}/snapshots": "snapshots:write",
   "POST /v1/environments/{id}:restore": "snapshots:write",
+  // An envs:create token can fork, given the `snapshots` role on the source. A light fork of a running source takes
+  // a fresh light snapshot of it first (an unnamed one of the source's, under its retention), without
+  // snapshots:write: that snapshot is the fork's way of copying, not a snapshot the caller keeps. The role and
+  // scope are checked when the fork starts, not during it: one already under way finishes if they are revoked.
   "POST /v1/environments/{id}:fork": "envs:create",
   // Probing a provider again: only a token that may do everything its user may.
   "POST /v1/providers/{id}:check": "admin",

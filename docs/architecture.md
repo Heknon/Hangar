@@ -953,7 +953,12 @@ still starting has not been served yet cannot be deleted (409, naming that envir
 `source: {method, envId | handle}`. The answer says `method`, `fidelity` (`disk` or `workspace`), the
 methods it `skipped` and why (in the provider's words, with credentials redacted), and `notes`; `dryRun`
 returns only that, which is what the CLI and console show before a fork that is not a whole-disk copy.
-`hangar_forks_total` (method, result) and `hangar_fork_duration_seconds` count them.
+`hangar_forks_total` (method, result) and `hangar_fork_duration_seconds` count them. A fork needs the
+`envs:create` scope, not `snapshots:write`, though a light fork of a running source takes a fresh light
+snapshot of it (an unnamed one of the source's, under its retention): the snapshot is how it copies, not one the
+caller keeps. The caller's role on the source (`snapshots`) and their token's scope are checked when the fork
+starts, not during it: a fork under way when a share or a token is revoked finishes, and the new environment
+is whoever's it was to be (the next section).
 
 **Probe.** A provider that copies disks answers the optional `probe` verb: for a scope (its own keys, such as
 `namespace` and `storageClass`), each capability it advertises (`fork.volume-clone`, `fork.volume-snapshot`,
@@ -1154,7 +1159,9 @@ checks that this last resort is never reached.
 **API tokens** are `hgr_` (random 32 bytes, stored as SHA-256) with a required expiry (at most
 `tokens.maxExpiry` in policy), scopes and optional limits. Scopes: `envs:read`, `envs:create`, `envs:run`,
 `envs:pause`, `envs:delete`, `snapshots:write`, `zones:request`, `webhooks:manage`, and `admin` (everything
-its user may do). `apps/broker/src/broker/scopes.ts` maps every route template and method to the scope it
+its user may do). An `envs:create` token can fork an environment it holds the `snapshots` role on, and create one
+with `restoreFrom` such an environment's snapshot; a fork's own light snapshot of its source needs no
+`snapshots:write` (the fork paragraph above). `apps/broker/src/broker/scopes.ts` maps every route template and method to the scope it
 needs; a route missing there needs `admin`, so a new route is closed to narrow tokens until someone
 decides. The router answers only the routes `API_ROUTES` (http.ts) lists, as method and template, with not
 found before it authenticates; `authz.test.ts` has a row for each (every environment route for every role,
