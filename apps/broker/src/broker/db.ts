@@ -1,4 +1,5 @@
 import pg from "pg";
+import { HangarError } from "@hangar/protocol";
 import { SpanKind, SpanStatusCode, withSpan } from "@hangar/telemetry";
 
 export type Row = Record<string, unknown>;
@@ -18,6 +19,14 @@ export interface Db extends Queryable {
    * most two backends, for at most the statement timeout, and never the API's pool.
    */
   probe?<R extends Row = Row>(text: string, timeoutMs: number): Promise<{ rows: R[] }>;
+  /**
+   * Runs `fn` holding a Postgres advisory lock named `key`, so brokers sharing the database run such work one at a
+   * time. The lock is held on a connection of a pool of its own (LOCK_CONNECTIONS), never the API's: `fn`'s queries
+   * use the API's pool, which a lock never holds (review 6a r3 B1). Waiting for a lock connection or for the lock
+   * itself gives up after LOCK_WAIT_MS with backend_unavailable. Absent for an in-process database (PGlite): one
+   * process has it, and serialises in memory.
+   */
+  lock?<T>(key: string, fn: () => Promise<T>): Promise<T>;
 }
 
 /** `db.probe` when the database has one, else the query raced against the timeout. */
@@ -36,6 +45,11 @@ export const PROBE_CONNECTIONS = 2;
 export const PROBE_STATEMENT_TIMEOUT_MS = 2000;
 export const PROBE_LOCK_TIMEOUT_MS = 1000;
 
+/** Connections the lock pool may hold: locks held at once, on different keys, by one broker. */
+export const LOCK_CONNECTIONS = 16;
+/** How long a lock, or a connection to hold one on, is waited for. */
+export const LOCK_WAIT_MS = 120_000;
+
 export function postgresDb(url: string, options: { max?: number } = {}): Db {
   const pool = new pg.Pool({ connectionString: url, max: options.max ?? 10 });
   const probePool = new pg.Pool({
@@ -46,9 +60,12 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
     lock_timeout: PROBE_LOCK_TIMEOUT_MS,
     idleTimeoutMillis: 30_000,
   });
+  const lockPool = new pg.Pool({ connectionString: url, max: LOCK_CONNECTIONS, connectionTimeoutMillis: LOCK_WAIT_MS, lock_timeout: LOCK_WAIT_MS, idleTimeoutMillis: 30_000 });
   // An idle client losing its connection must not crash the broker; the next query reconnects.
   pool.on("error", () => undefined);
   probePool.on("error", () => undefined);
+  lockPool.on("error", () => undefined);
+  const busy = () => new HangarError("backend_unavailable", "other work of the same owner is still running; try again shortly");
   let probesRunning = 0;
   return {
     query: <R extends Row>(text: string, params?: unknown[]) => pool.query<R>(text, params),
@@ -66,8 +83,29 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
         client.release();
       }
     },
+    async lock(key, fn) {
+      const client = await lockPool.connect().catch(() => {
+        throw busy();
+      });
+      try {
+        await client.query("select pg_advisory_lock(hashtext($1))", [key]);
+      } catch (error) {
+        client.release(error as Error);
+        // 55P03: lock_timeout, another broker's work on the key went on too long.
+        throw (error as { code?: string }).code === "55P03" ? busy() : error;
+      }
+      try {
+        return await fn();
+      } finally {
+        // A failed unlock drops the connection, and the session's locks with it.
+        await client.query("select pg_advisory_unlock(hashtext($1))", [key]).then(
+          () => client.release(),
+          (error: unknown) => client.release(error as Error),
+        );
+      }
+    },
     async close() {
-      await Promise.all([pool.end(), probePool.end()]);
+      await Promise.all([pool.end(), probePool.end(), lockPool.end()]);
     },
     probe<R extends Row>(text: string, timeoutMs: number) {
       // Two probes run and two more may wait for them (readyz and a gauge refresh at once); past that, while
@@ -130,6 +168,7 @@ export function tracedDb(db: Db): Db {
     transaction: (fn) => withSpan("db transaction", { kind: SpanKind.CLIENT, attributes: { "db.system.name": "postgresql" } }, () => db.transaction((tx) => fn(traced(tx)))),
     close: () => db.close(),
     ...(db.probe ? { probe: db.probe.bind(db) } : {}),
+    ...(db.lock ? { lock: db.lock.bind(db) } : {}),
   };
 }
 

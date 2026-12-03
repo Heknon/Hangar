@@ -5,6 +5,8 @@ import { shareCommands } from "./sharing.ts";
 import { shellCommand } from "./shell.ts";
 import { sshCommand } from "./ssh.ts";
 import { moveCommandEntry, networkCommands } from "./networks.ts";
+import { storageCommand } from "./storage.ts";
+import { bucketCommands } from "./buckets.ts";
 import { portCommands } from "./ports.ts";
 import { costCommands } from "./cost.ts";
 
@@ -32,7 +34,8 @@ export const plannedCommands: Command[] = [
   // Sharing (phase 4).
   ...shareCommands,
 
-  // Cost and budgets (phase 7).
+  // Cost and budgets (phase 7); storage and buckets (phase 6a).
   ...costCommands,
-  planned(["storage"], "Cost and storage", "6a", "storage usage"),
+  storageCommand,
+  ...bucketCommands,
 ];

@@ -3755,5 +3755,116 @@ a.cell-main:hover {
 @media (max-width: 640px) {
   .cell-sub .show-sm {
     display: inline;
+/* ------------------------------------------------------------------------------------------ */
+/* Phase 6a: the Storage page (snapshot storage per environment, the hosted quota, buckets) */
+
+.th-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.th-sort svg {
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.th-sort:hover svg,
+.th-sort:focus-visible svg {
+  opacity: 0.5;
+}
+.th-sort-active {
+  color: var(--text);
+}
+.th-sort-active svg {
+  opacity: 1;
+}
+th[aria-sort="ascending"] .th-sort svg {
+  transform: rotate(180deg);
+}
+.num .th-sort {
+  flex-direction: row-reverse;
+}
+.storage-table tfoot th,
+.storage-table tfoot td {
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 0;
+  font-weight: 600;
+}
+.storage-table tfoot th {
+  text-align: left;
+}
+.row-muted .cell-main {
+  color: var(--muted);
+}
+.storage-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.size-bar {
+  display: block;
+  width: 72px;
+  height: 3px;
+  margin: 5px 0 0 auto;
+  border-radius: 2px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.size-bar span {
+  display: block;
+  height: 100%;
+  background: var(--text-2);
+  opacity: 0.55;
+}
+.quota {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+}
+.quota-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.quota-track {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-3);
+}
+.quota-track span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+  background: var(--ok);
+}
+.quota-warn .quota-track span {
+  background: var(--warn);
+}
+.quota-bad .quota-track span {
+  background: var(--bad);
+}
+.quota-track i {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--border-strong);
+}
+/* A kind's choices (the wizard renders any number) wrap on a phone rather than scroll out of sight. */
+@media (max-width: 480px) {
+  .segmented {
+    flex-wrap: wrap;
   }
 }

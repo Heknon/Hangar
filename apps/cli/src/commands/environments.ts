@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { EnvironmentName, HangarError, parseRuntimeRef, PauseLevel, SpecCheckResponse, type Spec, type WsEndpoint } from "@hangar/protocol";
+import { EnvironmentName, HangarError, parseRuntimeRef, PauseLevel, SpecCheckResponse, StorageUsage, type Spec, type WsEndpoint } from "@hangar/protocol";
 import { parseSpecText } from "@hangar/core";
 import { clientFor, environments, type ApiEnvironment } from "../api.ts";
 import { parse, parseLabels, parseSeconds, positionals, splitCommand } from "../args.ts";
 import { age, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
 import { previewLines } from "./ports.ts";
+import { bytesText } from "./storage.ts";
 import { confirmByName, describe, envArg, hourlyLine, madeLine, money, nextForState, pauseLine, renderEnvironment, SOURCE, stateText, waitFor, workNext } from "./common.ts";
 
 const newUsage = `usage: hangar new [<name>] [options]
@@ -135,6 +136,7 @@ Your environments and your orgs', newest first.
   --label <key=value>   only those with this label (repeatable)
   --search <text>       a part of the name, the envId, a label or template
   --everyone            everyone's environments (admins)
+  --sort storage        largest snapshot storage first (hangar storage)
   --json                print the API's { items }; with --all, also its
                         { resumable } entries (environment, latest snapshot)
 `;
@@ -150,11 +152,13 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
       provider: { type: "string" },
       label: { type: "string", multiple: true },
       search: { type: "string" },
+      sort: { type: "string" },
       json: { type: "boolean" },
     },
     listUsage,
   );
   positionals(rest, [], listUsage);
+  if (values.sort !== undefined && values.sort !== "storage") throw new UsageError("--sort takes storage", listUsage);
   const labels = parseLabels(values.label);
   const states = values.state?.split(",").map((s) => s.trim()).filter(Boolean);
   const api = environments(clientFor(ctx));
@@ -188,6 +192,9 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
         (!search || [e.name, e.envId, e.template ?? "", JSON.stringify(e.labels ?? {})].some((field) => field.toLowerCase().includes(search))),
       )
     : [];
+  // By what their snapshots take (GET /v1/storage), largest first; the rest keep their order after them.
+  const stored = values.sort === "storage" ? new Map((await clientFor(ctx).json(StorageUsage, "GET", "/v1/storage")).items.map((item) => [item.envId, item.bytes])) : undefined;
+  if (stored) items.sort((a, b) => (stored.get(b.envId) ?? -1) - (stored.get(a.envId) ?? -1));
   if (values.json) {
     // The API's own page, every page in one; with --all the API's resumable entries too, snapshot and all.
     ctx.out(json(values.all ? { items, resumable } : { items }));
@@ -202,8 +209,8 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
     const showOwner = new Set(items.map((e) => e.owner)).size > 1;
     ctx.out(
       table(
-        ["name", "state", "provider", "template", "age", "id"],
-        items.map((e) => [showOwner && e.owner !== me ? `${e.owner}/${e.name}` : e.name, e.phase ? `${e.state} (${e.phase})` : e.state, e.provider, e.template ?? "-", age(e.createdAt), e.envId]),
+        ["name", "state", "provider", "template", "age", "id", ...(stored ? ["snapshots"] : [])],
+        items.map((e) => [showOwner && e.owner !== me ? `${e.owner}/${e.name}` : e.name, e.phase ? `${e.state} (${e.phase})` : e.state, e.provider, e.template ?? "-", age(e.createdAt), e.envId, ...(stored ? [bytesText(stored.get(e.envId) ?? 0)] : [])]),
       ),
     );
   }

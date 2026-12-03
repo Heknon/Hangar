@@ -1,0 +1,7 @@
+# Generated from providers/kubernetes/src/access.ts by `bun run generate`. Do not edit: change the permission list instead.
+apiVersion: v2
+name: hangar-kubernetes
+description: A service account with exactly the access Hangar's kubernetes provider needs in one namespace.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

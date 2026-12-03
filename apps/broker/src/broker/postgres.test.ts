@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import type { Environment } from "@hangar/protocol";
+import { Policy, type Environment, type StorageUsage } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startFakeIdp } from "../fake-idp.ts";
@@ -11,6 +11,7 @@ import { postgresDb } from "./db.ts";
 import { brokerMetrics } from "./metrics.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import { secretBox } from "./secretbox.ts";
+import { filesystemStore } from "./snapshot-store.ts";
 import { Store } from "./store.ts";
 
 const NAME = `hangar-test-broker-pg-${process.pid}`;
@@ -224,4 +225,113 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
       await Promise.all([a.close(), b.close(), reader.close()]);
     }
   }, 60_000);
+
+  it("two brokers on one database save against one owner's hosted quota one at a time (review 6a N8)", async () => {
+    const admin = postgresDb(url, { max: 1 });
+    await admin.query("create database hosted_quota");
+    await admin.close();
+    const dir = tempDir();
+    const config = testConfig(dir, { mode: "cloud", database: { url: url.replace(/\/hangar$/, "/hosted_quota") }, encryptionKey: randomBytes(32).toString("base64") });
+    const tokens = new Map<string, string>();
+    const memory = memoryProvider({ readyAfterMs: 0 });
+    const provider = inProcessClient({
+      ...memory,
+      async create(request) {
+        const out = await memory.create(request);
+        if (request.hangar) tokens.set(out.envId, request.hangar.token);
+        return out;
+      },
+    });
+    // Each copy takes a while, so the two saves overlap unless something makes them take turns.
+    const disk = filesystemStore(`${dir}/hosted`);
+    const puts = { count: 0, inFlight: 0, most: 0 };
+    const hosted = {
+      ...disk,
+      kind: "hosted",
+      async put(key: string, body: Buffer) {
+        puts.count++;
+        puts.most = Math.max(puts.most, ++puts.inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await disk.put(key, body).finally(() => puts.inFlight--);
+      },
+    };
+    const policy = Policy.parse({ ...testPolicy({ running: 10, total: 20 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" } });
+    const options = { providers: { local: provider }, policy, templates: testTemplates(), reaper: false, eventPollMs: 20, hostedStore: hosted, hostedLimit: async () => 220 };
+    const [one, two] = [await startBroker(config, options), await startBroker(config, options)];
+    try {
+      const alice = [api(one.url, TOKENS.alice), api(two.url, TOKENS.alice)] as const;
+      // Two environments of one owner (saves of one environment already take turns, under its own lock).
+      for (const name of ["app", "web"]) {
+        const env = (await alice[0]<Environment>("POST", "/v1/environments", { name })).body;
+        for (let i = 0; i < 200 && !tokens.has(env.envId); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+        const put = await fetch(`${one.url}/v1/environment/snapshot?reason=periodic`, { method: "PUT", headers: { authorization: `Bearer ${tokens.get(env.envId)}` }, body: "x".repeat(70) });
+        expect(put.status).toBe(201);
+        expect((await alice[0]("POST", `/v1/environments/${name}:pause`, {})).status).toBe(202);
+        for (let i = 0; i < 200 && (await alice[0]<Environment>("GET", `/v1/environments/${name}`)).body.state !== "paused"; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const uploads = puts.count;
+      // Each copy of 70 bytes fits alone (140 + 70 of 220); together they would not. One broker each.
+      const saves = await Promise.all([alice[0]("POST", "/v1/environments/app/snapshots", { name: "save" }), alice[1]("POST", "/v1/environments/web/snapshots", { name: "save" })]);
+      expect(saves.map((s) => s.status).sort()).toEqual([201, 429]);
+      // One at a time: the second saw the first's 70 bytes and was refused before it copied anything.
+      expect([puts.count - uploads, puts.most]).toEqual([1, 1]);
+      const quota = (await alice[1]<StorageUsage>("GET", "/v1/storage")).body.quotas.find((q) => q.owner === "alice")!;
+      expect(quota.usedBytes).toBe(210);
+    } finally {
+      await one.close();
+      await two.close();
+    }
+  }, 60_000);
+
+  it("twenty owners saving at once, on two brokers, all finish, and the API answers meanwhile (review 6a r3 B1)", async () => {
+    const admin = postgresDb(url, { max: 1 });
+    await admin.query("create database many_saves");
+    await admin.close();
+    const dir = tempDir();
+    const users = Array.from({ length: 20 }, (_, i) => `saver${String(i).padStart(2, "0")}`);
+    const token = (user: string) => `token-${user}-0123456789abcdef`;
+    const config = testConfig(dir, {
+      mode: "cloud",
+      database: { url: url.replace(/\/hangar$/, "/many_saves") },
+      encryptionKey: randomBytes(32).toString("base64"),
+      auth: { tokens: Object.fromEntries(users.map((user) => [token(user), { user }])) },
+    });
+    const tokens = new Map<string, string>();
+    const memory = memoryProvider({ readyAfterMs: 0 });
+    const provider = inProcessClient({
+      ...memory,
+      async create(request) {
+        const out = await memory.create(request);
+        if (request.hangar) tokens.set(out.envId, request.hangar.token);
+        return out;
+      },
+    });
+    // A copy takes a while, so every save is in flight at once.
+    const disk = filesystemStore(`${dir}/hosted`);
+    const hosted = { ...disk, kind: "hosted", put: async (key: string, body: Buffer) => (await new Promise((resolve) => setTimeout(resolve, 200)), disk.put(key, body)) };
+    const policy = Policy.parse({ ...testPolicy({ running: 10, total: 40 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" } });
+    const options = { providers: { local: provider }, policy, templates: testTemplates(), reaper: false, eventPollMs: 1000, hostedStore: hosted, hostedLimit: async () => 1_000_000 };
+    const brokers = [await startBroker(config, options), await startBroker(config, options)];
+    try {
+      const as = (i: number) => api(brokers[i % 2]!.url, token(users[i]!));
+      for (const [i, user] of users.entries()) {
+        await as(i)("GET", "/v1/me");
+        const env = (await as(i)<Environment>("POST", "/v1/environments", { name: "app" })).body;
+        for (let k = 0; k < 200 && !tokens.has(env.envId); k++) await new Promise((resolve) => setTimeout(resolve, 10));
+        const put = await fetch(`${brokers[0]!.url}/v1/environment/snapshot?reason=periodic`, { method: "PUT", headers: { authorization: `Bearer ${tokens.get(env.envId)}` }, body: `state of ${user}` });
+        expect(put.status).toBe(201);
+        expect((await as(i)("POST", "/v1/environments/app:pause", {})).status).toBe(202);
+        for (let k = 0; k < 200 && (await as(i)<Environment>("GET", "/v1/environments/app")).body.state !== "paused"; k++) await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const late = <T,>(work: Promise<T>, ms: number) => Promise.race([work, new Promise<"waiting">((resolve) => setTimeout(() => resolve("waiting"), ms))]);
+      const saves = users.map((_, i) => as(i)("POST", "/v1/environments/app/snapshots", { name: "save" }).then((r) => r.status, () => "cut off"));
+      // Meanwhile, on each broker, a request that needs the database answers.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(await Promise.all(brokers.map((_, i) => late(as(i)("GET", "/v1/environments").then((r) => r.status), 10_000)))).toEqual([200, 200]);
+      expect(await late(Promise.all(saves), 30_000)).toEqual(users.map(() => 201));
+    } finally {
+      // Bounded: a broker whose pool is stuck would never finish closing.
+      await Promise.race([Promise.all(brokers.map((broker) => broker.close())), new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    }
+  }, 120_000);
 });

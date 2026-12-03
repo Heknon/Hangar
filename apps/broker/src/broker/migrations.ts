@@ -770,6 +770,30 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table network_ports_by_network rename to network_ports`,
     `create index network_ports_env on network_ports (env_id)`,
   ],
+  // 42 (phase 6a): provider kinds are data (provider-kinds.ts), so the kinds and credential methods are whatever the
+  // broker offers, checked as a provider is saved; buckets people and orgs add for their snapshots; and the hosted
+  // store's use per owner, summed from the snapshots in it. A store is referenced by an id never reused (`bucket:<id>`):
+  // a new bucket of an old one's name inherits none of its snapshots. One bucket per owner; a provider's bucket gets a
+  // row (`provider` set) for each set of settings snapshots went to, so changing them strands none. A snapshot whose
+  // store could not be reached as it was to be deleted is kept, and says why (`unreachable`).
+  [
+    `alter table providers drop constraint if exists providers_kind_check, drop constraint if exists providers_auth_method_check`,
+    `create table snapshot_stores (
+      id text primary key,
+      owner text not null,
+      name text not null,
+      provider text,
+      kind text not null check (kind in ('s3')),
+      settings jsonb not null,
+      credentials text not null,
+      created_by text not null,
+      created_at timestamptz not null default now()
+    )`,
+    `create unique index snapshot_stores_one_per_owner on snapshot_stores (owner) where provider is null`,
+    `create index snapshot_stores_provider on snapshot_stores (owner, provider) where provider is not null`,
+    `create index snapshots_owner_store on snapshots (owner, store)`,
+    `alter table snapshots add column unreachable text`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

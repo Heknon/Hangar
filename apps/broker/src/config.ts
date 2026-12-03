@@ -485,8 +485,37 @@ export const BrokerConfig = z.strictObject({
           }),
         ])
         .default({ kind: "filesystem" }),
+      /**
+       * Buckets people and orgs add for their own snapshots (POST /v1/stores, next.md section 9 "Snapshot stores").
+       * Their endpoints, like a provider's bucket's, must be public addresses after DNS resolution unless they are
+       * in `allowPrivate` (CIDRs like `10.20.0.0/16` for an object store inside your network).
+       */
+      stores: z
+        .strictObject({
+          enabled: z.boolean().default(true),
+          allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+        })
+        .default({ enabled: true, allowPrivate: [] }),
+      /**
+       * The hosted store (cloud mode only, billing.md): where snapshots go for owners without a bucket of their own,
+       * within a quota per owner: `personal` for a person, `perSeat` times its members for an org. Without it, they
+       * go to `store`. Self-hosted brokers have no hosted store: snapshots go to the operator's own.
+       */
+      hosted: z
+        .strictObject({
+          endpoint: z.url(),
+          region: z.string().default("us-east-1"),
+          bucket: z.string().min(1),
+          prefix: z.string().default("hangar/hosted/"),
+          forcePathStyle: z.boolean().default(true),
+          accessKeyIdEnv: z.string().default("HOSTED_SNAPSHOTS_ACCESS_KEY_ID"),
+          secretAccessKeyEnv: z.string().default("HOSTED_SNAPSHOTS_SECRET_ACCESS_KEY"),
+          sessionTokenEnv: z.string().default("HOSTED_SNAPSHOTS_SESSION_TOKEN"),
+          quota: z.strictObject({ personal: z.string().default("1gb"), perSeat: z.string().default("25gb") }).default({ personal: "1gb", perSeat: "25gb" }),
+        })
+        .optional(),
     })
-    .default({ store: { kind: "filesystem" } }),
+    .default({ store: { kind: "filesystem" }, stores: { enabled: true, allowPrivate: [] } }),
   /** Forges users connect accounts to; environments then get fresh tokens for them. */
   forges: z.array(ForgeConfig).default([]).refine((f) => new Set(f.map((x) => x.host)).size === f.length, "forge hosts must be unique"),
   /** The broker URL environments reach for their forge tokens; defaults to publicUrl. */
@@ -574,7 +603,7 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
     auth: { ...config.auth, providers: providers.map((p) => (p.kind === "oidc" && p.clientSecretFile ? { ...p, clientSecretFile: resolve(base, p.clientSecretFile) } : p)) },
     ...(env.HANGAR_MODE ? { mode: parseOrThrow(BrokerConfig.shape.mode, env.HANGAR_MODE, "HANGAR_MODE") } : {}),
     ui: { ...(config.ui.dir ? { dir: resolve(base, config.ui.dir) } : {}) },
-    snapshots: config.snapshots.store.kind === "filesystem" && config.snapshots.store.dir ? { store: { kind: "filesystem", dir: resolve(base, config.snapshots.store.dir) } } : config.snapshots,
+    snapshots: config.snapshots.store.kind === "filesystem" && config.snapshots.store.dir ? { ...config.snapshots, store: { kind: "filesystem", dir: resolve(base, config.snapshots.store.dir) } } : config.snapshots,
   };
 }
 

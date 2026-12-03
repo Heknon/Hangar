@@ -5,7 +5,8 @@
  * or root (admin); the password is `hangar`. `local` and `eu-small` price from AWS's bundled sheet (Costs), with
  * a month of ledger and a budget past its 80% threshold; `us-arm` prices nothing. HANGAR_DEV_COSTS=empty seeds
  * no ledger history or budget (the Costs page's empty state). HANGAR_DEV_BILLING=beta or =paddle
- * runs it in cloud mode (dev/billing.ts).
+ * runs it in cloud mode (dev/billing.ts). With HANGAR_DEV_HOSTED=1 it runs as the hosted service does (cloud
+ * mode), its snapshots in a hosted store with a 500 kB quota, so the Storage page shows the quota bar.
  */
 import { existsSync } from "node:fs";
 import { createServer } from "vite";
@@ -15,6 +16,7 @@ import { memoryProvider } from "../../../providers/memory/src/index.ts";
 import { kubernetesProvider } from "../../../providers/kubernetes/src/index.ts";
 import { dockerProvider } from "../../../providers/docker/src/index.ts";
 import { startBroker } from "../../broker/src/server.ts";
+import { filesystemStore } from "../../broker/src/broker/snapshot-store.ts";
 import { tempDir, testConfig, testDb, testPolicy } from "../../broker/src/testkit.ts";
 import { silentLogger } from "../../../packages/telemetry/src/index.ts";
 import { billingConfig, seedBilling } from "./billing.ts";
@@ -118,6 +120,9 @@ const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundle
 // With HANGAR_DEV_BILLING=beta or =paddle, cloud mode: the free beta, or payments against the fake of Paddle's API.
 const paddle = await billingConfig(config, port);
 if (process.env.HANGAR_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "hangar-bundle:dev" };
+// With HANGAR_DEV_HOSTED=1, the hosted service's snapshot store: a quota of 500 kB, which the seeded snapshots pass 80% of.
+const hosted = process.env.HANGAR_DEV_HOSTED ? { ...filesystemStore(tempDir()), kind: "hosted" } : undefined;
+if (hosted) config.mode = "cloud";
 const passwordBackend = {
   async verify(username: string, password: string) {
     if (password !== "hangar" || !["alice", "bob", "root"].includes(username)) throw Object.assign(new Error("invalid username or password"), { code: "unauthorized" });
@@ -128,7 +133,7 @@ const passwordBackend = {
 let pinned: number | undefined;
 // The reaper runs as it does in production, every 15 s: idle pauses, archive steps, expired zones.
 const reaperConfig = { ...config, background: { ...config.background, reapSeconds: 15 } };
-const broker = await startBroker(reaperConfig, { db: testDb(), providers, policy, templates, passwordBackend: passwordBackend as never, eventPollMs: 500, now: () => pinned ?? Date.now() });
+const broker = await startBroker(reaperConfig, { db: testDb(), providers, policy, templates, passwordBackend: passwordBackend as never, eventPollMs: 500, now: () => pinned ?? Date.now(), ...(hosted ? { hostedStore: hosted, hostedLimit: async () => 500_000 } : {}) });
 uploadPauseSnapshot = (token) => broker.broker.snapshots.upload(`Bearer ${token}`, "pause", Buffer.from("a memory environment's disk"));
 console.log(`real broker on http://127.0.0.1:${port} (alice, bob or root; password hangar)`);
 

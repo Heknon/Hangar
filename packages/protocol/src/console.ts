@@ -77,7 +77,11 @@ export const CreateApiTokenRequest = z.object({
 /** The token value is returned exactly once. */
 export const CreateApiTokenResponse = ApiToken.extend({ token: z.string() });
 
-export const ProviderKind = z.enum(["kubernetes", "openshift"]);
+/**
+ * A kind of user provider. The broker serves each kind's settings as data (GET /v1/provider-kinds), so this is
+ * any name it offers: `kubernetes` and `openshift` today.
+ */
+export const ProviderKind = z.string().regex(/^[a-z][a-z0-9-]{0,30}$/, "a provider kind, like kubernetes");
 
 /** How the broker authenticates to the user's cluster. Secret fields are write-only: never returned. */
 export const ClusterAuth = z.discriminatedUnion("method", [
@@ -87,7 +91,8 @@ export const ClusterAuth = z.discriminatedUnion("method", [
 ]);
 export type ClusterAuth = z.infer<typeof ClusterAuth>;
 
-const ProviderSettings = z.object({
+/** The settings of the `kubernetes` and `openshift` kinds. */
+export const KubernetesProviderSettings = z.object({
   /** https://api.cluster.example:6443 — ignored for kubeconfig auth, which carries its own server. */
   apiServer: z.string().optional(),
   namespace: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "must be a valid Kubernetes namespace").max(63),
@@ -112,28 +117,53 @@ export const ChosenName = z
   .max(40)
   .refine((name) => !/^(env|snap|z)-/.test(name), "a name cannot start with env-, snap- or z-: those are Hangar's ids");
 
-export const ProviderInput = ProviderSettings.extend({
-  name: ChosenName,
-  kind: ProviderKind,
-  description: z.string().max(200).optional(),
-  auth: ClusterAuth,
-  /** A gateway registered with POST /v1/gateways: connect then returns URLs on it. */
-  gateway: z.string().optional(),
-});
+/**
+ * Any kind's input: the name, kind, description and gateway every provider has, then the kind's own settings
+ * as top-level fields and its credentials under `auth` (its form fields, ProviderKindView). The broker checks
+ * the rest against the kind's own schema (for Kubernetes and OpenShift, KubernetesProviderInput).
+ */
+export const ProviderInput = z
+  .object({
+    name: ChosenName,
+    kind: ProviderKind,
+    description: z.string().max(200).optional(),
+    /** Credentials: write-only, never returned. */
+    auth: z.record(z.string(), z.unknown()).optional(),
+    /** A gateway registered with POST /v1/gateways: connect then returns URLs on it. */
+    gateway: z.string().optional(),
+  })
+  .catchall(z.unknown());
 export type ProviderInput = z.input<typeof ProviderInput>;
-export const ProviderUpdate = ProviderInput.omit({ name: true }).extend({ auth: ClusterAuth.optional() });
+export const ProviderUpdate = ProviderInput.omit({ name: true });
 export type ProviderUpdate = z.input<typeof ProviderUpdate>;
 
-/** GET /v1/providers → { items: ProviderView[] } (the user's own plus shared operator providers). */
-export const ProviderView = ProviderSettings.extend({
-  /** Shared operator providers have no namespace to show. */
+/** The `kubernetes` and `openshift` kinds' input. */
+export const KubernetesProviderInput = KubernetesProviderSettings.extend({
+  name: ChosenName,
+  kind: z.enum(["kubernetes", "openshift"]),
+  description: z.string().max(200).optional(),
+  auth: ClusterAuth,
+  gateway: z.string().optional(),
+});
+export type KubernetesProviderInput = z.input<typeof KubernetesProviderInput>;
+
+/**
+ * GET /v1/providers → { items: ProviderView[] } (the user's own plus shared operator providers). A user
+ * provider's non-secret settings are its top-level fields, as its kind's form names them.
+ */
+export const ProviderView = z.object({
+  /** The Kubernetes kinds' namespace; shared operator providers have none to show. */
   namespace: z.string().optional(),
+  apiServer: z.string().optional(),
+  insecureSkipTlsVerify: z.boolean().optional(),
+  imagePullSecrets: z.array(z.string()).optional(),
   name: z.string(),
   kind: z.union([ProviderKind, z.literal("operator")]),
   description: z.string().optional(),
   /** `user`: defined by this user in the console. `shared`: defined by the operator in broker config. */
   scope: z.enum(["user", "shared"]),
-  authMethod: z.enum(["token", "clientCertificate", "kubeconfig"]).optional(),
+  /** The credential's `auth.method`, for kinds whose credentials have one. */
+  authMethod: z.string().optional(),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
   environments: z.number().int().default(0),
@@ -148,7 +178,7 @@ export const ProviderView = ProviderSettings.extend({
   envIds: EnvIdForms.optional(),
   /** The registered gateway its environments are reached through, when it is not the broker's own. */
   gateway: z.string().optional(),
-});
+}).catchall(z.unknown());
 export type ProviderView = z.infer<typeof ProviderView>;
 
 /** POST /v1/providers/{name}:test (also accepts a ProviderInput body to test before saving: POST /v1/providers:test). */

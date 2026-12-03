@@ -126,6 +126,7 @@ import { postgresDb, tracedDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
 import type { PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
+import type { ProviderKindDefinition } from "./provider-kinds.ts";
 import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
@@ -142,6 +143,7 @@ import { OutboundRefused, pinnedLookup, resolveAllowed } from "./outbound.ts";
 import type { GatewayRow } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { newSnapshotId, SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
+import { SnapshotStores } from "./stores.ts";
 import { Zones } from "./zones.ts";
 import { checkForwardPorts, notExposed, Ports } from "./ports.ts";
 import { Networks, type NetworkRow } from "./networks.ts";
@@ -261,17 +263,44 @@ export interface BrokerOptions {
   failureFloorMs?: number;
   /** Builds API clients for user-defined clusters. */
   kubeClient?: (auth: KubeAuth) => KubeClient;
+  /** Provider kinds users may add beyond the built-in ones (tests; an embedder's own). */
+  providerKinds?: readonly ProviderKindDefinition[];
   fetch?: typeof fetch;
   /** Defaults to JSON lines on stderr as `hangar-broker`. */
   logger?: Logger;
   /** Overrides broker.yaml's `snapshots.store` (tests). */
   snapshotStore?: SnapshotStore;
+  /** Overrides broker.yaml's `snapshots.hosted` (tests); used in cloud mode. */
+  hostedStore?: SnapshotStore;
+  /** The hosted quota per owner, in bytes (phase 8's entitlements); broker.yaml's `snapshots.hosted.quota` without it. */
+  hostedLimit?: (owner: string) => Promise<number>;
   /** Replaces the configured payment provider in cloud mode (tests): a `PaymentProvider` from ../billing/provider.ts. */
   paymentProvider?: unknown;
   /** Delivers budget alerts (track 5's webhooks plug in here); without it they are a log line, a metric and the console's banner. */
   budgetNotifier?: BudgetNotifier;
   /** Overrides broker.yaml's `cost.billed` (tests). */
   billed?: BilledSource[];
+}
+
+/** The hosted store (cloud mode, `snapshots.hosted`), its keys from the broker's environment. */
+function hostedStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined): SnapshotStore | undefined {
+  const hosted = config.snapshots.hosted;
+  if (!hosted || config.mode !== "cloud") return undefined;
+  const credential = (name: string) => {
+    const value = env[name];
+    if (!value) throw new HangarError("backend_unavailable", `the hosted snapshot store needs ${name} in the broker's environment`);
+    return value;
+  };
+  const store = s3Store({
+    endpoint: hosted.endpoint,
+    region: hosted.region,
+    bucket: hosted.bucket,
+    prefix: hosted.prefix,
+    forcePathStyle: hosted.forcePathStyle,
+    credentials: () => ({ accessKeyId: credential(hosted.accessKeyIdEnv), secretAccessKey: credential(hosted.secretAccessKeyEnv), sessionToken: env[hosted.sessionTokenEnv] }),
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  });
+  return { ...store, kind: "hosted" };
 }
 
 /** broker.yaml's billing sources (`cost.billed`), each reading its credentials from the broker's environment when it syncs. */
@@ -479,6 +508,8 @@ export class Broker {
   readonly images: Images;
   readonly forges: Forges;
   readonly snapshots: Snapshots;
+  /** Where snapshots go: the broker's own store, buckets people add, the hosted store (stores.ts). */
+  readonly stores: SnapshotStores;
   readonly zones: Zones;
   readonly artifactory: Artifactory;
   readonly ports: Ports;
@@ -564,9 +595,11 @@ export class Broker {
     this.providers = new Providers({
       ...common,
       onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }),
+      beforeDelete: (owner, name) => this.stores.providerDeleting(owner, name),
       shared: options.providers ?? providerClients(config.providers),
       attachGateway: (user, id) => this.gateways.attachable(user, id),
       ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}),
+      ...(options.providerKinds ? { kinds: options.providerKinds } : {}),
       probes: {
         list: (key) => this.probes.list(key),
         run: (key, client) => (key ? this.probe(key, client) : this.#probeUnsaved(client)),
@@ -609,9 +642,28 @@ export class Broker {
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
+    const traced = (store: SnapshotStore) => traceMethods(store, "snapshot-store", store.open ? ["put", "get", "open", "delete"] : ["put", "get", "delete"]);
+    const hosted = options.hostedStore ?? hostedStoreFor(config, this.#env, options.fetch);
+    this.stores = new SnapshotStores({
+      store,
+      config,
+      audited: this.#audited,
+      now: this.#now,
+      own: traced(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch)),
+      hosted: hosted && traced(hosted),
+      providerBucket: (owner, name) => this.providers.snapshotBucket(owner, name),
+      memberships: (user) => this.orgs.memberships(user),
+      seats: async (slug) => {
+        const org = await store.orgBySlug(slug);
+        return org ? (await store.orgMembers(org.id)).length : 0;
+      },
+      ...(options.hostedLimit ? { hostedLimit: options.hostedLimit } : {}),
+      wrap: traced,
+      archiveMax: () => this.snapshots.maxBytes,
+    });
     this.snapshots = new Snapshots({
       store,
-      objects: traceMethods(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch), "snapshot-store", ["put", "get", "delete"]),
+      stores: this.stores,
       policy: this.policy,
       now: this.#now,
       envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
@@ -624,6 +676,7 @@ export class Broker {
         });
       },
       deletedRule: () => this.retention.rule("deletedDays"),
+      logger: this.logger,
     });
     this.ports = new Ports({ db: store.db, policy: this.policy, now: this.#now, gatewayUrl: (envId, runtime) => this.#servedAt(envId, runtime), hostRouting: !!config.gatewayHostSuffix });
     this.networks = new Networks({ db: store.db, now: this.#now });
@@ -1668,6 +1721,8 @@ export class Broker {
     // An archive already waiting for its snapshot: asking again changes nothing, its clock included. One left
     // over on an environment wanted running (a resume that failed half way) is no archive: a new one starts.
     if (row.pause?.archive && level.level === "archive" && row.desiredState === "paused") return;
+    // Its snapshot is what an archive keeps: with the owner's hosted quota used up there is nowhere for it (next.md section 6).
+    if (level.level === "archive") await this.snapshots.mustFit(row, `archiving ${row.name}`);
     const since = new Date(this.#now()).toISOString();
     const { default: _, ...descriptor } = level;
     // A snapshot an archive took before it kept the disk after all goes on with each later pause record,
@@ -1843,11 +1898,11 @@ export class Broker {
       // Zones go with their environment, before it: nothing of theirs outlives it.
       await this.zones.releaseAll(row, user.id, "its environment was deleted");
       // Disk snapshots are the provider's: they go while the provider still knows the environment.
+      const kept: string[] = [];
       if (!keepSnapshots) {
-        const kept: string[] = [];
         for (const snapshot of (await this.snapshots.list(envId)).filter((s) => s.name)) if (!(await this.snapshots.removeWithEnv(snapshot))) kept.push(snapshot.id);
-        // In another kind of store than this broker's now: kept, not lost, rather than the delete failing.
-        if (kept.length) this.logger.warn("Named snapshots in another kind of snapshot store are kept with their deleted environment; delete them once that store is configured again", { env_id: envId, snapshot_ids: kept });
+        // In a store not set up now, or one that could not be reached: kept, not lost, rather than the delete failing.
+        if (kept.length) this.logger.warn("Named snapshots whose store is not set up or could not be reached are kept with their deleted environment; delete them once it works, or forget them", { env_id: envId, snapshot_ids: kept });
       }
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
       await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
@@ -1855,7 +1910,10 @@ export class Broker {
       await this.ports.forget(envId);
       // And its networks: memberships, published ports, key. (Ones deleted by the reaper are left out of every network view.)
       await this.networks.forget(envId);
-      return this.#toEnvironment(row, { state: "deleted" });
+      const message = kept.length
+        ? `deleted; ${kept.length} named snapshot${kept.length === 1 ? " is" : "s are"} kept, since ${kept.length === 1 ? "its" : "their"} store could not be reached: delete ${kept.length === 1 ? "it" : "them"} on the Storage page once it works, or forget ${kept.length === 1 ? "it" : "them"}`
+        : undefined;
+      return this.#toEnvironment(row, { state: "deleted", ...(message ? { message } : {}) });
     }));
   }
 
@@ -2994,7 +3052,11 @@ export class Broker {
     return snapshot;
   }
 
-  async deleteSnapshot(user: Principal, id: string): Promise<void> {
+  /**
+   * DELETE /v1/snapshots/{id}[?forget=true]. With `forget`, only the record goes: its archive is not reached, and
+   * may stay in its store (for a snapshot whose store no longer works). Returns what was done, for a forget.
+   */
+  async deleteSnapshot(user: Principal, id: string, options: { forget?: boolean } = {}): Promise<{ message?: string }> {
     // In an org without Team its owners and admins may still delete others' snapshots: it only lowers cost.
     const snapshot = await this.#snapshotFor(user, id, {}, "snapshot.delete");
     // An environment starting from it has not restored it yet: deleting it now would leave it to start empty.
@@ -3010,7 +3072,17 @@ export class Broker {
         { retryable: true },
       );
     }
+    if (options.forget) {
+      // Its archive may stay where it is, the owner's to clear up: only the owner (or their org's admins) decides that.
+      const slug = orgSlugOf(snapshot.owner);
+      const role = slug ? (await this.orgs.memberships(user.id)).get(slug) : undefined;
+      if (!(snapshot.owner === user.id || role === "owner" || role === "admin")) {
+        throw new HangarError("forbidden", `only ${slug ? `an admin of ${slug}` : "its owner"} can forget snapshot ${id}; delete it instead`);
+      }
+      return { message: await this.#audited(user.id, `snapshots.forget:${id}`, () => this.snapshots.forget(snapshot)) };
+    }
     await this.#audited(user.id, `snapshots.delete:${id}`, () => this.snapshots.remove(snapshot));
+    return {};
   }
 
   /**
@@ -3202,7 +3274,21 @@ export class Broker {
       if (used.count >= quota.max) throw full(used.count);
       let saved: SnapshotRow;
       try {
-        saved = request.kind === "disk" ? await this.#saveDisk(row, request.name, quota.max) : await this.#saveLight(row, request.name, quota.max);
+        saved =
+          request.kind === "disk"
+            ? await this.#saveDisk(row, request.name, quota.max)
+            : // Light ones of one owner go one at a time: each sees what the one before took of the hosted quota.
+              await this.stores.exclusive(row.owner, async () => {
+                // It goes to the environment's snapshot store: with the owner's hosted quota used up, it is refused.
+                await this.snapshots.mustFit(row, `saving snapshot ${request.name}`);
+                const light = await this.#saveLight(row, request.name, quota.max);
+                // Its size known only once it is in (a running environment's): past the quota, it goes again.
+                await this.stores.stillFits(light.store, row.owner, `saving snapshot ${request.name}`).catch(async (error: unknown) => {
+                  await this.snapshots.remove(light).catch(() => undefined);
+                  throw error;
+                });
+                return light;
+              });
       } catch (error) {
         if (error instanceof NamedQuotaFull) throw full(error.count);
         throw error;

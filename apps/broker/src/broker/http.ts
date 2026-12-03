@@ -14,7 +14,7 @@ import { RestoreGone } from "./snapshots.ts";
 import { actingAs } from "./audit.ts";
 import { requiredScope, requireScope } from "./scopes.ts";
 import { orgOwner } from "./orgs.ts";
-import type { Duplex } from "node:stream";
+import { pipeline, Transform, type Duplex } from "node:stream";
 
 export interface HttpOptions {
   /** How often the events stream polls the provider. */
@@ -171,6 +171,7 @@ const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
 const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
 const CATALOG_ROUTE = /^\/v1\/catalog\/templates\/([^/]+)\/([^/:]+)(:copy)?$/;
 const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
+const STORE_ROUTE = /^\/v1\/stores\/([^/:]+)$/;
 const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test|:check)?$/;
 const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
@@ -227,7 +228,7 @@ const STATIC_PATHS = new Set([
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
-  "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
+  "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test", "/v1/provider-kinds", "/v1/stores", "/v1/stores:test", "/v1/storage",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
   "/v1/orgs", "/v1/costs", "/v1/budgets", "/v1/networks", "/v1/environment/network", "/v1/environment/network/paths", "/v1/environment/identity-token",
   "/.well-known/openid-configuration", "/.well-known/identity-jwks.json", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
@@ -248,6 +249,7 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [TEMPLATE_ROUTE, () => "/v1/templates/{id}"],
   [CATALOG_ROUTE, (m) => `/v1/catalog/templates/{id}/{id}${m[3] ?? ""}`],
   [IMAGE_ROUTE, () => "/v1/images/{id}"],
+  [STORE_ROUTE, () => "/v1/stores/{id}"],
   [PROVIDER_ROUTE, (m) => `/v1/providers/{id}${m[2] ?? ""}`],
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
   [TICK_ROUTE, () => "/internal/tick/{id}"],
@@ -409,6 +411,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "GET /v1/images",
   "POST /v1/images",
   "DELETE /v1/images/{id}",
+  "GET /v1/provider-kinds",
   "GET /v1/providers",
   "POST /v1/providers",
   "POST /v1/providers:test",
@@ -417,6 +420,12 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /v1/providers/{id}",
   "POST /v1/providers/{id}:test",
   "POST /v1/providers/{id}:check",
+  "GET /v1/stores",
+  "POST /v1/stores",
+  "POST /v1/stores:test",
+  "DELETE /v1/stores/{id}",
+  "PATCH /v1/stores/{id}",
+  "GET /v1/storage",
   "GET /v1/zone-requests",
   "POST /v1/zone-requests/{id}:approve",
   "POST /v1/zone-requests/{id}:deny",
@@ -641,8 +650,24 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         });
         if (archive === null) return;
         if (!archive) return (res.writeHead(204, { "cache-control": "no-store" }), void res.end());
-        res.writeHead(200, { "content-type": "application/gzip", "content-length": String(archive.length), "cache-control": "no-store" });
-        return void res.end(archive);
+        res.writeHead(200, { "content-type": "application/gzip", ...(archive.size === undefined ? {} : { "content-length": String(archive.size) }), "cache-control": "no-store" });
+        // As it is read (review 6a N9): the broker holds the streams' buffers, not the archive. A store that fails
+        // partway cuts the answer short, which the environment's restore sees as a broken archive, and nothing is
+        // recorded. The last chunk is held back until the store's stream has ended and the restore is recorded as
+        // served: with content-length set, the environment has its archive at its last byte, not at the answer's
+        // end, so an upload it makes right after must find the restore already recorded.
+        let held: Buffer | undefined;
+        const holdLast = new Transform({
+          transform(chunk: Buffer, _encoding, done) {
+            const previous = held;
+            held = chunk;
+            done(null, previous);
+          },
+          flush(done) {
+            void archive.served().catch(() => undefined).then(() => done(null, held));
+          },
+        });
+        return void pipeline(archive.body, holdLast, res, () => undefined);
       }
     }
     const appRoute = APP_ROUTE.exec(path);
@@ -885,6 +910,20 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const image = IMAGE_ROUTE.exec(path);
       if (image && method === "DELETE") return (await images.delete(user, decodeSegment(image[1]!)), sendJson(res, 200, {}));
 
+      if (method === "GET" && path === "/v1/provider-kinds") return sendJson(res, 200, { items: providers.kinds() });
+      // Snapshot stores and what snapshots take (stores.ts).
+      if (path === "/v1/stores") {
+        if (method === "GET") return sendJson(res, 200, { items: await broker.stores.list(user) });
+        if (method === "POST") return sendJson(res, 201, await broker.stores.create(user, await readJson(req)));
+      }
+      if (method === "POST" && path === "/v1/stores:test") return sendJson(res, 200, await broker.stores.test(user, await readJson(req)));
+      const storeRoute = STORE_ROUTE.exec(path);
+      if (storeRoute && method === "DELETE") return (await broker.stores.delete(user, decodeSegment(storeRoute[1]!), url.searchParams.get("org") ?? undefined), sendJson(res, 200, {}));
+      if (storeRoute && method === "PATCH") return sendJson(res, 200, await broker.stores.update(user, decodeSegment(storeRoute[1]!), url.searchParams.get("org") ?? undefined, await readJson(req)));
+      if (method === "GET" && path === "/v1/storage") {
+        const query = (name: string) => url.searchParams.get(name) ?? undefined;
+        return sendJson(res, 200, await broker.stores.usage(user, { sort: query("sort"), limit: query("limit"), cursor: query("cursor") }));
+      }
       if (path === "/v1/providers") {
         if (method === "GET") return sendJson(res, 200, { items: await providers.list(user) });
         if (method === "POST") return sendJson(res, 201, await providers.create(user, await readJson(req)));
@@ -1015,7 +1054,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (requestId && method === "POST") return sendJson(res, 200, await broker.decideZoneRequest(user, decodeSegment(requestId), decision === "approve", await readJson(req)));
       }
       const snapshot = SNAPSHOT_ROUTE.exec(path);
-      if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!)), sendJson(res, 200, {}));
+      if (snapshot && method === "DELETE") return sendJson(res, 200, await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!), { forget: url.searchParams.get("forget") === "true" }));
       throw new HangarError("not_found", `no route ${method} ${path}`);
     });
   };

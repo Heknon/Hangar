@@ -39,9 +39,12 @@ async function snapshotList(argv: string[], ctx: Ctx): Promise<number> {
   if (values.json) ctx.out(json({ items }));
   else if (!items.length) ctx.err(`${ref} has no snapshots\n${next(`hangar snapshot save ${ref} <name>`)}`);
   else {
-    const kind = (s: (typeof items)[number]) => `${s.kind ?? "light"}${s.pending ? " (saving)" : s.failed ? " (failed)" : ""}`;
+    const kind = (s: (typeof items)[number]) => `${s.kind ?? "light"}${s.pending ? " (saving)" : s.failed ? " (failed)" : s.unreachable ? " (store unreachable)" : ""}`;
     const rows = items.map((s) => [s.name ?? "-", kind(s), `${age(s.createdAt)} ago`, s.kind === "disk" && !s.size ? "-" : size(s.size), WHY[s.reason] ?? s.reason, s.id]);
     const failed = items.filter((s) => s.failed).map((s) => `${s.name ?? s.id} failed: ${s.failed}; delete it: hangar snapshot delete ${ref} ${s.name ?? s.id}\n`);
+    // Kept because its store could not be reached to delete it: fix the store, or forget it.
+    for (const s of items.filter((each) => each.unreachable && !each.failed))
+      failed.push(`${s.name ?? s.id} is kept: its store could not be reached to delete it (${s.unreachable}); fix the bucket's keys (hangar bucket update) and delete it again, or forget it: hangar snapshot delete ${ref} ${s.name ?? s.id} --forget\n`);
     const named = items.find((s) => s.name && !s.failed);
     ctx.out(table(["name", "kind", "taken", "size", "why", "id"], rows) + failed.join("") + next(named ? `hangar snapshot restore ${ref} ${named.name}` : `hangar snapshot save ${ref} <name>`));
   }
@@ -115,26 +118,40 @@ async function snapshotRestore(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const snapshotDeleteUsage = `usage: hangar snapshot delete [<env>] <snapshot> [-y] [--json]
+const snapshotDeleteUsage = `usage: hangar snapshot delete [<env>] <snapshot> [--forget] [-y] [--json]
 
 Delete one of an environment's snapshots, by name or id. It asks you to type
 the snapshot's name first.
 
+  --forget    only forget it, without reaching its store: for one whose store
+              no longer works (a bucket whose keys stopped working). Its
+              archive is not deleted and may remain in that store.
   -y, --yes   do not ask (needed without a terminal)
   --json      print what was deleted as JSON
 `;
 
 async function snapshotDelete(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, snapshotDeleteUsage);
+  const { values, positionals: rest } = parse(argv, { forget: { type: "boolean" }, yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, snapshotDeleteUsage);
   if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
   const [ref, wanted] = positionals(rest, ["env", "snapshot"], snapshotDeleteUsage);
   const api = environments(clientFor(ctx));
   const snapshot = await findSnapshot(api, ref!, wanted!);
   const label = snapshot.name ?? snapshot.id;
-  if (!values.yes && interactive(ctx)) ctx.err(`This deletes snapshot ${label} of ${ref}, taken ${age(snapshot.createdAt)} ago; it cannot be restored or forked from after.\n`);
-  await confirmByName(ctx, label, values.yes, snapshotDeleteUsage, `hangar snapshot delete ${ref} ${label}`);
-  await api.deleteSnapshot(snapshot.id);
-  ctx.out(values.json ? json({ ...snapshot, deleted: true }) : `deleted snapshot ${label} of ${ref}\n${next(`hangar snapshot list ${ref}`)}`);
+  if (!values.yes && interactive(ctx))
+    ctx.err(
+      values.forget
+        ? `This forgets snapshot ${label} of ${ref}, taken ${age(snapshot.createdAt)} ago, without reaching its store: Hangar no longer lists it, and its archive may remain in that store for you to delete there.\n`
+        : `This deletes snapshot ${label} of ${ref}, taken ${age(snapshot.createdAt)} ago; it cannot be restored or forked from after.\n`,
+    );
+  await confirmByName(ctx, label, values.yes, snapshotDeleteUsage, `hangar snapshot delete ${ref} ${label}${values.forget ? " --forget" : ""}`);
+  const done = await api.deleteSnapshot(snapshot.id, { forget: values.forget }).catch((error: unknown) => {
+    // Its store refused or could not be reached: the broker keeps it, marked; say what can be done.
+    if (!values.forget && error instanceof HangarError && (error.code === "forbidden" || error.code === "backend_unavailable"))
+      ctx.err(`snapshot ${label} is kept: its store could not delete it\n${next(`fix the bucket's keys (hangar bucket update <bucket>) and delete it again, or forget it: hangar snapshot delete ${ref} ${label} --forget`)}`);
+    throw error;
+  });
+  if (values.json) ctx.out(json({ ...snapshot, ...(values.forget ? { forgotten: true, message: done.message } : { deleted: true }) }));
+  else ctx.out(`${values.forget ? (done.message ?? `forgot snapshot ${label}`) : `deleted snapshot ${label}`} of ${ref}\n${next(`hangar snapshot list ${ref}`)}`);
   return 0;
 }
 

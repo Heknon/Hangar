@@ -15,6 +15,7 @@ import { CatalogPage } from "./pages/Catalog.tsx";
 import { ImagesPage } from "./pages/Images.tsx";
 import { ProvidersPage } from "./pages/Providers.tsx";
 import { ProviderFormPage } from "./pages/ProviderForm.tsx";
+import { StoragePage } from "./pages/Storage.tsx";
 import { AccountPage } from "./pages/Account.tsx";
 import { ApprovalsPage } from "./pages/Approvals.tsx";
 import { OpenPage } from "./pages/Open.tsx";
@@ -85,6 +86,7 @@ const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: "/images", label: "Images", icon: "images" },
   { href: "/providers", label: "Providers", icon: "providers" },
   { href: "/networks", label: "Networks", icon: "network" },
+  { href: "/storage", label: "Storage", icon: "storage" },
   { href: "/orgs", label: "Orgs", icon: "orgs" },
   { href: "/account", label: "Account", icon: "account" },
 ];
@@ -104,6 +106,7 @@ function routeFor(path: string, query: URLSearchParams = new URLSearchParams()):
   if (path === "/providers") return <ProvidersPage />;
   if (path === "/providers/new") return <ProviderFormPage key="new" />;
   if ((m = match("/providers/:name", path))) return <ProviderFormPage key={m.name} name={m.name!} />;
+  if (path === "/storage") return <StoragePage />;
   if (path === "/account") return <AccountPage />;
   if (path === "/networks") return <NetworksPage />;
   if ((m = match("/networks/:ref", path))) return <NetworksPage key={m.ref} network={m.ref!} />;

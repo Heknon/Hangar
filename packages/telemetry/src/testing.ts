@@ -60,11 +60,19 @@ export function leakForms(value: string): string[] {
   return [...new Set(needles(value).flatMap((needle) => [needle, needle.toLowerCase(), needle.toUpperCase(), encodeURIComponent(needle), JSON.stringify(needle).slice(1, -1)]))];
 }
 
+/** Shorter fixtures than this are matched as whole tokens: three letters occur by chance in any long random text. */
+const SHORT = 4;
+
 /** The names of the fixtures that appear in `output`, in any of their forms. */
 export function findLeaks(output: string, fixtures: Record<string, string> = { ...LEAK_SECRETS, ...LEAK_PERSONAL }): string[] {
   const lower = output.toLowerCase();
+  const found = (form: string) => {
+    if (form.length >= SHORT) return output.includes(form) || lower.includes(form.toLowerCase());
+    // Not inside a longer run of letters and digits (an id, a hash, ciphertext): a name stands on its own.
+    return new RegExp(`(?<![A-Za-z0-9])${form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "i").test(output);
+  };
   return Object.entries(fixtures)
-    .filter(([, value]) => leakForms(value).some((form) => output.includes(form) || lower.includes(form.toLowerCase())))
+    .filter(([, value]) => leakForms(value).some(found))
     .map(([name]) => name);
 }
 

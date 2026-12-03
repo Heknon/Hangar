@@ -57,8 +57,9 @@ import { zoneHandlers } from "./zones.ts";
 
 export { parseConfig, loadConfig, KubernetesConfig, OPENSHIFT_DEFAULTS, type KubernetesConfigInput } from "./config.ts";
 export { kubeAuthFromValues, kubeClient, loadKubeAuth, parseKubeconfig, type KubeAuth, type KubeAuthValues, type KubeClient, type KubeObject } from "./kube.ts";
-/** What the provider needs in its namespace, for preflight checks (access reviews). */
-export { ACCESS, roleYaml, type Access } from "./access.ts";
+/** What the provider needs, as data: access reviews check it, and the setup artifacts grant it. */
+export { PERMISSIONS, WITHOUT, permissionViews, rbacResource, roleYaml, clusterRoleYaml, type Permission } from "./access.ts";
+export { setupFiles } from "./setup.ts";
 
 const VERSION = "0.2.0";
 const MERGE = { contentType: "application/merge-patch+json" };

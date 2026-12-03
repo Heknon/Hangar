@@ -543,6 +543,9 @@ describe("--json", () => {
     "environment boot": "the container's entrypoint",
     "environment echo": "the test runtime",
     "environment control": "the control runtime, started by the environment",
+    storage: "commands/storage.test.ts runs it with --json against a real broker",
+    "provider add": "commands/storage.test.ts runs it with --json against a real broker",
+    "bucket update": "commands/buckets.test.ts runs it with --json against a real broker and bucket",
     run: "commands/work.test.ts runs it with --json against a real control runtime",
     shell: "a terminal session: --json is a usage error (commands/work.test.ts)",
     "share add": "commands/access.test.ts runs it with --json against a real broker",
@@ -682,8 +685,8 @@ describe("--json", () => {
     await cli(["new", "one"], { env });
     expect(await cli(["status", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringMatching(/^\{"error":\{"code":"usage","message":"missing <env>/) });
     expect(await cli(["delete", "one", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
-    const planned = await cli(["storage", "--json"], { env });
-    expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar storage is not available yet (phase 6a: storage usage)", retryable: false } }]);
+    const planned = await cli(["logs", "one", "--json"], { env });
+    expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar logs is not available yet (phase 2b: bootstrap and runtime logs)", retryable: false } }]);
   });
 });
 

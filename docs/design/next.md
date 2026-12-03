@@ -694,11 +694,17 @@ Azure Blob adapters are deferred with their clouds:
 - **Google Cloud Storage:** native, with service-account or federated credentials.
 - **Azure Blob Storage:** native, with service-principal credentials.
 
-The store is chosen per environment: the provider's bucket if it has one, otherwise the owner's
-bucket, otherwise the hosted store in cloud mode (billing.md), otherwise the broker's
-`snapshots.store`. The chosen store is recorded on each snapshot row, so a later config change never
-strands an archive. Credentials for provider buckets come from the provider's own credentials,
-never from the broker's keys.
+The store is chosen per environment: the provider's bucket if it has one and the provider's owner
+owns the environment, otherwise the owner's bucket, otherwise the hosted store in cloud mode
+(billing.md), otherwise the broker's `snapshots.store`. The chosen store is recorded on each snapshot
+row, so a later config change does not move existing archives. A store can still stop answering
+(keys revoked, a bucket deleted outside Hangar): its snapshots are then kept and marked unreachable
+until the keys are fixed, or until someone forgets them, confirming that the archive may remain.
+A restore streams its archive from the store; an upload and a hosted save's copy still hold one
+whole archive (up to `snapshots.maxSize`) in the broker's memory each. Streaming those too (an
+upload straight to its store, a copy store to store) is left for later.
+Credentials for provider buckets come from the provider's own credentials, never from the broker's
+keys.
 
 ## 10. Cost
 
@@ -1273,6 +1279,14 @@ Found in review, not blocking, each owned by the phase named:
   until their owner deletes them and count toward the quota meanwhile; deleting an account must delete them
   (archives and provider disk snapshots) with the deleted environments' rows they keep. A list of a user's
   kept snapshots across environments (beyond `environments:resumable`) would help a quota-full user.
+- Phase 6a, not built: the zone ClusterRole and NetworkPolicy of section 18 (the generated chart and module
+  hold the provider's namespaced Role and its optional read-only ClusterRole only); the `storage.warning`
+  webhook (phase 5: the 80% level is in `GET /v1/storage` and on the Storage page, not a console-wide
+  banner); snapshot sizes in an environment's detail view next to its cost (phase 7); the wizard's
+  kubeconfig context is a text field, not a list read from the pasted kubeconfig. A bucket is per owner
+  (one for a person, one per org). A provider's own bucket comes from its kind's `snapshotBucket`, which no
+  built-in kind has yet (6b's cloud kinds will). The hosted quota is broker.yaml's until phase 8's
+  `limit(subject, "hosted_storage_bytes")` is passed as `hostedLimit`.
 
 - Phase 2d: the sshd runtime needs root, so a restricted environment has no sshd for `hangar ssh`
   (phase 2b tests it against an sshd the user starts); sshd also refuses an assigned uid without a
@@ -1291,9 +1305,9 @@ Found in review, not blocking, each owned by the phase named:
   `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
   `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
-- CLI (from 2c), not built yet, each with its phase: `provider add` (6a); `storage`, `webhook`. (The hourly rate
-  in `new` and `pause`, `cost` and `budget` came with phase 7.) (`fork`, `snapshot save|restore|delete` and
-  `delete --keep-snapshots` came with phase 3; `move`, `network`, `fork --provider`, and inside an environment
+- CLI (from 2c), not built yet, each with its phase: `webhook`. (`provider add` and `storage` came with phase 6a;
+  the hourly rate in `new` and `pause`, `cost` and `budget` with phase 7; `fork`, `snapshot save|restore|delete`
+  and `delete --keep-snapshots` with phase 3; `move`, `network`, `fork --provider`, and inside an environment
   `network hosts` and `identity token`, with phase 4b.) `hangar init` asks only for
   the image and the user.
   `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console

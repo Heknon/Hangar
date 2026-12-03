@@ -17,3 +17,5 @@ export * from "./networks.ts";
 export * from "./identity.ts";
 export * from "./billing.ts";
 export * from "./cost.ts";
+export * from "./provider-kinds.ts";
+export * from "./storage.ts";

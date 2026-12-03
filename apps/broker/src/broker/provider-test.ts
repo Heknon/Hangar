@@ -1,5 +1,5 @@
 import { HangarError, type ProviderTestResult } from "@hangar/protocol";
-import { ACCESS, type KubeClient } from "@hangar/provider-kubernetes";
+import { PERMISSIONS, WITHOUT, type KubeClient } from "@hangar/provider-kubernetes";
 
 type Check = ProviderTestResult["checks"][number];
 
@@ -13,7 +13,7 @@ const is = (error: unknown, ...codes: string[]) => error instanceof HangarError 
 export async function testCluster(kube: KubeClient, namespace: string, now: () => number = Date.now, imagePullSecrets: readonly string[] = []): Promise<ProviderTestResult> {
   const checks: Check[] = [];
   const skip = (names: string[], why: string) => names.forEach((name) => checks.push({ name, ok: false, message: `skipped: ${why}` }));
-  const later = ["credentials", "namespace", ...ACCESS.map((a) => `rbac:${a.name}`)];
+  const later = ["credentials", "namespace", ...PERMISSIONS.map((a) => `rbac:${a.name}`)];
 
   try {
     const version = await kube.request<{ gitVersion?: string }>("GET", "/version");
@@ -60,8 +60,11 @@ export async function testCluster(kube: KubeClient, namespace: string, now: () =
             ? { name: "namespace", ok: true, message: `cannot read namespace ${namespace} (forbidden); assuming it exists` }
             : { name: "namespace", ok: false, message: message(error) },
     ),
-    ...ACCESS.map(async (access): Promise<Check> => {
+    // Every permission in the provider's list (the same list the setup artifacts grant): a namespaced one in the
+    // namespace, a cluster-wide read across the cluster. Only `required` ones fail the test.
+    ...PERMISSIONS.map(async (access): Promise<Check> => {
       const name = `rbac:${access.name}`;
+      const where = access.scope === "namespace" ? ` in ${namespace}` : " across the cluster";
       try {
         const denied: string[] = [];
         await Promise.all(
@@ -70,18 +73,24 @@ export async function testCluster(kube: KubeClient, namespace: string, now: () =
               apiVersion: "authorization.k8s.io/v1",
               kind: "SelfSubjectAccessReview",
               spec: {
-                resourceAttributes: { namespace, verb, group: access.group, resource: access.resource, ...("subresource" in access ? { subresource: access.subresource } : {}) },
+                resourceAttributes: {
+                  ...(access.scope === "namespace" ? { namespace } : {}),
+                  verb,
+                  group: access.group,
+                  resource: access.resource,
+                  ...("subresource" in access ? { subresource: access.subresource } : {}),
+                },
               },
             });
             if (review.status?.allowed !== true) denied.push(verb);
           }),
         );
         const verbs: readonly string[] = access.verbs.filter((v) => !denied.includes(v));
-        const warning = "diagnostics" in access || "disks" in access ? { warning: true } : {};
-        const without = "diagnostics" in access ? " (failures will be explained without them)" : "disks" in access ? " (disk snapshots and disk fork are off without them; light ones work)" : "";
+        const optional = access.need !== "required";
+        const without = access.need === "required" ? "" : ` (${WITHOUT[access.need]})`;
         return denied.length
-          ? { name, ok: false, message: `missing ${denied.join(", ")} on ${access.name} in ${namespace}${without}`, ...warning }
-          : { name, ok: true, message: `can ${verbs.join(", ")} ${access.name}` };
+          ? { name, ok: false, message: `missing ${access.verbs.filter((v) => denied.includes(v)).join(", ")} on ${access.name}${where}${without}`, ...(optional ? { warning: true } : {}) }
+          : { name, ok: true, message: `can ${verbs.join(", ")} ${access.name}${where}` };
       } catch (error) {
         return { name, ok: false, message: message(error) };
       }

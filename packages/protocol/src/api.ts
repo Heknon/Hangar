@@ -208,6 +208,12 @@ export const Snapshot = z.object({
   pending: z.boolean().optional(),
   /** A disk snapshot the provider could not finish, and why: it is not restored or forked from; delete it. */
   failed: z.string().optional(),
+  /**
+   * Its store could not be reached when it was to be deleted (its bucket's keys stopped working, say), and why:
+   * kept, not lost. Delete it again once the store works, or forget it (`DELETE /v1/snapshots/{id}?forget=true`),
+   * which drops the record only and may leave the archive in that store.
+   */
+  unreachable: z.string().optional(),
 });
 export type Snapshot = z.infer<typeof Snapshot>;
 
