@@ -1259,6 +1259,7 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
   const WEBHOOK_SECRET = "pdl_ntfset_leak0webhook0secret0abc";
   const ADDRESS = { first_line: "12 Quillfeather Lane", city: "Brambleford", postal_code: "QX9 7ZZ", country_code: "GB" };
   const BILLING_ORG = `${username}-books`;
+  const BROKEN_TXN = "txn_01leakbroken0applying";
   const buyer = { email, name: displayName, cardholder: displayName, address: ADDRESS };
   let cloud: RunningBroker;
   let paddle: FakePaddle;
@@ -1278,15 +1279,30 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
   beforeAll(async () => {
     paddle = new FakePaddle({ apiKey: LEAK_SECRETS.paddleKey, webhookSecret: WEBHOOK_SECRET, prices: { pri_01leakmonth: { interval: "month", unitCents: 500 }, pri_01leakyear: { interval: "year", unitCents: 4800 } } });
     await paddle.listen();
-    cloud = await startBroker(
-      testConfig(join(dir, "billing-data"), {
-        mode: "cloud",
-        auth: { tokens: { [TOKEN]: { user: username, name: displayName }, [TOKENS.bob]: { user: "bob" } } },
-        telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 } } },
-        billing: { payments: { provider: "paddle", paddle: { apiUrl: paddle.url, prices: { month: "pri_01leakmonth", year: "pri_01leakyear" }, allowPrivate: ["127.0.0.1/32"] } }, seatSyncDelaySeconds: 0, syncSeconds: 1 },
-      }),
-      { db: testDb(), policy, templates, reaper: false, logger: billingLogger, env: { PADDLE_API_KEY: LEAK_SECRETS.paddleKey, PADDLE_WEBHOOK_SECRET: WEBHOOK_SECRET, CRON_SECRET } },
-    );
+    const config = testConfig(join(dir, "billing-data"), {
+      mode: "cloud",
+      auth: { tokens: { [TOKEN]: { user: username, name: displayName }, [TOKENS.bob]: { user: "bob" } } },
+      telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 } } },
+      billing: { payments: { provider: "paddle", paddle: { apiUrl: paddle.url, prices: { month: "pri_01leakmonth", year: "pri_01leakyear" }, allowPrivate: ["127.0.0.1/32"] } }, seatSyncDelaySeconds: 0, syncSeconds: 1 },
+    });
+    const env = { PADDLE_API_KEY: LEAK_SECRETS.paddleKey, PADDLE_WEBHOOK_SECRET: WEBHOOK_SECRET, CRON_SECRET };
+    // Paddle as configured, but one event fails while it is applied, its error repeating the whole body: the Paddle
+    // ids and the buyer's name, email, address and card that the adapter marked personal when it verified it.
+    const real = (await import("./billing/index.ts")).configuredProvider(config, env, Date.now)!;
+    const paymentProvider = {
+      ...real,
+      async verifyWebhook(headers: Record<string, string | string[] | undefined>, body: Uint8Array) {
+        const event = await real.verifyWebhook(headers, body);
+        if (!Buffer.from(body).toString("utf8").includes(BROKEN_TXN)) return event;
+        return Object.defineProperty({ ...event }, "subscriptionRef", {
+          enumerable: true,
+          get: () => {
+            throw new Error(`could not apply ${Buffer.from(body).toString("utf8")}`);
+          },
+        });
+      },
+    };
+    cloud = await startBroker(config, { db: testDb(), policy, templates, reaper: false, logger: billingLogger, env, paymentProvider });
     paddle.options.webhookUrl = `${cloud.url}/v1/billing/paddle`;
     const ada = as(TOKEN);
     const bob = as(TOKENS.bob);
@@ -1322,6 +1338,15 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     const forged = { ...paddle.events.at(-1)!, event_id: "evt_01forgedleak" };
     billingResponses["webhook-forged"] = JSON.stringify(await paddle.send(forged, { secret: "not-the-secret" }));
     billingResponses["webhook-replayed"] = JSON.stringify(await paddle.send(paddle.events.at(-1)!));
+    // A payment event that fails while it is applied, with the customer and address included (Paddle's `include`).
+    const failed = paddle.events.findLast((e) => e.event_type === "transaction.payment_failed")!.data;
+    const broken = await paddle.emit("transaction.payment_failed", {
+      ...failed,
+      id: BROKEN_TXN,
+      customer: { id: sub.customer_id, name: displayName, email, status: "active" },
+      address: { id: failed.address_id, ...ADDRESS },
+    });
+    billingResponses["webhook-broken"] = String(paddle.deliveries.find((d) => d.eventId === broken.event_id)?.status);
     // A webhook lost, found by the reconcile, whose listing Paddle fails once.
     paddle.deliver = false;
     await paddle.cancel(sub.id, { scheduled: true });
@@ -1355,6 +1380,8 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     expect(billingResponses["tick-reconcile"]).toMatch(/"reconciled":[1-9]/);
     expect(JSON.parse(billingResponses["webhook-forged"]!).status).toBe(401);
     expect(JSON.parse(billingResponses["webhook-replayed"]!).body).toContain('"duplicate":true');
+    expect(billingResponses["webhook-broken"]).toBe("500");
+    expect(billingLogger.text()).toContain("A payment webhook could not be applied");
     expect(billingResponses["org-delete-refused"]).toMatch(/^409 /);
     expect(paddle.deliveries.filter((d) => d.status === 200).length).toBeGreaterThanOrEqual(8);
     expect(billingLogger.text()).toContain("Payment webhook received");
@@ -1363,7 +1390,7 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
   });
 
   it("lets no buyer's data, Paddle id or payment secret out of any log, span or metric", async () => {
-    const personal: Record<string, string> = { BILLING_ORG, WEBHOOK_SECRET, newEmail: `new.${email}`, street: ADDRESS.first_line, city: ADDRESS.city, postal: ADDRESS.postal_code };
+    const personal: Record<string, string> = { BILLING_ORG, WEBHOOK_SECRET, BROKEN_TXN, newEmail: `new.${email}`, street: ADDRESS.first_line, city: ADDRESS.city, postal: ADDRESS.postal_code };
     for (const each of [...paddle.customers.keys(), ...paddle.subscriptions.keys(), ...paddle.transactions.keys()]) personal[each] = each;
     for (const event of paddle.events) if (typeof event.data.address_id === "string") personal[event.data.address_id] = event.data.address_id;
     const telemetry = { "billing broker logs": billingLogger.text(), "billing broker spans": await tracing.text(), "billing broker metrics": metrics };
