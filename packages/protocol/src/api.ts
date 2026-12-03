@@ -103,6 +103,11 @@ export const CreateEnvironmentRequest = z.object({
   restoreFrom: z.string().optional(),
   /** Create it owned by this org (its slug), which the caller is a member of; others then address it as `slug/name`. */
   org: z.string().optional(),
+  /**
+   * With `restoreFrom` a snapshot of an org's environment: make it the caller's own rather than the org's. An
+   * org's data stays in the org by default; taking it out needs that org's admin role (or its owner's).
+   */
+  personal: z.boolean().optional(),
 });
 export type CreateEnvironmentRequest = z.input<typeof CreateEnvironmentRequest>;
 

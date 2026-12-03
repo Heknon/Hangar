@@ -109,11 +109,14 @@ export type RestoreSnapshotRequest = z.infer<typeof RestoreSnapshotRequest>;
  * POST /v1/environments/{id}:fork: a new environment with the source's files (and its agents' stored
  * history), its own envId, disk, credentials and secrets. Zones are not copied. `snapshot` forks from one of
  * the source's snapshots instead of from how it is now. `dryRun` only says which method would be used.
+ * A fork of an org's environment is that org's, like its source; `personal` makes it the caller's own, which
+ * needs the org's admin role (or its owner's). A fork of a person's environment is the forker's.
  */
 export const ForkRequest = z.object({
   name: z.string().min(1),
   snapshot: z.string().min(1).optional(),
   dryRun: z.boolean().default(false),
+  personal: z.boolean().optional(),
 });
 export type ForkRequest = z.input<typeof ForkRequest>;
 
@@ -128,5 +131,7 @@ export const ForkPlan = z.object({
   /** The better methods it could not use, and why, in the provider's words. */
   skipped: z.array(SkippedMethod).default([]),
   notes: z.array(z.string()).default([]),
+  /** The org the fork lands in (its slug); absent, the caller's own. */
+  org: z.string().optional(),
 });
 export type ForkPlan = z.infer<typeof ForkPlan>;
