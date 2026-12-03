@@ -1021,6 +1021,28 @@ describe("follow-up 2", () => {
     expect(digest(http("token-one"))).not.toBe(digest({ remote: { http: "https://other.internal", token: "token-one" } }));
   });
 
+  it("gives a line to what was billed in the report's currency for an environment whose ledger is in another (S2)", async () => {
+    const ids: string[] = [];
+    const ce = await fakeBilledDays(() => [[laggingDay(), ids[0]!, 7]], "USD");
+    try {
+      const t = await setup({ ...ce.options, pricing: false, policy: { cost: { currency: "EUR", ratecards: [{ providers: ["local"], name: "eur", cpuHourly: 0.01 }] } } });
+      const env = await t.create("alice", { name: "was-eur" });
+      ids.push(env.envId);
+      await t.age(env.envId, 24);
+      // Policy back to dollars: nothing prices it in dollars, its euro interval ends.
+      Object.assign(t.broker.broker, { policy: Policy.parse({ ...testPolicy({ running: 10, total: 20 }), cost: { currency: "USD" } }) });
+      expect(await reprice(t)).toMatchObject({ ran: true });
+      await t.broker.broker.jobs.tick("cost-sync");
+      const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
+      expect(report.billed!.amount).toBe(7);
+      expect(report.byEnvironment.map((line) => [line.name, line.accrued, line.billed])).toEqual([["was-eur", 0, 7]]);
+      expect(report.byEnvironment.reduce((sum, line) => sum + (line.billed ?? 0), 0)).toBe(report.billed!.amount);
+      expect(report.otherCurrencies!.map((other) => other.currency)).toEqual(["EUR"]);
+    } finally {
+      ce.close();
+    }
+  });
+
   it("reports an environment priced in two currencies this month once per currency, as its budget counts it (X1)", async () => {
     const t = await setup();
     const env = await t.create("alice");

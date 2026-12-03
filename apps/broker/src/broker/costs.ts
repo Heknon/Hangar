@@ -439,14 +439,14 @@ export class Costs {
     );
     const leftHours = Number(clock[0]?.left_hours ?? 0);
     const currency = this.#policy().cost.currency;
-    // What a cloud billed for an environment with no prices in the ledger (nothing priced it): its own line,
-    // with what was billed and nothing estimated.
+    // What a cloud billed for an environment with no prices in the ledger in the report's currency (nothing
+    // priced it, or only in another): its own line, with what was billed and nothing estimated.
     if (this.billedSources.length) {
       const { rows: billedOnly } = await this.#db.query<Pick<Row, "env_id" | "provider" | "template" | "created_by" | "name" | "state">>(
         `select e.env_id, e.provider, e.template, e.created_by, e.name, e.state from environments e
          where e.owner = $1 and not (e.env_id = any($3::text[]))
            and exists (select 1 from billed_costs b where b.env_id = e.env_id and b.day >= $2::date and b.day < ($2::date + interval '1 month'))`,
-        [owner, `${month}-01`, rows.map((row) => row.env_id)],
+        [owner, `${month}-01`, rows.filter((row) => row.currency === currency).map((row) => row.env_id)],
       );
       for (const each of billedOnly) rows.push({ ...each, label: null, accrued: 0, hourly: 0, source: null, currency, billedOnly: true });
     }
