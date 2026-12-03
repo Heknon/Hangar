@@ -44,8 +44,12 @@ export const IdentityClaims = z.object({
 });
 export type IdentityClaims = z.infer<typeof IdentityClaims>;
 
-/** `env:<owner>/<name>` */
-export const identitySubject = (owner: string, name: string) => `env:${owner}/${name}`;
+/**
+ * `env:<owner>/<name>/<envId>`: the envId survives a move (so a trust policy keeps working) and is never reused, so a
+ * new environment given a deleted one's name is not the same subject. A trust policy names one environment with
+ * the whole subject, or an owner's with `env:<owner>/*` (StringLike); the name alone is never enough.
+ */
+export const identitySubject = (owner: string, name: string, envId: string) => `env:${owner}/${name}/${envId}`;
 
 /** GET /.well-known/openid-configuration */
 export const OpenIdConfiguration = z.object({

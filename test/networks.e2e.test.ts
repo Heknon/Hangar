@@ -301,7 +301,7 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
       const answer = await fetch(sts.url, { method: "POST", body });
       const xml = await answer.text();
       expect(answer.status, xml).toBe(200);
-      expect(xml).toContain("<SubjectFromWebIdentityToken>env:alice/web</SubjectFromWebIdentityToken>");
+      expect(xml).toContain(`<SubjectFromWebIdentityToken>env:alice/web/${web.envId}</SubjectFromWebIdentityToken>`);
       expect(xml).toContain("arn:aws:sts::123456789012:assumed-role/deploy/web");
       // Another environment's token is refused by the same role.
       const other = (await sh.api("/opt/hangar/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();

@@ -126,6 +126,6 @@ describe("inside an environment", () => {
     expect(audience).toBe("sts.amazonaws.com");
     expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now());
     const claims = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
-    expect(claims).toMatchObject({ aud: "sts.amazonaws.com", sub: "env:alice/db", env_id: env.envId, owner: "alice" });
+    expect(claims).toMatchObject({ aud: "sts.amazonaws.com", sub: `env:alice/db/${env.envId}`, env_id: env.envId, owner: "alice" });
   });
 });

@@ -139,6 +139,22 @@ describe("networks", () => {
     expect((await alice()("POST", `/v1/networks/${net.id}/members`, { env: "acme/acme-api" })).status).toBe(200);
   });
 
+  it("refuse a second member with a name one already has, as both would have one host name (review S2)", async () => {
+    await alice()("POST", "/v1/networks", { name: "dup" });
+    const web = await create("a", "dup-web");
+    await create("a", "dup-db");
+    const bobs = await create("a", "dup-db", TOKENS.bob);
+    expect((await as(TOKENS.bob)("POST", `/v1/environments/${bobs.envId}/shares`, { with: "alice", role: "admin" })).status).toBe(200);
+    for (const ref of ["dup-web", "dup-db"]) expect((await alice()("POST", "/v1/networks/dup/members", { env: ref })).status).toBe(200);
+    const clash = await alice()<{ error: { message: string } }>("POST", "/v1/networks/dup/members", { env: "bob/dup-db" });
+    expect([clash.status, clash.body.error.message]).toEqual([409, expect.stringContaining("network dup already has a member named dup-db (dup-db), and both would be dup-db.dup.hangar")]);
+    // Nor can a member be renamed to another's name; each peer has one host and one address.
+    const renamed = await alice()<{ error: { message: string } }>("PATCH", `/v1/environments/${web.envId}`, { name: "dup-db" });
+    expect([renamed.status, renamed.body.error.message]).toEqual([409, expect.stringContaining("already has a member named dup-db")]);
+    const view = EnvironmentNetwork.parse((await env(web.credential)("GET", "/v1/environment/network")).body);
+    expect(view.peers.map((p) => p.host)).toEqual(["dup-db.dup.hangar"]);
+  });
+
   it("policy can keep networks to one org, and to one provider", async () => {
     const strict = await testBroker({ providers: { a: inProcessClient(memoryProvider({ readyAfterMs: 0 })), c: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, policy: policy({ networks: { sameOrg: true, crossProvider: false } }) });
     try {
@@ -255,7 +271,7 @@ describe("workload identity", () => {
     const jwks = createLocalJWKSet(await fetch(`${t.url}/.well-known/identity-jwks.json`).then((r) => r.json() as Promise<{ keys: [] }>));
     const { payload, protectedHeader } = await jwtVerify(answer.body.token, jwks, { issuer: "https://hangar.test", audience: "sts.amazonaws.com", currentDate: new Date(clock) });
     expect(protectedHeader.alg).toBe("RS256");
-    expect(payload).toMatchObject({ sub: "env:alice/ident", env_id: envId, owner: "alice", networks: ["idn"], aud: "sts.amazonaws.com" });
+    expect(payload).toMatchObject({ sub: `env:alice/ident/${envId}`, env_id: envId, owner: "alice", networks: ["idn"], aud: "sts.amazonaws.com" });
     expect(payload.exp! - payload.iat!).toBe(IDENTITY_TOKEN_TTL_SECONDS);
     expect(JSON.stringify(payload)).not.toContain('"a"');
     expect(answer.body.expiresAt).toBe(new Date((payload.exp as number) * 1000).toISOString());
@@ -265,15 +281,26 @@ describe("workload identity", () => {
     expect((await env(TOKENS.alice)("POST", "/v1/environment/identity-token", {})).status).toBe(401);
   });
 
+  it("names the environment by its envId too, so a new one given a deleted one's name is another subject (review S3)", async () => {
+    expect((await alice()("POST", "/v1/orgs", { slug: "idorg", name: "Identity" })).status).toBe(201);
+    expect((await alice()("POST", "/v1/orgs/idorg/members", { user: "bob", role: "member" })).status).toBe(200);
+    const first = await create("a", "prod", TOKENS.alice, { org: "idorg" });
+    const before = decodeJwt((await env(first.credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", { audience: "sts.amazonaws.com" })).body.token);
+    expect((await alice()("DELETE", `/v1/environments/${first.envId}`)).status).toBe(200);
+    const second = await create("a", "prod", TOKENS.bob, { org: "idorg" });
+    const after = decodeJwt((await env(second.credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", { audience: "sts.amazonaws.com" })).body.token);
+    expect([before.sub, after.sub]).toEqual([`env:org:idorg/prod/${first.envId}`, `env:org:idorg/prod/${second.envId}`]);
+  });
+
   it("is accepted by AWS STS's AssumeRoleWithWebIdentity (the fake), which checks what AWS checks", async () => {
-    const { credential } = await create("a", "deployer");
+    const { envId: deployer, credential } = await create("a", "deployer");
     const token = (await env(credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", { audience: "sts.amazonaws.com" })).body.token;
     const assume = (params: Record<string, string>) =>
       fetch(sts.url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ Action: "AssumeRoleWithWebIdentity", Version: "2011-06-15", RoleArn: "arn:aws:iam::123456789012:role/deploy", RoleSessionName: "ci", WebIdentityToken: token, ...params }) }).then(async (r) => ({ status: r.status, text: await r.text() }));
     const ok = await assume({});
     expect(ok.status).toBe(200);
     expect(ok.text).toContain("<Arn>arn:aws:sts::123456789012:assumed-role/deploy/ci</Arn>");
-    expect(ok.text).toContain("<SubjectFromWebIdentityToken>env:alice/deployer</SubjectFromWebIdentityToken>");
+    expect(ok.text).toContain(`<SubjectFromWebIdentityToken>env:alice/deployer/${deployer}</SubjectFromWebIdentityToken>`);
     expect(ok.text).toMatch(/<AccessKeyId>ASIA[0-9A-F]{16}<\/AccessKeyId>/);
     // Wrong audience; someone else's environment (the trust policy's sub condition); a forged signature; expired.
     const hangarAud = (await env(credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", {})).body.token;

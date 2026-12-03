@@ -1063,6 +1063,7 @@ export class Broker {
       const renamed = await this.#leased(found.envId, async (row) => {
         if (row.state === "deleted") throw new HangarError("not_found", `environment ${ref} not found`);
         if (name === row.name) return undefined;
+        await this.#namedInNetworks(row.envId, name);
         await this.store.rename(row.envId, name);
         // What the row says after the rename (another may have come between), with the version kept with it: the
         // row's counter grows past the database's clock, so neither a broker's clock nor a restore sets it back.
@@ -1894,6 +1895,7 @@ export class Broker {
           throw new HangarError("forbidden", `${row.name} is org ${envSlug}'s, and org data stays in ${envSlug}: putting it in a network that is not ${envSlug}'s needs ${envSlug}'s admin role; ask an admin of ${envSlug}, or use a network of ${envSlug}'s`);
         }
       }
+      await this.#namedInNetworks(row.envId, row.name, [network]);
       if (!this.policy.networks.crossProvider) {
         for (const other of await this.networks.members(network.id)) {
           const peer = await this.store.getEnv(other.envId);
@@ -1950,6 +1952,22 @@ export class Broker {
       }
     }
     if (lost.length) await this.store.addRevocations(lost);
+  }
+
+  /**
+   * Refuses `name` for `envId` where another member of one of its networks (or of `networks`, joining) has it: both
+   * would be `<name>.<network>.hangar` to their peers, and the hosts file would give one of them.
+   */
+  async #namedInNetworks(envId: string, name: string, networks?: NetworkRow[]): Promise<void> {
+    for (const network of networks ?? (await this.networks.of(envId))) {
+      for (const member of await this.networks.members(network.id)) {
+        if (member.envId === envId) continue;
+        const other = await this.store.getEnv(member.envId);
+        if (!other || other.state === "deleted" || other.name !== name) continue;
+        const whose = other.owner === network.owner ? other.name : `${orgSlugOf(other.owner) ?? other.owner}/${other.name}`;
+        throw new HangarError("conflict", `network ${network.name} already has a member named ${name} (${whose}), and both would be ${peerHost(name, network.name)} to their peers; rename one of them first (hangar rename)`, { path: "env", retryable: false });
+      }
+    }
   }
 
   /** GET /v1/environments/{id}/network-ports */
@@ -2087,7 +2105,8 @@ export class Broker {
 
   /**
    * POST /v1/environment/identity-token: a token for the environment, for `audience`, from the broker's OIDC
-   * issuer. Its subject is `env:<owner>/<name>`, which names no provider, so trust policies survive a move.
+   * issuer. Its subject is `env:<owner>/<name>/<envId>`, which names no provider (trust policies survive a move)
+   * and is never another environment's (a new one given a deleted one's name differs in its envId).
    */
   async environmentIdentityToken(authorization: string | undefined, body: unknown): Promise<IdentityTokenResponse> {
     const row = await this.#environmentRow(authorization);
@@ -2096,7 +2115,7 @@ export class Broker {
     const slug = orgSlugOf(row.owner);
     const networks = (await this.networks.of(row.envId)).map((n) => n.name);
     const answer = await this.identity.mint(
-      { sub: identitySubject(row.owner, row.name), env_id: row.envId, owner: row.owner, ...(slug ? { org: slug } : {}), ...(row.template ? { template: row.template } : {}), networks },
+      { sub: identitySubject(row.owner, row.name, row.envId), env_id: row.envId, owner: row.owner, ...(slug ? { org: slug } : {}), ...(row.template ? { template: row.template } : {}), networks },
       audience,
     );
     addSecrets([answer.token]);
