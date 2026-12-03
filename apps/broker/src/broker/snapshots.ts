@@ -120,7 +120,13 @@ export class Snapshots {
     // One in another kind of store is not this broker's to delete: it waits for that store, as in prune().
     const all = (await this.#o.store.listSnapshots(env.envId)).filter((s) => !s.name && s.id !== id && this.#here(s));
     // A manual one is the broker's request for a named snapshot or a fork: it does not take an automatic one's place.
-    for (const old of all.slice(reason === "manual" ? this.#o.policy.snapshots.keep : this.#o.policy.snapshots.keep - 1)) await this.#remove(old);
+    const pruned = all.slice(reason === "manual" ? this.#o.policy.snapshots.keep : this.#o.policy.snapshots.keep - 1);
+    for (const old of pruned) await this.#remove(old);
+    // A light fork's starting copy (its restoreFrom: unnamed, manual, its own) was the source's state; once
+    // the fork has one of its own (the one taken as it is deleted included), it goes, rather than sit outside
+    // any quota for the retention period. A fork deleted before any keeps it as its only point to resume from.
+    const start = env.restoreFrom && env.restoreFrom !== id && !pruned.some((s) => s.id === env.restoreFrom) ? all.find((s) => s.id === env.restoreFrom) : undefined;
+    if (start && start.reason === "manual" && start.createdAt <= row.createdAt) await this.#remove(start);
     return snapshotView(row);
   }
 

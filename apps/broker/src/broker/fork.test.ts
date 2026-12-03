@@ -500,7 +500,15 @@ describe("fork", () => {
     // Each fork's environment is told a snapshot is coming, so it waits for its credential and its copy.
     expect(t.creates().slice(-2).map((c) => c.hangar?.restore)).toEqual([true, true]);
     // The fork's copy is its own: listed under it, unnamed, so its own retention removes it in time.
-    expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${forked.envId}/snapshots`)).body.items.map((s) => [s.envId, s.name])).toEqual([[forked.envId, undefined]]);
+    const forkSnapshots = async () => (await t.alice<Items<Snapshot>>("GET", `/v1/environments/${forked.envId}/snapshots`)).body.items;
+    const copy = (await forkSnapshots())[0]!;
+    expect((await forkSnapshots()).map((s) => [s.envId, s.name])).toEqual([[forked.envId, undefined]]);
+    // Once the fork has a snapshot of its own, the copy goes: it does not sit outside any quota.
+    t.advance(60_000);
+    const own = await fetch(`${t.url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(forked.envId!)}` }, body: "the fork's own" });
+    expect(own.status).toBe(201);
+    expect((await forkSnapshots()).map((s) => s.id)).toEqual([((await own.json()) as { id: string }).id]);
+    expect((await forkSnapshots()).map((s) => s.id)).not.toContain(copy.id);
   });
 
   it("refuses when snapshots are off and the provider copies no disks, and says why", async () => {

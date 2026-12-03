@@ -782,7 +782,8 @@ envId, disk, credentials and secrets; zones are not copied. The broker picks the
 advertises in `capabilities.fork.methods` (`volume-clone`, then `volume-snapshot`) whose stored probe result
 for the environment's scope says available, else `light`: a snapshot taken now (or the newest, when the
 source is not running), or the named `snapshot`, copied to the new environment as its own unnamed snapshot
-(so nothing the source prunes or deletes takes it away, and the fork's retention removes it in time) and
+(so nothing the source prunes or deletes takes it away; it goes once the fork uploads a snapshot of its own,
+the one taken as it is deleted included, and otherwise with the fork's retention) and
 named as its `restoreFrom` before its credential works. Both are recorded only once the provider's create
 has said the envId, so the create's `hangar.restore` tells the environment a snapshot is coming: its restore
 step asks again on 401, 204 or 404 for up to 2 minutes (a create with `restoreFrom` likewise). A disk method is `create` with
