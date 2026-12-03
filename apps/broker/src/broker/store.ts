@@ -321,6 +321,31 @@ export interface ProviderSettingsRow {
 /** A user provider's credentials, stored encrypted: its kind's `auth.*` fields, with `method` when the kind has methods. */
 export type ProviderAuthRow = Record<string, unknown> & { method?: string | undefined };
 
+/** A bucket a person or an org added for their snapshots (POST /v1/stores); its keys are stored encrypted. */
+export interface SnapshotStoreRow {
+  /** A user id, or `org:<slug>`. */
+  owner: string;
+  name: string;
+  kind: "s3";
+  settings: { endpoint: string; region: string; bucket: string; prefix: string; forcePathStyle: boolean };
+  credentials: { accessKeyId: string; secretAccessKey: string };
+  createdBy: string;
+  createdAt: string;
+}
+
+/** One environment's snapshot storage (GET /v1/storage); `stores` are references, "" for a row from before they were recorded. */
+export interface StorageRow {
+  envId: string;
+  name: string;
+  owner: string;
+  state: string;
+  snapshots: number;
+  diskSnapshots: number;
+  bytes: number;
+  stores: string[];
+  lastSnapshotAt: string | undefined;
+}
+
 export interface ProviderRow {
   owner: string;
   name: string;
@@ -1938,6 +1963,93 @@ export class Store {
 
   async deleteSnapshot(id: string): Promise<void> {
     await this.db.query("delete from snapshots where id = $1", [id]);
+  }
+
+  // ---- Snapshot stores (buckets people and orgs add) and storage use ----
+
+  async insertSnapshotStore(row: Omit<SnapshotStoreRow, "createdAt">): Promise<SnapshotStoreRow> {
+    const raw = await unique(`a bucket named ${row.name} is already set up`, () =>
+      this.#one("insert into snapshot_stores (owner, name, kind, settings, credentials, created_by) values ($1, $2, $3, $4, $5, $6) returning *", [
+        row.owner,
+        row.name,
+        row.kind,
+        jsonb(row.settings),
+        this.#box.encrypt(JSON.stringify(row.credentials)),
+        row.createdBy,
+      ]),
+    );
+    return this.#storeFrom(raw!);
+  }
+
+  /** The stores of these owners (a person, `org:<slug>`), oldest first. */
+  async listSnapshotStores(owners: readonly string[]): Promise<SnapshotStoreRow[]> {
+    const { rows } = await this.db.query("select * from snapshot_stores where owner = any($1::text[]) order by created_at, name", [[...owners]]);
+    return rows.map((raw) => this.#storeFrom(raw));
+  }
+
+  async getSnapshotStore(owner: string, name: string): Promise<SnapshotStoreRow | undefined> {
+    const raw = await this.#one("select * from snapshot_stores where owner = $1 and name = $2", [owner, name]);
+    return raw && this.#storeFrom(raw);
+  }
+
+  async deleteSnapshotStore(owner: string, name: string): Promise<boolean> {
+    return (await this.db.query("delete from snapshot_stores where owner = $1 and name = $2 returning name", [owner, name])).rows.length > 0;
+  }
+
+  #storeFrom(raw: Raw): SnapshotStoreRow {
+    return {
+      owner: String(raw.owner),
+      name: String(raw.name),
+      kind: "s3",
+      settings: raw.settings as SnapshotStoreRow["settings"],
+      credentials: JSON.parse(this.#box.decrypt(String(raw.credentials))) as SnapshotStoreRow["credentials"],
+      createdBy: String(raw.created_by),
+      createdAt: iso(raw.created_at),
+    };
+  }
+
+  /** Snapshots and their bytes per store reference, of these refs. */
+  async snapshotsInStores(refs: readonly string[]): Promise<Map<string, { snapshots: number; bytes: number }>> {
+    const { rows } = await this.db.query("select store, count(*)::int as n, coalesce(sum(size), 0)::bigint as bytes from snapshots where store = any($1::text[]) group by store", [[...refs]]);
+    return new Map(rows.map((r) => [String(r.store), { snapshots: Number(r.n), bytes: Number(r.bytes) }]));
+  }
+
+  /** Bytes an owner's light snapshots take in one store (the hosted store's quota). */
+  async bytesInStore(owner: string, ref: string): Promise<number> {
+    const raw = await this.#one("select coalesce(sum(size), 0)::bigint as bytes from snapshots where owner = $1 and store = $2", [owner, ref]);
+    return Number(raw?.bytes ?? 0);
+  }
+
+  /**
+   * Snapshot storage per environment (next.md section 6, "Storage usage"): every environment `viewer` owns (theirs, their
+   * orgs' as an org admin, what they made in an org they are in), live, or deleted with snapshots kept.
+   */
+  async storageUsage(viewer: string, orgs: { all: readonly string[]; admin: readonly string[] }): Promise<StorageRow[]> {
+    const { rows } = await this.db.query(
+      `select e.env_id, e.name, e.owner, e.state,
+              count(s.id) filter (where s.kind is distinct from 'disk')::int as light,
+              count(s.id) filter (where s.kind = 'disk')::int as disk,
+              coalesce(sum(s.size) filter (where s.kind is distinct from 'disk'), 0)::bigint as bytes,
+              coalesce(array_agg(distinct coalesce(s.store, '')) filter (where s.id is not null and s.kind is distinct from 'disk'), '{}') as stores,
+              max(s.created_at) as last_at
+         from environments e left join snapshots s on s.env_id = e.env_id
+        where (e.owner = $1 or e.owner = any($2::text[]) or (e.created_by = $1 and e.owner = any($3::text[])))
+        group by e.env_id, e.name, e.owner, e.state
+       having e.state <> 'deleted' or count(s.id) > 0`,
+      [viewer, orgs.admin.map((slug) => `org:${slug}`), orgs.all.map((slug) => `org:${slug}`)],
+    );
+    return rows.map((r) => ({
+      envId: String(r.env_id),
+      name: String(r.name),
+      owner: String(r.owner),
+      state: String(r.state),
+      snapshots: Number(r.light),
+      diskSnapshots: Number(r.disk),
+      bytes: Number(r.bytes),
+      // An empty one is a row from before stores were recorded: the broker's own store.
+      stores: r.stores as string[],
+      lastSnapshotAt: isoOpt(r.last_at),
+    }));
   }
 
   /**

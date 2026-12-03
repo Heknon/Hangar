@@ -145,3 +145,59 @@ export async function checkedGet(url: URL, options: { headers: Record<string, st
     request.end();
   });
 }
+
+/**
+ * A `fetch` for an address someone else chose that carries a body (a snapshot bucket's S3 endpoint): every request
+ * is resolved and checked like checkedGet, connects to the address checked (pinned), follows no redirect (a 3xx is
+ * the answer), and reads at most `maxBytes` of a response.
+ */
+export function checkedFetch(allow: BlockList, options: { maxBytes?: number } = {}): typeof fetch {
+  const maxBytes = options.maxBytes ?? 8 * 1024 * 1024 * 1024;
+  const call = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.protocol !== "http:" && url.protocol !== "https:") throw new OutboundRefused("only http and https");
+    if (url.username || url.password || url.hash) throw new OutboundRefused("a URL with credentials or a fragment");
+    const pinned = await resolveAllowed(url.hostname, allow);
+    const secure = url.protocol === "https:";
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    const body = init.body === undefined || init.body === null ? undefined : Buffer.from(init.body as Uint8Array);
+    return new Promise<Response>((resolve, reject) => {
+      const request = (secure ? https : http).request(
+        {
+          host,
+          port: url.port || (secure ? 443 : 80),
+          path: `${url.pathname}${url.search}`,
+          method: init.method ?? "GET",
+          headers: init.headers as Record<string, string>,
+          // The address checked above, not a second lookup that could answer otherwise.
+          lookup: pinnedLookup(pinned),
+          ...(secure && !isIP(host) ? { servername: host } : {}),
+        },
+        (response) => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          response.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > maxBytes) response.destroy(new OutboundRefused("the answer is too large"));
+            else chunks.push(chunk);
+          });
+          response.on("end", () => {
+            const status = response.statusCode ?? 0;
+            const headers = new Headers(Object.entries(response.headers).flatMap(([k, v]) => (v === undefined ? [] : [[k, Array.isArray(v) ? v.join(", ") : v] as [string, string]])));
+            // A Response cannot carry a body with these statuses.
+            resolve(new Response([101, 204, 205, 304].includes(status) ? null : Buffer.concat(chunks), { status, headers }));
+          });
+          response.on("error", reject);
+        },
+      );
+      const signal = init.signal;
+      const abort = () => request.destroy(new OutboundRefused("no answer in time"));
+      if (signal?.aborted) abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      request.on("close", () => signal?.removeEventListener("abort", abort));
+      request.on("error", reject);
+      request.end(body);
+    });
+  };
+  return call as typeof fetch;
+}

@@ -119,6 +119,7 @@ import { OutboundRefused, pinnedLookup, resolveAllowed } from "./outbound.ts";
 import type { GatewayRow } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { newSnapshotId, SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
+import { SnapshotStores } from "./stores.ts";
 import { Zones } from "./zones.ts";
 import { checkForwardPorts, notExposed, Ports } from "./ports.ts";
 import { freeName } from "./names.ts";
@@ -229,6 +230,31 @@ export interface BrokerOptions {
   logger?: Logger;
   /** Overrides broker.yaml's `snapshots.store` (tests). */
   snapshotStore?: SnapshotStore;
+  /** Overrides broker.yaml's `snapshots.hosted` (tests); used in cloud mode. */
+  hostedStore?: SnapshotStore;
+  /** The hosted quota per owner, in bytes (phase 8's entitlements); broker.yaml's `snapshots.hosted.quota` without it. */
+  hostedLimit?: (owner: string) => Promise<number>;
+}
+
+/** The hosted store (cloud mode, `snapshots.hosted`), its keys from the broker's environment. */
+function hostedStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined): SnapshotStore | undefined {
+  const hosted = config.snapshots.hosted;
+  if (!hosted || config.mode !== "cloud") return undefined;
+  const credential = (name: string) => {
+    const value = env[name];
+    if (!value) throw new HangarError("backend_unavailable", `the hosted snapshot store needs ${name} in the broker's environment`);
+    return value;
+  };
+  const store = s3Store({
+    endpoint: hosted.endpoint,
+    region: hosted.region,
+    bucket: hosted.bucket,
+    prefix: hosted.prefix,
+    forcePathStyle: hosted.forcePathStyle,
+    credentials: () => ({ accessKeyId: credential(hosted.accessKeyIdEnv), secretAccessKey: credential(hosted.secretAccessKeyEnv), sessionToken: env[hosted.sessionTokenEnv] }),
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  });
+  return { ...store, kind: "hosted" };
 }
 
 function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined): SnapshotStore {
@@ -391,6 +417,8 @@ export class Broker {
   readonly images: Images;
   readonly forges: Forges;
   readonly snapshots: Snapshots;
+  /** Where snapshots go: the broker's own store, buckets people add, the hosted store (stores.ts). */
+  readonly stores: SnapshotStores;
   readonly zones: Zones;
   readonly artifactory: Artifactory;
   readonly ports: Ports;
@@ -480,9 +508,27 @@ export class Broker {
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
+    const traced = (store: SnapshotStore) => traceMethods(store, "snapshot-store", ["put", "get", "delete"]);
+    const hosted = options.hostedStore ?? hostedStoreFor(config, this.#env, options.fetch);
+    this.stores = new SnapshotStores({
+      store,
+      config,
+      audited: this.#audited,
+      now: this.#now,
+      own: traced(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch)),
+      hosted: hosted && traced(hosted),
+      providerBucket: (owner, name) => this.providers.snapshotBucket(owner, name),
+      memberships: (user) => this.orgs.memberships(user),
+      seats: async (slug) => {
+        const org = await store.orgBySlug(slug);
+        return org ? (await store.orgMembers(org.id)).length : 0;
+      },
+      ...(options.hostedLimit ? { hostedLimit: options.hostedLimit } : {}),
+      wrap: traced,
+    });
     this.snapshots = new Snapshots({
       store,
-      objects: traceMethods(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch), "snapshot-store", ["put", "get", "delete"]),
+      stores: this.stores,
       policy: this.policy,
       now: this.#now,
       envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
@@ -1406,6 +1452,8 @@ export class Broker {
     // An archive already waiting for its snapshot: asking again changes nothing, its clock included. One left
     // over on an environment wanted running (a resume that failed half way) is no archive: a new one starts.
     if (row.pause?.archive && level.level === "archive" && row.desiredState === "paused") return;
+    // Its snapshot is what an archive keeps: with the owner's hosted quota used up there is nowhere for it (next.md section 6).
+    if (level.level === "archive") await this.snapshots.mustFit(row, `archiving ${row.name}`);
     const since = new Date(this.#now()).toISOString();
     const { default: _, ...descriptor } = level;
     // A snapshot an archive took before it kept the disk after all goes on with each later pause record,
@@ -2497,6 +2545,8 @@ export class Broker {
       // Checked before anything is taken, and again, under a lock on the owner, as the name is given.
       const used = await this.store.namedSnapshotUsage(row.owner);
       if (used.count >= quota.max) throw full(used.count);
+      // A light one goes to the environment's snapshot store: with the owner's hosted quota used up, it is refused.
+      if (request.kind !== "disk") await this.snapshots.mustFit(row, `saving snapshot ${request.name}`);
       let saved: SnapshotRow;
       try {
         saved = request.kind === "disk" ? await this.#saveDisk(row, request.name, quota.max) : await this.#saveLight(row, request.name, quota.max);

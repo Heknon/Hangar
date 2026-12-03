@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { accessSync, constants, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { HangarError } from "@hangar/protocol";
+import { OutboundRefused } from "./outbound.ts";
 
 /** Where snapshot archives live. Keys look like `<owner-hash>/<envId>/<snapshotId>.tar.gz`. */
 export interface SnapshotStore {
@@ -148,31 +149,34 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     try {
       response = await fetchImpl(url, { method, headers, ...(body ? { body: new Uint8Array(body) } : {}), signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
-      throw new HangarError("backend_unavailable", `S3 ${method} ${url.host}: ${(error as Error).message}`);
+      // Neither the endpoint nor the key: a store may be a person's own bucket, and these messages reach logs.
+      // A refused address (outbound.ts) says why only in the broker's own words.
+      const refused = error instanceof OutboundRefused;
+      throw new HangarError("backend_unavailable", `the snapshot store could not be reached (${method}): ${refused ? `refused, ${(error as Error).message}` : (error as Error).name === "TimeoutError" ? "no answer in time" : "the connection failed"}`);
     }
     return response;
   };
   const fail = async (what: string, response: Response) => {
     const text = (await response.text()).slice(0, 300);
-    const code = /<Code>([^<]+)<\/Code>/.exec(text)?.[1];
-    return new HangarError(response.status === 403 ? "forbidden" : "backend_unavailable", `S3 ${what} failed: ${response.status}${code ? ` ${code}` : ""}`);
+    const code = /<Code>([A-Za-z]+)<\/Code>/.exec(text)?.[1];
+    return new HangarError(response.status === 403 ? "forbidden" : "backend_unavailable", `the snapshot store's ${what} failed: ${response.status}${code ? ` ${code}` : ""}`);
   };
   return {
     kind: "s3",
     async put(key, body) {
       const response = await send("PUT", key, body);
-      if (!response.ok) throw await fail(`PUT ${key}`, response);
+      if (!response.ok) throw await fail("PUT", response);
       await response.arrayBuffer();
     },
     async get(key) {
       const response = await send("GET", key);
       if (response.status === 404) return (await response.arrayBuffer(), undefined);
-      if (!response.ok) throw await fail(`GET ${key}`, response);
+      if (!response.ok) throw await fail("GET", response);
       return Buffer.from(await response.arrayBuffer());
     },
     async delete(key) {
       const response = await send("DELETE", key);
-      if (!response.ok && response.status !== 404) throw await fail(`DELETE ${key}`, response);
+      if (!response.ok && response.status !== 404) throw await fail("DELETE", response);
       await response.arrayBuffer();
     },
     async prepare() {

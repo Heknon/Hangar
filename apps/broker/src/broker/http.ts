@@ -165,6 +165,7 @@ const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
 const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
 const CATALOG_ROUTE = /^\/v1\/catalog\/templates\/([^/]+)\/([^/:]+)(:copy)?$/;
 const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
+const STORE_ROUTE = /^\/v1\/stores\/([^/:]+)$/;
 const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test|:check)?$/;
 const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
@@ -209,7 +210,7 @@ const STATIC_PATHS = new Set([
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
-  "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test", "/v1/provider-kinds",
+  "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test", "/v1/provider-kinds", "/v1/stores", "/v1/stores:test", "/v1/storage",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
   "/v1/orgs", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
 ]);
@@ -228,6 +229,7 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [TEMPLATE_ROUTE, () => "/v1/templates/{id}"],
   [CATALOG_ROUTE, (m) => `/v1/catalog/templates/{id}/{id}${m[3] ?? ""}`],
   [IMAGE_ROUTE, () => "/v1/images/{id}"],
+  [STORE_ROUTE, () => "/v1/stores/{id}"],
   [PROVIDER_ROUTE, (m) => `/v1/providers/{id}${m[2] ?? ""}`],
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
   [TICK_ROUTE, () => "/internal/tick/{id}"],
@@ -360,6 +362,11 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /v1/providers/{id}",
   "POST /v1/providers/{id}:test",
   "POST /v1/providers/{id}:check",
+  "GET /v1/stores",
+  "POST /v1/stores",
+  "POST /v1/stores:test",
+  "DELETE /v1/stores/{id}",
+  "GET /v1/storage",
   "GET /v1/zone-requests",
   "POST /v1/zone-requests/{id}:approve",
   "POST /v1/zone-requests/{id}:deny",
@@ -785,6 +792,15 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (image && method === "DELETE") return (await images.delete(user, decodeSegment(image[1]!)), sendJson(res, 200, {}));
 
       if (method === "GET" && path === "/v1/provider-kinds") return sendJson(res, 200, { items: providers.kinds() });
+      // Snapshot stores and what snapshots take (stores.ts).
+      if (path === "/v1/stores") {
+        if (method === "GET") return sendJson(res, 200, { items: await broker.stores.list(user) });
+        if (method === "POST") return sendJson(res, 201, await broker.stores.create(user, await readJson(req)));
+      }
+      if (method === "POST" && path === "/v1/stores:test") return sendJson(res, 200, await broker.stores.test(user, await readJson(req)));
+      const storeRoute = STORE_ROUTE.exec(path);
+      if (storeRoute && method === "DELETE") return (await broker.stores.delete(user, decodeSegment(storeRoute[1]!), url.searchParams.get("org") ?? undefined), sendJson(res, 200, {}));
+      if (method === "GET" && path === "/v1/storage") return sendJson(res, 200, await broker.stores.usage(user, { sort: url.searchParams.get("sort") ?? undefined }));
       if (path === "/v1/providers") {
         if (method === "GET") return sendJson(res, 200, { items: await providers.list(user) });
         if (method === "POST") return sendJson(res, 201, await providers.create(user, await readJson(req)));
