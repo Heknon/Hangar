@@ -1,0 +1,172 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
+import type { Webhook, WebhookCreated, WebhookDelivery } from "@hangar/protocol";
+import { inProcessClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { silentLogger } from "@hangar/telemetry";
+import { testBroker, TOKENS } from "../testkit.ts";
+import { Webhooks } from "./webhooks.ts";
+
+/** A receiver on this machine that answers as `answer` says, and counts what it was sent by delivery id. */
+async function receiver(answer: (req: IncomingMessage, res: ServerResponse) => void) {
+  const got: string[] = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      got.push(String(req.headers["x-hangar-delivery"]));
+      answer(req, res);
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/hook`,
+    got,
+    close: () => new Promise<void>((done) => (server.closeAllConnections(), server.close(() => done()))),
+  };
+}
+
+/**
+ * A receiver that never finishes answering: once a request is in, it sends the start of a status line and then a
+ * byte every 100 ms, forever, so the answer's headers never end and the connection is never idle.
+ */
+async function trickler() {
+  const got: string[] = [];
+  const drips = new Set<Timer>();
+  const server = createNetServer((socket) => {
+    let request = "";
+    let answering = false;
+    socket.on("error", () => undefined);
+    socket.on("data", (chunk) => {
+      request += chunk.toString("latin1");
+      if (!request.includes("\r\n\r\n") || answering) return;
+      answering = true;
+      got.push(/x-hangar-delivery: (\S+)/i.exec(request)?.[1] ?? "");
+      socket.write("HTTP/1.1 200 OK\r\nx-drip: ");
+      const drip = setInterval(() => socket.write("."), 100);
+      drips.add(drip);
+      socket.on("close", () => (clearInterval(drip), drips.delete(drip)));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/hook`,
+    got,
+    close: () => new Promise<void>((done) => (drips.forEach(clearInterval), server.close(() => done()))),
+  };
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const now = () => new Date().toISOString();
+
+/** Each attempt may take 1 s here (broker.yaml's webhooks.timeoutSeconds), so a delivery is held from other passes for 3 s. */
+const TIMEOUT_MS = 1000;
+let broker: Awaited<ReturnType<typeof testBroker>>;
+const alice = () => broker.as(TOKENS.alice);
+
+beforeAll(async () => {
+  broker = await testBroker({
+    providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+    config: { webhooks: { allowPrivate: ["127.0.0.1/32"], timeoutSeconds: TIMEOUT_MS / 1000 } },
+  });
+});
+afterAll(async () => broker.close());
+
+describe("webhook deliveries", () => {
+  it("are not held up by a receiver that answers a byte at a time, which is sent once and given up on at the deadline (B1)", async () => {
+    const slow = await trickler();
+    const fast = await receiver((_req, res) => res.writeHead(200).end("ok"));
+    try {
+      const slowHook = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: slow.url, events: ["env.deleted"] })).body;
+      const fastHook = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: fast.url, events: ["env.failed"] })).body;
+      const store = broker.broker.store;
+      await store.insertDeliveries([{ id: "whd-b1-slow", webhookId: slowHook.id, eventId: "evt-b1-1", type: "env.deleted", payload: "{}" }], now());
+      const started = Date.now();
+      const first = broker.broker.webhooks.deliverDue(100);
+      await sleep(150);
+      // Another event, for another webhook, while the slow one is being sent.
+      await store.insertDeliveries([{ id: "whd-b1-fast", webhookId: fastHook.id, eventId: "evt-b1-2", type: "env.failed", payload: "{}" }], now());
+      const second = broker.broker.webhooks.deliverDue(100);
+      await Promise.race([second, sleep(TIMEOUT_MS * 5)]);
+      const fastAt = Date.now() - started;
+      expect(fast.got).toEqual(["whd-b1-fast"]);
+      expect((await store.getDelivery(fastHook.id, "whd-b1-fast"))?.state).toBe("delivered");
+      // Delivered while the slow receiver was still answering.
+      expect(fastAt).toBeLessThan(TIMEOUT_MS);
+
+      // The slow attempt ends at its deadline however the receiver trickles.
+      await Promise.race([first, sleep(TIMEOUT_MS * 5)]);
+      expect(Date.now() - started).toBeLessThan(TIMEOUT_MS * 2);
+      expect(await store.getDelivery(slowHook.id, "whd-b1-slow")).toMatchObject({ state: "pending", attempts: 1, error: "timeout" });
+
+      // Another broker's pass, after the hold is over, does not send it again: its next attempt is the backoff's.
+      await sleep(TIMEOUT_MS * 3 + 200);
+      const other = new Webhooks({ store, audited: (async (_user: string, _action: string, run: () => unknown) => run()) as never, orgs: broker.broker.orgs, now: Date.now, logger: silentLogger, allowPrivate: ["127.0.0.1/32"], timeoutMs: TIMEOUT_MS });
+      await other.deliverDue(100);
+      await broker.broker.webhooks.deliverDue(100);
+      expect(slow.got).toEqual(["whd-b1-slow"]);
+    } finally {
+      await slow.close();
+      await fast.close();
+    }
+  }, 30_000);
+
+  it("are delivered once the answer's headers say 2xx, however slowly its body comes (B1)", async () => {
+    const drips: Timer[] = [];
+    const slowBody = await receiver((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      drips.push(setInterval(() => res.write("."), 100));
+    });
+    try {
+      const hook = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: slowBody.url, events: ["env.ready"] })).body;
+      const started = Date.now();
+      expect((await alice()<WebhookDelivery>("POST", `/v1/webhooks/${hook.id}:test`)).body).toMatchObject({ state: "delivered", statusCode: 200 });
+      expect(Date.now() - started).toBeLessThan(TIMEOUT_MS);
+      await alice()("DELETE", `/v1/webhooks/${hook.id}`);
+    } finally {
+      drips.forEach(clearInterval);
+      await slowBody.close();
+    }
+  });
+
+  it("are delivered on a 2xx whatever the answer's body: its status is read from the headers and the body is not (S1)", async () => {
+    const big = await receiver((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end("x".repeat(20 * 1024)));
+    try {
+      const hook = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: big.url, events: ["env.ready"] })).body;
+      expect((await alice()<WebhookDelivery>("POST", `/v1/webhooks/${hook.id}:test`)).body).toMatchObject({ state: "delivered", statusCode: 200 });
+      await broker.broker.store.insertDeliveries([{ id: "whd-s1", webhookId: hook.id, eventId: "evt-s1", type: "env.ready", payload: "{}" }], now());
+      await broker.broker.webhooks.deliverDue(100);
+      expect(await broker.broker.store.getDelivery(hook.id, "whd-s1")).toMatchObject({ state: "delivered", attempts: 1, statusCode: 200 });
+      await alice()("DELETE", `/v1/webhooks/${hook.id}`);
+    } finally {
+      await big.close();
+    }
+  });
+
+  it("stop while a webhook is paused, retries already waiting included, and go on once it is enabled again (S2)", async () => {
+    const failing = await receiver((_req, res) => res.writeHead(500).end());
+    try {
+      const hook = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: failing.url, events: ["env.deleted"] })).body;
+      const store = broker.broker.store;
+      await store.insertDeliveries([{ id: "whd-s2", webhookId: hook.id, eventId: "evt-s2", type: "env.deleted", payload: "{}" }], now());
+      await broker.broker.webhooks.deliverDue(100);
+      expect(failing.got).toEqual(["whd-s2"]);
+      expect((await alice()<Webhook>("PATCH", `/v1/webhooks/${hook.id}`, { enabled: false })).body.enabled).toBe(false);
+      // Its retry is due now.
+      await store.db.query("update webhook_deliveries set next_at = now() - interval '1 second' where id = 'whd-s2'");
+      await broker.broker.webhooks.deliverDue(100);
+      expect(failing.got).toEqual(["whd-s2"]);
+      expect(await store.getDelivery(hook.id, "whd-s2")).toMatchObject({ state: "pending", attempts: 1 });
+      // Paused, an explicit test still goes.
+      expect((await alice()<WebhookDelivery>("POST", `/v1/webhooks/${hook.id}:test`)).body).toMatchObject({ type: "webhook.test", state: "failed" });
+      expect(failing.got).toHaveLength(2);
+
+      expect((await alice()<Webhook>("PATCH", `/v1/webhooks/${hook.id}`, { enabled: true })).body.enabled).toBe(true);
+      await broker.broker.webhooks.deliverDue(100);
+      expect(failing.got.filter((id) => id === "whd-s2")).toHaveLength(2);
+      await alice()("DELETE", `/v1/webhooks/${hook.id}`);
+    } finally {
+      await failing.close();
+    }
+  });
+});

@@ -1067,17 +1067,25 @@ export class Store {
   }
 
   /**
-   * Up to `limit` pending deliveries whose time has come, oldest first, each put off by `holdMs` as it is taken, so a
-   * broker that dies mid-attempt leaves it to be tried again then rather than lost or sent twice at once.
+   * Up to `limit` pending deliveries whose time has come, at most one per webhook (its oldest), each put off by
+   * `holdMs` as it is taken, so a broker that dies mid-attempt leaves it to be tried again then rather than lost or
+   * sent twice at once. Paused webhooks' deliveries wait, and so do those of the webhooks in `except` (being sent to
+   * already). `id` takes that one delivery, paused or not: a test or a redelivery someone asked for.
    */
-  async takeDueDeliveries(now: string, limit: number, holdMs: number, id?: string): Promise<WebhookDeliveryRow[]> {
+  async takeDueDeliveries(now: string, limit: number, holdMs: number, options: { id?: string; except?: readonly string[] } = {}): Promise<WebhookDeliveryRow[]> {
     // The state and time are asked again of the row as it is updated: a pass that took it meanwhile has moved next_at on.
     const { rows } = await this.db.query(
       `update webhook_deliveries set next_at = $1::timestamptz + make_interval(secs => $3::double precision / 1000)
-       where id in (select id from webhook_deliveries where state = 'pending' and next_at <= $1::timestamptz and ($4::text is null or id = $4) order by next_at, seq limit $2)
+       where id in (
+         select id from (
+           select distinct on (d.webhook_id) d.id, d.next_at, d.seq from webhook_deliveries d join webhooks w on w.id = d.webhook_id
+           where d.state = 'pending' and d.next_at <= $1::timestamptz and (w.enabled or $4::text is not null) and ($4::text is null or d.id = $4)
+             and not (d.webhook_id = any($5::text[]))
+           order by d.webhook_id, d.seq
+         ) oldest order by next_at, seq limit $2)
          and state = 'pending' and next_at <= $1::timestamptz
        returning *`,
-      [now, limit, holdMs, id ?? null],
+      [now, limit, holdMs, options.id ?? null, [...(options.except ?? [])]],
     );
     return rows.map(deliveryFrom).sort((a, b) => a.seq - b.seq);
   }

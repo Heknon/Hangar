@@ -122,40 +122,65 @@ export async function checkedGet(url: URL, options: { headers: Record<string, st
  * (pinned), so DNS cannot answer otherwise between the check and the connection. No redirect is followed (a 3xx is
  * the answer), at most `maxBytes` of the answer are read, and a URL with credentials or a fragment is refused. A query
  * is sent as given (a webhook receiver's own).
+ *
+ * `timeoutMs` ends a request that goes quiet that long. `deadlineMs` ends it that long after it started whatever the
+ * other side does (a slow lookup or connection, or an answer that trickles a byte at a time), and `statusOnly`
+ * answers as soon as the status line and headers arrive, without reading the body (`body` is then "").
  */
 export async function checkedRequest(
   url: URL,
-  options: { method: string; headers: Record<string, string>; body?: string | Buffer; allow: BlockList; timeoutMs: number; maxBytes?: number },
+  options: { method: string; headers: Record<string, string>; body?: string | Buffer; allow: BlockList; timeoutMs: number; maxBytes?: number; deadlineMs?: number; statusOnly?: boolean },
 ): Promise<{ status: number; body: string }> {
   if (url.username || url.password || url.hash) throw new OutboundRefused("a URL with credentials, a query or a fragment");
   const secure = url.protocol === "https:" || url.protocol === "wss:";
-  const pinned = await resolveAllowed(url.hostname, options.allow);
   const maxBytes = options.maxBytes ?? 64 * 1024;
-  return new Promise((resolve, reject) => {
-    const request = (secure ? https : http).request(
-      {
-        host: url.hostname.replace(/^\[|\]$/g, ""),
-        port: url.port || (secure ? 443 : 80),
-        path: `${url.pathname}${url.search}`,
-        method: options.method,
-        headers: options.headers,
-        timeout: options.timeoutMs,
-        // The address checked above, not a second lookup that could answer otherwise.
-        lookup: pinnedLookup(pinned),
-      },
-      (response) => {
-        let body = "";
-        response.setEncoding("utf8");
-        response.on("data", (chunk: string) => {
-          body += chunk;
-          if (body.length > maxBytes) response.destroy(new OutboundRefused("the answer is too large"));
-        });
-        response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
-        response.on("error", reject);
-      },
-    );
-    request.on("timeout", () => request.destroy(new OutboundRefused("no answer in time")));
-    request.on("error", reject);
-    request.end(options.body);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stop: () => void = () => undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    if (options.deadlineMs === undefined) return;
+    timer = setTimeout(() => {
+      stop();
+      reject(new OutboundRefused("no answer in time"));
+    }, options.deadlineMs);
   });
+  deadline.catch(() => undefined);
+  try {
+    const pinned = await Promise.race([resolveAllowed(url.hostname, options.allow), deadline]);
+    const answer = new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const request = (secure ? https : http).request(
+        {
+          host: url.hostname.replace(/^\[|\]$/g, ""),
+          port: url.port || (secure ? 443 : 80),
+          path: `${url.pathname}${url.search}`,
+          method: options.method,
+          headers: options.headers,
+          timeout: options.timeoutMs,
+          // The address checked above, not a second lookup that could answer otherwise.
+          lookup: pinnedLookup(pinned),
+        },
+        (response) => {
+          if (options.statusOnly) {
+            resolve({ status: response.statusCode ?? 0, body: "" });
+            response.destroy();
+            return;
+          }
+          let body = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => {
+            body += chunk;
+            if (body.length > maxBytes) response.destroy(new OutboundRefused("the answer is too large"));
+          });
+          response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
+          response.on("error", reject);
+        },
+      );
+      stop = () => void request.destroy(new OutboundRefused("no answer in time"));
+      request.on("timeout", () => request.destroy(new OutboundRefused("no answer in time")));
+      request.on("error", reject);
+      request.end(options.body);
+    });
+    return await Promise.race([answer, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

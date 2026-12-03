@@ -41,7 +41,10 @@ const KEEP_DELIVERIES_MS = 30 * 24 * 3600_000;
 /** The deliveries a webhook's log shows. */
 const LOG_LIMIT = 100;
 
-type Outcome = { statusCode?: number; error?: "refused" | "no-answer" | "timeout" | "status"; durationMs: number };
+/** How many deliveries one broker sends at once, to as many webhooks. */
+export const DELIVERY_CONCURRENCY = 16;
+
+type Outcome ={ statusCode?: number; error?: "refused" | "no-answer" | "timeout" | "status"; durationMs: number };
 
 /**
  * Webhooks (next.md section 12): a user's or an org's, each with a URL, an event filter and a secret. Events are
@@ -51,13 +54,14 @@ type Outcome = { statusCode?: number; error?: "refused" | "no-answer" | "timeout
  * payload or a secret goes into telemetry (the URL is personal data: the person chose it).
  */
 export class Webhooks {
-  readonly #o: { store: Store; audited: Audited; orgs: Orgs; now: () => number; logger: Logger; allowPrivate: ReturnType<typeof allowList>; timeoutMs: number; onAttempt: (result: string, reason: string) => void };
-  /** A delivery pass this process is running, so an event's own pass and the job's never overlap here. */
-  #running: Promise<Record<string, number>> | undefined;
-  #again = false;
+  readonly #o: { store: Store; audited: Audited; orgs: Orgs; now: () => number; logger: Logger; allowPrivate: ReturnType<typeof allowList>; timeoutMs: number; concurrency: number; onAttempt: (result: string, reason: string) => void };
+  /** The webhooks this process is sending a delivery to now: one at a time each, so a webhook gets its events in order. */
+  readonly #sending = new Set<string>();
+  /** Taking due deliveries, one pass at a time here, so two passes never take two deliveries of one webhook. */
+  #taking: Promise<unknown> = Promise.resolve();
 
-  constructor(options: { store: Store; audited: Audited; orgs: Orgs; now: () => number; logger: Logger; allowPrivate?: readonly string[]; timeoutMs?: number; onAttempt?: (result: string, reason: string) => void }) {
-    this.#o = { ...options, allowPrivate: allowList(options.allowPrivate ?? []), timeoutMs: options.timeoutMs ?? 10_000, onAttempt: options.onAttempt ?? (() => undefined) };
+  constructor(options: { store: Store; audited: Audited; orgs: Orgs; now: () => number; logger: Logger; allowPrivate?: readonly string[]; timeoutMs?: number; concurrency?: number; onAttempt?: (result: string, reason: string) => void }) {
+    this.#o = { ...options, allowPrivate: allowList(options.allowPrivate ?? []), timeoutMs: options.timeoutMs ?? 10_000, concurrency: options.concurrency ?? DELIVERY_CONCURRENCY, onAttempt: options.onAttempt ?? (() => undefined) };
   }
 
   async create(user: Principal, body: unknown): Promise<WebhookCreated> {
@@ -132,8 +136,8 @@ export class Webhooks {
     const payload: WebhookPayload = { id: eventId, type: WEBHOOK_TEST_EVENT, createdAt: at, ...ownerFields(row.owner), data: { webhook: row.id, message: "A test delivery from Hangar" } };
     const delivery = { id: newDeliveryId(), webhookId: row.id, eventId, type: WEBHOOK_TEST_EVENT, payload: JSON.stringify(payload) };
     await this.#o.store.insertDeliveries([delivery], at);
-    const [taken] = await this.#o.store.takeDueDeliveries(at, 1, this.#holdMs, delivery.id);
-    if (taken) await this.#attempt(taken);
+    const [taken] = await this.#o.store.takeDueDeliveries(at, 1, this.#holdMs, { id: delivery.id });
+    if (taken) await this.#attempt(taken, true);
     return deliveryView((await this.#o.store.getDelivery(row.id, delivery.id))!);
   }
 
@@ -152,8 +156,8 @@ export class Webhooks {
       if (!found) throw new HangarError("not_found", `no delivery ${deliveryId} of webhook ${id}`);
       throw new HangarError("conflict", `delivery ${deliveryId} was delivered already; send a test with POST /v1/webhooks/${id}:test`);
     }
-    const [taken] = await this.#o.store.takeDueDeliveries(now, 1, this.#holdMs, deliveryId);
-    if (taken) await this.#attempt(taken);
+    const [taken] = await this.#o.store.takeDueDeliveries(now, 1, this.#holdMs, { id: deliveryId });
+    if (taken) await this.#attempt(taken, true);
     return deliveryView((await this.#o.store.getDelivery(row.id, deliveryId))!);
   }
 
@@ -178,34 +182,51 @@ export class Webhooks {
 
   /**
    * Sends up to `batch` deliveries that are due, oldest first: the `webhooks` background job, and a pass soon after
-   * each event. Old finished deliveries are forgotten here too.
+   * each event. Each delivery is sent on its own, up to `concurrency` at once across this process's passes and one
+   * at a time per webhook (the next of a webhook's is taken once its last is done), so a slow receiver holds up only
+   * its own deliveries, and only until its attempt's deadline. Passes run side by side; each takes only what it
+   * sends at once, so nothing it took waits behind another delivery and outlives its hold. Old finished deliveries
+   * are forgotten here too.
    */
   async deliverDue(batch: number): Promise<Record<string, number>> {
-    if (this.#running) {
-      // One pass at a time here; the one running picks up what is due once more when it is done.
-      this.#again = true;
-      return this.#running;
+    const counts: Record<string, number> = { delivered: 0, retrying: 0, failed: 0, paused: 0 };
+    const mine = new Set<Promise<void>>();
+    let taken = 0;
+    for (;;) {
+      const rows = taken < batch ? await this.#take(batch - taken) : [];
+      for (const row of rows) {
+        const sent: Promise<void> = this.#attempt(row)
+          .then((result) => void counts[result]!++)
+          .catch((error: unknown) => this.#o.logger.warn("A webhook delivery could not be recorded; it is tried again after its hold", { error }))
+          .finally(() => {
+            this.#sending.delete(row.webhookId);
+            mine.delete(sent);
+          });
+        mine.add(sent);
+      }
+      taken += rows.length;
+      if (!mine.size) break;
+      // Once one of this pass's deliveries is done there is room for another, or for the next of its webhook's.
+      await Promise.race(mine);
     }
-    this.#running = (async () => {
-      const counts: Record<string, number> = { delivered: 0, retrying: 0, failed: 0 };
-      do {
-        this.#again = false;
-        const now = new Date(this.#o.now()).toISOString();
-        const due = await this.#o.store.takeDueDeliveries(now, batch, this.#holdMs);
-        // One at a time per webhook (in order); webhooks side by side.
-        const byHook = new Map<string, WebhookDeliveryRow[]>();
-        for (const row of due) byHook.set(row.webhookId, [...(byHook.get(row.webhookId) ?? []), row]);
-        await Promise.all([...byHook.values()].map(async (rows) => {
-          for (const row of rows) counts[await this.#attempt(row)]!++;
-        }));
-      } while (this.#again);
-      counts.pruned = await this.#o.store.pruneDeliveries(new Date(this.#o.now() - KEEP_DELIVERIES_MS).toISOString());
-      return counts;
-    })().finally(() => (this.#running = undefined));
-    return this.#running;
+    counts.pruned = await this.#o.store.pruneDeliveries(new Date(this.#o.now() - KEEP_DELIVERIES_MS).toISOString());
+    return counts;
   }
 
-  /** How long a taken delivery is held from other passes: longer than one attempt can take. */
+  /** Due deliveries to send now, as many as there is room for (at most `limit`), marked as being sent. */
+  #take(limit: number): Promise<WebhookDeliveryRow[]> {
+    const taking = this.#taking.then(async () => {
+      const room = Math.min(limit, this.#o.concurrency - this.#sending.size);
+      if (room <= 0) return [];
+      const rows = await this.#o.store.takeDueDeliveries(new Date(this.#o.now()).toISOString(), room, this.#holdMs, { except: [...this.#sending] });
+      for (const row of rows) this.#sending.add(row.webhookId);
+      return rows;
+    });
+    this.#taking = taking.catch(() => undefined);
+    return taking;
+  }
+
+  /** How long a taken delivery is held from other passes: three times an attempt's deadline, so it is over before the hold is. */
   get #holdMs(): number {
     return this.#o.timeoutMs * 3;
   }
@@ -214,11 +235,16 @@ export class Webhooks {
     setTimeout(() => void this.deliverDue(100).catch((error: unknown) => this.#o.logger.warn("A webhook delivery pass failed; the background job tries again", { error })), 0).unref?.();
   }
 
-  /** One attempt at one delivery, recorded; what came of it, for the pass's counts. */
-  async #attempt(row: WebhookDeliveryRow): Promise<"delivered" | "retrying" | "failed"> {
+  /**
+   * One attempt at one delivery, recorded; what came of it, for the pass's counts. A webhook paused since its
+   * delivery was taken is not sent to (it waits until the webhook is enabled again), unless someone asked for this
+   * delivery (`asked`: a test or a redelivery).
+   */
+  async #attempt(row: WebhookDeliveryRow, asked = false): Promise<"delivered" | "retrying" | "failed" | "paused"> {
     const hook = await this.#o.store.getWebhook(row.webhookId);
     const secret = hook && (await this.#o.store.webhookSecret(hook.id));
     if (!hook || secret === undefined) return "failed";
+    if (!hook.enabled && !asked) return "paused";
     addSecrets([secret]);
     addPersonal(personal(hook.url));
     const outcome = await this.#post(hook, secret, row);
@@ -257,11 +283,13 @@ export class Webhooks {
         body: row.payload,
         allow: this.#o.allowPrivate,
         timeoutMs: this.#o.timeoutMs,
-        maxBytes: 16 * 1024,
+        // However the receiver answers, an attempt is over by then (well inside its hold), and only its status counts.
+        deadlineMs: this.#o.timeoutMs,
+        statusOnly: true,
       });
       return { statusCode: response.status, ...(response.status >= 200 && response.status < 300 ? {} : { error: "status" as const }), durationMs: Math.round(performance.now() - started) };
     } catch (cause) {
-      const error = cause instanceof OutboundRefused ? (/in time/.test(cause.message) ? "timeout" : /too large/.test(cause.message) ? "status" : "refused") : "no-answer";
+      const error = cause instanceof OutboundRefused ? (/in time/.test(cause.message) ? "timeout" : "refused") : "no-answer";
       return { error, durationMs: Math.round(performance.now() - started) };
     }
   }
