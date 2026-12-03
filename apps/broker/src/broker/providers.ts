@@ -318,13 +318,15 @@ export class Providers {
 
   /**
    * POST /v1/providers/{name}:check: probe a provider again now (`hangar provider check`, the console's
-   * Re-check), a shared one included, and store what it found.
+   * Re-check), and store what it found. A user's own provider is its owner's to check; a shared one, whose
+   * probe makes test objects on the operator's cluster, an admin's.
    */
   async check(user: Principal, name: string): Promise<ProbeResult | undefined> {
     const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
     if (own) return this.#probes?.run(userKey(own), this.#instance(own));
     const shared = this.shared[name];
     if (!shared) throw new HangarError("not_found", `provider ${name} not found`);
+    if (!user.admin) throw new HangarError("forbidden", `only an admin can check shared provider ${name}; it is checked on its own once a day`);
     return this.#probes?.run(sharedKey(name), shared);
   }
 

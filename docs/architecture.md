@@ -794,7 +794,10 @@ returns only that, which is what the CLI and console show before a fork that is 
 500 characters). The broker stores results per provider and scope (`probe_results`, reasons redacted) and
 probes on a provider's save or change (forgetting the old results first), on a scope's first use,
 on `POST /v1/providers/{name}:check`, daily from the reaper (or sooner when a result is stale), and in the
-background after drift. Clients word capabilities only through `capabilityLabel` in the protocol.
+background after drift. `:check` is its owner's for a user's own provider and an admin's for a shared one
+(whose probe makes test objects on the operator's cluster). At most one probe runs per provider and scope
+at a time; whoever asks meanwhile shares its result. Clients word capabilities only through
+`capabilityLabel` in the protocol.
 
 **The `unsupported` safety net.** Every verb that is optional (`probe` and the four snapshot verbs) answers
 `unsupported` (HTTP 501, not retryable) when the provider has no handler for it, and a provider answers it

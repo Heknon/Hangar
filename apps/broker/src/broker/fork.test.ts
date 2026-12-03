@@ -38,10 +38,10 @@ afterEach(async () => {
 });
 
 /** What the provider does next, per test: fail a create, a disk restore or a resume, report a disk snapshot's size, say it is still being taken, or what its status says. */
-const hooks = { failCreate: false, failStatus: false, failRestore: false, failResume: false, diskSize: undefined as number | undefined, diskPending: false, diskStatus: undefined as { state: "pending" | "ready" | "failed"; size?: number; reason?: string } | undefined };
+const hooks = { slowProbe: false, failCreate: false, failStatus: false, failRestore: false, failResume: false, diskSize: undefined as number | undefined, diskPending: false, diskStatus: undefined as { state: "pending" | "ready" | "failed"; size?: number; reason?: string } | undefined };
 
 async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-snapshot")[]; snapshots?: boolean }; named?: { max: number; maxBytes: string }; snapshots?: boolean; keep?: number } = {}) {
-  Object.assign(hooks, { failCreate: false, failStatus: false, failRestore: false, failResume: false, diskSize: undefined, diskPending: false, diskStatus: undefined });
+  Object.assign(hooks, { slowProbe: false, failCreate: false, failStatus: false, failRestore: false, failResume: false, diskSize: undefined, diskPending: false, diskStatus: undefined });
   const dir = mkdtempSync(join(tmpdir(), "hangar-fork-"));
   const memory = memoryProvider({ readyAfterMs: 0, ...(options.disk ? { disk: options.disk } : {}) });
   const controls = new Map<string, { server: ControlServer; stop: () => void }>();
@@ -87,6 +87,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     description: provider.description,
     async call(verb: Parameters<typeof provider.call>[0], request: Parameters<typeof provider.call>[1]) {
       if (verb === "create" && hooks.failCreate) throw new Error("the provider is out of capacity");
+      if (verb === "probe" && hooks.slowProbe) await new Promise((resolve) => setTimeout(resolve, 200));
       if (verb === "status" && hooks.failStatus) throw new HangarError("backend_unavailable", "the provider's API is not answering");
       if (verb === "snapshotRestore" && hooks.failRestore) throw new HangarError("backend_unavailable", "the volume snapshot is not ready");
       if (verb === "resume" && hooks.failResume) throw new HangarError("backend_unavailable", "no node has room");
@@ -138,6 +139,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     provider,
     alice,
     bob: api(broker.url, TOKENS.bob),
+    root: api(broker.url, TOKENS.root),
     tokens,
     restoreFor,
     advance: (ms: number) => (offset += ms),
@@ -497,7 +499,7 @@ describe("fork", () => {
     t.memory.revoke("fork.volume-clone", "the storage class's provisioner is not a CSI driver, so it cannot clone");
     t.memory.revoke("fork.volume-snapshot", "no VolumeSnapshot API on this cluster (snapshot.storage.k8s.io)");
     await t.create("app");
-    const checked = await t.alice<{ probe: { results: Record<string, { available: boolean; reason?: string }> } }>("POST", "/v1/providers/local:check");
+    const checked = await t.root<{ probe: { results: Record<string, { available: boolean; reason?: string }> } }>("POST", "/v1/providers/local:check");
     expect(checked.body.probe.results["fork.volume-snapshot"]).toEqual({ available: false, reason: "no VolumeSnapshot API on this cluster (snapshot.storage.k8s.io)" });
     const before = t.provider.calls.length;
     const forked = await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy" });
@@ -514,11 +516,24 @@ describe("fork", () => {
     expect(calls.filter((c) => c.verb === "create").map((c) => (c.request as VerbRequest<"create">).source)).toEqual([undefined]);
   });
 
+  it("checks a shared provider for an admin only, one probe at a time however many ask", async () => {
+    const t = await setup({ disk: { methods: ["volume-clone", "volume-snapshot"] } });
+    const refused = await t.bob("POST", "/v1/providers/local:check");
+    expect([refused.status, refused.body.error?.message]).toEqual([403, "only an admin can check shared provider local; it is checked on its own once a day"]);
+    expect(t.verbs()).not.toContain("probe");
+    // A probe takes a while (a test disk, a clone, a snapshot): those asking meanwhile share it.
+    hooks.slowProbe = true;
+    const all = await Promise.all(Array.from({ length: 10 }, () => t.root<{ probe: { results: Record<string, unknown> } }>("POST", "/v1/providers/local:check")));
+    expect(all.map((r) => r.status)).toEqual(Array(10).fill(200));
+    expect(new Set(all.map((r) => JSON.stringify(r.body.probe.results))).size).toBe(1);
+    expect(t.verbs().filter((v) => v === "probe")).toHaveLength(1);
+  });
+
   it("falls back in the same request when a method stopped working after the probe, and probes again", async () => {
     const t = await setup({ disk: { methods: ["volume-clone", "volume-snapshot"] } });
     await t.create("app");
     // Probed while everything worked.
-    expect((await t.alice("POST", "/v1/providers/local:check")).status).toBe(200);
+    expect((await t.root("POST", "/v1/providers/local:check")).status).toBe(200);
     const stored = await t.broker.probes.get({ providerScope: "shared", providerOwner: "", provider: "local" });
     expect(stored?.results["fork.volume-clone"]).toEqual({ available: true });
     // Then RBAC is revoked: the stored result is stale.

@@ -100,7 +100,7 @@ import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
-import { failedProbe, forkCapability, PROBE_MAX_AGE_MS, ProbeStore, probes, usableMethods, withoutSecrets, type ProbeKey } from "./probes.ts";
+import { failedProbe, forkCapability, PROBE_MAX_AGE_MS, ProbeStore, probes, scopeKey, usableMethods, withoutSecrets, type ProbeKey } from "./probes.ts";
 import { ACTIVE_STATES, NamedQuotaFull, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRecord, type RecoveryRecord, type SnapshotRow } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { newSnapshotId, SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
@@ -1764,6 +1764,9 @@ export class Broker {
   /** Re-probes started in the background (after an `unsupported`), so tests and shutdown can wait for them. */
   readonly #probing = new Set<Promise<unknown>>();
 
+  /** Probes running now, per provider and scope: a caller while one runs shares its result. */
+  readonly #probesRunning = new Map<string, Promise<ProbeResult | undefined>>();
+
   /** Resolves once every background re-probe started so far has finished. */
   async probesSettled(): Promise<void> {
     while (this.#probing.size) await Promise.allSettled([...this.#probing]);
@@ -1774,7 +1777,17 @@ export class Broker {
    * advertises (a probe that cannot run marks each of those unavailable, with why). Nothing is stored for a
    * provider that advertises nothing to check: light snapshots and light fork are the broker's, always there.
    */
-  async probe(key: ProbeKey, client: ProviderClient, scope: ProbeScope = {}): Promise<ProbeResult | undefined> {
+  probe(key: ProbeKey, client: ProviderClient, scope: ProbeScope = {}): Promise<ProbeResult | undefined> {
+    // At most one at a time per provider and scope (a probe can make test disks): the rest share it.
+    const id = `${key.providerScope}\0${key.providerOwner}\0${key.provider}\0${scopeKey(scope)}`;
+    const running = this.#probesRunning.get(id);
+    if (running) return running;
+    const started = this.#probeNow(key, client, scope).finally(() => this.#probesRunning.delete(id));
+    this.#probesRunning.set(id, started);
+    return started;
+  }
+
+  async #probeNow(key: ProbeKey, client: ProviderClient, scope: ProbeScope): Promise<ProbeResult | undefined> {
     const capabilities = await this.providers.capabilities(client);
     if (!probes(capabilities)) return undefined;
     let result: ProbeResult;

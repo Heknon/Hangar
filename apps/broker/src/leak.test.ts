@@ -46,6 +46,8 @@ const SIGNING_KEY = {
 };
 
 const TOKEN = LEAK_SECRETS.bearer;
+/** The same user as an admin, for what only admins may do (checking a shared provider); it contains TOKEN, so it is checked for too. */
+const ADMIN = { authorization: `Bearer ${TOKEN}-admin` };
 const { email, displayName, username, ldapDn, ipv4, ipv6, repoUrl, environmentName, homePath, userAgent } = LEAK_PERSONAL;
 const everything = [...Object.values(LEAK_SECRETS), ...Object.values(LEAK_PERSONAL)].join(" | ");
 /**
@@ -250,7 +252,7 @@ function start(db: Db) {
   return startBroker(
     testConfig(join(dir, "data"), {
       gatewayUrl: `http://127.0.0.1:${gatewayPort}`,
-      auth: { tokens: { [TOKEN]: { user: username, name: displayName } } },
+      auth: { tokens: { [TOKEN]: { user: username, name: displayName }, [`${TOKEN}-admin`]: { user: username, name: displayName, admin: true } } },
       telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
       userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] } } },
       snapshots: { store: { kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "snapshots" } },
@@ -445,7 +447,7 @@ beforeAll(async () => {
   // snapshot's name reaches a database error; a fork's disk copy is refused (`unsupported`, repeating the
   // request with the fork's name), so it falls back to light; then the probe itself fails, repeating everything.
   const forkSource = idOf(await call("create-fork-source", "POST", "/v1/environments", { template: "default", name: NAMES.forkSource, labels: { task: NAMES.label } }));
-  await call("probe-check", "POST", "/v1/providers/leaky:check");
+  await call("probe-check", "POST", "/v1/providers/leaky:check", undefined, ADMIN);
   await call("snapshot-disk-db-error", "POST", path(NAMES.forkSource, "/snapshots"), { name: NAMES.snapshotName, kind: "disk" });
   await call("pause-fork-source", "POST", path(NAMES.forkSource, ":pause"), {});
   await broker.broker.store.insertSnapshot({ id: "snap-leakfork", envId: forkSource, owner: username, key: "k-fork", size: 1, reason: "pause", createdAt: new Date().toISOString() });
@@ -468,7 +470,7 @@ beforeAll(async () => {
   await call("fork-from-db-error", "POST", path(NAMES.forkSource, ":fork"), { name: `${NAMES.forkName}-two`, snapshot: NAMES.snapshotRef });
   await call("snapshots-of-fork-source", "GET", path(NAMES.forkSource, "/snapshots"));
   writeFileSync(failProbe, "");
-  await call("probe-check-fails", "POST", "/v1/providers/leaky:check");
+  await call("probe-check-fails", "POST", "/v1/providers/leaky:check", undefined, ADMIN);
   rmSync(failProbe);
 
   // A restart: nothing the first process learnt carries over, and the second must be as clean.
