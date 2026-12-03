@@ -266,4 +266,18 @@ describe("kubernetes disk copies", () => {
     expect(claims()).toEqual([expect.stringMatching(new RegExp(`^${old}-r[0-9a-f]{6}$`))]);
   });
 
+  it("deletes the restored disk again when the environment cannot be pointed at it", async () => {
+    csiCluster();
+    const client = provider();
+    const { envId } = await client.call("create", create("restore-unpointed"));
+    const taken = await client.call("snapshotCreate", { envId, snapshotId: "snap-unpoint1" });
+    await client.call("pause", { envId });
+    fake.routes.unshift(({ method, path }) => (method === "PATCH" && path.includes("/secrets/") ? { status: 500, body: { message: "etcdserver: request timed out" } } : undefined));
+    try {
+      await expect(client.call("snapshotRestore", { envId, handle: taken.handle })).rejects.toBeDefined();
+    } finally {
+      fake.routes.shift();
+    }
+    expect(fake.list(paths.pvcs(NS)).map((c) => c.metadata.name)).toEqual([diskName(objectName(envId))]);
+  });
 });

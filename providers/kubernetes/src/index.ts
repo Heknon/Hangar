@@ -482,7 +482,13 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       // and the old one goes after that. A claim the cluster refuses (a quota, a webhook) leaves the old disk.
       const restored = `${diskName(objectName(envId))}-r${randomBytes(3).toString("hex")}`;
       await createOrKeep(paths.pvcs(ns), diskClaim(restored, specOf(env), config, envLabels(envId, identity(env).owner), from));
-      await annotate(envId, { [ANNOTATION.disk]: restored });
+      try {
+        await annotate(envId, { [ANNOTATION.disk]: restored });
+      } catch (error) {
+        // Not pointed at: the new claim goes again, and the old disk stays the environment's.
+        await remove(`${paths.pvcs(ns)}/${restored}`).catch(() => undefined);
+        throw error;
+      }
       await remove(`${paths.pvcs(ns)}/${disk}`);
       return { state: (await status(envId)).state };
     },
