@@ -797,17 +797,17 @@ ${script}
       });
     }
     const counts: Record<string, number> = { seats };
-    const step = async (name: string, what: string, fn: () => Promise<number>) => {
+    const step = async (name: string, fn: () => Promise<number>) => {
       try {
         const n = await fn();
         if (n) counts[name] = n;
       } catch (error) {
         failed++;
-        logger.warn(`Billing sync could not ${what}; the next billing sync tries again`, { provider: this.payments, error });
+        logger.warn("A billing sync step failed; the next billing sync tries again", { provider: this.payments, step: name, error });
       }
     };
-    await step("checkoutsClosed", "close stale checkouts", () => this.#closeStale(batch));
-    await step("refunds", "refund a deleted org's purchase", () => this.#retryRefunds(batch));
+    await step("checkoutsClosed", () => this.#closeStale(batch));
+    await step("refunds", () => this.#retryRefunds(batch));
     const since = cursor && !Number.isNaN(Date.parse(cursor)) ? new Date(cursor) : new Date(started.getTime() - DAY);
     let reconciled = 0;
     let next = started.toISOString();
@@ -820,7 +820,7 @@ ${script}
         });
         if (applied.result !== "older" && applied.result !== "not-ours") reconciled++;
       }
-      await step("retried", "apply a pending payment", () => this.#retryPending(batch));
+      await step("retried", () => this.#retryPending(batch));
     } catch (error) {
       failed++;
       next = since.toISOString();
@@ -828,7 +828,7 @@ ${script}
     }
     counts.reconciled = reconciled;
     this.#cache.clear();
-    await step("teamLost", "cut what others opened in an org that lost Team", () => this.#teamLapses());
+    await step("teamLost", () => this.#teamLapses());
     return { counts: { ...counts, ...(failed ? { failed } : {}) }, next };
   }
 
