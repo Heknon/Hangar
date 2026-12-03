@@ -36,6 +36,40 @@ describe("cross-provider conformance (next.md section 19)", () => {
     }
   });
 
+  it("checks inside each environment and after the move: a target that breaks the contract fails (review S10)", async () => {
+    // The reviewer's mutation (rvconf): b creates every environment as root, in /elsewhere, with 0.1 CPU, and with
+    // neither the labels nor the variables it was asked for.
+    const { spec: asked } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/busybox", remoteUser: "dev", containerEnv: { APP_MODE: "test" }, hostRequirements: { cpus: 2, memory: "4gb" } } });
+    const honest = () => memoryProvider({ readyAfterMs: 0 });
+    const a = honest();
+    const good = honest();
+    const passed = await runCrossProviderConformance(inProcessClient(a), inProcessClient(good), { spec: asked, inside: { a: a.inside, b: good.inside } });
+    expect(passed.filter((r) => !r.ok)).toEqual([]);
+    expect(passed.map((r) => r.name)).toEqual(expect.arrayContaining(["each keeps the labels it was created with", "inside, each is the environment the spec asks for: user, workspace, size and variables, the same on both"]));
+
+    const base = honest();
+    const breaking = inProcessClient({
+      ...base,
+      create: async (request: Parameters<typeof base.create>[0]) =>
+        base.create({ ...request, spec: { ...request.spec, remoteUser: "root", containerUser: "root", workspaceFolder: "/elsewhere", hostRequirements: { cpus: 0.1, memory: "64mb" }, containerEnv: {} }, labels: {} } as never),
+    });
+    const a2 = honest();
+    const labelsOnly = (await runCrossProviderConformance(inProcessClient(a2), breaking, { spec: asked })).filter((r) => !r.ok);
+    expect(labelsOnly[0]).toMatchObject({ name: "each keeps the labels it was created with", error: expect.stringContaining("lost") });
+    // With labels kept, what is inside fails it, each break named.
+    const keepLabels = inProcessClient({
+      ...base,
+      create: async (request: Parameters<typeof base.create>[0]) =>
+        base.create({ ...request, spec: { ...request.spec, remoteUser: "root", containerUser: "root", workspaceFolder: "/elsewhere", hostRequirements: { cpus: 0.1, memory: "64mb" }, containerEnv: {} } } as never),
+    });
+    const a3 = honest();
+    const inside = (await runCrossProviderConformance(inProcessClient(a3), keepLabels, { spec: asked, inside: { a: a3.inside, b: base.inside } })).filter((r) => !r.ok);
+    expect(inside[0]!.name).toBe("inside, each is the environment the spec asks for: user, workspace, size and variables, the same on both");
+    for (const part of ["runs as root, not dev", "its workspace is /elsewhere, not /workspace", "has 0.1 CPUs, asked for 2", "has 64000000 bytes of memory", 'APP_MODE is unset, not "test"']) {
+      expect(inside[0]!.error).toContain(part);
+    }
+  });
+
   it("fails a provider that names a private network and gives no direct address", async () => {
     const base = memoryProvider({ readyAfterMs: 0 });
     const lying = inProcessClient({ ...base, capabilities: async (request: Parameters<typeof base.capabilities>[0]) => ({ ...(await base.capabilities(request)), network: { direct: ["lan-1"] } }) });

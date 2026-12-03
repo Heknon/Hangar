@@ -255,6 +255,11 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
     expect(fromApi).toBe("ping\n");
     expect(await pairPath(s, "app", api_.envId, db.envId)).toMatchObject({ path: "relay" });
 
+    // A port db did not expose is refused though something listens on it, directly and through the relay.
+    expect((await sh.db(`setsid nohup sh -c '${BUN} serve ${PORT + 1}' >/tmp/serve2.log 2>&1 &`)).code).toBe(0);
+    await until("the second echo server", async () => (await sh.db("cat /tmp/serve2.log")).out.includes("listening") || undefined, 60_000);
+    for (const from of [sh.web, sh.api]) expect((await from(`${BUN} once db.app.hangar ${PORT + 1}`)).code).not.toBe(0);
+
     // A connection open through the relay, across a gateway restart: the same connection, nothing lost.
     expect((await sh.api(`rm -f /tmp/go /tmp/hold.log; setsid nohup sh -c '${BUN} hold db.app.hangar ${PORT}' >/tmp/hold.out 2>&1 &`)).code).toBe(0);
     await until("the held connection's first echo", async () => (await sh.api("cat /tmp/hold.log 2>/dev/null")).out.includes("got one"), 60_000);
@@ -271,9 +276,9 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
     const kept = (await sh.web("/opt/hangar/bin/hangar identity token")).out.trim();
     // (Kept since boot, before web joined app: its `networks` catch up at the next refresh, within 5 minutes.)
     const claims = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
-    expect(claims(kept)).toMatchObject({ aud: "hangar", sub: "env:alice/web", env_id: web.envId, owner: "alice" });
+    expect(claims(kept)).toMatchObject({ aud: "hangar", sub: `env:alice/web/${web.envId}`, env_id: web.envId, owner: "alice" });
     const token = (await sh.web("/opt/hangar/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();
-    expect(claims(token)).toMatchObject({ aud: "sts.amazonaws.com", sub: "env:alice/web", networks: ["app"] });
+    expect(claims(token)).toMatchObject({ aud: "sts.amazonaws.com", sub: `env:alice/web/${web.envId}`, networks: ["app"] });
     expect(claims(token)).not.toHaveProperty("provider");
     const issuer = "hangar.test";
     const sts = await startFakeSts({
@@ -289,7 +294,7 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
                 Effect: "Allow",
                 Principal: { Federated: `arn:aws:iam::123456789012:oidc-provider/${issuer}` },
                 Action: "sts:AssumeRoleWithWebIdentity",
-                Condition: { StringEquals: { [`${issuer}:aud`]: "sts.amazonaws.com", [`${issuer}:sub`]: "env:alice/web" } },
+                Condition: { StringEquals: { [`${issuer}:aud`]: "sts.amazonaws.com", [`${issuer}:sub`]: `env:alice/web/${web.envId}` } },
               },
             ],
           },

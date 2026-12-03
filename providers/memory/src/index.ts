@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { CONTROL_RUNTIME, HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type DiskMethod, type DiskSource, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
-import { placementFor } from "@hangar/core";
+import { parseSize, placementFor } from "@hangar/core";
 import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
 
 interface Record_ {
@@ -15,6 +15,8 @@ interface Record_ {
   /** The disk it was made from (`create` with a `source`), and the disk snapshot restored onto it last. */
   source?: DiskSource;
   restored?: string;
+  /** What a program in it would see (`inside`): no machine, so what the spec it was created with gives. */
+  inside?: Inside;
 }
 
 interface ZoneRecord {
@@ -83,6 +85,20 @@ export interface MemoryTestHooks {
   revoke(capability: string, reason: string | undefined): void;
   /** The disk an environment was made from, and the disk snapshot last restored onto it. */
   diskOf(envId: string): { source?: DiskSource; restored?: string };
+  /**
+   * What a program in the environment would see of the contract (next.md section 19), as a provider that runs
+   * one honours it: the spec's user, workspace, size and variables, and the contract's own. The cross-provider
+   * suite's `inside` probe for a memory provider.
+   */
+  inside(envId: string): Promise<Inside>;
+}
+
+interface Inside {
+  user: string;
+  workspace: string;
+  cpus?: number;
+  memoryBytes?: number;
+  env: Record<string, string>;
 }
 
 export function memoryProvider(options: MemoryProviderOptions = {}): Provider & MemoryTestHooks {
@@ -305,6 +321,13 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
         target: "ready",
         status: { envId, owner, state: "pending", createdAt: at, lastActiveAt: at, specHash, labels, runtimes, placement: placementFor(spec, capabilities()) },
         ...(source ? { source } : {}),
+        inside: {
+          user: spec.remoteUser ?? "root",
+          workspace: spec.workspaceFolder ?? "/workspace",
+          ...(spec.hostRequirements?.cpus !== undefined ? { cpus: spec.hostRequirements.cpus } : {}),
+          ...(spec.hostRequirements?.memory !== undefined ? { memoryBytes: parseSize(spec.hostRequirements.memory) } : {}),
+          env: { ...Object.fromEntries(Object.entries(spec.containerEnv ?? {}).map(([k, v]) => [k, String(v)])), HANGAR_ENV_ID: envId, HANGAR_OWNER: owner },
+        },
       };
       save(store);
       return { envId, state: "pending" };
@@ -391,5 +414,10 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     const record = load().envs[envId];
     return { ...(record?.source ? { source: record.source } : {}), ...(record?.restored ? { restored: record.restored } : {}) };
   };
-  return Object.assign(provider, { setLastActiveAt, crash, revoke, diskOf });
+  const inside: MemoryTestHooks["inside"] = async (envId) => {
+    const record = get(load(), envId);
+    if (!record.inside) throw new HangarError("not_found", `${envId} was made before the memory provider kept what it would see`);
+    return record.inside;
+  };
+  return Object.assign(provider, { setLastActiveAt, crash, revoke, diskOf, inside });
 }

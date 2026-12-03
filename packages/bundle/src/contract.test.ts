@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { resolveSpec } from "@hangar/core";
-import { inProcessClient, runContractConformance } from "@hangar/provider-kit";
+import { inProcessClient, insideByExec, runContractConformance, runCrossProviderConformance } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
 import { silentLogger } from "@hangar/telemetry";
 import { buildBundle } from "./build.ts";
@@ -42,4 +42,23 @@ describe.skipIf(!dockerOk)("docker provider and the environment contract, from i
     expect(results.filter((r) => !r.ok)).toEqual([]);
     expect(results.map((r) => r.name)).toContain("inside, the user, paths and variables are the contract's, in hooks, login shells and runtimes");
   }, 300_000);
+
+  it("is the same environment on two providers, and after a move from one to the other (review S10)", async () => {
+    const provider = (side: string) => dockerProvider({ bundleDir: join(bundleOut, "opt", "hangar"), namePrefix: `${prefix}-${side}` }, { logger: silentLogger });
+    const { spec } = resolveSpec({
+      defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev", containerEnv: { APP_MODE: "test" }, hostRequirements: { cpus: 1, memory: "512mb" } },
+    });
+    const exec = (side: string) => async (envId: string, argv: string[]) => {
+      const r = spawnSync("docker", ["exec", `${prefix}-${side}-${envId}`, ...argv], { encoding: "utf8" });
+      return { code: r.status ?? 1, stdout: r.stdout };
+    };
+    const results = await runCrossProviderConformance(inProcessClient(provider("a")), inProcessClient(provider("b")), {
+      spec,
+      inside: { a: insideByExec(exec("a")), b: insideByExec(exec("b")) },
+      timeoutMs: 120_000,
+      log: (line) => process.stdout.write(`  ${line}\n`),
+    });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+    expect(results.map((r) => r.name)).toContain("inside, each is the environment the spec asks for: user, workspace, size and variables, the same on both");
+  }, 400_000);
 });
