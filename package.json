@@ -13,7 +13,7 @@
   ],
   "scripts": {
     "test": "bun run test:unit && bun run test:web && bun run test:e2e",
-    "test:unit": "bun test --parallel --timeout 20000 ./packages ./providers ./apps/broker ./apps/cli",
+    "test:unit": "bun test --parallel --timeout 20000 ./packages ./providers ./apps/broker ./apps/cli ./sdks",
     "test:web": "cd apps/web && bun test --parallel",
     "test:e2e": "bun test --timeout 20000 ./test",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json",

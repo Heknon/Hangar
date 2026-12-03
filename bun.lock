@@ -130,6 +130,10 @@
         "@hangar/telemetry": "workspace:*",
       },
     },
+    "packages/sdk": {
+      "name": "@hangar/sdk",
+      "version": "0.1.0",
+    },
     "packages/telemetry": {
       "name": "@hangar/telemetry",
       "version": "0.1.0",
@@ -284,6 +288,8 @@
     "@hangar/provider-memory": ["@hangar/provider-memory@workspace:providers/memory"],
 
     "@hangar/provider-ssh": ["@hangar/provider-ssh@workspace:providers/ssh"],
+
+    "@hangar/sdk": ["@hangar/sdk@workspace:packages/sdk"],
 
     "@hangar/telemetry": ["@hangar/telemetry@workspace:packages/telemetry"],
 
