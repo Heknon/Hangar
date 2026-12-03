@@ -145,7 +145,9 @@ export class Orgs {
 
   /** The org and the caller's role in it, at least `needed`; anyone outside it gets not found, whatever the slug. */
   async #member(user: Principal, slug: string, needed: OrgRole = "member") {
-    const org = await this.#store.orgBySlug(slug);
+    const found = await this.#store.orgBySlug(slug);
+    // A deleted org's tombstone is no org: it only keeps its slug from being taken.
+    const org = found && !found.deleted ? found : undefined;
     const role = org && (user.admin ? "owner" : (await this.#store.membershipsOf(user.id)).get(slug));
     if (!org || !role) throw new HangarError("not_found", `no org ${slug}`);
     if (RANK[role] < RANK[needed]) throw new HangarError("forbidden", `that needs the ${needed} role in ${slug}, and you are ${role === "member" ? "a member" : `an ${role}`}`);

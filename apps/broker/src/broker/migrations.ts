@@ -457,6 +457,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   ],
   // 30: whether an invite that resets an existing account's password keeps its API tokens (by default it does not).
   [`alter table invites add column keep_tokens boolean not null default false`],
+  // 31: a deleted org stays as a tombstone (its slug taken, its members gone) while anything is kept under
+  // org:<slug> (deleted environments, snapshots, audit entries), so nobody else becomes their owner.
+  [`alter table orgs add column deleted_at timestamptz`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

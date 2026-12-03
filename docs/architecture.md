@@ -1042,7 +1042,10 @@ who made one while they are a member; other members have only what is shared wit
 what they made in the org is paused at once (a pause that fails is retried by the job a minute later, then
 twice as long each time up to an hour), archived after `orgs.offboarding.archiveAfter` (7 days) and
 deleted after `deleteAfter` (30 days) by the `offboarding` job, unless an admin takes it over first, or
-they are added back (then it is theirs again, still paused).
+they are added back (then it is theirs again, still paused). Deleting an org (its owners, once it owns no
+live environment) removes its members, shares, retention choice and gateways, and leaves a tombstone: its
+slug stays taken while anything is kept under `org:<slug>` (deleted environments, snapshots, audit
+entries), so nobody else becomes their owner by taking the slug; the retention job frees it after.
 
 ## Forge credentials
 

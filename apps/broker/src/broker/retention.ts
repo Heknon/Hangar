@@ -88,6 +88,9 @@ export class Retention {
   /** Forgets, per owner, deleted environments and audit entries past what that owner keeps. */
   async prune(): Promise<{ environments: number; audit: number }> {
     const now = new Date(this.#now()).toISOString();
-    return { environments: await this.#store.pruneDeleted(now, this.rule("deletedDays")), audit: await this.#store.pruneAudit(now, this.rule("auditDays")) };
+    const pruned = { environments: await this.#store.pruneDeleted(now, this.rule("deletedDays")), audit: await this.#store.pruneAudit(now, this.rule("auditDays")) };
+    // A deleted org's slug comes free once nothing is kept under it.
+    await this.#store.purgeOrgTombstones();
+    return pruned;
   }
 }

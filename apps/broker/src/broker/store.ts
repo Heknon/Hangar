@@ -1242,23 +1242,45 @@ export class Store {
     return rows.length > 0;
   }
 
-  async orgBySlug(slug: string): Promise<{ id: string; slug: string; name: string; createdAt: string } | undefined> {
+  /** The org with `slug`, or its tombstone (`deleted`: its slug still taken, nothing else of it there). */
+  async orgBySlug(slug: string): Promise<{ id: string; slug: string; name: string; createdAt: string; deleted: boolean } | undefined> {
     const raw = await this.#one("select * from orgs where slug = $1", [slug]);
-    return raw && { id: String(raw.id), slug: String(raw.slug), name: String(raw.name), createdAt: iso(raw.created_at) };
+    return raw && { id: String(raw.id), slug: String(raw.slug), name: String(raw.name), createdAt: iso(raw.created_at), deleted: raw.deleted_at !== null && raw.deleted_at !== undefined };
   }
 
   async renameOrg(id: string, name: string): Promise<void> {
     await this.db.query("update orgs set name = $2 where id = $1", [id, name]);
   }
 
-  /** Deletes the org, its shares with others, and every share on its environments (deleted ones, which can come back). */
+  /**
+   * Deletes the org: its members, its shares with others, every share on its environments (deleted ones,
+   * which can come back), its retention choice and its gateways (detached from what they served). The row
+   * stays as a tombstone, its slug taken, until `purgeOrgTombstones` finds nothing kept under it.
+   */
   async deleteOrg(id: string): Promise<void> {
     await this.db.transaction(async (tx) => {
-      const raw = (await tx.query("delete from orgs where id = $1 returning slug", [id])).rows[0];
+      const raw = (await tx.query("update orgs set deleted_at = now() where id = $1 and deleted_at is null returning slug", [id])).rows[0];
       if (!raw) return;
+      const owner = `org:${String(raw.slug)}`;
+      await tx.query("delete from org_members where org_id = $1", [id]);
       await tx.query("delete from shares where kind = 'org' and subject = $1", [String(raw.slug)]);
-      await tx.query("delete from shares s using environments e where s.env_id = e.env_id and e.owner = $1", [`org:${String(raw.slug)}`]);
+      await tx.query("delete from shares s using environments e where s.env_id = e.env_id and e.owner = $1", [owner]);
+      await tx.query("delete from retention where owner = $1", [owner]);
+      await tx.query("update providers set settings = settings - 'gateway', updated_at = now() where settings->>'gateway' in (select id from gateways where owner = $1)", [owner]);
+      await tx.query("delete from gateways where owner = $1", [owner]);
     });
+  }
+
+  /** Forgets deleted orgs nothing is kept under any more (environments, snapshots, audit entries), freeing their slugs. */
+  async purgeOrgTombstones(): Promise<number> {
+    const { rows } = await this.db.query(
+      `delete from orgs o where o.deleted_at is not null
+         and not exists (select 1 from environments e where e.owner = 'org:' || o.slug)
+         and not exists (select 1 from snapshots s where s.owner = 'org:' || o.slug)
+         and not exists (select 1 from audit_entries a where a.owner = 'org:' || o.slug)
+       returning slug`,
+    );
+    return rows.length;
   }
 
   /** The orgs `user` is in, with their role in each. */

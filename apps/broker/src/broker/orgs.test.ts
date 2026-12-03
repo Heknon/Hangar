@@ -181,6 +181,31 @@ describe("orgs", () => {
   });
 });
 
+describe("a deleted org", () => {
+  it("keeps its slug from anyone else while anything of it is kept, and forgets its retention (E4)", async () => {
+    const t = await setup();
+    await acme(t);
+    const app = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "app", org: "acme" })).body;
+    expect((await t.alice("DELETE", env(app.envId))).status).toBe(200);
+    await t.carol("PUT", "/v1/orgs/acme/retention", { deletedDays: 3 });
+    expect((await t.carol("DELETE", "/v1/orgs/acme")).status).toBe(200);
+    expect(await t.broker.store.getRetention("org:acme")).toBeUndefined();
+    // Gone for its members; its deleted environment, and its audit, are still kept under org:acme.
+    expect((await t.carol("GET", "/v1/orgs/acme")).status).toBe(404);
+    expect((await t.alice<Me>("GET", "/v1/me")).body.orgs).toBeUndefined();
+    // Nobody takes the slug meanwhile, and with it the deleted environment.
+    const taken = await t.dave("POST", "/v1/orgs", { slug: "acme", name: "Mine now" });
+    expect([taken.status, taken.body.error?.code]).toEqual([409, "conflict"]);
+    expect((await t.dave("POST", env(app.envId, ":recreate"))).status).toBe(404);
+    expect((await t.dave("GET", "/v1/environments/acme%2Fapp")).status).toBe(404);
+    // Once nothing of it is kept, the slug is free again.
+    t.clock.now += 401 * 86_400_000;
+    await t.broker.prune();
+    expect((await t.dave("POST", "/v1/orgs", { slug: "acme", name: "Mine now" })).status).toBe(201);
+    expect((await t.dave("POST", env(app.envId, ":recreate"))).status).toBe(404);
+  });
+});
+
 describe("leaving an org", () => {
   it("ends the leaver's own shares on the org's environments, and an org's deletion ends every share on them", async () => {
     for (const options of [{}, { mode: "cloud" as const }]) {
