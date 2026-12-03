@@ -1277,8 +1277,9 @@ Found in review, not blocking, each owned by the phase named:
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
   `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
 - CLI (from 2c), not built yet, each with its phase: the hourly rate in `new` and `pause` (7); `provider add`
-  (6a); `move` (4b), `network`, `cost`, `storage`, `budget`, `webhook`, `identity token`. (`fork`,
-  `snapshot save|restore|delete` and `delete --keep-snapshots` came with phase 3.) `hangar init` asks only for
+  (6a); `cost`, `storage`, `budget`, `webhook`. (`fork`, `snapshot save|restore|delete` and
+  `delete --keep-snapshots` came with phase 3; `move`, `network`, `fork --provider`, and inside an environment
+  `network hosts` and `identity token`, with phase 4b.) `hangar init` asks only for
   the image and the user.
   `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console
   keep it. `list --everyone` (admins) is not in section 2.
@@ -1316,6 +1317,26 @@ Found in review, not blocking, each owned by the phase named:
   - A private preview tunnel's access is not rechecked while it is open (the 12 h cap ends it).
   - The control e2e runs without a `hostSuffix`.
   - The `linkChannels` cap (16) is per gateway process, not per deployment.
+
+- Phase 4b, as built (docs/architecture.md, "Environment networks", "Workload identity", "Move and cross-provider
+  fork"), where it differs from section 19:
+  - The peer channel is Noise_KK_25519_AESGCM_SHA256, not ChaChaPoly: WebCrypto has AES-GCM, and the bundle adds
+    no dependency for it.
+  - The identity token file is `/run/hangar/identity/token` (`HANGAR_IDENTITY_TOKEN_FILE`), not
+    `$HANGAR_HOME/identity/token` (`$HANGAR_HOME` is the read-only bundle), and is for the audience `hangar`,
+    refreshed every 5 minutes; other audiences come from the broker each time.
+  - `HANGAR_PEERS` is always set (the file is always written), whether or not `/etc/hosts` is too.
+  - A move to another region of the same provider is refused with a pointer at `hangar fork --region`: one
+    provider cannot hold one envId twice while the target starts.
+  - A move onto ssh from another provider is refused (`unsupported`): ssh envIds name their host. Fork there.
+  - Taking a member out cuts its relayed connections at the gateways at once; a direct session already open between
+    two private addresses lasts until it closes (new ones are refused, since the peer is no longer in the directory).
+  - ssh names no private network, so ssh members always relay. Docker and Kubernetes name one only when configured
+    (`directNetwork`), since only the operator knows which providers share one.
+  - Relayed bytes are not yet counted toward the owner's proxy quota (billing.md); the pairs' paths and latency are
+    shown.
+  - Not built: publishing the JWKS to a bucket or Vault for issuers behind a firewall, and `/docs` trust policies
+    for each cloud (phase 9). Org networks are not yet a Team-only feature in cloud mode.
 
 ## Open questions
 
