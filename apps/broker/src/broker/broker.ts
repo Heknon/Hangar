@@ -2012,11 +2012,14 @@ export class Broker {
   /**
    * A disk restore failed after it stopped the environment. Its disk unchanged, it starts again on it; if that
    * fails too, or the disk was already replaced, it is recorded as paused, as it is, and the error says how
-   * to start it, rather than it being left stopped while the broker thinks it runs.
+   * to start it, rather than it being left stopped while the broker thinks it runs. One that was paused before
+   * and kept its disk stays paused.
    */
   async #afterFailedDiskRestore(row: EnvRow, client: ProviderClient, restored: boolean, error: unknown): Promise<HangarError> {
     const failed = HangarError.wrap(error);
     const disk = restored ? "the restored disk" : "the disk it had";
+    // One that was paused before the restore stays paused, as it was, on the disk it had.
+    if (!restored && row.state === "paused") return new HangarError(failed.code, `${failed.message}; ${row.name} is still paused on ${disk}`, { retryable: failed.retryable });
     if (!restored) {
       const started = await this.#startAgain(row, client).then(
         () => true,

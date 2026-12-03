@@ -773,7 +773,8 @@ registers them (and the `snapshot` field of restore and fork) before anything ca
 **Restore.** `POST /v1/environments/{id}:restore` `{snapshot}` (a name or an id). A light restore deletes the
 environment on its provider and creates it again under the same envId with `restoreFrom`: a fresh disk, the
 workspace, uncommitted work and state paths as they were. A disk restore pauses, calls `snapshotRestore`,
-and resumes. If `snapshotRestore` fails, the disk is as it was and the environment starts again on it; if
+and resumes. If `snapshotRestore` fails, the disk is as it was and the environment starts again on it (one
+paused before the restore stays paused); if
 that start fails too, or the start after a restore does, it is recorded paused as it is, and the error says
 so and to `hangar resume` it. An archived environment has no disk to restore onto, so the answer points at fork.
 

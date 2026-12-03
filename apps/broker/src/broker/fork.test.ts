@@ -418,6 +418,12 @@ describe("named snapshots", () => {
     expect([stopped.status, stopped.body.error?.message]).toEqual([503, "the volume snapshot is not ready; app is stopped on the disk it had: hangar resume app starts it"]);
     const after = (await t.alice<Environment>("GET", "/v1/environments/app")).body;
     expect([after.state, after.pause?.level]).toEqual(["paused", "stop"]);
+    // Paused before the restore, and the restore fails with failResume off: it stays paused, not started.
+    hooks.failResume = false;
+    const paused = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "d" });
+    expect([paused.status, paused.body.error?.message]).toEqual([503, "the volume snapshot is not ready; app is still paused on the disk it had"]);
+    expect(t.verbs().at(-1)).not.toBe("resume");
+    expect((await t.alice<Environment>("GET", "/v1/environments/app")).body.state).toBe("paused");
     Object.assign(hooks, { failRestore: false, failResume: false });
     expect((await t.alice<Environment>("POST", "/v1/environments/app:resume", {})).status).toBe(202);
     expect((await t.alice<Environment>("GET", "/v1/environments/app")).body.state).toBe("ready");
