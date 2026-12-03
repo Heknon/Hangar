@@ -13,7 +13,7 @@ import { forgetSecrets, pseudonym, setTelemetryKey } from "@hangar/telemetry";
 import { capturingLogger, LEAK_PERSONAL, LEAK_SECRETS, leakReport, memoryTracing, otlpCollector, type MemoryTracing } from "@hangar/telemetry/testing";
 import type { KubeObject } from "@hangar/provider-kubernetes";
 import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
-import type { Db } from "./broker/db.ts";
+import type { Db, Queryable } from "./broker/db.ts";
 import { loadEncryptionKey, secretBox } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
@@ -228,20 +228,22 @@ let skew = 0;
 
 /** A database whose error for one credential repeats the row's values, as Postgres's details do. */
 function leakyDb(db: Db): Db {
-  return {
-    ...db,
-    query: (text, params) =>
-      (/insert into credentials/.test(text) && params?.includes(environmentName)) ||
-      // A rename, and looking up someone else's owner/name, fail the same way: the error repeats the new name, the owner and the name apart.
-      (/update environments set former_names/.test(text) && params?.includes(NAMES.renameDb)) ||
-      (/where owner = \$1 and name = \$2/.test(text) && (params?.includes(NAMES.otherName) || params?.includes(NAMES.shortPath))) ||
-      // A named snapshot whose insert fails, the error repeating the row (its name).
-      (/insert into snapshots/.test(text) && params?.includes(NAMES.snapshotName)) ||
-      // Looking one up by the name a restore or a fork gave fails the same way.
-      (/from snapshots where env_id = \$1 and \(id = \$2 or name = \$2\)/.test(text) && params?.includes(NAMES.snapshotRef))
-        ? Promise.reject(new Error(`could not store ${params!.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
-        : db.query(text, params),
-  };
+  // Inside a transaction too: a named snapshot goes in under its owner's quota lock.
+  return { ...db, query: leaky(db), transaction: (fn) => db.transaction((tx) => fn({ query: leaky(tx) })) };
+}
+
+function leaky(db: Queryable): Queryable["query"] {
+  return (text, params) =>
+    (/insert into credentials/.test(text) && params?.includes(environmentName)) ||
+    // A rename, and looking up someone else's owner/name, fail the same way: the error repeats the new name, the owner and the name apart.
+    (/update environments set former_names/.test(text) && params?.includes(NAMES.renameDb)) ||
+    (/where owner = \$1 and name = \$2/.test(text) && (params?.includes(NAMES.otherName) || params?.includes(NAMES.shortPath))) ||
+    // A named snapshot whose insert fails, the error repeating the row (its name).
+    (/insert into snapshots/.test(text) && params?.includes(NAMES.snapshotName)) ||
+    // Looking one up by the name a restore or a fork gave fails the same way.
+    (/from snapshots where env_id = \$1 and \(id = \$2 or name = \$2\)/.test(text) && params?.includes(NAMES.snapshotRef))
+      ? Promise.reject(new Error(`could not store ${params!.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
+      : db.query(text, params);
 }
 
 function start(db: Db) {
