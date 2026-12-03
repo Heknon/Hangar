@@ -541,7 +541,7 @@ export class Accounts {
       if (this.#staticUsers.has(request.user) || (await this.#store.orgBySlug(request.user))) throw new HangarError("conflict", `${request.user} is taken; choose another id`, { path: "user" });
       const token = newSecret("hgi_");
       const expiresAt = this.#iso(request.expiresInHours * 3_600_000);
-      await this.#store.insertInvite(sha256Hex(token), { userId: request.user, name: request.name, email: request.email, admin: request.admin, createdBy: user.id, expiresAt });
+      await this.#store.insertInvite(sha256Hex(token), { userId: request.user, name: request.name, email: request.email, admin: request.admin, createdBy: user.id, expiresAt, keepTokens: request.keepTokens });
       return { user: request.user, url: `${this.#config.publicUrl.replace(/\/$/, "")}/invite#${token}`, expiresAt };
     });
   }
@@ -567,6 +567,8 @@ export class Accounts {
       await this.#store.setPasswordHash(invite.userId, await hashPassword(request.password));
       await this.#store.insertIdentity(provider.id, invite.userId, invite.userId);
       await this.#store.deleteSessionsOf(invite.userId);
+      // An admin's reset of an existing account: its API tokens go too, unless the admin chose to keep them.
+      if (existing && !invite.keepTokens) await this.#store.deleteApiTokensOf(invite.userId);
       const user = await this.#userFor({ providerId: provider.id, source: "password", subject: invite.userId, preferredId: invite.userId, name: invite.name, email: invite.email, emailVerified: false, admin: false, linkByEmail: false });
       return this.#start(user, request.remember);
     });
@@ -589,6 +591,7 @@ export class Accounts {
       checkNewPassword(user.id, request.password);
       await this.#store.setPasswordHash(user.id, await hashPassword(request.password));
       await this.#store.deleteSessionsOf(user.id, currentSession ? sha256Hex(currentSession) : undefined);
+      if (request.revokeTokens) await this.#store.deleteApiTokensOf(user.id);
     });
   }
 

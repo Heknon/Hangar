@@ -49,6 +49,8 @@ export const CreateInviteRequest = z.object({
   admin: z.boolean().default(false),
   /** Hours the link stays valid. */
   expiresInHours: z.number().int().min(1).max(24 * 14).default(72),
+  /** For an existing account (a password reset): keep its API tokens. By default a reset revokes them. */
+  keepTokens: z.boolean().default(false),
 });
 export type CreateInviteRequest = z.input<typeof CreateInviteRequest>;
 export const Invite = z.object({ user: z.string(), url: z.string(), expiresAt: z.string() });
@@ -59,7 +61,12 @@ export const AcceptInviteRequest = z.object({ token: z.string().min(1), password
 export type AcceptInviteRequest = z.input<typeof AcceptInviteRequest>;
 
 /** PUT /v1/me/password: local accounts only. */
-export const ChangePasswordRequest = z.object({ current: z.string().min(1), password: z.string().min(12).max(1024) });
+export const ChangePasswordRequest = z.object({
+  current: z.string().min(1),
+  password: z.string().min(12).max(1024),
+  /** Also revoke every API token of the account (one may have leaked with the old password). */
+  revokeTokens: z.boolean().default(false),
+});
 
 /** The role a share gives, from least to most. */
 export const ShareRole = z.enum(["viewer", "user", "admin"]);

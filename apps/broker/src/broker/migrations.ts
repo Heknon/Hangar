@@ -455,6 +455,8 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table users add column email_verified boolean not null default false`,
     `update users set email_verified = true where email is not null and source in ('ldap', 'password', 'static')`,
   ],
+  // 30: whether an invite that resets an existing account's password keeps its API tokens (by default it does not).
+  [`alter table invites add column keep_tokens boolean not null default false`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

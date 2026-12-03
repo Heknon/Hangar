@@ -342,3 +342,38 @@ describe("changing a password", () => {
     expect(await change("correct horse battery")).toBe(429);
   });
 });
+
+describe("a new password and API tokens", () => {
+  it("revokes the account's API tokens when asked on a change, and by default on an admin's reset", async () => {
+    const t = await setup({ password: true });
+    const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "erin" });
+    const accepted = await fetch(`${t.url}/v1/auth/invites:accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: new URL(invite.body.url).hash.slice(1), password: "correct horse battery" }) });
+    const session = cookieOf(accepted, SESSION)!.value;
+    const { csrf } = (await accepted.json()) as ConsoleSession;
+    const asErin = withCookie(t, session, csrf);
+    const mint = async (name: string) => ((await (await asErin("POST", "/v1/me/tokens", { name })).json()) as { token: string }).token;
+    const works = async (token: string) => (await t.as(token)("GET", "/v1/me")).status === 200;
+
+    // A change keeps them unless asked.
+    const kept = await mint("kept");
+    expect((await asErin("PUT", "/v1/me/password", { current: "correct horse battery", password: "a second long password" })).status).toBe(200);
+    expect(await works(kept)).toBe(true);
+    expect((await asErin("PUT", "/v1/me/password", { current: "a second long password", password: "a third long password", revokeTokens: true })).status).toBe(200);
+    expect(await works(kept)).toBe(false);
+
+    // An admin's reset (an invite for an existing account) revokes them unless the admin says to keep them.
+    const before = await mint("before-reset");
+    const reset = async (body: Record<string, unknown>) => {
+      const again = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "erin", ...body });
+      expect(again.status).toBe(201);
+      const done = await fetch(`${t.url}/v1/auth/invites:accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: new URL(again.body.url).hash.slice(1), password: "a reset long password" }) });
+      expect(done.status).toBe(200);
+      return { session: cookieOf(done, SESSION)!.value, csrf: ((await done.json()) as ConsoleSession).csrf };
+    };
+    const after = await reset({});
+    expect(await works(before)).toBe(false);
+    const survivor = ((await (await withCookie(t, after.session, after.csrf)("POST", "/v1/me/tokens", { name: "survivor" })).json()) as { token: string }).token;
+    await reset({ keepTokens: true });
+    expect(await works(survivor)).toBe(true);
+  });
+});

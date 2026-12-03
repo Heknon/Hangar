@@ -281,6 +281,7 @@ function Password() {
   const id = useId();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
+  const [revokeTokens, setRevokeTokens] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError>();
   const toast = useToast();
@@ -289,10 +290,11 @@ function Password() {
     setBusy(true);
     setError(undefined);
     try {
-      await api.changePassword(current, next);
+      await api.changePassword(current, next, revokeTokens);
       setCurrent("");
       setNext("");
-      toast.ok("Password changed. Your other sessions were signed out.");
+      toast.ok(revokeTokens ? "Password changed. Your other sessions were signed out and your API tokens revoked." : "Password changed. Your other sessions were signed out.");
+      setRevokeTokens(false);
     } catch (cause) {
       if (isApiError(cause)) setError(cause);
     } finally {
@@ -316,6 +318,7 @@ function Password() {
         <Field label="New password" htmlFor={`${id}-n`} hint="At least 12 characters." error={error && error.code !== "unauthorized" ? error.message : undefined}>
           <TextInput id={`${id}-n`} type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} invalid={!!error && error.code !== "unauthorized"} />
         </Field>
+        <Checkbox label="Also revoke my API tokens" hint="If the old password may have leaked, a token made with it may have too. Scripts and CI using them stop working." checked={revokeTokens} onChange={setRevokeTokens} />
         <div>
           <Button type="submit" busy={busy} disabled={!current || next.length < 12}>
             Change password

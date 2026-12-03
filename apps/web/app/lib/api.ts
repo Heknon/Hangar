@@ -224,7 +224,7 @@ export function createClient(options: ClientOptions = {}) {
     acceptInvite: (token: string, password: string, remember = false) =>
       call("POST", "/v1/auth/invites:accept", { body: { token, password, remember }, schema: ConsoleSession, anonymous: true }),
     invite: (request: CreateInviteRequest) => call("POST", "/v1/auth/invites", { body: request, schema: Invite }),
-    changePassword: (current: string, password: string) => call("PUT", "/v1/me/password", { body: { current, password } }),
+    changePassword: (current: string, password: string, revokeTokens = false) => call("PUT", "/v1/me/password", { body: { current, password, revokeTokens } }),
     me: () => call("GET", "/v1/me", { schema: Me }),
     hello: (runtimes: string[] = []) =>
       call("POST", "/v1/hello", {

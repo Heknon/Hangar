@@ -214,6 +214,8 @@ export interface InviteRow {
   admin: boolean;
   createdBy: string;
   expiresAt: string;
+  /** A reset of an existing account keeps its API tokens. */
+  keepTokens?: boolean;
 }
 
 export interface OidcFlowRow {
@@ -1094,8 +1096,8 @@ export class Store {
   }
 
   async insertInvite(tokenHash: string, invite: InviteRow): Promise<void> {
-    await this.db.query("insert into invites (token_hash, user_id, name, email, admin, created_by, expires_at) values ($1, $2, $3, $4, $5, $6, $7)", [
-      tokenHash, invite.userId, invite.name ?? null, invite.email ?? null, invite.admin, invite.createdBy, invite.expiresAt,
+    await this.db.query("insert into invites (token_hash, user_id, name, email, admin, created_by, expires_at, keep_tokens) values ($1, $2, $3, $4, $5, $6, $7, $8)", [
+      tokenHash, invite.userId, invite.name ?? null, invite.email ?? null, invite.admin, invite.createdBy, invite.expiresAt, invite.keepTokens ?? false,
     ]);
   }
 
@@ -1109,7 +1111,7 @@ export class Store {
   async takeInvite(tokenHash: string, now: string): Promise<InviteRow | undefined> {
     const raw = await this.#one("delete from invites where token_hash = $1 returning *", [tokenHash]);
     if (!raw || iso(raw.expires_at) <= now) return undefined;
-    return { userId: String(raw.user_id), name: str(raw.name), email: str(raw.email), admin: raw.admin === true, createdBy: String(raw.created_by), expiresAt: iso(raw.expires_at) };
+    return { userId: String(raw.user_id), name: str(raw.name), email: str(raw.email), admin: raw.admin === true, createdBy: String(raw.created_by), expiresAt: iso(raw.expires_at), keepTokens: raw.keep_tokens === true };
   }
 
   async insertOidcFlow(stateHash: string, flow: OidcFlowRow): Promise<void> {
@@ -1164,6 +1166,11 @@ export class Store {
 
   async listApiTokens(userId: string): Promise<ApiTokenRow[]> {
     return (await this.db.query("select * from api_tokens where user_id = $1 order by created_at, id", [userId])).rows.map(tokenFrom);
+  }
+
+  /** Revokes every API token of the user; how many there were. */
+  async deleteApiTokensOf(userId: string): Promise<number> {
+    return (await this.db.query("delete from api_tokens where user_id = $1 returning id", [userId])).rows.length;
   }
 
   async deleteApiToken(userId: string, id: string): Promise<boolean> {
