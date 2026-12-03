@@ -1516,6 +1516,34 @@ means the caller's own or a public one. User templates reach the resolver as `au
 never collide with names the operator keys warm pools on. Environments store the resolved spec, so
 editing, unpublishing or deleting a template never changes existing environments.
 
+## Plans and billing (cloud mode)
+
+Design and decisions: [design/billing.md](design/billing.md). The broker asks one interface,
+`Entitlements` (`check(subject, feature)` and `limit(subject, quota)`, in `broker/entitlements.ts`),
+before a gated action: sharing through an org and zone requests and approvals so far. A denial is
+`plan_required` (HTTP 402).
+
+- **Self-hosted** (the default) binds `allowAll`: every feature allowed, every limit `Infinity`, no
+  database read, no network. `broker.ts` reaches `billing/` through one dynamic import taken only when
+  `mode` is `cloud`; `offline.test.ts` checks that statically and runs a self-hosted broker with every
+  way out blocked.
+- **Cloud** loads `billing/index.ts`: the plan entitlements (status per org from `subscriptions`, the
+  notice date from `billing_switches`, Enterprise orgs from config), the billing routes, the
+  `billing-sync` job (debounced, prorated seat changes and the reconcile) and, with
+  `payments.provider: paddle`, the Paddle webhook route.
+- **Payment providers** implement `PaymentProvider` (`billing/provider.ts`): checkout and portal URLs,
+  seats, invoices, webhook verification into provider-neutral events, and `listChangedSince` for the
+  reconcile. `billing/paddle.ts` is Paddle Billing v2 over the SSRF-guarded HTTP client;
+  `billing/paddle-fake.ts` is a fake of its API (signed webhooks, failures on demand) that the tests,
+  the leak test and `dev-real` (`HANGAR_DEV_BILLING=beta|notice|paddle`) use. The sandbox e2e runs
+  only with `HANGAR_PADDLE_SANDBOX_*` set.
+- **Webhooks** (`POST /v1/billing/paddle`) carry no session: the HMAC, compared in constant time
+  within a timestamp tolerance, is the only check. Each event is recorded by id and applied in one
+  transaction, in `occurred_at` order per subscription.
+- **The console** shows Billing (`/orgs/{slug}/billing`) to owners and admins when
+  `/.well-known/hangar` says `cloud`; checkout and the portal are Paddle's hosted pages, so no card
+  data or payment script reaches Hangar.
+
 ## Observability
 
 Every process (services `hangar-broker`, `hangar-gateway`, `hangar-provider-<name>` and `hangar-bundle`,

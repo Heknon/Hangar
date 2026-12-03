@@ -1,6 +1,7 @@
 # Design: plans, entitlements and billing
 
-Status: draft. Part of [next.md](next.md), phase 8.
+Status: built in phase 8 (see "As built" at the end for what differs from the draft below). Part of
+[next.md](next.md), phase 8.
 
 ## Principles
 
@@ -196,8 +197,9 @@ Common to every provider:
 
 ## Console
 
-- **Billing and plan** page, shown only in `cloud` mode to org owners and admins: plan, seats, next
-  invoice, a checkout or manage button, proxy usage against the quota, and grace status. With
+- **Billing and plan** page (`/orgs/{slug}/billing`, linked from the org page), shown only in `cloud`
+  mode to org owners and admins: plan, status, seats, the renewal date, quotas, a monthly or yearly
+  checkout with its total or a Manage billing button, and the invoices with their PDFs. With
   `payments.provider: none` it shows "Free during beta", the planned price, and usage against the
   quotas, with no button.
 - Upgrade prompts appear at the point of use, only after a `plan_required` denial, with one line and
@@ -219,6 +221,83 @@ Common to every provider:
 - **Switching on payments:** an org created during the beta keeps Team features through its notice
   period, then follows the downgrade rules without losing work.
 
+## As built (phase 8)
+
+Code: `apps/broker/src/billing/` (loaded only in `cloud` mode, by one dynamic import in `broker.ts`),
+`apps/broker/src/broker/entitlements.ts` (the interface and `allowAll`), `packages/protocol/src/billing.ts`
+(wire types) and `apps/web/app/pages/Billing.tsx`.
+
+**Config** (`billing` in broker.yaml, read in `cloud` mode only):
+
+```yaml
+billing:
+  payments:
+    provider: paddle            # none (the default): the free beta
+    paddle:
+      environment: sandbox      # or live
+      prices: { month: pri_..., year: pri_... }
+      apiKeyEnv: PADDLE_API_KEY             # the key and the webhook secret come from the environment
+      webhookSecretEnv: PADDLE_WEBHOOK_SECRET
+      toleranceSeconds: 30      # how old a webhook's signed timestamp may be
+  requireSubscriptionFrom: 2027-03-01   # optional; never earlier than noticeDays after payments were first seen
+  noticeDays: 30
+  graceDays: 7
+  plans: { team: { monthly: "5.00", yearlyPerMonth: "4.00", hostedStorageGbPerSeat: 25 }, personal: { hostedStorageGb: 1, webhookEndpoints: 2 } }
+  enterpriseOrgs: [bigco]       # custom agreements: every feature, no quota, no checkout
+  seatSyncDelaySeconds: 60
+  syncSeconds: 300
+```
+
+Decisions:
+
+- **Who is a seat:** every member of the org, once, whatever their role (owner, admin or member).
+  People an environment is shared with from outside the org are not seats. A checkout asks for
+  `max(1, members)`. Member changes are debounced by `seatSyncDelaySeconds` and applied, prorated, by
+  the `billing-sync` job, which also reconciles subscriptions in case a webhook was lost.
+- **The subject of a check is the org** (by slug). A personal user has no org, so in `cloud` mode
+  with payments enforced they have Personal: zones need Team.
+- **Status, from the org's subscription and the switch date:**
+
+  | Status | When | Team features |
+  | --- | --- | --- |
+  | `beta` | `payments.provider: none` | on, nothing to buy |
+  | `notice` | payments on, before `requiredFrom` | on, whatever the subscription says |
+  | `active` | paid, or canceled to the period end | on |
+  | `grace` | a payment failed, within `graceDays` | on |
+  | `lapsed` | grace over | read-only |
+  | `canceled` | the subscription ended | read-only |
+  | `none` | never subscribed | off |
+  | `enterprise` | listed in `enterpriseOrgs` | on, no quotas |
+
+  `requiredFrom = max(requireSubscriptionFrom, first day this deployment saw payments on + noticeDays)`.
+  The first-seen day is stored (`billing_switches`), so a restart or a config edit cannot shorten
+  the notice.
+- **Denials** are `plan_required`, HTTP 402, not retryable, with a message that names the org and
+  who can subscribe, and a link to the org's billing page.
+- **Gated in phase 8:** sharing through an org (`shared_envs`: a lapsed org's shares reach their
+  owners only) and zone requests and approvals. The other features in the table are gated by the
+  phases that build them, through the same `entitlements.check`.
+- **Routes:** `GET /v1/orgs/{id}/billing`, `POST …/billing:checkout`, `POST …/billing:portal`,
+  `GET …/billing/invoices` and `GET …/billing/invoices/{id}` (a PDF link), for the org's owners and
+  admins (API tokens need the `admin` scope); they are 404 outside `cloud` mode. `POST /v1/billing/paddle`
+  is unauthenticated but for the `Paddle-Signature` HMAC, compared in constant time, with the signed
+  timestamp within `toleranceSeconds`.
+- **Webhooks** are recorded in `billing_webhook_events` by event id and applied in the same
+  transaction, so a replay answers `{ ok: true, duplicate: true }`. Events older than the
+  subscription's last applied `occurred_at` change nothing.
+- **Org deletion** is refused while a subscription is live; the owner cancels it first.
+- **Paddle HTTP** goes through the broker's SSRF guard (`checkedRequest`). Paddle ids, names,
+  emails, addresses and amounts never reach logs, traces or metrics; the leak test covers every
+  billing path.
+- **Self-hosted** binds `allowAll` and never imports `billing/`. The offline test runs a self-hosted
+  broker configured with live Paddle settings, blocks every non-loopback socket, DNS lookup and
+  fetch, and checks that nothing tried to leave and every feature was allowed.
+
+Not built in phase 8: the owner emails (there is no mailer yet; the console and the 402s carry the
+notice), `usage_events` and the proxy quota, upgrade prompts in the console at the point of use (the
+API's 402 message carries the link), and the Stripe adapter.
+
 ## Open questions
 
-None right now.
+- During the notice period a failed payment shows as `notice`, not `grace`, because Team stays on
+  either way; the billing page could say so.
