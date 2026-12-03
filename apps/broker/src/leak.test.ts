@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request, type IncomingHttpHeaders, type Server as HttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -1017,7 +1017,8 @@ beforeAll(async () => {
     });
     local.stderr!.on("data", (chunk: Buffer) => localLines.push(...String(chunk).split("\n").filter(Boolean)));
     const localUrl = `http://127.0.0.1:${localPort}`;
-    for (let i = 0; i < 300 && !(await fetch(`${localUrl}/healthz`).then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+    // Healthy once the broker listens; the CLI's config is written after the gateway starts too, so wait for both.
+    for (let i = 0; i < 600 && !(existsSync(cliConfig) && (await fetch(`${localUrl}/healthz`).then((r) => r.ok, () => false))); i++) await new Promise((r) => setTimeout(r, 100));
     const instances = (JSON.parse(readFileSync(cliConfig, "utf8")) as { instances: Record<string, { url: string; token: string }> }).instances;
     localToken = Object.values(instances).find((entry) => entry.url === localUrl)!.token;
     const headers = { authorization: `Bearer ${localToken}`, "user-agent": userAgent, "x-forwarded-for": ipv4, "content-type": "application/json" };
