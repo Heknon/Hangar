@@ -169,6 +169,11 @@ export interface BrokerOptions {
   now?: () => number;
   /** The lifecycle lease's length (tests make it short). */
   leaseMs?: number;
+  /**
+   * How long a user's lifecycle request waits for a lease another holder has before answering a retryable
+   * conflict (default LEASE_WAIT_MS): background work on any broker holds one only briefly.
+   */
+  leaseWaitMs?: number;
   /** For `env:` secrets and the LDAP service password. */
   env?: NodeJS.ProcessEnv;
   /** Replaces the LDAP provider's directory (tests). */
@@ -313,6 +318,8 @@ const LEASE_MS = 2 * 60_000;
  * this is a dead holder's, and its lease is lost (`#withLease`).
  */
 const LEASE_DEADLINE_MS = 40 * 60_000;
+/** How long a user's lifecycle request waits for a busy lease before a retryable conflict. */
+const LEASE_WAIT_MS = 3_000;
 /** How long an archive keeps trying a delete its provider keeps failing before it keeps the disk instead. */
 const ARCHIVE_DELETE_GIVE_UP_MS = 15 * 60_000;
 
@@ -341,6 +348,7 @@ export class Broker {
   /** The lease's clock: the database's, unless a test drives the broker's clock (`now`). */
   readonly #leaseAt: (() => string) | undefined;
   readonly #leaseMs: number;
+  readonly #leaseWaitMs: number;
   readonly #env: NodeJS.ProcessEnv;
   readonly logger: Logger;
   /** Environments a list left out whose status then failed, and until when not to ask again. */
@@ -376,6 +384,7 @@ export class Broker {
     const driven = options.now;
     this.#leaseAt = driven ? () => new Date(driven()).toISOString() : undefined;
     this.#leaseMs = options.leaseMs ?? LEASE_MS;
+    this.#leaseWaitMs = options.leaseWaitMs ?? LEASE_WAIT_MS;
     this.#env = options.env ?? process.env;
     const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, store, onDrop: () => this.metrics.auditDropped.add(1), ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#audit = sinks.log;
@@ -2560,7 +2569,12 @@ export class Broker {
    */
   async #withLease<T>(envId: string, fn: (row: EnvRow) => Promise<T>, options: { background?: boolean } = {}): Promise<T | undefined> {
     const token = randomUUID();
-    const row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
+    let row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
+    // A user's request waits a moment for a short holder (the reaper's or recovery's look, on any broker).
+    for (let waited = 0, step = 100; !row && !options.background && waited < this.#leaseWaitMs; waited += step, step = Math.min(step * 2, 1_000)) {
+      await new Promise((done) => setTimeout(done, Math.min(step, this.#leaseWaitMs - waited)));
+      row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
+    }
     if (!row) {
       if (options.background) return undefined;
       throw new HangarError("conflict", `environment ${envId} is being paused, resumed, archived or restarted right now; try again in a moment`, { retryable: true });

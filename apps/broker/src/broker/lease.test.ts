@@ -147,6 +147,19 @@ describe("the lifecycle lease", () => {
     expect(t.calls("resume", env.envId)).toHaveLength(1);
   });
 
+  it("waits a moment for a short holder (another broker's reaper or recovery) before answering a conflict", async () => {
+    const t = await setup();
+    const env = await t.create();
+    // Background work on some broker looks at the environment, holding its lease for a moment.
+    expect(await t.broker.store.acquireLease(env.envId, "a-short-look", 60 * LEASE_MS, new Date(t.now()).toISOString())).toBeDefined();
+    setTimeout(() => void t.broker.store.releaseLease(env.envId, "a-short-look"), 400);
+    const started = Date.now();
+    const paused = await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
+    expect(paused.status).toBe(202);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+    expect(t.calls("pause", env.envId)).toHaveLength(1);
+  });
+
   it("makes every other lifecycle change wait while one runs, in each order", async () => {
     const t = await setup();
     const conflict = async (path: string, body = {}) => {
