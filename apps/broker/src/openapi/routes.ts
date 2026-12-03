@@ -3,10 +3,13 @@ import { z } from "zod";
 
 /**
  * What the OpenAPI document says about each route beyond its method, path and scope (which come from API_ROUTES and
- * scopes.ts): its operation id, a summary, and the protocol schemas it reads and answers. A route in API_ROUTES that
- * is missing here is still in the document, with a derived operation id and a body of any JSON object, so a route
- * added by another track appears after `bun run generate` without an edit here; its schemas are added when someone
- * documents it. Keys must be routes the router answers (openapi.test.ts).
+ * scopes.ts): its operation id, a summary, and the protocol schemas it reads and answers. Automatic, for any route in
+ * API_ROUTES, with or without an entry here: its path with parameters named after the word before each (unique within
+ * the path; spec.ts namedPath), who may call it (broker/route-auth.ts) and the scope it needs (scopes.ts). A route
+ * missing here is still in the document, tagged Other and marked `x-hangar-undocumented`, with an operation id
+ * derived from its path, its method and path as the summary, an optional body and an answer of any JSON object;
+ * openapi.test.ts lists such routes without failing. Its operation id, summary, tag and schemas are what an entry
+ * here adds. Keys must be routes the router answers (openapi.test.ts).
  */
 export interface RouteDoc {
   /** Stable: the SDKs' method names come from it. */

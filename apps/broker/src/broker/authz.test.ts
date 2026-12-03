@@ -440,7 +440,7 @@ describe("the authorization matrix", () => {
 
   it("says who may call each route as the OpenAPI document does", () => {
     const rows: Record<string, Who> = { ...Object.fromEntries(ROUTES.map((row) => [row.route, "signed-in" as const])), ...ELSEWHERE };
-    expect(Object.fromEntries(Object.keys(rows).map((route) => [route, routeAuth(route)]))).toEqual(rows);
+    for (const [route, who] of Object.entries(rows)) expect(routeAuth(route), `${route} is ${who} here but ${routeAuth(route)} in route-auth.ts, which the router and the OpenAPI document follow`).toBe(who);
   });
 
   it("answers nothing outside its routes, before asking who is calling", async () => {
@@ -469,7 +469,7 @@ describe("the authorization matrix", () => {
       const nobody = await call(method, path, undefined);
       // (Signed in, an event stream would stay open: only routes that take other credentials are asked so.)
       const asAlice = who === "public" || who === "signed-in" ? nobody : await call(method, path, STATIC.alice);
-      if (who === "public") expect(nobody.status, `${route} answers without credentials`).not.toBe(401);
+      if (who === "public") expect([401, 500], `${route} answers without credentials: ${JSON.stringify(nobody.body)}`).not.toContain(nobody.status);
       else if (who === "signed-in") expect([nobody.status, nobody.body.error?.code], route).toEqual([401, "unauthorized"]);
       // A user's own token is not what these take; the scheduler's tick is not there at all without its secret.
       else if (who === "cron") expect([401, 404], route).toContain(asAlice.status);

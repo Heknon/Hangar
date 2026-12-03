@@ -16,6 +16,7 @@ import { requiredScope, requireScope } from "./scopes.ts";
 import { orgOwner } from "./orgs.ts";
 import type { Duplex } from "node:stream";
 import { openApiDocument } from "../openapi/spec.ts";
+import { routeAuth } from "./route-auth.ts";
 
 export interface HttpOptions {
   /** How often the events stream polls the provider. */
@@ -673,6 +674,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       return void res.end();
     }
 
+    // Every route route-auth.ts does not call `signed-in` was answered above, before asking who is calling.
+    const template = routeTemplate(path);
+    const who = routeAuth(`${method} ${template}`);
+    if (who !== "signed-in") throw new HangarError("internal", `${method} ${template} is ${who} in route-auth.ts, but the router has no answer for it before sign-in`);
     // The console's session cookie stands in for a bearer token, only when there is none and only for an `hgc_`
     // console session; a console session is never taken as a bearer token (accounts.ts, CONSOLE_SESSION_PREFIX).
     const fromCookie = req.headers.authorization ? undefined : cookie(req, sessionCookieName(broker.config.publicUrl));
@@ -687,7 +692,6 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       broker.accounts.checkCsrf(cookieSession, typeof header === "string" ? header : undefined);
     }
     // An API token does only what its scopes allow, here, before any route runs: a route nobody listed needs `admin`.
-    const template = routeTemplate(path);
     requireScope(user, requiredScope(method, template), `${method} ${template}`);
     // Every audit entry this request causes names the token that acted.
     return actingAs(user.tokenId, async () => {

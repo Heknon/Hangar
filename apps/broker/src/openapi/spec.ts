@@ -1,6 +1,7 @@
 import * as P from "@hangar/protocol";
 import { z } from "zod";
 import { requiredScope } from "../broker/scopes.ts";
+import { routeAuth } from "../broker/route-auth.ts";
 import { LOCAL_SCHEMAS, ROUTE_DOCS, type RouteDoc } from "./routes.ts";
 
 /**
@@ -13,33 +14,7 @@ import { LOCAL_SCHEMAS, ROUTE_DOCS, type RouteDoc } from "./routes.ts";
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
 
-/** Who may call a route, as the authorization matrix (authz.test.ts) has it. */
-export type RouteAuth = "public" | "signed-in" | "gateway" | "cron" | "environment";
-
-const PUBLIC = new Set([
-  "GET /.well-known/hangar",
-  "GET /.well-known/jwks.json",
-  "GET /healthz",
-  "GET /readyz",
-  "GET /v1/openapi.json",
-  "GET /v1/auth/providers",
-  "POST /v1/auth/login",
-  "POST /v1/auth/session",
-  "POST /v1/auth/invites:accept",
-  "GET /v1/auth/oidc/{id}/start",
-  "GET /v1/auth/oidc/callback",
-  "GET /v1/oauth/callback",
-]);
-
-/** Who may call `METHOD template`. */
-export function routeAuth(route: string): RouteAuth {
-  const path = route.slice(route.indexOf(" ") + 1);
-  if (PUBLIC.has(route)) return "public";
-  if (path.startsWith("/internal/tick/")) return "cron";
-  if (path.startsWith("/v1/internal/") || path === "/v1/gateway/self") return "gateway";
-  if (path.startsWith("/v1/environment/")) return "environment";
-  return "signed-in";
-}
+export { routeAuth, type RouteAuth } from "../broker/route-auth.ts";
 
 /** A path parameter's name, from the route word before it. */
 const PARAM_NAMES: Record<string, string> = {
@@ -72,16 +47,28 @@ const PARAM_DESCRIPTIONS: Record<string, string> = {
   name: "The published template's name.",
 };
 
-/** `/v1/environments/{id}/zones/{id}` → `/v1/environments/{env}/zones/{zone}` and its parameter names. */
+/** `network-ports` → `networkPort`: a path parameter's name for a route word PARAM_NAMES does not list. */
+function singular(word: string): string {
+  const camel = word.replace(/-(\w)/g, (_, c: string) => c.toUpperCase());
+  return camel.endsWith("ies") ? `${camel.slice(0, -3)}y` : camel.endsWith("s") && !camel.endsWith("ss") ? camel.slice(0, -1) : camel;
+}
+
+/**
+ * `/v1/environments/{id}/zones/{id}` → `/v1/environments/{env}/zones/{zone}` and its parameter names. A parameter is
+ * named after the word before it (PARAM_NAMES, else that word made singular), and a name already taken in the path
+ * gets a number (`/v1/budgets/{id}/{id}` → `{budget}/{budget2}`: a parameter right after another is named after it), so no path names a parameter twice.
+ */
 export function namedPath(template: string): { path: string; params: string[] } {
   const segments = template.split("/");
   const params: string[] = [];
   const out = segments.map((segment, i) => {
     const match = /^\{(id|port)\}(.*)$/.exec(segment);
     if (!match) return segment;
-    let name = match[1] === "port" ? "port" : (PARAM_NAMES[segments[i - 1] ?? ""] ?? "id");
+    const before = segments[i - 1] ?? "";
+    let name = match[1] === "port" ? "port" : (PARAM_NAMES[before] ?? (/^[a-z][\w-]*$/.test(before) && before !== "v1" ? singular(before) : (params.at(-1) ?? "id")));
     if (segments[i - 2] === "catalog") name = "author";
-    if (/^\{/.test(segments[i - 1] ?? "") && segments[i - 3] === "catalog") name = "name";
+    if (/^\{/.test(before) && segments[i - 3] === "catalog") name = "name";
+    for (let n = 2; params.includes(name); n++) name = `${name.replace(/\d+$/, "")}${n}`;
     params.push(name);
     return `{${name}}${match[2]}`;
   });

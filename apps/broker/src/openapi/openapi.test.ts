@@ -32,8 +32,55 @@ describe("the OpenAPI document", () => {
     expect(Object.keys(ROUTE_DOCS).filter((route) => !API_ROUTES.has(route))).toEqual([]);
     const ids = Object.values(doc.paths).flatMap((ops) => Object.values(ops).map((op) => op.operationId));
     expect(new Set(ids).size).toBe(ids.length);
-    // Every route is documented today; one added by another track shows as undocumented until someone does.
-    expect([...API_ROUTES].filter((route) => !ROUTE_DOCS[route])).toEqual([]);
+  });
+
+  it("lists the routes nobody has documented in routes.ts yet (they are in the document all the same)", () => {
+    const undocumented = [...API_ROUTES].filter((route) => !ROUTE_DOCS[route]);
+    if (undocumented.length) console.warn(`Routes with no ROUTE_DOCS entry (openapi/routes.ts), documented with a generated summary:\n${undocumented.map((route) => `  ${route}`).join("\n")}`);
+    for (const route of undocumented) {
+      const [method, template] = route.split(" ") as [string, string];
+      expect(doc.paths[namedPath(template).path]![method.toLowerCase()], route).toMatchObject({ "x-hangar-undocumented": true, tags: ["Other"] });
+    }
+  });
+
+  it("takes routes added elsewhere without an edit here: summaries, unique parameter names, public discovery documents", () => {
+    // Routes like those other tracks add (the reviewers' list): none is in ROUTE_DOCS.
+    const added = [
+      "GET /.well-known/openid-configuration",
+      "GET /.well-known/identity-jwks.json",
+      "GET /v1/environment/network",
+      "POST /v1/environment/identity-token",
+      "DELETE /v1/networks/{id}/members/{id}",
+      "GET /v1/orgs/{id}/billing/invoices/{id}",
+      "PUT /v1/budgets/{id}/{id}",
+      "GET /v1/provider-kinds",
+      "GET /v1/environments/{id}/network-ports",
+      "DELETE /v1/environments/{id}/network-ports/{port}",
+    ];
+    const more = openApiDocument([...API_ROUTES, ...added]) as unknown as Doc;
+    const ops = operations(more as unknown as Document);
+    expect(ops.length).toBe(API_ROUTES.size + added.length);
+    expect(new Set(ops.map((op) => op.id)).size).toBe(ops.length);
+    for (const route of added) {
+      const [method, template] = route.split(" ") as [string, string];
+      const { path, params } = namedPath(template);
+      expect(new Set(params).size, route).toBe(params.length);
+      const op = more.paths[path]![method.toLowerCase()]! as Operation & { summary: string };
+      expect(op.summary, route).toContain(template);
+      expect((op.parameters ?? []).filter((p) => p.in === "path").map((p) => p.name), route).toEqual(params);
+    }
+    expect(namedPath("/v1/budgets/{id}/{id}").path).toBe("/v1/budgets/{budget}/{budget2}");
+    expect(namedPath("/v1/networks/{id}/members/{id}").path).toBe("/v1/networks/{network}/members/{member}");
+    expect(namedPath("/v1/orgs/{id}/billing/invoices/{id}").path).toBe("/v1/orgs/{org}/billing/invoices/{invoice}");
+    expect(namedPath("/v1/environments/{id}/network-ports/{port}").path).toBe("/v1/environments/{env}/network-ports/{port}");
+    // Discovery documents are public, as the router answers them; the environment's own routes take its credential.
+    expect(added.map((route) => [route, routeAuth(route)]).slice(0, 4)).toEqual([
+      ["GET /.well-known/openid-configuration", "public"],
+      ["GET /.well-known/identity-jwks.json", "public"],
+      ["GET /v1/environment/network", "environment"],
+      ["POST /v1/environment/identity-token", "environment"],
+    ]);
+    expect(more.paths["/.well-known/openid-configuration"]!.get!.security).toEqual([]);
   });
 
   it("names every path parameter after what it is, and none twice", () => {
@@ -81,7 +128,7 @@ describe("the OpenAPI document", () => {
 
   it("puts a route nobody documented yet in, with an operation id from its path", () => {
     const more = openApiDocument([...API_ROUTES, "POST /v1/widgets/{id}:polish"]) as unknown as Doc;
-    const op = more.paths["/v1/widgets/{id}:polish"]!.post!;
+    const op = more.paths["/v1/widgets/{widget}:polish"]!.post!;
     expect(op).toMatchObject({ operationId: "postWidgetsPolish", "x-hangar-undocumented": true, "x-hangar-scope": "admin" });
     expect(derivedOperationId("GET /v1/environments/{id}/zones")).toBe("getEnvironmentsZones");
   });

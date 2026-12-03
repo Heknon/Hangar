@@ -1525,13 +1525,17 @@ editing, unpublishing or deleting a template never changes existing environments
 (http.ts) is the list of every route the broker answers; `ROUTE_DOCS` (openapi/routes.ts) gives each one
 its operation id, summary, tag, and the Zod schemas of its body, query and answer (or what it streams:
 NDJSON, SSE, gzip, a redirect, a WebSocket). Nothing about paths is written twice: a route added to
-`API_ROUTES` appears in the document at once, as `x-hangar-undocumented` with a derived id until it is
-described, and the test names it. Path parameters are named after the word before them
-(`/v1/orgs/{org}/members/{member}`). Each operation's security comes from `routeAuth`, the function that
-classifies routes for the authorization check, so the document says what the broker enforces: a bearer
-token with the scope `scopes.ts` requires (also as `x-hangar-scope`), a console session (cookie, plus the
-CSRF header on unsafe methods), the gateway or cron secret, an environment credential, or nothing. The
-authz test checks the two agree.
+`API_ROUTES` appears in the document at once, as `x-hangar-undocumented` with a derived id and its method
+and path as the summary until it is described; the test lists such routes without failing. Path parameters
+are named after the word before them (`/v1/orgs/{org}/members/{member}`; a word with no entry is made
+singular, and a name the path already has gets a number, so `/v1/budgets/{id}/{id}` is
+`{budget}/{budget2}`). Each operation's security comes from `routeAuth` (broker/route-auth.ts), the table
+the router itself follows: it answers every route that is not `signed-in` before asking who is calling, and
+refuses with an internal error if one gets past that point. GET under `/.well-known/` is public by rule. So
+the document says what the broker enforces: a bearer token with the scope `scopes.ts` requires (also as
+`x-hangar-scope`), a console session (cookie, plus the CSRF header on unsafe methods), the gateway or cron
+secret, an environment credential, or nothing. The authz test checks the table against its matrix, naming
+each route that differs, and calls every route without credentials.
 
 Schemas are emitted with `z.toJSONSchema` (draft 2020-12). A schema that reads differently as input and
 output (defaults, transforms) is emitted twice, `X` for answers and `XInput` for requests. Answers are
