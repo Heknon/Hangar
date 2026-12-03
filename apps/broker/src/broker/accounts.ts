@@ -173,10 +173,21 @@ export const OIDC_CALLBACK_PATH = "/v1/auth/oidc/callback";
 const FLOW_TTL_MS = 10 * 60_000;
 const USER_ID = /^[a-z0-9][a-z0-9._@+-]{0,62}$/;
 
-/** A console path to go back to after signing in: same origin only, never `//host` or a scheme. */
-export function safeReturnPath(value: string | null | undefined): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\") || /[\r\n]/.test(value) || value.length > 500) return "/";
-  return value;
+/**
+ * A console path to go back to after signing in: same origin only, never `//host` or a scheme. No control
+ * character at all (browsers drop TAB, CR and LF from a URL, so `/\t/evil` would be `//evil`), and the result must
+ * resolve to publicUrl's own origin, whatever else a browser normalizes.
+ */
+export function safeReturnPath(value: string | null | undefined, publicUrl: string): string {
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\") || /[\u0000-\u001f\u007f]/.test(value) || value.length > 500) return "/";
+  try {
+    const base = new URL(publicUrl);
+    const resolved = new URL(value, base);
+    if (resolved.origin !== base.origin) return "/";
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return "/";
+  }
 }
 
 /** Sign-in, sessions and personal API tokens. */
@@ -461,7 +472,7 @@ export class Accounts {
       nonce,
       verifier,
       browserHash: sha256Hex(browserNonce),
-      returnTo: safeReturnPath(returnTo),
+      returnTo: safeReturnPath(returnTo, this.#config.publicUrl),
       remember,
       expiresAt: this.#iso(FLOW_TTL_MS),
     });

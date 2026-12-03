@@ -127,10 +127,14 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     expect(decodeURIComponent(elsewhere.done.headers.get("location")!)).toContain("it was started in another browser");
     expect(elsewhere.session).toBeUndefined();
 
-    for (const target of ["//evil.example/x", "https://evil.example/", "/\\evil.example"]) {
+    // Browsers drop TAB, CR and LF from a URL, so `/\t/evil` is `//evil`; any control character, or a path that
+    // resolves to another origin however it is spelled, goes home instead.
+    for (const target of ["//evil.example/x", "https://evil.example/", "/\\evil.example", "/\t/evil.example/phish", "/\n/evil.example", "/\u0000/x", "/\u007f"]) {
       const { done } = await browserSignIn(t, { returnTo: target });
-      expect(done.headers.get("location")).toBe("/");
+      expect(done.headers.get("location"), JSON.stringify(target)).toBe("/");
     }
+    const { done: kept } = await browserSignIn(t, { returnTo: "/open/env-1/p3000?path=%2Fa%3Fb%3D1" });
+    expect(kept.headers.get("location")).toBe("/open/env-1/p3000?path=%2Fa%3Fb%3D1");
   });
 
   const bad: [string, FakeIdp["tamper"], RegExp][] = [
