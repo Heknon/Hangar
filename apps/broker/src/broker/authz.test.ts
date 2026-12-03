@@ -76,6 +76,28 @@ interface Row {
 
 const ZONE = "z-abc123";
 
+/** A fresh light snapshot of the environment, as its owner's (what the restore row and restoreFrom start from). */
+async function snapshotOf(envId: string): Promise<Made> {
+  const row = (await broker.broker.store.getEnv(envId))!;
+  const id = `snap-${Math.random().toString(36).slice(2, 10)}`;
+  await broker.broker.store.insertSnapshot({ id, envId, owner: row.owner, key: `${envId}/${id}.tar.gz`, size: 1, reason: "manual", createdAt: new Date().toISOString() });
+  return { snapshot: id };
+}
+
+/**
+ * `POST /v1/environments` with `restoreFrom` one of this environment's snapshots: a create (its row is in
+ * ELSEWHERE, signed-in), which reaches the environment through its snapshot, so it has these cells too. It
+ * needs `snapshots` on the snapshot's environment, as the other snapshot routes do (review r4, N1).
+ */
+const RESTORE_FROM: Row = {
+  name: "create restoring one of its snapshots",
+  route: "POST /v1/environments",
+  action: "snapshots",
+  scope: "envs:create",
+  prepare: snapshotOf,
+  call: (_ref, made) => ["POST", "/v1/environments", { template: "default", name: `r${made.snapshot!.slice(5)}`, restoreFrom: made.snapshot }],
+};
+
 /** Each environment route: what it does to it, and the token scope it needs. */
 const ROUTES: Row[] = [
   { name: "get", route: "GET /v1/environments/{id}", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}`] },
@@ -164,12 +186,7 @@ const ROUTES: Row[] = [
     route: "POST /v1/environments/{id}:restore",
     action: "snapshots",
     scope: "snapshots:write",
-    prepare: async (envId) => {
-      const row = (await broker.broker.store.getEnv(envId))!;
-      const id = `snap-${Math.random().toString(36).slice(2, 10)}`;
-      await broker.broker.store.insertSnapshot({ id, envId, owner: row.owner, key: `${envId}/${id}.tar.gz`, size: 1, reason: "manual", createdAt: new Date().toISOString() });
-      return { snapshot: id };
-    },
+    prepare: snapshotOf,
     call: (ref, made) => ["POST", `/v1/environments/${ref}:restore`, { snapshot: made.snapshot }],
   },
   {
@@ -467,6 +484,31 @@ describe("the authorization matrix", () => {
       }
     }, 30_000);
   }
+
+  it(`${RESTORE_FROM.name}: an owner, each share role, a stranger and an operator admin; an org's owner, maker, members and outsiders`, async () => {
+    for (const [who, role] of holders) await expectCell(who, RESTORE_FROM, await personal(), role, false);
+    for (const [who, role] of [["frank", "owner"], ["alice", "owner"], ["erin", undefined], ["bob", undefined]] as const) await expectCell(who, RESTORE_FROM, await orgOwned(), role, true);
+    for (const shared of ["viewer", "user"] as const) {
+      await expectCell("erin", RESTORE_FROM, await orgOwned(shared), shared, true);
+      await expectCell("bob", RESTORE_FROM, await orgOwned(shared), undefined, true);
+    }
+  }, 60_000);
+
+  it(`${RESTORE_FROM.name}: tokens by scope, and one whose limits leave its environment out`, async () => {
+    for (const scope of ["envs:read", "envs:create", "snapshots:write", "admin"] as const) {
+      const token = (await as("alice")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: `rf-${scope}`, scopes: [scope] })).body.token;
+      const viewer = (await as("bob")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: `rf-${scope}`, scopes: [scope] })).body.token;
+      for (const [who, held, role] of [["alice", token, "owner"], ["bob", viewer, "viewer"]] as const) {
+        const ref = await personal();
+        if (scope === "envs:create" || scope === "admin") await expectCell(who, RESTORE_FROM, ref, role, false, held);
+        else expect((await send(RESTORE_FROM, ref, held)).body.error?.message, `${scope} token of a ${role}`).toContain("do not include envs:create");
+      }
+    }
+    // Its owner's, but outside the token's limits: not there, as with every environment route.
+    const limited = (await as("alice")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "rf-limited", scopes: ["envs:create"], limits: { name: "r*" } })).body.token;
+    const response = await send(RESTORE_FROM, await personal(), limited);
+    expect([response.status, response.body.error?.code, response.body.error?.path]).toEqual([404, "not_found", "restoreFrom"]);
+  }, 60_000);
 
   const scopes: TokenScope[] = ["envs:read", "envs:create", "envs:run", "envs:pause", "envs:delete", "snapshots:write", "zones:request", "admin"];
   /** Acting scopes see what they act on: `envs:read` comes with them. */
