@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type ShareList } from "@hangar/protocol";
+import { Policy, type Environment, type ShareList, type Spec } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { api, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { api, readAudit, readEvents, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
 const CAROL = "carol-token-0123456789a";
 let running: RunningBroker[] = [];
@@ -61,6 +61,42 @@ describe("sharing with roles", () => {
 
     // The audit names the environment even when a role refused.
     expect(readAudit(t.dataDir).filter((e) => e.user === "bob" && e.result === "forbidden").every((e) => e.envId === app.envId)).toBe(true);
+  });
+
+  it("shows a viewer the spec's names, never its values: env maps, commands, build args, MCP servers", async () => {
+    const t = await setup({ mcp: { allowHttp: ["**"], allowStdio: ["**"] } });
+    const SECRET = "sk-live-0123456789abcdef";
+    const spec = {
+      remoteUser: "dev",
+      containerEnv: { API_KEY: SECRET, PLAIN: "info" },
+      remoteEnv: { DB_URL: `postgres://app:${SECRET}@db/app` },
+      postCreateCommand: `curl -H 'Authorization: Bearer ${SECRET}' https://example.test/setup | sh`,
+      postStartCommand: { warm: ["sh", "-c", `echo ${SECRET}`] },
+      customizations: {
+        hangar: { env: { TOKEN: SECRET }, mcp: { tools: { type: "http", url: `https://mcp.example.test/v1?key=${SECRET}`, headers: { authorization: `Bearer ${SECRET}` } }, local: { type: "stdio", command: "/usr/local/bin/mcp-local", args: ["--key", SECRET], env: { KEY: SECRET } } } },
+        vscode: { settings: { "tool.token": SECRET } },
+      },
+    };
+    const made = await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "keys", spec });
+    expect(made.status, JSON.stringify(made.body)).toBe(202);
+    await t.alice("POST", env("keys", "/shares"), { with: "bob", role: "viewer" });
+    await t.alice("POST", env("keys", "/shares"), { with: "carol", role: "user" });
+
+    const viewed = (await t.bob<Environment>("GET", env("alice/keys"))).body;
+    const listed = (await t.bob<{ items: Environment[] }>("GET", "/v1/environments?scope=shared")).body.items[0]!;
+    const streamed = (await readEvents(`${t.url}${env(made.body.envId, "/events")}`, TOKENS.bob, () => true))[0]!;
+    for (const [what, env] of [["get", viewed], ["list", listed], ["events", streamed]] as const) {
+      const seen = env as Environment & { spec: Spec };
+      expect(JSON.stringify(seen), what).not.toContain(SECRET);
+      // The names stay, so a viewer still sees what the environment is given.
+      expect(Object.keys(seen.spec.containerEnv ?? {}), what).toEqual(expect.arrayContaining(["API_KEY", "PLAIN"]));
+      expect(Object.keys(seen.spec.remoteEnv ?? {}), what).toEqual(expect.arrayContaining(["DB_URL"]));
+      expect(Object.keys((seen.spec.customizations as { hangar: { env: object } }).hangar.env), what).toEqual(expect.arrayContaining(["TOKEN"]));
+      expect(seen.spec.remoteUser, what).toBe("dev");
+    }
+    // A user runs commands as the environment's Linux user, and could read them there anyway: they see the values.
+    expect(JSON.stringify((await t.carol<Environment>("GET", env("alice/keys"))).body)).toContain(SECRET);
+    expect(JSON.stringify((await t.alice<Environment>("GET", env("keys"))).body)).toContain(SECRET);
   });
 
   it("refuses nobody, the owner, unknown people and what policy forbids", async () => {

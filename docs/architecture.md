@@ -1016,7 +1016,10 @@ Owners share at any role policy allows; admins re-share up to `user`; anyone may
 `policy.sharing` can forbid sharing, cap the role or keep it within orgs (`sameOrg`, always on in cloud
 mode). `GET /v1/environments?scope=own|shared|any` lists one's own, those shared with one, or both, each
 with the caller's `access`. A share is not a way to leave out the control runtime: a viewer is (next.md
-section 17). Snapshots (`DELETE /v1/snapshots/{id}`, `restoreFrom`) go by the caller's role on the
+section 17). A viewer runs nothing in the environment, so its views (get, list, the event streams) show the
+spec's names without values that may be secrets (`viewer-spec.ts`): env maps (containerEnv, remoteEnv,
+Hangar's env, MCP servers' env and headers, build args) keep their keys with each value hidden, commands,
+runArgs, feature options and MCP URLs' queries are hidden, and fields Hangar does not know are left out. Snapshots (`DELETE /v1/snapshots/{id}`, `restoreFrom`) go by the caller's role on the
 snapshot's environment too, deleted or not (`admin` and up). A deleted environment has no shares: only
 those with the owner role on it (its owner; for an org's, the org's owners and admins and the member who
 made it) see it, and resume or recreate it, as its owner's again.

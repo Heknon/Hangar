@@ -96,6 +96,7 @@ import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { ACTIVE_STATES, settled, Store, type EnvRow, type Offboarding, type PauseRecord, type RecoveryRecord, type ShareRow } from "./store.ts";
 import { highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
+import { forRole } from "./viewer-spec.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
 import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
 import { Retention } from "./retention.ts";
@@ -1020,7 +1021,8 @@ export class Broker {
       if (user.admin || row.owner === user.id || (inOrg && (inOrg !== "member" || row.createdBy === user.id))) return "owner";
       return highest(shared.get(env.envId) ?? []) ?? "viewer";
     };
-    return { items: items.map((env) => ({ ...env, access: access(env) })), ...(nextCursor ? { nextCursor } : {}) };
+    // A viewer sees the spec's names, not its values (viewer-spec.ts).
+    return { items: items.map((env) => ({ ...forRole(env, access(env)), access: access(env) })), ...(nextCursor ? { nextCursor } : {}) };
   }
 
   /** Each row with its provider's current status: one `list` call per provider. */
@@ -1171,7 +1173,9 @@ export class Broker {
 
   async get(user: Principal, envId: string): Promise<Environment> {
     const row = await this.#access(user, envId);
-    return { ...(await this.#view(row)), access: this.#roles.get(row)! };
+    const access = this.#roles.get(row)!;
+    // A viewer sees the spec's names, not its values (viewer-spec.ts); the event streams show this view too.
+    return { ...forRole(await this.#view(row), access), access };
   }
 
   /** Brings a paused (or failed) environment back on its provider; an archived one, from its snapshot. */
