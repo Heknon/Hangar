@@ -695,8 +695,7 @@ export class Broker {
       let restoreFrom: string | undefined;
       if (request.restoreFrom !== undefined) {
         if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
-        const snapshot = await this.snapshots.get(request.restoreFrom);
-        if (!snapshot || !(user.admin || snapshot.owner === user.id) || !(await this.#snapshotWithinLimits(user, snapshot))) throw new HangarError("not_found", `snapshot ${request.restoreFrom} not found`, { path: "restoreFrom" });
+        const snapshot = await this.#snapshotFor(user, request.restoreFrom, { path: "restoreFrom" });
         restoreFrom = snapshot.id;
       }
 
@@ -794,8 +793,14 @@ export class Broker {
       // An envId, or the caller's newest deleted environment of that name (or owner/name, their own).
       const slash = ref.indexOf("/");
       const [owner, wanted] = slash === -1 ? [user.id, ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
-      const found = (await this.store.getEnv(ref)) ?? (owner === user.id ? await this.store.deletedEnvByName(owner, wanted) : undefined);
-      if (!found) throw new HangarError("not_found", `no recently deleted environment ${ref}`);
+      const missing = () => new HangarError("not_found", `no recently deleted environment ${ref}`);
+      const candidate = (await this.store.getEnv(ref)) ?? (await this.store.deletedEnvByName(owner, wanted)) ?? (slash === -1 ? undefined : await this.store.deletedEnvByName(orgOwner(owner), wanted));
+      if (!candidate) throw missing();
+      // By the caller's role on it (owner: its owner, or an org's owners and admins and the member who made it)
+      // and within a token's limits, as every environment route is.
+      const found = await this.#access(user, candidate.envId, { includeDeleted: true, action: "restore" }).catch((error: unknown) => {
+        throw error instanceof HangarError && error.code === "not_found" ? missing() : error;
+      });
       return this.#leased(found.envId, async (row) => this.#recreateFrom(user, ref, row, (hash) => (specHashForAudit = hash)));
     }, { from: ref });
   }
@@ -803,7 +808,8 @@ export class Broker {
   /** A recreate, holding the deleted environment's lease (so two recreates of it never run at once). */
   async #recreateFrom(user: Principal, ref: string, row: EnvRow, audit: (hash: string) => void): Promise<{ result: Environment; envId: string }> {
     {
-      if (!row || row.state !== "deleted" || row.owner !== user.id || !row.deletedAt || (await this.retention.deletedUntil(row.owner, row.deletedAt)) <= this.#now()) {
+      // Checked again under the lease: the row as it is now (the caller's role was checked on it by recreate).
+      if (!row || row.state !== "deleted" || !row.deletedAt || (await this.retention.deletedUntil(row.owner, row.deletedAt)) <= this.#now()) {
         throw new HangarError("not_found", `no recently deleted environment ${ref}`);
       }
       const provider = await this.providers.resolve(user, row.provider);
@@ -812,10 +818,11 @@ export class Broker {
       const runtimes = this.#rowRuntimes(row);
       const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
       audit(specHash(spec));
-      // The old name if nobody took it since.
-      const generatedName = await this.store.nameTaken(user.id, row.name);
-      const name = generatedName ? await this.#freeName(user.id) : row.name;
-      const created = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
+      // Its owner's again (a person's, or an org's), under the old name if nobody took it since.
+      const owner = row.owner;
+      const generatedName = await this.store.nameTaken(owner, row.name);
+      const name = generatedName ? await this.#freeName(owner) : row.name;
+      const created = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID(), owner });
       // Made as the deleted one was: a resume of this one reads the repo's own config only if that one did.
       if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
       return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
@@ -2013,18 +2020,23 @@ export class Broker {
   }
 
   /**
-   * Whether a snapshot's environment, live or deleted, is within a token's limits. One whose environment row is
-   * gone is outside any limits: there is nothing left to say it was within them.
+   * A snapshot the caller may manage: by their role on its environment, live or deleted (`snapshots`, admin and
+   * up), within a token's limits, as every environment route is. One they cannot see, or whose environment's row
+   * is gone, is not found; one they can see without the role is refused.
    */
-  async #snapshotWithinLimits(user: Principal, snapshot: { envId: string }): Promise<boolean> {
-    if (!user.limits) return true;
-    const env = await this.store.getEnv(snapshot.envId);
-    return !!env && withinLimits(user.limits, env);
+  async #snapshotFor(user: Principal, id: string, details: { path?: string } = {}) {
+    const snapshot = await this.snapshots.get(id);
+    const missing = new HangarError("not_found", `snapshot ${id} not found`, details);
+    if (!snapshot) throw missing;
+    const row = await this.#access(user, snapshot.envId, { includeDeleted: true }).catch((error: unknown) => {
+      throw error instanceof HangarError && error.code === "not_found" ? missing : error;
+    });
+    requireRole(this.#roles.get(row)!, "snapshots", snapshot.envId);
+    return snapshot;
   }
 
   async deleteSnapshot(user: Principal, id: string): Promise<void> {
-    const snapshot = await this.snapshots.get(id);
-    if (!snapshot || !(user.admin || snapshot.owner === user.id) || !(await this.#snapshotWithinLimits(user, snapshot))) throw new HangarError("not_found", `snapshot ${id} not found`);
+    const snapshot = await this.#snapshotFor(user, id);
     await this.#audited(user.id, `snapshots.delete:${id}`, () => this.snapshots.remove(snapshot));
   }
 
@@ -2036,8 +2048,10 @@ export class Broker {
   async resume(user: Principal, ref: string, body: unknown): Promise<Environment> {
     const row = await this.#access(user, ref, { includeDeleted: true, resume: true });
     if (row.state !== "deleted") return this.#resumePaused(user, row.envId);
-    // A deleted environment comes back as a new one of the caller's: only its owner's snapshots bring it back.
-    if (row.owner !== user.id) throw new HangarError("not_found", `environment ${ref} not found`);
+    // A deleted environment comes back as a new one of its owner's (a person's, or an org's), by whoever has the
+    // owner role on it: its owner, or for an org's, the org's owners and admins and the member who made it.
+    requireRole(this.#roles.get(row)!, "restore", ref);
+    const owner = row.owner;
     requireScope(user, "envs:create", "bringing back a deleted environment");
     const envId = row.envId;
     const options = (body ?? {}) as { snapshot?: unknown };
@@ -2045,12 +2059,12 @@ export class Broker {
     const chosen = typeof options.snapshot === "string" ? snapshots.find((s) => s.id === options.snapshot) : snapshots[0];
     if (!chosen) throw new HangarError("not_found", typeof options.snapshot === "string" ? `snapshot ${options.snapshot} is not one of ${envId}'s` : `environment ${envId} has no snapshot to resume from`);
     // Its old name, unless a live environment has it now (then resume by name found that one instead).
-    const name = row.owner === user.id && !(await this.store.nameTaken(user.id, row.name)) ? row.name : undefined;
+    const name = !(await this.store.nameTaken(owner, row.name)) ? row.name : undefined;
     // The same request resumes once (a retry gets the same environment back); once that one is deleted
     // too, the snapshot can bring it back again, under the next free request id.
     let requestId = `resume:${row.envId}:${chosen.id}`;
-    for (let n = 2; (await this.store.findByRequest(user.id, requestId))?.state === "deleted"; n++) requestId = `resume:${row.envId}:${chosen.id}:${n}`;
-    const existing = await this.store.findByRequest(user.id, requestId);
+    for (let n = 2; (await this.store.findByRequest(owner, requestId))?.state === "deleted"; n++) requestId = `resume:${row.envId}:${chosen.id}:${n}`;
+    const existing = await this.store.findByRequest(owner, requestId);
     if (existing) return this.#view(existing);
     if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
     let specHashForAudit: string | null = null;
@@ -2066,7 +2080,7 @@ export class Broker {
       specHashForAudit = specHash(spec);
       const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
       if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
-      const created = await this.#provision(user, { name: name ?? (await this.#freeName(user.id)), generatedName: !name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId });
+      const created = await this.#provision(user, { name: name ?? (await this.#freeName(owner)), generatedName: !name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId, owner });
       // As the deleted one was made: without the repo's own config when it was made without.
       if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
       // Before the environment reaches its restore step, which asks for this.

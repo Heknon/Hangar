@@ -1016,13 +1016,16 @@ Owners share at any role policy allows; admins re-share up to `user`; anyone may
 `policy.sharing` can forbid sharing, cap the role or keep it within orgs (`sameOrg`, always on in cloud
 mode). `GET /v1/environments?scope=own|shared|any` lists one's own, those shared with one, or both, each
 with the caller's `access`. A share is not a way to leave out the control runtime: a viewer is (next.md
-section 17).
+section 17). Snapshots (`DELETE /v1/snapshots/{id}`, `restoreFrom`) go by the caller's role on the
+snapshot's environment too, deleted or not (`admin` and up). A deleted environment has no shares: only
+those with the owner role on it (its owner; for an org's, the org's owners and admins and the member who
+made it) see it, and resume or recreate it, as its owner's again.
 
 **Orgs** are optional. An org has a slug (from the same namespace as user ids, so `slug/name` addresses
 are unambiguous: an org cannot take a user's id, and a new identity, an invite or an LDAP user never gets an
 org's slug; `slug/name` resolves to the org's environment first) and members with `owner`, `admin` or `member`. Environments made with `org` set are owned
-by `org:<slug>`; the org's owners and admins have the admin role on all of them, members only what is
-shared with the org. Nobody outside an org learns anything about it. When a member leaves or is removed,
+by `org:<slug>`; the org's owners and admins have the owner role on all of them, and so does the member
+who made one while they are a member; other members have only what is shared with the org. Nobody outside an org learns anything about it. When a member leaves or is removed,
 what they made in the org is paused at once, archived after `orgs.offboarding.archiveAfter` (7 days) and
 deleted after `deleteAfter` (30 days) by the `offboarding` job, unless an admin takes it over first.
 
