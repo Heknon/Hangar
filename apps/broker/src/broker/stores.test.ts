@@ -310,8 +310,11 @@ describe.skipIf(!dockerOk)("buckets of your own, on a real S3-compatible server"
     expect((await t.alice("DELETE", `/v1/snapshots/${auto.id}`)).status).toBe(200);
     expect(await object("alice-snaps", `hangar/${autoRow.key}`)).toBeUndefined();
 
-    // Revoked again: forgetting drops the record without reaching the bucket, and says the archive may stay.
+    // Forgetting is for a snapshot its bucket failed: this one's works.
+    expect((await t.alice("DELETE", `/v1/snapshots/${named.id}?forget=true`)).body.error).toMatchObject({ code: "conflict", message: expect.stringContaining("has not failed to delete it") });
+    // Revoked again: once a delete fails, forgetting drops the record without reaching the bucket, and says the archive may stay.
     removeUser(newKey);
+    expect((await t.alice("DELETE", `/v1/snapshots/${named.id}`)).status).toBe(403);
     const namedRow = (await t.broker.store.getSnapshot(named.id))!;
     const forgot = await t.alice<{ message: string }>("DELETE", `/v1/snapshots/${named.id}?forget=true`);
     expect(forgot.status).toBe(200);
@@ -430,6 +433,32 @@ describe("the hosted store and its quota", () => {
       expect(quota.usedBytes).toBe(limit === 100 ? 70 : 140);
       expect(quota.usedBytes).toBeLessThanOrEqual(limit);
     }
+  });
+
+  it("never forgets a snapshot in the hosted store, whose bytes count against the quota; only an owner or org admin forgets one whose bucket failed (review 6a N1)", async () => {
+    const t = await setup({ cloud: true, limit: 100 });
+    const env = (await t.alice<Environment>("POST", "/v1/environments", { name: "app" })).body;
+    const hosted = await t.upload(env.envId, "x".repeat(60));
+    const refused = await t.alice("DELETE", `/v1/snapshots/${hosted.id}?forget=true`);
+    expect([refused.status, refused.body.error?.message]).toEqual([409, `snapshot ${hosted.id} is in the hosted store, which Hangar deletes from itself: delete it instead`]);
+    const quota = async () => (await t.alice<StorageUsage>("GET", "/v1/storage")).body.quotas.find((q) => q.owner === "alice")!.usedBytes;
+    expect(await quota()).toBe(60);
+    // One in a bucket that is no longer set up: its owner may forget it; someone they shared it with as an admin, or an
+    // instance admin, may not.
+    const gone = { id: "snap-gonebucket0001", envId: env.envId, owner: "alice", key: "k/1", size: 5, reason: "periodic", createdAt: new Date().toISOString(), store: "bucket:st-removed00001" };
+    await t.broker.store.db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, kind, store) values ($1, $2, $3, $4, $5, $6, $7, 'light', $8)", [gone.id, gone.envId, gone.owner, gone.key, gone.size, gone.reason, gone.createdAt, gone.store]);
+    // In cloud mode sharing is within an org.
+    expect((await t.carol("POST", "/v1/orgs", { slug: "acme", name: "Acme" })).status).toBe(201);
+    for (const user of ["alice", "bob"]) expect((await t.carol("POST", "/v1/orgs/acme/members", { user })).status).toBe(200);
+    expect((await t.alice("POST", `/v1/environments/${env.envId}/shares`, { with: "bob", role: "admin" })).status).toBe(200);
+    for (const as of [t.bob, api(t.url, TOKENS.root)]) expect((await as("DELETE", `/v1/snapshots/${gone.id}?forget=true`)).body.error?.code).toBe("forbidden");
+    expect((await t.alice<{ message: string }>("DELETE", `/v1/snapshots/${gone.id}?forget=true`)).body.message).toBe(`forgot snapshot ${gone.id}; its archive may remain in A removed bucket, at k/1`);
+
+    // An org's: its admins forget one, a member does not.
+    const orgEnv = (await t.bob<Environment>("POST", "/v1/environments", { name: "shared-app", org: "acme" })).body;
+    await t.broker.store.db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, kind, store) values ($1, $2, 'org:acme', 'k/2', 1, 'periodic', now(), 'light', $3)", ["snap-gonebucket0002", orgEnv.envId, gone.store]);
+    expect((await t.bob("DELETE", "/v1/snapshots/snap-gonebucket0002?forget=true")).body.error?.code).toBe("forbidden");
+    expect((await t.carol("DELETE", "/v1/snapshots/snap-gonebucket0002?forget=true")).status).toBe(200);
   });
 
   it("is not used outside cloud mode: snapshots go to the broker's store and there is no quota", async () => {

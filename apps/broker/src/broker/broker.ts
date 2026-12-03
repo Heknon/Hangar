@@ -2365,7 +2365,15 @@ export class Broker {
         { retryable: true },
       );
     }
-    if (options.forget) return { message: await this.#audited(user.id, `snapshots.forget:${id}`, () => this.snapshots.forget(snapshot)) };
+    if (options.forget) {
+      // Its archive may stay where it is, the owner's to clear up: only the owner (or their org's admins) decides that.
+      const slug = orgSlugOf(snapshot.owner);
+      const role = slug ? (await this.orgs.memberships(user.id)).get(slug) : undefined;
+      if (!(snapshot.owner === user.id || role === "owner" || role === "admin")) {
+        throw new HangarError("forbidden", `only ${slug ? `an admin of ${slug}` : "its owner"} can forget snapshot ${id}; delete it instead`);
+      }
+      return { message: await this.#audited(user.id, `snapshots.forget:${id}`, () => this.snapshots.forget(snapshot)) };
+    }
     await this.#audited(user.id, `snapshots.delete:${id}`, () => this.snapshots.remove(snapshot));
     return {};
   }

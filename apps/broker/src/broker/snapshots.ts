@@ -317,12 +317,25 @@ export class Snapshots {
 
   /**
    * Forgets a snapshot without reaching its archive: the row goes, and the archive may stay in its store (the
-   * owner's bucket, or the provider's disk snapshot) for them to remove there. For one whose store no longer works.
+   * owner's bucket, or the provider's disk snapshot) for them to remove there. Only for one whose store failed it: a
+   * delete that store refused (`unreachable`), or a bucket no longer set up here. Never for the hosted store or the
+   * broker's own, whose archives are Hangar's to delete: forgetting one there would free quota and keep the bytes.
    */
   async forget(row: SnapshotRow): Promise<string> {
+    const why = await this.#unforgettable(row);
+    if (why) throw new HangarError("conflict", why, { retryable: false });
     await this.#o.store.deleteSnapshot(row.id);
     if (row.kind === "disk") return `forgot snapshot ${row.id}; its disk snapshot may remain on its provider`;
     return `forgot snapshot ${row.id}; its archive may remain in ${await this.#label(row)}, at ${row.key}`;
+  }
+
+  /** Why `row` cannot be forgotten, if it cannot. */
+  async #unforgettable(row: SnapshotRow): Promise<string | undefined> {
+    const remove = "delete it instead";
+    if (row.kind === "disk") return row.unreachable ? undefined : `snapshot ${row.id} can be reached on its provider: ${remove}`;
+    if (!row.store?.startsWith("bucket:")) return `snapshot ${row.id} is in ${await this.#label(row)}, which Hangar deletes from itself: ${remove}`;
+    if (row.unreachable || !(await this.#here(row))) return undefined;
+    return `snapshot ${row.id}'s bucket has not failed to delete it: ${remove}, and forget it only if that fails`;
   }
 
   /**

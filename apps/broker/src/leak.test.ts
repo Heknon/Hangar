@@ -432,10 +432,11 @@ async function phaseStorage(): Promise<void> {
   await call("store-update-denied", "PATCH", `/v1/stores/${NAMES.storeName}`, rotated);
   // Deleting a snapshot the bucket refuses keeps it, marked, and says so in the log (ids only).
   await call("snapshot-delete-denied", "DELETE", `/v1/snapshots/${uploaded}`);
+  // Kept as unreachable: its owner may forget it.
+  await call("snapshot-forget", "DELETE", `/v1/snapshots/${uploaded}?forget=true`);
   s3Deny = false;
   await call("store-update-db-error", "PATCH", `/v1/stores/${NAMES.storeName}`, { ...rotated, region: FAIL_REGION });
   await call("store-update", "PATCH", `/v1/stores/${NAMES.storeName}`, rotated);
-  await call("snapshot-forget", "DELETE", `/v1/snapshots/${uploaded}?forget=true`);
   // Storage a page at a time, and a cursor that is not one.
   const page = await call("storage-usage-page", "GET", "/v1/storage?sort=name&limit=1");
   if (typeof page.nextCursor === "string") await call("storage-usage-next", "GET", `/v1/storage?sort=name&limit=1&cursor=${encodeURIComponent(page.nextCursor)}`);

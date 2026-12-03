@@ -121,13 +121,18 @@ describe("hangar bucket update, and snapshots its bucket could not delete", () =
 
     // Now it deletes; and one forgotten leaves its archive where it is.
     expect((await cli(["snapshot", "delete", "kept", first, "-y"], as(TOKENS.alice))).code).toBe(0);
+    // Only one whose bucket failed it can be forgotten: this one's has not.
+    expect(await cli(["snapshot", "delete", "kept", second, "--forget", "-y"], as(TOKENS.alice))).toMatchObject({ code: 1, err: expect.stringContaining("has not failed to delete it") });
+    acceptedKey = "AKIATHIRDKEY00000004";
+    expect((await cli(["snapshot", "delete", "kept", second, "-y"], as(TOKENS.alice))).code).toBe(4);
     const objectsBefore = objects.size;
     const forgot = await cli(["snapshot", "delete", "kept", second, "--forget", "-y"], as(TOKENS.alice));
     expect(forgot.code).toBe(0);
     expect(forgot.out).toMatch(new RegExp(`^forgot snapshot ${second}; its archive may remain in Bucket mine, at .*\\.tar\\.gz of kept\\n`));
     expect(objects.size).toBe(objectsBefore);
     expect((await cli(["snapshot", "list", "kept", "--json"], as(TOKENS.alice))).out).not.toContain(second);
-    // Without a terminal, forgetting asks for --yes like a delete.
+    // Without a terminal, forgetting asks for --yes like a delete (the keys that work again, to save one).
+    acceptedKey = "AKIASECONDKEY0000002";
     const third = await put();
     expect(await cli(["snapshot", "delete", "kept", third, "--forget"], as(TOKENS.alice))).toMatchObject({ code: 2, err: expect.stringContaining(`hangar snapshot delete kept ${third} --forget asks you to confirm`) });
   });
