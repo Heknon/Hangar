@@ -72,12 +72,13 @@ export interface MoveProvider {
  * A move (next.md section 19), written before the row changes and at each step, so whoever holds the lease next
  * (another broker, after this one died) finishes it: `pausing` and `creating` roll back to the source unless the
  * row points at the target and the target is ready (then forward); `resuming_source` (a rollback whose row is back
- * on the source) resumes the source; `source_delete` deletes the old copy, retried by recovery until it goes. The
- * target is always the record's, never the row's provider: a broker can die before the row moves, or after a
- * rollback moved it back.
+ * on the source) resumes the source; `source_delete` deletes the old copy, and `target_delete` the copy a rolled-back
+ * move left on its target, each retried by recovery until it goes (or dropped, and audited as abandoned, once its
+ * provider is no longer configured). The target is always the record's, never the row's provider: a broker can die
+ * before the row moves, or after a rollback moved it back.
  */
 export interface MoveRecord {
-  phase: "pausing" | "creating" | "resuming_source" | "source_delete";
+  phase: "pausing" | "creating" | "resuming_source" | "source_delete" | "target_delete";
   since: string;
   source: MoveProvider;
   target: MoveProvider;
@@ -89,7 +90,9 @@ export interface MoveRecord {
   running: boolean;
   /** The light snapshot the target restores. */
   snapshot?: string | undefined;
-  /** The last failure deleting the source, and when it is tried again. */
+  /** A rollback could not delete the target's copy: it is deleted (`target_delete`) once the rollback is done. */
+  targetLeft?: boolean | undefined;
+  /** The last failure deleting the old copy (or the target's), and when it is tried again. */
   error?: string | undefined;
   attempts?: number | undefined;
   retryAt?: string | undefined;

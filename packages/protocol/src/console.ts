@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ProbeResult } from "./fork.ts";
 import { PlacementCapabilities, UnmetField } from "./placement.ts";
+import { EnvIdForms } from "./provider.ts";
 
 /**
  * The broker's account and provider-management API, used by the web console (and the CLI).
@@ -143,6 +144,8 @@ export const ProviderView = ProviderSettings.extend({
   placement: PlacementCapabilities.optional(),
   /** Whether an environment can be moved onto it (its capabilities' `adoptsEnvId`), when it answered quickly enough to say. */
   adoptsEnvId: z.boolean().optional(),
+  /** Which envIds it adopts (its capabilities' `envIds`), when it answered quickly enough to say. */
+  envIds: EnvIdForms.optional(),
   /** The registered gateway its environments are reached through, when it is not the broker's own. */
   gateway: z.string().optional(),
 });

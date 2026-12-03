@@ -270,8 +270,12 @@ for (const backend of [pglite, postgres]) {
           return { inner, spy: spyClient(client) };
         };
         const [a, c, d] = [make("a"), make("c"), make("d")];
-        const { make: db, extra } = await backend.fresh();
-        const broker = await startBroker(testConfig(tempDir(), extra), { db: db(), providers: { a: a.spy, c: c.spy, d: d.spy }, policy: policy(), templates: testTemplates(), reaper: false, failureFloorMs: 0, logger: silentLogger, now: () => clock });
+        const { make: db, extra, shared } = await backend.fresh();
+        const dataDir = tempDir();
+        const options = { db: db(), providers: { a: a.spy, c: c.spy, d: d.spy } as Record<string, ProviderClient>, policy: policy(), templates: testTemplates(), reaper: false, failureFloorMs: 0, logger: silentLogger, now: () => clock };
+        const broker = await startBroker(testConfig(dataDir, extra), options);
+        /** The same broker's state, started again with only `providers` configured (an operator removed the others). */
+        const restart = (providers: Record<string, ProviderClient>) => startBroker(testConfig(dataDir, extra), { ...options, providers, db: shared ? options.db : db() });
         const alice = api(broker.url, TOKENS.alice);
         const env = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "twohomes", provider: "a" })).body.envId;
         await upload(broker.url, latestToken(a.spy as never), "manual", "work");
@@ -280,7 +284,7 @@ for (const backend of [pglite, postgres]) {
         expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "c" })).status).toBe(200);
         expect((await broker.broker.store.getEnv(env))!.move?.phase).toBe("source_delete");
         await alice("POST", `/v1/environments/${env}:pause`, {});
-        return { a, c, d, broker, alice, env, failing, advance: (ms: number) => (clock += ms) };
+        return { a, c, d, broker, alice, env, failing, dataDir, restart, advance: (ms: number) => (clock += ms) };
       }
 
       it("O1 deleting it deletes the old copy too", async () => {
@@ -322,6 +326,156 @@ for (const backend of [pglite, postgres]) {
           expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "a" })).status).toBe(200);
           expect((await broker.broker.store.getEnv(env))!.provider).toBe("a");
           expect([await where(a.inner, env), await where(c.inner, env)]).toEqual(["ready", "gone (not_found)"]);
+        } finally {
+          await closing(broker);
+        }
+      });
+
+      it("O4 a user's move is not one of recovery's tries: it does not push the next one back (review round 3)", async () => {
+        const { broker, alice, env } = await pending();
+        try {
+          const before = (await broker.broker.store.getEnv(env))!.move!;
+          expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "d" })).status).toBe(409);
+          const after = (await broker.broker.store.getEnv(env))!.move!;
+          expect([after.attempts, after.retryAt]).toEqual([before.attempts, before.retryAt]);
+        } finally {
+          await closing(broker);
+        }
+      });
+
+      it("O5 a dry run deletes nothing: it says the old copy is still to delete (review round 3, N1)", async () => {
+        const { a, broker, alice, env, failing } = await pending();
+        try {
+          failing.on = false;
+          const dry = await alice<{ notes: string[] }>("POST", `/v1/environments/${env}:move`, { provider: "d", dryRun: true });
+          expect(dry.status).toBe(200);
+          expect(dry.body.notes.at(-1)).toBe("Its old copy on a is still to delete: the move deletes it first, and is refused while it cannot.");
+          expect(await where(a.inner, env)).toBe("paused");
+          expect((await broker.broker.store.getEnv(env))!.move?.phase).toBe("source_delete");
+          expect(a.spy.calls.filter((call) => call.verb === "delete")).toHaveLength(1);
+        } finally {
+          await closing(broker);
+        }
+      });
+
+      it("O6 a move to the provider it is on is refused as such before the old copy is looked at (review round 3, N2)", async () => {
+        const { a, broker, alice, env } = await pending();
+        try {
+          const same = await alice<{ error: { message: string } }>("POST", `/v1/environments/${env}:move`, { provider: "c" });
+          expect([same.status, same.body.error.message]).toEqual([409, expect.stringContaining("twohomes is already on c")]);
+          expect(a.spy.calls.filter((call) => call.verb === "delete")).toHaveLength(1);
+        } finally {
+          await closing(broker);
+        }
+      });
+
+      it("O7 the old copy's provider is no longer configured: the copy is abandoned (audited), and it moves again (review round 3, S2)", async () => {
+        const { c, d, broker, alice, env, dataDir, restart, advance } = await pending();
+        // A second environment on c, as if moved there from a the same way, then deleted: its leftover record goes too.
+        const other = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "gonetoo", provider: "c" })).body.envId;
+        await broker.broker.store.setMove(other, { ...(await broker.broker.store.getEnv(env))!.move! });
+        expect((await alice("DELETE", `/v1/environments/${other}`)).status).toBe(200);
+        const later = await restart({ c: c.spy, d: d.spy });
+        try {
+          advance(2 * 3_600_000);
+          await later.broker.recover();
+          expect((await later.broker.store.getEnv(other))!.move).toBeUndefined();
+          const moved = await api(later.url, TOKENS.alice)("POST", `/v1/environments/${env}:move`, { provider: "d" });
+          expect(moved.status).toBe(200);
+          expect((await later.broker.store.getEnv(env))!.move).toBeUndefined();
+          const abandoned = readAudit(dataDir).filter((e) => e.action === "move.abandon");
+          expect(abandoned.map((e) => [e.envId, e.result]).sort()).toEqual([[env, "provider a"], [other, "provider a"]].sort());
+        } finally {
+          void closing(broker);
+          await closing(later);
+        }
+      });
+
+      it("O8 the same for a user's own provider that was removed (review round 3, S2)", async () => {
+        const { broker, alice, env } = await pending();
+        try {
+          const record = (await broker.broker.store.getEnv(env))!.move!;
+          await broker.broker.store.setMove(env, { ...record, source: { scope: "user", owner: "alice", name: "gone-cluster" }, retryAt: undefined });
+          expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "d" })).status).toBe(200);
+          expect((await broker.broker.store.getEnv(env))!.move).toBeUndefined();
+        } finally {
+          await closing(broker);
+        }
+      });
+    });
+
+    describe(`a rolled-back move's target copy, on ${backend.name}`, () => {
+      const mint = (url: string, credential: string) => fetch(`${url}/v1/environment/identity-token`, { method: "POST", headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" }, body: JSON.stringify({ audience: "sts.amazonaws.com" }) }).then((r) => r.status);
+      const put = (url: string, credential: string, body: string) => fetch(`${url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${credential}`, "content-type": "application/gzip" }, body }).then((r) => r.status);
+
+      it("T1 whose delete fails: its credential is revoked at once, its copy is recorded and deleted by recovery (review round 3, S1)", async () => {
+        let clock = Date.parse("2026-12-01T10:00:00Z");
+        const flags = { failStatus: false, failDelete: false };
+        const a = hooked("a", { on: undefined, hits: 0 });
+        const cInner = inProcessClient(memoryProvider({ readyAfterMs: 0 }));
+        const c = spyClient({
+          description: cInner.description,
+          call: (async (verb: string, request: { envId?: string }) => {
+            if (verb === "status" && flags.failStatus) return { ...(await cInner.call("status", request as never)), state: "failed", message: "boom" };
+            if (verb === "delete" && flags.failDelete) throw new Error("connection reset");
+            return cInner.call(verb as never, request as never);
+          }) as ProviderClient["call"],
+        });
+        const { make, extra } = await backend.fresh();
+        const dataDir = tempDir();
+        const broker = await startBroker(testConfig(dataDir, extra), { db: make(), providers: { a: a.spy, c }, policy: policy(), templates: testTemplates(), reaper: false, failureFloorMs: 0, logger: silentLogger, now: () => clock });
+        try {
+          const alice = api(broker.url, TOKENS.alice);
+          const env = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "orphan", provider: "a" })).body.envId;
+          await upload(broker.url, latestToken(a.spy), "manual", "the-real-work");
+          await alice("POST", `/v1/environments/${env}:pause`, {});
+          const newest = (await broker.broker.snapshots.list(env))[0]!.id;
+          flags.failStatus = true;
+          flags.failDelete = true;
+          const moved = await alice<{ error: { message: string } }>("POST", `/v1/environments/${env}:move`, { provider: "c" });
+          expect([moved.status, moved.body.error.message]).toEqual([503, "orphan did not start on c: boom; it stays where it was"]);
+          flags.failStatus = false;
+          const targetToken = (c.calls.find((call) => call.verb === "create")!.request as { hangar: { token: string } }).hangar.token;
+          // The target's copy is still there, but its credential works no more.
+          expect(await where(cInner, env)).toBe("ready");
+          expect([await mint(broker.url, targetToken), await put(broker.url, targetToken, "from-the-orphan")]).toEqual([401, 401]);
+          expect((await broker.broker.snapshots.list(env))[0]!.id).toBe(newest);
+          const row = (await broker.broker.store.getEnv(env))!;
+          expect([row.provider, row.state, row.move?.phase, row.move?.error, row.move?.attempts]).toEqual(["a", "paused", "target_delete", "connection reset", 1]);
+          const view = await alice<{ problem?: { message: string } }>("GET", `/v1/environments/${env}`);
+          expect(view.body.problem?.message).toBe("A move to c was rolled back, but the copy it started there was not deleted yet; Hangar tries again");
+          // Recovery deletes it once its time comes.
+          flags.failDelete = false;
+          clock += 60_000;
+          await broker.broker.recover();
+          expect([(await broker.broker.store.getEnv(env))!.move, await where(cInner, env), await where(a.inner, env)]).toEqual([undefined, "gone (not_found)", "paused"]);
+          // Resumed on a, it gets a credential of its own.
+          expect((await alice("POST", `/v1/environments/${env}:resume`, {})).status).toBe(202);
+          expect(await mint(broker.url, latestToken(a.spy))).toBe(200);
+        } finally {
+          await closing(broker);
+        }
+      });
+
+      it("T2 while it is being made, its uploads are refused, so none can become the environment's snapshot (review round 3, S1)", async () => {
+        const hook: Hook = { on: "c.status", hits: 0 };
+        const a = hooked("a", hook);
+        const c = hooked("c", hook);
+        const { make, extra } = await backend.fresh();
+        const broker = await startBroker(testConfig(tempDir(), extra), { db: make(), providers: { a: a.spy, c: c.spy }, policy: policy(), templates: testTemplates(), reaper: false, failureFloorMs: 0, logger: silentLogger });
+        try {
+          const alice = api(broker.url, TOKENS.alice);
+          hook.on = undefined;
+          const env = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "midway", provider: "a" })).body.envId;
+          await upload(broker.url, latestToken(a.spy), "manual", "the-real-work");
+          await alice("POST", `/v1/environments/${env}:pause`, {});
+          hook.on = "c.status";
+          void alice("POST", `/v1/environments/${env}:move`, { provider: "c" }).catch(() => undefined);
+          for (let i = 0; i < 500 && hook.hits === 0; i++) await Bun.sleep(20);
+          const targetToken = latestToken(c.spy);
+          expect((await broker.broker.store.getEnv(env))!.move?.phase).toBe("creating");
+          expect(await put(broker.url, targetToken, "from-the-target")).toBe(409);
+          expect((await broker.broker.snapshots.list(env)).map((s) => s.reason)).toEqual(["manual"]);
         } finally {
           await closing(broker);
         }

@@ -1346,7 +1346,10 @@ Found in review, not blocking, each owned by the phase named:
   - A move onto ssh from another provider is refused (`unsupported`): ssh envIds name their host. Fork there.
     Moving off ssh works: providers say which envIds they adopt (`envIds`: the ssh form too, and how long), and
     docker, Kubernetes and DevPod take ssh's; a target that would refuse an envId is refused before anything is
-    made there, the dry run included.
+    made there, the dry run included, and the console does not offer it.
+  - A rolled-back move revokes the credential its target was given, and retries the target's delete
+    (`target_delete`) as it does the old copy's after a move. A copy whose provider is no longer configured is
+    abandoned (audited as `move.abandon`, naming the provider), not retried forever.
   - Taking a member out cuts its relayed connections at the gateways at once; a direct session already open between
     two private addresses lasts until it closes (new ones are refused, since the peer is no longer in the directory).
   - ssh names no private network, so ssh members always relay. Docker and Kubernetes name one only when configured

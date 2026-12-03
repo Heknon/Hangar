@@ -355,6 +355,7 @@ function start(db: Db) {
             LEAK_LOG: providerLog,
             LEAK_NAMES: join(dir, "names.json"),
             LEAK_FAIL_CREATE: failCreate,
+            LEAK_FAIL_DELETE: failDelete,
             OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
           },
         },
@@ -459,14 +460,18 @@ async function phaseFourB(): Promise<void> {
   await call("move-unknown-provider", "POST", path(NAMES.moveEnv, ":move"), { provider: `${username}-cloud` });
   await call("move-same-provider", "POST", path(NAMES.moveEnv, ":move"), { provider: "leaky" });
   await call("move-dry-run", "POST", path(NAMES.moveEnv, ":move"), { provider: "leakyb", dryRun: true });
+  // The target fails, and its copy will not go either: the rollback records it, and recovery deletes it.
   writeFileSync(failCreate, "");
+  writeFileSync(failDelete, "");
   await call("move-target-fails", "POST", path(NAMES.moveFails, ":move"), { provider: "leakyb" });
+  await call("move-target-left", "GET", path(NAMES.moveFails));
   rmSync(failCreate);
+  rmSync(failDelete);
   // Moved, but its old copy's delete fails, repeating its record: kept as a problem, retried by recovery.
   writeFileSync(failDelete, "");
   await call("move", "POST", path(NAMES.moveEnv, ":move"), { provider: "leakyb" });
   await call("move-after", "GET", path(NAMES.moveEnv));
-  // A second move while the old copy is still to delete: refused, and a move back to it says it waits.
+  // A move to where it is now is refused as such; a move back to the old copy's provider says it waits.
   await call("move-again-refused", "POST", path(NAMES.moveEnv, ":move"), { provider: "leakyb" });
   await call("move-back-refused", "POST", path(NAMES.moveEnv, ":move"), { provider: "leaky" });
   rmSync(failDelete);
@@ -476,6 +481,9 @@ async function phaseFourB(): Promise<void> {
   const row = (await store.getEnv(failing))!;
   const record = { phase: "creating" as const, since: new Date().toISOString(), target: { scope: "shared" as const, owner: "", name: "leakyb" }, spec: row.spec, specHash: row.specHash, state: row.state, running: false };
   await store.setMove(failing, { ...record, source: { scope: "shared", owner: "", name: `${username}-gone` } });
+  await broker.broker.recover();
+  // An old copy on that provider, which is not configured any more: abandoned, so the environment moves again.
+  await store.setMove(failing, { ...record, phase: "source_delete", source: { scope: "shared", owner: "", name: `${username}-gone` } });
   await broker.broker.recover();
   await store.setProvider(failing, { scope: "shared", owner: "", name: "leakyb" }, row.spec, row.specHash);
   await store.setMove(failing, { ...record, source: { scope: "shared", owner: "", name: "leaky" } });
@@ -1130,6 +1138,7 @@ const PHASE4B_STATUS: Record<string, number> = {
   "move-same-provider": 409,
   "move-dry-run": 200,
   "move-target-fails": 503,
+  "move-target-left": 200,
   "move": 200,
   "move-after": 200,
   "move-again-refused": 409,
@@ -1298,7 +1307,10 @@ describe("leak test: secrets and personal data", () => {
     expect(readFileSync(providerLog, "utf8")).toContain("Connect failed");
     expect(responses["move-after"]).toContain('"provider":"leakyb"');
     expect(responses["move-after"]).toContain("was not deleted yet");
-    expect(responses["move-again-refused"]).toContain("it moves again once that is done");
+    expect(responses["move-again-refused"]).toContain("is already on leakyb");
+    expect(responses["move-target-left"]).toContain("was rolled back, but the copy it started there was not deleted yet");
+    expect(brokerLogger.text()).toContain("A move was rolled back, but the copy it started on its target was not deleted");
+    expect(brokerLogger.text()).toContain("A copy a move left behind was abandoned");
     expect(responses["move-back-refused"]).toContain("so it cannot move back there until it is");
     expect(brokerLogger.text()).toContain("A moved environment's old copy was not deleted");
     expect(readFileSync(providerLog, "utf8")).toContain("Delete failed");

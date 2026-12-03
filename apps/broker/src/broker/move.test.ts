@@ -121,6 +121,8 @@ describe("a move refuses, and its dry run says so", () => {
       // Providers say whether they take a moved environment, so a client can leave the others out.
       const listed = await alice<{ items: { name: string; adoptsEnvId?: boolean }[] }>("GET", "/v1/providers");
       expect(Object.fromEntries(listed.body.items.map((p) => [p.name, !!p.adoptsEnvId]))).toMatchObject({ a: true, c: true, ssh: false });
+      // And which envIds they take, so a client leaves out one that would refuse this envId (review round 3).
+      expect((listed.body.items as { name: string; envIds?: unknown }[]).find((p) => p.name === "a")?.envIds).toEqual({ hosted: true, maxLength: 64 });
     } finally {
       await t.close();
     }

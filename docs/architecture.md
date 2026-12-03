@@ -1068,20 +1068,30 @@ what was written up to the pause comes over (one taken earlier would lose it); a
 carries its newest, and an archived one the snapshot it was archived with (what a resume would restore), which the
 dry run names. If the pause uploads none (a runtime that could not), the move is refused, not retryable, and the
 source resumed. The broker records each step in the row's `move` (`pausing`, `creating`, `resuming_source`,
-`source_delete`) before it takes it, so a broker that dies mid-move leaves a record the next lease holder or the
+`source_delete`, `target_delete`) before it takes it, so a broker that dies mid-move leaves a record the next lease holder or the
 recovery loop settles: back to the source while the target is not ready, forward (delete the source) once it is;
 `move.settle` in the audit log says which. The target is always the record's: it goes forward only from `creating`
 with the row already on the target and the target ready, and a rollback deletes the target only while the row
 points at it, so a broker that dies before the row switches, or while a rollback resumes the source
-(`resuming_source`), never has the source deleted. A move of an environment whose old copy is still to delete
-deletes it first; while it cannot, the move is refused (retryable), saying so, and a move back to the old copy's
-provider says it waits for that delete. Once the target says ready, the source is deleted; if
-it fails or is not ready within 10 minutes, the target is deleted, the row points at the source again and a source
-that ran is resumed. A source that cannot be deleted yet is tried again with backoff (30 s doubling to an hour),
-and the environment shows a retryable problem naming where its old copy is meanwhile. A provider whose capabilities
+(`resuming_source`), never has the source deleted. Once the target says ready, the source is deleted. If it fails
+or is not ready within 10 minutes, the move is rolled back: the environment credential the target was given is
+revoked at once (the target's copy gets 401 for identity tokens and snapshot uploads; a source that ran is resumed
+with a new one), the target is asked to delete its copy, the row points at the source again and a source that ran
+is resumed. While the target is being made, an upload from it is refused (409, retryable), so nothing a
+rolled-back target wrote becomes the environment's snapshot. A copy that cannot be deleted yet, the old one after
+a move (`source_delete`) or the target's after a rollback (`target_delete`), is tried again by recovery with backoff
+(30 s doubling to an hour), and the environment shows a retryable problem naming where it is meanwhile. One whose
+provider is no longer configured (removed from the config, or a user's own provider deleted) can never be deleted
+by Hangar: the record is dropped, a `move.abandon` audit entry names the provider so the operator can clean it up
+there, and the environment moves again; a deleted environment's leftover record goes the same way. A move of an
+environment with such a copy left deletes it first; while it cannot, the move is refused (retryable), saying so,
+and a move to that copy's provider says it waits for that delete. A user's move is not one of recovery's tries
+(its backoff stays as it was), a move to the provider the environment is on is refused as such before the copy is
+looked at, and a dry run deletes nothing: it says the copy is still to delete. A provider whose capabilities
 say `adoptsEnvId: false` cannot take a moved environment: the ssh provider's envIds name their host, so a move onto
 ssh is refused before anything is made there, a dry run says the same, and the console does not offer it; fork
-there instead. One that adopts them says which in `envIds` (`envIdAdoptable` in the protocol): `hosted` takes the
+there instead. One that adopts them says which in `envIds` (listed with the provider, so the console leaves out a
+target that would refuse the environment's envId) (`envIdAdoptable` in the protocol): `hosted` takes the
 ssh form, `env-<host>-<id>`, besides `env-<id>`, up to `maxLength` characters (absent: `env-<id>` up to 36, all a
 provider took before). Docker (57), Kubernetes (48, so `hangar-<envId>-cleanup` stays within a label) and DevPod
 (36) take both forms, so an environment moves off ssh; one whose envId the target would refuse is refused the same
