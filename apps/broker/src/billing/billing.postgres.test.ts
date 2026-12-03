@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, setDefaultTimeout
 import type { BillingRedirect } from "@hangar/protocol";
 import { postgresDb } from "../broker/db.ts";
 import { removeContainers, startPostgresContainer } from "../testkit.ts";
-import { acme, cleanup, DAY, setup } from "./testing.ts";
+import { acme, cleanup, DAY, raceDeleteAndPay, setup } from "./testing.ts";
 
 /**
  * Webhooks that arrive at once, on a real Postgres server (PGlite runs one transaction at a time, so it cannot show
@@ -94,5 +94,17 @@ describe.skipIf(!dockerOk)("payment webhooks at once, on Postgres", () => {
     // Once the notice is over too, it is the first failure's grace that has run out.
     t.advance(31 * DAY);
     expect(await t.view()).toMatchObject({ status: "lapsed", plan: "personal", subscription: { graceUntil: first } });
+  });
+
+  it("never leaves a live subscription on an org deleted while its checkout was being paid, in 30 runs (round 3, item 1)", async () => {
+    const outcomes: Record<string, number> = {};
+    for (let i = 0; i < 30; i++) {
+      const t = await setup({ db: await freshDb(`race${i}`) });
+      const outcome = await raceDeleteAndPay(t);
+      outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+      await cleanup();
+    }
+    console.log("delete racing a payment, Postgres, 30 runs:", JSON.stringify(outcomes));
+    expect(Object.values(outcomes).reduce((a, b) => a + b, 0)).toBe(30);
   });
 });

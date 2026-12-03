@@ -107,5 +107,5 @@ export const BillingConflict = z.object({
 export type BillingConflict = z.infer<typeof BillingConflict>;
 
 /** POST /v1/billing/subscriptions/{id}:bind (operator admins): the org a subscription made outside Hangar's checkout is for. */
-export const BindSubscriptionRequest = z.object({ org: z.string().min(1) });
+export const BindSubscriptionRequest = z.object({ org: z.string().min(1).max(39) });
 export type BindSubscriptionRequest = z.input<typeof BindSubscriptionRequest>;

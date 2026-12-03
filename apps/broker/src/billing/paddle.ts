@@ -3,7 +3,7 @@ import type { BlockList } from "node:net";
 import { HangarError, type BillingInterval, type BillingInvoice } from "@hangar/protocol";
 import { addPersonal } from "@hangar/telemetry";
 import { checkedRequest, OutboundRefused } from "../broker/outbound.ts";
-import type { PaymentEvent, PaymentProvider, SubscriptionState, SubscriptionStatus } from "./provider.ts";
+import type { PaymentEvent, PaymentProvider, RefundOutcome, SubscriptionState, SubscriptionStatus } from "./provider.ts";
 
 /**
  * Paddle Billing (API v2, `Paddle-Version: 1`): a merchant of record, so it sells to the customer and handles VAT
@@ -91,10 +91,17 @@ export function paddlePersonal(value: unknown, depth = 0): string[] {
 /** Paddle refused a request (a 4xx but 401, 403 and 404, or a 5xx): its error code, for a caller that can act on one. */
 export class PaddleRefused extends HangarError {
   readonly paddleCode: string;
+  readonly status: number;
 
-  constructor(paddleCode: string, message: string) {
+  constructor(paddleCode: string, message: string, status: number) {
     super("backend_unavailable", message);
     this.paddleCode = paddleCode;
+    this.status = status;
+  }
+
+  /** An outage or a rate limit, not a decision: the same request may well succeed later. */
+  get transient(): boolean {
+    return this.status >= 500 || this.status === 429;
   }
 }
 
@@ -137,7 +144,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
       const request = json.meta?.request_id ? `, request ${json.meta.request_id}` : "";
       if (answer.status === 401 || answer.status === 403) throw new HangarError("backend_unavailable", `Paddle refused the API key (${answer.status} ${code}${request}): check ${options.apiKeyEnv} in the broker's environment`);
       if (answer.status === 404) throw new HangarError("not_found", `Paddle has no such record${subject} (${code}${request})`);
-      throw new PaddleRefused(code, `Paddle answered ${answer.status} ${code}${subject}${request}`);
+      throw new PaddleRefused(code, `Paddle answered ${answer.status} ${code}${subject}${request}`, answer.status);
     }
     return json as T;
   }
@@ -226,18 +233,26 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
     },
 
     async refundAll(subscriptionRef) {
-      let refunded = 0;
-      for (const txn of await transactionsOf(subscriptionRef, "billed,paid,completed")) {
+      const outcome: RefundOutcome = { refunded: [], already: [], refused: [] };
+      // Paddle refunds only completed transactions (a billed one is not paid yet).
+      for (const txn of await transactionsOf(subscriptionRef, "completed")) {
+        // Refunded by an earlier try (whose answer was lost, say): never twice. A rejected refund may be asked again.
+        const made = await api<{ data: { action?: string; status?: string }[] }>("GET", `/adjustments?transaction_id=${encodeURIComponent(txn.id)}&action=refund`, undefined, [txn.id]);
+        if (made.data.some((adjustment) => adjustment.action === "refund" && adjustment.status !== "rejected")) {
+          outcome.already.push(txn.id);
+          continue;
+        }
         try {
           // A full refund: no items to list. Paddle approves it (or not) on its own; the adjustment is its record.
           await api("POST", "/adjustments", { action: "refund", type: "full", transaction_id: txn.id, reason: "Bought for a Hangar org that had been deleted; canceled and refunded in full." }, [txn.id]);
-          refunded++;
+          outcome.refunded.push(txn.id);
         } catch (error) {
-          if (error instanceof PaddleRefused) return { refunded, refused: error.paddleCode };
-          throw error;
+          // A decision about this transaction: kept, and the others go on. An outage throws, to be tried again.
+          if (error instanceof PaddleRefused && !error.transient) outcome.refused.push({ transaction: txn.id, code: error.paddleCode });
+          else throw error;
         }
       }
-      return { refunded };
+      return outcome;
     },
 
     async subscription(subscriptionRef) {

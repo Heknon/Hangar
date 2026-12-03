@@ -54,6 +54,14 @@ export type PaymentEvent =
   /** Verified, recorded, and of no consequence (a customer's details changed, an adjustment). */
   | { type: "ignored"; id: string; occurredAt: Date; providerType: string };
 
+/** What a refund of a subscription's payments did, per transaction (the provider's ids: kept for support, never logged). */
+export interface RefundOutcome {
+  refunded: string[];
+  /** Refunded by an earlier try. */
+  already: string[];
+  refused: { transaction: string; code: string }[];
+}
+
 export interface PaymentProvider {
   readonly kind: "paddle";
   /** A hosted checkout page for `seats` seats of `plan`, billed every `interval`, and its transaction's id. */
@@ -63,10 +71,11 @@ export interface PaymentProvider {
   /** Cancels a subscription at once, with no further charge (one for an org that no longer exists). */
   cancelNow(subscriptionRef: string): Promise<void>;
   /**
-   * Refunds in full every payment a subscription took (one bought for an org that no longer exists): how many, and
-   * the provider's reason code when it refused one, for support to follow up.
+   * Refunds in full every completed payment a subscription took (one bought for an org that no longer exists), each
+   * transaction once: one refunded already (an earlier try) is counted, not refunded again. A refusal of one is kept
+   * with its reason code and the rest go on; an outage (5xx, 429, no answer) throws, for billing-sync to try again.
    */
-  refundAll(subscriptionRef: string): Promise<{ refunded: number; refused?: string }>;
+  refundAll(subscriptionRef: string): Promise<RefundOutcome>;
   /** One subscription as the provider has it now (an operator binding one to an org). */
   subscription(subscriptionRef: string): Promise<SubscriptionState>;
   /** The transactions of a subscription: the reconcile finds the checkout that made one it has not seen. */

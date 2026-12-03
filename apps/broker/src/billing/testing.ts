@@ -132,3 +132,42 @@ export async function acme(t: Billed): Promise<void> {
   expect((await t.carol("POST", "/v1/orgs", { slug: "acme", name: "Acme" })).status).toBe(201);
   for (const user of ["alice", "bob"]) expect((await t.carol("POST", "/v1/orgs/acme/members", { user })).status).toBe(200);
 }
+
+/**
+ * Round 3's blocker (R1): carol deletes acme while its checkout is being paid, then one billing-sync. Whichever wins,
+ * nobody is left paying for an org that is gone: either the delete is refused and acme has its subscription, or acme
+ * is gone and its purchase is canceled and refunded at Paddle, a deleted-org conflict kept. Says which happened.
+ */
+export async function raceDeleteAndPay(t: Billed): Promise<"refused" | "deleted-unpaid" | "deleted-refunded"> {
+  await acme(t);
+  const url = (await t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).body.url;
+  const [deleted, paid] = await Promise.allSettled([t.carol("DELETE", "/v1/orgs/acme"), t.fake.completeCheckout(url)]);
+  await t.fake.settled();
+  t.advance(5000);
+  await t.sync();
+  await t.fake.settled();
+  expect(deleted.status).toBe("fulfilled");
+  const status = deleted.status === "fulfilled" ? deleted.value.status : 0;
+  const orgDeleted = (await t.query("select deleted_at is not null as d from orgs where slug = 'acme'"))[0]!.d as boolean;
+  const live = await t.query("select o.deleted_at is not null as org_deleted from subscriptions s join orgs o on o.id = s.org_id where s.status <> 'canceled'");
+  const atPaddle = [...t.fake.subscriptions.values()];
+  const state = JSON.stringify({ status, orgDeleted, live, paddle: atPaddle.map((s) => s.status), adjustments: t.fake.adjustments.length });
+  // Never a live subscription for a deleted org, here or at Paddle.
+  expect(live.filter((row) => row.org_deleted), state).toEqual([]);
+  if (status === 409) {
+    expect([orgDeleted, live.length, atPaddle.map((s) => s.status)], state).toEqual([false, 1, ["active"]]);
+    return "refused";
+  }
+  expect([status, orgDeleted], state).toEqual([200, true]);
+  if (paid.status === "rejected" || !atPaddle.length) {
+    // The checkout was canceled before it could be paid.
+    expect(atPaddle, state).toEqual([]);
+    return "deleted-unpaid";
+  }
+  expect(atPaddle.map((s) => s.status), state).toEqual(["canceled"]);
+  expect(t.fake.adjustments.map((a) => a.subscription_id), state).toEqual([atPaddle[0]!.id]);
+  const conflicts = await t.query("select kind, refund from billing_conflicts");
+  expect(conflicts.map((c) => c.kind), state).toEqual(["deleted-org"]);
+  expect(conflicts[0]!.refund as string, state).toStartWith("refunded in full: 1 payment");
+  return "deleted-refunded";
+}

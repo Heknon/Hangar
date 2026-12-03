@@ -105,7 +105,7 @@ export class FakePaddle {
   readonly subscriptions = new Map<string, Subscription>();
   readonly transactions = new Map<string, Transaction>();
   /** Refunds (POST /adjustments), in order. */
-  readonly adjustments: { id: string; transaction_id: string; subscription_id: string | null; status: string; reason: string }[] = [];
+  readonly adjustments: { id: string; action: string; transaction_id: string; subscription_id: string | null; status: string; reason: string }[] = [];
   /** Every event made, in order, whether delivered or not. */
   readonly events: FakeEvent[] = [];
   /** Every API request: method, path (with its query), body. */
@@ -207,13 +207,20 @@ export class FakePaddle {
       this.#after(() => this.cancel(sub.id));
       return this.#ok(res, { ...sub, status: "canceled" });
     }
+    if (method === "GET" && url.pathname === "/adjustments") {
+      const transactions = new Set((url.searchParams.get("transaction_id") ?? "").split(",").filter(Boolean));
+      const action = url.searchParams.get("action");
+      const items = this.adjustments.filter((a) => (!transactions.size || transactions.has(a.transaction_id)) && (!action || a.action === action));
+      return this.#ok(res, items, { pagination: { per_page: 50, has_more: false, estimated_total: items.length } });
+    }
     if (method === "POST" && url.pathname === "/adjustments") {
       // A refund of a whole transaction (`type: full`); Paddle approves it on its own, and sends adjustment.created.
       const txn = this.transactions.get(String(body?.transaction_id ?? ""));
       if (!txn) return this.#error(res, 404, "entity_not_found", `Entity ${String(body?.transaction_id)} not found`);
       if (body?.action !== "refund" || body?.type !== "full" || typeof body?.reason !== "string" || !body.reason) return this.#error(res, 400, "bad_request", "only a full refund with a reason is faked");
-      if (txn.status !== "billed" && txn.status !== "paid" && txn.status !== "completed") return this.#error(res, 400, "transaction_not_refundable", `transaction is ${txn.status}`);
-      if (this.adjustments.some((a) => a.transaction_id === txn.id)) return this.#error(res, 400, "adjustment_transaction_full_refund_already_exists", "transaction is refunded already");
+      // As Paddle: only a completed transaction is refunded, and one with a refund pending or approved is not again.
+      if (txn.status !== "completed") return this.#error(res, 400, "adjustment_transaction_invalid_status_for_refund", `transaction is ${txn.status}`);
+      if (this.adjustments.some((a) => a.transaction_id === txn.id && a.status !== "rejected")) return this.#error(res, 400, "adjustment_transaction_full_refund_already_exists", "transaction is refunded already");
       const adjustment = { id: id("adj"), action: "refund", type: "full", transaction_id: txn.id, subscription_id: txn.subscription_id, customer_id: txn.customer_id, reason: body.reason, status: "pending_approval", totals: { total: txn.details.totals.grand_total }, created_at: this.#now() };
       this.adjustments.push(adjustment);
       this.#after(() => this.emit("adjustment.created", adjustment));
