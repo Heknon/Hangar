@@ -1067,23 +1067,33 @@ snapshot that pause uploads (found by id, as one that was not there before the p
 what was written up to the pause comes over (one taken earlier would lose it); a source that is already paused
 carries its newest, and an archived one the snapshot it was archived with (what a resume would restore), which the
 dry run names. If the pause uploads none (a runtime that could not), the move is refused, not retryable, and the
-source resumed. The broker records each step in the row's `move` (`pausing`, `creating`, `resuming_source`,
+source resumed. The broker records each step in the row's `move` (`pausing`, `creating`, `rolling_back`, `resuming_source`,
 `source_delete`, `target_delete`) before it takes it, so a broker that dies mid-move leaves a record the next lease holder or the
 recovery loop settles: back to the source while the target is not ready, forward (delete the source) once it is;
 `move.settle` in the audit log says which. The target is always the record's: it goes forward only from `creating`
 with the row already on the target and the target ready, and a rollback deletes the target only while the row
 points at it, so a broker that dies before the row switches, or while a rollback resumes the source
 (`resuming_source`), never has the source deleted. Once the target says ready, the source is deleted. If it fails
-or is not ready within 10 minutes, the move is rolled back: the environment credential the target was given is
-revoked at once (the target's copy gets 401 for identity tokens and snapshot uploads; a source that ran is resumed
-with a new one), the target is asked to delete its copy, the row points at the source again and a source that ran
-is resumed. While the target is being made, an upload from it is refused (409, retryable), so nothing a
-rolled-back target wrote becomes the environment's snapshot. A copy that cannot be deleted yet, the old one after
+or is not ready within 10 minutes, the move is rolled back. The record says `rolling_back` first, before anything
+else changes, and whether the target's copy may be there; a broker that dies from then on leaves a move the next
+lease holder only ever rolls back (never forward, even once the target says ready), and that still knows of the
+target's copy. Then the environment credential the target was given is revoked (the target's copy gets 401 for
+identity tokens and snapshot uploads; a source that ran is resumed with a new one), the target is asked to delete
+its copy (given up after 2 minutes, `moveDeleteTimeoutMs`, and retried as below), the row points at the source
+again and a source that ran is resumed. Identity tokens the target minted before the rollback are not revoked:
+they are valid until they expire, at most 15 minutes on. While the target is being made or rolled back, an upload
+from it is refused (409, retryable), so nothing a rolled-back target wrote becomes the environment's snapshot. A copy that cannot be deleted yet, the old one after
 a move (`source_delete`) or the target's after a rollback (`target_delete`), is tried again by recovery with backoff
 (30 s doubling to an hour), and the environment shows a retryable problem naming where it is meanwhile. One whose
-provider is no longer configured (removed from the config, or a user's own provider deleted) can never be deleted
-by Hangar: the record is dropped, a `move.abandon` audit entry names the provider so the operator can clean it up
-there, and the environment moves again; a deleted environment's leftover record goes the same way. A move of an
+provider is no longer configured (removed from the config, or a user's own provider deleted) cannot be deleted by
+Hangar. It is kept while its provider may come back (a config typo, a restart without it): the record notes since
+when it is missing (`missingSince`, kept across passes and restarts) and says by when it is given up, and a
+provider configured again in time has the copy deleted as usual. Missing for `policy.moves.abandonAfter` (24 h by
+default), it is abandoned: a `move.abandon` entry in the audit log (`<dataDir>/audit.jsonl` or the configured
+`audit.sinks`) names the provider so the operator can clean it up there, the log says only that a copy was
+abandoned (no provider name), and the environment moves again; a deleted environment's leftover record goes the
+same way. A copy on a user's own provider is theirs to delete, so their environment shows them a problem naming
+it (not retryable) until it next moves. A move of an
 environment with such a copy left deletes it first; while it cannot, the move is refused (retryable), saying so,
 and a move to that copy's provider says it waits for that delete. A user's move is not one of recovery's tries
 (its backoff stays as it was), a move to the provider the environment is on is refused as such before the copy is

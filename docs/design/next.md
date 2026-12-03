@@ -1348,8 +1348,12 @@ Found in review, not blocking, each owned by the phase named:
     docker, Kubernetes and DevPod take ssh's; a target that would refuse an envId is refused before anything is
     made there, the dry run included, and the console does not offer it.
   - A rolled-back move revokes the credential its target was given, and retries the target's delete
-    (`target_delete`) as it does the old copy's after a move. A copy whose provider is no longer configured is
-    abandoned (audited as `move.abandon`, naming the provider), not retried forever.
+    (`target_delete`) as it does the old copy's after a move. The rollback records `rolling_back` before it
+    revokes or moves anything, so a broker that dies in it leaves a move that is only ever rolled back, and the
+    target's delete is bounded (2 minutes). Identity tokens the target minted before the rollback stay valid until
+    they expire (15 minutes at most). A copy whose provider is no longer configured is abandoned only once it has
+    been missing for `policy.moves.abandonAfter` (24 h), audited as `move.abandon` naming the provider (in the
+    audit log, not the logs); one on a user's own provider shows them a problem.
   - Taking a member out cuts its relayed connections at the gateways at once; a direct session already open between
     two private addresses lasts until it closes (new ones are refused, since the peer is no longer in the directory).
   - ssh names no private network, so ssh members always relay. Docker and Kubernetes name one only when configured
