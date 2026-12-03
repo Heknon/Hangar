@@ -6,7 +6,7 @@ import { HangarError } from "@hangar/protocol";
 import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, telemetryKey, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
-import { OAUTH_COOKIE } from "./forges.ts";
+import { OAUTH_CALLBACK_PATH, oauthCookieName } from "./forges.ts";
 import { CONSOLE_SESSION_PREFIX, OIDC_CALLBACK_PATH, oidcCookieName, sessionCookieName, type StartedSession } from "./accounts.ts";
 import type { StaticHandler } from "./static.ts";
 import { statusClass } from "./metrics.ts";
@@ -161,11 +161,15 @@ function cookies(req: IncomingMessage, name: string): string[] {
   return found;
 }
 
-/** The sign-in flow's cookie, set and cleared alike (accounts.ts, OIDC_COOKIES): Path=/ and Secure on https. */
-function flowCookie(broker: Broker, value: string | undefined): string {
+/**
+ * A flow's cookie (OIDC sign-in, accounts.ts OIDC_COOKIES; a forge connection, forges.ts OAUTH_COOKIES), set and
+ * cleared alike: `__Host-`, Path=/ and Secure on https; on plain http, on its callback's path.
+ */
+function flowCookie(broker: Broker, flow: "oidc" | "oauth", value: string | undefined): string {
   const https = broker.config.publicUrl.startsWith("https:");
-  const attributes = `${https ? "Path=/" : `Path=${OIDC_CALLBACK_PATH}`}; ${value === undefined ? "Max-Age=0" : "Max-Age=600"}; HttpOnly; SameSite=Lax${https ? "; Secure" : ""}`;
-  return `${oidcCookieName(broker.config.publicUrl)}=${value ?? ""}; ${attributes}`;
+  const [name, callback] = flow === "oidc" ? [oidcCookieName(broker.config.publicUrl), OIDC_CALLBACK_PATH] : [oauthCookieName(broker.config.publicUrl), OAUTH_CALLBACK_PATH];
+  const attributes = `${https ? "Path=/" : `Path=${callback}`}; ${value === undefined ? "Max-Age=0" : "Max-Age=600"}; HttpOnly; SameSite=Lax${https ? "; Secure" : ""}`;
+  return `${name}=${value ?? ""}; ${attributes}`;
 }
 
 const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path.startsWith("/internal/") || path === "/healthz" || path === "/readyz";
@@ -562,10 +566,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/v1/environment/forge-tokens") {
       return sendJson(res, 200, { items: await broker.environmentForgeTokens(req.headers.authorization) });
     }
-    if (method === "GET" && path === "/v1/oauth/callback") {
+    if (method === "GET" && path === OAUTH_CALLBACK_PATH) {
       // A top-level redirect from the forge: no bearer token, so the state and this browser's cookie identify the flow.
-      const location = await broker.forges.callback(url.searchParams, cookie(req, OAUTH_COOKIE));
-      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": `${OAUTH_COOKIE}=; Path=/v1/oauth/callback; Max-Age=0; HttpOnly; SameSite=Lax` });
+      const location = await broker.forges.callback(url.searchParams, cookies(req, oauthCookieName(broker.config.publicUrl)));
+      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": flowCookie(broker, "oauth", undefined) });
       res.end();
       return;
     }
@@ -591,12 +595,12 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && oidcStart) {
       const remember = ["1", "true"].includes(url.searchParams.get("remember") ?? "");
       const { location, browserNonce } = await broker.accounts.oidcStart(decodeSegment(oidcStart[1]!), url.searchParams.get("return"), remember);
-      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": flowCookie(broker, browserNonce) });
+      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": flowCookie(broker, "oidc", browserNonce) });
       return void res.end();
     }
     if (method === "GET" && path === OIDC_CALLBACK_PATH) {
       // A top-level redirect from the identity provider: the state and this browser's flow cookie identify it.
-      const clearFlow = flowCookie(broker, undefined);
+      const clearFlow = flowCookie(broker, "oidc", undefined);
       try {
         // Two flow cookies: one was set by someone else (another path, or a sibling host on plain http), and which
         // is this browser's own cannot be told, so neither is taken.
@@ -698,8 +702,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         const host = decodeSegment(forge[1]!);
         if (method === "POST" && forge[2] === "/oauth:start") {
           const { authorizeUrl, browserNonce } = await broker.forges.startOAuth(user, host);
-          const secure = broker.config.publicUrl.startsWith("https:") ? "; Secure" : "";
-          return sendJson(res, 200, { authorizeUrl }, { "set-cookie": `${OAUTH_COOKIE}=${browserNonce}; Path=/v1/oauth/callback; Max-Age=600; HttpOnly; SameSite=Lax${secure}` });
+          return sendJson(res, 200, { authorizeUrl }, { "set-cookie": flowCookie(broker, "oauth", browserNonce) });
         }
         if (method === "PUT" && forge[2] === "/token") return sendJson(res, 200, await broker.forges.putToken(user, host, await readJson(req)));
         if (method === "DELETE" && !forge[2]) return (await broker.forges.disconnect(user, host), sendJson(res, 200, {}));

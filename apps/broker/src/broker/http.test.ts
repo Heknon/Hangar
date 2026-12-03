@@ -32,7 +32,7 @@ describe("broker HTTP robustness", () => {
   it("refuses a malformed escape in the OAuth cookie with 400, before sign-in", async () => {
     const t = await testBroker();
     try {
-      const response = await rawRequest(`${t.url}/v1/oauth/callback?code=x&state=y`, { headers: { cookie: "hangar_oauth=%E0" } });
+      const response = await rawRequest(`${t.url}/v1/oauth/callback?code=x&state=y`, { headers: { cookie: "__Host-hangar_oauth=%E0" } });
       expect(response.status).toBe(400);
       expect(response.body).toContain("malformed percent-escape");
     } finally {

@@ -1105,10 +1105,14 @@ Users connect forge accounts (the operator's `forges`) in the console, and envir
 tokens for them without anyone signing in inside the environment.
 
 **Connecting.** `POST /v1/forges/{host}/oauth:start` stores a random state and PKCE verifier (hashed
-and encrypted, ten minutes, single use) with the user, and sets an HttpOnly cookie on the callback path
-that binds the flow to this browser; the forge redirects to `GET /v1/oauth/callback`, which needs both,
-exchanges the code, asks the forge who the token belongs to, and redirects to the console. The cookie
-stops an attacker from completing their own authorize link in a victim's browser. A personal access
+and encrypted, ten minutes, single use) with the user, and sets an HttpOnly cookie that binds the flow to
+this browser; the forge redirects to `GET /v1/oauth/callback`, which needs both, exchanges the code, asks
+the forge who the token belongs to, and redirects to the console. The cookie stops an attacker from
+completing their own authorize link in a victim's browser, which is why, as the OIDC flow's, it is
+`__Host-hangar_oauth` (Secure, Path=/, host-only) on https: a preview's page could otherwise set one for
+the parent domain (document.cookie) and finish the attacker's flow with the victim's forge account. On
+plain http it is `hangar_oauth` on the callback path. A callback that carries two connects nothing. The
+gateway also keeps apps from setting any of these names. A personal access
 token (`PUT /v1/forges/{host}/token`) is checked against the forge's user API first. Disconnect revokes
 an OAuth grant at the forge; a personal token is the user's to revoke.
 

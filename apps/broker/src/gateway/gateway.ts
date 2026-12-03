@@ -11,7 +11,8 @@ import { addContext, context, contextFromCarrier, createLogger, currentCarrier, 
 import { ENV_ID } from "../broker/broker.ts";
 import { gatewayMetrics, type GatewayMetrics } from "../broker/metrics.ts";
 import { CHECK_AUDIENCE, CHECK_PATH, checkProof } from "../broker/gateways.ts";
-import { SESSION_COOKIES } from "../broker/accounts.ts";
+import { OIDC_COOKIES, SESSION_COOKIES } from "../broker/accounts.ts";
+import { OAUTH_COOKIES } from "../broker/forges.ts";
 import { ChannelError, linkRedeemer, previewChannel, type ChannelStream } from "./preview.ts";
 
 export const TOKEN_COOKIE = "hangar_token";
@@ -22,7 +23,7 @@ export const LINK_COOKIE = PREVIEW_LINK_PARAM;
  * Cookies never passed to an app, and never set by one: the gateway's own, and the console's session cookie
  * (should the gateway share a host name with the console, which it must not: accounts.ts, SESSION_COOKIES).
  */
-const OWN_COOKIES: readonly string[] = [TOKEN_COOKIE, LINK_COOKIE, ...SESSION_COOKIES];
+const OWN_COOKIES: readonly string[] = [TOKEN_COOKIE, LINK_COOKIE, ...SESSION_COOKIES, ...OIDC_COOKIES, ...OAUTH_COOKIES];
 const ownCookie = (name: string) => OWN_COOKIES.includes(name) || name.startsWith("__Host-hangar_") || name.startsWith("__Secure-hangar_");
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"];

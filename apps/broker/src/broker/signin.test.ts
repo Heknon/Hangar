@@ -415,9 +415,9 @@ describe("the console's cookie and the gateway's host", () => {
       expect([twice.status, body.error.code]).toEqual([401, "unauthorized"]);
       expect(body.error.message).toContain("more than one");
     }
-    // The forge connection's flow cookie, likewise.
-    const forge = await fetch(`${t.url}/v1/oauth/callback?state=x&code=y`, { redirect: "manual", headers: { cookie: "hangar_oauth=a; hangar_oauth=b" } });
-    expect(forge.status).toBe(401);
+    // The forge connection's flow cookie, likewise (forges.test.ts, F1): back to the account page, connecting nothing.
+    const forge = await fetch(`${t.url}/v1/oauth/callback?state=x&code=y`, { redirect: "manual", headers: { cookie: "__Host-hangar_oauth=a; __Host-hangar_oauth=b" } });
+    expect(forge.status).toBe(302);
   });
 
   it("is hangar_session, host-only and not Secure, on a plain-http publicUrl", async () => {
