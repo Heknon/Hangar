@@ -111,9 +111,6 @@ const envBroker = process.env.HANGAR_DEV_DOCKER ? `http://172.17.0.1:${port}` : 
 const bundleManifest = new URL("../../../packages/bundle/dist/manifest.json", import.meta.url).pathname;
 // Previews on hostnames of their own (gatewayHostSuffix), so share links can be made.
 const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), gatewayHostSuffix: "preview.hangar.test", listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, corsOrigins: ["*", `http://127.0.0.1:${process.env.PORT ?? 5173}`], environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
-// Sign-in is by password only: static token users would take the ids alice, bob and root first, and signing in
-// would then make alice-2, who owns none of the seeded environments.
-config.auth = { ...config.auth, tokens: {} };
 // With HANGAR_DEV_USER_PROVIDERS=1, users can add their own clusters (Providers): a cluster's probe shows there.
 if (process.env.HANGAR_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "hangar-bundle:dev" };
 const passwordBackend = {
@@ -200,6 +197,9 @@ await b.saveSnapshot(alice, perf.envId, { name: "before-cache", kind: "disk" });
 }
 // One whose provider cannot copy disks: its fork plan is light, with the reasons.
 await b.create(alice, { requestId: "seed-small", name: "payments-spike", template: "default", provider: "eu-small", runtimes: ["t3-server"] } as never);
+
+// Signing in with a password is the same user the seed made (not a new alice-2): the directory's identity is linked.
+for (const user of ["alice", "bob", "root"]) await b.store.insertIdentity("ldap", user, user).catch(() => undefined);
 
 // Cost: the ledger as if these had run since early in the month (each a few days apart), and a budget of
 // alice's past its 80% threshold, so Costs and the banner on Environments have something to show.
