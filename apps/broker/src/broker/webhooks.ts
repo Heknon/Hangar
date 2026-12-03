@@ -172,7 +172,7 @@ export class Webhooks {
       await this.#o.store.insertDeliveries(hooks.map((hook) => ({ id: newDeliveryId(), webhookId: hook.id, eventId, type, payload })), at);
       this.#soon();
     } catch (error) {
-      this.#o.logger.warn("A webhook event could not be written", { type, error });
+      this.#o.logger.warn("A webhook event could not be written", { kind: type, error });
     }
   }
 
@@ -235,7 +235,7 @@ export class Webhooks {
       durationMs: outcome.durationMs,
     });
     this.#o.onAttempt(result, ok ? "ok" : (outcome.error ?? "status"));
-    if (!ok) this.#o.logger.info("A webhook delivery failed", { webhook_id: hook.id, delivery_id: row.id, attempt: attempts, reason: outcome.error ?? "status", ...(outcome.statusCode ? { status_code: outcome.statusCode } : {}), result });
+    if (!ok) this.#o.logger.info("A webhook delivery failed", { attempt: attempts, reason: outcome.error ?? "status", ...(outcome.statusCode ? { status: outcome.statusCode } : {}), result });
     return result;
   }
 
