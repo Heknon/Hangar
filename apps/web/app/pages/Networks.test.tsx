@@ -37,7 +37,7 @@ mock.module("../lib/api.ts", () => ({
     ...realApi.api,
     networks: { ...realApi.api.networks, get, addMember },
     environments: { ...realApi.api.environments, list: async () => ({ items: [] }), exposeToNetworks: expose, move },
-    providers: { ...realApi.api.providers, list: async () => [{ name: "docker" }, { name: "k8s" }, { name: "ssh", adoptsEnvId: false }, { name: "ocp", adoptsEnvId: true }] },
+    providers: { ...realApi.api.providers, list: async () => [{ name: "docker" }, { name: "k8s" }, { name: "ssh", adoptsEnvId: false }, { name: "ocp", adoptsEnvId: true, envIds: { hosted: true, maxLength: 48 } }, { name: "old", adoptsEnvId: true }] },
   },
 }));
 const { NetworksPage } = await import("./Networks.tsx");
@@ -120,7 +120,7 @@ describe("moving an environment", () => {
     await render(<MovePanel envId="env-a" envName="api" provider="docker" onClose={() => {}} onMoved={moved} />);
     const select = host.querySelector<HTMLSelectElement>("select")!;
     // ssh cannot start it under its own id: it is not offered (review S7).
-    expect([...select.options].map((o) => o.value)).toEqual(["k8s", "ocp"]);
+    expect([...select.options].map((o) => o.value)).toEqual(["k8s", "ocp", "old"]);
     expect(host.querySelector(".fork-plan p")!.textContent).toBe("Not offered: ssh, which can't keep its id.");
     expect(move).toHaveBeenCalledWith("env-a", "k8s", { dryRun: true });
     // As the page reads it: no space before the comma after the id.
@@ -146,5 +146,13 @@ describe("moving an environment", () => {
     expect(moved).toHaveBeenCalledTimes(1);
     // Said once it is done, in the past tense.
     expect(text(document.querySelector(".toast-message"))).toBe("Moved api to ocp; it kept its id, shares and networks");
+  });
+
+  it("leaves out a provider that says it would refuse this envId's form (one from ssh), as the broker would (review round 3)", async () => {
+    await render(<MovePanel envId="env-h0-abc1" envName="api" provider="docker" onClose={() => {}} onMoved={() => {}} />);
+    const select = host.querySelector<HTMLSelectElement>("select")!;
+    // old said it adopts envIds but not which: env-<id> only, so not env-<host>-<id>. k8s has not said: the dry run will.
+    expect([...select.options].map((o) => o.value)).toEqual(["k8s", "ocp"]);
+    expect(host.querySelector(".fork-plan p")!.textContent).toBe("Not offered: ssh, old, which can't keep its id.");
   });
 });

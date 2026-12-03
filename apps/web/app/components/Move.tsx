@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import type { MoveResult } from "@hangar/protocol";
+import { envIdAdoptable, type MoveResult, type ProviderView } from "@hangar/protocol";
 import { api, describeError } from "../lib/api.ts";
 import { useResource } from "../lib/hooks.ts";
 import { Button, Callout, Loading, Select, TextInput, useToast } from "./ui.tsx";
@@ -8,15 +8,17 @@ import { Button, Callout, Loading, Select, TextInput, useToast } from "./ui.tsx"
  * Move in place, in the drawer (next.md section 19): another provider, what the move carries (a dry run, so the
  * user sees before it starts that running programs stop and only the workspace comes over), then the name typed
  * to confirm, as the CLI asks, and Move. The environment keeps its envId, name, shares, ports and networks; if
- * the target fails, it stays where it was. Providers that cannot take an environment under its own id (ssh) are
- * not offered.
+ * the target fails, it stays where it was. Providers that cannot take an environment under its own id (ssh), or
+ * not this one (its form or length, as their `envIds` say), are not offered.
  */
 export function MovePanel({ envId, envName, provider, onClose, onMoved }: { envId: string; envName: string; provider: string; onClose: () => void; onMoved: () => void }) {
   const id = useId();
   const providers = useResource(() => api.providers.list(), []);
   const elsewhere = (providers.data ?? []).filter((p) => p.name !== provider);
-  const others = elsewhere.filter((p) => p.adoptsEnvId !== false);
-  const cannot = elsewhere.filter((p) => p.adoptsEnvId === false).map((p) => p.name);
+  // One that has not said (it answered too slowly) is offered: the dry run says whether it can take it.
+  const refuses = (p: ProviderView) => p.adoptsEnvId === false || (p.adoptsEnvId === true && !envIdAdoptable(p.envIds, envId));
+  const others = elsewhere.filter((p) => !refuses(p));
+  const cannot = elsewhere.filter(refuses).map((p) => p.name);
   const [target, setTarget] = useState("");
   const [typed, setTyped] = useState("");
   const [plan, setPlan] = useState<MoveResult>();
