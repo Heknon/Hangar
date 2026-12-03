@@ -41,7 +41,9 @@ interface PaddleSubscription {
   status: string;
   customer_id: string;
   custom_data?: Record<string, unknown> | null;
-  updated_at: string;
+  /** In subscription.created: the checkout's transaction. */
+  transaction_id?: string | null;
+  updated_at?: string;
   current_billing_period?: { starts_at: string; ends_at: string } | null;
   billing_cycle?: { interval: string; frequency: number } | null;
   scheduled_change?: { action: string; effective_at: string } | null;
@@ -130,22 +132,27 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
     return json as T;
   }
 
-  const state = (sub: PaddleSubscription): SubscriptionState => {
+  /** Hangar's terms for a subscription; `fallbackAt` dates one that says nothing of when it changed. */
+  const state = (sub: PaddleSubscription, fallbackAt?: Date): SubscriptionState => {
     const ours = new Set(Object.values(options.prices));
     const items = sub.items ?? [];
     const counted = items.filter((item) => item.price?.id && ours.has(item.price.id));
-    const seats = (counted.length ? counted : items).reduce((sum, item) => sum + (item.quantity || 0), 0);
+    const seats = (counted.length ? counted : items).reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
     const org = sub.custom_data?.[ORG_KEY];
+    const known = STATUSES.has(sub.status as SubscriptionStatus);
+    const updated = typeof sub.updated_at === "string" ? new Date(sub.updated_at) : undefined;
     return {
       subscriptionRef: sub.id,
       customerRef: sub.customer_id,
       orgId: typeof org === "string" ? org : undefined,
-      status: STATUSES.has(sub.status as SubscriptionStatus) ? (sub.status as SubscriptionStatus) : "paused",
+      ...(typeof sub.transaction_id === "string" ? { transactionRef: sub.transaction_id } : {}),
+      status: known ? (sub.status as SubscriptionStatus) : undefined,
+      ...(known ? {} : { providerStatus: typeof sub.status === "string" && /^[a-z_]{1,32}$/.test(sub.status) ? sub.status : "other" }),
       interval: sub.billing_cycle?.interval === "year" ? "year" : "month",
       seats: Math.max(1, seats),
       currentPeriodEnd: sub.current_billing_period?.ends_at ? new Date(sub.current_billing_period.ends_at) : undefined,
       cancelAtPeriodEnd: sub.scheduled_change?.action === "cancel",
-      updatedAt: new Date(sub.updated_at),
+      updatedAt: updated && !Number.isNaN(updated.getTime()) ? updated : (fallbackAt ?? new Date(0)),
     };
   };
 
@@ -154,7 +161,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
   return {
     kind: "paddle",
 
-    async checkoutUrl(org, _plan, seats, interval) {
+    async checkout(org, _plan, seats, interval) {
       const created = await api<{ data: PaddleTransaction }>(
         "POST",
         "/transactions",
@@ -167,8 +174,26 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
         org.customerRef ? [org.customerRef] : [],
       );
       const url = created.data.checkout?.url;
-      if (!url) throw new HangarError("backend_unavailable", "Paddle made the checkout but gave no checkout link: set a default payment link in Paddle (Checkout settings)");
-      return url;
+      if (!url) throw new HangarError("backend_unavailable", "Paddle made the checkout but gave no checkout link: set the default payment link in Paddle (Checkout settings) to this Hangar's /v1/billing/paddle/pay");
+      return { url, transactionRef: created.data.id };
+    },
+
+    async closeCheckout(transactionRef) {
+      const txn = await api<{ data: PaddleTransaction }>("GET", `/transactions/${encodeURIComponent(transactionRef)}`, undefined, [transactionRef]);
+      if (txn.data.status === "canceled") return true;
+      // Only a draft or ready transaction can be canceled; a billed, paid or completed one has been paid for.
+      if (txn.data.status !== "draft" && txn.data.status !== "ready") return false;
+      await api("PATCH", `/transactions/${encodeURIComponent(transactionRef)}`, { status: "canceled" }, [transactionRef]);
+      return true;
+    },
+
+    async cancelNow(subscriptionRef) {
+      await api("POST", `/subscriptions/${encodeURIComponent(subscriptionRef)}/cancel`, { effective_from: "immediately" }, [subscriptionRef]);
+    },
+
+    async transactionsOf(subscriptionRef) {
+      const list = await api<{ data: PaddleTransaction[] }>("GET", `/transactions?subscription_id=${encodeURIComponent(subscriptionRef)}&order_by=created_at[ASC]&per_page=30`, undefined, [subscriptionRef]);
+      return list.data.map((txn) => txn.id);
     },
 
     async portalUrl(customerRef, subscriptionRef) {
@@ -220,7 +245,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
       if (!/^evt_[a-z0-9]+$/i.test(id) || !type || Number.isNaN(occurredAt.getTime())) throw new HangarError("invalid_spec", "the Paddle webhook has no event_id, event_type or occurred_at");
       const data = (event.data ?? {}) as Record<string, unknown>;
       if (type.startsWith("subscription.")) {
-        const sub = state(data as unknown as PaddleSubscription);
+        const sub = state(data as unknown as PaddleSubscription, occurredAt);
         if (type === "subscription.canceled") return { type: "subscription.canceled", id, occurredAt, state: sub };
         if (type === "subscription.created" || type === "subscription.activated" || type === "subscription.trialing") return { type: "subscription.active", id, occurredAt, state: sub };
         return { type: "subscription.updated", id, occurredAt, state: sub };
@@ -237,7 +262,10 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
       // Every page (Paddle lists by id), keeping what changed since: a lost webhook's subscription is in it.
       for (let page = 0; page < 1000; page++) {
         const list = await api<{ data: PaddleSubscription[]; meta?: { pagination?: { has_more?: boolean } } }>("GET", `/subscriptions?per_page=200${after ? `&after=${encodeURIComponent(after)}` : ""}`);
-        for (const sub of list.data) if (new Date(sub.updated_at) >= since) out.push(state(sub));
+        for (const sub of list.data) {
+          const each = state(sub);
+          if (each.updatedAt >= since) out.push(each);
+        }
         if (!list.meta?.pagination?.has_more || !list.data.length) break;
         after = list.data[list.data.length - 1]!.id;
       }

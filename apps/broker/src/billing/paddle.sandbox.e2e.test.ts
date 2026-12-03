@@ -31,11 +31,11 @@ const provider = () =>
 
 describe("the Paddle adapter against Paddle's sandbox", () => {
   it.skipIf(!!skipped)(`makes a checkout for two seats, lists subscriptions and refuses a wrong key${skipped}`, async () => {
-    const url = await provider().checkoutUrl({ id: `org_e2e${Date.now()}` }, "team", 2, "month");
+    const url = await provider().checkout({ id: `org_e2e${Date.now()}` }, "team", 2, "month").then((c) => c.url);
     expect(url).toMatch(/^https:\/\/.+_ptxn=txn_/);
     expect(Array.isArray(await provider().listChangedSince(new Date(Date.now() - 86_400_000)))).toBe(true);
     const wrong = paddleProvider({ apiUrl: PADDLE_API.sandbox, apiKey: () => "pdl_sdbx_apikey_wrong", apiKeyEnv: "X", webhookSecret: () => SECRET, prices: { month: "pri_x", year: "pri_y" }, toleranceSeconds: 30, allow: new BlockList() });
-    await expect(wrong.checkoutUrl({ id: "org_x" }, "team", 1, "month")).rejects.toThrow(/check X/);
+    await expect(wrong.checkout({ id: "org_x" }, "team", 1, "month").then((c) => c.url)).rejects.toThrow(/check X/);
   }, 30_000);
 
   it.skipIf(!!skipped)(`verifies a webhook signed as Paddle signs them${skipped}`, async () => {

@@ -260,8 +260,14 @@ const PaddleConfig = z.strictObject({
   webhookSecretEnv: z.string().default("PADDLE_WEBHOOK_SECRET"),
   /** The Paddle price ids of the Team seat, billed monthly and yearly (mirroring `plans.team`). */
   prices: z.strictObject({ month: z.string().regex(/^pri_[a-z0-9]+$/), year: z.string().regex(/^pri_[a-z0-9]+$/) }),
-  /** How old a webhook's signed timestamp may be: a replay of a captured one is refused after this. */
-  toleranceSeconds: z.number().int().min(1).max(3600).default(30),
+  /** How old a webhook's signed timestamp may be: a replay of a captured one is refused after this (Paddle's SDKs: 5). */
+  toleranceSeconds: z.number().int().min(1).max(3600).default(5),
+  /**
+   * The client-side token (`test_…` or `live_…`, public by design) the payment link page loads Paddle.js with. Paddle
+   * opens a checkout on the account's default payment link, which must be this Hangar's /v1/billing/paddle/pay on a
+   * domain approved in Paddle (billing.md, "Turning payments on").
+   */
+  clientToken: z.string().regex(/^(test|live)_[A-Za-z0-9]{8,64}$/, "a Paddle client-side token: test_… or live_…").optional(),
   /** Non-public addresses apiUrl may resolve to (a fake on 127.0.0.1/32): refused otherwise, like any outbound call. */
   allowPrivate: z.array(Cidr).default([]),
 });

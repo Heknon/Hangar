@@ -79,8 +79,10 @@ export interface BillingService {
   webhook(provider: string, headers: Record<string, string | string[] | undefined>, body: Uint8Array): Promise<{ ok: true; duplicate?: boolean }>;
   /** The org's members changed: its subscription's quantity follows after the debounce. */
   seatsChanged(slug: string): Promise<void>;
-  /** Refuses deleting an org with a subscription still running. */
+  /** Refuses deleting an org with a subscription still running; cancels its unpaid checkout. */
   beforeOrgDelete(slug: string): Promise<void>;
+  /** The payment provider's checkout page (Paddle's default payment link), with its own content security policy. */
+  payPage(): { html: string; csp: string };
   /** The `billing-sync` job: seats, then the reconcile. Absent without a payment provider. */
   readonly sync?: { everyMs: number; run(batch: number, cursor: string | undefined): Promise<{ counts: Record<string, number>; next: string }> } | undefined;
 }

@@ -33,7 +33,7 @@ const errorOf = async (promise: Promise<unknown>) => {
 
 describe("the Paddle adapter", () => {
   it("makes a checkout for the org's seats, monthly or yearly, carrying Hangar's org id", async () => {
-    const url = await provider().checkoutUrl({ id: "org_0123abcd" }, "team", 3, "year");
+    const url = await provider().checkout({ id: "org_0123abcd" }, "team", 3, "year").then((c) => c.url);
     expect(url).toStartWith("https://checkout.paddle.test/pay?_ptxn=txn_");
     const request = fake.requests.at(-1)!;
     expect(request.method).toBe("POST");
@@ -41,12 +41,12 @@ describe("the Paddle adapter", () => {
     expect(request.headers["paddle-version"]).toBe("1");
     expect(request.body).toEqual({ items: [{ price_id: PRICES.year, quantity: 3 }], custom_data: { [ORG_KEY]: "org_0123abcd" }, collection_mode: "automatic" });
     // At least one seat, and the monthly price for monthly.
-    await provider().checkoutUrl({ id: "org_0123abcd" }, "team", 0, "month");
+    await provider().checkout({ id: "org_0123abcd" }, "team", 0, "month").then((c) => c.url);
     expect((fake.requests.at(-1)!.body as { items: unknown }).items).toEqual([{ price_id: PRICES.month, quantity: 1 }]);
   });
 
   it("opens the customer portal, and changes the seats prorated", async () => {
-    const sub = await fake.completeCheckout(await provider().checkoutUrl({ id: "org_seats" }, "team", 2, "month"));
+    const sub = await fake.completeCheckout(await provider().checkout({ id: "org_seats" }, "team", 2, "month").then((c) => c.url));
     const portal = await provider().portalUrl(sub.customer_id, sub.id);
     expect(portal).toStartWith("https://customer-portal.paddle.test/");
     expect(fake.requests.at(-1)!.body).toEqual({ subscription_ids: [sub.id] });
@@ -56,7 +56,7 @@ describe("the Paddle adapter", () => {
   });
 
   it("verifies a webhook's signature and maps Paddle's events to Hangar's", async () => {
-    const sub = await fake.completeCheckout(await provider().checkoutUrl({ id: "org_events" }, "team", 4, "year"));
+    const sub = await fake.completeCheckout(await provider().checkout({ id: "org_events" }, "team", 4, "year").then((c) => c.url));
     const created = fake.events.find((e) => e.event_type === "subscription.created" && e.data.id === sub.id)!;
     const body = Buffer.from(JSON.stringify(created));
     const event = await provider().verifyWebhook({ "paddle-signature": paddleSignature(SECRET, body, clock / 1000) }, body);
@@ -103,7 +103,7 @@ describe("the Paddle adapter", () => {
     const before = new Date(clock);
     clock += 60_000;
     // More than one page of 200.
-    for (let i = 0; i < 205; i++) await fake.completeCheckout(await provider().checkoutUrl({ id: `org_page${i}` }, "team", 1, "month"));
+    for (let i = 0; i < 205; i++) await fake.completeCheckout(await provider().checkout({ id: `org_page${i}` }, "team", 1, "month").then((c) => c.url));
     clock += 60_000;
     const changed = await provider().listChangedSince(before);
     expect(changed.length).toBe(205);
@@ -112,8 +112,8 @@ describe("the Paddle adapter", () => {
   }, 60_000);
 
   it("lists a subscription's invoices and links one, never another subscription's", async () => {
-    const sub = await fake.completeCheckout(await provider().checkoutUrl({ id: "org_invoices" }, "team", 2, "year"));
-    const other = await fake.completeCheckout(await provider().checkoutUrl({ id: "org_other" }, "team", 1, "year"));
+    const sub = await fake.completeCheckout(await provider().checkout({ id: "org_invoices" }, "team", 2, "year").then((c) => c.url));
+    const other = await fake.completeCheckout(await provider().checkout({ id: "org_other" }, "team", 1, "year").then((c) => c.url));
     const invoices = await provider().invoices(sub.id);
     expect(invoices).toEqual([{ id: expect.stringMatching(/^txn_/), billedAt: expect.any(String), total: "115.20", currency: "USD", status: "paid" }]);
     expect(await provider().invoiceUrl(sub.id, invoices[0]!.id)).toContain("/invoices/");
@@ -124,12 +124,12 @@ describe("the Paddle adapter", () => {
 
   it("says what failed without Paddle's own words, and refuses an API on a private address broker.yaml does not allow", async () => {
     fake.failures.push({ match: /^POST \/transactions$/, status: 400, error: { type: "request_error", code: "bad_request", detail: "customer Ada Lovelace at 1 Engine Row is not allowed" } });
-    const error = await errorOf(provider().checkoutUrl({ id: "org_x" }, "team", 1, "month"));
+    const error = await errorOf(provider().checkout({ id: "org_x" }, "team", 1, "month").then((c) => c.url));
     expect(error.code).toBe("backend_unavailable");
     expect(error.message).toContain("bad_request");
     expect(error.message).not.toContain("Lovelace");
-    expect((await errorOf(provider({ apiKey: () => "pdl_wrong" }).checkoutUrl({ id: "org_x" }, "team", 1, "month"))).message).toContain("check PADDLE_API_KEY");
-    const refused = await errorOf(provider({ allow: new BlockList() }).checkoutUrl({ id: "org_x" }, "team", 1, "month"));
+    expect((await errorOf(provider({ apiKey: () => "pdl_wrong" }).checkout({ id: "org_x" }, "team", 1, "month").then((c) => c.url))).message).toContain("check PADDLE_API_KEY");
+    const refused = await errorOf(provider({ allow: new BlockList() }).checkout({ id: "org_x" }, "team", 1, "month").then((c) => c.url));
     expect([refused.code, refused.message]).toEqual(["backend_unavailable", expect.stringContaining("not a public address")]);
   });
 });

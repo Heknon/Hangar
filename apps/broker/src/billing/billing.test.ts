@@ -1,10 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type BillingInvoice, type BillingRedirect, type BillingView, type Environment, type Template, type VerbRequest, type WellKnown } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { startBroker, type RunningBroker } from "../server.ts";
-import { api, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
-import { FakePaddle, type Subscription } from "./paddle-fake.ts";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
+import type { BillingInvoice, BillingRedirect, BillingView, Environment, WellKnown } from "@hangar/protocol";
+import { api, readAudit, TOKENS } from "../testkit.ts";
+import { acme, cleanup, DAY, PRICES, setup, type Items } from "./testing.ts";
 
 /**
  * Billing in `cloud` mode (billing.md): the free beta, the owners' notice, Team through a Paddle checkout (the fake
@@ -12,91 +9,9 @@ import { FakePaddle, type Subscription } from "./paddle-fake.ts";
  * the reconcile after lost webhooks, and who may do what on the billing routes.
  */
 
-const CAROL = "carol-token-0123456789a";
-const DAVE = "dave-token-0123456789ab";
-const KEY = "pdl_sdbx_apikey_billing0test0key0123";
-const SECRET = "pdl_ntfset_billing0test0secret0123";
-const PRICES = { month: "pri_01teammonth", year: "pri_01teamyear" };
-const DAY = 86_400_000;
-type Items<T> = { items: T[] };
-
-let running: RunningBroker[] = [];
-let fakes: FakePaddle[] = [];
-afterEach(async () => {
-  await Promise.all(running.map((r) => r.close()));
-  await Promise.all(fakes.map((f) => f.close()));
-  running = [];
-  fakes = [];
-});
-
-interface Setup {
-  payments?: boolean;
-  billing?: Record<string, unknown>;
-}
-
-async function setup(options: Setup = {}) {
-  const dataDir = tempDir();
-  let now = Date.parse("2027-02-01T09:00:00Z");
-  const fake = new FakePaddle({ apiKey: KEY, webhookSecret: SECRET, prices: { [PRICES.month]: { interval: "month", unitCents: 500 }, [PRICES.year]: { interval: "year", unitCents: 4800 } }, now: () => now });
-  await fake.listen();
-  fakes.push(fake);
-  const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0 })));
-  const policy = Policy.parse({
-    ...testPolicy({ running: 10, total: 20 }),
-    zones: { approvers: ["root"], rules: [{ name: "perf", match: { templates: ["perf"] }, targets: [{ mode: "dynamic", maxPerEnv: 3, quota: { cpus: 8, memory: "16gb" } }] }] },
-  });
-  const templates = new Map<string, Template>([
-    ...testTemplates(),
-    ["perf", { name: "perf", spec: { image: "registry.internal/base:1", customizations: { hangar: { zones: { kinds: ["namespace"], max: { cpus: 32, memory: "64gb", count: 3 } } } } } }],
-  ]);
-  const config = testConfig(dataDir, {
-    mode: "cloud",
-    auth: { tokens: { [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "bob" }, [CAROL]: { user: "carol" }, [DAVE]: { user: "dave" }, [TOKENS.root]: { user: "root", admin: true } } },
-    billing: {
-      ...(options.payments === false ? {} : { payments: { provider: "paddle", paddle: { apiUrl: fake.url, prices: PRICES, allowPrivate: ["127.0.0.1/32"] } } }),
-      syncSeconds: 1,
-      enterpriseOrgs: ["bigco"],
-      ...options.billing,
-    },
-  });
-  const broker = await startBroker(config, {
-    db: testDb(),
-    providers: { local: provider },
-    policy,
-    templates,
-    eventPollMs: 20,
-    reaper: false,
-    now: () => now,
-    env: { PADDLE_API_KEY: KEY, PADDLE_WEBHOOK_SECRET: SECRET },
-  });
-  running.push(broker);
-  fake.options.webhookUrl = `${broker.url}/v1/billing/paddle`;
-  const [alice, bob, carol, dave, root] = [api(broker.url, TOKENS.alice), api(broker.url, TOKENS.bob), api(broker.url, CAROL), api(broker.url, DAVE), api(broker.url, TOKENS.root)];
-  for (const as of [alice, bob, carol, dave]) await as("GET", "/v1/me");
-  const advance = (ms: number) => (now += ms);
-  const view = async () => (await carol<BillingView>("GET", "/v1/orgs/acme/billing")).body;
-  const sync = () => broker.broker.jobs.tick("billing-sync");
-  /** Carol subscribes acme (yearly unless said), and pays at Paddle's checkout. */
-  const subscribe = async (interval: "month" | "year" = "year"): Promise<Subscription> => {
-    const checkout = await carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval });
-    expect(checkout.status).toBe(200);
-    return fake.completeCheckout(checkout.body.url);
-  };
-  /** An environment of alice's, shared with bob through acme. */
-  const shared = async () => {
-    const env = (await alice<Environment>("POST", "/v1/environments", { template: "default", name: `app${Math.round(Math.random() * 1e6)}` })).body;
-    expect((await alice("POST", `/v1/environments/${env.envId}/shares`, { with: "bob", role: "user" })).status).toBe(200);
-    return env;
-  };
-  const creates = () => provider.calls.filter((c) => c.verb === "create").map((c) => c.request as VerbRequest<"create">);
-  return { ...broker, dataDir, fake, alice, bob, carol, dave, root, advance, now: () => now, view, sync, subscribe, shared, creates };
-}
-
-/** acme: carol owns it, alice and bob are members. */
-async function acme(t: Awaited<ReturnType<typeof setup>>) {
-  expect((await t.carol("POST", "/v1/orgs", { slug: "acme", name: "Acme" })).status).toBe(201);
-  for (const user of ["alice", "bob"]) expect((await t.carol("POST", "/v1/orgs/acme/members", { user })).status).toBe(200);
-}
+afterEach(cleanup);
+// A broker with PGlite and the fake of Paddle per test: the first one also loads the billing module.
+setDefaultTimeout(30_000);
 
 describe("the free beta (payments off, the default)", () => {
   it("gives everyone Team, sells nothing, mounts no webhook and runs no billing sync", async () => {
@@ -117,6 +32,7 @@ describe("the free beta (payments off, the default)", () => {
     expect((await t.carol<Items<BillingInvoice>>("GET", "/v1/orgs/acme/billing/invoices")).body.items).toEqual([]);
     const webhook = await fetch(`${t.url}/v1/billing/paddle`, { method: "POST", body: "{}" });
     expect(webhook.status).toBe(404);
+    expect((await fetch(`${t.url}/v1/billing/paddle/pay?_ptxn=txn_01x`)).status).toBe(404);
     expect(t.broker.jobs.spec("billing-sync")).toBeUndefined();
     expect(t.fake.requests).toEqual([]);
   });

@@ -28,10 +28,11 @@ export type BillingInterval = z.infer<typeof BillingInterval>;
  * - `grace`: the last payment failed, and Team keeps working until `graceUntil`;
  * - `lapsed`: grace ran out, so Team features are read-only until a payment goes through;
  * - `canceled`: the subscription ended, so Team features are read-only;
+ * - `paused`: the subscription is paused at the payment provider, so Team features are read-only until it resumes;
  * - `none`: payments are required and the org has never subscribed;
  * - `enterprise`: set by the operator.
  */
-export const BillingStatus = z.enum(["beta", "notice", "active", "grace", "lapsed", "canceled", "none", "enterprise"]);
+export const BillingStatus = z.enum(["beta", "notice", "active", "grace", "lapsed", "canceled", "paused", "none", "enterprise"]);
 export type BillingStatus = z.infer<typeof BillingStatus>;
 
 /** GET /v1/orgs/{slug}/billing: for the org's owners and admins, in cloud mode only. */
@@ -55,6 +56,11 @@ export const BillingView = z.object({
       graceUntil: z.string().optional(),
     })
     .optional(),
+  /**
+   * The subscription's last payment failed and has not gone through since. Shown whatever the status: during the
+   * notice period Team stays on regardless, but the owners should still fix the card.
+   */
+  paymentFailed: z.boolean().optional(),
   /** With payments on: the day Team needs a subscription (owners get at least 30 days' notice). */
   requiredFrom: z.string().optional(),
   quotas: z.object({ hostedStorageBytes: z.number().nullable(), webhookEndpoints: z.number().nullable() }),

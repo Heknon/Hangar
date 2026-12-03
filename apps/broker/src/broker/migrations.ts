@@ -531,9 +531,44 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       received_at timestamptz not null default now(),
       processed_at timestamptz,
       error text,
+      subscription_ref text,
+      pending boolean not null default false,
       primary key (payment_provider, event_id)
     )`,
-    `create table billing_switches (payment_provider text primary key, first_seen_at timestamptz not null default now())`,
+    `create index billing_webhook_events_pending on billing_webhook_events (occurred_at) where pending`,
+    // The checkouts Hangar opened, by the provider's transaction id: the only way a subscription is bound to an org
+    // (a checkout's custom data is the buyer's to set). Closed once paid, or canceled at the provider.
+    `create table billing_checkouts (
+      payment_provider text not null,
+      transaction_ref text not null,
+      org_id text not null,
+      interval text not null check (interval in ('month', 'year')),
+      url text not null,
+      created_at timestamptz not null,
+      closed_at timestamptz,
+      subscription_ref text,
+      primary key (payment_provider, transaction_ref)
+    )`,
+    `create index billing_checkouts_open on billing_checkouts (org_id) where closed_at is null`,
+    // What a provider said that Hangar's records refuse (a subscription no checkout of Hangar's made, a second one for
+    // an org, one for a deleted org): kept for an operator, who sees the kind in the logs.
+    `create table billing_conflicts (
+      id bigserial primary key,
+      payment_provider text not null,
+      kind text not null,
+      org_id text,
+      subscription_ref text,
+      detail text not null,
+      at timestamptz not null default now()
+    )`,
+    // When this deployment saw each provider on (since it was last off), when it was switched off, and the latest
+    // day Team was announced to need a subscription, which a later start or a config edit never brings earlier.
+    `create table billing_switches (
+      payment_provider text primary key,
+      first_seen_at timestamptz not null default now(),
+      off_at timestamptz,
+      announced_required_from timestamptz
+    )`,
   ],
 ];
 

@@ -7,8 +7,13 @@ import type { SubscriptionStatus } from "./provider.ts";
  * subscription, the deployment's payment settings and the time: no I/O, so every cell is a unit test.
  */
 
-/** What Personal lacks and Team has. */
-export const TEAM_FEATURES: ReadonlySet<PlanFeature> = new Set(["shared_envs", "shared_templates", "zones", "team_costs", "budgets", "webhooks", "sso", "audit_export"]);
+/**
+ * What Personal lacks and Team has. Webhooks are not here: Personal has them too, up to its `webhook_endpoints`
+ * quota (billing.md), so they are limited by `quota`, not refused by `decide`.
+ */
+export const TEAM_FEATURES: ReadonlySet<PlanFeature> = new Set(["shared_envs", "shared_templates", "zones", "team_costs", "budgets", "sso", "audit_export"]);
+/** Every plan has these, up to its quota. */
+export const EVERY_PLAN: ReadonlySet<PlanFeature> = new Set(["webhooks"]);
 /** Enterprise only. */
 export const ENTERPRISE_FEATURES: ReadonlySet<PlanFeature> = new Set(["scim", "siem", "custom_zone_plugins"]);
 
@@ -51,13 +56,14 @@ export function standing(input: { payments: Payments; now: Date; enterprise: boo
   if (subscription && !grace && (subscription.status === "active" || subscription.status === "trialing")) return { plan: "team", status: "active" };
   if (payments.requiredFrom && now < payments.requiredFrom) return { plan: "team", status: "notice" };
   if (subscription && grace) return { plan: "personal", status: "lapsed", graceUntil: grace };
+  if (subscription?.status === "paused") return { plan: "personal", status: "paused" };
   if (subscription) return { plan: "personal", status: "canceled" };
   return { plan: "personal", status: "none" };
 }
 
 /** Whether a plan in this standing has `feature`; a denial says why (`grace_expired` once grace has run out). */
 export function decide(state: Standing, feature: PlanFeature): Decision {
-  const has = state.plan === "enterprise" || (state.plan === "team" && TEAM_FEATURES.has(feature));
+  const has = state.plan === "enterprise" || EVERY_PLAN.has(feature) || (state.plan === "team" && TEAM_FEATURES.has(feature));
   if (has) return { allowed: true };
   return { allowed: false, reason: state.status === "lapsed" ? "grace_expired" : "plan" };
 }

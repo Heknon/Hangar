@@ -279,6 +279,8 @@ const ELSEWHERE: Record<string, Who> = {
   "GET /v1/orgs/{id}/billing/invoices": "signed-in",
   "GET /v1/orgs/{id}/billing/invoices/{id}": "signed-in",
   "POST /v1/billing/paddle": "payment-provider",
+  // Paddle's default payment link: a static page, public (the payer's browser), not found without Paddle.
+  "GET /v1/billing/paddle/pay": "public",
   "GET /v1/forges": "signed-in",
   "POST /v1/forges/{id}/oauth:start": "signed-in",
   "PUT /v1/forges/{id}/token": "signed-in",

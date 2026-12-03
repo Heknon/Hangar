@@ -115,6 +115,8 @@ export class FakePaddle {
   /** Fail the next request whose `METHOD path` matches, once, with this status and Paddle error body. */
   readonly failures: { match: RegExp; status: number; error: { type: string; code: string; detail: string } }[] = [];
   #server: Server | undefined;
+  /** Webhooks of API calls that Paddle sends after answering (see #after). */
+  readonly #later = new Set<Promise<unknown>>();
   url = "";
 
   constructor(options: FakePaddleOptions) {
@@ -179,6 +181,25 @@ export class FakePaddle {
       if (!txn) return this.#error(res, 404, "entity_not_found", `Entity ${m[1]} not found`);
       if (m[2]) return this.#ok(res, { url: `${this.url}/invoices/${txn.id}.pdf?token=${randomBytes(8).toString("hex")}` });
       return this.#ok(res, txn);
+    }
+    if ((m = /^\/transactions\/(txn_[a-z0-9]+)$/.exec(url.pathname)) && method === "PATCH") {
+      const txn = this.transactions.get(m[1]!);
+      if (!txn) return this.#error(res, 404, "entity_not_found", `Entity ${m[1]} not found`);
+      if (body?.status === "canceled") {
+        // Paddle cancels only draft and ready transactions.
+        if (txn.status !== "draft" && txn.status !== "ready") return this.#error(res, 400, "transaction_immutable", `transaction is ${txn.status}`);
+        Object.assign(txn, { status: "canceled", checkout: null, updated_at: this.#now() });
+        this.#after(() => this.emit("transaction.canceled", txn));
+      }
+      return this.#ok(res, txn);
+    }
+    if ((m = /^\/subscriptions\/(sub_[a-z0-9]+)\/cancel$/.exec(url.pathname)) && method === "POST") {
+      const sub = this.subscriptions.get(m[1]!);
+      if (!sub) return this.#error(res, 404, "entity_not_found", `Entity ${m[1]} not found`);
+      if (sub.status === "canceled") return this.#error(res, 400, "subscription_locked_canceled", "the subscription is canceled");
+      if (body?.effective_from !== "immediately") return this.#error(res, 400, "bad_request", "only effective_from immediately is faked");
+      this.#after(() => this.cancel(sub.id));
+      return this.#ok(res, { ...sub, status: "canceled" });
     }
     if ((m = /^\/customers\/(ctm_[a-z0-9]+)\/portal-sessions$/.exec(url.pathname)) && method === "POST") {
       const customer = this.customers.get(m[1]!);
@@ -267,6 +288,20 @@ export class FakePaddle {
     this.#send(res, 201, { data: txn, meta: { request_id: randomBytes(8).toString("hex") } });
   }
 
+  /**
+   * Paddle answers an API call and sends its webhooks afterwards, on their own: never while the caller waits (a
+   * caller holding a database transaction would otherwise wait for its own webhook). `settled` waits for them.
+   */
+  #after(fn: () => Promise<unknown>): void {
+    const done = new Promise((resolve) => setImmediate(resolve)).then(fn).finally(() => this.#later.delete(done));
+    this.#later.add(done);
+  }
+
+  /** Every webhook an API call has still to send, sent. */
+  async settled(): Promise<void> {
+    while (this.#later.size) await Promise.all([...this.#later]);
+  }
+
   /** Make an event and, unless `deliver` is off, send it signed to the webhook URL. */
   async emit(type: string, data: object): Promise<FakeEvent> {
     const event: FakeEvent = { event_id: id("evt"), event_type: type, occurred_at: this.#now(), notification_id: id("ntf"), data: structuredClone(data) as Record<string, unknown> };
@@ -304,6 +339,7 @@ export class FakePaddle {
    */
   async completeCheckout(checkoutUrl: string, buyer: Buyer = DEFAULT_BUYER): Promise<Subscription> {
     const txn = this.transactionOf(checkoutUrl);
+    if (txn.status !== "ready") throw new Error(`transaction ${txn.id} is ${txn.status}: it cannot be paid`);
     const now = this.#now();
     let customer = txn.customer_id ? this.customers.get(txn.customer_id) : undefined;
     if (!customer) {
@@ -335,7 +371,8 @@ export class FakePaddle {
     };
     this.subscriptions.set(sub.id, sub);
     Object.assign(txn, { status: "completed", customer_id: customer.id, address_id: addressId, subscription_id: sub.id, billed_at: now, updated_at: now, payments: [this.#payment("captured", buyer)] });
-    await this.emit("subscription.created", sub);
+    // Paddle's subscription.created names the transaction that created the subscription (the checkout's).
+    await this.emit("subscription.created", { ...sub, transaction_id: txn.id });
     await this.emit("transaction.completed", txn);
     return sub;
   }
@@ -403,6 +440,13 @@ export class FakePaddle {
     sub.scheduled_change = null;
     sub.current_billing_period = null;
     await this.emit("subscription.canceled", sub);
+  }
+
+  /** Paused (Paddle pauses billing; the subscription stays, with no access while paused). */
+  async pause(subId: string): Promise<void> {
+    const sub = this.subscriptions.get(subId)!;
+    Object.assign(sub, { status: "paused", scheduled_change: null, updated_at: this.#now() });
+    await this.emit("subscription.paused", sub);
   }
 
   /** A customer's details change in Paddle: an event Hangar receives and has no use for. */

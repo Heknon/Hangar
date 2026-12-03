@@ -23,9 +23,17 @@ export type SubscriptionStatus = "active" | "trialing" | "past_due" | "paused" |
 export interface SubscriptionState {
   subscriptionRef: string;
   customerRef: string;
-  /** Hangar's org id, from the custom data the checkout set; unknown for a subscription made elsewhere. */
+  /**
+   * The org id in the subscription's custom data. Only a hint: the buyer can set custom data, so a subscription is
+   * bound to an org by `transactionRef` (a checkout Hangar opened), never by this.
+   */
   orgId: string | undefined;
-  status: SubscriptionStatus;
+  /** The checkout transaction that created the subscription, when the provider says (its created event). */
+  transactionRef?: string | undefined;
+  /** Undefined for a status Hangar does not know (`providerStatus`): the recorded status stands. */
+  status: SubscriptionStatus | undefined;
+  /** The provider's word for the status, when Hangar does not know it. */
+  providerStatus?: string | undefined;
   interval: BillingInterval;
   seats: number;
   currentPeriodEnd: Date | undefined;
@@ -43,8 +51,14 @@ export type PaymentEvent =
 
 export interface PaymentProvider {
   readonly kind: "paddle";
-  /** A hosted checkout page for `seats` seats of `plan`, billed every `interval`. */
-  checkoutUrl(org: OrgRef, plan: "team", seats: number, interval: BillingInterval): Promise<string>;
+  /** A hosted checkout page for `seats` seats of `plan`, billed every `interval`, and its transaction's id. */
+  checkout(org: OrgRef, plan: "team", seats: number, interval: BillingInterval): Promise<{ url: string; transactionRef: string }>;
+  /** Cancels a checkout nobody has paid, so it can no longer be; false when it already was paid. */
+  closeCheckout(transactionRef: string): Promise<boolean>;
+  /** Cancels a subscription at once, with no further charge (one for an org that no longer exists). */
+  cancelNow(subscriptionRef: string): Promise<void>;
+  /** The transactions of a subscription: the reconcile finds the checkout that made one it has not seen. */
+  transactionsOf(subscriptionRef: string): Promise<string[]>;
   /** The provider's customer portal: payment method, invoices, cancellation. */
   portalUrl(customerRef: string, subscriptionRef: string | undefined): Promise<string>;
   /** Changes the quantity, prorated. */

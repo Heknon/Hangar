@@ -172,6 +172,8 @@ const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
 const BILLING_ROUTE = /^\/v1\/orgs\/([^/]+)\/billing(?::(checkout|portal)|\/(invoices)(?:\/([^/]+))?)?$/;
 /** A payment provider's webhooks: unauthenticated but for the provider's signature, which the billing module checks. */
 const BILLING_WEBHOOK_PATH = "/v1/billing/paddle";
+/** Paddle's default payment link: the page Paddle.js opens a checkout on (`?_ptxn=`), served with its own CSP. */
+const BILLING_PAY_PATH = "/v1/billing/paddle/pay";
 /** A webhook's largest body: Paddle's events are a few kilobytes. */
 const BILLING_WEBHOOK_LIMIT = 256 * 1024;
 
@@ -218,7 +220,7 @@ const STATIC_PATHS = new Set([
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
   "/v1/orgs", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
-  BILLING_WEBHOOK_PATH,
+  BILLING_WEBHOOK_PATH, BILLING_PAY_PATH,
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -303,6 +305,8 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   `GET ${OIDC_CALLBACK_PATH}`,
   // Billing (cloud mode, with a payment provider): the provider's signature is its only credential.
   `POST ${BILLING_WEBHOOK_PATH}`,
+  // The checkout page a payer's browser lands on (Paddle's default payment link): public, it holds no account data.
+  `GET ${BILLING_PAY_PATH}`,
   // A signed-in caller's.
   "POST /v1/auth/logout",
   "GET /v1/auth/session",
@@ -566,6 +570,12 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
       const body = await readBody(req, BILLING_WEBHOOK_LIMIT);
       return sendJson(res, 200, await broker.billing.webhook("paddle", req.headers, body));
+    }
+    if (method === "GET" && path === BILLING_PAY_PATH) {
+      if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
+      const page = broker.billing.payPage();
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": page.csp, "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
+      return void res.end(page.html);
     }
     if (method === "GET" && path === "/v1/environment/credentials") return sendJson(res, 200, await broker.environmentCredentials(req.headers.authorization));
     if (path === "/v1/environment/snapshot") {
