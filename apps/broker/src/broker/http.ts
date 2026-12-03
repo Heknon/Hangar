@@ -14,7 +14,7 @@ import { RestoreGone } from "./snapshots.ts";
 import { actingAs } from "./audit.ts";
 import { requiredScope, requireScope } from "./scopes.ts";
 import { orgOwner } from "./orgs.ts";
-import { pipeline, type Duplex } from "node:stream";
+import type { Duplex } from "node:stream";
 
 export interface HttpOptions {
   /** How often the events stream polls the provider. */
@@ -571,8 +571,13 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (!archive) return (res.writeHead(204, { "cache-control": "no-store" }), void res.end());
         res.writeHead(200, { "content-type": "application/gzip", ...(archive.size === undefined ? {} : { "content-length": String(archive.size) }), "cache-control": "no-store" });
         // As it is read (review 6a N9): the broker holds the streams' buffers, not the archive. A store that fails
-        // partway cuts the answer short, which the environment's restore sees as a broken archive.
-        return void pipeline(archive.body, res, (error) => (error ? res.destroy() : void archive.served().catch(() => undefined)));
+        // partway cuts the answer short, which the environment's restore sees as a broken archive. Once all of it is
+        // handed on, it is recorded as served before the answer ends, so the environment never sees it done first.
+        const { body } = archive;
+        body.once("error", () => res.destroy());
+        res.once("close", () => body.destroy());
+        body.once("end", () => void archive.served().catch(() => undefined).finally(() => res.end()));
+        return void body.pipe(res, { end: false });
       }
     }
     const appRoute = APP_ROUTE.exec(path);
