@@ -32,6 +32,10 @@ import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates,
  * (as written, in another case, URL-encoded, JSON-escaped, or in part); no secret may come out of an
  * API response. Later phases add their paths here.
  *
+ * Phase 7 adds cost: estimates (and a price list that fails repeating the spec), the ledger's routes, cost
+ * reports, budgets set, reached and capping a create, and an alert whose delivery fails repeating the budget:
+ * an amount tied to a person is personal data, as is whose budget it is.
+ *
  * Phase 4 adds sign-in (an OIDC code flow and its replays and forgeries, the CLI's ID tokens, invites, local
  * passwords right and wrong, cookie sessions and CSRF), sharing, orgs with their members, retention and
  * offboarding, scoped tokens used inside and outside their scopes, external ticks, the telemetry key, and a
@@ -135,6 +139,12 @@ const NAMES = {
   gwProvider: "gannet-own-gateway",
   gwEnv: "puffin-behind-gateway",
   gwRenamed: "puffin-renamed-behind",
+  /** Phase 7: an environment whose cost is read, one made while estimates fail, an image only a spec check names, and a budget's amount. */
+  costEnv: "saffron-costed-env",
+  costUnpriced: "nutmeg-unpriced-env",
+  costCapped: "clove-capped-env",
+  costImage: "cardamom-priced-image",
+  budgetAmount: "0.4817",
 } as const;
 const generated: Record<string, string> = {};
 /** Ids the control runtime gave (a shell's session): never telemetry. Share links the broker made: secrets. */
@@ -159,6 +169,7 @@ const failCreate = join(dir, "fail-create");
 const failPause = join(dir, "fail-pause");
 const failSource = join(dir, "fail-source");
 const failProbe = join(dir, "fail-probe");
+const failEstimate = join(dir, "fail-estimate");
 const controlUrl = join(dir, "control-url");
 /** The gateway's port, known before the broker starts: the broker dials it for `:run`. */
 let gatewayPort = 0;
@@ -332,6 +343,7 @@ function start(db: Db) {
             LEAK_FAIL_PAUSE: failPause,
             LEAK_FAIL_SOURCE: failSource,
             LEAK_FAIL_PROBE: failProbe,
+            LEAK_FAIL_ESTIMATE: failEstimate,
             LEAK_CONTROL_URL: controlUrl,
             OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
           },
@@ -352,6 +364,10 @@ function start(db: Db) {
       failureFloorMs: 0,
       now: () => Date.now() + skew,
       logger: brokerLogger,
+      // A webhook receiver that refuses the alert, repeating it (whose budget, how much) in its answer.
+      budgetNotifier: async (alert) => {
+        throw new Error(`https://hooks.example.org/${username} answered 400 to ${JSON.stringify(alert)}`);
+      },
       env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
       repoReader: {
         async read({ url }) {
@@ -373,6 +389,39 @@ function cookieOf(name: string, cookie: string): string {
 const remember = (key: string, value: unknown) => {
   if (typeof value === "string" && value) minted[key] = value;
 };
+
+/** Phase 7's paths: estimates, the ledger, cost reports and budgets, on the restarted broker. */
+async function phaseSeven(): Promise<void> {
+  const path = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
+  const cron = { authorization: `Bearer ${CRON_SECRET}` };
+  const made = await call("cost-create", "POST", "/v1/environments", { template: "default", name: NAMES.costEnv, labels: { task: NAMES.label } });
+  await call("cost-env", "GET", path(NAMES.costEnv, "/cost"));
+  await call("cost-get", "GET", path(NAMES.costEnv));
+  await call("cost-pause", "POST", path(NAMES.costEnv, ":pause"), {});
+  await call("cost-resume", "POST", path(NAMES.costEnv, ":resume"), {});
+  await call("cost-report", "GET", "/v1/costs");
+  await call("cost-report-month", "GET", `/v1/costs?month=${encodeURIComponent(`${email}-11`)}`);
+  await call("cost-spec-check", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:1` }, provider: "leaky" });
+  // The price list fails, repeating the spec (its image, its repo): a spec check and a create go on without a price.
+  writeFileSync(failEstimate, "");
+  await call("cost-spec-check-fails", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:2`, customizations: { hangar: { repo: { url: repoUrl } } } }, provider: "leaky" });
+  await call("cost-create-unpriced", "POST", "/v1/environments", { template: "default", name: NAMES.costUnpriced, labels: { task: NAMES.label } });
+  rmSync(failEstimate);
+  // A budget with a hard cap, spent past it: the job warns (its delivery fails, repeating the alert), and a create is refused.
+  await call("budget-set", "PUT", `/v1/budgets/user/${encodeURIComponent(username)}`, { amount: Number(NAMES.budgetAmount), thresholds: [1, 100], hardCap: true });
+  await call("budget-set-other", "PUT", `/v1/budgets/user/${encodeURIComponent(LOCAL_USER)}`, { amount: Number(NAMES.budgetAmount) });
+  await broker.broker.store.db.query(
+    "update cost_ledger set compute_rate = 1000, started_at = greatest(date_trunc('month', now() at time zone 'UTC') at time zone 'UTC', now() - interval '1 minute') where env_id = $1 and ended_at is null",
+    [made.envId],
+  );
+  await call("budget-tick", "POST", "/internal/tick/budgets", undefined, cron);
+  await call("budget-capped-create", "POST", "/v1/environments", { template: "default", name: NAMES.costCapped });
+  await call("budget-capped-resume", "POST", path(NAMES.costEnv, ":resume"), {});
+  await call("budget-list", "GET", "/v1/budgets");
+  await call("budget-report", "GET", "/v1/costs");
+  await call("budget-delete", "DELETE", `/v1/budgets/user/${encodeURIComponent(username)}`);
+  await call("cost-tick-refresh", "POST", "/internal/tick/cost-refresh", undefined, cron);
+}
 
 /** Phase 4's paths, on the restarted broker. */
 async function phaseFour(): Promise<void> {
@@ -755,6 +804,7 @@ beforeAll(async () => {
   await call("after-restart-provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes" } });
   await call("after-restart-template", "GET", `/v1/templates/${username}`);
   await phaseFour();
+  await phaseSeven();
 
   // A user's own cluster: a 5xx whose message names its namespace and service account.
   await call("user-cluster", "POST", "/v1/providers", { name: "own-cluster", kind: "kubernetes", apiServer: kubeUrl, namespace: environmentName, auth: { method: "token", token: kube.token } });
@@ -989,6 +1039,28 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/** What each phase 7 call answers. */
+const PHASE7_STATUS: Record<string, number> = {
+  "cost-create": 202,
+  "cost-env": 200,
+  "cost-get": 200,
+  "cost-pause": 202,
+  "cost-resume": 202,
+  "cost-report": 200,
+  "cost-report-month": 400,
+  "cost-spec-check": 200,
+  "cost-spec-check-fails": 200,
+  "cost-create-unpriced": 202,
+  "budget-set": 200,
+  "budget-set-other": 403,
+  "budget-tick": 200,
+  "budget-capped-create": 429,
+  "budget-list": 200,
+  "budget-report": 200,
+  "budget-delete": 200,
+  "cost-tick-refresh": 200,
+};
+
 /** What each phase 4 call answers, so a clean result covers both the refusals and the paths that work. */
 const PHASE4_STATUS: Record<string, number> = {
   "oidc-start": 302,
@@ -1142,6 +1214,19 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["run-bad-cwd"]).toMatch(/^400 [\s\S]*does not exist/);
     // Phase 4.
     for (const [name, status] of Object.entries(PHASE4_STATUS)) expect(responses[name], name).toMatch(new RegExp(`^${status} `));
+    // Phase 7: priced from the bundled sheet; a failing price list leaves the environment unpriced; the cap refused.
+    for (const [name, status] of Object.entries(PHASE7_STATUS)) expect(responses[name], name).toMatch(new RegExp(`^${status} `));
+    expect(responses["cost-create"]).toContain('"pricingSource":"bundled"');
+    expect(responses["cost-spec-check"]).toContain('"estimate":{');
+    expect(responses["cost-spec-check-fails"]).not.toContain('"estimate":{');
+    expect(responses["cost-create-unpriced"]).not.toContain('"cost":{');
+    expect(readFileSync(providerLog, "utf8")).toContain("Estimate failed");
+    expect(brokerLogger.text()).toContain("A pricing source could not price an environment");
+    expect(brokerLogger.text()).toContain("A budget passed a threshold");
+    // The amounts are the person's, in their answers: not in telemetry (below), where the alert's failure is logged.
+    expect(responses["budget-capped-create"]).toContain(`USD ${Number(NAMES.budgetAmount).toFixed(2)} is used up`);
+    expect(responses["budget-list"]).toContain(NAMES.budgetAmount);
+    expect(brokerLogger.text()).toContain("A budget alert could not be delivered");
     expect(heads["oidc-callback"]?.location).toBe(`/environments/${environmentName}`);
     expect(heads["oidc-replayed"]?.location).toStartWith("/?signin_error=");
     expect(heads["oidc-tampered-callback"]?.location).toStartWith("/?signin_error=");

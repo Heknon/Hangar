@@ -493,10 +493,11 @@ export class Costs {
           alerts++;
           const level = threshold >= 100 ? "exceeded" : "warning";
           this.#options.onAlert?.(status.kind, level);
-          this.#logger.info("A budget passed a threshold", { budget_kind: status.kind, threshold });
+          // Bounded labels only: which kind of budget and how far, never whose or how much.
+          this.#logger.info("A budget passed a threshold", { kind: status.kind, reason: level });
           if (!this.#options.notify) continue;
           await this.#options.notify({ event: level === "exceeded" ? "budget.exceeded" : "budget.warning", threshold, budget: status }).catch((error: unknown) => {
-            this.#logger.warn("A budget alert could not be delivered", { budget_kind: status.kind, threshold, error });
+            this.#logger.warn("A budget alert could not be delivered", { kind: status.kind, reason: level, error });
           });
         }
         if (status.capped && this.#policy().cost.budgets.pauseAtCap) {
@@ -549,7 +550,7 @@ export class Costs {
       } catch (error) {
         failed++;
         this.#options.onSync?.(source.kind, error instanceof HangarError ? error.code : "error");
-        this.#logger.warn("Billed cost could not be synced; the next pass tries again", { billing: source.kind, error });
+        this.#logger.warn("Billed cost could not be synced; the next pass tries again", { kind: source.kind, error });
       }
     }
     return { days, failed };

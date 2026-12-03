@@ -7,7 +7,8 @@
  * OTEL_EXPORTER_OTLP_ENDPOINT. Files switch failures on: LEAK_FAIL_STATUS (status throws),
  * LEAK_STATUS_FAILED (status reports the environment failed), LEAK_FAIL_START (start throws),
  * LEAK_FAIL_CREATE (create throws), LEAK_FAIL_PAUSE (pause throws), LEAK_FAIL_SOURCE (a create from a disk
- * answers `unsupported`, as one whose RBAC was revoked after its probe would), LEAK_FAIL_PROBE (probe throws).
+ * answers `unsupported`, as one whose RBAC was revoked after its probe would), LEAK_FAIL_PROBE (probe throws),
+ * LEAK_FAIL_ESTIMATE (estimate throws, repeating the spec it was asked to price; it prices from AWS's bundled sheet otherwise).
  * Its pretend disks can be cloned and snapshotted, and its probe's reasons repeat personal data. It remembers
  * each environment's name (LEAK_NAMES) and repeats it in every error, as a backend that keeps it would.
  */
@@ -23,7 +24,7 @@ const { secretValue: _, awsSecretAccessKey: __, bearer: ___, ...shaped } = LEAK_
 const { displayName: _d, username: _u, environmentName: _e, userAgent: _a, surname: _s, ...shapedPersonal } = LEAK_PERSONAL;
 const noise = [...Object.values(shaped), ...Object.values(shapedPersonal)].join(" | ");
 const logger = createLogger({ service: "hangar-provider-leaky", level: "debug", write: (line) => appendFileSync(process.env.LEAK_LOG!, `${line}\n`) });
-const { name: _name, ...inner } = memoryProvider({ readyAfterMs: 0, stateFile: process.env.HANGAR_MEMORY_STATE!, disk: { methods: ["volume-clone"], snapshots: true } });
+const { name: _name, ...inner } = memoryProvider({ readyAfterMs: 0, stateFile: process.env.HANGAR_MEMORY_STATE!, disk: { methods: ["volume-clone"], snapshots: true }, pricing: { cloud: "aws", region: "us-east-1" } });
 const on = (variable: string) => !!process.env[variable] && existsSync(process.env[variable]!);
 const names = (): Record<string, string> => {
   try {
@@ -101,6 +102,14 @@ const provider = defineProvider("leaky", {
     }
     const found = await inner.probe!(request);
     return { ...found, results: { ...found.results, estimate: { available: false, reason: `no rate card for ${JSON.stringify(request)} | ${noise}` } } };
+  },
+  // A price list that cannot be read, in words that repeat the spec it was asked to price.
+  estimate: async (request) => {
+    if (on("LEAK_FAIL_ESTIMATE")) {
+      logger.warn("Estimate failed", { error: `estimate of ${JSON.stringify(request)} failed | ${noise}` });
+      throw new HangarError("backend_unavailable", `no price list for ${JSON.stringify(request)} | ${noise}`);
+    }
+    return inner.estimate!(request);
   },
   // Its environments' control runtime: one the test runs, at the URL in LEAK_CONTROL_URL once that file exists.
   connect: async (request) => {
