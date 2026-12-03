@@ -486,7 +486,7 @@ describe("a deleted org's purchase is refunded (round 2, item 4)", () => {
     const { sub, txn } = await deletedMidCheckout(t);
     expect(t.fake.subscriptions.get(sub.id)!.status).toBe("canceled");
     expect(t.fake.adjustments).toMatchObject([{ transaction_id: txn, subscription_id: sub.id }]);
-    expect((await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts")).body.items).toMatchObject([{ kind: "deleted-org", subscription: sub.id, refund: `refunded in full: 1 payment (${txn})` }]);
+    expect((await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts")).body.items).toMatchObject([{ kind: "deleted-org", subscription: sub.id, refund: `refund requested, awaiting the provider's approval: 1 payment (${txn})` }]);
     // Once: its later events and the reconcile refund nothing more.
     t.advance(2000);
     await t.sync();
@@ -598,7 +598,7 @@ describe("an operator's bind never takes another org's purchase (round 3, item 3
 });
 
 describe("member changes and the checkout lock (round 3, item 4 and nit)", () => {
-  const lock = async (t: Billed, at: number) => t.query("insert into billing_checkout_locks (org_id, at) values ($1, $2)", [await orgId(t, "acme"), new Date(at).toISOString()]);
+  const lock = async (t: Billed, at: number) => t.query("insert into billing_checkout_locks (org_id, at, holder) values ($1, $2, 'another broker')", [await orgId(t, "acme"), new Date(at).toISOString()]);
 
   it("removing a member never answers 409 once done: one with no checkout skips the lock, and an admin's checkout is left to billing-sync", async () => {
     const t = await setup();
@@ -623,18 +623,100 @@ describe("member changes and the checkout lock (round 3, item 4 and nit)", () =>
     expect(t.fake.transactionOf(url).status).toBe("canceled");
   });
 
-  it("a lock dated ahead (a broker whose clock runs fast) goes stale a minute from now at most", async () => {
+});
+
+describe("the checkout lock and clock skew (round 4, item 2)", () => {
+  const lockedBy = async (t: Billed, holder: string, at: number) => t.query("insert into billing_checkout_locks (org_id, at, holder) values ($1, $2, $3)", [await orgId(t, "acme"), new Date(at).toISOString(), holder]);
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("a holder whose clock runs ahead releases its lock by its own token while a checkout waits, whatever the skew", async () => {
     const t = await setup();
     await acme(t);
-    await lock(t, t.now() + 10 * 60_000);
+    for (const skew of [5, 2000, 50_000]) {
+      // Another broker, `skew` ms ahead, holds acme's lock; carol's checkout waits for it.
+      const at = new Date(t.now() + skew).toISOString();
+      await lockedBy(t, `ahead-${skew}`, t.now() + skew);
+      const started = Date.now();
+      const waiting = t.carol("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" });
+      await sleep(300);
+      // The waiter leaves the row as it is.
+      const [row] = await t.query("select at, holder from billing_checkout_locks");
+      expect([new Date(row!.at as string).toISOString(), row!.holder]).toEqual([at, `ahead-${skew}`]);
+      // The holder's own release.
+      expect(await t.query("delete from billing_checkout_locks where holder = $1 returning org_id", [`ahead-${skew}`])).toHaveLength(1);
+      expect((await waiting).status, `skew ${skew} ms`).toBe(200);
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(await t.query("select * from billing_checkout_locks")).toEqual([]);
+    }
+    expect((await t.carol("DELETE", "/v1/orgs/acme")).status).toBe(200);
+    await t.fake.settled();
+  });
+
+  it("one left dated ahead goes stale a minute after this broker first saw it, without being rewritten", async () => {
+    const t = await setup();
+    await acme(t);
+    const at = t.now() + 10 * 60_000;
+    await lockedBy(t, "gone", at);
+    const first = await t.carol("POST", "/v1/orgs/acme/billing:checkout", { interval: "year" });
+    expect([first.status, first.body.error?.code]).toEqual([409, "conflict"]);
+    expect(new Date((await t.query("select at from billing_checkout_locks where holder = 'gone'"))[0]!.at as string).getTime()).toBe(at);
     t.advance(61_000);
     expect((await t.carol("POST", "/v1/orgs/acme/billing:checkout", { interval: "year" })).status).toBe(200);
-    // Dated 50 s ahead: taken as now when first seen, stale a minute after that.
-    await t.query("delete from billing_checkout_locks");
-    await lock(t, t.now() + 50_000);
-    expect((await t.carol("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).status).toBe(409);
-    t.advance(61_000);
-    expect((await t.carol("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).status).toBe(200);
+    expect(await t.query("select * from billing_checkout_locks")).toEqual([]);
+  });
+});
+
+describe("a checkout's admin removed while it opens (round 4, item 3)", () => {
+  it("is refused once recorded, and closed at Paddle: it cannot be paid", async () => {
+    const t = await setup();
+    await acme(t);
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "bob", role: "admin" })).status).toBe(200);
+    let release!: () => void;
+    t.fake.holds.push({ match: /^POST \/transactions$/, until: new Promise<void>((resolve) => (release = resolve)) });
+    const opening = t.bob<{ url?: string; error?: { code: string } }>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await t.carol("DELETE", "/v1/orgs/acme/members/bob")).status).toBe(200);
+    release();
+    t.fake.holds.length = 0;
+    const got = await opening;
+    expect([got.status, got.body.error?.code]).toEqual([403, "forbidden"]);
+    const [txn] = [...t.fake.transactions.values()];
+    expect(txn!.status).toBe("canceled");
+    expect(await t.query("select opened_by, closed_at is not null as closed from billing_checkouts")).toEqual([{ opened_by: "bob", closed: true }]);
+    await expect(t.fake.completeCheckout(`https://checkout.paddle.test/pay?_ptxn=${txn!.id}`)).rejects.toThrow(/cannot be paid/);
+    await t.fake.settled();
+  });
+});
+
+describe("an operator's bind closes the org's own open checkouts (round 4, item 5)", () => {
+  it("carol's open checkout is canceled at Paddle when a dashboard subscription is bound to acme", async () => {
+    const t = await setup();
+    await acme(t);
+    const url = (await t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).body.url;
+    const dash = await t.fake.completeCheckout(await outsideTransaction(t, {}));
+    await t.fake.settled();
+    expect((await t.root("POST", `/v1/billing/subscriptions/${dash.id}:bind`, { org: "acme" })).status).toBe(200);
+    expect(t.fake.transactionOf(url).status).toBe("canceled");
+    expect((await t.query("select count(*)::int as n from billing_checkouts where closed_at is null"))[0]!.n).toBe(0);
+    expect(await subs(t)).toMatchObject([{ subscription_ref: dash.id, status: "active" }]);
+    await t.fake.settled();
+  });
+
+  it("one paid meanwhile (its webhook late) refuses the bind: acme's own purchase stands", async () => {
+    const t = await setup();
+    await acme(t);
+    const url = (await t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).body.url;
+    const dash = await t.fake.completeCheckout(await outsideTransaction(t, {}));
+    await t.fake.settled();
+    t.fake.deliver = false;
+    const own = await t.fake.completeCheckout(url);
+    const refused = await t.root<{ error?: { code: string; message: string } }>("POST", `/v1/billing/subscriptions/${dash.id}:bind`, { org: "acme" });
+    expect([refused.status, refused.body.error?.code]).toEqual([409, "conflict"]);
+    expect(refused.body.error?.message).toStartWith("acme's own checkout has just been paid");
+    t.fake.deliver = true;
+    for (const event of t.fake.events.filter((e) => (e.data as { id?: string; subscription_id?: string }).id === own.id || (e.data as { subscription_id?: string }).subscription_id === own.id)) await t.fake.send(event);
+    expect(await subs(t)).toMatchObject([{ subscription_ref: own.id, status: "active" }]);
+    await t.fake.settled();
   });
 });
 

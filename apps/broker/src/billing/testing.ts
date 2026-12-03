@@ -168,6 +168,6 @@ export async function raceDeleteAndPay(t: Billed): Promise<"refused" | "deleted-
   expect(t.fake.adjustments.map((a) => a.subscription_id), state).toEqual([atPaddle[0]!.id]);
   const conflicts = await t.query("select kind, refund from billing_conflicts");
   expect(conflicts.map((c) => c.kind), state).toEqual(["deleted-org"]);
-  expect(conflicts[0]!.refund as string, state).toStartWith("refunded in full: 1 payment");
+  expect(conflicts[0]!.refund as string, state).toStartWith("refund requested, awaiting the provider's approval: 1 payment");
   return "deleted-refunded";
 }

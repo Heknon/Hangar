@@ -553,11 +553,13 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     )`,
     `create index billing_checkouts_open on billing_checkouts (org_id) where closed_at is null`,
     // An org whose checkouts are being opened or closed at the provider: held across the provider's call instead of
-    // a row lock; one older than a minute was left by a broker that stopped, and is taken over.
-    `create table billing_checkout_locks (org_id text primary key, at timestamptz not null)`,
+    // a row lock, released by its holder's token; one older than a minute was left by a broker that stopped, and is taken over.
+    `create table billing_checkout_locks (org_id text primary key, at timestamptz not null, holder text not null)`,
     // What a provider said that Hangar's records refuse (a subscription no checkout of Hangar's made, a second one for
     // an org, one for a deleted org, one at a price that is not Team's): kept once per subscription and kind for an
-    // operator, who sees the kind in the logs and binds or resolves it (hangar admin billing).
+    // operator, who sees the kind in the logs and binds or resolves it (hangar admin billing). `refund`: a deleted org's
+    // purchase, what was asked of the provider and its answers so far; `refund_open`: some of it still awaits them;
+    // `refund_refused`: the payments whose refund the provider refused (JSON), never asked again.
     `create table billing_conflicts (
       id bigserial primary key,
       payment_provider text not null,
@@ -567,6 +569,8 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       detail text not null,
       at timestamptz not null default now(),
       refund text,
+      refund_open boolean not null default false,
+      refund_refused text,
       resolved_at timestamptz,
       resolved_by text
     )`,

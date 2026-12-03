@@ -72,6 +72,15 @@ describe("the Paddle adapter", () => {
     await fake.updateCustomer(sub.customer_id, { name: "Someone Else" });
     const customer = Buffer.from(JSON.stringify(fake.events.at(-1)));
     expect(await provider().verifyWebhook({ "paddle-signature": paddleSignature(SECRET, customer, clock / 1000) }, customer)).toMatchObject({ type: "ignored", providerType: "customer.updated" });
+    // A refund approved or rejected (round 4, item 4): its subscription's refunds are read again.
+    const sign = (event: unknown) => {
+      const raw = Buffer.from(JSON.stringify(event));
+      return provider().verifyWebhook({ "paddle-signature": paddleSignature(SECRET, raw, clock / 1000) }, raw);
+    };
+    const adjustment = { id: "adj_01x", action: "refund", type: "full", transaction_id: "txn_01x", subscription_id: sub.id, status: "rejected" };
+    expect(await sign({ event_id: "evt_01adj", event_type: "adjustment.updated", occurred_at: new Date(clock).toISOString(), data: adjustment })).toMatchObject({ type: "refund.updated", subscriptionRef: sub.id });
+    expect(await sign({ event_id: "evt_01adj2", event_type: "adjustment.created", occurred_at: new Date(clock).toISOString(), data: adjustment })).toMatchObject({ type: "ignored", providerType: "adjustment.created" });
+    expect(await sign({ event_id: "evt_01adj3", event_type: "adjustment.updated", occurred_at: new Date(clock).toISOString(), data: { ...adjustment, action: "credit" } })).toMatchObject({ type: "ignored" });
   });
 
   it("refuses a webhook with no signature, a wrong one, another secret's, a stale or future timestamp, or a changed body", async () => {

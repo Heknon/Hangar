@@ -149,15 +149,22 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
     return json as T;
   }
 
-  /** Every transaction of a subscription, oldest first (the checkout's is the first). */
+  /** Every transaction of a subscription, oldest first (the checkout's is the first), page after page. */
   async function transactionsOf(subscriptionRef: string, statuses?: string): Promise<PaddleTransaction[]> {
-    const list = await api<{ data: PaddleTransaction[] }>(
-      "GET",
-      `/transactions?subscription_id=${encodeURIComponent(subscriptionRef)}${statuses ? `&status=${statuses}` : ""}&order_by=created_at[ASC]&per_page=30`,
-      undefined,
-      [subscriptionRef],
-    );
-    return list.data;
+    const out: PaddleTransaction[] = [];
+    let after: string | undefined;
+    for (let page = 0; page < 100; page++) {
+      const list = await api<{ data: PaddleTransaction[]; meta?: { pagination?: { has_more?: boolean } } }>(
+        "GET",
+        `/transactions?subscription_id=${encodeURIComponent(subscriptionRef)}${statuses ? `&status=${statuses}` : ""}&order_by=created_at[ASC]&per_page=30${after ? `&after=${encodeURIComponent(after)}` : ""}`,
+        undefined,
+        [subscriptionRef],
+      );
+      out.push(...list.data);
+      if (!list.meta?.pagination?.has_more || !list.data.length) break;
+      after = list.data[list.data.length - 1]!.id;
+    }
+    return out;
   }
 
   /** Hangar's terms for a subscription; `fallbackAt` dates one that says nothing of when it changed. */
@@ -232,20 +239,40 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
       }
     },
 
-    async refundAll(subscriptionRef) {
-      const outcome: RefundOutcome = { refunded: [], already: [], refused: [] };
+    async refundAll(subscriptionRef, refusedBefore = []) {
+      const outcome: RefundOutcome = { refunded: [], requested: [], rejected: [], partly: [], refused: [] };
       // Paddle refunds only completed transactions (a billed one is not paid yet).
       for (const txn of await transactionsOf(subscriptionRef, "completed")) {
-        // Refunded by an earlier try (whose answer was lost, say): never twice. A rejected refund may be asked again.
-        const made = await api<{ data: { action?: string; status?: string }[] }>("GET", `/adjustments?transaction_id=${encodeURIComponent(txn.id)}&action=refund`, undefined, [txn.id]);
-        if (made.data.some((adjustment) => adjustment.action === "refund" && adjustment.status !== "rejected")) {
-          outcome.already.push(txn.id);
+        // Asked before (an earlier try, whose answer was lost, say): never twice, only read. Paddle approves a refund,
+        // or rejects it, after it is asked (adjustment.updated); a rejected one is not asked again: support decides.
+        const made = await api<{ data: { action?: string; type?: string; status?: string }[] }>("GET", `/adjustments?transaction_id=${encodeURIComponent(txn.id)}&action=refund`, undefined, [txn.id]);
+        const refunds = made.data.filter((adjustment) => adjustment.action === "refund");
+        const live = refunds.filter((adjustment) => adjustment.status === "pending_approval" || adjustment.status === "approved");
+        const full = live.filter((adjustment) => adjustment.type !== "partial");
+        const stands = full.some((adjustment) => adjustment.status === "approved")
+          ? outcome.refunded
+          : full.length
+            ? outcome.requested
+            : // Part of it refunded already (support, in Paddle's dashboard): Paddle takes no full refund after that.
+              live.length
+              ? outcome.partly
+              : refunds.some((adjustment) => adjustment.type !== "partial")
+                ? outcome.rejected
+                : undefined;
+        if (stands) {
+          stands.push(txn.id);
+          continue;
+        }
+        // Refused before: a decision, kept as it was.
+        const refused = refusedBefore.find((each) => each.transaction === txn.id);
+        if (refused) {
+          outcome.refused.push(refused);
           continue;
         }
         try {
           // A full refund: no items to list. Paddle approves it (or not) on its own; the adjustment is its record.
           await api("POST", "/adjustments", { action: "refund", type: "full", transaction_id: txn.id, reason: "Bought for a Hangar org that had been deleted; canceled and refunded in full." }, [txn.id]);
-          outcome.refunded.push(txn.id);
+          outcome.requested.push(txn.id);
         } catch (error) {
           // A decision about this transaction: kept, and the others go on. An outage throws, to be tried again.
           if (error instanceof PaddleRefused && !error.transient) outcome.refused.push({ transaction: txn.id, code: error.paddleCode });
@@ -321,6 +348,8 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
       const subscriptionRef = typeof data.subscription_id === "string" ? data.subscription_id : undefined;
       if (subscriptionRef && type === "transaction.payment_failed") return { type: "payment.failed", id, occurredAt, subscriptionRef };
       if (subscriptionRef && (type === "transaction.completed" || type === "transaction.paid")) return { type: "payment.succeeded", id, occurredAt, subscriptionRef };
+      // A refund approved or rejected after it was asked (adjustment.created only says it was asked).
+      if (subscriptionRef && type === "adjustment.updated" && data.action === "refund") return { type: "refund.updated", id, occurredAt, subscriptionRef };
       return { type: "ignored", id, occurredAt, providerType: /^[a-z_.]{1,64}$/.test(type) ? type : "other" };
     },
 

@@ -51,14 +51,25 @@ export interface SubscriptionState {
 export type PaymentEvent =
   | { type: "subscription.active" | "subscription.updated" | "subscription.canceled"; id: string; occurredAt: Date; state: SubscriptionState }
   | { type: "payment.failed" | "payment.succeeded"; id: string; occurredAt: Date; subscriptionRef: string }
+  /** A refund of one of the subscription's payments was approved or rejected (or otherwise changed). */
+  | { type: "refund.updated"; id: string; occurredAt: Date; subscriptionRef: string }
   /** Verified, recorded, and of no consequence (a customer's details changed, an adjustment). */
   | { type: "ignored"; id: string; occurredAt: Date; providerType: string };
 
-/** What a refund of a subscription's payments did, per transaction (the provider's ids: kept for support, never logged). */
+/**
+ * Where the refund of each of a subscription's payments stands (the provider's transaction ids: kept for support,
+ * never logged). A refund asked is not a refund made: the provider approves or rejects it later.
+ */
 export interface RefundOutcome {
+  /** Approved by the provider: refunded in full. */
   refunded: string[];
-  /** Refunded by an earlier try. */
-  already: string[];
+  /** Asked (now, or by an earlier try), and awaiting the provider's approval. */
+  requested: string[];
+  /** Asked, and rejected (or reversed) by the provider: not asked again, support refunds it by hand. */
+  rejected: string[];
+  /** Refunded in part before (support, in the provider's dashboard): a full refund cannot follow, support refunds the rest. */
+  partly: string[];
+  /** The provider refused the request itself, with its reason code. */
   refused: { transaction: string; code: string }[];
 }
 
@@ -71,11 +82,13 @@ export interface PaymentProvider {
   /** Cancels a subscription at once, with no further charge (one for an org that no longer exists). */
   cancelNow(subscriptionRef: string): Promise<void>;
   /**
-   * Refunds in full every completed payment a subscription took (one bought for an org that no longer exists), each
-   * transaction once: one refunded already (an earlier try) is counted, not refunded again. A refusal of one is kept
-   * with its reason code and the rest go on; an outage (5xx, 429, no answer) throws, for billing-sync to try again.
+   * Asks a full refund of every completed payment a subscription took (one bought for an org that no longer exists),
+   * each transaction once, and says where each stands: one asked before (an earlier try) is not asked again, only
+   * looked at. A refusal of one is kept with its reason code and the rest go on; an outage (5xx, 429, no answer)
+   * throws, for billing-sync to try again. Calling it again is how a pending refund's outcome is read; `refusedBefore`
+   * (an earlier call's `refused`) are not asked again, and stay refused.
    */
-  refundAll(subscriptionRef: string): Promise<RefundOutcome>;
+  refundAll(subscriptionRef: string, refusedBefore?: RefundOutcome["refused"]): Promise<RefundOutcome>;
   /** One subscription as the provider has it now (an operator binding one to an org). */
   subscription(subscriptionRef: string): Promise<SubscriptionState>;
   /** The transactions of a subscription: the reconcile finds the checkout that made one it has not seen. */

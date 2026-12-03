@@ -164,6 +164,8 @@ class Billing implements BillingService {
   readonly payments: "none" | "paddle";
   #requiredFrom: Date | undefined;
   readonly #cache = new Map<string, { at: number; standing: Standing; members: number }>();
+  /** Checkout locks dated ahead of this broker's clock: which holder, and when this broker first saw it (#holding). */
+  readonly #aheadSeen = new Map<string, { holder: string; since: number }>();
   readonly entitlements: Entitlements;
   readonly sync: BillingService["sync"];
 
@@ -338,6 +340,13 @@ class Billing implements BillingService {
           made.url,
           this.#now().toISOString(),
         ]);
+        // Their role, again now that the checkout is recorded: one removed (or made a member) while the provider
+        // answered was not seen by rolesChanged, which found no checkout of theirs yet. Theirs is closed, not handed out.
+        if (!(await this.#admins(org.id)).has(user.id)) {
+          const [mine] = (await this.#openCheckouts(org.id)).filter((open) => open.transactionRef === made.transactionRef);
+          if (mine) await this.#closeCheckout(mine, `a checkout for ${slug} has just been paid`);
+          throw new HangarError("forbidden", `you are no longer an owner or admin of ${slug}, so you cannot open its checkout`);
+        }
         return { url: made.url };
       });
     }, () => `org:${slug}`);
@@ -350,34 +359,44 @@ class Billing implements BillingService {
   async #holding<T>(orgId: string, fn: () => Promise<T>, waitMs = CHECKOUT_LOCK_WAIT_MS): Promise<T> {
     const { db } = this.#o;
     const deadline = Date.now() + waitMs;
-    let at: string;
+    // This holding's own token: only it releases the lock, whatever the clocks say.
+    const holder = randomBytes(12).toString("hex");
     for (;;) {
-      at = this.#now().toISOString();
-      const stale = new Date(this.#o.now() - CHECKOUT_LOCK_STALE_MS).toISOString();
-      // A lock dated more than a minute ahead (a broker whose clock runs fast) is stale at once; one dated less far
-      // ahead counts as taken now, so it goes stale a minute from now at most.
-      const ahead = new Date(this.#o.now() + CHECKOUT_LOCK_STALE_MS).toISOString();
+      const now = this.#o.now();
+      const stale = new Date(now - CHECKOUT_LOCK_STALE_MS).toISOString();
       const { rows } = await db.query(
-        "insert into billing_checkout_locks (org_id, at) values ($1, $2) on conflict (org_id) do update set at = excluded.at where billing_checkout_locks.at < $3 or billing_checkout_locks.at > $4 returning org_id",
-        [orgId, at, stale, ahead],
+        "insert into billing_checkout_locks (org_id, at, holder) values ($1, $2, $3) on conflict (org_id) do update set at = excluded.at, holder = excluded.holder where billing_checkout_locks.at < $4 returning org_id",
+        [orgId, new Date(now).toISOString(), holder, stale],
       );
       if (rows.length) break;
-      await db.query("update billing_checkout_locks set at = $2 where org_id = $1 and at > $2", [orgId, at]);
+      // A lock dated ahead of this clock (another broker's runs fast) counts as taken when first seen here, so it goes
+      // stale a minute later at most; the row is left as it is, for its holder to release.
+      const { rows: held } = await db.query("select at, holder from billing_checkout_locks where org_id = $1", [orgId]);
+      const other = held[0] ? { at: new Date(held[0].at as string).getTime(), holder: held[0].holder as string } : undefined;
+      if (other && other.at > now) {
+        const seen = this.#aheadSeen.get(orgId);
+        if (seen?.holder !== other.holder) this.#aheadSeen.set(orgId, { holder: other.holder, since: now });
+        else if (seen.since < now - CHECKOUT_LOCK_STALE_MS) {
+          const { rows: taken } = await db.query("update billing_checkout_locks set at = $3, holder = $4 where org_id = $1 and holder = $2 returning org_id", [orgId, other.holder, new Date(now).toISOString(), holder]);
+          if (taken.length) break;
+        }
+      }
       if (Date.now() > deadline) throw new HangarError("conflict", "this org's checkout is being opened or closed right now; try again in a moment", { retryable: true });
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    this.#aheadSeen.delete(orgId);
     try {
       return await fn();
     } finally {
-      await db.query("delete from billing_checkout_locks where org_id = $1 and at = $2", [orgId, at]);
+      await db.query("delete from billing_checkout_locks where org_id = $1 and holder = $2", [orgId, holder]);
     }
   }
 
   /** Cancels an unpaid checkout at the provider and records it closed; refuses with `paid` when it has been paid meanwhile. */
-  async #closeCheckout(open: CheckoutRow, paid: string): Promise<void> {
+  async #closeCheckout(open: CheckoutRow, paid: string, db: Queryable = this.#o.db): Promise<void> {
     const closed = await this.#provider!.closeCheckout(open.transactionRef);
     if (!closed) throw new HangarError("conflict", paid, { retryable: true });
-    await this.#o.db.query("update billing_checkouts set closed_at = $3 where payment_provider = $1 and transaction_ref = $2 and closed_at is null", [this.payments, open.transactionRef, this.#now().toISOString()]);
+    await db.query("update billing_checkouts set closed_at = $3 where payment_provider = $1 and transaction_ref = $2 and closed_at is null", [this.payments, open.transactionRef, this.#now().toISOString()]);
   }
 
   /** Closes open checkouts of an org that `keep` refuses; one paid meanwhile is left for its webhook. How many closed. */
@@ -479,6 +498,7 @@ class Billing implements BillingService {
   /** One event, in order: state only from a newer statement than the one recorded, payments likewise. */
   async #apply(tx: Queryable, event: PaymentEvent): Promise<{ result: string; error?: string; pending?: string }> {
     if (event.type === "ignored") return { result: "ignored" };
+    if (event.type === "refund.updated") return this.#refundUpdated(tx, event.subscriptionRef);
     if ("subscriptionRef" in event) return this.#applyPayment(tx, event.type, event.subscriptionRef, event.occurredAt);
     return this.#applyState(tx, event.state, event.occurredAt);
   }
@@ -621,27 +641,47 @@ class Billing implements BillingService {
   }
 
   /**
-   * A deleted org's purchase, canceled: every payment it took refunded in full at the provider, the outcome kept on
-   * its conflict for support. One with nothing billed yet, or a provider that could not be reached, is left for
-   * billing-sync to try again (a refusal is final: support follows it up).
+   * A deleted org's purchase, canceled: a full refund of every payment it took asked at the provider, and where each
+   * stands kept on its conflict for support. "Requested" until the provider approves it: its adjustment.updated
+   * webhook, or billing-sync for a week, reads it again. One with nothing billed yet, or a provider that could not be
+   * reached, is left for billing-sync to try again; a refusal or a rejection is final, and support follows it up.
    */
   async #refund(db: Queryable, ref: string): Promise<void> {
     let outcome: RefundOutcome;
     try {
-      outcome = await this.#provider!.refundAll(ref);
+      const { rows } = await db.query("select refund_refused from billing_conflicts where payment_provider = $1 and kind = 'deleted-org' and subscription_ref = $2", [this.payments, ref]);
+      const before = rows[0]?.refund_refused ? (JSON.parse(rows[0].refund_refused as string) as RefundOutcome["refused"]) : [];
+      outcome = await this.#provider!.refundAll(ref, before);
     } catch (error) {
       this.#o.logger.warn("A deleted org's purchase could not be refunded yet; billing-sync tries again", { provider: this.payments, error });
       return;
     }
-    const done = [...outcome.refunded, ...outcome.already];
-    // Nothing paid yet: billing-sync looks again.
-    if (!done.length && !outcome.refused.length) return;
-    const payments = (n: number) => `${n} payment${n === 1 ? "" : "s"}`;
+    const by = (ids: string[]) => `${ids.length} payment${ids.length === 1 ? "" : "s"} (${ids.join(", ")})`;
+    const them = (ids: unknown[]) => (ids.length === 1 ? "it" : "them");
     const note = [
-      ...(done.length ? [`refunded in full: ${payments(done.length)} (${done.join(", ")})`] : []),
-      ...(outcome.refused.length ? [`refused by the provider: ${outcome.refused.map((each) => `${each.transaction} (${each.code})`).join(", ")}; refund ${outcome.refused.length === 1 ? "it" : "them"} by hand`] : []),
+      ...(outcome.refunded.length ? [`refunded in full: ${by(outcome.refunded)}`] : []),
+      ...(outcome.requested.length ? [`refund requested, awaiting the provider's approval: ${by(outcome.requested)}`] : []),
+      ...(outcome.rejected.length ? [`refund rejected by the provider: ${by(outcome.rejected)}; refund ${them(outcome.rejected)} by hand`] : []),
+      ...(outcome.partly.length ? [`partly refunded by support before: ${by(outcome.partly)}; refund the rest by hand`] : []),
+      ...(outcome.refused.length ? [`refused by the provider: ${outcome.refused.map((each) => `${each.transaction} (${each.code})`).join(", ")}; refund ${them(outcome.refused)} by hand`] : []),
     ].join("; ");
-    await db.query("update billing_conflicts set refund = $3 where payment_provider = $1 and kind = 'deleted-org' and subscription_ref = $2", [this.payments, ref, note]);
+    // Nothing paid yet: billing-sync looks again.
+    if (!note) return;
+    await db.query("update billing_conflicts set refund = $3, refund_open = $4, refund_refused = $5 where payment_provider = $1 and kind = 'deleted-org' and subscription_ref = $2", [
+      this.payments,
+      ref,
+      note,
+      outcome.requested.length > 0,
+      outcome.refused.length ? JSON.stringify(outcome.refused) : null,
+    ]);
+  }
+
+  /** The provider approved or rejected a refund: a deleted org's purchase's is read again (others are support's own). */
+  async #refundUpdated(tx: Queryable, ref: string): Promise<{ result: string }> {
+    const { rows } = await tx.query("select 1 from billing_conflicts where payment_provider = $1 and kind = 'deleted-org' and subscription_ref = $2 and refund_open", [this.payments, ref]);
+    if (!rows.length) return { result: "ignored" };
+    await this.#refund(tx, ref);
+    return { result: "refund" };
   }
 
   /** The checkout that made `ref`, closed: it has been paid. */
@@ -724,23 +764,32 @@ class Billing implements BillingService {
       const state = await provider.subscription(subscriptionRef);
       if (!state.status || state.status === "canceled") throw new HangarError("conflict", `the subscription is ${state.status ?? state.providerStatus ?? "in a state Hangar does not know"} at the provider: there is nothing to bind`);
       if (!state.teamPrice) throw new HangarError("conflict", "none of the subscription's items is at a Team price (billing.payments.paddle.prices), so it cannot give an org Team");
-      const result = await this.#o.db.transaction(async (tx) => {
-        const { rows } = await tx.query("select org_id from subscriptions where subscription_ref = $1", [subscriptionRef]);
-        if (rows[0] && rows[0].org_id !== org.id) throw new HangarError("conflict", "the subscription is bound to another org already");
-        // Another org's by what Hangar knows: a checkout Hangar opened for it (its webhooks may be late), or custom
-        // data naming another org that exists. Those are not an operator's to move.
-        const checkout = rows[0] ? undefined : await this.#checkoutOf(tx, state);
-        if (checkout && checkout.orgId !== org.id) throw new HangarError("conflict", "the subscription came from a checkout Hangar opened for another org: it is that org's, and binds to it when its webhook arrives (or at the next billing sync)");
-        if (state.orgId && state.orgId !== org.id) {
-          const { rows: named } = await tx.query("select 1 from orgs where id = $1 and deleted_at is null", [state.orgId]);
-          if (named.length) throw new HangarError("conflict", "the subscription's custom data names another org of this Hangar's; bind it to that org, or have support correct its custom data at the provider first");
-        }
-        const current = await this.#sub(org.id, tx, true);
-        if (current && current.subscriptionRef !== subscriptionRef && current.status !== "canceled") throw new HangarError("conflict", `${org.slug} has a live subscription of its own; it ends first (or cancel it under Manage billing)`);
-        const applied = await this.#applyState(tx, state, state.updatedAt, { bindTo: org.id });
-        await tx.query("update billing_conflicts set resolved_at = $3, resolved_by = $4 where payment_provider = $1 and subscription_ref = $2 and resolved_at is null", [this.payments, subscriptionRef, this.#now().toISOString(), user.id]);
-        return applied.result;
-      });
+      // Under the org's checkout lock, and in one transaction: what the checks read is what is bound, and the org's
+      // own open checkouts are closed with it (once bound the org has its subscription, and a checkout left open
+      // could still be paid for a second one). One paid meanwhile refuses the bind.
+      const result = await this.#holding(org.id, () =>
+        this.#o.db.transaction(async (tx) => {
+          const { rows } = await tx.query("select org_id from subscriptions where subscription_ref = $1", [subscriptionRef]);
+          if (rows[0] && rows[0].org_id !== org.id) throw new HangarError("conflict", "the subscription is bound to another org already");
+          // Another org's by what Hangar knows: a checkout Hangar opened for it (its webhooks may be late), or custom
+          // data naming another org that exists. Those are not an operator's to move.
+          const checkout = rows[0] ? undefined : await this.#checkoutOf(tx, state);
+          if (checkout && checkout.orgId !== org.id) throw new HangarError("conflict", "the subscription came from a checkout Hangar opened for another org: it is that org's, and binds to it when its webhook arrives (or at the next billing sync)");
+          if (state.orgId && state.orgId !== org.id) {
+            const { rows: named } = await tx.query("select 1 from orgs where id = $1 and deleted_at is null", [state.orgId]);
+            if (named.length) throw new HangarError("conflict", "the subscription's custom data names another org of this Hangar's; bind it to that org, or have support correct its custom data at the provider first");
+          }
+          const current = await this.#sub(org.id, tx, true);
+          if (current && current.subscriptionRef !== subscriptionRef && current.status !== "canceled") throw new HangarError("conflict", `${org.slug} has a live subscription of its own; it ends first (or cancel it under Manage billing)`);
+          for (const open of await this.#openCheckouts(org.id, tx)) {
+            if (open.transactionRef === checkout?.transactionRef) continue;
+            await this.#closeCheckout(open, `${org.slug}'s own checkout has just been paid; its subscription shows within a minute, so there is nothing to bind`, tx);
+          }
+          const applied = await this.#applyState(tx, state, state.updatedAt, { bindTo: org.id });
+          await tx.query("update billing_conflicts set resolved_at = $3, resolved_by = $4 where payment_provider = $1 and subscription_ref = $2 and resolved_at is null", [this.payments, subscriptionRef, this.#now().toISOString(), user.id]);
+          return applied.result;
+        }),
+      );
       this.#cache.clear();
       return { org: org.slug, subscription: subscriptionRef, status: result };
     }, () => `org:${request.org}`);
@@ -819,7 +868,11 @@ ${script}
     const { db, config, logger } = this.#o;
     const started = this.#now();
     const due = new Date(started.getTime() - config.billing.seatSyncDelaySeconds * 1000).toISOString();
-    const { rows } = await db.query("select * from subscriptions where seats_dirty_at is not null and seats_dirty_at <= $1 and status <> 'canceled' order by seats_dirty_at limit $2", [due, batch]);
+    // Deleted orgs' subscriptions are left to the deletedOrgs step, which cancels them.
+    const { rows } = await db.query(
+      "select s.* from subscriptions s join orgs o on o.id = s.org_id and o.deleted_at is null where s.seats_dirty_at is not null and s.seats_dirty_at <= $1 and s.status <> 'canceled' order by s.seats_dirty_at limit $2",
+      [due, batch],
+    );
     let seats = 0;
     let failed = 0;
     for (const row of rows.map(subRow)) {
@@ -850,7 +903,7 @@ ${script}
       }
     };
     await step("checkoutsClosed", () => this.#closeStale(batch));
-    await step("deletedOrgs", () => this.#deletedOrgs(batch));
+    await step("deletedOrgs", () => this.#deletedOrgs(batch, () => failed++));
     await step("refunds", () => this.#retryRefunds(batch));
     const since = cursor && !Number.isNaN(Date.parse(cursor)) ? new Date(cursor) : new Date(started.getTime() - DAY);
     let reconciled = 0;
@@ -898,26 +951,38 @@ ${script}
    * Live subscriptions recorded for an org deleted since: a payment whose webhook bound it in the moment the org was
    * being deleted. Read at the provider and applied as a deleted org's: canceled and refunded, a conflict kept.
    */
-  async #deletedOrgs(batch: number): Promise<number> {
+  async #deletedOrgs(batch: number, failed: () => void): Promise<number> {
     const { rows } = await this.#o.db.query(
-      "select s.subscription_ref from subscriptions s join orgs o on o.id = s.org_id where s.payment_provider = $1 and s.status <> 'canceled' and s.subscription_ref is not null and o.deleted_at is not null limit $2",
+      "select s.subscription_ref from subscriptions s join orgs o on o.id = s.org_id where s.payment_provider = $1 and s.status <> 'canceled' and s.subscription_ref is not null and o.deleted_at is not null order by s.updated_at limit $2",
       [this.payments, batch],
     );
+    let done = 0;
     for (const row of rows) {
+      // Each in a context of its own, its id marked personal, and logged there: the provider's error repeats the id,
+      // and the step's own log (outside this context) would not scrub it. A failure leaves the rest to go on.
       await withContext({}, async () => {
-        const ref = row.subscription_ref as string;
-        addPersonal([ref], { idShaped: true });
-        const state = await this.#provider!.subscription(ref);
-        await this.#o.db.transaction((tx) => this.#applyState(tx, state, state.updatedAt, { reconcile: true }));
+        try {
+          const ref = row.subscription_ref as string;
+          addPersonal([ref], { idShaped: true });
+          const state = await this.#provider!.subscription(ref);
+          await this.#o.db.transaction((tx) => this.#applyState(tx, state, state.updatedAt, { reconcile: true }));
+          done++;
+        } catch (error) {
+          failed();
+          this.#o.logger.warn("A deleted org's subscription could not be canceled yet; the next billing sync tries again", { provider: this.payments, error });
+        }
       });
     }
-    return rows.length;
+    return done;
   }
 
-  /** Deleted orgs' purchases whose refund has not been done (nothing billed yet, or the provider unreachable): a week of tries. */
+  /**
+   * Deleted orgs' purchases whose refund is not settled: none asked yet (nothing billed, or the provider unreachable),
+   * or one awaiting the provider's approval. Looked at again for a week; then support follows up what is still open.
+   */
   async #retryRefunds(batch: number): Promise<number> {
     const { rows } = await this.#o.db.query(
-      "select subscription_ref from billing_conflicts where payment_provider = $1 and kind = 'deleted-org' and refund is null and resolved_at is null and at > $2 order by id limit $3",
+      "select subscription_ref from billing_conflicts where payment_provider = $1 and kind = 'deleted-org' and (refund is null or refund_open) and resolved_at is null and at > $2 order by id limit $3",
       [this.payments, new Date(this.#o.now() - 7 * DAY).toISOString(), batch],
     );
     for (const row of rows) await this.#refund(this.#o.db, row.subscription_ref as string);

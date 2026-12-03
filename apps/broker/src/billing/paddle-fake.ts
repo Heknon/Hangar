@@ -104,8 +104,8 @@ export class FakePaddle {
   readonly customers = new Map<string, Customer>();
   readonly subscriptions = new Map<string, Subscription>();
   readonly transactions = new Map<string, Transaction>();
-  /** Refunds (POST /adjustments), in order. */
-  readonly adjustments: { id: string; action: string; transaction_id: string; subscription_id: string | null; status: string; reason: string }[] = [];
+  /** Refunds (POST /adjustments), in order: pending approval until `settleRefund` approves or rejects one. */
+  readonly adjustments: { id: string; action: string; type?: string; transaction_id: string; subscription_id: string | null; status: string; reason: string; updated_at?: string }[] = [];
   /** Every event made, in order, whether delivered or not. */
   readonly events: FakeEvent[] = [];
   /** Every API request: method, path (with its query), body. */
@@ -179,8 +179,17 @@ export class FakePaddle {
     if (method === "GET" && url.pathname === "/transactions") {
       const subscription = url.searchParams.get("subscription_id");
       const statuses = new Set((url.searchParams.get("status") ?? "").split(",").filter(Boolean));
-      const items = [...this.transactions.values()].filter((t) => (!subscription || t.subscription_id === subscription) && (!statuses.size || statuses.has(t.status))).sort((a, b) => (b.billed_at ?? b.created_at).localeCompare(a.billed_at ?? a.created_at));
-      return this.#ok(res, items.slice(0, Number(url.searchParams.get("per_page") ?? 50)), { pagination: { per_page: 50, has_more: false, estimated_total: items.length } });
+      // As Paddle: order_by is `field[ASC|DESC]` (id ascending by default), and `after` is the last id of the page before.
+      const [, field, dir] = /^(id|created_at|updated_at|billed_at)\[(ASC|DESC)\]$/.exec(url.searchParams.get("order_by") ?? "id[ASC]") ?? [];
+      if (!field) return this.#error(res, 400, "bad_request", "order_by is not one Paddle takes");
+      const key = (t: Transaction) => String((field === "billed_at" ? (t.billed_at ?? t.created_at) : t[field as "id" | "created_at" | "updated_at"]) ?? "");
+      // Stable: those made at the same moment stay in the order they were made.
+      const items = [...this.transactions.values()].filter((t) => (!subscription || t.subscription_id === subscription) && (!statuses.size || statuses.has(t.status))).sort((a, b) => key(a).localeCompare(key(b)) * (dir === "DESC" ? -1 : 1));
+      const perPage = Math.min(200, Number(url.searchParams.get("per_page") ?? 50));
+      const after = url.searchParams.get("after");
+      const from = after ? items.findIndex((t) => t.id === after) + 1 : 0;
+      if (after && from === 0) return this.#error(res, 400, "bad_request", "after is not an id in this list");
+      return this.#ok(res, items.slice(from, from + perPage), { pagination: { per_page: perPage, has_more: from + perPage < items.length, estimated_total: items.length } });
     }
     if ((m = /^\/transactions\/(txn_[a-z0-9]+)(\/invoice)?$/.exec(url.pathname)) && method === "GET") {
       const txn = this.transactions.get(m[1]!);
@@ -472,6 +481,14 @@ export class FakePaddle {
     const sub = this.subscriptions.get(subId)!;
     Object.assign(sub, { status: "paused", scheduled_change: null, updated_at: this.#now() });
     await this.emit("subscription.paused", sub);
+  }
+
+  /** Paddle approves or rejects a refund asked for (its approval step), and sends adjustment.updated. */
+  async settleRefund(adjustmentId: string, status: "approved" | "rejected"): Promise<void> {
+    const adjustment = this.adjustments.find((a) => a.id === adjustmentId);
+    if (!adjustment) throw new Error(`no adjustment ${adjustmentId}`);
+    Object.assign(adjustment, { status, updated_at: this.#now() });
+    await this.emit("adjustment.updated", adjustment);
   }
 
   /** A customer's details change in Paddle: an event Hangar receives and has no use for. */

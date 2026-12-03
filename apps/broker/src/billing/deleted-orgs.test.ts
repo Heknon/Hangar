@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import type { BillingConflict, BillingRedirect } from "@hangar/protocol";
+import { capturingLogger } from "@hangar/telemetry/testing";
 import { acme, type Billed, cleanup, type Items, raceDeleteAndPay, setup } from "./testing.ts";
 
 /**
@@ -42,7 +43,7 @@ describe("deleting an org while its checkout is being paid (round 3, item 1)", (
     await t.fake.settled();
     expect(t.fake.subscriptions.get(sub.id)!.status).toBe("canceled");
     expect(t.fake.adjustments.map((a) => a.subscription_id)).toEqual([sub.id]);
-    expect(await conflictOf(t)).toMatchObject([{ kind: "deleted-org", subscription: sub.id, refund: expect.stringMatching(/^refunded in full: 1 payment/) }]);
+    expect(await conflictOf(t)).toMatchObject([{ kind: "deleted-org", subscription: sub.id, refund: expect.stringMatching(/^refund requested, awaiting the provider's approval: 1 payment/) }]);
     expect(await t.query("select status from subscriptions")).toEqual([{ status: "canceled" }]);
     // Once.
     t.advance(5000);
@@ -59,7 +60,7 @@ describe("deleting an org while its checkout is being paid (round 3, item 1)", (
     // The delete has read acme's subscription (none) and waits for the checkout lock another broker holds; meanwhile
     // the checkout is paid and its webhook binds it, closing the checkout. Then the lock is let go.
     const id = (await t.query("select id from orgs where slug = 'acme'"))[0]!.id as string;
-    await t.query("insert into billing_checkout_locks (org_id, at) values ($1, $2)", [id, new Date(t.now()).toISOString()]);
+    await t.query("insert into billing_checkout_locks (org_id, at, holder) values ($1, $2, 'another broker')", [id, new Date(t.now()).toISOString()]);
     const deleting = t.carol<{ error?: { code: string; message: string } }>("DELETE", "/v1/orgs/acme");
     await new Promise((resolve) => setTimeout(resolve, 300));
     await t.fake.completeCheckout(url);
@@ -73,24 +74,24 @@ describe("deleting an org while its checkout is being paid (round 3, item 1)", (
   });
 });
 
-describe("a deleted org's refund (round 3, item 2)", () => {
-  /** acme's checkout paid (and `renewals` more payments) while its webhooks are late, and acme deleted meanwhile. */
-  const unboundThenDeleted = async (t: Billed, renewals: number) => {
-    await acme(t);
-    const url = (await t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).body.url;
-    t.fake.deliver = false;
-    const sub = await t.fake.completeCheckout(url);
-    for (let i = 0; i < renewals; i++) {
-      t.advance(1000);
-      await t.fake.recoverPayment(sub.id);
-    }
-    await t.query("update orgs set deleted_at = now() where slug = 'acme'");
-    t.fake.deliver = true;
-    t.advance(2000);
-    const txns = [...t.fake.transactions.values()].filter((x) => x.subscription_id === sub.id).map((x) => x.id);
-    return { sub, txns };
-  };
+/** acme's checkout paid (and `renewals` more payments) while its webhooks are late, and acme deleted meanwhile. */
+const unboundThenDeleted = async (t: Billed, renewals: number) => {
+  await acme(t);
+  const url = (await t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).body.url;
+  t.fake.deliver = false;
+  const sub = await t.fake.completeCheckout(url);
+  for (let i = 0; i < renewals; i++) {
+    t.advance(1000);
+    await t.fake.recoverPayment(sub.id);
+  }
+  await t.query("update orgs set deleted_at = now() where slug = 'acme'");
+  t.fake.deliver = true;
+  t.advance(2000);
+  const txns = [...t.fake.transactions.values()].filter((x) => x.subscription_id === sub.id).map((x) => x.id);
+  return { sub, txns };
+};
 
+describe("a deleted org's refund (round 3, item 2)", () => {
   it("a Paddle outage (5xx) is tried again by billing-sync, not taken as a refusal", async () => {
     const t = await setup();
     t.fake.failures.push({ match: /^POST \/adjustments$/, status: 503, error: { type: "api_error", code: "service_unavailable", detail: "try later" } });
@@ -101,7 +102,7 @@ describe("a deleted org's refund (round 3, item 2)", () => {
     expect(t.fake.adjustments).toEqual([]);
     t.advance(60_000);
     expect(await t.sync()).toMatchObject({ counts: { refunds: 1 } });
-    expect((await conflictOf(t))[0]!.refund).toBe(`refunded in full: 1 payment (${txns[0]})`);
+    expect((await conflictOf(t))[0]!.refund).toBe(`refund requested, awaiting the provider's approval: 1 payment (${txns[0]})`);
     expect(t.fake.adjustments.map((a) => a.transaction_id)).toEqual(txns);
   });
 
@@ -113,7 +114,7 @@ describe("a deleted org's refund (round 3, item 2)", () => {
     expect((await conflictOf(t))[0]!.refund).toBeUndefined();
     t.advance(60_000);
     await t.sync();
-    expect((await conflictOf(t))[0]!.refund).toStartWith("refunded in full: 1 payment");
+    expect((await conflictOf(t))[0]!.refund).toStartWith("refund requested, awaiting the provider's approval: 1 payment");
   });
 
   it("each payment once: one refunded before an outage is not refunded again when billing-sync tries again", async () => {
@@ -136,7 +137,7 @@ describe("a deleted org's refund (round 3, item 2)", () => {
     expect(t.fake.adjustments.map((a) => a.transaction_id).sort()).toEqual([...txns].sort());
     // One POST per payment that was refunded, the failed one asked again: never a second refund of the first.
     expect(posts(t).filter((id) => id === first)).toHaveLength(1);
-    expect((await conflictOf(t))[0]!.refund).toStartWith("refunded in full: 2 payments");
+    expect((await conflictOf(t))[0]!.refund).toStartWith("refund requested, awaiting the provider's approval: 2 payments");
   });
 
   it("a refusal of one payment is kept for it, and the others are refunded", async () => {
@@ -147,7 +148,7 @@ describe("a deleted org's refund (round 3, item 2)", () => {
     const refund = (await conflictOf(t))[0]!.refund!;
     const refused = posts(t)[0]!;
     const other = txns.find((id) => id !== refused)!;
-    expect(refund).toBe(`refunded in full: 1 payment (${other}); refused by the provider: ${refused} (adjustment_transaction_not_refundable); refund it by hand`);
+    expect(refund).toBe(`refund requested, awaiting the provider's approval: 1 payment (${other}); refused by the provider: ${refused} (adjustment_transaction_not_refundable); refund it by hand`);
     expect(t.fake.adjustments.map((a) => a.transaction_id)).toEqual([other]);
     // Recorded: billing-sync does not ask again.
     t.advance(60_000);
@@ -169,5 +170,132 @@ describe("a deleted org's refund (round 3, item 2)", () => {
     t.fake.transactions.get(txns[0]!)!.status = "billed";
     t.fake.adjustments.length = 0;
     expect(await ask(txns[0]!)).toEqual([400, "adjustment_transaction_invalid_status_for_refund"]);
+  });
+});
+
+describe("the deletedOrgs sweep, row by row (round 4, item 1)", () => {
+  it("a Paddle error on one subscription is logged without its id, and the next is still canceled", async () => {
+    const logger = capturingLogger("hangar-broker");
+    const t = await setup({ logger });
+    await acme(t);
+    expect((await t.dave("POST", "/v1/orgs", { slug: "beta", name: "Beta" })).status).toBe(201);
+    const a = await t.subscribe("month");
+    const b = await t.fake.completeCheckout((await t.dave<BillingRedirect>("POST", "/v1/orgs/beta/billing:checkout", { interval: "month" })).body.url);
+    await t.fake.settled();
+    await t.query("update orgs set deleted_at = now() where slug in ('acme', 'beta')");
+    t.fake.failures.push({ match: new RegExp(`^GET /subscriptions/${a.id}$`), status: 503, error: { type: "api_error", code: "service_unavailable", detail: "later" } });
+    // And the reconcile cannot list (it would cancel them too): what is canceled is the sweep's doing alone.
+    t.fake.failures.push({ match: /^GET \/subscriptions$/, status: 503, error: { type: "api_error", code: "service_unavailable", detail: "later" } });
+    t.advance(5000);
+    expect(await t.sync()).toMatchObject({ counts: { deletedOrgs: 1, failed: 2 } });
+    await t.fake.settled();
+    expect([t.fake.subscriptions.get(a.id)!.status, t.fake.subscriptions.get(b.id)!.status]).toEqual(["active", "canceled"]);
+    expect(logger.lines.filter((l) => l.includes("A deleted org's subscription could not be canceled yet"))).toHaveLength(1);
+    expect(logger.text()).not.toContain(a.id);
+    expect(logger.text()).not.toContain(a.customer_id);
+    // The next billing-sync cancels it.
+    t.advance(5000);
+    expect(await t.sync()).toMatchObject({ counts: { deletedOrgs: 1 } });
+    await t.fake.settled();
+    expect(t.fake.subscriptions.get(a.id)!.status).toBe("canceled");
+  });
+
+  it("the seats step leaves a deleted org's subscription alone (nit)", async () => {
+    const t = await setup();
+    await acme(t);
+    const sub = await t.subscribe("month");
+    await t.fake.settled();
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "bob", role: "member" })).status).toBe(200);
+    await t.query("update orgs set deleted_at = now() where slug = 'acme'");
+    t.advance(120_000);
+    await t.sync();
+    expect(t.fake.requests.filter((r) => r.method === "PATCH" && r.path === `/subscriptions/${sub.id}`)).toEqual([]);
+  });
+});
+
+describe("a refund is requested until Paddle approves it (round 4, item 4)", () => {
+  const refundOf = async (t: Billed) => (await t.query("select refund, refund_open from billing_conflicts where kind = 'deleted-org'"))[0];
+
+  it("one Paddle rejects is recorded for support, not reported refunded, and not asked again", async () => {
+    const t = await setup();
+    const { txns } = await unboundThenDeleted(t, 0);
+    await t.sync();
+    await t.fake.settled();
+    expect(await refundOf(t)).toEqual({ refund: `refund requested, awaiting the provider's approval: 1 payment (${txns[0]})`, refund_open: true });
+    await t.fake.settleRefund(t.fake.adjustments[0]!.id, "rejected");
+    expect(await refundOf(t)).toEqual({ refund: `refund rejected by the provider: 1 payment (${txns[0]}); refund it by hand`, refund_open: false });
+    for (let i = 0; i < 3; i++) {
+      t.advance(60_000);
+      await t.sync();
+    }
+    expect(posts(t)).toEqual(txns);
+    expect((await refundOf(t))!.refund).toStartWith("refund rejected by the provider");
+  });
+
+  it("one Paddle approves reads refunded in full, from its adjustment.updated webhook", async () => {
+    const t = await setup();
+    const { txns } = await unboundThenDeleted(t, 0);
+    await t.sync();
+    await t.fake.settled();
+    await t.fake.settleRefund(t.fake.adjustments[0]!.id, "approved");
+    expect(await refundOf(t)).toEqual({ refund: `refunded in full: 1 payment (${txns[0]})`, refund_open: false });
+  });
+
+  it("with its webhook lost, billing-sync reads it again, for a week", async () => {
+    const t = await setup();
+    const { txns } = await unboundThenDeleted(t, 1);
+    await t.sync();
+    await t.fake.settled();
+    t.fake.deliver = false;
+    await t.fake.settleRefund(t.fake.adjustments[0]!.id, "approved");
+    t.advance(60_000);
+    expect(await t.sync()).toMatchObject({ counts: { refunds: 1 } });
+    const [approved, pending] = [t.fake.adjustments[0]!.transaction_id, t.fake.adjustments[1]!.transaction_id];
+    expect(await refundOf(t)).toEqual({ refund: `refunded in full: 1 payment (${approved}); refund requested, awaiting the provider's approval: 1 payment (${pending})`, refund_open: true });
+    expect([...txns].sort()).toEqual([approved, pending].sort());
+    // Still pending after a week: left as requested, for support.
+    t.advance(8 * 86_400_000);
+    expect(await t.sync()).not.toMatchObject({ counts: { refunds: expect.anything() } });
+    expect(posts(t)).toHaveLength(2);
+  });
+
+  it("a payment support refunded in part before is noted for support, not asked in full (nit)", async () => {
+    const t = await setup();
+    const { sub, txns } = await unboundThenDeleted(t, 0);
+    t.fake.adjustments.push({ id: "adj_01partial", action: "refund", type: "partial", transaction_id: txns[0]!, subscription_id: sub.id, status: "approved", reason: "goodwill" });
+    await t.sync();
+    expect(await refundOf(t)).toEqual({ refund: `partly refunded by support before: 1 payment (${txns[0]}); refund the rest by hand`, refund_open: false });
+    expect(posts(t)).toEqual([]);
+  });
+
+  it("every payment past Paddle's first page of 30 is found and refunded (nit)", async () => {
+    const t = await setup();
+    await acme(t);
+    const sub = await t.subscribe("month");
+    for (let i = 0; i < 31; i++) {
+      t.advance(1000);
+      await t.fake.recoverPayment(sub.id);
+    }
+    await t.fake.settled();
+    await t.query("update orgs set deleted_at = now() where slug = 'acme'");
+    t.advance(5000);
+    await t.sync();
+    expect(posts(t)).toHaveLength(32);
+    expect((await refundOf(t))!.refund).toStartWith("refund requested, awaiting the provider's approval: 32 payments");
+  });
+
+  it("the fake lists transactions in the order asked, a page at a time (nit)", async () => {
+    const t = await setup();
+    const { txns } = await unboundThenDeleted(t, 2);
+    const list = async (query: string) => {
+      const res = await fetch(`${t.fake.url}/transactions?${query}`, { headers: { authorization: `Bearer ${t.fake.options.apiKey}`, "paddle-version": "1" } });
+      return (await res.json()) as { data: { id: string }[]; meta: { pagination: { has_more: boolean } } };
+    };
+    expect((await list("order_by=created_at[ASC]")).data.map((x) => x.id)).toEqual(txns);
+    expect((await list("order_by=created_at[DESC]")).data.map((x) => x.id)).toEqual([...txns].reverse());
+    const first = await list("order_by=created_at[ASC]&per_page=2");
+    expect([first.data.map((x) => x.id), first.meta.pagination.has_more]).toEqual([txns.slice(0, 2), true]);
+    const second = await list(`order_by=created_at[ASC]&per_page=2&after=${txns[1]}`);
+    expect([second.data.map((x) => x.id), second.meta.pagination.has_more]).toEqual([txns.slice(2), false]);
   });
 });
