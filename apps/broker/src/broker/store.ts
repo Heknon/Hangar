@@ -5,6 +5,7 @@ import { probe, type Db, type Queryable } from "./db.ts";
 import { heldLease, leaseLost } from "./lease.ts";
 import { migrate } from "./migrations.ts";
 import type { SecretBox } from "./secretbox.ts";
+import { addSecrets } from "@hangar/telemetry";
 import type { RetentionKind, RetentionRule } from "./retention.ts";
 
 export type ProviderScope = "shared" | "user";
@@ -617,7 +618,20 @@ export class Store {
 
   private constructor(db: Db, box: SecretBox) {
     this.db = db;
-    this.#box = box;
+    // A sealed value is a secret too: a database error that echoes a query's parameters (a constraint's detail) must
+    // not carry it into a log, where a chance run of its characters can be read as anything (review 6a N6).
+    this.#box = {
+      ...box,
+      encrypt: (value) => {
+        const sealed = box.encrypt(value);
+        addSecrets([sealed]);
+        return sealed;
+      },
+      decrypt: (value) => {
+        addSecrets([value]);
+        return box.decrypt(value);
+      },
+    };
   }
 
   /** Migrates the schema and checks the encryption key matches the one the database was written with. */

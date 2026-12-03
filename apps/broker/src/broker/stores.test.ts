@@ -6,6 +6,7 @@ import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, sandboxKind, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import { filesystemStore, s3Store } from "./snapshot-store.ts";
+import { scrubText, withContext } from "@hangar/telemetry";
 
 /**
  * Snapshot store routing (next.md section 9, "Snapshot stores") and storage usage (section 6): a provider's bucket,
@@ -513,6 +514,26 @@ describe("the hosted store and its quota", () => {
     const usage = (await t.alice<StorageUsage>("GET", "/v1/storage")).body;
     expect(usage.quotas).toEqual([]);
     expect(usage.defaultStore).toBe("This Hangar's store");
+  });
+});
+
+describe("sealed credentials", () => {
+  it("are secrets of the call that seals or opens them: a database error echoing them logs neither (review 6a N6)", async () => {
+    const t = await setup();
+    const sealedOf = async (id: string) => String((await t.broker.store.db.query<{ credentials: string }>("select credentials from snapshot_stores where id = $1", [id])).rows[0]!.credentials);
+    const [written, read] = await withContext({}, async () => {
+      const row = await t.broker.store.insertSnapshotStore({ owner: "alice", name: "sealed", kind: "s3", settings: { endpoint: "https://s3.example", region: "eu-1", bucket: "b", prefix: "", forcePathStyle: true }, credentials: { accessKeyId: "AKIASEALED", secretAccessKey: "sealed-secret" }, createdBy: "alice" });
+      const sealed = await sealedOf(row.id);
+      return [scrubText(`could not store ["${row.id}", "${sealed}"]`), sealed] as const;
+    });
+    expect(written).not.toContain(read);
+    expect(written).toContain("[redacted]");
+    // Opened in another call: a secret of that one too.
+    const opened = await withContext({}, async () => {
+      await t.broker.store.getSnapshotStore("alice", "sealed");
+      return scrubText(`a row: ${read}`);
+    });
+    expect(opened).not.toContain(read);
   });
 });
 

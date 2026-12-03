@@ -448,3 +448,14 @@ describe("log calls in the code base", () => {
     expect([...sample.matchAll(LOG_CALL)].map((match) => match[1])).toEqual(['"a"', '"b"', '"c"', '"d"', '"e"', '"f"', '"g"']);
   });
 });
+
+describe("findLeaks", () => {
+  it("matches a fixture shorter than four characters only as a whole token, never inside random text (review 6a N6)", () => {
+    const fixtures = { shortPath: "kvy", longer: "marble-thistle" };
+    // Ciphertext, a hash and an id that happen to hold the letters.
+    expect(findLeaks('{"error":"could not store [\\"BmACSL5VLVndc5ZqUM3hN/swQn2IBJi4eM/EewFgSx+MdkVyc64s1xa\\"]","id":"snap-xKvYq1"}', fixtures)).toEqual([]);
+    // As a name it is found, in a path, in quotes and in any case.
+    for (const text of ["GET /v1/environments/kvy/snapshots", 'environment "KVY" is busy', "kvy", "name=kvy&x"]) expect(findLeaks(text, fixtures)).toEqual(["shortPath"]);
+    expect(findLeaks("from marble-thistle-2", fixtures)).toEqual(["longer"]);
+  });
+});
