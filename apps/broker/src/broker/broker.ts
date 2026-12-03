@@ -2115,7 +2115,8 @@ export class Broker {
    * Of `users`, those who may no longer connect to each of `envIds` (`connect` if they still may open its previews,
    * which no role allows today: `all`): every gateway
    * cuts their open tunnels and refuses the tokens they hold within its next check (GET /v1/internal/revocations).
-   * A token lives 15 minutes, a tunnel as long as it is used; neither outlives the access that let it in.
+   * A token lives 15 minutes, a tunnel as long as it is used; neither outlives the access that let it in. The share
+   * links they made go too, once they may no longer make them (each recorded by its visitors' user, `link:<id>`).
    */
   async #revokeLost(envIds: Iterable<string>, users: Iterable<string>): Promise<void> {
     const people = await Promise.all([...new Set(users)].map(async (id): Promise<Principal> => ({ id, admin: (await this.store.getUser(id))?.admin ?? false, via: "session" })));
@@ -2126,6 +2127,9 @@ export class Broker {
       for (const person of people) {
         const role = await this.#roleFor(person, row);
         if (!allows(role, "connect")) lost.push({ envId, user: person.id, scope: allows(role, "preview") ? "connect" : "all" });
+        // A share link lets in whoever holds it for as long as its maker may make one: no longer. Its visitors'
+        // user is the link, so the gateways cut and refuse them by it.
+        if (!allows(role, "links")) for (const id of await this.ports.revokeLinksBy(envId, person.id)) lost.push({ envId, user: `link:${id}`, scope: "all" });
       }
     }
     await this.store.addRevocations(lost);

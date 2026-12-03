@@ -537,7 +537,10 @@ private or closing it (`DELETE …/ports/{port}`) takes effect within that, for 
 visitor's WebSocket or streamed response is checked again on the same clock and cut when the link no longer
 opens it, or when it expires. That check fails open: while the broker does not answer, connections already
 open stay open (a new visit gets in only on an answer the gateway already holds, at most 30 s old), and once it answers again those
-whose link no longer opens them are cut on the next check. Every preview WebSocket or streamed response also ends after 12 hours
+whose link no longer opens them are cut on the next check. A link lasts only while its maker may make links:
+when a share or an org role change leaves them below `admin` on the environment (or with no role), the links
+they made are revoked, and recorded as revocations for the user `link:<id>` (the user of the tokens its
+visitors were given), so every gateway cuts them on its next revocation check. Every preview WebSocket or streamed response also ends after 12 hours
 (`previewTunnelMaxMs`), whoever opened it. A visitor by link is nobody the
 environment knows: the app gets no user and no assertion. A private token already handed out lasts its 15
 minutes after a port closes; anyone who holds one may connect to the environment anyway.

@@ -151,6 +151,15 @@ export class Ports {
     return rows.length;
   }
 
+  /** Revoke every live link `user` made to `envId`, when they may no longer make them; the ids, for the gateways. */
+  async revokeLinksBy(envId: string, user: string): Promise<string[]> {
+    const { rows } = await this.#db.query<{ id: string }>(
+      "update env_port_links set revoked_at = $3 where env_id = $1 and created_by = $2 and revoked_at is null and expires_at > $3 returning id",
+      [envId, user, new Date(this.#now()).toISOString()],
+    );
+    return rows.map((row) => row.id);
+  }
+
   /**
    * The link a secret names, if it opens `port` of `envId` now: not expired or revoked, its port still exposed
    * with visibility link, and links still allowed by policy. Undefined otherwise, without saying which.
