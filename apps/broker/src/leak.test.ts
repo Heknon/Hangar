@@ -120,6 +120,10 @@ const NAMES = {
   orgTaken: "sorrel-taken-env",
   tokenEnv: "ci-thistle-env",
   tokenRefused: "tansy-refused-name",
+  /** Round 2: an environment behind the person's own gateway, which the broker dials at the address it checked. */
+  gwProvider: "gannet-own-gateway",
+  gwEnv: "puffin-behind-gateway",
+  gwRenamed: "puffin-renamed-behind",
 } as const;
 const generated: Record<string, string> = {};
 /** Ids the control runtime gave (a shell's session): never telemetry. Share links the broker made: secrets. */
@@ -483,6 +487,33 @@ async function phaseFour(): Promise<void> {
   responses["registered-gateway-refused"] = `${refused.status} ${await refused.text()}`;
   registered.kill("SIGTERM");
   await new Promise((resolve) => registered!.once("exit", resolve));
+
+  // Round 2: an environment behind that gateway, which no longer listens. `:run`, its WebSocket form and a rename
+  // dial the address the broker checks then (and pins), and say back nothing of what answered there.
+  await call("gw-provider", "POST", "/v1/providers", { name: NAMES.gwProvider, kind: "kubernetes", apiServer: kubeUrl, namespace: SPARE_NS, auth: { method: "token", token: kube.token }, gateway: String(mine.id) });
+  const behind = String((await call("gw-env", "POST", "/v1/environments", { template: "default", name: NAMES.gwEnv, provider: NAMES.gwProvider })).envId);
+  // The fake cluster runs no pod: its connect answer stands in for one.
+  const providers = broker.broker.providers as unknown as { forEnv: (row: { envId: string }) => Promise<{ call: (method: string, input: unknown) => Promise<unknown> }> };
+  const forEnv = providers.forEnv.bind(providers);
+  providers.forEnv = async (row) => {
+    const real = await forEnv(row);
+    return row.envId === behind ? { call: async (method, input) => (method === "connect" ? { endpoints: [{ runtime: "control", kind: "ws", url: "http://10.1.2.3:7022" }] } : real.call(method, input)) } : real;
+  };
+  await broker.broker.store.db.query("update environments set state = 'ready', desired_state = 'running' where env_id = $1", [behind]);
+  // Its environments by path, at the address it was registered with (allowed here), so each dial is made, pinned, and refused.
+  await broker.broker.store.db.query("update gateways set host_suffix = null where id = $1", [String(mine.id)]);
+  await call("gw-run", "POST", path(NAMES.gwEnv, ":run"), { argv: ["true", NAMES.argvWord] });
+  await call("gw-run-socket", "GET", path(NAMES.gwEnv, ":run"), undefined, { connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" });
+  await call("gw-rename", "PATCH", path(NAMES.gwEnv), { name: NAMES.gwRenamed });
+  // Two session cookies, two sign-in flow cookies: refused, neither taken.
+  await call("cookie-twice", "GET", "/v1/me", undefined, { authorization: "", cookie: `__Host-hangar_session=hgc_${LEAK_SECRETS.session}; __Host-hangar_session=hgc_${LEAK_SECRETS.secretValue}` });
+  await call("oidc-two-flows", "GET", `/v1/auth/oidc/callback?code=${encodeURIComponent(email)}&state=${encodeURIComponent(displayName)}`, undefined, { authorization: "", cookie: `__Host-hangar_oidc=${LEAK_SECRETS.secretValue}; __Host-hangar_oidc=${LEAK_SECRETS.session}` });
+  providers.forEnv = forEnv;
+  // Each reached the path it is here for, not an earlier refusal.
+  for (const [name, status] of [["gw-run", "503"], ["gw-run-socket", "503"], ["gw-rename", "200"], ["cookie-twice", "401"], ["oidc-two-flows", "302"]] as const) {
+    if (!responses[name]?.startsWith(`${status} `)) throw new Error(`${name} answered ${responses[name]?.slice(0, 600)}`);
+  }
+  if (!brokerLogger.text().includes("A run did not reach a registered gateway")) throw new Error("no run dialled the gateway at its pinned address");
 
   // External ticks: a wrong secret, a job named after the person, then each job, a month and a year on.
   await call("tick-wrong", "POST", "/internal/tick/reap", undefined, { authorization: `Bearer ${LEAK_SECRETS.personalToken}` });
