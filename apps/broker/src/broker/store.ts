@@ -723,6 +723,14 @@ export class Store {
     return rows.map(envFrom);
   }
 
+  /**
+   * Forgets an environment that never came to be (a fork whose snapshot copy failed): its row goes, so it is
+   * never listed as recently deleted. Never one with snapshots.
+   */
+  async forgetEnv(envId: string): Promise<void> {
+    await this.db.query("delete from environments e where env_id = $1 and not exists (select 1 from snapshots s where s.env_id = e.env_id)", [envId]);
+  }
+
   /** Removes the rows of environments deleted before `before`, except those with snapshots left to resume from. */
   async pruneDeleted(before: string): Promise<number> {
     return (

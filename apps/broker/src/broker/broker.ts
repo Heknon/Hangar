@@ -853,8 +853,9 @@ export class Broker {
         const copy = await this.snapshots.copyTo(input.restore, created.envId);
         await this.store.setRestoreFrom(created.envId, copy.id);
       } catch (error) {
+        // It never came to be: deleted on its provider and forgotten, not listed as a deleted environment.
         await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
-        await this.store.markDeleted(created.envId, user.id, "gone", new Date(this.#now()).toISOString());
+        await this.store.forgetEnv(created.envId);
         throw error;
       }
     }

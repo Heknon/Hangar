@@ -511,6 +511,22 @@ describe("fork", () => {
     expect((await forkSnapshots()).map((s) => s.id)).not.toContain(copy.id);
   });
 
+  it("whose snapshot copy fails leaves nothing behind, not even a deleted environment", async () => {
+    const t = await setup();
+    const env = await t.create("app");
+    await t.alice("POST", "/v1/environments/app:pause", {});
+    await fetch(`${t.url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(env.envId)}` }, body: "paused state" });
+    // The source's newest snapshot is in another kind of store than the broker's now: the copy is refused.
+    await t.broker.store.db.query("update snapshots set store = 's3' where env_id = $1", [env.envId]);
+    const forked = await t.alice("POST", "/v1/environments/app:fork", { name: "copy" });
+    expect([forked.status, forked.body.error?.code]).toEqual([409, "conflict"]);
+    expect((await t.alice<Items<Environment>>("GET", "/v1/environments?deleted=1")).body.items.map((e) => e.name)).not.toContain("copy");
+    expect(t.verbs().filter((v) => v === "create" || v === "delete")).toEqual(["create", "create", "delete"]);
+    // The name is free for the next try.
+    await t.broker.store.db.query("update snapshots set store = 'filesystem' where env_id = $1", [env.envId]);
+    expect((await t.alice("POST", "/v1/environments/app:fork", { name: "copy" })).status).toBe(202);
+  });
+
   it("refuses when snapshots are off and the provider copies no disks, and says why", async () => {
     const t = await setup({ snapshots: false });
     await t.create("app");
