@@ -406,7 +406,11 @@ export const Verbs = {
     response: z.object({ handle: z.string(), state: z.enum(["pending", "ready"]), size: z.number().int().nonnegative().optional() }),
   },
   snapshotStatus: {
-    /** Where a disk snapshot `snapshotCreate` answered `pending` for stands: still being taken, ready (with its size), or failed and why. */
+    /**
+     * Where a disk snapshot `snapshotCreate` answered `pending` for stands: still being taken, ready (with its size),
+     * or failed and why. A provider advertising `snapshots.disk` that can answer `pending` should implement it:
+     * without it the broker cannot tell, and takes such a snapshot as finished an hour after it was saved.
+     */
     request: Req({ handle: z.string() }),
     response: z.object({ state: z.enum(["pending", "ready", "failed"]), size: z.number().int().nonnegative().optional(), reason: z.string().max(500).optional() }),
   },
