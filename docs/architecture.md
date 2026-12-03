@@ -522,10 +522,25 @@ every lifecycle write made under the lease is fenced by it (`and lease_token = â
 with the work): a holder that lost its lease writes nothing, and stops with a retryable 409 `conflict`,
 as it does before a provider call once renewal found another holder or the deadline passed. Lease times
 are the database's `now()`, never one broker's clock against another's. A user's request that cannot get
-the lease is a retryable 409 `conflict`; background work leaves the environment for its next pass, and
+the lease asks again for up to 3 seconds (a reaper's or recovery's look on any broker holds it only that
+long), then answers a retryable 409 `conflict`; background work leaves the environment for its next pass, and
 the reaper audits and counts only what it did. What a look at the provider saw (a GET, the list, an event
-stream) is written only if it still applies: the row is in the state the look read, no other change holds
-the lease, and a deletion never lands on an archive in progress or done.
+stream) is written only if it still applies: the row is in the state the look read and at the same
+`generation` (a counter every lifecycle write bumps, so a pause and resume in between, which leaves the
+state as it was, still voids the look), no other change holds the lease, and a deletion never lands on an
+archive in progress or done. Leases are held per environment: work that holds one and calls a provider
+for another environment (or for none, such as capabilities) is not stopped by losing it.
+
+**Background work** (`jobs.ts`): `reap`, `recover`, `forge-refresh`, `offboarding` and `retention` are
+plain functions that each do one bounded batch (`background.batch`) and say what they did. Each runs at
+most once per its interval however many brokers ask: the claim is a row in `jobs`, taken in one
+conditional update on the database's clock, holding a cursor for jobs that walk a long list in turns.
+With `background.mode: in-process` (default) every broker's timers ask; with `external` none do, and a
+scheduler calls `POST|GET /internal/tick/<job>` with `Authorization: Bearer $CRON_SECRET` (the variable
+`background.cronSecretEnv` names; without it the endpoint answers 404). A tick answers the job's counts,
+or `busy` / `too-soon` with when it may run next. Since one broker runs each pass, the reaper's and
+recovery's counters count each action once, and a dashboard sums them across replicas. The claim is a row,
+not `pg_try_advisory_lock`, which is tied to one connection and would deadlock PGlite's single one.
 
 **Escalation.** `lifecycle.pause` lists steps: the first pauses `idle` after the last activity, each later
 one goes deeper `after` that long in the previous step, at `level` when the provider offers it (else the
@@ -816,24 +831,84 @@ zone back, and that is the promise. Writing one: [zone-plugins.md](zone-plugins.
 
 ## Broker state, accounts and tokens
 
-All broker state lives in Postgres. Migrations are ordered code in `apps/broker`, each applied once in
-its own transaction under an advisory lock, so replicas can start together. Secret values at rest
-(user credentials, cluster logins, the ES256 signing key) are AES-256-GCM encrypted with one key that
-every replica must share (`encryptionKey`); a key-check row makes a wrong key fail at startup instead
-of at the first decrypt. The signing key is in the database so every replica's tokens verify against
-the same JWKS.
+All broker state lives in Postgres, so any number of brokers can serve one URL behind a load balancer
+(next.md section 11). Migrations are ordered code in `apps/broker`, each applied once in its own
+transaction under an advisory lock, so replicas can start together. Secret values at rest (user
+credentials, cluster logins, the ES256 signing key) are AES-256-GCM encrypted with one key that every
+replica must share (`encryptionKey`); a key-check row makes a wrong key fail at startup instead of at the
+first decrypt. The signing key is in the database so every replica's tokens verify against the same JWKS.
+Nothing a request depends on is kept in one process: sessions, OIDC flows, invites, the sign-in
+limiter's counters, lifecycle leases and background-job claims are rows. `trustedProxyHops` says how many
+proxies append to X-Forwarded-For, so the limiter and the access log's hashed address see the client, not
+the load balancer.
 
-Sign-in methods combine: static tokens (CI, a bootstrap admin), OIDC, and LDAP passwords. A user is
-their id, whichever method produced it, and owns environments, providers and templates by that id.
-Every API call takes a bearer token, never a cookie, which is why `corsOrigins: ["*"]` stays safe. The
-token's shape picks the verifier: `hgs_` sessions and `hgr_` personal API tokens (random 32 bytes,
-stored only as SHA-256), JWTs for OIDC, anything else for static tokens.
+**Sign-in providers.** `auth.providers` lists them, in the order the sign-in page shows them
+(`GET /v1/auth/providers` answers id, kind and label, nothing else): `oidc`, `ldap` and `password`.
+Static tokens (`auth.tokens`: CI, a bootstrap admin) stay beside them. A user is their id, whichever
+method produced it, and owns environments, providers and templates by that id. Identities are keyed by
+`(providerId, subject)`; a new identity becomes a new user unless its provider sets `linkByEmail` and
+the ID token's email is verified and belongs to exactly one user.
 
-LDAP sign-in binds as the service account, requires exactly one entry for the escaped username, binds
-as that entry, then checks groups. Every wrong credential returns the same error after the same
-minimum delay. Failed attempts are rate-limited per username and client address in memory, so each
-replica counts its own; behind a proxy the address is the proxy's. Sessions last a fixed 12 hours and
-are not refreshed; the admin flag is captured at sign-in.
+- *OIDC.* The broker is a confidential client for the console: authorization code with PKCE (S256), a
+  `state` stored hashed in `oidc_flows` (single use, 10 minutes), a `nonce` checked in the ID token, and a
+  `hangar_oidc` browser cookie whose hash the flow keeps, so a callback finishes only in the browser that
+  started it. The return path is same-origin only. ID tokens are verified against the issuer's JWKS with
+  asymmetric algorithms only; `iss` must equal the configured issuer (as the discovery document must also
+  say), `aud` must name the client (`azp` too when there are several audiences), and `exp`, `iat` and
+  `nbf` are checked with `clockSkewSeconds` (default 60) of leeway. A failed callback redirects to
+  `/?signin_error=` with a message that never says which secret was wrong. The CLI's device-flow ID
+  tokens are accepted as bearer tokens when the provider lists their audience.
+- *Password* (local accounts): argon2id hashes (`Bun.password`), set through one-time invite links that
+  an admin makes (`POST /v1/auth/invites`, `hgi_` tokens stored as SHA-256, 72 hours by default) since self-signup
+  waits for SMTP. Accepting an invite or changing a password (`PUT /v1/me/password`) ends the account's
+  other sessions.
+- *LDAP* binds as the service account, searches for exactly one entry with the username escaped as an
+  RFC 4515 filter value, binds as that entry,
+  then checks groups.
+
+Every failed password sign-in returns the same error after the same minimum delay. Failures are counted
+in Postgres (`login_failures`, keys hashed) per username and client address, and per username alone with a
+higher limit, so a guess spread over many addresses is slowed too; nothing locks an account for longer
+than the window, and a success clears both.
+
+**Sessions.** A session is an `hgs_` token stored as SHA-256 with its user and expiry
+(`auth.sessionTtlHours`, default 12, not extended by use). The CLI gets the token in the body of
+`POST /v1/auth/login`. The console never sees it: `POST /v1/auth/session` (and the OIDC callback) set it as
+the `hangar_session` cookie, HttpOnly, SameSite=Lax, Secure when `publicUrl` is https, persistent only
+with "keep me signed in". `GET /v1/auth/session` answers the user, the expiry and the session's CSRF
+token, an HMAC of the session token, so every replica computes the same one. A request authenticated by
+the cookie that changes anything must carry it in `X-Hangar-CSRF`; one without is refused before its
+route runs. Bearer requests need no CSRF token, which is why `corsOrigins: ["*"]` stays safe: CORS never
+allows credentials. `DELETE /v1/auth/session` ends it.
+
+**API tokens** are `hgr_` (random 32 bytes, stored as SHA-256) with a required expiry (at most
+`tokens.maxExpiry` in policy), scopes and optional limits. Scopes: `envs:read`, `envs:create`, `envs:run`,
+`envs:pause`, `envs:delete`, `snapshots:write`, `zones:request`, `webhooks:manage`, and `admin` (everything
+its user may do). `apps/broker/src/broker/scopes.ts` maps every route template and method to the scope it
+needs; a route missing there needs `admin`, so a new route is closed to narrow tokens until someone
+decides. Connect and `:run` need `envs:run`, so a token without it gets no gateway token and reaches no
+runtime or control channel. Limits (`template`, `provider`,
+`name` such as `ci-*`) bind creates to them and every other call to environments that match. A session,
+static token or OIDC bearer can do whatever its user can. The audit entry for each call records the token
+id that acted.
+
+**Sharing** (next.md section 17). `POST /v1/environments/{id}/shares {with, role}` shares with a user or
+`org:<slug>` at `viewer`, `user` or `admin`; `roles.ts` says what each may do, and every environment route
+checks the caller's role, owner included, before anything else (a caller with no role gets `not_found`,
+so an environment's existence does not leak). The response's `notes` say what the role allows, including
+that `user` and `admin` run commands as the environment's Linux user; clients show them as they come.
+Owners share at any role policy allows; admins re-share up to `user`; anyone may remove their own share.
+`policy.sharing` can forbid sharing, cap the role or keep it within orgs (`sameOrg`, always on in cloud
+mode). `GET /v1/environments?scope=own|shared|any` lists one's own, those shared with one, or both, each
+with the caller's `access`. A share is not a way to leave out the control runtime: a viewer is (next.md
+section 17).
+
+**Orgs** are optional. An org has a slug (from the same namespace as user ids, so `slug/name` addresses
+are unambiguous) and members with `owner`, `admin` or `member`. Environments made with `org` set are owned
+by `org:<slug>`; the org's owners and admins have the admin role on all of them, members only what is
+shared with the org. Nobody outside an org learns anything about it. When a member leaves or is removed,
+what they made in the org is paused at once, archived after `orgs.offboarding.archiveAfter` (7 days) and
+deleted after `deleteAfter` (30 days) by the `offboarding` job, unless an admin takes it over first.
 
 ## Forge credentials
 
@@ -1315,10 +1390,9 @@ a function cannot, none of it built yet:
 - It listens: `hangar server start` calls `listen` on the API port, and on a second port for `/metrics`. A
   function is handed requests, so it needs an entry that passes them to the broker's request handler
   (`createBrokerHandler`), and metrics go by OTLP push, not a scrape port.
-- It runs background loops on timers in the process: the reaper, recovery, forge token refresh
-  (`server.ts`), the metrics gauge refresh, and the gateway's activity flush. A function does not run
-  between requests, so these need the external ticks of next.md section 11 (`POST /internal/tick/<job>`
-  from Vercel Cron), which do not exist yet.
+- It runs background loops on timers in the process: the jobs above, the metrics gauge refresh, and the
+  gateway's activity flush. A function does not run between requests; the jobs run from external ticks
+  (`background.mode: external`, Vercel Cron calling `/internal/tick/<job>`), the other two do not yet.
 - Event streams (`/v1/environments/{id}/events`, the list's stream) are responses that stay open while the
   client watches; on a function they end at its maximum duration, and the console has to reconnect.
 - The gateway proxies WebSockets through `node:http`'s `upgrade` event, writing to the raw socket and piping
