@@ -258,7 +258,16 @@ export type GitCredential = z.infer<typeof GitCredential>;
  * How the environment reaches the broker for its owner's forge tokens: a per-environment credential,
  * minted at create and rotated at every start, that can only read those tokens.
  */
-export const HangarAccess = z.object({ url: z.string().min(1), token: z.string().min(1) });
+export const HangarAccess = z.object({
+  url: z.string().min(1),
+  token: z.string().min(1),
+  /**
+   * The environment starts from a snapshot (a light fork, or a create with restoreFrom): its restore step waits
+   * a bounded time for it, rather than starting empty if it asks before the broker has recorded its credential
+   * or the snapshot. Providers pass it through with the rest of `hangar`.
+   */
+  restore: z.boolean().optional(),
+});
 export type HangarAccess = z.infer<typeof HangarAccess>;
 
 /**
