@@ -17,6 +17,8 @@ import type { Db, Queryable } from "./broker/db.ts";
 import { loadEncryptionKey, secretBox } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
 import { startFakeIdp, type FakeIdp } from "./fake-idp.ts";
+import { inProcessClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
 import { FakePaddle } from "./billing/paddle-fake.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
@@ -1274,21 +1276,31 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     billingResponses[name] = `${response.status} ${text}`;
     return { status: response.status, body: (text ? JSON.parse(text) : {}) as Record<string, unknown> };
   };
-  const pause = () => new Promise((resolve) => setTimeout(resolve, 1100));
+  // The broker's and Paddle's clock, moved on by the test: billing-sync's interval, and an org's notice running out.
+  let clock = Date.now();
+  const pause = async () => {
+    clock += 1100;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const billingDb = testDb();
+  const LAB_ORG = `${username}-lab`;
+  const ATTIC_ORG = `${username}-attic`;
+  const SHELF_ORG = `${username}-shelf`;
 
   beforeAll(async () => {
-    paddle = new FakePaddle({ apiKey: LEAK_SECRETS.paddleKey, webhookSecret: WEBHOOK_SECRET, prices: { pri_01leakmonth: { interval: "month", unitCents: 500 }, pri_01leakyear: { interval: "year", unitCents: 4800 } } });
+    clock = Date.now();
+    paddle = new FakePaddle({ apiKey: LEAK_SECRETS.paddleKey, webhookSecret: WEBHOOK_SECRET, prices: { pri_01leakmonth: { interval: "month", unitCents: 500 }, pri_01leakyear: { interval: "year", unitCents: 4800 } }, now: () => clock });
     await paddle.listen();
     const config = testConfig(join(dir, "billing-data"), {
       mode: "cloud",
-      auth: { tokens: { [TOKEN]: { user: username, name: displayName }, [TOKENS.bob]: { user: "bob" } } },
+      auth: { tokens: { [TOKEN]: { user: username, name: displayName }, [TOKENS.bob]: { user: "bob" }, [TOKENS.root]: { user: "root", admin: true } } },
       telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 } } },
       billing: { payments: { provider: "paddle", paddle: { apiUrl: paddle.url, prices: { month: "pri_01leakmonth", year: "pri_01leakyear" }, allowPrivate: ["127.0.0.1/32"] } }, seatSyncDelaySeconds: 0, syncSeconds: 1 },
     });
     const env = { PADDLE_API_KEY: LEAK_SECRETS.paddleKey, PADDLE_WEBHOOK_SECRET: WEBHOOK_SECRET, CRON_SECRET };
     // Paddle as configured, but one event fails while it is applied, its error repeating the whole body: the Paddle
     // ids and the buyer's name, email, address and card that the adapter marked personal when it verified it.
-    const real = (await import("./billing/index.ts")).configuredProvider(config, env, Date.now)!;
+    const real = (await import("./billing/index.ts")).configuredProvider(config, env, () => clock)!;
     const paymentProvider = {
       ...real,
       async verifyWebhook(headers: Record<string, string | string[] | undefined>, body: Uint8Array) {
@@ -1302,7 +1314,7 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
         });
       },
     };
-    cloud = await startBroker(config, { db: testDb(), policy, templates, reaper: false, logger: billingLogger, env, paymentProvider });
+    cloud = await startBroker(config, { db: billingDb, providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, now: () => clock, policy, templates, reaper: false, logger: billingLogger, env, paymentProvider });
     paddle.options.webhookUrl = `${cloud.url}/v1/billing/paddle`;
     const ada = as(TOKEN);
     const bob = as(TOKENS.bob);
@@ -1333,7 +1345,9 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     await tick("tick-seats");
     // Paddle's own events about the person, a payment failing and recovering, and one forged.
     await paddle.updateCustomer(sub.customer_id, { email: `new.${email}`, name: `${displayName} Byron` });
+    clock += 1000;
     await paddle.failPayment(sub.id, buyer);
+    clock += 1000;
     await paddle.recoverPayment(sub.id, buyer);
     const forged = { ...paddle.events.at(-1)!, event_id: "evt_01forgedleak" };
     billingResponses["webhook-forged"] = JSON.stringify(await paddle.send(forged, { secret: "not-the-secret" }));
@@ -1349,6 +1363,7 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     billingResponses["webhook-broken"] = String(paddle.deliveries.find((d) => d.eventId === broken.event_id)?.status);
     // A webhook lost, found by the reconcile, whose listing Paddle fails once.
     paddle.deliver = false;
+    clock += 1000;
     await paddle.cancel(sub.id, { scheduled: true });
     paddle.deliver = true;
     paddle.failures.push({ match: /^GET \/subscriptions$/, status: 500, error: { type: "api_error", code: "internal_error", detail: `list for ${email}` } });
@@ -1357,6 +1372,63 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     await pause();
     await tick("tick-reconcile");
     await ada("org-delete-refused", "DELETE", `/v1/orgs/${BILLING_ORG}`);
+    const root = as(TOKENS.root);
+    const orgIdOf = async (slug: string) => (await billingDb.query("select id from orgs where slug = $1", [slug])).rows[0]!.id as string;
+
+    // The operator's path: a subscription support made in Paddle's dashboard, listed, bound (Paddle failing once,
+    // naming the buyer), and its conflict resolved.
+    await ada("org-shelf", "POST", "/v1/orgs", { slug: SHELF_ORG, name: `${displayName}'s shelf` });
+    const outside = await fetch(`${paddle.url}/transactions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${LEAK_SECRETS.paddleKey}`, "paddle-version": "1", "content-type": "application/json" },
+      body: JSON.stringify({ items: [{ price_id: "pri_01leakyear", quantity: 1 }], custom_data: { hangar_org: "org_01leaknosuchorg" } }),
+    });
+    const dashboard = await paddle.completeCheckout(((await outside.json()) as { data: { checkout: { url: string } } }).data.checkout.url, buyer);
+    const listed = await root("conflicts", "GET", "/v1/billing/conflicts");
+    paddle.failures.push({ match: /^GET \/subscriptions\/[^/]+$/, status: 500, error: { type: "api_error", code: "internal_error", detail: `subscription of ${email} (${dashboard.id})` } });
+    await root("bind-fails", "POST", `/v1/billing/subscriptions/${dashboard.id}:bind`, { org: SHELF_ORG });
+    await root("bind", "POST", `/v1/billing/subscriptions/${dashboard.id}:bind`, { org: SHELF_ORG });
+    await root("resolve", "POST", `/v1/billing/conflicts/${((listed.body.items as { id: string }[] | undefined) ?? [])[0]?.id ?? "1"}:resolve`, {});
+
+    // A deleted org's purchase (two payments, its webhooks late): canceled, one refund refused and one meeting an
+    // outage, both errors naming the buyer; then billing-sync's retry refunds them.
+    await ada("org-attic", "POST", "/v1/orgs", { slug: ATTIC_ORG, name: `${displayName}'s attic` });
+    const attic = await ada("attic-checkout", "POST", `/v1/orgs/${ATTIC_ORG}/billing:checkout`, { interval: "month" });
+    paddle.deliver = false;
+    const atticSub = await paddle.completeCheckout(attic.body.url as string, buyer);
+    clock += 1000;
+    await paddle.recoverPayment(atticSub.id, buyer);
+    await billingDb.query("update orgs set deleted_at = now() where slug = $1", [ATTIC_ORG]);
+    paddle.deliver = true;
+    paddle.failures.push({ match: /^POST \/adjustments$/, status: 400, error: { type: "request_error", code: "adjustment_transaction_not_refundable", detail: `card of ${displayName} at ${ADDRESS.first_line}` } });
+    paddle.failures.push({ match: /^POST \/adjustments$/, status: 503, error: { type: "api_error", code: "service_unavailable", detail: `refund for ${email}` } });
+    await pause();
+    await tick("tick-refund");
+    await pause();
+    await tick("tick-refund-retry");
+
+    // A checkout of an admin made a member while another broker holds the org's checkout lock: billing-sync closes
+    // it, Paddle failing once.
+    await ada("org-lab", "POST", "/v1/orgs", { slug: LAB_ORG, name: `${displayName}'s lab` });
+    await ada("lab-bob", "POST", `/v1/orgs/${LAB_ORG}/members`, { user: "bob", role: "admin" });
+    await bob("lab-checkout", "POST", `/v1/orgs/${LAB_ORG}/billing:checkout`, { interval: "month" });
+    await billingDb.query("insert into billing_checkout_locks (org_id, at) values ($1, $2)", [await orgIdOf(LAB_ORG), new Date(clock).toISOString()]);
+    await ada("lab-bob-member", "POST", `/v1/orgs/${LAB_ORG}/members`, { user: "bob", role: "member" });
+    await billingDb.query("delete from billing_checkout_locks");
+    paddle.failures.push({ match: /^GET \/transactions\/[^/]+$/, status: 500, error: { type: "api_error", code: "internal_error", detail: `checkout of ${email}` } });
+    await pause();
+    await tick("tick-stale-fails");
+    await pause();
+    await tick("tick-stale");
+
+    // The lab loses Team (its notice ends with no subscription): billing-sync closes the port its admin opened on an
+    // environment of ada's.
+    await ada("lab-bob-admin", "POST", `/v1/orgs/${LAB_ORG}/members`, { user: "bob", role: "admin" });
+    const labEnv = await ada("lab-env", "POST", "/v1/environments", { template: "default", name: "labapp", org: LAB_ORG });
+    await bob("lab-port", "POST", `/v1/environments/${labEnv.body.envId as string}/ports`, { port: 3000 });
+    clock += 31 * 86_400_000;
+    await tick("tick-lapse");
+    await ada("lab-ports", "GET", `/v1/environments/${labEnv.body.envId as string}/ports`);
     metrics = await (await fetch(`${cloud.metricsUrl}/metrics`)).text();
   });
 
@@ -1387,11 +1459,27 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     expect(billingLogger.text()).toContain("Payment webhook received");
     expect(billingLogger.text()).toContain("A subscription's seats could not be updated");
     expect(billingLogger.text()).toContain("The billing reconcile could not list subscriptions");
+    // Round 3: the operator's path, a deleted org's refund, a stale checkout and a lapse, each with Paddle failing.
+    expect(billingResponses.conflicts).toMatch(/^200 .*"kind":"unbound"/);
+    expect(billingResponses["bind-fails"]).toMatch(/^503 .*internal_error/);
+    expect(billingResponses.bind).toMatch(/^200 .*"status":"active"/);
+    expect(billingResponses.resolve).toMatch(/^200 .*"resolvedBy":"root"/);
+    expect(billingResponses["tick-refund"]).toMatch(/"reconciled":[1-9]/);
+    expect(billingResponses["tick-refund-retry"]).toMatch(/"refunds":1/);
+    expect(paddle.adjustments.length).toBe(2);
+    expect(billingLogger.text()).toContain("A deleted org's purchase could not be refunded yet");
+    expect(billingResponses["lab-bob-member"]).toMatch(/^200 /);
+    expect(billingLogger.text()).toContain("A checkout of someone who is no longer an org's admin could not be closed yet");
+    expect(billingResponses["tick-stale-fails"]).toMatch(/"failed":1/);
+    expect(billingResponses["tick-stale"]).toMatch(/"checkoutsClosed":1/);
+    expect(billingResponses["lab-port"]).toMatch(/^200 /);
+    expect(billingResponses["tick-lapse"]).toMatch(/"teamLost":1/);
+    expect(billingResponses["lab-ports"]).toMatch(/^200 \{"items":\[\]\}/);
   });
 
   it("lets no buyer's data, Paddle id or payment secret out of any log, span or metric", async () => {
-    const personal: Record<string, string> = { BILLING_ORG, WEBHOOK_SECRET, BROKEN_TXN, newEmail: `new.${email}`, street: ADDRESS.first_line, city: ADDRESS.city, postal: ADDRESS.postal_code };
-    for (const each of [...paddle.customers.keys(), ...paddle.subscriptions.keys(), ...paddle.transactions.keys()]) personal[each] = each;
+    const personal: Record<string, string> = { BILLING_ORG, LAB_ORG, ATTIC_ORG, SHELF_ORG, WEBHOOK_SECRET, BROKEN_TXN, newEmail: `new.${email}`, street: ADDRESS.first_line, city: ADDRESS.city, postal: ADDRESS.postal_code };
+    for (const each of [...paddle.customers.keys(), ...paddle.subscriptions.keys(), ...paddle.transactions.keys(), ...paddle.adjustments.map((a) => a.id)]) personal[each] = each;
     for (const event of paddle.events) if (typeof event.data.address_id === "string") personal[event.data.address_id] = event.data.address_id;
     const telemetry = { "billing broker logs": billingLogger.text(), "billing broker spans": await tracing.text(), "billing broker metrics": metrics };
     expect(leakReport(telemetry, billingResponses, personal)).toEqual({});
