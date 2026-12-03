@@ -719,8 +719,9 @@ never from the broker's keys.
 - **Billed cost (optional):** a daily sync of what the cloud actually charged for resources with Hangar's
   labels, so the console shows estimated next to billed. Sources:
   - AWS: Cost Explorer `GetCostAndUsage`, per environment by the `hangar-env` tag. Its `GetCostForecast` cannot
-    filter by tag, so it would forecast the whole account: the billed forecast is the owner's billed days plus
-    their environments' rates over the hours not billed yet;
+    filter by tag, so it would forecast the whole account: the billed forecast is the owner's billed days, plus
+    the ledger's amounts since the last billed day, plus the current rate to the month's end, of the
+    environments a cloud bills;
   - Azure: the Cost Management query API;
   - GCP: the customer's billing export.
 
@@ -1318,8 +1319,11 @@ Found in review, not blocking, each owned by the phase named:
   - Billed cost is AWS only (Cost Explorer, tested against a fake); Azure's Cost Management query and GCP's
     billing export come with their providers. The tags must be activated as cost allocation tags in the
     AWS billing console, or every group comes back untagged. `GetCostForecast` is not used (it cannot filter by
-    tag, so it forecasts the whole account); the `billed_forecasts` table is left unused.
-  - A deployment that changed currency keeps the old months' amounts apart (`otherCurrencies`), not converted.
+    tag, so it forecasts the whole account).
+  - A deployment that changed currency keeps the old amounts, and anything billed in another currency, apart
+    (`otherCurrencies`), not converted. Its environments are priced again in the new currency, or stop being
+    priced (and say why) where nothing prices them in it; a hard cap refuses for the rest of that month, as the
+    old currency's spend cannot be counted against it.
   - The bundled sheet covers AWS in four regions; other clouds' sheets come with their providers (6b's
     live pricing replaces it for AWS). A rate card prices everything else.
   - Budgets and costs are not gated by plan; entitlements are phase 8's.

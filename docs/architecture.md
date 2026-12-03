@@ -1562,21 +1562,33 @@ in `API_ROUTES` with its scope (`envs:read`; budgets' PUT and DELETE need `admin
 
 **Budgets.** Per user, org or template, per calendar month, in the policy's currency, with thresholds and an
 optional hard cap. Yours you set; an org's its admins; a template's or another person's an operator
-admin. The `budgets` job (every `cost.budgetSeconds`) records each threshold once a month
-(`budget_alerts`), logs it with its kind and level only, counts it, and hands it to the
-`BudgetNotifier` (webhook delivery when it exists). A reached hard cap refuses creates and resumes in its
-scope with `quota_exceeded` and the next step, naming the amounts only to someone who may read that budget
-(the refusal of an org member who is not its admin says the org's budget is used up and who can raise it); running environments keep running
-unless `policy.cost.budgets.pauseAtCap`.
+admin. The `budgets` job (every `cost.budgetSeconds`) records each threshold once a month with the
+budget's amount (`budget_alerts`), logs it with its kind and level only, counts it, and hands it to the
+`BudgetNotifier` (webhook delivery when it exists); a threshold warns again that month only once the budget
+is raised above the amount it warned at. A reached hard cap refuses creates and resumes in its scope with
+`quota_exceeded` and the next step, naming the amounts only to someone who may read that budget; anyone
+else is told who can raise it (an org admin, an operator admin, the budget's owner, or the owner signed in
+when it is their token with limits). A hard cap also refuses when this month's spend in its scope includes
+another currency (priced before policy changed currency), which cannot be counted against it, and says so.
+Running environments keep running unless `policy.cost.budgets.pauseAtCap`.
+
+**Not priced.** An environment nothing prices says why (`environments.unpriced`, on the environment, its
+ledger and the spec check): `its provider does not price environments`, or `priced in USD; policy is EUR`
+when a source prices in another currency (warned once per source under the policy in force). The
+`cost-refresh` job does not ask again until policy's cost settings change or the broker restarts; a
+transient failure is asked again. An environment priced in another currency than policy's is priced again,
+and when nothing prices it in policy's currency its prices stop (the ledger's interval ends).
 
 **Billed cost.** `BilledSource` reads what a cloud charged: `costExplorer` calls AWS Cost Explorer's
 `GetCostAndUsage` (daily, grouped by the `hangar-env` tag, filtered to `hangar-managed`, every page), signed
 with SigV4 (`ce`) and sent through the outbound guard; `LimitExceededException` and throttling are retried
 with backoff. Errors carry the status and AWS's error type, never its message. The `cost-sync` job stores days
-in `billed_costs`. `GetCostForecast` is not called: its filter takes no tags, so it would forecast the whole
-account. A report's billed forecast is the owner's own billed days plus their environments' rates over the
-hours not billed yet (`billed_forecasts` is unused). Reports and the ledger view show billed next to the
-estimate. Configure it under
+in `billed_costs`, each in the currency the cloud billed in. `GetCostForecast` is not called: its filter takes
+no tags, so it would forecast the whole account. A report's billed amount is the month's own days, in the
+report's currency (billed in another is in `otherCurrencies`). Its billed forecast is the owner's billed days,
+plus the ledger's amounts from the day after the last billed one to now (Cost Explorer lags a day or two),
+plus the current rate to the month's end, of the environments a billing source covers (never a rate card's).
+Reports and the ledger view show billed next to the estimate. Configure it under
 `cost.billed` in broker.yaml; it is tested against a fake.
 
 **Telemetry.** An amount tied to a person is personal data: amounts are registered with the scrubber
