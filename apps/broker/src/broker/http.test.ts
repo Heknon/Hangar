@@ -3,7 +3,8 @@ import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { memoryTracing } from "@hangar/telemetry/testing";
 import { rawRequest, testBroker, TOKENS } from "../testkit.ts";
-import { pathNames } from "./http.ts";
+import { HangarError, ZoneDeploy } from "@hangar/protocol";
+import { JSON_BODY_LIMIT, pathNames, ZONE_DEPLOY_BODY_LIMIT } from "./http.ts";
 
 describe("broker HTTP robustness", () => {
   it("answers a request line that is not a path instead of crashing", async () => {
@@ -56,6 +57,39 @@ describe("broker HTTP robustness", () => {
         expect([path, long.status, ((await long.json()) as { error: { code: string } }).error.code]).toEqual([path, 400, "invalid_spec"]);
       }
       expect((await fetch(`${t.url}/healthz`)).status).toBe(200);
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("reads a zone deploy up to the largest manifest its schema takes, however it is escaped (round 4)", async () => {
+    const t = await testBroker({ providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) } });
+    try {
+      const alice = t.as(TOKENS.alice);
+      const { envId } = (await alice<{ envId: string }>("POST", "/v1/environments", { template: "default" })).body;
+      // What reaches the zone is the point here, not the zone: the deploy answers with what it parsed.
+      t.broker.zones.deploy = async (_env, _zone, body) => {
+        const parsed = ZoneDeploy.safeParse(body);
+        if (!parsed.success) throw new HangarError("invalid_spec", "deploy: the manifest is too long");
+        return { length: parsed.data.manifest.length } as never;
+      };
+      const deploy = (body: string) => fetch(`${t.url}/v1/environments/${envId}/zones/z-1a2b/apps`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.alice}`, "content-type": "application/json" }, body });
+      const answer = async (response: Response) => [response.status, (await response.json()) as Record<string, unknown>] as const;
+      const MAX = 1_000_000;
+      // The largest manifest the schema takes: plain, multi-byte, and all control characters (six bytes each escaped).
+      for (const char of ["a", "\u00e9", "\u0001"]) {
+        const [status, body] = await answer(await deploy(JSON.stringify({ app: "web", manifest: char.repeat(MAX) })));
+        expect([char, status, body]).toEqual([char, 200, { length: MAX }]);
+      }
+      // One past it is the schema's to refuse (400), not the body limit's.
+      const [over, overBody] = await answer(await deploy(JSON.stringify({ app: "web", manifest: "\u0001".repeat(MAX + 1) })));
+      expect([over, (overBody.error as { code: string }).code]).toEqual([400, "invalid_spec"]);
+      // Past the route's limit: 413, unread.
+      const [huge, hugeBody] = await answer(await deploy(JSON.stringify({ app: "web", manifest: "a".repeat(ZONE_DEPLOY_BODY_LIMIT) })));
+      expect([huge, (hugeBody.error as { code: string }).code]).toEqual([413, "quota_exceeded"]);
+      // Every other route keeps the 1 MiB limit.
+      const other = await alice("POST", "/v1/environments", { template: "x".repeat(JSON_BODY_LIMIT) });
+      expect(other.status).toBe(413);
     } finally {
       await t.close();
     }

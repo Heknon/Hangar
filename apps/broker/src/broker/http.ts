@@ -31,6 +31,11 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
 
 /** The largest JSON request body the API reads: far past any it takes (a template, a provider's kubeconfig). */
 export const JSON_BODY_LIMIT = 1024 * 1024;
+/**
+ * A zone deploy's body, the one route whose schema takes more: a manifest of up to 1,000,000 characters, each at
+ * most six bytes as JSON writes it (`\u0001`, or a lone surrogate), with room for the rest of the body.
+ */
+export const ZONE_DEPLOY_BODY_LIMIT = 6 * 1_000_000 + 64 * 1024;
 
 /**
  * A JSON request body. Only with Content-Type application/json (or `+json`): a cross-site form can send
@@ -475,7 +480,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const appRoutes = async (zones: Broker["zones"], env: EnvRow, zoneId: string, app: string | undefined, logs: string | undefined, actor: string) => {
       const method = req.method ?? "GET";
       if (!app && method === "GET") return sendJson(res, 200, { items: await zones.apps(env, zoneId) });
-      if (!app && method === "POST") return sendJson(res, 200, await zones.deploy(env, zoneId, await readJson(req), actor));
+      if (!app && method === "POST") return sendJson(res, 200, await zones.deploy(env, zoneId, await readJson(req, ZONE_DEPLOY_BODY_LIMIT), actor));
       if (app && logs && method === "GET") return sendJson(res, 200, await zones.logs(env, zoneId, app, Number(requestUrl(req).searchParams.get("tail") ?? 200)));
       if (app && !logs && method === "DELETE") return sendJson(res, 200, await zones.removeApp(env, zoneId, app, actor));
       throw new HangarError("not_found", `no route ${method} ${req.url}`);

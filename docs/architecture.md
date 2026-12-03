@@ -1034,7 +1034,9 @@ browser in as someone else) is refused twice over: every JSON route takes a body
 cookie without one (`POST /v1/auth/session`, `POST /v1/auth/invites:accept`) refuse an Origin other than
 `publicUrl`'s (or one `corsOrigins` lists by name), and a `Sec-Fetch-Site` other than `same-origin`.
 A JSON body is read up to 1 MiB and refused past it (413) without reading the rest, signed in or not, and a
-sign-in's password is at most 1024 characters. A call's secrets longer than 64 KiB (none is) are matched for
+sign-in's password is at most 1024 characters. A zone deploy is the one exception: its manifest may be up to
+1,000,000 characters, so its body is read up to six bytes for each of them (the most JSON writes for one
+character) plus 64 KiB. A call's secrets longer than 64 KiB (none is) are matched for
 redaction in parts, so no body can make the redaction pattern too large to compile.
 No request ends the process. The broker and the gateway note a request's client address when it starts, since a
 response that closes early (a refused chunked body) may have lost its connection by the time its close handler
