@@ -146,14 +146,22 @@ export async function checkedGet(url: URL, options: { headers: Record<string, st
   });
 }
 
+/** What checkedFetch reads of an answer unless a call asks for more: an error, a write's, a test's or a probe's. */
+export const SMALL_ANSWER = 64 * 1024;
+
+/** checkedFetch's `init`: `maxBytes` is the most this call reads of the answer (an archive's GET: the policy's snapshot size). */
+export type CheckedInit = RequestInit & { maxBytes?: number };
+
 /**
  * A `fetch` for an address someone else chose that carries a body (a snapshot bucket's S3 endpoint): every request
- * is resolved and checked like checkedGet, connects to the address checked (pinned), follows no redirect (a 3xx is
- * the answer), and reads at most `maxBytes` of a response.
+ * is resolved and checked like checkedGet, connects to the address checked (pinned), and follows no redirect (a 3xx
+ * is the answer). Its answer streams, and is cut at the call's `maxBytes` (SMALL_ANSWER unless it says): refused at
+ * once when its content-length says it is larger, and failing as it is read when it turns out larger.
  */
 export function checkedFetch(allow: BlockList, options: { maxBytes?: number } = {}): typeof fetch {
-  const maxBytes = options.maxBytes ?? 8 * 1024 * 1024 * 1024;
-  const call = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+  const defaultMax = options.maxBytes ?? SMALL_ANSWER;
+  const call = async (input: string | URL | Request, init: CheckedInit = {}): Promise<Response> => {
+    const maxBytes = init.maxBytes ?? defaultMax;
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.protocol !== "http:" && url.protocol !== "https:") throw new OutboundRefused("only http and https");
     if (url.username || url.password || url.hash) throw new OutboundRefused("a URL with credentials or a fragment");
@@ -174,20 +182,35 @@ export function checkedFetch(allow: BlockList, options: { maxBytes?: number } = 
           ...(secure && !isIP(host) ? { servername: host } : {}),
         },
         (response) => {
-          const chunks: Buffer[] = [];
+          const status = response.statusCode ?? 0;
+          const declared = Number(response.headers["content-length"]);
+          if (Number.isFinite(declared) && declared > maxBytes) {
+            response.destroy();
+            return reject(new OutboundRefused("the answer is too large"));
+          }
+          const headers = new Headers(Object.entries(response.headers).flatMap(([k, v]) => (v === undefined ? [] : [[k, Array.isArray(v) ? v.join(", ") : v] as [string, string]])));
+          // A Response cannot carry a body with these statuses.
+          if ([101, 204, 205, 304].includes(status)) return (response.resume(), resolve(new Response(null, { status, headers })));
           let size = 0;
-          response.on("data", (chunk: Buffer) => {
-            size += chunk.length;
-            if (size > maxBytes) response.destroy(new OutboundRefused("the answer is too large"));
-            else chunks.push(chunk);
+          let done = false;
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const fail = (error: unknown) => (done ? undefined : ((done = true), controller.error(error)));
+              response.on("data", (chunk: Buffer) => {
+                if (done) return;
+                size += chunk.length;
+                if (size > maxBytes) return (fail(new OutboundRefused("the answer is too large")), response.destroy());
+                controller.enqueue(new Uint8Array(chunk));
+                if ((controller.desiredSize ?? 1) <= 0) response.pause();
+              });
+              response.on("end", () => (done ? undefined : ((done = true), controller.close())));
+              response.on("error", fail);
+              response.on("close", () => fail(new OutboundRefused("the answer was cut off")));
+            },
+            pull: () => void response.resume(),
+            cancel: () => void response.destroy(),
           });
-          response.on("end", () => {
-            const status = response.statusCode ?? 0;
-            const headers = new Headers(Object.entries(response.headers).flatMap(([k, v]) => (v === undefined ? [] : [[k, Array.isArray(v) ? v.join(", ") : v] as [string, string]])));
-            // A Response cannot carry a body with these statuses.
-            resolve(new Response([101, 204, 205, 304].includes(status) ? null : Buffer.concat(chunks), { status, headers }));
-          });
-          response.on("error", reject);
+          resolve(new Response(body, { status, headers }));
         },
       );
       const signal = init.signal;

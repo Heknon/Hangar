@@ -526,6 +526,7 @@ export class Broker {
       },
       ...(options.hostedLimit ? { hostedLimit: options.hostedLimit } : {}),
       wrap: traced,
+      archiveMax: () => this.snapshots.maxBytes,
     });
     this.snapshots = new Snapshots({
       store,

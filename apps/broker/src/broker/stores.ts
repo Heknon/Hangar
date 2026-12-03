@@ -6,7 +6,7 @@ import { addPersonal, addSecrets } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
-import { allowList, checkedFetch } from "./outbound.ts";
+import { allowList, checkedFetch, SMALL_ANSWER } from "./outbound.ts";
 import { withinLimits } from "./scopes.ts";
 import { s3Store, type S3StoreOptions, type SnapshotStore } from "./snapshot-store.ts";
 import type { EnvRow, SnapshotStoreRow, Store } from "./store.ts";
@@ -57,6 +57,8 @@ export interface SnapshotStoresOptions {
   hostedLimit?: (owner: string) => Promise<number>;
   /** Wraps each store opened (tracing). */
   wrap?: (store: SnapshotStore) => SnapshotStore;
+  /** The most an archive's GET from a person's bucket reads (the policy's snapshot maxSize plus slack); SMALL_ANSWER by default. */
+  archiveMax?: () => number;
 }
 
 /** Where an archive goes: the reference recorded on its row, and the store. */
@@ -154,7 +156,8 @@ export class SnapshotStores {
     const names = [options.bucket, options.endpoint, new URL(options.endpoint).host, ...(options.prefix ? [options.prefix] : []), ...(row ? [row.owner, row.name] : [])];
     addPersonal(names);
     addSecrets([credentials.accessKeyId, credentials.secretAccessKey, credentials.sessionToken]);
-    const raw = s3Store({ ...options, fetch: this.#fetch, now: this.#o.now });
+    // What it reads of an answer is capped: an archive at the policy's size, anything else (an error) at SMALL_ANSWER.
+    const raw = s3Store({ ...options, maxBytes: options.maxBytes ?? this.#o.archiveMax?.() ?? SMALL_ANSWER, fetch: this.#fetch, now: this.#o.now });
     const store = this.#o.wrap ? this.#o.wrap(raw) : raw;
     // Each call adds them to its caller's scope too, outside the span's own (the wrap): the error it throws is
     // logged after it returns, and with it whatever the caller then fails on (its row, naming the store).
@@ -323,7 +326,8 @@ export class SnapshotStores {
   }
 
   async #test(input: Pick<ReturnType<typeof StoreInput.parse>, "endpoint" | "region" | "bucket" | "prefix" | "forcePathStyle" | "accessKeyId" | "secretAccessKey">): Promise<StoreTestResult> {
-    const store = this.#s3({ endpoint: input.endpoint, region: input.region, bucket: input.bucket, prefix: input.prefix, forcePathStyle: input.forcePathStyle, credentials: () => ({ accessKeyId: input.accessKeyId, secretAccessKey: input.secretAccessKey }) });
+    // Its test object is small: so is all it reads.
+    const store = this.#s3({ endpoint: input.endpoint, region: input.region, bucket: input.bucket, prefix: input.prefix, forcePathStyle: input.forcePathStyle, maxBytes: SMALL_ANSWER, credentials: () => ({ accessKeyId: input.accessKeyId, secretAccessKey: input.secretAccessKey }) });
     const key = `.hangar-check/${randomBytes(6).toString("hex")}`;
     const body = Buffer.from("hangar store check");
     const checks: StoreTestResult["checks"] = [];

@@ -120,6 +120,11 @@ export interface S3StoreOptions {
   /** `bucket` in the path (MinIO, Ceph) rather than the host name (AWS virtual-hosted style). */
   forcePathStyle: boolean;
   credentials: () => S3Credentials;
+  /**
+   * The most an object's GET reads (an archive: the policy's snapshot maxSize plus slack), passed to `fetch` as
+   * `maxBytes` (checkedFetch, outbound.ts); every other answer is read up to SMALL_ANSWER. A plain fetch ignores it.
+   */
+  maxBytes?: number;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -134,7 +139,21 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     if (options.forcePathStyle) return new URL(`${endpoint.origin}${endpoint.pathname.replace(/\/$/, "")}/${encode(options.bucket)}/${objectPath}`);
     return new URL(`${endpoint.protocol}//${options.bucket}.${endpoint.host}${endpoint.pathname.replace(/\/$/, "")}/${objectPath}`);
   };
-  const send = async (method: string, key: string, body?: Buffer, timeoutMs = 120_000) => {
+  const unreachable = (method: string, error: unknown) => {
+    // Neither the endpoint nor the key: a store may be a person's own bucket, and these messages reach logs.
+    // A refused address or answer (outbound.ts) says why only in the broker's own words.
+    const refused = error instanceof OutboundRefused;
+    return new HangarError("backend_unavailable", `the snapshot store could not be reached (${method}): ${refused ? `refused, ${(error as Error).message}` : (error as Error).name === "TimeoutError" ? "no answer in time" : "the connection failed"}`);
+  };
+  /** An answer's body: one larger than its call's cap fails here, as it is read, rather than when it was asked. */
+  const read = async (method: string, response: Response): Promise<Buffer> => {
+    try {
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      throw unreachable(method, error);
+    }
+  };
+  const send = async (method: string, key: string, body?: Buffer, timeoutMs = 120_000, maxBytes?: number) => {
     const url = urlFor(key);
     const headers = signRequest({
       method,
@@ -147,17 +166,14 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     });
     let response: Response;
     try {
-      response = await fetchImpl(url, { method, headers, ...(body ? { body: new Uint8Array(body) } : {}), signal: AbortSignal.timeout(timeoutMs) });
+      response = await fetchImpl(url, { method, headers, ...(body ? { body: new Uint8Array(body) } : {}), ...(maxBytes ? { maxBytes } : {}), signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
-      // Neither the endpoint nor the key: a store may be a person's own bucket, and these messages reach logs.
-      // A refused address (outbound.ts) says why only in the broker's own words.
-      const refused = error instanceof OutboundRefused;
-      throw new HangarError("backend_unavailable", `the snapshot store could not be reached (${method}): ${refused ? `refused, ${(error as Error).message}` : (error as Error).name === "TimeoutError" ? "no answer in time" : "the connection failed"}`);
+      throw unreachable(method, error);
     }
     return response;
   };
   const fail = async (what: string, response: Response) => {
-    const text = (await response.text()).slice(0, 300);
+    const text = (await read(what, response)).toString("utf8").slice(0, 300);
     const code = /<Code>([A-Za-z]+)<\/Code>/.exec(text)?.[1];
     return new HangarError(response.status === 403 ? "forbidden" : "backend_unavailable", `the snapshot store's ${what} failed: ${response.status}${code ? ` ${code}` : ""}`);
   };
@@ -166,28 +182,28 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     async put(key, body) {
       const response = await send("PUT", key, body);
       if (!response.ok) throw await fail("PUT", response);
-      await response.arrayBuffer();
+      await read("PUT", response);
     },
     async get(key) {
-      const response = await send("GET", key);
-      if (response.status === 404) return (await response.arrayBuffer(), undefined);
+      const response = await send("GET", key, undefined, undefined, options.maxBytes);
+      if (response.status === 404) return (await read("GET", response), undefined);
       if (!response.ok) throw await fail("GET", response);
-      return Buffer.from(await response.arrayBuffer());
+      return read("GET", response);
     },
     async delete(key) {
       const response = await send("DELETE", key);
       if (!response.ok && response.status !== 404) throw await fail("DELETE", response);
-      await response.arrayBuffer();
+      await read("DELETE", response);
     },
     async prepare() {
       const response = await send("PUT", PROBE_KEY, Buffer.from("ok"), 10_000);
       if (!response.ok) throw await fail("PUT of the readiness probe", response);
-      await response.arrayBuffer();
+      await read("PUT", response);
     },
     async check(timeoutMs) {
       const response = await send("GET", PROBE_KEY, undefined, timeoutMs);
       if (!response.ok) throw await fail("GET of the readiness probe", response);
-      await response.arrayBuffer();
+      await read("GET", response);
     },
   };
 }
