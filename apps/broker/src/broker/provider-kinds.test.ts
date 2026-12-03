@@ -47,6 +47,18 @@ describe("provider kinds as data", () => {
     expect(fieldShown(kube, { "auth.method": "kubeconfig" })).toBe(false);
   });
 
+  it("reads a switch typed as text, and a field's default when it is unset (review 6a S9)", () => {
+    const fields: ProviderKindView["fields"] = [
+      { key: "verify", label: "Verify TLS", type: "boolean", default: true },
+      { key: "debug", label: "Debug", type: "boolean" },
+      { key: "tier", label: "Tier", type: "choice", default: "small", options: [{ value: "small", label: "S" }, { value: "large", label: "L" }] },
+    ];
+    expect(providerInputFrom(fields, {})).toEqual({ verify: true, debug: false, tier: "small" });
+    expect(providerInputFrom(fields, { verify: "false", debug: "yes" })).toEqual({ verify: false, debug: true, tier: "small" });
+    expect(providerInputFrom(fields, { verify: "no", debug: "true", tier: "large" })).toEqual({ verify: false, debug: true, tier: "large" });
+    expect(providerInputFrom(fields, { verify: false, debug: true })).toEqual({ verify: false, debug: true, tier: "small" });
+  });
+
   it("takes a kind added with no other change through test, create, environments, edit and delete", async () => {
     const t = await setup();
     const input = { name: "lab", kind: "sandbox", region: "lab-1", zones: ["a"], auth: { accessKey: "open-sesame-0123456789" } };

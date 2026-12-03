@@ -111,10 +111,18 @@ export function fieldShown(field: Pick<ProviderFormField, "when">, values: Recor
   return typeof value === "string" && field.when.in.includes(value);
 }
 
+/** A switch typed as text (`--set verify=false`, a prompt's answer): true, yes, y, on and 1 are on; anything else off. */
+export function switchValue(value: unknown, fallback: boolean): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "string" || !value.trim()) return fallback;
+  return /^(true|yes|y|on|1)$/i.test(value.trim());
+}
+
 /**
  * The provider input (POST /v1/providers) for a form's values: top-level fields as they are, `auth.<name>` under
- * `auth`, lists split on commas, empty optional ones left out, and fields that do not apply (`when`) dropped.
- * `withAuth: false` leaves credentials out (an edit that keeps the stored ones).
+ * `auth`, lists split on commas, switches read from text too (true/false, yes/no), a field's `default` when it is
+ * unset, empty optional ones left out, and fields that do not apply (`when`) dropped. `withAuth: false` leaves
+ * credentials out (an edit that keeps the stored ones).
  */
 export function providerInputFrom(fields: readonly ProviderFormField[], values: Record<string, unknown>, options: { withAuth?: boolean } = {}): Record<string, unknown> {
   const input: Record<string, unknown> = {};
@@ -124,7 +132,7 @@ export function providerInputFrom(fields: readonly ProviderFormField[], values: 
     const credential = field.key.startsWith("auth.");
     if (credential && options.withAuth === false) continue;
     let value = values[field.key];
-    if (field.type === "boolean") value = value === true;
+    if (field.type === "boolean") value = switchValue(value, field.default === true || field.default === "true");
     else if (field.type === "list") value = typeof value === "string" ? value.split(/[\s,]+/).filter(Boolean) : Array.isArray(value) ? value : [];
     else if (typeof value === "string") value = field.type === "multiline" ? (value.trim() ? value : undefined) : value.trim() || undefined;
     else if (value === undefined && field.default !== undefined) value = field.default;
