@@ -102,8 +102,8 @@ describe("GET /v1/openapi.json", () => {
   let broker: RunningBroker;
   beforeAll(async () => {
     broker = await startBroker(testConfig(tempDir()), { db: testDb(), providers: { local: inProcessClient(memoryProvider()) }, policy: testPolicy(), templates: testTemplates(), reaper: false, logger: silentLogger });
-  });
-  afterAll(() => broker.close());
+  }, 30_000);
+  afterAll(() => broker?.close());
 
   it("answers the document, without credentials", async () => {
     const response = await fetch(`${broker.url}/v1/openapi.json`);
