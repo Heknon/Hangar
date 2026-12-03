@@ -4,7 +4,7 @@ import { inProcessClient } from "../../packages/provider-kit/src/index.ts";
 import { memoryProvider } from "../../providers/memory/src/index.ts";
 import { testBroker, TOKENS } from "../../apps/broker/src/testkit.ts";
 
-/** The Python SDK's tests (tests/test_sdk.py), against a broker in this process with the memory provider. */
+/** The Python SDK's tests: tests/test_sdk.py against a broker in this process with the memory provider, tests/test_network.py against servers that misbehave. */
 
 const python = ["python3", "/usr/local/bin/python3"].find((bin) => spawnSync(bin, ["-c", "import sys; assert sys.version_info >= (3, 11)"]).status === 0);
 let broker: Awaited<ReturnType<typeof testBroker>>;
@@ -17,7 +17,7 @@ describe.skipIf(!python)("the Python SDK", () => {
 
   it("passes its tests against a broker", async () => {
     // Asynchronously: the broker answering the tests runs in this process.
-    const child = Bun.spawn([python!, "-m", "unittest", "-v", "tests.test_sdk"], {
+    const child = Bun.spawn([python!, "-m", "unittest", "-v", "tests.test_sdk", "tests.test_network"], {
       cwd: import.meta.dir,
       env: { ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, PYTHONDONTWRITEBYTECODE: "1" },
       stdout: "pipe",
@@ -25,7 +25,7 @@ describe.skipIf(!python)("the Python SDK", () => {
     });
     const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     expect(code, err).toBe(0);
-    expect(err).toContain("Ran 6 tests");
+    expect(err).toContain("Ran 14 tests");
     expect(err).not.toContain("skipped");
   }, 60_000);
 });

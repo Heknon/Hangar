@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -29,6 +30,8 @@ from .webhooks import SIGNATURE_HEADER, WebhookVerificationError, sign_webhook, 
 
 __all__ = [
     "AsyncHangar",
+    "DEFAULT_RETRIES",
+    "DEFAULT_TIMEOUT",
     "Hangar",
     "HangarError",
     "OPERATIONS",
@@ -42,11 +45,22 @@ __all__ = [
 
 __version__ = "0.1.0"
 
+DEFAULT_TIMEOUT = 30.0
+"""Seconds one attempt waits for the broker's answer (the TypeScript SDK and the Terraform client wait as long)."""
+DEFAULT_RETRIES = 2
+"""How many times a GET, HEAD, PUT or DELETE is tried again when the broker could not be reached or answered a
+retryable error or a 5xx: after 0.25 s, then 0.5 s, or the Retry-After it sent (up to 10 s). Never after a timeout."""
+_IDEMPOTENT = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
+_MAX_RETRY_AFTER = 10.0
+
 
 class HangarError(Exception):
-    """An error the broker answered: its code (`not_found`, `forbidden`, ...), status and whether retrying may help."""
+    """An error the broker answered: its code (`not_found`, `forbidden`, ...), status and whether retrying may help.
 
-    def __init__(self, status: int, code: str, message: str, retryable: bool, request_id: str | None = None, path: str | None = None):
+    With status 0 the broker did not answer: code `unreachable` (no connection; the cause is `__cause__`) or `timeout`.
+    """
+
+    def __init__(self, status: int, code: str, message: str, retryable: bool, request_id: str | None = None, path: str | None = None, retry_after: float | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
@@ -54,6 +68,7 @@ class HangarError(Exception):
         self.retryable = retryable
         self.request_id = request_id
         self.path = path
+        self.retry_after = retry_after
 
     def __repr__(self) -> str:
         return f"HangarError({self.status}, {self.code!r}, {self.message!r})"
@@ -74,9 +89,10 @@ Query = Mapping[str, "str | int | bool | Iterable[str] | None"]
 
 
 class Hangar:
-    def __init__(self, url: str, token: str | None = None, *, timeout: float = 60.0, headers: Mapping[str, str] | None = None):
+    def __init__(self, url: str, token: str | None = None, *, timeout: float = DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES, headers: Mapping[str, str] | None = None):
         self.base_url = url.rstrip("/")
         self.timeout = timeout
+        self.retries = retries
         self._headers = {"user-agent": f"hangar-sdk-python/{__version__}", "accept": "application/json"}
         if token:
             self._headers["authorization"] = f"Bearer {token}"
@@ -101,22 +117,36 @@ class Hangar:
             pairs.extend((key, _text(each)) for each in values)
         return self.base_url + path + (f"?{urllib.parse.urlencode(pairs)}" if pairs else "")
 
-    def _open(self, operation_id: str, params: Mapping[str, Any] | None, query: Query | None, body: Any, timeout: float | None):
+    def _open(self, operation_id: str, params: Mapping[str, Any] | None, query: Query | None, body: Any):
+        """The broker's answer, tried again as `retries` says; HangarError when it refuses or cannot be reached."""
         method = OPERATIONS[operation_id][0]
+        retries = self.retries if method in _IDEMPOTENT else 0
+        attempt = 0
+        while True:
+            try:
+                return self._attempt(method, self.url(operation_id, params, query), body)
+            except HangarError as error:
+                if attempt >= retries or error.code == "timeout" or not (error.retryable or error.status >= 500):
+                    raise
+                time.sleep(min(error.retry_after if error.retry_after is not None else 0.25 * 2**attempt, _MAX_RETRY_AFTER))
+                attempt += 1
+
+    def _attempt(self, method: str, url: str, body: Any):
         data = None
         headers = dict(self._headers)
         if body is not None or method in ("POST", "PUT", "PATCH"):
             data = json.dumps(body if body is not None else {}).encode()
             headers["content-type"] = "application/json"
-        request = urllib.request.Request(self.url(operation_id, params, query), data=data, method=method, headers=headers)
+        request = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            return urllib.request.urlopen(request, timeout=timeout or self.timeout)
+            return urllib.request.urlopen(request, timeout=self.timeout)
         except urllib.error.HTTPError as error:
             raw = error.read().decode("utf8", "replace")
             try:
                 detail = json.loads(raw).get("error") or {}
             except ValueError:
                 detail = {"message": raw[:500]}
+            after = error.headers.get("retry-after")
             raise HangarError(
                 error.code,
                 detail.get("code", "internal"),
@@ -124,24 +154,47 @@ class Hangar:
                 bool(detail.get("retryable", error.code >= 500)),
                 error.headers.get("x-request-id"),
                 detail.get("path"),
+                float(after) if after and after.isdigit() else None,
             ) from None
+        except (TimeoutError, socket.timeout) as error:
+            raise HangarError(0, "timeout", f"{method} {url} had no answer within {self.timeout} s", True) from error
+        except (urllib.error.URLError, OSError) as error:
+            if isinstance(getattr(error, "reason", None), (TimeoutError, socket.timeout)):
+                raise HangarError(0, "timeout", f"{method} {url} had no answer within {self.timeout} s", True) from error
+            raise HangarError(0, "unreachable", f"could not reach {url}: {getattr(error, 'reason', error)}", True) from error
 
     def call(self, operation_id: str, params: Mapping[str, Any] | None = None, query: Query | None = None, body: Any = None) -> Any:
         """Calls any operation in the API by its operation id and answers its JSON."""
-        with self._open(operation_id, params, query, body, None) as response:
+        with self._open(operation_id, params, query, body) as response:
             if OPERATIONS[operation_id][5] != "json":
                 return None
-            return json.loads(response.read() or b"null")
+            try:
+                raw = response.read()
+            except (TimeoutError, socket.timeout) as error:
+                raise HangarError(0, "timeout", f"{operation_id} had no answer within {self.timeout} s", True) from error
+            return json.loads(raw or b"null")
 
     def stream(self, operation_id: str, params: Mapping[str, Any] | None = None, body: Any = None, timeout: float | None = None) -> Iterator[Any]:
-        """An operation answering newline-delimited JSON (runCommand), one value per line as it comes."""
-        with self._open(operation_id, params, None, body, timeout) as response:
+        """An operation answering newline-delimited JSON (runCommand), one value per line as it comes.
+
+        `timeout` (seconds) limits each wait for the next line once the stream has started; None waits as long as the
+        command runs. Until the answer starts, the client's own timeout applies.
+        """
+        with self._open(operation_id, params, None, body) as response:
+            _set_read_timeout(response, timeout)
             for line in response:
                 if line.strip():
                     yield json.loads(line)
 
     def me(self) -> types.Me:
         return self.call("me")
+
+
+def _set_read_timeout(response: Any, timeout: float | None) -> None:
+    """Sets the socket timeout of an answer that has started (http.client keeps its socket on `fp.raw`)."""
+    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    if sock is not None:
+        sock.settimeout(timeout)
 
 
 def _text(value: Any) -> str:
@@ -236,7 +289,7 @@ class _Environments:
             if current["state"] == "failed":
                 raise HangarError(409, "conflict", f"{env} failed: {current.get('message', 'no message')}", False)
             if time.monotonic() > deadline:
-                raise HangarError(408, "conflict", f"{env} is still {current['state']}", True)
+                raise HangarError(0, "timeout", f"{env} is still {current['state']}", True)
             time.sleep(interval)
 
     def preview(self, env: str, port: int, visibility: str | None = None) -> types.ExposedPort:

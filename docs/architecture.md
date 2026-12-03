@@ -1554,7 +1554,12 @@ credentials (it describes routes, not data), built once per process.
 The SDKs are a thin layer over that: a client with a base URL and a token, a generic call by operation
 id, and named methods for what people do most (create and wait, run and stream, pause and resume, fork,
 snapshot, share, preview). Errors carry the broker's code, `retryable`, the field path and the request id.
-Neither SDK depends on anything outside its language's standard library and `fetch`. Both have
+The TypeScript and Python SDKs and the Terraform provider's Go client behave alike on a bad network: each
+attempt waits 30 s for an answer (a stream, once started, is not limited), and a GET, HEAD, PUT or DELETE
+is tried twice more when the broker cannot be reached or answers a retryable error or a 5xx, after 250 ms
+then 500 ms, or the Retry-After it sent (up to 10 s). A POST or PATCH is sent once, and a timeout is not
+retried. When the broker gives no answer the error has status 0 and code `unreachable` (the cause kept)
+or `timeout`; `waitFor` running out is `timeout` too. Neither SDK depends on anything outside its language's standard library and `fetch`. Both have
 `verifyWebhook`, the same check as the examples.
 
 ## Webhooks

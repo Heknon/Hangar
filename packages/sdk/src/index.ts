@@ -23,17 +23,39 @@ export interface HangarOptions {
   fetch?: typeof fetch;
   /** Sent with every request. */
   headers?: Record<string, string>;
+  /**
+   * How long one attempt waits for the broker's answer, in milliseconds (default 30 000): its headers and, for JSON,
+   * its body. A stream (runStream) is not limited once it has started. Running out throws HangarError `timeout`.
+   */
+  timeoutMs?: number;
+  /**
+   * How many times a GET, HEAD, PUT or DELETE is tried again (default 2) when the broker could not be reached or
+   * answered a retryable error or a 5xx, after 250 ms, then 500 ms (or the Retry-After it sent, up to 10 s). Never a
+   * POST or PATCH, and never after a timeout. 0 turns it off.
+   */
+  retries?: number;
 }
 
-/** An error the broker answered: its code (`not_found`, `forbidden`, ...), status and whether retrying may help. */
+/** The SDK's defaults, the same in the Python SDK and the Terraform provider's client. */
+export const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_RETRIES = 2;
+const IDEMPOTENT = new Set(["GET", "HEAD", "PUT", "DELETE", "OPTIONS"]);
+const MAX_RETRY_AFTER_MS = 10_000;
+
+/**
+ * An error the broker answered: its code (`not_found`, `forbidden`, ...), status and whether retrying may help. With
+ * status 0 the broker did not answer: code `unreachable` (no connection; the cause is in `cause`) or `timeout`.
+ */
 export class HangarError extends Error {
   readonly code: string;
   readonly status: number;
   readonly retryable: boolean;
   readonly path: string | undefined;
   readonly requestId: string | undefined;
-  constructor(status: number, body: { code?: string; message?: string; retryable?: boolean; path?: string } | undefined, requestId?: string) {
-    super(body?.message ?? `the broker answered ${status}`);
+  /** The broker's Retry-After, when it sent one. */
+  retryAfterMs: number | undefined;
+  constructor(status: number, body: { code?: string; message?: string; retryable?: boolean; path?: string } | undefined, requestId?: string, options?: { cause?: unknown }) {
+    super(body?.message ?? `the broker answered ${status}`, options);
     this.name = "HangarError";
     this.status = status;
     this.code = body?.code ?? "internal";
@@ -65,10 +87,14 @@ export class Hangar {
   readonly #url: string;
   readonly #fetch: typeof fetch;
   readonly #headers: Record<string, string>;
+  readonly #timeoutMs: number;
+  readonly #retries: number;
 
   constructor(options: HangarOptions) {
     this.#url = options.url.replace(/\/+$/, "");
     this.#fetch = options.fetch ?? fetch;
+    this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.#retries = options.retries ?? DEFAULT_RETRIES;
     this.#headers = { "user-agent": "hangar-sdk-ts/0.1", ...(options.token ? { authorization: `Bearer ${options.token}` } : {}), ...options.headers };
   }
 
@@ -88,38 +114,71 @@ export class Hangar {
     return `${this.#url}${path}${search.size ? `?${search}` : ""}`;
   }
 
-  async #send<K extends OperationId>(operation: K, args: Partial<Args<K>>): Promise<Response> {
+  /**
+   * One operation, tried again as `retries` says. `read` is what the caller does with the answer while the attempt's
+   * timer still runs (a JSON body); a stream's caller reads after it, so a long stream is not cut off.
+   */
+  async #send<K extends OperationId, R>(operation: K, args: Partial<Args<K>>, read: (response: Response) => Promise<R>): Promise<R> {
     const op = OPERATIONS[operation];
-    const hasBody = args.body !== undefined || ["POST", "PUT", "PATCH"].includes(op.method);
-    const response = await this.#fetch(this.url(operation, args as { params?: Record<string, string | number>; query?: Query }), {
-      method: op.method,
-      headers: { ...this.#headers, ...(hasBody ? { "content-type": "application/json" } : {}) },
-      ...(hasBody ? { body: JSON.stringify(args.body ?? {}) } : {}),
-      ...(args.signal ? { signal: args.signal } : {}),
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      let error: { code?: string; message?: string; retryable?: boolean; path?: string } | undefined;
+    const url = this.url(operation, args as { params?: Record<string, string | number>; query?: Query });
+    const retries = IDEMPOTENT.has(op.method) ? this.#retries : 0;
+    for (let attempt = 0; ; attempt++) {
       try {
-        error = (JSON.parse(text) as { error?: typeof error }).error;
-      } catch {
-        error = { message: text.slice(0, 500) || undefined };
+        return await this.#attempt(op.method, url, args, read);
+      } catch (error) {
+        if (!(error instanceof HangarError) || attempt >= retries || args.signal?.aborted) throw error;
+        if (error.code === "timeout" || !(error.retryable || error.status >= 500)) throw error;
+        const wait = error.retryAfterMs ?? 250 * 2 ** attempt;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(wait, MAX_RETRY_AFTER_MS)));
       }
-      throw new HangarError(response.status, error, response.headers.get("x-request-id") ?? undefined);
     }
-    return response;
+  }
+
+  async #attempt<R>(method: string, url: string, args: { body?: unknown; signal?: AbortSignal }, read: (response: Response) => Promise<R>): Promise<R> {
+    const hasBody = args.body !== undefined || ["POST", "PUT", "PATCH"].includes(method);
+    const timer = new AbortController();
+    const timeout = setTimeout(() => timer.abort(), this.#timeoutMs);
+    const signal = args.signal ? AbortSignal.any([args.signal, timer.signal]) : timer.signal;
+    const failed = (cause: unknown): never => {
+      if (args.signal?.aborted) throw cause;
+      if (timer.signal.aborted) throw new HangarError(0, { code: "timeout", message: `${method} ${url} had no answer within ${this.#timeoutMs} ms`, retryable: true }, undefined, { cause });
+      throw new HangarError(0, { code: "unreachable", message: `could not reach ${url}: ${cause instanceof Error ? cause.message : String(cause)}`, retryable: true }, undefined, { cause });
+    };
+    try {
+      const response = await this.#fetch(url, {
+        method,
+        headers: { ...this.#headers, ...(hasBody ? { "content-type": "application/json" } : {}) },
+        ...(hasBody ? { body: JSON.stringify(args.body ?? {}) } : {}),
+        signal,
+      }).catch(failed);
+      if (!response.ok) {
+        const text = await response.text().catch(failed);
+        let error: { code?: string; message?: string; retryable?: boolean; path?: string } | undefined;
+        try {
+          error = (JSON.parse(text) as { error?: typeof error }).error;
+        } catch {
+          error = { message: text.slice(0, 500) || undefined };
+        }
+        const refused = new HangarError(response.status, error, response.headers.get("x-request-id") ?? undefined);
+        const after = Number(response.headers.get("retry-after") ?? Number.NaN);
+        if (after >= 0) refused.retryAfterMs = after * 1000;
+        throw refused;
+      }
+      return await read(response).catch((cause: unknown) => (cause instanceof SyntaxError ? Promise.reject(cause) : failed(cause)));
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   /** Calls any operation in the API by its operation id. */
   async call<K extends OperationId>(operation: K, ...rest: keyof Operations[K]["params"] extends never ? [args?: Args<K>] : [args: Args<K>]): Promise<Operations[K]["response"]> {
-    const response = await this.#send(operation, rest[0] ?? {});
-    if (OPERATIONS[operation].content !== "json") return undefined as Operations[K]["response"];
-    return (await response.json()) as Operations[K]["response"];
+    const json = OPERATIONS[operation].content === "json";
+    return this.#send(operation, rest[0] ?? {}, async (response) => (json ? ((await response.json()) as Operations[K]["response"]) : (await response.body?.cancel(), undefined as Operations[K]["response"])));
   }
 
   /** An operation answering newline-delimited JSON (runCommand), one value per line as it comes. */
   async *stream<K extends OperationId>(operation: K, args: Args<K>): AsyncGenerator<Operations[K]["response"]> {
-    const response = await this.#send(operation, args);
+    const response = await this.#send(operation, args, async (answer) => answer);
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
     let buffered = "";
@@ -187,7 +246,7 @@ export class Hangar {
         const current = await this.environments.get(env);
         if (wanted.has(current.state)) return current;
         if (current.state === "failed") throw new HangarError(409, { code: "conflict", message: `${env} failed: ${current.message ?? "no message"}`, retryable: false });
-        if (Date.now() > deadline) throw new HangarError(408, { code: "conflict", message: `${env} is still ${current.state}`, retryable: true });
+        if (Date.now() > deadline) throw new HangarError(0, { code: "timeout", message: `${env} is still ${current.state}`, retryable: true });
         await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? 1000));
       }
     },
