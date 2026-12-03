@@ -113,9 +113,39 @@ func (r *providerResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	}
 }
 
+// kubernetesProvider is the body of POST /v1/providers and PUT /v1/providers/{name} for the kubernetes and openshift
+// kinds. The API's ProviderInput takes any kind's settings as top-level fields (kinds are data, GET
+// /v1/provider-kinds), so its generated type has none of them: these are the Kubernetes kinds' own (the protocol's
+// KubernetesProviderInput).
+type kubernetesProvider struct {
+	Name                  string          `json:"name,omitempty"`
+	Kind                  string          `json:"kind"`
+	Auth                  json.RawMessage `json:"auth,omitempty"`
+	ApiServer             *string         `json:"apiServer,omitempty"`
+	Namespace             string          `json:"namespace"`
+	CaCertificate         *string         `json:"caCertificate,omitempty"`
+	InsecureSkipTlsVerify *bool           `json:"insecureSkipTlsVerify,omitempty"`
+	Description           *string         `json:"description,omitempty"`
+	BundleImage           *string         `json:"bundleImage,omitempty"`
+	StorageClass          *string         `json:"storageClass,omitempty"`
+	RuntimeClassName      *string         `json:"runtimeClassName,omitempty"`
+	Gateway               *string         `json:"gateway,omitempty"`
+	ImagePullSecrets      []string        `json:"imagePullSecrets,omitempty"`
+}
+
+// kubernetesView is a Kubernetes kind's provider as the API answers it: the fields every provider has, and the
+// settings its kind's form names that the generated ProviderView does not.
+type kubernetesView struct {
+	client.ProviderView
+	CaCertificate    *string `json:"caCertificate,omitempty"`
+	BundleImage      *string `json:"bundleImage,omitempty"`
+	StorageClass     *string `json:"storageClass,omitempty"`
+	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
+}
+
 // auth is the credential in the model, as the API takes it; nil when none is set (an import). Write-only values
 // are only in the configuration, so `m` is the configuration where those count.
-func (m *clusterModel) auth() client.ClusterAuth {
+func (m *clusterModel) auth() json.RawMessage {
 	var value map[string]string
 	set := func(s types.String) bool { return !s.IsNull() && !s.IsUnknown() }
 	switch {
@@ -143,9 +173,9 @@ func (m *clusterModel) auth() client.ClusterAuth {
 	return encoded
 }
 
-func (m *clusterModel) update(ctx context.Context, diags *diag.Diagnostics) client.ProviderUpdate {
+func (m *clusterModel) update(ctx context.Context, diags *diag.Diagnostics) kubernetesProvider {
 	insecure := m.InsecureSkipTLSVerify.ValueBool()
-	return client.ProviderUpdate{
+	return kubernetesProvider{
 		Kind:                  m.Kind.ValueString(),
 		ApiServer:             optional(m.APIServer),
 		Namespace:             m.Namespace.ValueString(),
@@ -160,7 +190,7 @@ func (m *clusterModel) update(ctx context.Context, diags *diag.Diagnostics) clie
 	}
 }
 
-func (m *clusterModel) read(ctx context.Context, view client.ProviderView, diags *diag.Diagnostics) {
+func (m *clusterModel) read(ctx context.Context, view kubernetesView, diags *diag.Diagnostics) {
 	m.ID = types.StringValue(view.Name)
 	m.Name = types.StringValue(view.Name)
 	var kind string
@@ -170,7 +200,7 @@ func (m *clusterModel) read(ctx context.Context, view client.ProviderView, diags
 	m.APIServer = stringOrNull(view.ApiServer)
 	m.Namespace = stringOrNull(view.Namespace)
 	m.CACertificate = stringOrNull(view.CaCertificate)
-	m.InsecureSkipTLSVerify = types.BoolValue(view.InsecureSkipTlsVerify)
+	m.InsecureSkipTLSVerify = types.BoolValue(view.InsecureSkipTlsVerify != nil && *view.InsecureSkipTlsVerify)
 	m.Description = stringOrNull(view.Description)
 	m.BundleImage = stringOrNull(view.BundleImage)
 	m.StorageClass = stringOrNull(view.StorageClass)
@@ -194,13 +224,10 @@ func (r *providerResource) Create(ctx context.Context, req resource.CreateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	input := client.ProviderInput{
-		Name: plan.Name.ValueString(), Kind: update.Kind, Auth: config.auth(), ApiServer: update.ApiServer, Namespace: update.Namespace,
-		CaCertificate: update.CaCertificate, InsecureSkipTlsVerify: update.InsecureSkipTlsVerify, Description: update.Description,
-		BundleImage: update.BundleImage, StorageClass: update.StorageClass, RuntimeClassName: update.RuntimeClassName,
-		Gateway: update.Gateway, ImagePullSecrets: update.ImagePullSecrets,
-	}
-	var view client.ProviderView
+	input := update
+	input.Name = plan.Name.ValueString()
+	input.Auth = config.auth()
+	var view kubernetesView
 	if err := r.client.Do(ctx, client.OpCreateProvider, nil, input, &view); err != nil {
 		failed(&resp.Diagnostics, "add the provider", err)
 		return
@@ -215,7 +242,7 @@ func (r *providerResource) Read(ctx context.Context, req resource.ReadRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	var view client.ProviderView
+	var view kubernetesView
 	if err := r.client.Do(ctx, client.OpGetProvider, []string{state.ID.ValueString()}, nil, &view); err != nil {
 		if client.IsNotFound(err) {
 			resp.State.RemoveResource(ctx)
@@ -249,9 +276,9 @@ func (r *providerResource) Update(ctx context.Context, req resource.UpdateReques
 	auth := config.auth()
 	sensitiveChanged := plan.auth() != nil && string(plan.auth()) != string(state.auth())
 	if auth != nil && (sensitiveChanged || !plan.CredentialsWOVersion.Equal(state.CredentialsWOVersion)) {
-		update.Auth = &auth
+		update.Auth = auth
 	}
-	var view client.ProviderView
+	var view kubernetesView
 	if err := r.client.Do(ctx, client.OpUpdateProvider, []string{plan.ID.ValueString()}, update, &view); err != nil {
 		failed(&resp.Diagnostics, "update the provider", err)
 		return
