@@ -1565,14 +1565,18 @@ optional hard cap. Yours you set; an org's its admins; a template's or another p
 admin. The `budgets` job (every `cost.budgetSeconds`) records each threshold once a month
 (`budget_alerts`), logs it with its kind and level only, counts it, and hands it to the
 `BudgetNotifier` (webhook delivery when it exists). A reached hard cap refuses creates and resumes in its
-scope with `quota_exceeded`, naming the amounts and the next step; running environments keep running
+scope with `quota_exceeded` and the next step, naming the amounts only to someone who may read that budget
+(the refusal of an org member who is not its admin says the org's budget is used up and who can raise it); running environments keep running
 unless `policy.cost.budgets.pauseAtCap`.
 
 **Billed cost.** `BilledSource` reads what a cloud charged: `costExplorer` calls AWS Cost Explorer's
-`GetCostAndUsage` (daily, grouped by the `hangar-env` tag, filtered to `hangar-managed`, every page) and
-`GetCostForecast`, signed with SigV4 (`ce`) and sent through the outbound guard. Errors carry the status and
-AWS's error type, never its message. The `cost-sync` job stores days in `billed_costs` and the forecast in
-`billed_forecasts`; reports and the ledger view show billed next to the estimate. Configure it under
+`GetCostAndUsage` (daily, grouped by the `hangar-env` tag, filtered to `hangar-managed`, every page), signed
+with SigV4 (`ce`) and sent through the outbound guard; `LimitExceededException` and throttling are retried
+with backoff. Errors carry the status and AWS's error type, never its message. The `cost-sync` job stores days
+in `billed_costs`. `GetCostForecast` is not called: its filter takes no tags, so it would forecast the whole
+account. A report's billed forecast is the owner's own billed days plus their environments' rates over the
+hours not billed yet (`billed_forecasts` is unused). Reports and the ledger view show billed next to the
+estimate. Configure it under
 `cost.billed` in broker.yaml; it is tested against a fake.
 
 **Telemetry.** An amount tied to a person is personal data: amounts are registered with the scrubber
