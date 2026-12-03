@@ -521,7 +521,10 @@ List, which makes browsers refuse such cookies outright.
 the control runtime's channel touches the busy signal as any tcp channel does. Each request is a tcp channel, so
 the control runtime's limits apply: 64 channels per environment, 32 per user, and 16 for all share links'
 visitors together (`link:<id>` callers), so they never take the channels of the people who may connect; past
-them the gateway answers 429 `quota_exceeded`. A channel closes as soon as its visitor goes away, mid-response
+them the gateway answers 429 `quota_exceeded`. Share links' visitors also get at most 16 of the 32 connections
+still opening there (`linkPending`), and each gateway lets them have at most 16 requests or WebSockets open to an
+environment (`linkChannels`) before it refuses more (429) without asking the environment at all, so a flood of
+visitors cannot crowd its owner out. A channel closes as soon as its visitor goes away, mid-response
 or before the app has answered a WebSocket upgrade included, and an app (or runtime) that does not answer an
 upgrade within 30 s (`upgradeTimeoutMs`) gets its channel closed and the visitor a 502.
 

@@ -788,6 +788,42 @@ describe("a preview's channels", () => {
     app.close();
   }, 30_000);
 
+  it("are rationed for share links' visitors before any is opened, so a flood of them leaves the owner's requests alone", async () => {
+    const linkCookie = async (envId: string, port: number) => {
+      await expose(envId, port, "link");
+      const url = (await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/${port}/links`, {})).body.url;
+      return `hangar_link=${new URL(url).searchParams.get("hangar_link")}`;
+    };
+    const app = await streamingApp();
+    const envId = await environment();
+    const streaming = await linkCookie(envId, app.port);
+    const held = await Promise.all(Array.from({ length: 16 }, () => open(previewUrl(envId, app.port, "/events"), { cookie: streaming })));
+    expect(held.every((each) => each.status === 200)).toBe(true);
+    // The gateway refuses the next before it asks the environment for a channel.
+    const opened = app.pending.length;
+    const more = await at(previewUrl(envId, app.port, "/events"), { headers: { cookie: streaming } });
+    expect(more.status).toBe(429);
+    expect(more.text).toContain("through this gateway");
+    expect(app.pending.length).toBe(opened);
+    for (const each of held) each.abort();
+    app.close();
+
+    // Hundreds of visitors at once against a quick app: every one of the owner's requests gets through.
+    const cookie = await linkCookie(envId, appPort);
+    const token = await previewToken(envId, appPort);
+    let flooding = true;
+    const flood = async () => {
+      while (flooding) await at(previewUrl(envId, appPort, "/flood"), { headers: { cookie } }).catch(() => undefined);
+    };
+    const visitors = Array.from({ length: 300 }, flood);
+    await Bun.sleep(300);
+    const owner: number[] = [];
+    for (let i = 0; i < 40; i++) owner.push((await at(previewUrl(envId, appPort, "/owner"), { headers: { "x-hangar-token": token } })).status);
+    flooding = false;
+    await Promise.all(visitors);
+    expect(owner.filter((status) => status !== 200)).toEqual([]);
+  }, 60_000);
+
   it("are closed when the visitor gives up on an upgrade the app has not answered, and such an upgrade times out", async () => {
     // An app that takes upgrades and never answers them.
     const held: import("node:net").Socket[] = [];

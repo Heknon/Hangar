@@ -51,6 +51,11 @@ export interface GatewayOptions {
   previewTunnelMaxMs?: number;
   /** How long a runtime or a preview's app has to answer a WebSocket upgrade before the gateway gives up. Default 30 s. */
   upgradeTimeoutMs?: number;
+  /**
+   * Requests and WebSockets share links' visitors may have open through this gateway to one environment, all links
+   * together, before it refuses more without asking the environment (whose own pools they would crowd). Default 16.
+   */
+  linkChannels?: number;
 }
 
 interface Route {
@@ -331,6 +336,26 @@ export function createGateway(options: GatewayOptions): Gateway {
   const linkCheckMs = options.linkCheckMs ?? 30_000;
   const previewTunnelMaxMs = options.previewTunnelMaxMs ?? 12 * 3600_000;
   const upgradeTimeoutMs = options.upgradeTimeoutMs ?? 30_000;
+  const linkChannels = options.linkChannels ?? 16;
+  const linkChannelsHeld = new Map<string, number>();
+  /**
+   * A share link visitor's place among the environment's link channels through this gateway, taken before a channel
+   * is opened: what gives it back (once, whenever called), or the refusal. Anyone else needs none.
+   */
+  const linkPlace = (route: Route, verified: Verified): (() => void) | HangarError => {
+    if (!verified.link) return () => {};
+    const held = linkChannelsHeld.get(route.envId) ?? 0;
+    if (held >= linkChannels) return new HangarError("quota_exceeded", `share links' visitors already have ${linkChannels} requests open to this environment through this gateway; try again in a moment`);
+    linkChannelsHeld.set(route.envId, held + 1);
+    let given = false;
+    return () => {
+      if (given) return;
+      given = true;
+      const left = (linkChannelsHeld.get(route.envId) ?? 1) - 1;
+      if (left > 0) linkChannelsHeld.set(route.envId, left);
+      else linkChannelsHeld.delete(route.envId);
+    };
+  };
   const redeemLink = linkRedeemer({ brokerUrl, gatewaySecret: options.gatewaySecret, fetch: fetchImpl, ...(options.linkCheckMs !== undefined ? { checkMs: options.linkCheckMs } : {}) });
   /**
    * Keeps a preview's open connection honest: `cut` once it has lived previewTunnelMaxMs, and for a share link's
@@ -598,6 +623,13 @@ export function createGateway(options: GatewayOptions): Gateway {
       errorResponse(req, res, forbidden);
       return;
     }
+    const place = linkPlace(route, verified);
+    if (place instanceof HangarError) {
+      refused(call, route, place);
+      errorResponse(req, res, place);
+      return;
+    }
+    res.once("close", place);
     active.add(route.envId);
     const { target, connection, channel } = upstreamFor(route, verified);
     const preview = route.preview !== undefined;
@@ -693,11 +725,16 @@ export function createGateway(options: GatewayOptions): Gateway {
     if (gone) return ((call.outcome = "client-closed"), settled());
     const forbidden = crossOrigin(req, verified, true);
     if (forbidden) return ((call.outcome = forbidden.code), socketError(req, socket, forbidden), settled());
+    const place = linkPlace(route, verified);
+    if (place instanceof HangarError) return (refused(call, route, place), socketError(req, socket, place), settled());
+    // Given back when the attempt ends without a tunnel, and with the tunnel otherwise.
+    socket.once("close", place);
     active.add(route.envId);
     const { target, connection, channel } = upstreamFor(route, verified);
     const preview = route.preview !== undefined;
     const upstreamReq = request(target, connection, { method: req.method, headers: upstreamHeaders(req, verified, target, true) });
     abandon = () => {
+      place();
       clearTimeout(waiting);
       upstreamReq.destroy();
       channel()?.destroy();
@@ -721,6 +758,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       let unwatch = () => {};
       const close = () => {
         unwatch();
+        place();
         socket.destroy();
         upstreamSocket.destroy();
       };
@@ -742,6 +780,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     });
     upstreamReq.on("response", (upstreamRes) => {
       clearTimeout(waiting);
+      upstreamRes.once("close", place);
       socket.write(rawDownstream(`HTTP/1.1 ${upstreamRes.statusCode} ${upstreamRes.statusMessage ?? ""}`, upstreamRes.rawHeaders, preview));
       upstreamRes.pipe(socket);
       span.setAttribute("http.response.status_code", upstreamRes.statusCode ?? 502);
@@ -750,6 +789,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     });
     upstreamReq.on("error", (error) => {
       clearTimeout(waiting);
+      place();
       if (gone) return settled();
       const failure = preview ? channelFailure(error, channel()) : new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
       refused(call, route, failure);

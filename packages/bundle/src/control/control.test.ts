@@ -571,6 +571,26 @@ describe("tcp", () => {
     for (const seen of [...held, owner]) seen.connection.close();
     await until("all closed", () => server.sessions().tcp === 0);
   }, 20_000);
+
+  it("keeps share links' visitors to half of the connections still opening, so the people who may connect always get one", async () => {
+    const asLink = (id: string) => token({ runtime: `p${echoPort}`, control: "port" }, `link:${id}`);
+    /** A connection that says nothing yet (one of the pending ones), or how it was refused. */
+    const silent = (assertion: string) =>
+      new Promise<{ socket: WebSocket; opened: boolean }>((resolve) => {
+        const socket = new WebSocket(url, { headers: { "x-hangar-assertion": assertion } } as unknown as string[]);
+        socket.onopen = () => resolve({ socket, opened: true });
+        socket.onerror = () => resolve({ socket, opened: false });
+      });
+    const links = [];
+    for (let i = 0; i < 16; i++) links.push(await silent(await asLink(`flood${i % 3}`)));
+    expect(links.every((link) => link.opened)).toBe(true);
+    expect((await silent(await asLink("one-more"))).opened).toBe(false);
+    // Another half stays for everyone else.
+    const others = [];
+    for (let i = 0; i < 16; i++) others.push(await silent(await token()));
+    expect(others.every((other) => other.opened)).toBe(true);
+    for (const each of [...links, ...others]) each.socket.close();
+  }, 20_000);
 });
 
 describe("context", () => {
