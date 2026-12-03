@@ -153,6 +153,8 @@ export const CostEnvironmentLine = CostLine.extend({
   state: z.string(),
   hourly: z.number().nonnegative(),
   pricingSource: PricingSource.optional(),
+  /** Its prices' own label: `sample prices as of 2026-11-01`, a rate card's name. */
+  label: z.string().optional(),
   /** The currency its amounts are in: the report's, except in `otherCurrencies`. */
   currency: Currency.optional(),
 });

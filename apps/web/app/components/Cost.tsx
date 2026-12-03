@@ -37,7 +37,22 @@ export function EstimateText({ estimate }: { estimate: Estimate }) {
 export function CostSection({ env }: { env: Environment }) {
   const [open, setOpen] = useState(false);
   const cost = env.cost;
-  if (!cost) return null;
+  if (!cost) {
+    if (env.state === "deleted") return null;
+    // Said, rather than left out or shown as $0.00.
+    return (
+      <section className="stack-sm">
+        <h3 className="section-title">Cost</h3>
+        <dl className="facts">
+          <dt>Now</dt>
+          <dd>
+            <span>Not priced</span>
+            <span className="muted">its provider does not price environments, and no rate card covers it</span>
+          </dd>
+        </dl>
+      </section>
+    );
+  }
   const c = cost.currency;
   return (
     <section className="stack-sm">
@@ -50,7 +65,7 @@ export function CostSection({ env }: { env: Environment }) {
         </dd>
         <dt>So far</dt>
         <dd>
-          <span className="num">{money(cost.soFar, c)}</span>
+          <span className="num">{money(cost.soFar, c)}</span> <span className="muted">estimate</span>
           <span className="muted">{cost.month.toFixed(2) === cost.soFar.toFixed(2) ? "all of it this month" : `${money(cost.month, c)} of it this month`}</span>
         </dd>
       </dl>

@@ -1,5 +1,5 @@
-import { useId, useState, type FormEvent } from "react";
-import type { BudgetKind, BudgetStatus, CostLine, CostReport } from "@hangar/protocol";
+import { Fragment, useId, useState, type FormEvent } from "react";
+import { CostMonth, type BudgetKind, type BudgetStatus, type CostLine, type CostReport } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { money, monthName, recentMonths } from "../lib/format.ts";
 import { useResource } from "../lib/hooks.ts";
@@ -8,6 +8,9 @@ import { loadSession } from "../lib/session.ts";
 import { BudgetCallout, rateText, sourceText } from "../components/Cost.tsx";
 import { capitalize } from "../lib/pauseWords.ts";
 import { Button, Checkbox, Empty, ErrorState, Field, Loading, PageHeader, Segmented, Select, StateBadge, TextInput, useToast } from "../components/ui.tsx";
+
+/** The most a budget can be: the API's limit. */
+const MAX_BUDGET = 1e9;
 import type { State } from "@hangar/protocol";
 
 type GroupBy = "environment" | "provider" | "template" | "person";
@@ -20,8 +23,10 @@ export function CostsPage() {
   const { query } = useLocation();
   const month = query.get("month") ?? undefined;
   const org = query.get("org") ?? undefined;
+  // A month in the address that is not one (an edited link): said, rather than the API's refusal.
+  const badMonth = month !== undefined && !CostMonth.safeParse(month).success;
   const orgs = useResource(() => api.orgs.list(), []);
-  const report = useResource(() => api.costs.report({ month, org }), [month, org]);
+  const report = useResource(() => (badMonth ? new Promise<CostReport>(() => {}) : api.costs.report({ month, org })), [month, org, badMonth]);
   const adminOf = (orgs.data ?? []).filter((o) => o.role !== "member");
   const months = recentMonths();
 
@@ -51,7 +56,9 @@ export function CostsPage() {
           ))}
         </Select>
       </div>
-      {report.error !== undefined && !report.data ? (
+      {badMonth ? (
+        <BadMonth month={month} />
+      ) : report.error !== undefined && !report.data ? (
         <ErrorState error={report.error} onRetry={report.reload} />
       ) : !report.data ? (
         <Loading label="Loading costs" />
@@ -59,6 +66,15 @@ export function CostsPage() {
         <Report report={report.data} current={!month || month === months[0]} org={org} onBudget={report.reload} />
       )}
     </div>
+  );
+}
+
+/** The address names a month that is not one. */
+export function BadMonth({ month }: { month: string }) {
+  return (
+    <Empty title={`${month} is not a month`} action={<Button onClick={() => setQuery({ month: undefined })}>Show this month</Button>}>
+      <p>Months look like 2026-11. Pick one above, or go back to this one.</p>
+    </Empty>
   );
 }
 
@@ -79,14 +95,14 @@ export function Report({ report, current, org, onBudget }: { report: CostReport;
         <dt>{current ? "So far" : "Total"}</dt>
         <dd>
           <span className="num cost-amount">{money(report.accrued, c)}</span>
-          <span className="muted">{current ? `in ${monthName(report.month)}` : monthName(report.month)}</span>
+          <span className="muted">{current ? `estimate, in ${monthName(report.month)}` : `estimate, ${monthName(report.month)}`}</span>
         </dd>
         {current && (
           <>
             <dt>Forecast</dt>
             <dd>
               <span className="num cost-amount">{money(report.forecast, c)}</span>
-              <span className="muted">by the end of the month, if what runs now keeps running</span>
+              <span className="muted">estimate, by the end of the month, if what runs now keeps running</span>
             </dd>
           </>
         )}
@@ -97,7 +113,7 @@ export function Report({ report, current, org, onBudget }: { report: CostReport;
               <span className="num">{money(report.billed.amount, c)}</span>
               <span className="muted">
                 through {report.billed.through}
-                {report.billed.forecast !== undefined && current ? `, ${money(report.billed.forecast, c)} forecast` : ""} ({report.billed.sources.join(", ")})
+                {report.billed.forecast !== undefined && current ? `, ${money(report.billed.forecast, c)} by the end of the month at your rates` : ""} ({report.billed.sources.join(", ")})
               </span>
             </dd>
           </>
@@ -105,12 +121,22 @@ export function Report({ report, current, org, onBudget }: { report: CostReport;
         {report.byEnvironment.length > 0 && (
           <>
             <dt>Prices</dt>
-            <dd>{report.sources.length ? capitalize(report.sources.map((s) => sourceText(s)).join("; ")) : <span className="muted">None of these environments is priced</span>}</dd>
+            <dd>{priceNames(report) ? capitalize(priceNames(report)!) : <span className="muted">None of these environments is priced</span>}</dd>
           </>
         )}
+        {report.otherCurrencies?.map((other) => (
+          <Fragment key={other.currency}>
+            <dt>In {other.currency}</dt>
+            <dd>
+              <span className="num">{money(other.accrued, other.currency)}</span>
+              <span className="muted">more, not added in: priced before the deployment changed currency</span>
+            </dd>
+          </Fragment>
+        ))}
       </dl>
 
-      <BudgetSection report={report} org={org} onChange={onBudget} />
+      {/* A budget is this month's: a past month shows none, rather than this month's standing. */}
+      {current && <BudgetSection report={report} org={org} onChange={onBudget} />}
 
       <section className="stack-sm">
         <div className="section-head">
@@ -144,6 +170,12 @@ export function Report({ report, current, org, onBudget }: { report: CostReport;
       </section>
     </>
   );
+}
+
+/** The prices used, by their own labels ("sample prices as of 2026-11-01"), else by source. */
+function priceNames(report: CostReport): string | undefined {
+  const names = [...new Set(report.byEnvironment.filter((line) => line.pricingSource).map((line) => line.label ?? sourceText(line.pricingSource!)))];
+  return names.length ? names.join("; ") : undefined;
 }
 
 function EnvironmentTable({ report, billed, current }: { report: CostReport; billed: boolean; current: boolean }) {
@@ -290,7 +322,7 @@ export function BudgetMeter({ budget }: { budget: BudgetStatus }) {
     <div className="budget">
       <div className="budget-line">
         <span>
-          <span className="num">{money(budget.spent, c)}</span> of <span className="num">{money(budget.amount, c)}</span>
+          <span className="num">{money(budget.spent, c)}</span> of <span className="num">{money(budget.amount, c)}</span> (estimate)
         </span>
         <span className={`state tone-${tone}`}>
           <span className="dot" aria-hidden="true" />
@@ -313,6 +345,27 @@ export function BudgetMeter({ budget }: { budget: BudgetStatus }) {
   );
 }
 
+/** What is wrong with a budget's fields, in words, before it is sent. */
+export function budgetProblems(amount: string, thresholds: string): { amount?: string; thresholds?: string } {
+  const parsedAmount = Number(amount);
+  const parsed = thresholds
+    .split(",")
+    .map((t) => t.trim().replace(/%$/, ""))
+    .filter(Boolean)
+    .map(Number);
+  return {
+    ...(amount && !(parsedAmount > 0) ? { amount: "A positive amount, like 50" } : parsedAmount > MAX_BUDGET ? { amount: "At most 1,000,000,000" } : {}),
+    ...(parsed.some((t) => !Number.isInteger(t) || t < 1 || t > 1000) ? { thresholds: "Whole percentages, like 50, 80, 100" } : parsed.length > 10 ? { thresholds: "At most 10 thresholds" } : {}),
+  };
+}
+
+/** The API's refusal of a budget, in the form's words rather than its validator's. */
+export function budgetErrorText(error: ApiError): string {
+  if (error.path === "amount") return "The amount must be a positive number, at most 1,000,000,000.";
+  if (error.path?.startsWith("thresholds")) return "Warn at takes up to 10 whole percentages from 1 to 1000.";
+  return error.message;
+}
+
 function BudgetForm({ scope, budget, onDone }: { scope: { kind: BudgetKind; subject: string }; budget: BudgetStatus | undefined; onDone: (changed: boolean) => void }) {
   const id = useId();
   const toast = useToast();
@@ -327,8 +380,9 @@ function BudgetForm({ scope, budget, onDone }: { scope: { kind: BudgetKind; subj
     .map((t) => t.trim().replace(/%$/, ""))
     .filter(Boolean)
     .map(Number);
-  const amountProblem = amount && !(parsedAmount > 0) ? "A positive amount, like 50" : undefined;
-  const thresholdProblem = parsedThresholds.some((t) => !Number.isInteger(t) || t < 1 || t > 1000) ? "Whole percentages, like 50, 80, 100" : undefined;
+  const problems = budgetProblems(amount, thresholds);
+  const amountProblem = problems.amount;
+  const thresholdProblem = problems.thresholds;
 
   const save = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -360,7 +414,7 @@ function BudgetForm({ scope, budget, onDone }: { scope: { kind: BudgetKind; subj
   return (
     <form className="stack-sm budget-form" onSubmit={save}>
       <div className="grid-2">
-        <Field label="Amount per month" htmlFor={`${id}-amount`} error={amountProblem ?? (error?.path === "amount" ? error.message : undefined)}>
+        <Field label="Amount per month" htmlFor={`${id}-amount`} error={amountProblem ?? (error?.path === "amount" ? budgetErrorText(error) : undefined)}>
           <TextInput id={`${id}-amount`} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="50" autoFocus invalid={!!amountProblem} />
         </Field>
         <Field label="Warn at" htmlFor={`${id}-thresholds`} hint="Percentages of the amount, each once a month" error={thresholdProblem}>
@@ -373,7 +427,7 @@ function BudgetForm({ scope, budget, onDone }: { scope: { kind: BudgetKind; subj
         checked={hardCap}
         onChange={setHardCap}
       />
-      {error && error.path !== "amount" && <p className="field-error">{error.message}</p>}
+      {error && error.path !== "amount" && <p className="field-error">{budgetErrorText(error)}</p>}
       <div className="form-actions">
         {budget && (
           <Button variant="ghost" busy={busy === "remove"} onClick={remove}>
@@ -381,7 +435,7 @@ function BudgetForm({ scope, budget, onDone }: { scope: { kind: BudgetKind; subj
           </Button>
         )}
         <Button onClick={() => onDone(false)}>Cancel</Button>
-        <Button type="submit" variant="primary" busy={busy === "save"} disabled={!(parsedAmount > 0) || !!thresholdProblem}>
+        <Button type="submit" variant="primary" busy={busy === "save"} disabled={!(parsedAmount > 0) || !!amountProblem || !!thresholdProblem}>
           Save budget
         </Button>
       </div>

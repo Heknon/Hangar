@@ -3,9 +3,11 @@ import { describe, expect, it, mock } from "bun:test";
 import type { BudgetStatus, CostReport, Estimate } from "@hangar/protocol";
 import { createClient } from "../lib/api.ts";
 import { money, recentMonths } from "../lib/format.ts";
-import { BudgetCallout, EstimateText, pressingBudget } from "../components/Cost.tsx";
+import { ApiError } from "../lib/api.ts";
+import { BudgetCallout, CostSection, EstimateText, pressingBudget } from "../components/Cost.tsx";
 import { billingText } from "../components/Pause.tsx";
-import { BudgetMeter, Report } from "./Costs.tsx";
+import { BadMonth, budgetErrorText, budgetProblems, BudgetMeter, Report } from "./Costs.tsx";
+import type { Environment } from "@hangar/protocol";
 
 const budget: BudgetStatus = {
   kind: "user",
@@ -131,5 +133,48 @@ describe("costs", () => {
     await client.budgets.put("org", "acme", { amount: 50, thresholds: [80], hardCap: true });
     expect(fetch).toHaveBeenCalledWith("/v1/budgets/org/acme", expect.objectContaining({ method: "PUT", body: JSON.stringify({ amount: 50, thresholds: [80], hardCap: true }) }));
     expect(recentMonths(Date.parse("2026-01-15T00:00:00Z"), 3)).toEqual(["2026-01", "2025-12", "2025-11"]);
+  });
+});
+
+describe("review round 1", () => {
+  it("shows no budget for a past month, rather than this month's (S7)", () => {
+    const past = render({ ...report, month: "2026-10", budget: undefined }, false);
+    expect(past).not.toContain("Monthly budget");
+    expect(past).not.toContain("Set a budget");
+    expect(render(report)).toContain("Monthly budget");
+  });
+
+  it("labels the estimated figures as estimates, and names the prices by their label (nits)", () => {
+    const html = render({ ...report, byEnvironment: report.byEnvironment.map((line, i) => (i ? line : { ...line, label: "sample prices as of 2026-11-01" })) });
+    expect(html).toMatch(/So far<\/dt><dd><span class="num cost-amount">\$41\.20<\/span><span class="muted">estimate, in December 2026/);
+    expect(html).toMatch(/Forecast<\/dt><dd><span class="num cost-amount">\$63\.50<\/span><span class="muted">estimate,/);
+    expect(html).toContain("Sample prices as of 2026-11-01");
+    expect(renderToStaticMarkup(<BudgetMeter budget={budget} />)).toMatch(/\$41\.20<\/span> of <span class="num">\$50\.00<\/span> \(estimate\)/);
+  });
+
+  it("says when the month in the address is not a month (nits)", () => {
+    const html = renderToStaticMarkup(<BadMonth month="garbage" />);
+    expect(html).toContain("garbage is not a month");
+    expect(html).toContain("Show this month");
+  });
+
+  it("checks a budget in words before saving, and says an API refusal in words too (nits)", () => {
+    expect(budgetProblems("5000000000", "50")).toMatchObject({ amount: "At most 1,000,000,000" });
+    expect(budgetProblems("-5", "50")).toMatchObject({ amount: "A positive amount, like 50" });
+    expect(budgetProblems("50", "1,2,3,4,5,6,7,8,9,10,11")).toMatchObject({ thresholds: "At most 10 thresholds" });
+    expect(budgetProblems("50", "")).toEqual({});
+    const raw = new ApiError("invalid_spec", "Too big: expected number to be <=1000000000", { status: 400, path: "amount" });
+    expect(budgetErrorText(raw)).toBe("The amount must be a positive number, at most 1,000,000,000.");
+  });
+
+  it("says Not priced in the drawer for an environment nothing prices (S9)", () => {
+    const env = { envId: "env-1", name: "lab", state: "ready" } as Environment;
+    const html = renderToStaticMarkup(<CostSection env={env} />);
+    expect(html).toContain("Not priced");
+    expect(html).toContain("its provider does not price environments");
+  });
+
+  it("says on the pause menu that archive is charged on the snapshot's real size (nits)", () => {
+    expect(billingText({ level: "archive", billing: "storage", costHourly: 0.0003 })).toBe("storage billed (about $0.0003/hr; charged on the snapshot's real size)");
   });
 });

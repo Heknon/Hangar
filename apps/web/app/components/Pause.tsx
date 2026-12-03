@@ -19,9 +19,14 @@ const BILLING: Record<PauseDescriptor["billing"], string> = {
 };
 
 export const survivesText = (level: Pick<PauseDescriptor, "survives">) => SURVIVES[level.survives];
-/** "storage billed", and with the broker's estimate "storage billed (about $0.0013/hr)". */
-export const billingText = (level: Pick<PauseDescriptor, "billing" | "costHourly">, currency?: string) =>
-  level.costHourly !== undefined && level.billing !== "none" ? `${BILLING[level.billing]} (about ${hourly(level.costHourly, currency)})` : BILLING[level.billing];
+/**
+ * "storage billed", and with the broker's estimate "storage billed (about $0.0013/hr)". Archive's estimate
+ * prices the whole disk; it is charged on the snapshot's real size, which is usually less, and it says so.
+ */
+export const billingText = (level: Pick<PauseDescriptor, "billing" | "costHourly"> & { level?: string }, currency?: string) =>
+  level.costHourly !== undefined && level.billing !== "none"
+    ? `${BILLING[level.billing]} (about ${hourly(level.costHourly, currency)}${level.level === "archive" ? "; charged on the snapshot's real size" : ""})`
+    : BILLING[level.billing];
 
 /** "about 20 s", "about 2 min". */
 export function resumeText(level: Pick<PauseDescriptor, "resumeSeconds">): string {

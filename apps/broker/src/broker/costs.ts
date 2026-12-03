@@ -339,8 +339,8 @@ export class Costs {
     const params: unknown[] = [owner, `${month}-01`];
     const from = "($2::date::timestamp at time zone 'UTC')";
     const to = `least(now(), (($2::date + interval '1 month')::timestamp at time zone 'UTC'))`;
-    const { rows } = await this.#db.query<{ env_id: string; provider: string; template: string | null; created_by: string; name: string | null; state: string | null; accrued: number; hourly: number; source: string; currency: string; current: boolean }>(
-      `select l.env_id, max(l.provider) as provider, max(l.template) as template, max(l.created_by) as created_by, max(e.name) as name, max(e.state) as state,
+    const { rows } = await this.#db.query<{ env_id: string; provider: string; template: string | null; created_by: string; name: string | null; state: string | null; label: string | null; accrued: number; hourly: number; source: string; currency: string; current: boolean }>(
+      `select l.env_id, max(l.provider) as provider, max(l.template) as template, max(l.created_by) as created_by, max(e.name) as name, max(e.state) as state, max(e.cost->>'label') as label,
          sum(${HOURS(from, to)} * ${RATE}) as accrued, sum(case when l.ended_at is null then ${RATE} else 0 end) as hourly,
          max(l.source) as source, max(l.currency) as currency, bool_or(now() < (($2::date + interval '1 month')::timestamp at time zone 'UTC')) as current
        from cost_ledger l left join environments e on e.env_id = l.env_id
@@ -384,6 +384,7 @@ export class Costs {
           forecast: round(accrued + hourly * leftHours),
           ...(amount !== undefined ? { billed: round(amount, 4) } : {}),
           pricingSource: row.source as PricingSource,
+          ...(row.label ? { label: row.label } : {}),
           currency: row.currency,
         };
       })

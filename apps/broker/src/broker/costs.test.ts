@@ -172,6 +172,7 @@ describe("cost", () => {
     expect(report.byEnvironment[0]!.accrued).toBeCloseTo(10 * RUNNING, 3);
     expect(report.byProvider).toEqual([{ key: "local", accrued: report.accrued, forecast: report.forecast }]);
     expect(report.byTemplate[0]!.key).toBe("default");
+    expect(report.byEnvironment[0]).toMatchObject({ label: BUNDLED_LABEL, currency: "USD" });
     expect(report.forecast).toBeGreaterThan(report.accrued);
     // A past month holds nothing, and forecasts nothing more.
     const past = (await t.as("alice")<CostReport>("GET", "/v1/costs?month=2020-01")).body;
