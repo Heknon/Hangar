@@ -985,7 +985,11 @@ the ID token's email is verified and belongs to exactly one user.
   so the link never hands over that account; one made for an existing account is the admin's reset of it.
 - *LDAP* binds as the service account, searches for exactly one entry with the username escaped as an
   RFC 4515 filter value, binds as that entry,
-  then checks groups.
+  then checks groups. Its email addresses count as verified (the operator runs the directory), and a
+  verified email is what links a new sign-in to an existing account (an OIDC provider's `linkByEmail`). A
+  directory that lets people edit their own `mail` attribute breaks that assumption: anyone could type
+  another person's address there and be linked to their account. Such a directory sets the provider's
+  `emailVerified: false`, and its addresses then link nothing (each sign-in updates the user's flag).
 
 Every failed password sign-in returns the same error after the same minimum delay. Tries are counted
 in Postgres (`login_failures`, keys hashed) per username and client address, and per username alone with a

@@ -167,6 +167,23 @@ describe("static tokens", () => {
   });
 });
 
+describe("a directory's email addresses", () => {
+  const ldap = (extra: Record<string, unknown> = {}) => ({
+    config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "ldap", id: "ldap", url: "ldap://directory.test", bindDN: "cn=hangar", bindPassword: "x", userSearchBase: "dc=test", ...extra }] } },
+  });
+  const verified = async (t: Awaited<ReturnType<typeof setup>>) => (await t.broker.store.db.query<{ email_verified: boolean }>("select email_verified from users where id = 'carol'")).rows[0]?.email_verified;
+
+  it("count as verified by default, and not when ldap.emailVerified is false (round 2, L3)", async () => {
+    const trusted = await setup(ldap());
+    expect((await trusted.anon("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" })).status).toBe(200);
+    expect(await verified(trusted)).toBe(true);
+    // A directory where people edit their own mail attribute: an address there proves nothing.
+    const editable = await setup(ldap({ emailVerified: false }));
+    expect((await editable.anon("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" })).status).toBe(200);
+    expect(await verified(editable)).toBe(false);
+  });
+});
+
 describe("personal API tokens", () => {
   it("creates, uses, lists and deletes tokens; the value is returned once", async () => {
     const t = await setup();

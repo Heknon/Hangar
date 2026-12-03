@@ -136,6 +136,8 @@ interface SignInProvider {
   id: string;
   kind: "ldap" | "oidc" | "password";
   label: string;
+  /** A directory's: whether its email addresses count as verified (`emailVerified`, default true). */
+  emailVerified?: boolean;
   password?: PasswordBackend;
   oidc?: OidcProvider;
 }
@@ -236,7 +238,7 @@ export class Accounts {
     const env = options.env ?? process.env;
     const { auth } = options.config;
     this.#providers = auth.providers.map((p): SignInProvider => {
-      if (p.kind === "ldap") return { id: p.id, kind: "ldap", label: p.label ?? "Directory (LDAP)", password: ldapBackend(p, env) };
+      if (p.kind === "ldap") return { id: p.id, kind: "ldap", label: p.label ?? "Directory (LDAP)", password: ldapBackend(p, env), emailVerified: p.emailVerified };
       if (p.kind === "password") return { id: p.id, kind: "password", label: p.label ?? "Hangar account", password: localPasswordBackend(options.store) };
       return { id: p.id, kind: "oidc", label: p.label ?? p.id, oidc: new OidcProvider(p, { ...(options.fetch ? { fetch: options.fetch } : {}), env, now: options.now }) };
     });
@@ -292,9 +294,15 @@ export class Accounts {
     return identity.source !== "oidc" && this.#adminIds.has(userId);
   }
 
-  /** An identity provider vouches for an email by `email_verified`; for a directory or a local account, the operator does. */
+  /**
+   * An identity provider vouches for an email by `email_verified`; for a local account, the operator (an invite
+   * names it); for a directory, the operator too unless its `emailVerified` is false (people edit their own mail).
+   */
   #emailVerified(identity: VerifiedIdentity): boolean {
-    return identity.source === "ldap" || identity.source === "password" ? !!identity.email : identity.emailVerified && !!identity.email;
+    if (!identity.email) return false;
+    if (identity.source === "password") return true;
+    if (identity.source === "ldap") return this.#providers.find((p) => p.id === identity.providerId)?.emailVerified ?? true;
+    return identity.emailVerified;
   }
 
   /** Whether `candidate` cannot be a new user's id for `identity`. */

@@ -80,6 +80,12 @@ const LdapFields = z.strictObject({
     .default({ rejectUnauthorized: true }),
   startTLS: z.boolean().default(false),
   timeoutSeconds: z.number().positive().default(10),
+  /**
+   * Whether the directory's email addresses are verified: true by default, since the operator runs the directory.
+   * Set false where people may edit their own mail attribute (self-service), since an address they typed proves
+   * nothing: a verified email links a new sign-in to an account (an OIDC provider's `linkByEmail`).
+   */
+  emailVerified: z.boolean().default(true),
 });
 const needsBindPassword = (l: { bindPassword?: string | undefined; bindPasswordEnv?: string | undefined }) => l.bindPassword !== undefined || l.bindPasswordEnv !== undefined;
 export const LdapConfig = LdapFields.refine(needsBindPassword, "ldap needs bindPassword or bindPasswordEnv");
