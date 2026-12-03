@@ -17,6 +17,7 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | `packages/protocol` | Zod schemas for every wire message. No runtime logic beyond `HangarError`. |
 | `packages/core` | JSONC parsing, the four-layer resolver, `specHash`, policy checks, secret resolution, and the control runtime's framing and client. |
 | `packages/provider-kit` | CLI and HTTP transports, provider clients, the conformance suite. |
+| `packages/pricing` | Price sheets (the bundled one and the live interface), estimates for a spec and its pause levels, and the ledger's arithmetic. See [Cost](#cost). |
 | `packages/telemetry` | The one logger, the scrubber that decides what leaves (secrets and personal data), tracing, metrics, and the leak-test fixtures. See [Observability](#observability). |
 | `packages/bundle` | What runs inside an environment: init (`hangar environment boot`), bootstrap, the materializer, the control runtime (`hangar environment control`), `hangar package` and `hangar zone`, runtime manifests, and the bundle build (which compiles the slim CLI into the bundle's one program). |
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
@@ -1515,6 +1516,70 @@ A bare template name means the caller's own template, then a shared one of that 
 means the caller's own or a public one. User templates reach the resolver as `author/name`, so they
 never collide with names the operator keys warm pools on. Environments store the resolved spec, so
 editing, unpublishing or deleting a template never changes existing environments.
+
+## Cost
+
+What an environment costs is always an estimate, worked out by the broker from prices and the time it
+spent in each state, and every client labels it one with its source. `packages/pricing` holds the
+arithmetic; `apps/broker/src/broker/costs.ts` holds the rest.
+
+**Estimates.** `estimate` is an optional provider verb: for a resolved spec and the pause levels the
+provider offers, it returns compute per hour, disk per GB-month, snapshot storage per GB-month where the
+provider keeps snapshots, the size it priced (the spec's, or `policy.cost.defaultSize`, said so), and a
+`LevelCost` per pause level. A provider advertises it with `capabilities.estimate.sources` (`live`,
+`bundled`); a provider without it can still be priced by a rate card. Conformance runs the verb when it is
+advertised. The memory provider prices from the bundled sheet when given `pricing` (dev-real, the leak
+fixture), so the console and the tests have numbers without a cloud.
+
+**Sources, in `policy.cost.sources` order** (default `live`, `bundled`, `ratecard`); the first that prices
+the spec wins, and a source that fails is logged by kind and the next one tried:
+
+- `live`: the provider's pricing API through `LivePricing` (`httpLivePricing` takes a URL; tests use a
+  fake). Answers are cached a day in `price_cache`, keyed by provider and spec hash.
+- `bundled`: `packages/pricing/src/bundled.ts`, AWS list prices for a few regions labelled "sample prices
+  as of 2026-11-01". It needs no network, so the offline suite and air-gapped installs show it.
+- `ratecard`: `policy.cost.ratecards`, matched to a provider by glob, for Kubernetes, SSH or Docker
+  chargeback.
+
+The broker prices at create (and on a spec check, per provider), adds the `archive` level when snapshots
+are on (snapshot storage times the disk), and stores the result on the environment (`environments.cost`).
+A `cost-refresh` job re-prices environments in batches so live prices reach running ones.
+
+**The ledger.** `cost_ledger` has one row per state interval: state, pause level, started and ended,
+compute rate, storage rate, disk GB, source. A Postgres trigger on `environments` keeps it, so every path
+that changes a state (API, reaper, recovery, another broker) writes it the same way. The rate follows the
+state: active states bill compute and disk; a pause bills its level's `LevelCost`; archived bills snapshot
+storage; failed bills the disk; deleted closes the open row. A change within a second of the open row
+updates that row rather than leaving a zero-length interval. `so far` and `this month` are sums over the
+ledger at the minute they are read (`EnvironmentCost.asOf`), so the number an environment shows is the sum
+of its intervals (`GET /v1/environments/{id}/cost`). Rows are pruned after the owner's `costLedgerDays`.
+
+**Reports and who sees them.** `GET /v1/costs` is a month (UTC) by environment, provider, template and, for
+an org, person, with the forecast (accrued plus today's hourly rates to the month's end). Your own by
+default; an org's to its admins (`?org=`, not found to non-members, forbidden to members); someone else's
+to operator admins (`?owner=`). A scoped token sees only the environments its limits cover. Each route is
+in `API_ROUTES` with its scope (`envs:read`; budgets' PUT and DELETE need `admin`).
+
+**Budgets.** Per user, org or template, per calendar month, in the policy's currency, with thresholds and an
+optional hard cap. Yours you set; an org's its admins; a template's or another person's an operator
+admin. The `budgets` job (every `cost.budgetSeconds`) records each threshold once a month
+(`budget_alerts`), logs it with its kind and level only, counts it, and hands it to the
+`BudgetNotifier` (webhook delivery when it exists). A reached hard cap refuses creates and resumes in its
+scope with `quota_exceeded`, naming the amounts and the next step; running environments keep running
+unless `policy.cost.budgets.pauseAtCap`.
+
+**Billed cost.** `BilledSource` reads what a cloud charged: `costExplorer` calls AWS Cost Explorer's
+`GetCostAndUsage` (daily, grouped by the `hangar-env` tag, filtered to `hangar-managed`, every page) and
+`GetCostForecast`, signed with SigV4 (`ce`) and sent through the outbound guard. Errors carry the status and
+AWS's error type, never its message. The `cost-sync` job stores days in `billed_costs` and the forecast in
+`billed_forecasts`; reports and the ledger view show billed next to the estimate. Configure it under
+`cost.billed` in broker.yaml; it is tested against a fake.
+
+**Telemetry.** An amount tied to a person is personal data: amounts are registered with the scrubber
+(`personalAmounts`) before anything can log them, and whose budget it is is registered too. Log lines,
+spans and metrics carry the source, the budget's kind and the threshold's level, never an amount or a
+subject. The leak test covers estimates (and a price list that fails echoing the spec), the cost routes,
+budgets, a reached cap and an alert whose delivery fails echoing the alert.
 
 ## Observability
 

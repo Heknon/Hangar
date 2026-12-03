@@ -163,9 +163,9 @@ environment are listed only there.
 
 | Command | Does |
 | --- | --- |
-| `hangar cost [<env>] [--month 2026-11]` | accrued and forecast, by environment and provider |
+| `hangar cost [<env>] [--month 2026-11] [--org <slug>]` | accrued and forecast, by environment and provider; with `<env>`, its ledger |
 | `hangar storage` | snapshot storage per environment, largest first, against your quota (section 6) |
-| `hangar budget list` / `hangar budget set <scope> <amount>` | section 10 |
+| `hangar budget list` / `hangar budget set <scope> <amount>` / `hangar budget remove <scope>` | section 10; scope is `user`, `user:<id>`, `org:<slug>` or `template:<name>` |
 
 **Account**
 
@@ -1276,8 +1276,8 @@ Found in review, not blocking, each owned by the phase named:
   `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
   `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
-- CLI (from 2c), not built yet, each with its phase: the hourly rate in `new` and `pause` (7); `provider add`
-  (6a); `move` (4b), `network`, `cost`, `storage`, `budget`, `webhook`, `identity token`. (`fork`,
+- CLI (from 2c), not built yet, each with its phase: `provider add` (6a); `move` (4b), `network`, `storage`,
+  `webhook`, `identity token`. (The hourly rate in `new` and `pause`, `cost` and `budget` came with phase 7.) (`fork`,
   `snapshot save|restore|delete` and `delete --keep-snapshots` came with phase 3.) `hangar init` asks only for
   the image and the user.
   `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console
@@ -1304,9 +1304,24 @@ Found in review, not blocking, each owned by the phase named:
   templates and providers, org policy and budgets (section 17's list) wait for their phases; per-owner
   KMS data keys (section 11) are not built, self-hosted keeps the single key; on user clusters the
   kubernetes provider's network policy admits one gateway selector for all of them
-  (`userProviders.gateway`), not one per registered gateway, so a registered gateway's pods must match it; the cost ledger has a retention
-  setting but no ledger yet (phase 7). Port exposure and preview share links (phase 2e) are gated by
+  (`userProviders.gateway`), not one per registered gateway, so a registered gateway's pods must match it. The cost ledger
+  and its retention came with phase 7 (org budgets too). Port exposure and preview share links (phase 2e) are gated by
   sharing roles once 2e is merged.
+- Phase 7, not built:
+  - Budget alerts reach a `BudgetNotifier` and the console's banner; delivering them as `budget.warning` and
+    `budget.exceeded` webhooks waits for webhooks (phase 5). Until then a deployment without a notifier
+    has the banner, the log line and the metric.
+  - Section 10's Costs page lists zones as a breakdown; zones are not priced, so the page has none. The
+    Template Builder shows no live estimate (New environment does).
+  - Billed cost is AWS only (Cost Explorer, tested against a fake); Azure's Cost Management query and GCP's
+    billing export come with their providers. The tags must be activated as cost allocation tags in the
+    AWS billing console, or every group comes back untagged.
+  - The bundled sheet covers AWS in four regions; other clouds' sheets come with their providers (6b's
+    live pricing replaces it for AWS). A rate card prices everything else.
+  - Budgets and costs are not gated by plan; entitlements are phase 8's.
+  - A team budget (section 10 says "user, team or template") is an org budget: there are no teams.
+  - The console's Costs page shows your own and your orgs' months; another person's (operator admins) is
+    the CLI's `--owner` and the API's `?owner=` only.
 - From the wave 5 reviews (2e, 3, 4), not blocking:
   - The docker provider and testkit removed containers with `docker rm -f` and no `-v`, which left
     anonymous volumes behind (testkit fixed in fbeec71). Check the docker provider does the same.
