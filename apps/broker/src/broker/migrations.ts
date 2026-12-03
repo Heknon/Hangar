@@ -460,6 +460,12 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 31: a deleted org stays as a tombstone (its slug taken, its members gone) while anything is kept under
   // org:<slug> (deleted environments, snapshots, audit entries), so nobody else becomes their owner.
   [`alter table orgs add column deleted_at timestamptz`],
+  // 32: who lost access to which environment, and when, for gateways to cut their tunnels and refuse the tokens
+  // they hold: `connect` (its runtimes) or `all` (its previews too). Kept a day; gateways ask for the last minutes.
+  [
+    `create table revocations (id bigserial primary key, env_id text not null, user_id text not null, scope text not null, at timestamptz not null default now())`,
+    `create index revocations_at on revocations (at)`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

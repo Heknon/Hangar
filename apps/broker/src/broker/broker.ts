@@ -94,8 +94,8 @@ import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
-import { ACTIVE_STATES, settled, Store, type EnvRow, type Offboarding, type PauseRecord, type RecoveryRecord, type ShareRow } from "./store.ts";
-import { highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
+import { ACTIVE_STATES, settled, Store, type EnvRow, type Offboarding, type PauseRecord, type RecoveryRecord, type Revocation, type ShareRow } from "./store.ts";
+import { allows, highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
 import { forRole } from "./viewer-spec.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
 import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
@@ -427,7 +427,7 @@ export class Broker {
     this.providers = new Providers({ ...common, onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }), shared: options.providers ?? providerClients(config.providers), attachGateway: (user, id) => this.gateways.attachable(user, id), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
-    this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), onJoin: (slug, member) => this.#onboard(slug, member), reserved: (id) => this.accounts.reserved(id) });
+    this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), onJoin: (slug, member) => this.#onboard(slug, member), onChange: (slug, users) => this.#orgChanging(slug, users), reserved: (id) => this.accounts.reserved(id) });
     this.telemetryKey = options.telemetryKey;
     this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, logger: this.logger, allowPrivate: config.gateways.allowPrivate });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
@@ -2015,6 +2015,8 @@ export class Broker {
         if (current?.role === "admin") throw new HangarError("forbidden", `${request.with} is an admin of ${ref}; only its owner can change that`);
       }
       await this.store.putShare({ envId: row.envId, kind: target.kind, subject: target.subject, role: request.role, grantedBy: user.id });
+      // Made a viewer: their tunnels to its runtimes are cut.
+      await this.#revokeLost([row.envId], await this.#people(target));
       const items = (await this.store.listShares(row.envId)).map(shareView);
       const who = target.kind === "org" ? `Every member of ${target.subject}` : request.with;
       return { items, notes: [shareNote(who, request.role, `${orgSlugOf(row.owner) ?? row.owner}/${row.name}`, row.spec.remoteUser)] };
@@ -2034,8 +2036,51 @@ export class Broker {
         if (role !== "owner" && current.role === "admin") throw new HangarError("forbidden", `${subject} is an admin of ${ref}; only its owner can remove that`);
       }
       await this.store.deleteShare(row.envId, target.kind, target.subject);
+      await this.#revokeLost([row.envId], await this.#people(target));
       return { items: (await this.store.listShares(row.envId)).map(shareView), notes: [] };
     });
+  }
+
+  /** Who a share is with: the user, or the org's members. */
+  async #people(target: { kind: "user" | "org"; subject: string }): Promise<string[]> {
+    if (target.kind === "user") return [target.subject];
+    const org = await this.store.orgBySlug(target.subject);
+    return org ? (await this.store.orgMembers(org.id)).map((member) => member.user) : [];
+  }
+
+  /** Before `users`' membership of org `slug` changes: the environments they reach through it, checked once it has. */
+  async #orgChanging(slug: string, users: string[]): Promise<() => Promise<void>> {
+    const envIds = await this.store.envsReachedThrough(slug, users);
+    return () => this.#revokeLost(envIds, users);
+  }
+
+  /**
+   * Of `users`, those who may no longer connect to each of `envIds` (or not even open its previews): every gateway
+   * cuts their open tunnels and refuses the tokens they hold within its next check (GET /v1/internal/revocations).
+   * A token lives 15 minutes, a tunnel as long as it is used; neither outlives the access that let it in.
+   */
+  async #revokeLost(envIds: Iterable<string>, users: Iterable<string>): Promise<void> {
+    const people = await Promise.all([...new Set(users)].map(async (id): Promise<Principal> => ({ id, admin: (await this.store.getUser(id))?.admin ?? false, via: "session" })));
+    const lost: Revocation[] = [];
+    for (const envId of new Set(envIds)) {
+      const row = await this.store.getEnv(envId);
+      if (!row || row.state === "deleted") continue;
+      for (const person of people) {
+        const role = await this.#roleFor(person, row);
+        if (!allows(role, "connect")) lost.push({ envId, user: person.id, scope: allows(role, "preview") ? "connect" : "all" });
+      }
+    }
+    await this.store.addRevocations(lost);
+  }
+
+  /**
+   * GET /v1/internal/revocations: who lost access to which environment since `since` (at most the last
+   * 16 minutes, all a held token lives), for the gateways; a registered one learns only of its providers'.
+   */
+  async revocations(since: string | undefined, gatewayId?: string): Promise<{ items: (Revocation & { at: string })[] }> {
+    if (since !== undefined && Number.isNaN(Date.parse(since))) throw new HangarError("invalid_spec", "since must be a timestamp", { path: "since" });
+    const providers = gatewayId === undefined ? undefined : await this.store.providersOnGateway(gatewayId);
+    return { items: await this.store.revocationsSince(since === undefined ? undefined : new Date(since).toISOString(), providers) };
   }
 
   /** `alice` or `org:acme`: someone who has signed in at least once, so a typo never shares with nobody. */

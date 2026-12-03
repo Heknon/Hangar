@@ -14,6 +14,8 @@ const RANK: Record<OrgRole, number> = { member: 1, admin: 2, owner: 3 };
 /** What happens to the environments someone made in an org when they leave it (Broker does the pausing). */
 export type OnJoin = (orgSlug: string, user: string) => Promise<void>;
 export type OnLeave = (orgSlug: string, user: string) => Promise<void>;
+/** Before a change to `users`' membership of org `slug`: what to call once it is made, to act on access they lost. */
+export type OnChange = (orgSlug: string, users: string[]) => Promise<() => Promise<void>>;
 
 /**
  * Orgs are optional (next.md section 17): a group of users that can own environments and be shared with as
@@ -27,9 +29,11 @@ export class Orgs {
   readonly #reserved: (id: string) => Promise<boolean>;
 
   readonly #onJoin: OnJoin;
+  readonly #onChange: OnChange;
 
-  constructor(options: { store: Store; audited: Audited; onLeave: OnLeave; onJoin?: OnJoin; reserved: (id: string) => Promise<boolean> }) {
+  constructor(options: { store: Store; audited: Audited; onLeave: OnLeave; onJoin?: OnJoin; onChange?: OnChange; reserved: (id: string) => Promise<boolean> }) {
     this.#onJoin = options.onJoin ?? (async () => {});
+    this.#onChange = options.onChange ?? (async () => async () => {});
     this.#store = options.store;
     this.#audited = options.audited;
     this.#onLeave = options.onLeave;
@@ -87,7 +91,10 @@ export class Orgs {
       owner = orgOwner(slug);
       const live = await this.#store.liveEnvsOf(orgOwner(slug));
       if (live.length) throw new HangarError("conflict", `${slug} still owns ${live.length} environment${live.length === 1 ? "" : "s"}; delete them first`);
+      // Its members lose what was shared with the org.
+      const changed = await this.#onChange(slug, (await this.#store.orgMembers(org.id)).map((member) => member.user));
       await this.#store.deleteOrg(org.id);
+      await changed();
     }, () => owner);
   }
 
@@ -107,7 +114,10 @@ export class Orgs {
       const current = (await this.#store.membershipsOf(request.user)).get(slug);
       if ((request.role === "owner" || current === "owner") && role !== "owner") throw new HangarError("forbidden", `only an owner of ${slug} can make or change owners`);
       if (current === "owner" && request.role !== "owner" && (await this.#owners(org.id)) <= 1) throw new HangarError("conflict", `${request.user} is the last owner of ${slug}; make someone else an owner first`);
+      // An admin made a member loses what the org's admins have.
+      const changed = current && current !== request.role ? await this.#onChange(slug, [request.user]) : undefined;
       await this.#store.putOrgMember(org.id, request.user, request.role);
+      await changed?.();
       // Someone added back: what they made and was being offboarded is theirs again.
       if (!current) await this.#onJoin(slug, request.user);
       return this.get(user, slug);
@@ -129,8 +139,10 @@ export class Orgs {
       if (!theirs) throw new HangarError("not_found", `${member} is not a member of ${slug}`);
       if (!own && theirs === "owner" && role !== "owner") throw new HangarError("forbidden", `only an owner of ${slug} can remove an owner`);
       if (theirs === "owner" && (await this.#owners(org.id)) <= 1) throw new HangarError("conflict", `${member} is the last owner of ${slug}; make someone else an owner first`);
+      const changed = await this.#onChange(slug, [member]);
       await this.#store.removeOrgMember(org.id, member);
       await this.#onLeave(slug, member);
+      await changed();
     }, () => owner);
   }
 

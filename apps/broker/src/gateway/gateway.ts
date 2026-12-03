@@ -69,6 +69,31 @@ export interface GatewayOptions {
    * together, before it refuses more without asking the environment (whose own pools they would crowd). Default 16.
    */
   linkChannels?: number;
+  /**
+   * How often the gateway asks the broker whose access to an environment was taken away (unshared, made a viewer,
+   * out of the org it came through): their open tunnels are cut and the tokens they hold refused. Default 10 s.
+   */
+  revocationCheckMs?: number;
+}
+
+/** Someone's access taken away, as GET /v1/internal/revocations answers it. */
+interface Revocation {
+  envId: string;
+  user: string;
+  scope: "connect" | "all";
+  at: string;
+}
+
+/** How long a revocation is remembered: as long as a token the broker issued before it lives (15 minutes), and a minute more. */
+const HELD_TOKEN_MS = 16 * 60_000;
+
+/** An open tunnel or response: whose, through which token, and what cuts it. */
+interface Live {
+  envId: string;
+  user: string;
+  preview: boolean;
+  issuedAt: number;
+  cut: () => void;
 }
 
 interface Route {
@@ -98,6 +123,8 @@ interface Verified {
   user: string;
   upstream: URL;
   expiresAt: number;
+  /** When the broker issued the token (ms, to the second). */
+  issuedAt: number;
   /** The request path with `hangar_token` (and `hangar_link`) removed. */
   rest: string;
   /** A share link's secret and when the link expires, when that is what let the request in. */
@@ -351,6 +378,61 @@ export function createGateway(options: GatewayOptions): Gateway {
   const upgradeTimeoutMs = options.upgradeTimeoutMs ?? 30_000;
   const linkChannels = options.linkChannels ?? 16;
   const linkChannelsHeld = new Map<string, number>();
+  const revocationCheckMs = options.revocationCheckMs ?? 10_000;
+  /** When each user lost access to each environment's runtimes, or previews: `<envId> <user> runtime|preview`. */
+  const lostAt = new Map<string, number>();
+  const lostKey = (envId: string, user: string, preview: boolean) => `${envId} ${user} ${preview ? "preview" : "runtime"}`;
+  const live = new Set<Live>();
+  /** Tracks an open tunnel or response until what it returns is called. */
+  const opened = (route: Route, verified: Verified, cut: () => void): (() => void) => {
+    const entry: Live = { envId: route.envId, user: verified.user, preview: route.preview !== undefined, issuedAt: verified.issuedAt, cut };
+    live.add(entry);
+    return () => live.delete(entry);
+  };
+  const revoke = (item: Revocation) => {
+    const at = Date.parse(item.at);
+    if (Number.isNaN(at)) return;
+    const previews = item.scope === "all";
+    for (const preview of previews ? [false, true] : [false]) {
+      const key = lostKey(item.envId, item.user, preview);
+      lostAt.set(key, Math.max(lostAt.get(key) ?? 0, at));
+    }
+    let cut = 0;
+    for (const entry of [...live]) {
+      if (entry.envId !== item.envId || entry.user !== item.user || entry.issuedAt >= at || (entry.preview && !previews)) continue;
+      live.delete(entry);
+      entry.cut();
+      cut++;
+    }
+    if (cut) logger.info("Cut the connections of someone whose access to the environment was taken away", { env_id: item.envId, connections: cut });
+  };
+  let since: string | undefined;
+  let checking = false;
+  let checkFailing = false;
+  const revocationToken = options.registered?.token ?? options.gatewaySecret;
+  const checkRevocations = async () => {
+    if (checking || !revocationToken) return;
+    checking = true;
+    try {
+      const response = await fetchImpl(`${brokerUrl}/v1/internal/revocations${since ? `?since=${encodeURIComponent(since)}` : ""}`, {
+        headers: { authorization: `Bearer ${revocationToken}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error(`broker returned ${response.status}`);
+      const { items } = (await response.json()) as { items: Revocation[] };
+      for (const item of items) revoke(item);
+      since = items.at(-1)?.at ?? since;
+      checkFailing = false;
+    } catch (error) {
+      // Fails open, as a share link's check does: while the broker does not answer, open tunnels stay.
+      if (!checkFailing) logger.warn("Asking the broker whose access was taken away failed; tunnels are cut once it answers again", { error });
+      checkFailing = true;
+    } finally {
+      checking = false;
+      const old = Date.now() - HELD_TOKEN_MS;
+      for (const [key, at] of lostAt) if (at < old) lostAt.delete(key);
+    }
+  };
   /**
    * A share link visitor's place among the environment's link channels through this gateway, taken before a channel
    * is opened: what gives it back (once, whenever called), or the refusal. Anyone else needs none.
@@ -466,9 +548,12 @@ export function createGateway(options: GatewayOptions): Gateway {
     if (typeof payload.upstream !== "string" || typeof payload.sub !== "string") throw new Error("token lacks upstream or sub");
     // A preview's upstream is the control runtime: only a token scoped to the preview's port is taken for one.
     if (route.preview !== undefined && payload.control !== PREVIEW_CONTROL_SCOPE) throw new Error("token is not a preview's");
+    const issuedAt = (payload.iat ?? 0) * 1000;
+    // Issued before its holder's access was taken away (to the second: one issued in that same second is refused too).
+    if (issuedAt < (lostAt.get(lostKey(route.envId, payload.sub, route.preview !== undefined)) ?? 0)) throw new Error("access to this environment was taken away after the token was issued");
     const upstream = new URL(payload.upstream);
     if (!["ws:", "wss:", "http:", "https:"].includes(upstream.protocol)) throw new Error(`unsupported upstream ${upstream.protocol}`);
-    return { user: payload.sub, upstream, expiresAt: (payload.exp ?? 0) * 1000 };
+    return { user: payload.sub, upstream, expiresAt: (payload.exp ?? 0) * 1000, issuedAt };
   };
 
   /**
@@ -693,9 +778,12 @@ export function createGateway(options: GatewayOptions): Gateway {
     if (!preview) req.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_environment" }));
     // A client that goes away before the answer is done takes the upstream request with it: for a preview, its
     // channel (one of the environment's few), which would otherwise stay open as long as the app keeps writing.
-    const unwatch = watchPreview(route, verified, () => (upstreamReq.destroy(), channel()?.destroy(), res.destroy()));
+    const cutResponse = () => (upstreamReq.destroy(), channel()?.destroy(), res.destroy());
+    const unwatch = watchPreview(route, verified, cutResponse);
+    const forget = opened(route, verified, cutResponse);
     res.once("close", () => {
       unwatch();
+      forget();
       if (res.writableFinished) return;
       upstreamReq.destroy();
       channel()?.destroy();
@@ -793,13 +881,16 @@ export function createGateway(options: GatewayOptions): Gateway {
       if (upstreamHead.length) socket.write(upstreamHead);
       if (head.length) upstreamSocket.write(head);
       let unwatch = () => {};
+      let forget = () => {};
       const close = () => {
         unwatch();
+        forget();
         place();
         socket.destroy();
         upstreamSocket.destroy();
       };
       unwatch = watchPreview(route, verified, close);
+      forget = opened(route, verified, close);
       tunnels.add(socket);
       metrics.websockets.add(1);
       upstreamSocket.on("error", close).on("close", close);
@@ -857,6 +948,10 @@ export function createGateway(options: GatewayOptions): Gateway {
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => void onUpgrade(req, socket, head));
   const timer = setInterval(() => void flushActivity(), options.activityIntervalMs ?? 30_000);
   timer.unref();
+  const revocationTimer = setInterval(() => void checkRevocations(), revocationCheckMs);
+  revocationTimer.unref();
+  // A gateway that starts (or restarts) learns at once of the last minutes' revocations, for tokens still held.
+  void checkRevocations();
 
   return {
     server,
@@ -864,6 +959,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     flushActivity,
     async close() {
       clearInterval(timer);
+      clearInterval(revocationTimer);
       await flushActivity();
       server.closeAllConnections();
       for (const socket of tunnels) socket.destroy();

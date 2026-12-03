@@ -197,6 +197,13 @@ export interface UserRow {
 
 export type UserSource = "ldap" | "oidc" | "static" | "password";
 
+/** Someone who lost access to an environment: `connect`, to its runtimes (they may still look); `all`, to its previews too. */
+export interface Revocation {
+  envId: string;
+  user: string;
+  scope: "connect" | "all";
+}
+
 export interface ShareRow {
   envId: string;
   kind: "user" | "org";
@@ -886,6 +893,49 @@ export class Store {
   /** Detaches `owner`'s providers from the gateways `gatewayOwner` (an org) registered. */
   async detachGatewaysOf(gatewayOwner: string, owner: string): Promise<void> {
     await this.db.query("update providers set settings = settings - 'gateway', updated_at = now() where owner = $2 and settings->>'gateway' in (select id from gateways where owner = $1)", [gatewayOwner, owner]);
+  }
+
+  /**
+   * Records that each user lost access to each environment (`connect`: its runtimes; `all`: its previews too),
+   * for the gateways to act on, and forgets those older than a day (a token lives 15 minutes).
+   */
+  async addRevocations(items: readonly Revocation[]): Promise<void> {
+    if (!items.length) return;
+    await this.db.query("insert into revocations (env_id, user_id, scope) select * from unnest($1::text[], $2::text[], $3::text[])", [
+      items.map((item) => item.envId),
+      items.map((item) => item.user),
+      items.map((item) => item.scope),
+    ]);
+    await this.db.query("delete from revocations where at < now() - interval '1 day'");
+  }
+
+  /**
+   * Revocations after `since` (less 30 seconds, for inserts that committed late), and none older than a token
+   * lives; only those of environments on `providers` (`owner/name`) when given. Oldest first, at most 1000.
+   */
+  async revocationsSince(since: string | undefined, providers?: readonly string[]): Promise<(Revocation & { at: string })[]> {
+    const onProviders = providers ? "join environments e on e.env_id = r.env_id and e.provider_scope = 'user' and e.provider_owner || '/' || e.provider = any($2::text[])" : "";
+    const { rows } = await this.db.query(
+      `select r.env_id, r.user_id, r.scope, r.at from revocations r ${onProviders}
+        where r.at > greatest(coalesce($1::timestamptz - interval '30 seconds', '-infinity'::timestamptz), now() - interval '16 minutes')
+        order by r.at, r.id limit 1000`,
+      providers ? [since ?? null, [...providers]] : [since ?? null],
+    );
+    return rows.map((r) => ({ envId: String(r.env_id), user: String(r.user_id), scope: r.scope as Revocation["scope"], at: iso(r.at) }));
+  }
+
+  /**
+   * Environments `users` may reach through org `slug`: its own, those shared with it, and those shared with them
+   * directly (which, where shares stay within orgs, count only while they are in one with the owner).
+   */
+  async envsReachedThrough(slug: string, users: readonly string[]): Promise<string[]> {
+    const { rows } = await this.db.query(
+      `select env_id from environments where owner = $1 and state <> 'deleted'
+       union select env_id from shares where kind = 'org' and subject = $2
+       union select env_id from shares where kind = 'user' and subject = any($3::text[])`,
+      [`org:${slug}`, slug, [...users]],
+    );
+    return rows.map((r) => String(r.env_id));
   }
 
   /** `owner/name` of the user providers attached to gateway `id`. */

@@ -3,7 +3,7 @@ import { Policy, type Environment, type ShareList, type Spec } from "@hangar/pro
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { api, readAudit, readEvents, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { api, GATEWAY_SECRET, readAudit, readEvents, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
 const CAROL = "carol-token-0123456789a";
 let running: RunningBroker[] = [];
@@ -26,6 +26,32 @@ async function setup(policyExtra: Record<string, unknown> = {}) {
 }
 
 const env = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
+
+describe("revocations for the gateways (G1)", () => {
+  it("say who lost access to what, to the operator's gateways, and to a registered one only for its providers", async () => {
+    const t = await setup();
+    const app = await t.create("app");
+    for (const who of ["bob", "carol"]) await t.alice("POST", env(app.envId, "/shares"), { with: who, role: "user" });
+    // Made a viewer, bob may still open its previews; unshared, carol may open nothing.
+    await t.alice("POST", env(app.envId, "/shares"), { with: "bob", role: "viewer" });
+    await t.alice("DELETE", env(app.envId, "/shares/carol"));
+    // Anyone given access, or keeping it, is in none.
+    await t.alice("POST", env(app.envId, "/shares"), { with: "carol", role: "user" });
+    type Revocations = { items: { envId: string; user: string; scope: string; at: string }[] };
+    const asGateway = api(t.url, GATEWAY_SECRET);
+    const { items } = (await asGateway<Revocations>("GET", "/v1/internal/revocations")).body;
+    expect(items.map(({ envId, user, scope }) => ({ envId, user, scope }))).toEqual([
+      { envId: app.envId, user: "bob", scope: "connect" },
+      { envId: app.envId, user: "carol", scope: "all" },
+    ]);
+    expect((await asGateway<Revocations>("GET", `/v1/internal/revocations?since=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`)).body.items).toEqual([]);
+    expect((await asGateway("GET", "/v1/internal/revocations?since=yesterday")).status).toBe(400);
+    expect((await t.bob("GET", "/v1/internal/revocations")).status).toBe(401);
+    // Someone's own gateway learns nothing of environments that do not go through it.
+    const gw = (await t.alice<{ token: string }>("POST", "/v1/gateways", { url: "https://gw.example.test" })).body;
+    expect((await api(t.url, gw.token)<Revocations>("GET", "/v1/internal/revocations")).body.items).toEqual([]);
+  });
+});
 
 describe("sharing with roles", () => {
   it("gives each role what it may do, and says what user and admin let people do", async () => {

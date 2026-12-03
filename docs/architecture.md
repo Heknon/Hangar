@@ -1034,6 +1034,18 @@ snapshot's environment too, deleted or not (`admin` and up). A deleted environme
 those with the owner role on it (its owner; for an org's, the org's owners and admins and the member who
 made it) see it, and resume or recreate it, as its owner's again.
 
+**Taking access away reaches open connections.** A connect token lives 15 minutes and a tunnel as long as it
+is used, so neither may outlive the access that let it in. When a share is removed or lowered to `viewer`,
+or someone leaves an org, changes role in it, or the org is deleted, the broker works out who can no longer
+connect to which environment (their role is computed again, so anyone who keeps access through another
+share or role is left alone) and records it (`revocations`, migration 32: `connect` when they may still
+open its previews, `all` when not). Every gateway asks `GET /v1/internal/revocations?since=` every 10 s
+(`revocationCheckMs`; the operator's with the gateway secret, a registered one with its `hgw_` token and
+only for environments on its providers), cuts their open tunnels and responses opened with a token issued
+before the revocation, and refuses such tokens for the next 16 minutes. A gateway that starts asks for the
+last 16 minutes. Like a share link's re-check, this fails open: while the broker does not answer, open
+tunnels stay, and are cut on the first check that works.
+
 **Orgs** are optional. An org has a slug (from the same namespace as user ids, so `slug/name` addresses
 are unambiguous: an org cannot take a user's id, and a new identity, an invite or an LDAP user never gets an
 org's slug; `slug/name` resolves to the org's environment first) and members with `owner`, `admin` or `member`. Environments made with `org` set are owned

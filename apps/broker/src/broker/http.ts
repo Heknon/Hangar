@@ -65,7 +65,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 /** Routes that are not worth a log line per request. */
-const QUIET_ROUTES = new Set(["/healthz", "/readyz", "ui"]);
+const QUIET_ROUTES = new Set(["/healthz", "/readyz", "/v1/internal/revocations", "ui"]);
 
 /** The request's URL; a request line that is not a path (`//`, `*`) still parses, as a path that matches no route. */
 function requestUrl(req: IncomingMessage): URL {
@@ -158,7 +158,7 @@ const TICK_ROUTE = /^\/internal\/tick\/([^/]+)$/;
 
 /** Every path the API answers that has no variable part. */
 const STATIC_PATHS = new Set([
-  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/internal/preview-links", "/v1/environment/credentials",
+  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/internal/revocations", "/v1/internal/preview-links", "/v1/environment/credentials",
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
@@ -328,6 +328,12 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (registered) await broker.recordGatewayActivity(registered.id, envIds);
       else await broker.recordActivity(envIds);
       return sendJson(res, 200, { ok: true });
+    }
+    // Gateways ask every few seconds whose access was taken away, to cut their tunnels and refuse their tokens.
+    if (method === "GET" && path === "/v1/internal/revocations") {
+      const registered = /^Bearer\s+hgw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
+      if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      return sendJson(res, 200, await broker.revocations(url.searchParams.get("since") ?? undefined, registered?.id));
     }
     // A registered gateway starting up: who it is and whose keys to trust.
     if (method === "GET" && path === "/v1/gateway/self") return sendJson(res, 200, await broker.gateways.self(req.headers.authorization));
