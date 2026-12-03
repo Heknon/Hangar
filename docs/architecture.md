@@ -777,7 +777,9 @@ advertises in `capabilities.fork.methods` (`volume-clone`, then `volume-snapshot
 for the environment's scope says available, else `light`: a snapshot taken now (or the newest, when the
 source is not running), or the named `snapshot`, copied to the new environment as its own unnamed snapshot
 (so nothing the source prunes or deletes takes it away, and the fork's retention removes it in time) and
-named as its `restoreFrom` before its credential works. A disk method is `create` with
+named as its `restoreFrom` before its credential works. Both are recorded only once the provider's create
+has said the envId, so the create's `hangar.restore` tells the environment a snapshot is coming: its restore
+step asks again on 401, 204 or 404 for up to 2 minutes (a create with `restoreFrom` likewise). A disk method is `create` with
 `source: {method, envId | handle}`. The answer says `method`, `fidelity` (`disk` or `workspace`), the
 methods it `skipped` and why (in the provider's words, with credentials redacted), and `notes`; `dryRun`
 returns only that, which is what the CLI and console show before a fork that is not a whole-disk copy.

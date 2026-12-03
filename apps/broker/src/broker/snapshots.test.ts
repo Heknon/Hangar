@@ -161,6 +161,8 @@ describe("snapshots", () => {
     const fork = await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id });
     expect(fork.status).toBe(202);
     const forkToken = creates(t).at(-1)!.hangar!.token;
+    // Told a snapshot is coming, so its restore step waits for it; a plain create is not.
+    expect([creates(t).at(-1)!.hangar!.restore, creates(t).at(-2)!.hangar!.restore]).toEqual([true, undefined]);
     expect((await t.env(forkToken)("GET", "/v1/environment/snapshot")).buffer.toString()).toBe("x");
     // Deleting a snapshot is the owner's.
     expect((await t.bob("DELETE", `/v1/snapshots/${snap.id}`)).status).toBe(404);

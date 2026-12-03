@@ -644,10 +644,8 @@ export class Broker {
         restoreFrom = snapshot.id;
       }
 
-      const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId });
+      const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId, ...(restoreFrom ? { restoreFrom } : {}) });
       if (request.repo && request.useRepoConfig === false) await this.store.setUseRepoConfig(row.envId, false);
-      // Before the environment reaches its restore step, which asks for this.
-      if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
       await this.templates.countUse(layers);
       return { result: this.#toEnvironment(row, { state: row.state }, await this.#pauseLevels(row)), envId: row.envId };
     });
@@ -768,7 +766,7 @@ export class Broker {
   /** Quotas, secrets, the provider's create and the row: what creating and recreating share once policy has passed. */
   async #provision(
     user: Principal,
-    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string; source?: DiskSource; restore?: SnapshotRow },
+    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string; source?: DiskSource; restore?: SnapshotRow; restoreFrom?: string },
   ): Promise<EnvRow> {
     const { provider, spec, runtimes, labels, requestId } = input;
     // The name (given, generated, or carried over from a deleted environment) and labels reach the provider in
@@ -786,6 +784,9 @@ export class Broker {
     const hash = specHash(spec);
     const { secrets, git } = await this.#secrets(user.id, spec);
     const access = this.#envAccess();
+    // Starting from a snapshot: its restore step waits for the credential and the snapshot recorded below, which
+    // can only be once the provider has said its envId, rather than start empty if it asks first.
+    if (access && (input.restore || input.restoreFrom)) access.hangar = { ...access.hangar, restore: true };
     // Create-to-ready counts from before the provider's create, which can take most of it.
     const since = new Date(this.#now()).toISOString();
     const created = await provider.client.call("create", {
@@ -842,8 +843,10 @@ export class Broker {
       await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
       throw new HangarError("conflict", `you already have an environment named ${input.name}`, { path: "name" });
     }
+    // The snapshot to restore, before its credential works: a restore step that asks has its answer.
+    if (input.restoreFrom) await this.store.setRestoreFrom(created.envId, input.restoreFrom);
     if (input.restore) {
-      // Its own copy, named before its credential works, so its restore step never asks before there is one.
+      // Its own copy, likewise.
       try {
         const copy = await this.snapshots.copyTo(input.restore, created.envId);
         await this.store.setRestoreFrom(created.envId, copy.id);

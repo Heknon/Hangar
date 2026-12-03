@@ -327,12 +327,33 @@ export async function uploadSnapshot(access: HangarAccess, archive: Buffer, reas
   return typeof stored.id === "string" ? { id: stored.id } : {};
 }
 
-/** The snapshot the broker chose to restore into this environment, or undefined (204). */
-export async function downloadSnapshot(access: HangarAccess, fetchImpl: typeof fetch = fetch): Promise<Buffer | undefined> {
-  const response = await fetchImpl(`${base(access)}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${access.token}` }, signal: AbortSignal.timeout(120_000) });
-  if (response.status === 204 || response.status === 404) return undefined;
-  if (!response.ok) throw new HangarError("backend_unavailable", `downloading the snapshot failed: ${response.status} ${(await response.text()).slice(0, 200)}`);
-  return Buffer.from(await response.arrayBuffer());
+/** How long an environment told to expect a snapshot (`access.restore`) waits for the broker to have it. */
+export const RESTORE_WAIT_MS = 120_000;
+
+/**
+ * The snapshot the broker chose to restore into this environment, or undefined (204). One told to expect a
+ * snapshot (`access.restore`) may ask before the broker has recorded its credential (401) or the snapshot
+ * (204, 404): it asks again every `pollMs` for up to `waitMs`, then fails rather than start empty unawares.
+ */
+export async function downloadSnapshot(
+  access: HangarAccess & { restore?: boolean | undefined },
+  fetchImpl: typeof fetch = fetch,
+  options: { waitMs?: number; pollMs?: number } = {},
+): Promise<Buffer | undefined> {
+  const deadline = Date.now() + (options.waitMs ?? RESTORE_WAIT_MS);
+  for (;;) {
+    const response = await fetchImpl(`${base(access)}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${access.token}` }, signal: AbortSignal.timeout(120_000) });
+    const early = response.status === 204 || response.status === 404 || response.status === 401;
+    if (access.restore && early) {
+      if (Date.now() >= deadline) throw new HangarError("backend_unavailable", `the snapshot to restore was not there within ${Math.round((options.waitMs ?? RESTORE_WAIT_MS) / 1000)} s (last answer ${response.status})`);
+      await response.arrayBuffer().catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 2000));
+      continue;
+    }
+    if (response.status === 204 || response.status === 404) return undefined;
+    if (!response.ok) throw new HangarError("backend_unavailable", `downloading the snapshot failed: ${response.status} ${(await response.text()).slice(0, 200)}`);
+    return Buffer.from(await response.arrayBuffer());
+  }
 }
 
 /** For tests and debugging: write an archive's entries to a directory. */

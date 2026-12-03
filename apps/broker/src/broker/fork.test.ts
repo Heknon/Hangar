@@ -466,6 +466,8 @@ describe("fork", () => {
     const fromNamed = (await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy-two", snapshot: "base" })).body;
     expect((await t.alice("DELETE", `/v1/snapshots/${base.id}`)).status).toBeLessThan(300);
     expect(await t.restoreFor(fromNamed.envId!)).toBe(`archive of ${source.envId} #2`);
+    // Each fork's environment is told a snapshot is coming, so it waits for its credential and its copy.
+    expect(t.creates().slice(-2).map((c) => c.hangar?.restore)).toEqual([true, true]);
     // The fork's copy is its own: listed under it, unnamed, so its own retention removes it in time.
     expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${forked.envId}/snapshots`)).body.items.map((s) => [s.envId, s.name])).toEqual([[forked.envId, undefined]]);
   });

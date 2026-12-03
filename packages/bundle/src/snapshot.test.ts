@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { applySnapshot, statePaths, takeSnapshot, unpackForInspection, writeTar } from "./snapshot.ts";
+import { applySnapshot, downloadSnapshot, statePaths, takeSnapshot, unpackForInspection, writeTar } from "./snapshot.ts";
 
 const dirs: string[] = [];
 const temp = (name: string) => {
@@ -24,6 +24,35 @@ describe("state paths", () => {
         runtimes: [{ state: ["~/.t3"] }, { state: [] }],
       }),
     ).toEqual(["~/.t3", "~/.claude", "~/.claude.json", "~/.cache/tool"]);
+  });
+});
+
+describe("download", () => {
+  const answers = (...statuses: number[]) => {
+    const asked: number[] = [];
+    const fetchImpl = (async () => {
+      const status = statuses[Math.min(asked.length, statuses.length - 1)]!;
+      asked.push(status);
+      return new Response(status === 200 ? "archive" : status === 204 ? null : "no", { status });
+    }) as unknown as typeof fetch;
+    return { asked, fetchImpl };
+  };
+  const access = { url: "http://broker.test", token: "t" };
+
+  it("waits for a snapshot it was told to expect, through a credential or snapshot not recorded yet", async () => {
+    const early = answers(401, 204, 404, 200);
+    expect((await downloadSnapshot({ ...access, restore: true }, early.fetchImpl, { pollMs: 1 }))?.toString()).toBe("archive");
+    expect(early.asked).toEqual([401, 204, 404, 200]);
+    // For a bounded time, then it says so rather than start empty unawares.
+    const never = answers(401);
+    await expect(downloadSnapshot({ ...access, restore: true }, never.fetchImpl, { pollMs: 1, waitMs: 20 })).rejects.toThrow("the snapshot to restore was not there within 0 s (last answer 401)");
+  });
+
+  it("without one to expect, takes no snapshot as none, at once", async () => {
+    const none = answers(204);
+    expect(await downloadSnapshot(access, none.fetchImpl)).toBeUndefined();
+    expect(none.asked).toEqual([204]);
+    await expect(downloadSnapshot(access, answers(401).fetchImpl)).rejects.toThrow("downloading the snapshot failed: 401");
   });
 });
 

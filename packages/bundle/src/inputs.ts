@@ -18,7 +18,8 @@ export const Inputs = z
     /** How runtimes verify the gateway's X-Hangar-Assertion JWT. */
     assertion: z.object({ issuer: z.string().min(1), jwksUrl: z.url(), keys: z.array(z.record(z.string(), z.unknown())).max(8).optional() }).optional(),
     /** Where the credential agent fetches the owner's forge tokens, with this environment's own credential. */
-    hangar: z.object({ url: z.url(), token: z.string().min(1) }).optional(),
+    /** `restore`: it starts from a snapshot, which its restore step waits for (a bounded time). */
+    hangar: z.object({ url: z.url(), token: z.string().min(1), restore: z.boolean().optional() }).optional(),
     /** The trace this bootstrap continues, and where to send its spans; absent, bootstrap exports nothing. */
     telemetry: EnvironmentTelemetry.optional(),
     /** What the environment is told about itself: its name, the Hangar URL, the region its provider picked. */
