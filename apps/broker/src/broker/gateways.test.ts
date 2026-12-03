@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { ConnectResponse, Environment, ExposedPort, GatewayCreated, GatewayView, ProviderView } from "@hangar/protocol";
 import { decodeJwt } from "jose";
@@ -216,6 +216,68 @@ describe("gateways people run", () => {
     const deleted = await t.alice("DELETE", `/v1/gateways/${gw.id}`);
     expect([deleted.status, JSON.stringify(deleted.body)]).toEqual([200, "{}"]);
     expect((await t.bob<ProviderView>("GET", "/v1/providers/team-b")).body.gateway).toBeUndefined();
+  });
+
+  it("are dialled by :run and the rename push only at an address checked now, and pinned (round 2, S4)", async () => {
+    // What answers behind the registered gateway's name: an internal service, after DNS changed since the check.
+    const seen: string[] = [];
+    const internal = createServer((req, res) => {
+      seen.push(`${req.method} ${req.url}`);
+      res.writeHead(404).end("internal admin says no");
+    });
+    await new Promise<void>((resolve) => internal.listen(0, "127.0.0.1", resolve));
+    closers.push(() => new Promise<void>((resolve) => internal.close(() => resolve())));
+    const port = (internal.address() as AddressInfo).port;
+    const attempt = async (allowPrivate: string[]) => {
+      seen.length = 0;
+      const t = await setup(allowPrivate);
+      const gw = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: `http://localhost:${port}` })).body;
+      await t.broker.store.setGatewayCheck(gw.id, new Date().toISOString(), undefined);
+      expect((await t.alice("POST", "/v1/providers", provider({ gateway: gw.id }))).status).toBe(201);
+      const env = (await t.alice<Environment>("POST", "/v1/environments", { provider: "team-a" })).body;
+      const providers = t.broker.providers as unknown as { forEnv: (row: { envId: string }) => Promise<{ call: (method: string, input: unknown) => Promise<unknown> }> };
+      const original = providers.forEnv.bind(providers);
+      // The fake cluster runs no pod: the provider's connect answer stands in for one.
+      providers.forEnv = async (row) => {
+        const real = await original(row);
+        return row.envId === env.envId ? { call: async (method, input) => (method === "connect" ? { endpoints: [{ runtime: "control", kind: "ws", url: "http://10.1.2.3:8080" }] } : real.call(method, input)) } : real;
+      };
+      await t.broker.store.db.query("update environments set state = 'ready', desired_state = 'running' where env_id = $1", [env.envId]);
+      const run = await t.alice<{ error?: { message: string } }>("POST", `/v1/environments/${env.envId}:run`, { argv: ["id"] });
+      const upgraded = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const request = httpRequest(`${t.url}/v1/environments/${env.envId}:run`, {
+          headers: { authorization: `Bearer ${TOKENS.alice}`, connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" },
+        });
+        request.on("upgrade", (response, socket) => (socket.destroy(), resolve({ status: response.statusCode ?? 0, body: "" })));
+        request.on("response", (response) => {
+          let body = "";
+          response.on("data", (chunk) => (body += chunk)).on("end", () => resolve({ status: response.statusCode ?? 0, body }));
+        });
+        request.on("error", reject);
+        request.end();
+      });
+      const renamed = await t.alice("PATCH", `/v1/environments/${env.envId}`, { name: "renamed" });
+      expect([renamed.status, renamed.body]).toEqual([200, expect.anything()]);
+      return { run, upgraded, seen: [...seen] };
+    };
+
+    // Not a public address, and not one broker.yaml allows: never dialled, by any of the three.
+    const refused = await attempt([]);
+    expect(refused.seen).toEqual([]);
+    expect([refused.run.status, refused.upgraded.status]).toEqual([503, 503]);
+    for (const message of [refused.run.body.error?.message ?? "", refused.upgraded.body]) {
+      expect(message).toContain("could not reach your gateway");
+      expect(message).not.toContain("404");
+    }
+
+    // Allowed: dialled at the address checked; what answers there is still not said back.
+    const allowed = await attempt(["127.0.0.0/8", "::1/128"]);
+    expect(allowed.seen.filter((each) => each.endsWith("/control/")).length).toBeGreaterThanOrEqual(2);
+    expect([allowed.run.status, allowed.upgraded.status]).toEqual([503, 503]);
+    for (const message of [allowed.run.body.error?.message ?? "", allowed.upgraded.body]) {
+      expect(message).toContain("could not reach your gateway");
+      expect(message).not.toContain("404");
+    }
   });
 
   it("serve the previews of what they serve, which take no share links (round 2, S3)", async () => {

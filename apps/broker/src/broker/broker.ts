@@ -100,7 +100,9 @@ import { forRole } from "./viewer-spec.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
 import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
 import { Retention } from "./retention.ts";
-import { Gateways } from "./gateways.ts";
+import { GATEWAY_UNREACHABLE, Gateways } from "./gateways.ts";
+import { OutboundRefused, pinnedLookup, resolveAllowed } from "./outbound.ts";
+import { WebSocket as WsWebSocket } from "ws";
 import type { GatewayRow } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
@@ -114,6 +116,9 @@ import { Jobs } from "./jobs.ts";
 const TOKEN_TTL_MS = 15 * 60_000;
 /** Revocations per answer of GET /v1/internal/revocations. */
 const REVOCATION_PAGE = 1000;
+
+/** Where the broker dials an environment's control runtime: `pinned` for a registered gateway, the address checked. */
+export type ControlAccess = { url: string; token: string; pinned?: { address: string; family: 4 | 6 } };
 /** A share link's visitors get a token this short-lived, so a revoked link stops working soon after (the gateway asks again). */
 const LINK_TOKEN_TTL_MS = 5 * 60_000;
 /** Asking the environments a list left out: how long a list waits for all of them, how many at once, and how long a failed one is not asked again. */
@@ -979,6 +984,8 @@ export class Broker {
         const connection = openControl({
           url: access.url,
           token: access.token,
+          // A registered gateway at the address checked just now, never a second lookup.
+          ...(access.pinned ? { WebSocket: WsWebSocket as unknown as typeof WebSocket, socketOptions: { lookup: pinnedLookup(access.pinned) } } : {}),
           open: { type: "context", name, version },
           handlers: { exit: () => (clearTimeout(timer), resolve()), error: (error) => (clearTimeout(timer), reject(error)) },
         });
@@ -1549,7 +1556,7 @@ export class Broker {
    * command, for the caller (who may connect to it) to run one as the environment's user. The broker
    * dials it itself; the command is never logged.
    */
-  async runAccess(user: Principal, ref: string): Promise<{ envId: string; url: string; token: string }> {
+  async runAccess(user: Principal, ref: string): Promise<{ envId: string } & ControlAccess> {
     return this.#verb(user, "run", ref, async (row) => {
       if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
       const access = await this.#controlAccess(row, user.id, "run");
@@ -1661,8 +1668,12 @@ export class Broker {
     return { token, tokenExpiresAt: tokenExpiresAt.toISOString(), expiresAt: link.expiresAt };
   }
 
-  /** The control runtime's gateway URL and a token for it, scoped to `scope` (`run`, or `context` for the broker's own rename push). */
-  async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context"): Promise<{ url: string; token: string }> {
+  /**
+   * The control runtime's gateway URL and a token for it, scoped to `scope` (`run`, or `context` for the broker's own
+   * rename push). A registered gateway's name is its user's to point anywhere: it is resolved and checked here, as
+   * when the gateway is checked, and `pinned` is the address every dial must use.
+   */
+  async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context"): Promise<ControlAccess> {
     const gateway = await this.#gatewayFor(row);
     const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
     const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
@@ -1670,7 +1681,14 @@ export class Broker {
     const token = await this.signer.sign({ envId: row.envId, user: sub, upstream: endpoint.url, runtime: CONTROL_RUNTIME, control: scope, ...(gateway ? { gw: gateway.id } : {}) }, new Date(this.#now() + TOKEN_TTL_MS));
     // The broker dials a registered gateway where its users do; the operator's, where it is nearest.
     const internal = gateway ? undefined : this.config.gatewayInternalUrl;
-    return { url: internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME, gateway), token };
+    const url = internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME, gateway);
+    if (!gateway) return { url, token };
+    try {
+      return { url, token, pinned: await resolveAllowed(new URL(url).hostname, this.gateways.allowPrivate) };
+    } catch (error) {
+      this.logger.warn("A registered gateway was not dialled: its name does not resolve to an address the broker may reach", { gateway_id: gateway.id, env_id: row.envId, reason: error instanceof OutboundRefused ? error.message : "lookup failed" });
+      throw new HangarError("backend_unavailable", GATEWAY_UNREACHABLE);
+    }
   }
 
   /** The registered gateway the environment's provider names, if any; refused (backend_unavailable) until it passes a check. */

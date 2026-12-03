@@ -7,6 +7,8 @@ import { addPersonal } from "@hangar/telemetry";
 import { WebSocket as WsWebSocket } from "ws";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
+import { GATEWAY_UNREACHABLE } from "./gateways.ts";
+import { pinnedLookup } from "./outbound.ts";
 
 /**
  * POST /v1/environments/{id}:run: one command as the environment's user, through the gateway to its control
@@ -47,6 +49,8 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
       token: access.token,
       open: { type: "run", ...run },
       WebSocket: WsWebSocket as unknown as typeof WebSocket,
+      // A registered gateway at the address checked just now, never a second lookup.
+      ...(access.pinned ? { socketOptions: { lookup: pinnedLookup(access.pinned) } } : {}),
       handlers: {
         opened: () => {
           started = true;
@@ -66,6 +70,8 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
           if (!started) {
             // Never connected: say where the broker tried, and what to set, rather than a bare close code.
             if (error.code !== "backend_unavailable") return reject(error);
+            // Whatever answered behind a registered gateway's name, if anything, is not said back.
+            if (access.pinned) return reject(new HangarError("backend_unavailable", GATEWAY_UNREACHABLE));
             const at = new URL(access.url.replace(/^ws/, "http")).host;
             reject(runFailure(controlFailure(error), at, ref, broker.config.gatewayInternalUrl !== undefined));
             return;
@@ -126,7 +132,13 @@ export async function runUpgrade(broker: Broker, user: Principal, ref: string, r
     if (typeof value === "string") headers[name] = value;
   }
   await new Promise<void>((resolve, reject) => {
-    const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, { method: "GET", headers });
+    // A registered gateway at the address checked just now, never a second lookup; whatever answers there is not said back.
+    const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, { method: "GET", headers, ...(access.pinned ? { lookup: pinnedLookup(access.pinned) } : {}) });
+    const failed = (fallback: HangarError) => {
+      if (!access.pinned) return reject(fallback);
+      broker.logger.info("A run did not reach a registered gateway", { env_id: access.envId, reason: fallback.message });
+      reject(new HangarError("backend_unavailable", GATEWAY_UNREACHABLE));
+    };
     upstream.on("upgrade", (response, upstreamSocket, upstreamHead) => {
       const lines = [`HTTP/1.1 101 ${response.statusMessage ?? "Switching Protocols"}`];
       for (let i = 0; i < response.rawHeaders.length; i += 2) lines.push(`${response.rawHeaders[i]}: ${response.rawHeaders[i + 1]}`);
@@ -145,9 +157,9 @@ export async function runUpgrade(broker: Broker, user: Principal, ref: string, r
     });
     upstream.on("response", (response) => {
       response.resume();
-      reject(new HangarError(response.statusCode === 401 ? "unauthorized" : "backend_unavailable", `the gateway answered ${response.statusCode} instead of connecting to the environment`));
+      failed(new HangarError(response.statusCode === 401 ? "unauthorized" : "backend_unavailable", `the gateway answered ${response.statusCode} instead of connecting to the environment`));
     });
-    upstream.on("error", (error) => reject(new HangarError("backend_unavailable", `the gateway is unreachable: ${error.message}`)));
+    upstream.on("error", (error) => failed(new HangarError("backend_unavailable", `the gateway is unreachable: ${error.message}`)));
     upstream.end();
   });
 }

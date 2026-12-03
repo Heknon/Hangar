@@ -348,7 +348,11 @@ no way into the broker's network (`outbound.ts`): a registered URL is an address
 fragment or credentials); the check resolves it and refuses loopback, link-local, private and other
 reserved ranges (IPv4-mapped included) unless broker.yaml's `gateways.allowPrivate` names their CIDR,
 connects to the address it checked (no second lookup to rebind), follows no redirect, and reads at most
-64 KB. Every failure reads the same to the caller; the broker's log says which by gateway id. The kubernetes provider's network policy
+64 KB. Every failure reads the same to the caller; the broker's log says which by gateway id. The broker's
+own dials to a registered gateway (`:run`, its WebSocket form, and the rename pushed to a running
+environment) follow the same rule each time, not only at the check: the name is resolved and checked
+again, and the dial goes to that address, so a name pointed elsewhere after a check reaches nothing;
+whatever answers there, or does not, the caller reads one message. The kubernetes provider's network policy
 admits ingress from `userProviders.gateway`, so a cluster behind its own gateway sets that selector to
 match it.
 

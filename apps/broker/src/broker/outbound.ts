@@ -91,6 +91,12 @@ export async function resolveAllowed(host: string, allow: BlockList): Promise<{ 
   return unmapped(found[0]!.address);
 }
 
+/** A `lookup` for node's http, https and net (and the `ws` package) that answers `pinned`, never asking DNS again. */
+export function pinnedLookup(pinned: { address: string; family: 4 | 6 }) {
+  return ((_host: string, opts: { all?: boolean } | undefined, callback: (...args: unknown[]) => void) =>
+    opts?.all ? callback(null, [{ address: pinned.address, family: pinned.family }]) : callback(null, pinned.address, pinned.family)) as never;
+}
+
 /**
  * GET `url` at the address it resolves to now, checked: no redirect is followed (a 3xx is the answer), and
  * at most `maxBytes` of the body are read. `ws:`/`wss:` are asked over `http:`/`https:`.
@@ -110,8 +116,7 @@ export async function checkedGet(url: URL, options: { headers: Record<string, st
         headers: options.headers,
         timeout: options.timeoutMs,
         // The address checked above, not a second lookup that could answer otherwise.
-        lookup: ((_host: string, opts: { all?: boolean }, callback: (...args: unknown[]) => void) =>
-          opts?.all ? callback(null, [{ address: pinned.address, family: pinned.family }]) : callback(null, pinned.address, pinned.family)) as never,
+        lookup: pinnedLookup(pinned),
       },
       (response) => {
         let body = "";

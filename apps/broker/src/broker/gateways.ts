@@ -24,6 +24,12 @@ const sha256Hex = (value: string) => createHash("sha256").update(value).digest("
  * registration, a wrong proof. One answer for all, so a check tells its caller nothing about what is at an
  * address; the broker's log says which, by gateway id.
  */
+/**
+ * Why the broker did not reach a registered gateway, to its user: the same whatever answered there (or did not),
+ * since what is behind its name may be no gateway at all. The reason goes to the broker's log.
+ */
+export const GATEWAY_UNREACHABLE = "the broker could not reach your gateway: check that it runs at the address it was registered with, reachable at a public address (or one broker.yaml allows), then check it again";
+
 export const GATEWAY_CHECK_FAILED =
   "the gateway did not pass the check: start it with this registration's token, at this address, reachable from the broker at a public address (or one broker.yaml's gateways.allowPrivate allows), then check again";
 
@@ -39,6 +45,11 @@ export const checkProof = (tokenHash: string, nonce: string) => createHmac("sha2
  */
 export class Gateways {
   readonly #o: { store: Store; audited: Audited; orgs: Orgs; signer: Signer; publicUrl: string; now: () => number; logger: Logger; allowPrivate: ReturnType<typeof allowList> };
+
+  /** The addresses broker.yaml allows a registered gateway at, though they are not public. */
+  get allowPrivate(): ReturnType<typeof allowList> {
+    return this.#o.allowPrivate;
+  }
 
   constructor(options: { store: Store; audited: Audited; orgs: Orgs; signer: Signer; publicUrl: string; now: () => number; logger: Logger; allowPrivate?: readonly string[] }) {
     this.#o = { ...options, allowPrivate: allowList(options.allowPrivate ?? []) };
