@@ -1,4 +1,5 @@
 import { HangarError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import { randomBytes } from "node:crypto";
 import { parseDuration } from "@hangar/core";
 import { probe, type Db, type Queryable } from "./db.ts";
 import { heldLease, leaseLost } from "./lease.ts";
@@ -77,6 +78,16 @@ export function settled(off: Offboarding): Offboarding {
   return rest;
 }
 
+/** A snapshot recorded in a bucket that was deleted while its archive was being put there. */
+export class StoreGone extends Error {
+  constructor() {
+    super("the snapshot's bucket was deleted while the snapshot was being stored");
+  }
+}
+
+/** A snapshot store's id: random, never reused. */
+const newStoreId = () => `st-${randomBytes(9).toString("base64url").replace(/[-_]/g, "x")}`;
+
 /** A named snapshot refused because its owner already has the most named snapshots policy allows. */
 export class NamedQuotaFull extends Error {
   readonly count: number;
@@ -110,6 +121,8 @@ export interface SnapshotRow {
   pending?: boolean | undefined;
   /** A disk snapshot the provider could not finish, and why. */
   failed?: string | undefined;
+  /** Its store could not be reached as it was to be deleted, and why: kept until it can be, or is forgotten. */
+  unreachable?: string | undefined;
 }
 
 export interface ZoneRow {
@@ -321,11 +334,19 @@ export interface ProviderSettingsRow {
 /** A user provider's credentials, stored encrypted: its kind's `auth.*` fields, with `method` when the kind has methods. */
 export type ProviderAuthRow = Record<string, unknown> & { method?: string | undefined };
 
-/** A bucket a person or an org added for their snapshots (POST /v1/stores); its keys are stored encrypted. */
+/**
+ * A bucket a person or an org added for their snapshots (POST /v1/stores), or a user provider's bucket as snapshots
+ * went to it (`provider` set); its keys are stored encrypted. Snapshots reference it as `bucket:<id>`.
+ */
 export interface SnapshotStoreRow {
-  /** A user id, or `org:<slug>`. */
+  /** Never reused. */
+  id: string;
+  /** A user id, or `org:<slug>`; a provider's owner for a provider's bucket. */
   owner: string;
+  /** The bucket's name, or the provider's. */
   name: string;
+  /** Set for a provider's bucket: the provider's name. */
+  provider?: string | undefined;
   kind: "s3";
   settings: { endpoint: string; region: string; bucket: string; prefix: string; forcePathStyle: boolean };
   credentials: { accessKeyId: string; secretAccessKey: string };
@@ -339,6 +360,10 @@ export interface StorageRow {
   name: string;
   owner: string;
   state: string;
+  template?: string | undefined;
+  provider: string;
+  /** Snapshots kept because their store could not be reached. */
+  unreachable: number;
   snapshots: number;
   diskSnapshots: number;
   bytes: number;
@@ -528,6 +553,7 @@ const snapshotFrom = (r: Raw): SnapshotRow => ({
   ...(r.handle ? { handle: String(r.handle) } : {}),
   ...(r.pending === true ? { pending: true } : {}),
   ...(r.failed ? { failed: String(r.failed) } : {}),
+  ...(r.unreachable ? { unreachable: String(r.unreachable) } : {}),
 });
 
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true, emailVerified: r.email_verified === true });
@@ -1863,10 +1889,19 @@ export class Store {
    */
   async insertSnapshot(row: SnapshotRow, namedMax?: number): Promise<void> {
     if (namedMax !== undefined && row.name) return this.#withinNamedQuota(row.owner, namedMax, (tx) => this.#insertSnapshot(tx, row));
+    if (row.store?.startsWith("bucket:")) return this.db.transaction((tx) => this.#insertSnapshot(tx, row));
     await this.#insertSnapshot(this.db, row);
   }
 
+  /**
+   * In a bucket, it goes in only while that bucket is still set up, checked under a lock on its row in the same
+   * transaction: a bucket deleted meanwhile (which locks its row to count what it holds) throws StoreGone instead.
+   */
   async #insertSnapshot(db: Pick<Db, "query">, row: SnapshotRow): Promise<void> {
+    if (row.store?.startsWith("bucket:")) {
+      const { rows } = await db.query("select id from snapshot_stores where id = $1 for share", [row.store.slice("bucket:".length)]);
+      if (!rows.length) throw new StoreGone();
+    }
     await db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name, kind, store, handle, pending) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", [
       row.id,
       row.envId,
@@ -1965,11 +2000,23 @@ export class Store {
     await this.db.query("delete from snapshots where id = $1", [id]);
   }
 
+  /** Why a snapshot's store could not be reached as it was to be deleted; undefined clears it. */
+  async setSnapshotUnreachable(id: string, reason: string | undefined): Promise<void> {
+    await this.db.query("update snapshots set unreachable = $2 where id = $1", [id, reason ?? null]);
+  }
+
+  /** Clears `unreachable` on every snapshot in a store (its keys were changed, so try again). */
+  async clearUnreachable(ref: string): Promise<void> {
+    await this.db.query("update snapshots set unreachable = null where store = $1 and unreachable is not null", [ref]);
+  }
+
   // ---- Snapshot stores (buckets people and orgs add) and storage use ----
 
-  async insertSnapshotStore(row: Omit<SnapshotStoreRow, "createdAt">): Promise<SnapshotStoreRow> {
-    const raw = await unique(`a bucket named ${row.name} is already set up`, () =>
-      this.#one("insert into snapshot_stores (owner, name, kind, settings, credentials, created_by) values ($1, $2, $3, $4, $5, $6) returning *", [
+  /** A bucket of an owner's own: one per owner (the unique index), so two adds at once give one bucket and a conflict. */
+  async insertSnapshotStore(row: Omit<SnapshotStoreRow, "id" | "createdAt" | "provider">): Promise<SnapshotStoreRow> {
+    const raw = await unique(`${row.owner.startsWith("org:") ? row.owner.slice(4) : "you"} already ${row.owner.startsWith("org:") ? "has" : "have"} a bucket; remove it first`, () =>
+      this.#one("insert into snapshot_stores (id, owner, name, kind, settings, credentials, created_by) values ($1, $2, $3, $4, $5, $6, $7) returning *", [
+        newStoreId(),
         row.owner,
         row.name,
         row.kind,
@@ -1981,25 +2028,81 @@ export class Store {
     return this.#storeFrom(raw!);
   }
 
-  /** The stores of these owners (a person, `org:<slug>`), oldest first. */
+  /** The buckets of these owners (a person, `org:<slug>`), oldest first; not providers' buckets. */
   async listSnapshotStores(owners: readonly string[]): Promise<SnapshotStoreRow[]> {
-    const { rows } = await this.db.query("select * from snapshot_stores where owner = any($1::text[]) order by created_at, name", [[...owners]]);
+    const { rows } = await this.db.query("select * from snapshot_stores where owner = any($1::text[]) and provider is null order by created_at, name", [[...owners]]);
     return rows.map((raw) => this.#storeFrom(raw));
   }
 
   async getSnapshotStore(owner: string, name: string): Promise<SnapshotStoreRow | undefined> {
-    const raw = await this.#one("select * from snapshot_stores where owner = $1 and name = $2", [owner, name]);
+    const raw = await this.#one("select * from snapshot_stores where owner = $1 and name = $2 and provider is null", [owner, name]);
     return raw && this.#storeFrom(raw);
   }
 
-  async deleteSnapshotStore(owner: string, name: string): Promise<boolean> {
-    return (await this.db.query("delete from snapshot_stores where owner = $1 and name = $2 returning name", [owner, name])).rows.length > 0;
+  async getSnapshotStoreById(id: string): Promise<SnapshotStoreRow | undefined> {
+    const raw = await this.#one("select * from snapshot_stores where id = $1", [id]);
+    return raw && this.#storeFrom(raw);
+  }
+
+  async listSnapshotStoresById(ids: readonly string[]): Promise<SnapshotStoreRow[]> {
+    const { rows } = await this.db.query("select * from snapshot_stores where id = any($1::text[])", [[...ids]]);
+    return rows.map((raw) => this.#storeFrom(raw));
+  }
+
+  /** New settings or keys for a store. */
+  async updateSnapshotStore(id: string, settings: SnapshotStoreRow["settings"], credentials: SnapshotStoreRow["credentials"]): Promise<SnapshotStoreRow | undefined> {
+    const raw = await this.#one("update snapshot_stores set settings = $2, credentials = $3 where id = $1 returning *", [id, jsonb(settings), this.#box.encrypt(JSON.stringify(credentials))]);
+    return raw && this.#storeFrom(raw);
+  }
+
+  /**
+   * Deletes a store unless snapshots reference it: returns how many do (0 once deleted). Its row is locked while
+   * they are counted, so a snapshot being recorded in it at the same moment either is counted or finds it gone.
+   */
+  async deleteSnapshotStore(id: string): Promise<number> {
+    return this.db.transaction(async (tx) => {
+      const { rows } = await tx.query("select id from snapshot_stores where id = $1 for update", [id]);
+      if (!rows.length) return 0;
+      const held = await tx.query<{ n: unknown }>("select count(*) as n from snapshots where store = $1", [`bucket:${id}`]);
+      const count = Number(held.rows[0]?.n ?? 0);
+      if (count === 0) await tx.query("delete from snapshot_stores where id = $1", [id]);
+      return count;
+    });
+  }
+
+  /**
+   * The store row of a provider's bucket with these settings: the newest one with the same settings (its keys brought
+   * up to date), else a new one. Rows for settings snapshots went to before stay, so those snapshots keep their bucket.
+   */
+  async providerSnapshotStore(owner: string, provider: string, settings: SnapshotStoreRow["settings"], credentials: SnapshotStoreRow["credentials"]): Promise<SnapshotStoreRow> {
+    const sealed = this.#box.encrypt(JSON.stringify(credentials));
+    const found = await this.#one("select * from snapshot_stores where owner = $1 and provider = $2 and settings = $3::jsonb order by created_at desc limit 1", [owner, provider, jsonb(settings)]);
+    if (found) {
+      const current = this.#storeFrom(found);
+      if (JSON.stringify(current.credentials) === JSON.stringify(credentials)) return current;
+      return this.#storeFrom((await this.#one("update snapshot_stores set credentials = $2 where id = $1 returning *", [current.id, sealed]))!);
+    }
+    const raw = await this.#one("insert into snapshot_stores (id, owner, name, provider, kind, settings, credentials, created_by) values ($1, $2, $3, $3, 's3', $4, $5, $2) returning *", [newStoreId(), owner, provider, jsonb(settings), sealed]);
+    return this.#storeFrom(raw!);
+  }
+
+  /** Snapshots in a provider's buckets (every row it has had). */
+  async snapshotsInProviderStores(owner: string, provider: string): Promise<number> {
+    const raw = await this.#one("select count(*) as n from snapshots s join snapshot_stores b on s.store = 'bucket:' || b.id where b.owner = $1 and b.provider = $2", [owner, provider]);
+    return Number(raw?.n ?? 0);
+  }
+
+  /** Forgets a provider's bucket rows that hold no snapshots (as the provider is deleted). */
+  async deleteProviderStores(owner: string, provider: string): Promise<void> {
+    await this.db.query("delete from snapshot_stores b where b.owner = $1 and b.provider = $2 and not exists (select 1 from snapshots s where s.store = 'bucket:' || b.id)", [owner, provider]);
   }
 
   #storeFrom(raw: Raw): SnapshotStoreRow {
     return {
+      id: String(raw.id),
       owner: String(raw.owner),
       name: String(raw.name),
+      ...(raw.provider ? { provider: String(raw.provider) } : {}),
       kind: "s3",
       settings: raw.settings as SnapshotStoreRow["settings"],
       credentials: JSON.parse(this.#box.decrypt(String(raw.credentials))) as SnapshotStoreRow["credentials"],
@@ -2026,7 +2129,8 @@ export class Store {
    */
   async storageUsage(viewer: string, orgs: { all: readonly string[]; admin: readonly string[] }): Promise<StorageRow[]> {
     const { rows } = await this.db.query(
-      `select e.env_id, e.name, e.owner, e.state,
+      `select e.env_id, e.name, e.owner, e.state, e.template, e.provider,
+              count(s.id) filter (where s.unreachable is not null)::int as unreachable,
               count(s.id) filter (where s.kind is distinct from 'disk')::int as light,
               count(s.id) filter (where s.kind = 'disk')::int as disk,
               coalesce(sum(s.size) filter (where s.kind is distinct from 'disk'), 0)::bigint as bytes,
@@ -2034,7 +2138,7 @@ export class Store {
               max(s.created_at) as last_at
          from environments e left join snapshots s on s.env_id = e.env_id
         where (e.owner = $1 or e.owner = any($2::text[]) or (e.created_by = $1 and e.owner = any($3::text[])))
-        group by e.env_id, e.name, e.owner, e.state
+        group by e.env_id, e.name, e.owner, e.state, e.template, e.provider
        having e.state <> 'deleted' or count(s.id) > 0`,
       [viewer, orgs.admin.map((slug) => `org:${slug}`), orgs.all.map((slug) => `org:${slug}`)],
     );
@@ -2043,6 +2147,9 @@ export class Store {
       name: String(r.name),
       owner: String(r.owner),
       state: String(r.state),
+      ...(r.template ? { template: String(r.template) } : {}),
+      provider: String(r.provider ?? ""),
+      unreachable: Number(r.unreachable),
       snapshots: Number(r.light),
       diskSnapshots: Number(r.disk),
       bytes: Number(r.bytes),

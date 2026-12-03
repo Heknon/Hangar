@@ -366,6 +366,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/stores",
   "POST /v1/stores:test",
   "DELETE /v1/stores/{id}",
+  "PATCH /v1/stores/{id}",
   "GET /v1/storage",
   "GET /v1/zone-requests",
   "POST /v1/zone-requests/{id}:approve",
@@ -800,7 +801,11 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "POST" && path === "/v1/stores:test") return sendJson(res, 200, await broker.stores.test(user, await readJson(req)));
       const storeRoute = STORE_ROUTE.exec(path);
       if (storeRoute && method === "DELETE") return (await broker.stores.delete(user, decodeSegment(storeRoute[1]!), url.searchParams.get("org") ?? undefined), sendJson(res, 200, {}));
-      if (method === "GET" && path === "/v1/storage") return sendJson(res, 200, await broker.stores.usage(user, { sort: url.searchParams.get("sort") ?? undefined }));
+      if (storeRoute && method === "PATCH") return sendJson(res, 200, await broker.stores.update(user, decodeSegment(storeRoute[1]!), url.searchParams.get("org") ?? undefined, await readJson(req)));
+      if (method === "GET" && path === "/v1/storage") {
+        const query = (name: string) => url.searchParams.get(name) ?? undefined;
+        return sendJson(res, 200, await broker.stores.usage(user, { sort: query("sort"), limit: query("limit"), cursor: query("cursor") }));
+      }
       if (path === "/v1/providers") {
         if (method === "GET") return sendJson(res, 200, { items: await providers.list(user) });
         if (method === "POST") return sendJson(res, 201, await providers.create(user, await readJson(req)));
@@ -899,7 +904,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (requestId && method === "POST") return sendJson(res, 200, await broker.decideZoneRequest(user, decodeSegment(requestId), decision === "approve", await readJson(req)));
       }
       const snapshot = SNAPSHOT_ROUTE.exec(path);
-      if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!)), sendJson(res, 200, {}));
+      if (snapshot && method === "DELETE") return sendJson(res, 200, await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!), { forget: url.searchParams.get("forget") === "true" }));
       throw new HangarError("not_found", `no route ${method} ${path}`);
     });
   };

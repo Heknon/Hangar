@@ -1,20 +1,24 @@
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
-import { HangarError, sortStorage, StorageSort, storeLabel, StoreInput, type StorageQuota, type StorageUsage, type StoreTestResult, type StoreView } from "@hangar/protocol";
+import { HangarError, sortStorage, StorageSort, storeLabel, StoreInput, StoreUpdate, type StorageItem, type StorageQuota, type StorageUsage, type StoreTestResult, type StoreView } from "@hangar/protocol";
 import { parseOrThrow, parseSize } from "@hangar/core";
 import { addPersonal, addSecrets } from "@hangar/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { allowList, checkedFetch } from "./outbound.ts";
+import { withinLimits } from "./scopes.ts";
 import { s3Store, type S3StoreOptions, type SnapshotStore } from "./snapshot-store.ts";
 import type { EnvRow, SnapshotStoreRow, Store } from "./store.ts";
 
 /**
  * Where light snapshots go (next.md section 9, "Snapshot stores"), chosen per environment: its provider's bucket when
- * the provider has one; else its owner's bucket (a person's, or their org's, POST /v1/stores); else the hosted store,
- * in cloud mode (billing.md); else the broker's own `snapshots.store`. Each snapshot row records the reference of the
- * store it went to, and is read and deleted there, so a later change to any of these never strands an archive.
+ * the provider has one and the environment is the provider's owner's (an org's environment on a member's provider
+ * goes to the org's store, not the member's); else its owner's bucket (a person's, or their org's, POST /v1/stores);
+ * else the hosted store, in cloud mode (billing.md); else the broker's own `snapshots.store`. Each snapshot row
+ * records the store it went to, by an id never reused (`bucket:<id>`), and is read and deleted there. A bucket that
+ * holds snapshots cannot be removed, nor its bucket or prefix changed, nor a provider whose bucket holds some; a
+ * provider's bucket is recorded as it was, so changing its settings leaves earlier snapshots where they are.
  *
  * Every store that is not the broker's own is reached at an address a person chose: through outbound.ts's checks
  * (public addresses only, unless `snapshots.stores.allowPrivate` names them; the address checked is the one dialled).
@@ -23,10 +27,14 @@ import type { EnvRow, SnapshotStoreRow, Store } from "./store.ts";
 
 /** What the broker's own store and the hosted one are called on snapshot rows (their kind, as before stores were routed). */
 export const HOSTED = "hosted";
-const bucketRef = (owner: string, name: string) => `bucket:${owner}/${name}`;
-const providerRef = (owner: string, name: string) => `provider:${owner}/${name}`;
+const bucketRef = (id: string) => `bucket:${id}`;
 /** At this share of a quota, owners are warned; at 1, saves and archives are refused. */
 const WARNING_AT = 0.8;
+/** GET /v1/storage's page size, unless asked for fewer. */
+const STORAGE_PAGE = 200;
+
+/** Where a page of GET /v1/storage ended: the sort, and the last item's place in it. */
+const StorageCursor = z.object({ s: StorageSort, b: z.number(), n: z.string(), c: z.number(), l: z.string(), e: z.string() });
 
 export interface SnapshotStoresOptions {
   store: Store;
@@ -77,13 +85,18 @@ export class SnapshotStores {
 
   /** Where a new archive of this environment goes. */
   async choose(env: Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">): Promise<Target> {
-    if (env.providerScope === "user") {
+    // A provider's bucket is its owner's: only their own environments' snapshots go there.
+    if (env.providerScope === "user" && env.providerOwner === env.owner) {
       const bucket = await this.#o.providerBucket(env.providerOwner, env.provider);
-      if (bucket) return { ref: providerRef(env.providerOwner, env.provider), store: this.#s3(bucket) };
+      if (bucket) {
+        const { credentials, ...settings } = bucket;
+        const row = await this.#o.store.providerSnapshotStore(env.providerOwner, env.provider, providerSettings(settings), credentials());
+        return { ref: bucketRef(row.id), store: this.#bucket(row) };
+      }
     }
     if (this.#o.config.snapshots.stores.enabled) {
       const [bucket] = await this.#o.store.listSnapshotStores([env.owner]);
-      if (bucket) return { ref: bucketRef(bucket.owner, bucket.name), store: this.#bucket(bucket) };
+      if (bucket) return { ref: bucketRef(bucket.id), store: this.#bucket(bucket) };
     }
     if (this.hostedEnabled) return { ref: HOSTED, store: this.#o.hosted! };
     return { ref: this.ownRef, store: this.#o.own };
@@ -93,17 +106,41 @@ export class SnapshotStores {
   async open(ref: string | undefined): Promise<SnapshotStore | undefined> {
     if (!ref || ref === this.ownRef) return this.#o.own;
     if (ref === HOSTED) return this.#o.hosted;
-    const bucket = /^bucket:([^/]+)\/(.+)$/.exec(ref);
-    if (bucket) {
-      const row = await this.#o.store.getSnapshotStore(bucket[1]!, bucket[2]!);
-      return row && this.#bucket(row);
+    if (!ref.startsWith("bucket:")) return undefined;
+    const row = await this.#o.store.getSnapshotStoreById(ref.slice("bucket:".length));
+    if (!row) return undefined;
+    if (row.provider) {
+      // The provider's keys now, while its bucket is still the one this row records (keys rotate).
+      const live = await this.#o.providerBucket(row.owner, row.provider).catch(() => undefined);
+      if (live) {
+        const { credentials, ...settings } = live;
+        if (JSON.stringify(providerSettings(settings)) === JSON.stringify(row.settings)) return this.#bucket({ ...row, credentials: credentials() });
+      }
     }
-    const provider = /^provider:([^/]+)\/(.+)$/.exec(ref);
-    if (provider) {
-      const options = await this.#o.providerBucket(provider[1]!, provider[2]!);
-      return options && this.#s3(options);
+    return this.#bucket(row);
+  }
+
+  /** How people read these references: a bucket by its name (`Bucket team-archive`, `Provider lab's bucket`). */
+  async labels(refs: readonly (string | undefined)[]): Promise<Map<string, string>> {
+    const ids = [...new Set(refs.filter((ref): ref is string => !!ref?.startsWith("bucket:")).map((ref) => ref.slice("bucket:".length)))];
+    const rows = new Map((await this.#o.store.listSnapshotStoresById(ids)).map((row) => [row.id, row]));
+    const labels = new Map<string, string>();
+    for (const ref of refs) {
+      const row = ref?.startsWith("bucket:") ? rows.get(ref.slice("bucket:".length)) : undefined;
+      labels.set(ref ?? "", row ? (row.provider ? `Provider ${row.provider}'s bucket` : `Bucket ${row.name}`) : ref?.startsWith("bucket:") ? "A removed bucket" : storeLabel(ref || undefined));
     }
-    return undefined;
+    return labels;
+  }
+
+  async label(ref: string | undefined): Promise<string> {
+    return (await this.labels([ref])).get(ref ?? "")!;
+  }
+
+  /** Whether a provider's buckets still hold snapshots (it cannot be deleted then), and forgets the empty ones. */
+  async providerDeleting(owner: string, provider: string): Promise<void> {
+    const held = await this.#o.store.snapshotsInProviderStores(owner, provider);
+    if (held) throw new HangarError("conflict", `provider ${provider}'s bucket still holds ${held} snapshot${held === 1 ? "" : "s"}; delete them (Storage page) first`, { retryable: false });
+    await this.#o.store.deleteProviderStores(owner, provider);
   }
 
   #bucket(row: SnapshotStoreRow): SnapshotStore {
@@ -112,6 +149,7 @@ export class SnapshotStores {
 
   /** A person's bucket, reached through the outbound checks; what names it is kept out of telemetry by whoever uses it. */
   #s3(options: Omit<S3StoreOptions, "fetch" | "now">, row?: Pick<SnapshotStoreRow, "owner" | "name">): SnapshotStore {
+    if (options.prefix?.split("/").some((part) => part === "." || part === "..")) throw new HangarError("invalid_spec", "a bucket's prefix cannot hold . or .. folders", { path: "prefix" });
     const credentials = options.credentials();
     const names = [options.bucket, options.endpoint, new URL(options.endpoint).host, ...(options.prefix ? [options.prefix] : []), ...(row ? [row.owner, row.name] : [])];
     addPersonal(names);
@@ -154,17 +192,42 @@ export class SnapshotStores {
 
   /**
    * Before a snapshot someone asked for (a named save, the archive pause level) goes to the hosted store: refused
-   * with quota_exceeded when its owner's quota is used up, saying how much to free and where.
+   * with quota_exceeded when its owner's quota is used up, or would be by `bytes` more (its size, when known),
+   * saying how much to free and where.
    */
-  async mustFit(target: Pick<Target, "ref">, owner: string, what: string): Promise<void> {
+  async mustFit(target: Pick<Target, "ref">, owner: string, what: string, bytes = 0): Promise<void> {
     if (target.ref !== HOSTED) return;
     const quota = await this.quota(owner);
-    if (quota?.level !== "full") return;
+    if (!quota || (quota.level !== "full" && quota.usedBytes + bytes <= quota.limitBytes)) return;
+    const over = quota.usedBytes + bytes - quota.limitBytes;
     throw new HangarError(
       "quota_exceeded",
-      `${what} needs hosted snapshot storage, and it is full: ${gb(quota.usedBytes)} of ${gb(quota.limitBytes)} used. Free at least ${gb(quota.usedBytes - quota.limitBytes + 1)} on the Storage page (/storage), or add a bucket of your own.`,
+      `${what} needs ${bytes ? `${gb(bytes)} of ` : ""}hosted snapshot storage, and it is ${quota.level === "full" ? "full" : "too full"}: ${gb(quota.usedBytes)} of ${gb(quota.limitBytes)} used. Free at least ${gb(Math.max(1, over || 1))} on the Storage page (/storage), or add a bucket of your own.`,
       { retryable: false },
     );
+  }
+
+  /** After a save went in: over the owner's hosted quota after all (saves racing), throws as mustFit does. */
+  async stillFits(ref: string | undefined, owner: string, what: string): Promise<void> {
+    if (ref !== HOSTED) return;
+    const quota = await this.quota(owner);
+    if (!quota || quota.usedBytes <= quota.limitBytes) return;
+    throw new HangarError("quota_exceeded", `${what} would take hosted snapshot storage past its quota: ${gb(quota.usedBytes)} of ${gb(quota.limitBytes)}. Free at least ${gb(quota.usedBytes - quota.limitBytes)} on the Storage page (/storage), or add a bucket of your own.`, { retryable: false });
+  }
+
+  readonly #saving = new Map<string, Promise<unknown>>();
+
+  /** Runs `fn` after any other save of `owner`'s on this broker: saves against one quota go one at a time. */
+  async exclusive<T>(owner: string, fn: () => Promise<T>): Promise<T> {
+    const before = this.#saving.get(owner) ?? Promise.resolve();
+    const run = before.then(fn, fn);
+    const settled = run.catch(() => undefined);
+    this.#saving.set(owner, settled);
+    try {
+      return await run;
+    } finally {
+      if (this.#saving.get(owner) === settled) this.#saving.delete(owner);
+    }
   }
 
   // ---- Buckets people and orgs add (/v1/stores) ----
@@ -183,8 +246,8 @@ export class SnapshotStores {
   async list(user: Principal): Promise<StoreView[]> {
     const orgs = await this.#o.memberships(user.id);
     const rows = await this.#o.store.listSnapshotStores([user.id, ...[...orgs.keys()].map((slug) => `org:${slug}`)]);
-    const counts = await this.#o.store.snapshotsInStores(rows.map((row) => bucketRef(row.owner, row.name)));
-    return rows.map((row) => this.#view(row, counts.get(bucketRef(row.owner, row.name))));
+    const counts = await this.#o.store.snapshotsInStores(rows.map((row) => bucketRef(row.id)));
+    return rows.map((row) => this.#view(row, counts.get(bucketRef(row.id))));
   }
 
   /** POST /v1/stores:test: a put, a get and a delete of a small test object, each reported. Nothing is saved. */
@@ -215,19 +278,51 @@ export class SnapshotStores {
     });
   }
 
+  /**
+   * PATCH /v1/stores/{name}[?org=]: new keys (rotated at the bucket) or settings, tested (a put, get and delete)
+   * before anything is saved. A bucket that holds snapshots keeps its bucket and prefix: they are where they are.
+   * Its snapshots whose deletes failed are tried again from then on.
+   */
+  async update(user: Principal, name: string, org: string | undefined, body: unknown): Promise<StoreView> {
+    const input = parseOrThrow(StoreUpdate, body, "store");
+    return this.#o.audited(user.id, `stores.update:${name}`, async () => {
+      const owner = await this.#owner(user, org);
+      const row = await this.#o.store.getSnapshotStore(owner, name);
+      if (!row) throw new HangarError("not_found", `no bucket ${name}`);
+      const settings = {
+        endpoint: (input.endpoint ?? row.settings.endpoint).replace(/\/$/, ""),
+        region: input.region ?? row.settings.region,
+        bucket: input.bucket ?? row.settings.bucket,
+        prefix: input.prefix ?? row.settings.prefix,
+        forcePathStyle: input.forcePathStyle ?? row.settings.forcePathStyle,
+      };
+      const credentials = { accessKeyId: input.accessKeyId ?? row.credentials.accessKeyId, secretAccessKey: input.secretAccessKey ?? row.credentials.secretAccessKey };
+      const held = (await this.#o.store.snapshotsInStores([bucketRef(row.id)])).get(bucketRef(row.id));
+      if (held?.snapshots && (settings.bucket !== row.settings.bucket || settings.prefix !== row.settings.prefix)) {
+        throw new HangarError("conflict", `bucket ${name} holds ${held.snapshots} snapshot${held.snapshots === 1 ? "" : "s"}, so its bucket and prefix stay; delete them first, or add the new place as another owner's bucket`, { path: input.bucket !== undefined && settings.bucket !== row.settings.bucket ? "bucket" : "prefix", retryable: false });
+      }
+      const result = await this.#test({ ...settings, ...credentials });
+      if (!result.ok) throw new HangarError("invalid_spec", `the bucket did not work, so nothing changed: ${result.checks.find((c) => !c.ok)?.message ?? "a check failed"}`, { path: "bucket" });
+      const updated = await this.#o.store.updateSnapshotStore(row.id, settings, credentials);
+      if (!updated) throw new HangarError("not_found", `no bucket ${name}`);
+      await this.#o.store.clearUnreachable(bucketRef(row.id));
+      return this.#view(updated, held);
+    });
+  }
+
   /** DELETE /v1/stores/{name}[?org=]: refused while it holds snapshots, which would have nowhere to be read from. */
   async delete(user: Principal, name: string, org: string | undefined): Promise<void> {
     await this.#o.audited(user.id, `stores.delete:${name}`, async () => {
       const owner = await this.#owner(user, org);
       const row = await this.#o.store.getSnapshotStore(owner, name);
       if (!row) throw new HangarError("not_found", `no bucket ${name}`);
-      const held = (await this.#o.store.snapshotsInStores([bucketRef(owner, name)])).get(bucketRef(owner, name));
-      if (held?.snapshots) throw new HangarError("conflict", `bucket ${name} still holds ${held.snapshots} snapshot${held.snapshots === 1 ? "" : "s"}; delete them (Storage page) first`, { retryable: false });
-      await this.#o.store.deleteSnapshotStore(owner, name);
+      // Counted under a lock on its row: a snapshot being recorded in it now is either counted or refused.
+      const held = await this.#o.store.deleteSnapshotStore(row.id);
+      if (held) throw new HangarError("conflict", `bucket ${name} still holds ${held} snapshot${held === 1 ? "" : "s"}; delete them (Storage page) first`, { retryable: false });
     });
   }
 
-  async #test(input: ReturnType<typeof StoreInput.parse>): Promise<StoreTestResult> {
+  async #test(input: Pick<ReturnType<typeof StoreInput.parse>, "endpoint" | "region" | "bucket" | "prefix" | "forcePathStyle" | "accessKeyId" | "secretAccessKey">): Promise<StoreTestResult> {
     const store = this.#s3({ endpoint: input.endpoint, region: input.region, bucket: input.bucket, prefix: input.prefix, forcePathStyle: input.forcePathStyle, credentials: () => ({ accessKeyId: input.accessKeyId, secretAccessKey: input.secretAccessKey }) });
     const key = `.hangar-check/${randomBytes(6).toString("hex")}`;
     const body = Buffer.from("hangar store check");
@@ -248,19 +343,30 @@ export class SnapshotStores {
   }
 
   #view(row: SnapshotStoreRow, held: { snapshots: number; bytes: number } | undefined): StoreView {
-    return { name: row.name, kind: "s3", owner: row.owner, ref: bucketRef(row.owner, row.name), ...row.settings, createdAt: row.createdAt, snapshots: held?.snapshots ?? 0, bytes: held?.bytes ?? 0 };
+    return { id: row.id, name: row.name, kind: "s3", owner: row.owner, ref: bucketRef(row.id), ...row.settings, createdAt: row.createdAt, snapshots: held?.snapshots ?? 0, bytes: held?.bytes ?? 0 };
   }
 
   // ---- Storage usage (GET /v1/storage) ----
 
-  /** Every environment the caller owns or administers, with what its snapshots take, sorted; and the hosted quotas. */
-  async usage(user: Principal, query: { sort?: unknown }): Promise<StorageUsage> {
-    const sort = parseOrThrow(z.object({ sort: StorageSort.default("size") }), { sort: query.sort ?? undefined }, "query").sort;
+  /**
+   * Every environment the caller owns or administers (within their token's limits, as GET /v1/environments), with
+   * what its snapshots take, sorted, a page at a time; and the hosted quotas and the total, of all of them.
+   */
+  async usage(user: Principal, query: { sort?: unknown; limit?: unknown; cursor?: unknown }): Promise<StorageUsage> {
+    const parsed = parseOrThrow(
+      z.object({ sort: StorageSort.default("size"), limit: z.coerce.number().int().min(1).max(STORAGE_PAGE).default(STORAGE_PAGE), cursor: z.string().max(2000).optional() }),
+      { sort: query.sort ?? undefined, limit: query.limit ?? undefined, cursor: query.cursor ?? undefined },
+      "query",
+    );
+    const { sort, limit } = parsed;
+    const cursor = parsed.cursor === undefined ? undefined : decodeCursor(parsed.cursor, sort);
     const orgs = await this.#o.memberships(user.id);
-    const rows = await this.#o.store.storageUsage(user.id, { all: [...orgs.keys()], admin: [...orgs].filter(([, role]) => role !== "member").map(([slug]) => slug) });
+    const rows = (await this.#o.store.storageUsage(user.id, { all: [...orgs.keys()], admin: [...orgs].filter(([, role]) => role !== "member").map(([slug]) => slug) })).filter((row) => withinLimits(user.limits, row));
     // Their names are the user's: kept out of telemetry like any list of environments.
     addPersonal(rows.flatMap((row) => [row.name, row.owner]));
-    const items = sortStorage(
+    const target = await this.choose({ owner: user.id, providerScope: "shared", providerOwner: "", provider: "" });
+    const labels = await this.labels([...rows.flatMap((row) => row.stores.map((ref) => ref || undefined)), target.ref]);
+    const all = sortStorage(
       rows.map((row) => ({
         envId: row.envId,
         name: row.name,
@@ -269,16 +375,43 @@ export class SnapshotStores {
         snapshots: row.snapshots,
         bytes: row.bytes,
         diskSnapshots: row.diskSnapshots,
-        stores: [...new Set(row.stores.map((ref) => storeLabel(ref || undefined)))],
+        stores: [...new Set(row.stores.map((ref) => labels.get(ref)!))],
         ...(row.lastSnapshotAt ? { lastSnapshotAt: row.lastSnapshotAt } : {}),
+        ...(row.unreachable ? { unreachable: row.unreachable } : {}),
       })),
       sort,
     );
+    const start = cursor ? all.findIndex((item) => sortStorage([cursor, item], sort)[0] === cursor && !sameItem(item, cursor)) : 0;
+    const from = start < 0 ? all.length : start;
+    const items = all.slice(from, from + limit);
+    const last = items.at(-1);
+    const nextCursor = from + limit < all.length && last ? encodeCursor(sort, last) : undefined;
     const owners = [...new Set([user.id, ...rows.map((row) => row.owner)])];
     const quotas = (await Promise.all(owners.map((owner) => this.quota(owner)))).filter((q): q is StorageQuota => !!q);
-    const target = await this.choose({ owner: user.id, providerScope: "shared", providerOwner: "", provider: "" });
-    return { items, totalBytes: items.reduce((sum, item) => sum + item.bytes, 0), quotas, defaultStore: storeLabel(target.ref) };
+    return { items, totalBytes: all.reduce((sum, item) => sum + item.bytes, 0), quotas, defaultStore: labels.get(target.ref)!, ...(nextCursor ? { nextCursor } : {}) };
   }
+}
+
+/** A provider bucket's settings as a store row keeps them (the same shape, so equal settings compare equal). */
+const providerSettings = (s: Omit<S3StoreOptions, "fetch" | "now" | "credentials">): SnapshotStoreRow["settings"] => ({ endpoint: s.endpoint.replace(/\/$/, ""), region: s.region, bucket: s.bucket, prefix: s.prefix ?? "", forcePathStyle: s.forcePathStyle ?? true });
+
+const sameItem = (a: StorageItem, b: StorageItem) => a.envId === b.envId;
+
+function encodeCursor(sort: StorageSort, item: StorageItem): string {
+  const c = { s: sort, b: item.bytes, n: item.name, c: item.snapshots + item.diskSnapshots, l: item.lastSnapshotAt ?? "", e: item.envId };
+  return Buffer.from(JSON.stringify(c)).toString("base64url");
+}
+
+/** The last item of the page before, as a StorageItem that sorts where it did. */
+function decodeCursor(text: string, sort: StorageSort): StorageItem {
+  let parsed: z.infer<typeof StorageCursor> | undefined;
+  try {
+    parsed = StorageCursor.parse(JSON.parse(Buffer.from(text, "base64url").toString()));
+  } catch {
+    parsed = undefined;
+  }
+  if (!parsed || parsed.s !== sort) throw new HangarError("invalid_spec", "cursor must be the nextCursor of an earlier answer with the same sort", { path: "cursor" });
+  return { envId: parsed.e, name: parsed.n, owner: "", state: "", snapshots: parsed.c, diskSnapshots: 0, bytes: parsed.b, stores: [], ...(parsed.l ? { lastSnapshotAt: parsed.l } : {}) };
 }
 
 const gb = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);

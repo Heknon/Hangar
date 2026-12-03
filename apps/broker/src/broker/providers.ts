@@ -53,6 +53,8 @@ export interface ProvidersOptions {
   attachGateway?: (user: Principal, id: string) => Promise<void>;
   /** Kinds beyond the built-in ones (provider-kinds.ts); one of the same name replaces it. */
   kinds?: readonly ProviderKindDefinition[];
+  /** Refuses deleting a provider whose bucket still holds snapshots (stores.ts), and forgets its empty ones. */
+  beforeDelete?: (owner: string, name: string) => Promise<void>;
 }
 
 const CAPABILITIES_TTL_MS = 60_000;
@@ -120,6 +122,7 @@ export class Providers {
   readonly #onCall: OnProviderCall | undefined;
   readonly #probes: ProviderProbes | undefined;
   readonly #attachGateway: (user: Principal, id: string) => Promise<void>;
+  readonly #beforeDelete: ((owner: string, name: string) => Promise<void>) | undefined;
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
   readonly #kinds = new Map<string, ProviderKindDefinition>();
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
@@ -129,6 +132,7 @@ export class Providers {
   constructor(options: ProvidersOptions) {
     this.#onCall = options.onCall;
     this.#probes = options.probes;
+    this.#beforeDelete = options.beforeDelete;
     this.shared = Object.fromEntries(Object.entries(options.shared).map(([name, client]) => [name, labelledClient(client, name, options.onCall)]));
     this.#store = options.store;
     this.#config = options.config;
@@ -360,6 +364,7 @@ export class Providers {
       await this.#own(user, name);
       const live = await this.#store.liveEnvsOnUserProvider(user.id, name);
       if (live > 0) throw new HangarError("conflict", `provider ${name} still has ${live} environment${live === 1 ? "" : "s"}; delete them first`, { retryable: false });
+      await this.#beforeDelete?.(user.id, name);
       await this.#store.deleteProvider(user.id, name);
       await this.#probes?.forget({ providerScope: "user", providerOwner: user.id, provider: name });
       this.#instances.delete(`${user.id}\0${name}`);

@@ -312,11 +312,14 @@ function leaky(db: Queryable): Queryable["query"] {
     (/from snapshots where env_id = \$1 and \(id = \$2 or name = \$2\)/.test(text) && params?.includes(NAMES.snapshotRef))
       ? Promise.reject(new Error(`could not store ${params!.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
       : // A bucket's save, and a snapshot's row in a bucket, fail repeating every value: settings, endpoint, key, store.
-        (/insert into snapshot_stores/.test(text) && params?.includes(NAMES.storeFailName)) || (/insert into snapshots/.test(text) && failBucketRow && params?.some((param) => typeof param === "string" && param.startsWith("bucket:")))
+        (/insert into snapshot_stores/.test(text) && params?.includes(NAMES.storeFailName)) ||
+        (/update snapshot_stores/.test(text) && params?.some((param) => typeof param === "string" && param.includes(FAIL_REGION))) || (/insert into snapshots/.test(text) && failBucketRow && params?.some((param) => typeof param === "string" && param.startsWith("bucket:")))
         ? Promise.reject(new Error(`could not store ${JSON.stringify(params)}`))
         : db.query(text, params);
 }
 
+/** Phase 6a: a bucket's update to this region fails in the database, repeating every value. */
+const FAIL_REGION = "eu-leak-fail-9";
 /** Phase 6a: a snapshot's row in a bucket fails in the database while set. */
 let failBucketRow = false;
 /** Phase 6a: the given kind's provider fails every create, repeating its settings and key, while set. */
@@ -397,7 +400,7 @@ async function phaseStorage(): Promise<void> {
   const token = kindTokens.get(envId) ?? "";
   remember("kindEnvToken", token);
   const asEnv = { authorization: `Bearer ${token}` };
-  await call("store-upload", "PUT", "/v1/environment/snapshot?reason=periodic", `${email} state`, asEnv);
+  const uploaded = String((await call("store-upload", "PUT", "/v1/environment/snapshot?reason=periodic", `${email} state`, asEnv)).id ?? "");
   s3Deny = true;
   await call("store-upload-denied", "PUT", "/v1/environment/snapshot?reason=periodic", `${email} state`, asEnv);
   s3Deny = false;
@@ -408,6 +411,20 @@ async function phaseStorage(): Promise<void> {
   await call("storage-usage-bad-sort", "GET", `/v1/storage?sort=${encodeURIComponent(email)}`);
   await call("store-delete-holding", "DELETE", `/v1/stores/${NAMES.storeName}`);
   await call("store-delete-unknown", "DELETE", `/v1/stores/${NAMES.storeName}-gone`);
+  // Its keys rotated: an update the bucket refuses changes nothing; one failing in the database; then one that works.
+  const rotated = { accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey };
+  s3Deny = true;
+  await call("store-update-denied", "PATCH", `/v1/stores/${NAMES.storeName}`, rotated);
+  // Deleting a snapshot the bucket refuses keeps it, marked, and says so in the log (ids only).
+  await call("snapshot-delete-denied", "DELETE", `/v1/snapshots/${uploaded}`);
+  s3Deny = false;
+  await call("store-update-db-error", "PATCH", `/v1/stores/${NAMES.storeName}`, { ...rotated, region: FAIL_REGION });
+  await call("store-update", "PATCH", `/v1/stores/${NAMES.storeName}`, rotated);
+  await call("snapshot-forget", "DELETE", `/v1/snapshots/${uploaded}?forget=true`);
+  // Storage a page at a time, and a cursor that is not one.
+  const page = await call("storage-usage-page", "GET", "/v1/storage?sort=name&limit=1");
+  if (typeof page.nextCursor === "string") await call("storage-usage-next", "GET", `/v1/storage?sort=name&limit=1&cursor=${encodeURIComponent(page.nextCursor)}`);
+  await call("storage-usage-bad-cursor", "GET", `/v1/storage?cursor=${encodeURIComponent(Buffer.from(JSON.stringify({ s: email })).toString("base64url"))}`);
 }
 
 function start(db: Db) {
@@ -1220,6 +1237,15 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["storage-usage-bad-sort"]).toMatch(/^400/);
     expect(responses["store-delete-holding"]).toMatch(/^409 .*still holds/);
     expect(responses["store-delete-unknown"]).toMatch(/^404/);
+    expect(responses["store-update-denied"]).toMatch(/^400 .*the bucket did not work, so nothing changed/);
+    expect(responses["snapshot-delete-denied"]).toMatch(/^403/);
+    expect(brokerLogger.text()).toMatch(/A snapshot's store could not be reached to delete it/);
+    expect(responses["store-update-db-error"]).toMatch(/^500/);
+    expect(responses["store-update"]).toMatch(/^200/);
+    expect(responses["snapshot-forget"]).toMatch(/^200 .*forgot snapshot .*may remain in/);
+    expect(responses["storage-usage-page"]).toMatch(/^200 .*nextCursor/);
+    expect(responses["storage-usage-next"]).toMatch(/^200/);
+    expect(responses["storage-usage-bad-cursor"]).toMatch(/^400/);
     // Phase 3: the probe's own words are shown, the snapshot's name reached a database error, the fork fell back to light.
     expect(responses["probe-check"]).toMatch(/^200 .*no rate card for/);
     expect(responses["snapshot-disk-db-error"]).toMatch(/^500/);

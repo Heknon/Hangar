@@ -235,7 +235,14 @@ export async function startPostgresContainer(name: string): Promise<string> {
  * key. It is one entry passed as `providerKinds`, with no other change anywhere, which is what next.md section 9
  * asks of a kind. With `bucket`, its environments' snapshots go to that S3 bucket (snapshot store routing).
  */
-export function sandboxKind(options: { bucket?: Omit<S3StoreOptions, "fetch" | "now">; key?: string; onCreate?: (envId: string, token: string | undefined) => void } = {}): ProviderKindDefinition {
+export function sandboxKind(
+  options: {
+    /** Its environments' snapshot bucket: fixed, or from the provider's settings (a region of its own, say). */
+    bucket?: Omit<S3StoreOptions, "fetch" | "now"> | ((settings: Record<string, unknown>) => Omit<S3StoreOptions, "fetch" | "now">);
+    key?: string;
+    onCreate?: (envId: string, token: string | undefined) => void;
+  } = {},
+): ProviderKindDefinition {
   const key = options.key ?? "open-sesame-0123456789";
   return {
     view: {
@@ -271,6 +278,6 @@ export function sandboxKind(options: { bucket?: Omit<S3StoreOptions, "fetch" | "
         },
       };
     },
-    ...(options.bucket ? { snapshotBucket: () => options.bucket } : {}),
+    ...(options.bucket ? { snapshotBucket: (row) => (typeof options.bucket === "function" ? options.bucket(row.settings) : options.bucket) } : {}),
   };
 }

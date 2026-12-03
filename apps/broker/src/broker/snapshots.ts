@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { HangarError, durationMs, storeLabel, type Policy, type Snapshot } from "@hangar/protocol";
 import { parseSize, sha256 } from "@hangar/core";
-import { addPersonal, scrubPersonal } from "@hangar/telemetry";
-import type { EnvRow, SnapshotRow, Store } from "./store.ts";
+import { addPersonal, scrubPersonal, type Logger } from "@hangar/telemetry";
+import { StoreGone, type EnvRow, type SnapshotRow, type Store } from "./store.ts";
 import type { SnapshotStore } from "./snapshot-store.ts";
 import { HOSTED, type SnapshotStores } from "./stores.ts";
 import type { RetentionRule } from "./retention.ts";
@@ -24,6 +24,8 @@ export interface SnapshotsOptions {
   deleteDisk?: (row: SnapshotRow) => Promise<void>;
   /** How long owners keep what they delete (retention): a deleted environment's snapshots last that long. */
   deletedRule?: () => RetentionRule;
+  /** Where a snapshot that could not be deleted is said to be kept (no names: ids and an error code only). */
+  logger?: Logger;
 }
 
 export const snapshotView = (row: SnapshotRow): Snapshot => ({
@@ -38,7 +40,11 @@ export const snapshotView = (row: SnapshotRow): Snapshot => ({
   ...(row.kind === "disk" ? { store: "provider" } : row.store ? { store: row.store } : {}),
   ...(row.pending ? { pending: true } : {}),
   ...(row.failed ? { failed: row.failed } : {}),
+  ...(row.unreachable ? { unreachable: row.unreachable } : {}),
 });
+
+/** A light snapshot's store failed it: not a reason to fail everything else (a bucket whose keys stopped working). */
+const storeFailure = (row: SnapshotRow, error: unknown) => row.kind !== "disk" && !(error instanceof HangarError && error.code === "internal");
 
 /**
  * The snapshot an environment was created to restore will never come: its row or its archive is gone. Answered
@@ -81,12 +87,12 @@ export class Snapshots {
   async #archive(row: SnapshotRow): Promise<Buffer> {
     const store = await this.#storeOf(row, "read");
     const body = await store.get(row.key);
-    if (!body) throw new HangarError("not_found", `snapshot ${row.id} is gone from ${this.#label(row)}`);
+    if (!body) throw new HangarError("not_found", `snapshot ${row.id} is gone from ${await this.#label(row)}`);
     return body;
   }
 
-  #label(row: SnapshotRow): string {
-    const label = storeLabel(row.store);
+  async #label(row: SnapshotRow): Promise<string> {
+    const label = await this.#o.stores.label(row.store);
     return label === "This Hangar's store" ? `the ${row.store ?? this.kind} store` : label === "Hosted" ? "the hosted store" : label;
   }
 
@@ -100,7 +106,7 @@ export class Snapshots {
     if (store) return store;
     // A broker kind of its own (filesystem, s3) from before a change of broker.yaml.
     if (storeLabel(row.store) === "This Hangar's store") throw new HangarError("conflict", `snapshot ${row.id} is in the ${row.store} store, but this broker now uses the ${this.kind} store; configure the ${row.store} store again to ${verb} it`);
-    throw new HangarError("conflict", `snapshot ${row.id} is in ${this.#label(row)}, which is not set up on this broker now; set it up again to ${verb} it`);
+    throw new HangarError("conflict", `snapshot ${row.id} is in ${await this.#label(row)}, which is not set up on this broker now; set it up again to ${verb} it`);
   }
 
   /**
@@ -161,7 +167,7 @@ export class Snapshots {
     const target = await this.#o.stores.choose(env);
     await target.store.put(key, body);
     const row: SnapshotRow = { id, envId: env.envId, owner: env.owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), store: target.ref };
-    await this.#o.store.insertSnapshot(row);
+    await this.#record(row, target.store);
     this.#o.audit(`env:${env.envId}`, `snapshots.upload:${id}`, env.envId, "ok");
     // Keep each environment to its newest `keep` automatic ones at once (named ones are kept until deleted);
     // age-based expiry is the reaper's. One just taken for a name the broker is about to give it is kept too.
@@ -172,14 +178,47 @@ export class Snapshots {
     const keep = full ? 1 : this.#o.policy.snapshots.keep;
     // A manual one is the broker's request for a named snapshot or a fork: it does not take an automatic one's place.
     const pruned = all.slice(reason === "manual" ? keep : keep - 1);
-    for (const old of pruned) await this.#remove(old);
+    // One whose store fails is kept, saying why, and this upload still stands.
+    for (const old of pruned) await this.#removeOrKeep(old);
     // A light fork's starting copy (its restoreFrom, reason `fork`) was the source's state; once the fork has
     // restored it and then has one of its own (the one taken as it is deleted included), it goes, rather than
     // sit outside any quota for the retention period. A fork that never restored it, or was deleted before any
     // of its own, keeps it as its only point to resume from. Any other snapshot it restored is the user's own.
     const start = env.restoreFrom && env.restoreFrom === env.restoredFrom && !pruned.some((s) => s.id === env.restoreFrom) ? all.find((s) => s.id === env.restoreFrom) : undefined;
-    if (start && start.reason === "fork" && start.createdAt <= row.createdAt) await this.#remove(start);
+    if (start && start.reason === "fork" && start.createdAt <= row.createdAt) await this.#removeOrKeep(start);
     return snapshotView(row);
+  }
+
+  /**
+   * Records an archive just put in `store`. Its bucket deleted meanwhile (which counts what it holds under a lock on
+   * its row), it is refused and the archive goes again, rather than a row pointing at a bucket no longer set up.
+   */
+  async #record(row: SnapshotRow, store: SnapshotStore, namedMax?: number): Promise<void> {
+    try {
+      await this.#o.store.insertSnapshot(row, namedMax);
+    } catch (error) {
+      await store.delete(row.key).catch(() => undefined);
+      if (error instanceof StoreGone) throw new HangarError("conflict", "the snapshot's bucket was removed while the snapshot was being stored; it was not kept", { retryable: true });
+      throw error;
+    }
+  }
+
+  /** Removes a snapshot, or, when its store fails it, keeps it saying why (Snapshot.unreachable): false then. */
+  async #removeOrKeep(row: SnapshotRow): Promise<boolean> {
+    try {
+      await this.#remove(row);
+      return true;
+    } catch (error) {
+      if (!storeFailure(row, error)) throw error;
+      await this.#keep(row, error);
+      return false;
+    }
+  }
+
+  async #keep(row: SnapshotRow, error: unknown): Promise<void> {
+    const why = HangarError.wrap(error).message;
+    await this.#o.store.setSnapshotUnreachable(row.id, why);
+    this.#o.logger?.warn("A snapshot's store could not be reached to delete it; it is kept and tried again later", { snapshot_id: row.id, env_id: row.envId, error_code: HangarError.wrap(error).code });
   }
 
   /**
@@ -209,16 +248,16 @@ export class Snapshots {
     // It goes where the environment it is for keeps its snapshots (a fork's may be another owner's).
     const env = await this.#o.store.getEnv(envId);
     const target = await this.#o.stores.choose(env ?? { owner, providerScope: "shared", providerOwner: "", provider: "" });
-    if (name) await this.#o.stores.mustFit(target, owner, `saving snapshot ${name}`);
+    // Its size is known before it is copied: refused at once when it would not fit.
+    if (name) await this.#o.stores.mustFit(target, owner, `saving snapshot ${name}`, source.size);
     const body = await this.#archive(source);
     const id = newSnapshotId();
     const key = `${sha256(owner).slice(0, 16)}/${envId}/${id}.tar.gz`;
     await target.store.put(key, body);
     const row: SnapshotRow = { id, envId, owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), ...(name ? { name } : {}), store: target.ref };
     try {
-      await this.#o.store.insertSnapshot(row, namedMax);
+      await this.#record(row, target.store, namedMax);
     } catch (error) {
-      await target.store.delete(key).catch(() => undefined);
       if ((error as { code?: string }).code === "23505") throw new HangarError("conflict", `the environment already has a snapshot named ${name}`, { path: "name" });
       throw error;
     }
@@ -262,19 +301,40 @@ export class Snapshots {
     return this.#o.store.getSnapshot(id);
   }
 
+  /**
+   * Deletes a snapshot and its archive. When its store fails the delete (a bucket whose keys stopped working), it
+   * is kept, marked with why, and the error is thrown: fix the store (PATCH /v1/stores) and delete it again, or
+   * forget it.
+   */
   async remove(row: SnapshotRow): Promise<void> {
-    await this.#remove(row);
+    try {
+      await this.#remove(row);
+    } catch (error) {
+      if (storeFailure(row, error)) await this.#keep(row, error);
+      throw error;
+    }
   }
 
   /**
-   * As its environment is deleted: removes `row`, or, when its archive is in another kind of store, keeps it
-   * (false), audited. It stays listed with the deleted environment, kept, and is deleted like any kept snapshot
-   * once that store is configured again.
+   * Forgets a snapshot without reaching its archive: the row goes, and the archive may stay in its store (the
+   * owner's bucket, or the provider's disk snapshot) for them to remove there. For one whose store no longer works.
+   */
+  async forget(row: SnapshotRow): Promise<string> {
+    await this.#o.store.deleteSnapshot(row.id);
+    if (row.kind === "disk") return `forgot snapshot ${row.id}; its disk snapshot may remain on its provider`;
+    return `forgot snapshot ${row.id}; its archive may remain in ${await this.#label(row)}, at ${row.key}`;
+  }
+
+  /**
+   * As its environment is deleted: removes `row`, or keeps it (false), audited, when its archive is in another kind
+   * of store or its store cannot be reached (marked unreachable). It stays listed with the deleted environment,
+   * kept, and is deleted like any kept snapshot once that store works again, or forgotten.
    */
   async removeWithEnv(row: SnapshotRow): Promise<boolean> {
     if (await this.#here(row)) {
-      await this.#remove(row);
-      return true;
+      if (await this.#removeOrKeep(row)) return true;
+      this.#o.audit(`env:${row.envId}`, `snapshots.keep:${row.id}`, row.envId, "its store could not be reached");
+      return false;
     }
     this.#o.audit(`env:${row.envId}`, `snapshots.keep:${row.id}`, row.envId, `in the ${row.store} store`);
     return false;
@@ -298,7 +358,16 @@ export class Snapshots {
     const rule = this.#o.deletedRule?.();
     // One in another store waits until that store is configured again.
     const expired = await this.#reachable(await this.#o.store.expiredSnapshots(before, keep, rule && { now: new Date(this.#o.now()).toISOString(), rule }));
-    for (const row of expired) await this.#remove(row);
-    return expired.map((row) => row.id);
+    // Each on its own: one whose store fails (a bucket whose keys stopped working) is kept, saying why, and logged,
+    // and the rest are still pruned. One already known unreachable is tried again on each pass.
+    const removed: string[] = [];
+    for (const row of expired) {
+      try {
+        if (await this.#removeOrKeep(row)) removed.push(row.id);
+      } catch (error) {
+        this.#o.logger?.warn("Could not prune a snapshot; it is kept and tried again on the next pass", { snapshot_id: row.id, env_id: row.envId, error_code: HangarError.wrap(error).code });
+      }
+    }
+    return removed;
   }
 }
