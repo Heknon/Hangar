@@ -4,6 +4,7 @@ import { forkCommandEntry } from "./snapshots.ts";
 import { shareCommands } from "./sharing.ts";
 import { shellCommand } from "./shell.ts";
 import { sshCommand } from "./ssh.ts";
+import { storageCommand } from "./storage.ts";
 import { portCommands } from "./ports.ts";
 
 /**
@@ -37,7 +38,7 @@ export const plannedCommands: Command[] = [
   ...shareCommands,
 
   planned(["cost"], "Cost and storage", "7", "cost"),
-  planned(["storage"], "Cost and storage", "6a", "storage usage"),
+  storageCommand,
   planned(["budget", "list"], "Cost and storage", "7", "budgets"),
   planned(["budget", "set"], "Cost and storage", "7", "budgets"),
 ];

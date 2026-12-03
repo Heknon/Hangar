@@ -6,6 +6,7 @@ import { interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import { planned, type Command } from "../registry.ts";
 import { importUsage, mirrorUsage } from "../supply/usage.ts";
 import { confirmByName } from "./common.ts";
+import { providerAddCommand } from "./provider-add.ts";
 
 const Providers = z.union([z.array(ProviderView.loose()), z.object({ items: z.array(ProviderView.loose()) }).transform((v) => v.items)]);
 const providerPath = (name: string, suffix = "") => `/v1/providers/${encodeURIComponent(name)}${suffix}`;
@@ -140,7 +141,7 @@ export const adminGroups = {
 };
 
 export const adminCommands: Command[] = [
-  planned(["provider", "add"], "Administration", "6a", "adding a provider from the command line"),
+  providerAddCommand,
   { path: ["provider", "list"], section: "Administration", summary: "the providers you can use", usage: providerListUsage, run: providerList },
   { path: ["provider", "check"], args: "<name>", section: "Administration", summary: "check one of your providers again", usage: providerCheckUsage, run: providerCheck },
   { path: ["provider", "remove"], args: "<name>", section: "Administration", summary: "remove one of your providers", usage: providerRemoveUsage, run: providerRemove },
