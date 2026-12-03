@@ -1,5 +1,6 @@
 import type { Environment, PauseDescriptor, PauseState } from "@hangar/protocol";
 import { pauseActionLabel } from "../lib/pauseWords.ts";
+import { hourly } from "../lib/format.ts";
 import { Button, OverflowMenu, type MenuAction } from "./ui.tsx";
 
 /**
@@ -18,7 +19,9 @@ const BILLING: Record<PauseDescriptor["billing"], string> = {
 };
 
 export const survivesText = (level: Pick<PauseDescriptor, "survives">) => SURVIVES[level.survives];
-export const billingText = (level: Pick<PauseDescriptor, "billing">) => BILLING[level.billing];
+/** "storage billed", and with the broker's estimate "storage billed (about $0.0013/hr)". */
+export const billingText = (level: Pick<PauseDescriptor, "billing" | "costHourly">, currency?: string) =>
+  level.costHourly !== undefined && level.billing !== "none" ? `${BILLING[level.billing]} (about ${hourly(level.costHourly, currency)})` : BILLING[level.billing];
 
 /** "about 20 s", "about 2 min". */
 export function resumeText(level: Pick<PauseDescriptor, "resumeSeconds">): string {
@@ -27,7 +30,7 @@ export function resumeText(level: Pick<PauseDescriptor, "resumeSeconds">): strin
 }
 
 /** One line about a level: what stays, what it costs, how long resuming takes. */
-export const levelSummary = (level: PauseDescriptor | PauseState) => `${survivesText(level)}, ${billingText(level)}, back in ${resumeText(level)}`;
+export const levelSummary = (level: PauseDescriptor | PauseState, currency?: string) => `${survivesText(level)}, ${billingText(level, currency)}, back in ${resumeText(level)}`;
 
 /** A level to ask about before pausing: one that deletes the disk, or one the provider warns about. */
 export const needsConfirm = (level: PauseDescriptor) => level.survives === "snapshot" || level.notes.some((note) => note.severity === "warning");
@@ -46,12 +49,12 @@ export function PauseButton({ env, busy, onPause }: { env: Environment; busy: bo
   if (levels.length <= 1) {
     const only = levels[0];
     return (
-      <Button size="sm" variant="ghost" icon="stop" busy={busy} onClick={() => onPause(only)} title={only ? `${only.label}: ${levelSummary(only)}` : undefined}>
+      <Button size="sm" variant="ghost" icon="stop" busy={busy} onClick={() => onPause(only)} title={only ? `${only.label}: ${levelSummary(only, env.cost?.currency)}` : undefined}>
         Pause
       </Button>
     );
   }
-  const actions: MenuAction[] = levels.map((level) => ({ label: pauseActionLabel(level), hint: levelSummary(level), onSelect: () => onPause(level), disabled: busy }));
+  const actions: MenuAction[] = levels.map((level) => ({ label: pauseActionLabel(level), hint: levelSummary(level, env.cost?.currency), onSelect: () => onPause(level), disabled: busy }));
   return <OverflowMenu label={`Pause ${env.name}`} trigger={{ label: "Pause", icon: "stop", busy }} actions={actions} />;
 }
 
@@ -59,19 +62,19 @@ export function PauseButton({ env, busy, onPause }: { env: Environment; busy: bo
 export function pauseMenuActions(env: Environment, busy: boolean, onPause: (level: PauseDescriptor | undefined) => void): MenuAction[] {
   const levels = orderedLevels(env);
   if (levels.length <= 1) return [{ label: "Pause", onSelect: () => onPause(levels[0]), disabled: busy }];
-  return levels.map((level) => ({ label: pauseActionLabel(level), hint: levelSummary(level), onSelect: () => onPause(level), disabled: busy }));
+  return levels.map((level) => ({ label: pauseActionLabel(level), hint: levelSummary(level, env.cost?.currency), onSelect: () => onPause(level), disabled: busy }));
 }
 
 /**
  * What the confirmation says before a level that deletes the disk or that the provider warns about. A
  * paused environment's zones are released (unless kept), with everything deployed in them: it says so.
  */
-export function PauseConfirmBody({ level, env }: { level: PauseDescriptor; env?: Pick<Environment, "zones"> | undefined }) {
+export function PauseConfirmBody({ level, env }: { level: PauseDescriptor; env?: Pick<Environment, "zones" | "cost"> | undefined }) {
   const live = env?.zones?.live ?? 0;
   return (
     <div className="stack-sm">
       <p>
-        {survivesText(level)[0]!.toUpperCase() + survivesText(level).slice(1)}; {billingText(level)}. Resuming takes {resumeText(level)}.
+        {survivesText(level)[0]!.toUpperCase() + survivesText(level).slice(1)}; {billingText(level, env?.cost?.currency)}. Resuming takes {resumeText(level)}.
       </p>
       {live > 0 && (
         <p>
