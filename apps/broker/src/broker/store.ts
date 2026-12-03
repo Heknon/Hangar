@@ -1204,9 +1204,14 @@ export class Store {
     await this.db.query("update orgs set name = $2 where id = $1", [id, name]);
   }
 
+  /** Deletes the org, its shares with others, and every share on its environments (deleted ones, which can come back). */
   async deleteOrg(id: string): Promise<void> {
-    const raw = await this.#one("delete from orgs where id = $1 returning slug", [id]);
-    if (raw) await this.db.query("delete from shares where kind = 'org' and subject = $1", [String(raw.slug)]);
+    await this.db.transaction(async (tx) => {
+      const raw = (await tx.query("delete from orgs where id = $1 returning slug", [id])).rows[0];
+      if (!raw) return;
+      await tx.query("delete from shares where kind = 'org' and subject = $1", [String(raw.slug)]);
+      await tx.query("delete from shares s using environments e where s.env_id = e.env_id and e.owner = $1", [`org:${String(raw.slug)}`]);
+    });
   }
 
   /** The orgs `user` is in, with their role in each. */
@@ -1228,8 +1233,13 @@ export class Store {
     await this.db.query("insert into org_members (org_id, user_id, role) values ($1, $2, $3) on conflict (org_id, user_id) do update set role = excluded.role", [orgId, user, role]);
   }
 
+  /** Removes the member, and the shares made with them on the org's environments: leaving ends them all. */
   async removeOrgMember(orgId: string, user: string): Promise<void> {
-    await this.db.query("delete from org_members where org_id = $1 and user_id = $2", [orgId, user]);
+    await this.db.transaction(async (tx) => {
+      const raw = (await tx.query("delete from org_members where org_id = $1 and user_id = $2 returning (select slug from orgs where id = $1) as slug", [orgId, user])).rows[0];
+      if (!raw?.slug) return;
+      await tx.query("delete from shares s using environments e where s.env_id = e.env_id and e.owner = $1 and s.kind = 'user' and s.subject = $2", [`org:${String(raw.slug)}`, user]);
+    });
   }
 
   /** The live environments `member` made in the org `owner` is. */

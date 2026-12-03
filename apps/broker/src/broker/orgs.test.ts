@@ -124,3 +124,38 @@ describe("orgs", () => {
     }
   });
 });
+
+describe("leaving an org", () => {
+  it("ends the leaver's own shares on the org's environments, and an org's deletion ends every share on them", async () => {
+    for (const options of [{}, { mode: "cloud" as const }]) {
+      const t = await setup(options);
+      await acme(t);
+      const app = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "app", org: "acme" })).body;
+      expect((await t.alice("POST", env(app.envId, "/shares"), { with: "bob", role: "user" })).status).toBe(200);
+      expect((await t.carol("DELETE", "/v1/orgs/acme/members/bob")).status).toBe(200);
+      expect((await t.bob("GET", env(app.envId))).status).toBe(404);
+      expect((await t.bob("POST", env(app.envId, ":connect"), { runtime: "control" })).status).toBe(404);
+      expect((await t.broker.store.db.query("select subject from shares where env_id = $1", [app.envId])).rows).toEqual([]);
+
+      // Deleted, then the org: nothing on its environments outlives it.
+      expect((await t.alice("POST", env(app.envId, "/shares"), { with: "carol", role: "viewer" })).status).toBe(200);
+      expect((await t.carol("DELETE", env(app.envId))).status).toBe(200);
+      expect((await t.carol("DELETE", "/v1/orgs/acme")).status).toBe(200);
+      expect((await t.broker.store.db.query("select subject from shares where env_id = $1", [app.envId])).rows).toEqual([]);
+    }
+  });
+
+  it("under sameOrg, a direct share works only while its holder and the owner share an org", async () => {
+    const t = await setup({ mode: "cloud" });
+    await acme(t);
+    const own = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "mine" })).body;
+    expect((await t.alice("POST", env(own.envId, "/shares"), { with: "bob", role: "viewer" })).status).toBe(200);
+    expect((await t.bob("GET", env(own.envId))).status).toBe(200);
+    // bob leaves acme by himself: alice's personal share with him stays in the table, and gives nothing.
+    expect((await t.bob("DELETE", "/v1/orgs/acme/members/bob")).status).toBe(200);
+    expect((await t.bob("GET", env(own.envId))).status).toBe(404);
+    expect((await t.bob<{ items: Environment[] }>("GET", "/v1/environments?scope=any")).body.items.map((e) => e.envId)).not.toContain(own.envId);
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "bob" })).status).toBe(200);
+    expect((await t.bob("GET", env(own.envId))).status).toBe(200);
+  });
+});
