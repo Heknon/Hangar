@@ -552,6 +552,17 @@ describe("--json", () => {
     "port list": "commands/ports.test.ts runs it with --json",
     "port close": "commands/ports.test.ts runs it with --json",
     "port forward": "a session: --json is a usage error (commands/ports.test.ts)",
+    "network create": "commands/networks.test.ts runs it against a real broker",
+    "network list": "commands/networks.test.ts runs it with --json against a real broker",
+    "network delete": "commands/networks.test.ts runs it with --json against a real broker",
+    "network add": "commands/networks.test.ts runs it with --json against a real broker",
+    "network remove": "commands/networks.test.ts runs it with --json against a real broker",
+    "network expose": "commands/networks.test.ts runs it with --json against a real broker",
+    "network unexpose": "commands/networks.test.ts runs it with --json against a real broker",
+    "network status": "commands/networks.test.ts runs it with --json against a real broker",
+    "network hosts": "inside an environment: commands/networks.test.ts runs it with --json",
+    "identity token": "inside an environment: commands/networks.test.ts runs it with --json against a real broker",
+    move: "commands/networks.test.ts runs it with --json against a real broker",
   };
 
   it("prints only JSON on stdout for every command, the API's object or a small result", async () => {
@@ -666,8 +677,8 @@ describe("--json", () => {
     await cli(["new", "one"], { env });
     expect(await cli(["status", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringMatching(/^\{"error":\{"code":"usage","message":"missing <env>/) });
     expect(await cli(["delete", "one", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
-    const planned = await cli(["move", "one", "--provider", "two", "--json"], { env });
-    expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar move is not available yet (phase 4b: moving an environment to another provider)", retryable: false } }]);
+    const planned = await cli(["cost", "one", "--json"], { env });
+    expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar cost is not available yet (phase 7: cost)", retryable: false } }]);
   });
 });
 

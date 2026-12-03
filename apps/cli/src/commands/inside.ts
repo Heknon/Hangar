@@ -1,5 +1,5 @@
 import { UsageError, type Ctx } from "../io.ts";
-import { planned, type Command } from "../registry.ts";
+import type { Command } from "../registry.ts";
 
 /**
  * Commands that work inside an environment: zones, packages, and the container's entrypoint. They run the
@@ -163,6 +163,57 @@ const environmentCommands: Command[] = [
   },
 ];
 
+/** `hangar network hosts` and `hangar identity token` (next.md section 19), run by the bundle's own code. */
+const networkInside = (path: [string, string], verb: string, args: string, summary: string, body: string): Command => {
+  const usage = `usage: hangar ${path.join(" ")}${args ? ` ${args}` : ""}\n\n${body}`;
+  return {
+    path,
+    args,
+    summary,
+    section: "Inside an environment",
+    inside: true,
+    usage,
+    run: async (argv, ctx) => {
+      const { main } = await import("@hangar/bundle/network");
+      try {
+        return await main([verb, ...argv], { out: ctx.out, err: ctx.err, env: ctx.env });
+      } catch (error) {
+        if (error instanceof Error && error.name === "UsageError") throw new UsageError(error.message, usage);
+        throw error;
+      }
+    },
+  };
+};
+
+const networkInsideCommands: Command[] = [
+  networkInside(
+    ["network", "hosts"],
+    "hosts",
+    "[--json]",
+    "peer names and addresses in this environment's networks",
+    `The names and addresses of this environment's network peers, as /etc/hosts
+lines (also in the file HANGAR_PEERS names). Where the environment cannot
+write /etc/hosts (a restricted platform), resolve names from here.
+`,
+  ),
+  networkInside(
+    ["identity", "token"],
+    "token",
+    "[--audience <aud>] [--json]",
+    "a workload identity token for this environment",
+    `Print a workload identity token for this environment: an OIDC token from
+Hangar's issuer that a cloud trusts to assume a role, with no stored keys.
+Its subject is env:<owner>/<name>, the same on any provider.
+
+  --audience <aud>   the audience the cloud expects (sts.amazonaws.com, a GCP
+                     workload identity provider, api://AzureADTokenExchange);
+                     default hangar, whose token is also kept fresh in the
+                     file HANGAR_IDENTITY_TOKEN_FILE names
+  --json             the token, its audience and when it expires
+`,
+  ),
+];
+
 export const insideGroups = {
   zone: "places to deploy into and test against",
   package: "packages from Artifactory",
@@ -172,7 +223,6 @@ export const insideGroups = {
 export const insideCommands: Command[] = [
   ...zoneCommands,
   ...packageCommands,
-  planned(["network", "hosts"], "Inside an environment", "4b", "environment networks"),
-  planned(["identity", "token"], "Inside an environment", "4b", "workload identity tokens"),
+  ...networkInsideCommands,
   ...environmentCommands,
 ];

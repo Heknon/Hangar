@@ -7,6 +7,7 @@
     ".": "./src/index.ts",
     "./init": "./src/init.ts",
     "./zone": "./src/zone-cli.ts",
+    "./network": "./src/network-cli.ts",
     "./pkg": "./src/pkg/cli.ts",
     "./echo-server": "./src/echo-server.ts",
     "./control": "./src/control/main.ts",
