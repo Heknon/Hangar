@@ -76,8 +76,8 @@ export class Webhooks {
   readonly #sending = new Set<string>();
   /** Taking due deliveries, one pass at a time here, so two passes never take two deliveries of one webhook. */
   #taking: Promise<unknown> = Promise.resolve();
-  /** Test deliveries per webhook per minute. */
-  readonly #tests: EnvRateLimiter;
+  /** Deliveries someone asked for (tests and redeliveries) per owner per minute, counted in this process. */
+  readonly #asked: EnvRateLimiter;
 
   constructor(options: {
     store: Store;
@@ -106,7 +106,7 @@ export class Webhooks {
       disableAfterFailedEvents: options.disableAfterFailedEvents ?? 3,
       onAttempt: options.onAttempt ?? (() => undefined),
     };
-    this.#tests = new EnvRateLimiter(options.testsPerMinute ?? 6, 60_000, options.now);
+    this.#asked = new EnvRateLimiter(options.testsPerMinute ?? 6, 60_000, options.now);
   }
 
   async create(user: Principal, body: unknown): Promise<WebhookCreated> {
@@ -116,17 +116,18 @@ export class Webhooks {
     return this.#o.audited(user.id, "webhooks.create", async () => {
       if (request.org !== undefined) await this.#orgAdmin(user, request.org);
       owner = request.org !== undefined ? orgOwner(request.org) : user.id;
-      const theirs = await this.#o.store.webhooksOf([owner]);
       const who = request.org !== undefined ? `org ${request.org}` : "you";
-      if (theirs.length >= this.#o.maxPerOwner) {
-        throw new HangarError("quota_exceeded", `${who} already ${request.org !== undefined ? "has" : "have"} ${theirs.length} of ${this.#o.maxPerOwner} webhooks (broker.yaml webhooks.maxPerOwner); remove one, or add events to one that exists`);
-      }
-      this.#oneUrl(theirs, request.url);
       const secret = newSecret();
+      // Counted and checked under the owner's lock, with the insert: creates racing on any broker go one at a time.
       const row = await this.#o.store
-        .insertWebhook({ id: `wh-${randomBytes(6).toString("hex")}`, owner, url: request.url, events: unique(request.events), description: request.description, enabled: request.enabled, createdBy: user.id }, secret)
+        .insertWebhook({ id: `wh-${randomBytes(6).toString("hex")}`, owner, url: request.url, events: unique(request.events), description: request.description, enabled: request.enabled, createdBy: user.id }, secret, (theirs) => {
+          if (theirs.length >= this.#o.maxPerOwner) {
+            throw new HangarError("quota_exceeded", `${who} already ${request.org !== undefined ? "has" : "have"} ${theirs.length} of ${this.#o.maxPerOwner} webhooks (broker.yaml webhooks.maxPerOwner); remove one, or add events to one that exists`, { retryable: false });
+          }
+          this.#oneUrl(theirs, request.url);
+        })
         .catch((error: unknown) => {
-          throw duplicateUrl(error) ? new HangarError("conflict", "there is a webhook for this URL already; add events to it instead", { path: "url" }) : error;
+          throw duplicateUrl(error) ? urlTaken("there is a webhook for this URL already; add events to it instead") : error;
         });
       return { ...this.#view(row), secret };
     }, () => owner);
@@ -135,7 +136,7 @@ export class Webhooks {
   /** Refuses `url` if one of `theirs` (other than `except`) has it: one webhook per URL, so an event is sent there once. */
   #oneUrl(theirs: readonly WebhookRow[], url: string, except?: string): void {
     const same = theirs.find((hook) => hook.id !== except && sameUrl(hook.url, url));
-    if (same) throw new HangarError("conflict", `webhook ${same.id} has this URL already; add events to it instead`, { path: "url" });
+    if (same) throw urlTaken(`webhook ${same.id} has this URL already; add events to it instead`);
   }
 
   /** The caller's own webhooks and those of the orgs they administer. */
@@ -159,9 +160,16 @@ export class Webhooks {
     return this.#o.audited(user.id, `webhooks.update:${id}`, async () => {
       const row = await this.#manage(user, id);
       owner = row.owner;
-      if (change.url) this.#oneUrl(await this.#o.store.webhooksOf([row.owner]), change.url, row.id);
-      const updated = await this.#o.store.updateWebhook(row.id, { ...change, ...(change.events ? { events: unique(change.events) } : {}) }).catch((error: unknown) => {
-        throw duplicateUrl(error) ? new HangarError("conflict", "there is a webhook for this URL already", { path: "url" }) : error;
+      if (change.enabled === true && row.paused && MAKER_REASONS.has(row.paused.reason) && row.createdBy !== user.id) {
+        throw new HangarError(
+          "conflict",
+          `${row.id} sends the org's events to a URL ${row.createdBy} chose, and they are no longer one of its admins: it stays paused. To keep sending there, make a webhook for that URL yourself (delete this one first), so its URL is an admin's.`,
+          { path: "enabled", retryable: false },
+        );
+      }
+      const guard = change.url ? { owner: row.owner, check: (theirs: WebhookRow[]) => this.#oneUrl(theirs, change.url!, row.id) } : undefined;
+      const updated = await this.#o.store.updateWebhook(row.id, { ...change, ...(change.events ? { events: unique(change.events) } : {}) }, guard).catch((error: unknown) => {
+        throw duplicateUrl(error) ? urlTaken("there is a webhook for this URL already") : error;
       });
       if (!updated) throw new HangarError("not_found", `no webhook ${id}`);
       return this.#view(updated, (await this.#o.store.lastDeliveries([row.id])).get(row.id));
@@ -196,10 +204,7 @@ export class Webhooks {
   /** Sends a `webhook.test` event now, whatever the filter (and even while paused), and answers with how it went. */
   async test(user: Principal, id: string): Promise<WebhookDelivery> {
     const row = await this.#manage(user, id);
-    const retryAfterSeconds = this.#tests.take(row.id);
-    if (retryAfterSeconds > 0) {
-      throw Object.assign(new HangarError("quota_exceeded", `too many test deliveries to ${row.id}; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
-    }
+    this.#limitAsked(row);
     const at = new Date(this.#o.now()).toISOString();
     const eventId = newEventId();
     const payload: WebhookPayload = { id: eventId, type: WEBHOOK_TEST_EVENT, createdAt: at, ...ownerFields(row.owner), data: { webhook: row.id, message: "A test delivery from Hangar" } };
@@ -216,14 +221,20 @@ export class Webhooks {
     return (await this.#o.store.deliveriesOf(row.id, LOG_LIMIT)).map(deliveryView);
   }
 
-  /** Tries a delivery that failed (or is waiting for its next attempt) again now, with a fresh day of retries. */
+  /**
+   * Tries a delivery that failed (or is waiting for its next attempt) again now, with a fresh day of retries. A test
+   * delivery is not sent again (send a new test), and redeliveries count with tests against the owner's limit.
+   */
   async redeliver(user: Principal, id: string, deliveryId: string): Promise<WebhookDelivery> {
     const row = await this.#manage(user, id);
+    const found = await this.#o.store.getDelivery(row.id, deliveryId);
+    if (!found) throw new HangarError("not_found", `no delivery ${deliveryId} of webhook ${id}`);
+    if (found.type === WEBHOOK_TEST_EVENT) throw new HangarError("conflict", `delivery ${deliveryId} is a test; send a new one with POST /v1/webhooks/${id}:test`, { retryable: false });
+    if (found.state === "delivered") throw new HangarError("conflict", `delivery ${deliveryId} was delivered already; send a test with POST /v1/webhooks/${id}:test`, { retryable: false });
+    this.#limitAsked(row);
     const now = new Date(this.#o.now()).toISOString();
     if (!(await this.#o.store.redeliver(row.id, deliveryId, now))) {
-      const found = await this.#o.store.getDelivery(row.id, deliveryId);
-      if (!found) throw new HangarError("not_found", `no delivery ${deliveryId} of webhook ${id}`);
-      throw new HangarError("conflict", `delivery ${deliveryId} was delivered already; send a test with POST /v1/webhooks/${id}:test`);
+      throw new HangarError("conflict", `delivery ${deliveryId} was delivered already; send a test with POST /v1/webhooks/${id}:test`, { retryable: false });
     }
     const [taken] = await this.#o.store.takeDueDeliveries(now, 1, this.#holdMs, { id: deliveryId });
     if (taken) await this.#attempt(taken, true);
@@ -231,9 +242,21 @@ export class Webhooks {
   }
 
   /**
+   * Counts a delivery someone asked for (a test or a redelivery) against the webhook owner's limit,
+   * `webhooks.testsPerMinute` per owner, counted in each broker process; throws once it is reached.
+   */
+  #limitAsked(row: WebhookRow): void {
+    const retryAfterSeconds = this.#asked.take(row.owner);
+    if (retryAfterSeconds > 0) {
+      throw Object.assign(new HangarError("quota_exceeded", `too many test deliveries and redeliveries to ${orgSlugOf(row.owner) ?? "your"} webhooks; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
+    }
+  }
+
+  /**
    * `member`'s role in org `slug` changed or they left it (`role` is what they are now, if anything): the org's
    * webhooks they made send the org's events to a URL they chose, so unless they are still one of its admins those
-   * are paused, saying why, until an admin who is enables them again.
+   * are paused, saying why (those paused already too, so the reason is not lost), and stay paused: only their maker,
+   * an admin again, can enable one; another admin makes a webhook of their own for that URL instead.
    */
   async makerChanged(slug: string, member: string, role: string | undefined): Promise<void> {
     if (role === "owner" || role === "admin") return;
@@ -289,6 +312,7 @@ export class Webhooks {
       await Promise.race(mine);
     }
     counts.pruned = await this.#o.store.pruneDeliveries(new Date(this.#o.now() - KEEP_DELIVERIES_MS).toISOString());
+    await this.#o.store.forgetRotatedSecrets(new Date(this.#o.now()).toISOString());
     return counts;
   }
 
@@ -425,14 +449,30 @@ const newEventId = () => `evt-${randomBytes(8).toString("hex")}`;
 const newDeliveryId = () => `whd-${randomBytes(8).toString("hex")}`;
 const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
 
-/** The same URL however it is spelled (host case, a default port, an empty path). */
-function sameUrl(a: string, b: string): boolean {
+/**
+ * The same URL however it is spelled: host case, a default port, an empty path, `.` segments, an empty `?`, and
+ * repeated slashes in the path. A different query is a different URL.
+ */
+export function sameUrl(a: string, b: string): boolean {
+  return normalUrl(a) === normalUrl(b);
+}
+
+function normalUrl(url: string): string {
   try {
-    return new URL(a).href === new URL(b).href;
+    const parsed = new URL(url);
+    parsed.pathname = parsed.pathname.replace(/\/{2,}/g, "/");
+    if (parsed.search === "" || parsed.search === "?") parsed.search = "";
+    return parsed.href.replace(/\?$/, "");
   } catch {
-    return a === b;
+    return url;
   }
 }
+
+/** Another of the owner's webhooks has this URL: asking again does not help. */
+const urlTaken = (message: string) => new HangarError("conflict", message, { path: "url", retryable: false });
+
+/** Pauses for a maker who is no longer one of the org's admins: only they (an admin again) enable such a webhook. */
+const MAKER_REASONS: ReadonlySet<string> = new Set(["maker_left", "maker_not_admin"]);
 
 /** The database refusing a second webhook of one owner's at one URL (a create racing another). */
 const duplicateUrl = (error: unknown) => (error as { code?: string } | undefined)?.code === "23505" && /webhooks_owner_url/.test(String((error as Error).message ?? "") + String((error as { constraint?: string }).constraint ?? ""));
@@ -454,8 +494,9 @@ function ownerFields(owner: string): { owner: string; org?: string } {
 
 /** What a webhook's managers are told when Hangar paused it. */
 const PAUSE_MESSAGES: Record<WebhookPauseReason, (row: WebhookRow) => string> = {
-  maker_left: (row) => `Paused because ${row.createdBy}, who made it, left the org: its URL is theirs. An admin can enable it again after checking where it sends the org's events.`,
-  maker_not_admin: (row) => `Paused because ${row.createdBy}, who made it, is no longer an admin of the org: its URL is theirs. An admin can enable it again after checking where it sends the org's events.`,
+  maker_left: (row) => `Paused because ${row.createdBy}, who made it, left the org: its URL is theirs. It stays paused; to keep sending the org's events there, an admin deletes it and makes one for that URL.`,
+  maker_not_admin: (row) =>
+    `Paused because ${row.createdBy}, who made it, is no longer an admin of the org: its URL is theirs. It stays paused unless they are an admin again; to keep sending the org's events there, an admin deletes it and makes one for that URL.`,
   failing: (row) =>
     `Paused because ${row.failedInARow} events in a row could not be delivered, each tried ${MAX_ATTEMPTS} times over a day. Check the receiver (send a test), then enable it again; nothing was sent while it was paused.`,
 };

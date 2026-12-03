@@ -356,8 +356,8 @@ export const BrokerConfig = z.strictObject({
   /**
    * Webhooks (`POST /v1/webhooks`): deliveries go only to public addresses (after DNS resolution, at the address
    * checked), unless one is in `allowPrivate` (CIDRs, as for gateways). Each attempt is over `timeoutSeconds` after
-   * it starts. A user or an org has at most `maxPerOwner` webhooks (one per URL), and each webhook takes at most
-   * `testsPerMinute` test deliveries (POST /v1/webhooks/{id}:test). After a rotation, deliveries are signed with the
+   * it starts. A user or an org has at most `maxPerOwner` webhooks (one per URL), and asks for at most
+   * `testsPerMinute` test deliveries and redeliveries together, counted in each broker process. After a rotation, deliveries are signed with the
    * old secret too for `rotationOverlapHours` (0: the old one stops at once). A webhook is paused, saying why, once
    * `disableAfterFailedEvents` events in a row failed every attempt (0: never).
    */

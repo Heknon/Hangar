@@ -501,7 +501,7 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   ],
   // 37 (phase 5): webhooks, per user or org, with their signing secret encrypted (and the one it replaced, which
   // signs too until previous_until), how many events in a row failed; and each event sent to each, with its
-  // retries and outcome (the delivery log its managers read).
+  // retries and outcome (the delivery log its managers read), held_until while a broker is sending it.
   [
     `create table webhooks (
       id text primary key,
@@ -532,6 +532,7 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       attempts integer not null default 0,
       created_at timestamptz not null default now(),
       next_at timestamptz,
+      held_until timestamptz,
       last_at timestamptz,
       status_code integer,
       error text,

@@ -7,7 +7,7 @@ import { memoryProvider } from "@hangar/provider-memory";
 import { silentLogger } from "@hangar/telemetry";
 import { BrokerConfig } from "../config.ts";
 import { testBroker, TOKENS } from "../testkit.ts";
-import { Webhooks } from "./webhooks.ts";
+import { MAX_ATTEMPTS, Webhooks } from "./webhooks.ts";
 
 /** A receiver on this machine that answers as `answer` says, and counts what it was sent by delivery id. */
 async function receiver(answer: (req: IncomingMessage, res: ServerResponse) => void) {
@@ -165,12 +165,17 @@ describe("webhook deliveries", () => {
       expect(paused.paused!.message).toContain("bob");
       expect((await alice()<Webhook>("GET", `/v1/webhooks/${alices.id}`)).body).toMatchObject({ enabled: true });
 
-      // An admin again, and one of the two enabled again by alice; then removed from the org: it is paused once more.
+      // Another admin cannot enable what bob made: its URL is his (round 2, 3).
+      const refused = await alice()<{ error: { code: string; message: string } }>("PATCH", `/v1/webhooks/${demoted.id}`, { enabled: true });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.message).toContain("make a webhook for that URL yourself");
+      // An admin again, bob enables one of his; then removed from the org: it is paused once more, and the one still
+      // paused takes the newer reason, so nobody is told only the older one.
       expect((await alice()("POST", "/v1/orgs/s3org/members", { user: "bob", role: "admin" })).status).toBeLessThan(300);
-      expect((await alice()<Webhook>("PATCH", `/v1/webhooks/${left.id}`, { enabled: true })).body.enabled).toBe(true);
+      expect((await bob()<Webhook>("PATCH", `/v1/webhooks/${left.id}`, { enabled: true })).body.enabled).toBe(true);
       expect((await alice()("DELETE", "/v1/orgs/s3org/members/bob")).status).toBe(200);
       expect((await alice()<{ items: Webhook[] }>("GET", "/v1/webhooks")).body.items.filter((hook) => hook.createdBy === "bob").map((hook) => [hook.id, hook.enabled, hook.paused?.reason]))
-        .toEqual([[left.id, false, "maker_left"], [demoted.id, false, "maker_not_admin"]]);
+        .toEqual([[left.id, false, "maker_left"], [demoted.id, false, "maker_left"]]);
       // An event for the org goes to alice's webhook, not to bob's.
       await broker.broker.webhooks.emit("org:s3org", "env.deleted", { environment: { envId: "env-s3" } });
       await broker.broker.webhooks.deliverDue(100);
@@ -178,9 +183,11 @@ describe("webhook deliveries", () => {
       expect(sent).toEqual([alices.id]);
       expect(bobs.got).toHaveLength(1);
 
-      // An admin enables it again once they have checked it: the reason goes, and so do the org's events.
-      expect((await alice()<Webhook>("PATCH", `/v1/webhooks/${left.id}`, { enabled: true })).body).toMatchObject({ enabled: true });
-      expect((await alice()<Webhook>("GET", `/v1/webhooks/${left.id}`)).body).not.toHaveProperty("paused");
+      // Still refused once bob is gone; an admin who checked the URL makes it theirs instead, and the org's events go.
+      expect((await alice()("PATCH", `/v1/webhooks/${left.id}`, { enabled: true })).status).toBe(409);
+      expect((await alice()("DELETE", `/v1/webhooks/${left.id}`)).status).toBe(200);
+      const taken = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: `${bobs.url}?left`, events: ["env.deleted"], org: "s3org" })).body;
+      expect((await alice()<Webhook>("GET", `/v1/webhooks/${taken.id}`)).body).toMatchObject({ createdBy: "alice", enabled: true });
       await broker.broker.webhooks.emit("org:s3org", "env.deleted", { environment: { envId: "env-s3b" } });
       await broker.broker.webhooks.deliverDue(100);
       expect(bobs.got).toHaveLength(3);
@@ -257,6 +264,151 @@ describe("webhook deliveries", () => {
       await alice()("DELETE", `/v1/webhooks/${hook.id}`);
     } finally {
       await failing.close();
+    }
+  });
+});
+
+/** A receiver that answers after `ms` and notes, per webhook, how many of its requests were open at once. */
+async function slowReceiver(ms: number) {
+  const got: string[] = [];
+  const open = new Map<string, number>();
+  let most = 0;
+  const server = createServer((req, res) => {
+    const hook = String(req.headers["x-hangar-webhook"]);
+    open.set(hook, (open.get(hook) ?? 0) + 1);
+    most = Math.max(most, open.get(hook)!);
+    req.resume();
+    req.on("end", () => {
+      got.push(String(req.headers["x-hangar-delivery"]));
+      setTimeout(() => (open.set(hook, open.get(hook)! - 1), res.writeHead(200).end()), ms);
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/hook`,
+    got,
+    most: () => most,
+    close: () => new Promise<void>((done) => (server.closeAllConnections(), server.close(() => done()))),
+  };
+}
+
+describe("webhook deliveries, review round 2", () => {
+  it("count redeliveries with tests against the owner's limit, never send a test again, and know a URL however it is spelled (round 2, 1-2)", async () => {
+    const limited = await testBroker({
+      providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+      config: { webhooks: { allowPrivate: ["127.0.0.1/32"], testsPerMinute: 3 } },
+    });
+    const victim = await receiver((_req, res) => res.writeHead(404).end());
+    try {
+      const bob = () => limited.as(TOKENS.bob);
+      const a = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: `${victim.url}?a`, events: ["env.deleted"] })).body;
+      const b = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: `${victim.url}?b`, events: ["env.deleted"] })).body;
+      const test = await bob()<WebhookDelivery>("POST", `/v1/webhooks/${a.id}:test`);
+      expect(test.body).toMatchObject({ state: "failed", type: "webhook.test", statusCode: 404 });
+      // A test delivery is not sent again: a new test is, under the limit.
+      const again = await bob()<{ error: { code: string; message: string; retryable: boolean } }>("POST", `/v1/webhooks/${a.id}/deliveries/${test.body.id}:redeliver`);
+      expect([again.status, again.body.error.code, again.body.error.retryable]).toEqual([409, "conflict", false]);
+      expect(again.body.error.message).toContain("is a test");
+      // An event that failed, redelivered: it counts with the tests, on any of the owner's webhooks.
+      await limited.broker.webhooks.emit("bob", "env.deleted", { environment: { envId: "env-r2" } });
+      await limited.broker.webhooks.deliverDue(100);
+      const waiting = (await bob()<{ items: WebhookDelivery[] }>("GET", `/v1/webhooks/${b.id}/deliveries`)).body.items.find((each) => each.type === "env.deleted")!;
+      expect(waiting.state).toBe("pending");
+      expect((await bob()("POST", `/v1/webhooks/${b.id}/deliveries/${waiting.id}:redeliver`)).status).toBe(200);
+      expect((await bob()("POST", `/v1/webhooks/${b.id}:test`)).status).toBe(200);
+      const posts = victim.got.length;
+      for (let n = 0; n < 10; n++) {
+        const refused = await bob()<{ error: { code: string } }>("POST", `/v1/webhooks/${b.id}/deliveries/${waiting.id}:redeliver`);
+        expect([refused.status, refused.body.error.code]).toEqual([429, "quota_exceeded"]);
+      }
+      expect((await bob()("POST", `/v1/webhooks/${a.id}:test`)).status).toBe(429);
+      expect(victim.got).toHaveLength(posts);
+      // Another owner has a limit of their own.
+      const carols = (await limited.as(TOKENS.alice)<WebhookCreated>("POST", "/v1/webhooks", { url: `${victim.url}?c`, events: ["env.deleted"] })).body;
+      expect((await limited.as(TOKENS.alice)("POST", `/v1/webhooks/${carols.id}:test`)).status).toBe(200);
+
+      // One URL however it is spelled: case, `.` segments, an empty `?`, doubled slashes. Another query is another URL.
+      const base = victim.url.replace("/hook", "/r2");
+      const spellings = [`${base}/seq`, `${base.replace("http://", "HTTP://")}/seq`, `${base}/seq?`, `${base}/./seq`, `${base}//seq`];
+      const statuses: number[] = [];
+      for (const url of spellings) statuses.push((await limited.as(TOKENS.alice)("POST", "/v1/webhooks", { url, events: ["env.ready"] })).status);
+      expect(statuses).toEqual([201, 409, 409, 409, 409]);
+      const taken = await limited.as(TOKENS.alice)<{ error: { retryable: boolean } }>("POST", "/v1/webhooks", { url: `${base}//seq`, events: ["env.ready"] });
+      expect(taken.body.error.retryable).toBe(false);
+      expect((await limited.as(TOKENS.alice)("POST", "/v1/webhooks", { url: `${base}/seq?x=1`, events: ["env.ready"] })).status).toBe(201);
+    } finally {
+      await limited.close();
+      await victim.close();
+    }
+  });
+
+  it("tell an org's admins its maker left even when it was paused already, for failing or by them, and stay paused (round 2, 3)", async () => {
+    const failing = await receiver((_req, res) => res.writeHead(503).end());
+    const bob = () => broker.as(TOKENS.bob);
+    try {
+      expect((await alice()("POST", "/v1/orgs", { slug: "r2org", name: "R2" })).status).toBe(201);
+      expect((await alice()("POST", "/v1/orgs/r2org/members", { user: "bob", role: "admin" })).status).toBeLessThan(300);
+      const gone = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: `${failing.url}?gone`, events: ["env.ready"], org: "r2org" })).body;
+      const own = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: `${failing.url}?own`, events: ["env.ready"], org: "r2org" })).body;
+      // Three events that failed every attempt pause one; bob pauses the other himself.
+      const store = broker.broker.store;
+      for (let n = 0; n < 3; n++) {
+        await store.insertDeliveries([{ id: `whd-r2m-${n}`, webhookId: gone.id, eventId: `evt-r2m-${n}`, type: "env.ready", payload: "{}" }], now());
+        await store.db.query("update webhook_deliveries set attempts = $2 where id = $1", [`whd-r2m-${n}`, MAX_ATTEMPTS - 1]);
+        await broker.broker.webhooks.deliverDue(100);
+      }
+      expect((await alice()<Webhook>("GET", `/v1/webhooks/${gone.id}`)).body.paused?.reason).toBe("failing");
+      expect((await bob()<Webhook>("PATCH", `/v1/webhooks/${own.id}`, { enabled: false })).body).toMatchObject({ enabled: false });
+
+      // bob leaves: both say so, whatever paused them before.
+      expect((await alice()("DELETE", "/v1/orgs/r2org/members/bob")).status).toBe(200);
+      for (const hook of [gone, own]) {
+        const read = (await alice()<Webhook>("GET", `/v1/webhooks/${hook.id}`)).body;
+        expect(read).toMatchObject({ enabled: false, createdBy: "bob", paused: { reason: "maker_left" } });
+        expect(read.paused!.message).toContain("bob, who made it, left the org");
+        // An admin told only that it was failing would have enabled it: now that is refused.
+        const enable = await alice()<{ error: { code: string } }>("PATCH", `/v1/webhooks/${hook.id}`, { enabled: true });
+        expect([enable.status, enable.body.error.code]).toEqual([409, "conflict"]);
+      }
+      // And nothing goes to bob's URLs.
+      const posts = failing.got.length;
+      await broker.broker.webhooks.emit("org:r2org", "env.ready", { environment: { envId: "env-r2m" } });
+      await broker.broker.webhooks.deliverDue(100);
+      expect(failing.got).toHaveLength(posts);
+    } finally {
+      await failing.close();
+    }
+  });
+
+  it("forget the secret a rotation replaced once its overlap is over", async () => {
+    const hook = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: "http://127.0.0.1:9/r2-rotated", events: ["env.ready"] })).body;
+    const rotated = (await alice()<Webhook>("POST", `/v1/webhooks/${hook.id}:rotate`)).body;
+    expect(rotated.previousSecretExpiresAt).toBeString();
+    const store = broker.broker.store;
+    const kept = async () => (await store.db.query<{ kept: boolean }>("select previous_secret is not null as kept from webhooks where id = $1", [hook.id])).rows[0]!.kept;
+    await broker.broker.webhooks.deliverDue(10);
+    expect(await kept()).toBe(true);
+    await store.db.query("update webhooks set previous_until = now() - interval '1 minute' where id = $1", [hook.id]);
+    await broker.broker.webhooks.deliverDue(10);
+    expect(await kept()).toBe(false);
+    expect((await alice()<Webhook>("GET", `/v1/webhooks/${hook.id}`)).body).not.toHaveProperty("previousSecretExpiresAt");
+    await alice()("DELETE", `/v1/webhooks/${hook.id}`);
+  });
+
+  it("go to a webhook one at a time and in order, with three brokers sending (round 2, ordering)", async () => {
+    const slow = await slowReceiver(200);
+    try {
+      const hook = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: `${slow.url}?r2-order`, events: ["env.ready"] })).body;
+      const store = broker.broker.store;
+      for (let n = 0; n < 4; n++) await store.insertDeliveries([{ id: `whd-r2o-${n}`, webhookId: hook.id, eventId: `evt-r2o-${n}`, type: "env.ready", payload: "{}" }], now());
+      const other = () => new Webhooks({ store, audited: (async (_user: string, _action: string, run: () => unknown) => run()) as never, orgs: broker.broker.orgs, now: Date.now, logger: silentLogger, allowPrivate: ["127.0.0.1/32"], timeoutMs: TIMEOUT_MS });
+      const brokers = [broker.broker.webhooks, other(), other()];
+      for (let round = 0; round < 10 && slow.got.length < 4; round++) await Promise.all(brokers.map((each) => each.deliverDue(100)));
+      expect(slow.got).toEqual(["whd-r2o-0", "whd-r2o-1", "whd-r2o-2", "whd-r2o-3"]);
+      expect(slow.most()).toBe(1);
+      await alice()("DELETE", `/v1/webhooks/${hook.id}`);
+    } finally {
+      await slow.close();
     }
   });
 });

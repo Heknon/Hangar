@@ -1574,8 +1574,13 @@ A webhook belongs to a user, or to an org (`owner` is `org:<slug>`; its admins a
 manage it, and a deployment admin outside the org can neither see nor make one). It has a URL, a set of
 event types, an optional description, `enabled`, who made it (`createdBy`), and a secret stored encrypted
 and shown only by create and rotate. Others read it as not found. An owner has at most
-`webhooks.maxPerOwner` (25) webhooks and one per URL, so an event goes to a URL once; test deliveries are
-limited to `webhooks.testsPerMinute` (6) per webhook.
+`webhooks.maxPerOwner` (25) webhooks and one per URL, so an event goes to a URL once. A create counts and
+checks under the owner's lock (`pg_advisory_xact_lock`) in the transaction that inserts, as a URL change
+does, so creates racing on any number of brokers never pass the cap. URLs are compared as one however they
+are spelled (host case, default port, `.` segments, an empty `?`, repeated slashes in the path); a
+different query is a different URL. Deliveries someone asks for, tests and redeliveries together, are
+limited to `webhooks.testsPerMinute` (6) per owner, counted in each broker process (with several brokers, a
+caller can get that many from each). A test delivery is not redelivered: a new test is sent instead.
 
 Rotating a secret keeps the old one signing beside the new one for `webhooks.rotationOverlapHours` (24):
 the header then has two `v1=`, new first, and a receiver accepts a match with either, so it can switch
@@ -1586,7 +1591,10 @@ Hangar pauses a webhook itself, saying why in `paused` (shown on the console's w
 has a notice; no email is sent): when the admin who made an org's webhook leaves the org or is no longer
 an admin (its URL is theirs), and when `webhooks.disableAfterFailedEvents` (3) events in a row failed
 every attempt. A delivered event starts that count over, and enabling it again clears the pause and the
-count. A paused webhook gets no deliveries, retries included, until it is enabled again.
+count. A paused webhook gets no deliveries, retries included, until it is enabled again. The maker's
+reasons win: a webhook already paused (by someone, or for failing) when its maker leaves gets the maker's
+reason, and stays paused. Only its maker, an admin again, can enable it; another admin who wants the org's
+events sent there deletes it and makes a webhook for that URL themselves, so the URL is an admin's.
 
 Events are written where the change is recorded: `Broker.#event` for environments (ready, resumed,
 paused with its level, archived, failed, deleted with why, snapshot, forked) and zones (requested,
@@ -1594,10 +1602,12 @@ approved, released). `Webhooks.emit` writes one delivery row per enabled webhook
 for that type, all with the same event id and payload, and starts a delivery pass. It never throws: a
 failed write is logged and the change it reports stands. The `webhooks` background job runs a pass too,
 so a delivery survives a broker restart, and with several brokers `takeDueDeliveries` gives each due
-delivery to one of them (one update takes it and moves its next attempt past a hold time, three times
-an attempt's deadline). A webhook's deliveries go one at a time in order, and different webhooks go side
+delivery to one of them (one update takes it and holds it, `held_until`, for three times an attempt's
+deadline; recording the attempt ends the hold). A webhook with a delivery held, by any broker, has none
+taken, so its deliveries go one at a time and in order across brokers, and different webhooks go side
 by side, up to 16 at once per broker: a pass takes only what it can send now, so a slow receiver holds up
-only its own deliveries.
+only its own deliveries. A delivery waiting for a retry does not hold up the webhook's later events. The
+secret a rotation replaced is forgotten (set to null) by the first pass after its overlap ends.
 
 Each attempt POSTs the payload (`{ id, type, createdAt, owner, org?, data }`) through `checkedRequest`
 (outbound.ts): the URL's host is resolved, every address checked against the public ranges (or
