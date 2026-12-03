@@ -1,4 +1,5 @@
 import {
+  envIdAdoptable,
   BootstrapReport,
   CONTROL_RUNTIME,
   HangarError,
@@ -64,6 +65,11 @@ const MERGE = { contentType: "application/merge-patch+json" };
 const SUPPORTED: string[] = [...REQUIRED_FIELDS];
 /** Pending or provisioning longer than this is worth explaining. */
 const SLOW_MS = 20_000;
+/**
+ * The envIds it takes: its own, and the ssh provider's `env-<host>-<id>` (a move from ssh keeps one), up to 48
+ * characters, so `hangar-<envId>-cleanup` stays within a label's 63.
+ */
+const ENV_IDS = { hosted: true, maxLength: 48 } as const;
 /** Diagnostics are a handful of API calls; reuse them across the console's once-a-second polls. */
 const DIAGNOSTICS_TTL_MS = 5_000;
 /** The pod goes, the disk stays: the PersistentVolumeClaim is still billed by the cluster's storage. */
@@ -420,6 +426,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     maxResources: {},
     persistentDisk: true,
     adoptsEnvId: true,
+    envIds: ENV_IDS,
     // Restricted (OpenShift's SCC, Pod Security restricted): the image's or the assigned user, never root.
     root: !config.restricted,
     pause: PAUSE,
@@ -521,7 +528,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
           hangar: { ...requested.customizations.hangar, runtimes: runtimes.map((r) => r.name), ...(placement.arch ? { arch: placement.arch } : {}) },
         },
       };
-      if (reuse !== undefined && !/^env-[a-z0-9]{1,32}$/.test(reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
+      if (reuse !== undefined && !envIdAdoptable(ENV_IDS, reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
       const envId = reuse ?? `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
       const existing = await findEnv(envId);
       if (existing) {

@@ -337,6 +337,19 @@ describe("docker provider with a fake runner", () => {
     expect(other.envId).not.toBe(first.envId);
   });
 
+  it("takes an envId another provider gave, the ssh provider's env-<host>-<id> too, as its capabilities say (review round 2)", async () => {
+    const { client, containers } = setup();
+    expect((await client.call("capabilities", {})).envIds).toEqual({ hosted: true, maxLength: 57 });
+    for (const envId of ["env-0123456789ab", "env-h0-abc1", "env-hhhhhhhhhhhhhhhhhhhh-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) {
+      expect((await client.call("create", { ...createRequest, requestId: `moved-${envId}`, envId })).envId).toBe(envId);
+      expect(containers.has(`hangar-${envId}`)).toBe(true);
+      expect((await client.call("status", { envId })).envId).toBe(envId);
+    }
+    for (const envId of ["env-hhhhhhhhhhhhhhhhhhhh-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaax", "env-a-b-c", "env-Upper"]) {
+      await expect(client.call("create", { ...createRequest, requestId: `bad-${envId}`, envId })).rejects.toMatchObject({ code: "invalid_spec" });
+    }
+  });
+
   it("start after stop needs secrets when the spec declares them", async () => {
     const { client, calls } = setup();
     const secretSpec = { ...spec, customizations: { hangar: { secrets: ["llm-key"] } } };

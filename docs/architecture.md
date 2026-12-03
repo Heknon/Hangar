@@ -1081,7 +1081,11 @@ that ran is resumed. A source that cannot be deleted yet is tried again with bac
 and the environment shows a retryable problem naming where its old copy is meanwhile. A provider whose capabilities
 say `adoptsEnvId: false` cannot take a moved environment: the ssh provider's envIds name their host, so a move onto
 ssh is refused before anything is made there, a dry run says the same, and the console does not offer it; fork
-there instead. Moving to the same provider is refused with a pointer at fork (`--region`). `dryRun` says what it
+there instead. One that adopts them says which in `envIds` (`envIdAdoptable` in the protocol): `hosted` takes the
+ssh form, `env-<host>-<id>`, besides `env-<id>`, up to `maxLength` characters (absent: `env-<id>` up to 36, all a
+provider took before). Docker (57), Kubernetes (48, so `hangar-<envId>-cleanup` stays within a label) and DevPod
+(36) take both forms, so an environment moves off ssh; one whose envId the target would refuse is refused the same
+way, dry run included, before anything is made there. Moving to the same provider is refused with a pointer at fork (`--region`). `dryRun` says what it
 carries (`fidelity: "workspace"`, with notes), and refuses what the real move would refuse. `hangar move` asks for
 the environment's name, as the console does, and waits until it is ready. Its peers see the new provider at the
 next refresh, and its new control runtime registers a new key. `hangar_moves` counts moves by result.

@@ -1344,6 +1344,9 @@ Found in review, not blocking, each owned by the phase named:
   - A move to another region of the same provider is refused with a pointer at `hangar fork --region`: one
     provider cannot hold one envId twice while the target starts.
   - A move onto ssh from another provider is refused (`unsupported`): ssh envIds name their host. Fork there.
+    Moving off ssh works: providers say which envIds they adopt (`envIds`: the ssh form too, and how long), and
+    docker, Kubernetes and DevPod take ssh's; a target that would refuse an envId is refused before anything is
+    made there, the dry run included.
   - Taking a member out cuts its relayed connections at the gateways at once; a direct session already open between
     two private addresses lasts until it closes (new ones are refused, since the peer is no longer in the directory).
   - ssh names no private network, so ssh members always relay. Docker and Kubernetes name one only when configured

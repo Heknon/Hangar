@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import {
+  envIdAdoptable,
   BootstrapReport,
   CONTROL_PORT,
   CONTROL_RUNTIME,
@@ -62,7 +63,9 @@ const SSHD_CAPS = ["SYS_CHROOT", "AUDIT_WRITE", "NET_BIND_SERVICE"];
 /** devcontainer fields that only affect editor tooling; accepted and ignored. */
 const IGNORED_FIELDS = ["$schema", "portsAttributes", "otherPortsAttributes", "shutdownAction", "overrideCommand", "userEnvProbe", "waitFor", "updateRemoteUserUID"];
 
-const ENV_ID = /^env-[a-z0-9]{1,32}$/;
+/** The envIds it takes: its own, and the ssh provider's `env-<host>-<id>` (a move from ssh keeps one). */
+const ENV_IDS = { hosted: true, maxLength: 57 } as const;
+const ENV_ID = { test: (envId: string) => envIdAdoptable(ENV_IDS, envId) };
 
 /** Docker's one pause level: the container stops, its volumes stay. */
 export const DOCKER_PAUSE: PauseDescriptor[] = [
@@ -684,6 +687,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       maxResources: { gpu: false },
       persistentDisk: true,
       adoptsEnvId: true,
+      envIds: ENV_IDS,
       // init starts as root and runs everything but root-only runtimes as remoteUser.
       root: true,
       pause: DOCKER_PAUSE,

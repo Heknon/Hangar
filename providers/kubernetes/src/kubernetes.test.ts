@@ -588,6 +588,21 @@ describe("restart with graceful pod shutdown", () => {
     await client.call("delete", { envId });
   });
 
+  it("takes an envId another provider gave, the ssh provider's env-<host>-<id> too, up to the 48 characters its names allow (review round 2)", async () => {
+    const client = provider();
+    expect((await client.call("capabilities", {})).envIds).toEqual({ hosted: true, maxLength: 48 });
+    const request = { requestId: "moved-ssh", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, envId: "env-h0-abc1" };
+    expect((await client.call("create", request)).envId).toBe("env-h0-abc1");
+    expect(fake.objects.has(`${paths.pods(NS)}/hangar-env-h0-abc1`)).toBe(true);
+    await untilReady(client, "env-h0-abc1");
+    await client.call("delete", { envId: "env-h0-abc1" });
+    const long = `env-${"h".repeat(20)}-${"a".repeat(23)}`;
+    expect(long.length).toBe(48);
+    expect((await client.call("create", { ...request, requestId: "moved-long", envId: long })).envId).toBe(long);
+    await client.call("delete", { envId: long });
+    await expect(client.call("create", { ...request, requestId: "moved-too-long", envId: `${long}a` })).rejects.toMatchObject({ code: "invalid_spec" });
+  });
+
   it("refuses a reused envId with a retryable conflict while its last life is still going", async () => {
     lag.deleteLagMs = 60_000;
     const client = provider({ suspendTimeoutSeconds: 0.05 });

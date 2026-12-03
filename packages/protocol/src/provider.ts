@@ -304,6 +304,32 @@ export const EnvironmentContext = z.object({
 });
 export type EnvironmentContext = z.infer<typeof EnvironmentContext>;
 
+/** An envId in the form a provider gives (`env-<id>`). */
+const PLAIN_ENV_ID = /^env-[a-z0-9]{1,32}$/;
+/** An envId in the ssh provider's form, which names its host (`env-<host>-<id>`). */
+const HOSTED_ENV_ID = /^env-[a-z0-9]{1,20}-[a-z0-9]{1,32}$/;
+
+/** The envIds a provider adopts (its capabilities' `envIds`): the forms, and how long one may be. */
+export const EnvIdForms = z.object({
+  /** `env-<host>-<id>` too, besides `env-<id>`. */
+  hosted: z.boolean().default(false),
+  /** The longest it takes (names it derives from one have limits of their own). */
+  maxLength: z.number().int().min(5).max(64).default(36),
+});
+export type EnvIdForms = z.input<typeof EnvIdForms>;
+
+/** Whether a provider whose capabilities say `forms` takes `envId` on create (absent: the plain form, up to 36 characters). */
+export function envIdAdoptable(forms: EnvIdForms | undefined, envId: string): boolean {
+  const { hosted, maxLength } = EnvIdForms.parse(forms ?? {});
+  return envId.length <= maxLength && (PLAIN_ENV_ID.test(envId) || (hosted && HOSTED_ENV_ID.test(envId)));
+}
+
+/** What `forms` takes, in words: "envIds like env-<id> or env-<host>-<id>, up to 48 characters". */
+export function envIdFormsText(forms: EnvIdForms | undefined): string {
+  const { hosted, maxLength } = EnvIdForms.parse(forms ?? {});
+  return `envIds like env-<id>${hosted ? " or env-<host>-<id>" : ""}, up to ${maxLength} characters`;
+}
+
 /** Every provider request carries the protocol version. */
 const Req = <T extends z.ZodRawShape>(shape: T) =>
   z.object({ protocol: z.string().default(PROTOCOL), ...shape });
@@ -354,6 +380,13 @@ export const Verbs = {
        * cannot, and a move to it is refused before anything happens; a fork still can).
        */
       adoptsEnvId: z.boolean().optional(),
+      /**
+       * Which envIds `create` takes from another provider, when it adopts them (absent: the plain form only, up to
+       * 36 characters, which is all a provider took before this was said): `hosted` also takes the ssh provider's
+       * form, `env-<host>-<id>`. A move whose envId it would refuse is refused before anything is made there, the
+       * dry run included (envIdAdoptable).
+       */
+      envIds: EnvIdForms.optional(),
     }),
   },
   create: {

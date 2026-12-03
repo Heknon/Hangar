@@ -23,6 +23,8 @@ import {
   EnvironmentNetworkJoin,
   EnvironmentPathReport,
   IdentityTokenRequest,
+  envIdAdoptable,
+  envIdFormsText,
   identitySubject,
   MoveRequest,
   type MoveResult,
@@ -3264,7 +3266,8 @@ export class Broker {
    * POST /v1/environments/{id}:move (next.md section 19): to another provider, keeping the envId, name, shares,
    * exposed and published ports, network memberships and identity subject (everything Hangar keys by envId).
    *
-   * What is refused, the dry run included: a target that cannot keep a foreign envId (`adoptsEnvId`), one that
+   * What is refused, the dry run included: a target that cannot keep a foreign envId (`adoptsEnvId`) or not this
+   * one (its `envIds`), one that
    * would break `networks.crossProvider: false`, a person's environment onto someone else's own provider, one with
    * zones (they stay on the old provider), and a paused one with no snapshot to move from.
    *
@@ -3293,8 +3296,13 @@ export class Broker {
       if (!orgSlugOf(row.owner) && target.scope === "user" && target.owner !== row.owner) {
         throw new HangarError("forbidden", `${row.name} is ${row.owner}'s, and ${target.name} is your own provider: only its owner moves it onto a provider of their own. Move it to one of Hangar's providers, or ask ${row.owner}`, { path: "provider" });
       }
-      if (!(await this.providers.capabilities(target.client)).adoptsEnvId) {
+      const capabilities = await this.providers.capabilities(target.client);
+      if (!capabilities.adoptsEnvId) {
         throw new HangarError("unsupported", `provider ${target.name} cannot take a moved environment: it cannot keep ${row.name}'s envId, which its shares, ports, networks and identity hang on. Fork it there instead: hangar fork ${row.name} <name> --provider ${target.name}`, { path: "provider", retryable: false });
+      }
+      // The target says which envIds it takes; one it would refuse is refused here, before anything is made there.
+      if (!envIdAdoptable(capabilities.envIds, row.envId)) {
+        throw new HangarError("unsupported", `provider ${target.name} cannot take ${row.name}'s envId ${row.envId}, which its shares, ports, networks and identity hang on: it takes ${envIdFormsText(capabilities.envIds)}. Fork it there instead: hangar fork ${row.name} <name> --provider ${target.name}`, { path: "provider", retryable: false });
       }
       await this.#movableWithin(row, target);
       const zones = (await this.store.zonesOfEnv(row.envId)).filter((zone) => !["released", "denied", "failed"].includes(zone.state));

@@ -3,6 +3,7 @@ import { Policy, type Environment, type MoveResult, type Template } from "@hanga
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { silentLogger } from "@hangar/telemetry";
+import { dockerProvider } from "../../../../providers/docker/src/index.ts";
 import { sshProvider } from "../../../../providers/ssh/src/index.ts";
 import { startBroker } from "../server.ts";
 import { api, readAudit, spyClient, tempDir, testBroker, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
@@ -120,6 +121,47 @@ describe("a move refuses, and its dry run says so", () => {
       // Providers say whether they take a moved environment, so a client can leave the others out.
       const listed = await alice<{ items: { name: string; adoptsEnvId?: boolean }[] }>("GET", "/v1/providers");
       expect(Object.fromEntries(listed.body.items.map((p) => [p.name, !!p.adoptsEnvId]))).toMatchObject({ a: true, c: true, ssh: false });
+    } finally {
+      await t.close();
+    }
+  }, 30_000);
+
+  it("onto a provider that would refuse its envId's form, in the dry run as for real, before anything is made there (review round 2)", async () => {
+    // An environment from ssh: its envId names its host (env-<host>-<id>). Stood in for by a memory provider.
+    const inner = memory();
+    const fromSsh = spyClient(wrap(inner, (verb, request, next) => (verb === "create" && (request as { envId?: string }).envId === undefined ? inner.call("create", { ...(request as object), envId: "env-h0-abc1" } as never) : next())));
+    // A provider from before providers said which envIds they take (no `envIds`): it takes env-<id> only.
+    const plainInner = memory();
+    const plain = spyClient(wrap(plainInner, async (verb, request, next) => {
+      if (verb === "capabilities") {
+        const { envIds: _said, ...older } = (await next()) as { envIds?: unknown };
+        return older;
+      }
+      if (verb === "create" && !/^env-[a-z0-9]{1,32}$/.test((request as { envId?: string }).envId ?? "env-x")) throw new Error("envId is not one this provider gives");
+      return next();
+    }));
+    // Docker, which says it takes the ssh form too (nothing is created on it: a dry run).
+    const docker = spyClient(inProcessClient(dockerProvider({ namePrefix: "hangar-move-test", bundleDir: "/nonexistent" } as never, { logger: silentLogger })));
+    const t = await testBroker({ providers: { ssh: fromSsh, plain, docker }, policy: policy() });
+    try {
+      const alice = t.as(TOKENS.alice);
+      const env = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "onssh", provider: "ssh" })).body.envId;
+      expect(env).toBe("env-h0-abc1");
+      await upload(t.url, tokenOf(inner));
+      await alice("POST", `/v1/environments/${env}:pause`, {});
+      const shown = [];
+      for (const dryRun of [true, false]) {
+        const out = await alice<{ error?: { code: string; message: string } }>("POST", `/v1/environments/${env}:move`, { provider: "plain", dryRun });
+        shown.push([out.status, out.body.error?.code, out.body.error?.message]);
+      }
+      expect(shown[0]).toEqual(shown[1]!);
+      expect(shown[0]).toEqual([501, "unsupported", "provider plain cannot take onssh's envId env-h0-abc1, which its shares, ports, networks and identity hang on: it takes envIds like env-<id>, up to 36 characters. Fork it there instead: hangar fork onssh <name> --provider plain"]);
+      expect(plain.calls.map((call) => call.verb).filter((verb) => verb !== "capabilities")).toEqual([]);
+      expect([(await t.broker.store.getEnv(env))!.provider, fromSsh.calls.filter((call) => call.verb === "delete").length]).toEqual(["ssh", 0]);
+      // Docker takes it: its dry run says what would move.
+      const dry = await alice<MoveResult>("POST", `/v1/environments/${env}:move`, { provider: "docker", dryRun: true });
+      expect([dry.status, dry.body.fidelity]).toEqual([200, "workspace"]);
+      expect(docker.calls.map((call) => call.verb).filter((verb) => verb !== "capabilities")).toEqual([]);
     } finally {
       await t.close();
     }

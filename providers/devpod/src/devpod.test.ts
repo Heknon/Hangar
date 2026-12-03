@@ -81,6 +81,19 @@ describe("devpod provider with a fake devpod CLI", () => {
     expect(readdirSync(fake.config.stateDir)).toEqual([]);
   });
 
+  it("takes an envId another provider gave, the ssh provider's env-<host>-<id> too, and finds it again (review round 2)", async () => {
+    const fake = fakeEnv();
+    const client = inProcessClient(devpodProvider({ config: fake.config }));
+    expect((await client.call("capabilities", {})).envIds).toEqual({ hosted: true, maxLength: 36 });
+    const request = { requestId: "moved", owner: "alice", spec, specHash: "h", labels: {}, runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "k" } };
+    for (const envId of ["env-h0-abc1", "env-moved0zz"]) {
+      expect((await client.call("create", { ...request, requestId: `moved-${envId}`, envId })).envId).toBe(envId);
+      expect((await waitForState(client, envId, ["ready"], { timeoutMs: 15_000 })).envId).toBe(envId);
+      await client.call("delete", { envId });
+    }
+    await expect(client.call("create", { ...request, requestId: "too-long", envId: `env-${"h".repeat(20)}-${"a".repeat(12)}` })).rejects.toMatchObject({ code: "invalid_spec" });
+  });
+
   it("delivers secrets over ssh only, connects through devpod ssh, and reports up failures", async () => {
     const fake = fakeEnv();
     const client = inProcessClient(devpodProvider({ config: fake.config }));

@@ -165,6 +165,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     maxResources: {},
     persistentDisk: true,
     adoptsEnvId: true,
+    envIds: { hosted: true, maxLength: 64 },
     root: options.root ?? true,
     zoneKinds: options.zones === false ? [] : ["namespace"],
     zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
