@@ -969,7 +969,8 @@ the ID token's email is verified and belongs to exactly one user.
   https that cookie is `__Host-hangar_oidc` (Secure, Path=/, host-only), so a sibling host cannot toss a
   flow cookie of its own into the visitor's browser and sign them in as itself; on plain http it is
   `hangar_oidc`. A callback that carries more than one is refused, since which is the browser's own cannot
-  be told. The return path is same-origin only. ID tokens are verified against the issuer's JWKS with
+  be told. The return path is same-origin only, checked again once its dot segments are resolved (`/.//evil`
+  resolves to `//evil`). ID tokens are verified against the issuer's JWKS with
   asymmetric algorithms only; `iss` must equal the configured issuer (as the discovery document must also
   say), `aud` must name the client (`azp` too when there are several audiences), and `exp`, `iat` and
   `nbf` are checked with `clockSkewSeconds` (default 60) of leeway. A failed callback redirects to

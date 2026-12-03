@@ -197,7 +197,11 @@ export function safeReturnPath(value: string | null | undefined, publicUrl: stri
     const base = new URL(publicUrl);
     const resolved = new URL(value, base);
     if (resolved.origin !== base.origin) return "/";
-    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+    // Checked again once normalized: dot segments can leave `//host` behind (`/.//evil`, `/a/..//evil`,
+    // `/%2e//evil`), which a browser takes as another origin.
+    const path = `${resolved.pathname}${resolved.search}${resolved.hash}`;
+    if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\") || new URL(path, base).href !== resolved.href) return "/";
+    return path;
   } catch {
     return "/";
   }

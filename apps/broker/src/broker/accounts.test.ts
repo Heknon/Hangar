@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { HangarError, type ApiToken, type LoginResponse, type Me } from "@hangar/protocol";
 import { readAudit, tempDir, testBroker, testConfig, TOKENS } from "../testkit.ts";
 import type { IncomingMessage } from "node:http";
-import { LoginLimiter } from "./accounts.ts";
+import { LoginLimiter, safeReturnPath } from "./accounts.ts";
 import { clientAddress } from "./http.ts";
 import { INVALID_LOGIN, type PasswordBackend } from "./ldap.ts";
 
@@ -125,6 +125,36 @@ describe("sign-in and sessions", () => {
     const off = await plain.as(undefined)("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
     expect([off.status, off.body.error?.code]).toEqual([404, "not_found"]);
     expect((await plain.as(undefined)<{ auth: { password: boolean } }>("GET", "/.well-known/hangar")).body.auth.password).toBe(false);
+  });
+});
+
+describe("the path to go back to after signing in", () => {
+  const PUBLIC = "https://hangar.test";
+  /** Where a browser goes from a redirect to `location`, from any page of the console: this origin, or it is not safe. */
+  const staysHome = (location: string) => {
+    if (location.startsWith("//") || location.startsWith("/\\")) return false;
+    return ["https://hangar.test/", "https://hangar.test/a/b/", "https://hangar.test/v1/auth/oidc/callback?x=1"].every((from) => new URL(location, from).origin === PUBLIC);
+  };
+
+  it("is never another origin after dot segments are resolved (round 2, R3)", () => {
+    for (const value of ["/.//evil.example", "/a/..//evil.example", "/%2e//evil.example", "/%2E%2E//evil.example", "/./%2e/..//evil.example/x", "/a/b/../..//evil.example?q=1", "/.\\evil.example"]) {
+      const path = safeReturnPath(value, PUBLIC);
+      expect([value, path, staysHome(path)]).toEqual([value, expect.any(String), true]);
+    }
+    expect(safeReturnPath("/a/../environments?x=1#y", PUBLIC)).toBe("/environments?x=1#y");
+  });
+
+  it("stays home whatever it is made of (a fuzz of slashes, dots and their escapes)", () => {
+    const parts = ["/", "/", ".", "..", "%2e", "%2E", "%2f", "%5c", "\\", "evil.example", "a", "?", "#", ":", "@", "%00", "https:"];
+    let seed = 42;
+    // xorshift32: every bit of it varies, so each part is picked as often.
+    const next = () => ((seed ^= seed << 13), (seed ^= seed >>> 17), (seed ^= seed << 5), seed >>> 0);
+    for (let i = 0; i < 20_000; i++) {
+      let value = "/";
+      for (let n = next() % 8; n >= 0; n--) value += parts[next() % parts.length];
+      const path = safeReturnPath(value, PUBLIC);
+      if (!staysHome(path)) throw new Error(`${JSON.stringify(value)} gives ${JSON.stringify(path)}`);
+    }
   });
 });
 
