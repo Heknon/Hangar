@@ -1,6 +1,18 @@
 import { z } from "zod";
 import {
   ApiToken,
+  AuthProviderInfo,
+  ConsoleSession,
+  GatewayView,
+  Invite,
+  Org,
+  RetentionView,
+  ShareList,
+  type CreateInviteRequest,
+  type RetentionSettings,
+  type ShareRole,
+  type TokenLimits,
+  type TokenScope,
   ArtifactoryRepository,
   ArtifactoryView,
   ConnectResponse,
@@ -11,7 +23,6 @@ import {
   ForgeView,
   HelloResponse,
   ImageView,
-  LoginResponse,
   Me,
   OAuthStartResponse,
   ProviderTestResult,
@@ -35,7 +46,7 @@ import {
   type SpecCheckRequest,
   type PauseLevel,
 } from "@hangar/protocol";
-import { loadSession } from "./session.ts";
+import { csrfToken } from "./session.ts";
 
 /** Codes the broker sends, plus two the client produces when there is no usable response. */
 export type ApiErrorCode = ErrorCode | "network" | "bad_response";
@@ -80,14 +91,17 @@ export interface ClientOptions {
   fetch?: Fetch;
   /** Called on any 401 from an authenticated call (the session expired or was revoked). */
   onUnauthorized?: () => void;
+  /** A bearer token instead of the console's cookie (tests, and scripts using the client). */
   token?: () => string | undefined;
+  /** The CSRF token the session cookie needs on every change; default: the signed-in session's. */
+  csrf?: () => string | undefined;
 }
 
 export interface RequestOptions<S extends z.ZodType | undefined> {
   body?: unknown;
   schema?: S;
   signal?: AbortSignal;
-  /** Skip the Authorization header (sign-in). */
+  /** Sent without credentials' consequences: a 401 is the answer, not a lost session (sign-in). */
   anonymous?: boolean;
 }
 
@@ -129,13 +143,18 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
 
 export function createClient(options: ClientOptions = {}) {
   const fetchImpl: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
-  const token = options.token ?? (() => loadSession()?.token);
+  const token = options.token ?? (() => undefined);
+  const csrf = options.csrf ?? csrfToken;
 
-  function headers(anonymous: boolean | undefined, hasBody: boolean): Record<string, string> {
+  // The session is the HttpOnly cookie the browser sends on its own (same origin); a change also carries the
+  // CSRF token, which a page on another origin cannot read, so a forged form or fetch is refused.
+  function headers(method: string, anonymous: boolean | undefined, hasBody: boolean): Record<string, string> {
     const out: Record<string, string> = { accept: "application/json" };
     if (hasBody) out["content-type"] = "application/json";
     const value = anonymous ? undefined : token();
     if (value) out.authorization = `Bearer ${value}`;
+    const check = method === "GET" || method === "HEAD" ? undefined : csrf();
+    if (check) out["x-hangar-csrf"] = check;
     return out;
   }
 
@@ -148,7 +167,8 @@ export function createClient(options: ClientOptions = {}) {
     try {
       response = await fetchImpl(path, {
         method,
-        headers: headers(opts.anonymous, opts.body !== undefined),
+        credentials: "same-origin",
+        headers: headers(method, opts.anonymous, opts.body !== undefined),
         ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
         ...(opts.signal ? { signal: opts.signal } : {}),
       });
@@ -186,10 +206,21 @@ export function createClient(options: ClientOptions = {}) {
   return {
     call,
     wellKnown: () => call("GET", "/.well-known/hangar", { schema: WellKnown, anonymous: true }),
-    login: (username: string, password: string) =>
-      call("POST", "/v1/auth/login", { body: { username, password }, schema: LoginResponse, anonymous: true }),
-    /** Assumed: invalidates the session server side. Failures are ignored by the caller. */
-    logout: () => call("POST", "/v1/auth/logout"),
+    /** The sign-in methods this broker offers. */
+    signInProviders: () => call("GET", "/v1/auth/providers", { schema: list(AuthProviderInfo), anonymous: true }).then((r) => r.items),
+    /** Signs in with a password (LDAP or a local account): the broker sets the session cookie and answers with the CSRF token. */
+    login: (username: string, password: string, options: { provider?: string | undefined; remember?: boolean } = {}) =>
+      call("POST", "/v1/auth/session", { body: { username, password, remember: options.remember ?? false, ...(options.provider ? { provider: options.provider } : {}) }, schema: ConsoleSession, anonymous: true }),
+    /** Who the session cookie belongs to, if anyone: a reload starts here. */
+    session: () => call("GET", "/v1/auth/session", { schema: ConsoleSession, anonymous: true }),
+    /** Ends the session server side and clears the cookie. Failures are ignored by the caller. */
+    logout: () => call("DELETE", "/v1/auth/session"),
+    /** Where the browser goes to sign in with an identity provider; it comes back to `returnTo`. */
+    oidcStartUrl: (provider: string, returnTo: string, remember: boolean) => `/v1/auth/oidc/${seg(provider)}/start?return=${seg(returnTo)}${remember ? "&remember=1" : ""}`,
+    acceptInvite: (token: string, password: string, remember = false) =>
+      call("POST", "/v1/auth/invites:accept", { body: { token, password, remember }, schema: ConsoleSession, anonymous: true }),
+    invite: (request: CreateInviteRequest) => call("POST", "/v1/auth/invites", { body: request, schema: Invite }),
+    changePassword: (current: string, password: string) => call("PUT", "/v1/me/password", { body: { current, password } }),
     me: () => call("GET", "/v1/me", { schema: Me }),
     hello: (runtimes: string[] = []) =>
       call("POST", "/v1/hello", {
@@ -199,8 +230,16 @@ export function createClient(options: ClientOptions = {}) {
 
     tokens: {
       list: () => call("GET", "/v1/me/tokens", { schema: list(ApiToken) }).then((r) => r.items),
-      create: (name: string, expiresInDays?: number) =>
-        call("POST", "/v1/me/tokens", { body: { name, ...(expiresInDays ? { expiresInDays } : {}) }, schema: CreateApiTokenResponse }),
+      create: (name: string, options: { expiresInDays?: number | undefined; scopes?: TokenScope[]; limits?: TokenLimits } = {}) =>
+        call("POST", "/v1/me/tokens", {
+          body: {
+            name,
+            ...(options.expiresInDays ? { expiresInDays: options.expiresInDays } : {}),
+            ...(options.scopes?.length ? { scopes: options.scopes } : {}),
+            ...(options.limits && Object.keys(options.limits).length ? { limits: options.limits } : {}),
+          },
+          schema: CreateApiTokenResponse,
+        }),
       revoke: (id: string) => call("DELETE", `/v1/me/tokens/${seg(id)}`),
     },
     credentials: {
@@ -248,6 +287,28 @@ export function createClient(options: ClientOptions = {}) {
     },
     snapshots: {
       remove: (id: string) => call("DELETE", `/v1/snapshots/${seg(id)}`),
+    },
+    shares: {
+      list: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/shares`, { schema: ShareList }),
+      add: (envId: string, user: string, role: ShareRole) => call("POST", `/v1/environments/${seg(envId)}/shares`, { body: { with: user, role }, schema: ShareList }),
+      remove: (envId: string, user: string) => call("DELETE", `/v1/environments/${seg(envId)}/shares/${seg(user)}`),
+    },
+    orgs: {
+      list: () => call("GET", "/v1/orgs", { schema: list(Org) }).then((r) => r.items),
+      get: (slug: string) => call("GET", `/v1/orgs/${seg(slug)}`, { schema: Org }),
+      create: (slug: string, name: string) => call("POST", "/v1/orgs", { body: { slug, name }, schema: Org }),
+      remove: (slug: string) => call("DELETE", `/v1/orgs/${seg(slug)}`),
+      putMember: (slug: string, user: string, role: "owner" | "admin" | "member") => call("POST", `/v1/orgs/${seg(slug)}/members`, { body: { user, role }, schema: Org }),
+      removeMember: (slug: string, user: string) => call("DELETE", `/v1/orgs/${seg(slug)}/members/${seg(user)}`),
+      retention: (slug: string) => call("GET", `/v1/orgs/${seg(slug)}/retention`, { schema: RetentionView }),
+      putRetention: (slug: string, settings: RetentionSettings) => call("PUT", `/v1/orgs/${seg(slug)}/retention`, { body: settings, schema: RetentionView }),
+    },
+    retention: {
+      get: () => call("GET", "/v1/me/retention", { schema: RetentionView }),
+      put: (settings: RetentionSettings) => call("PUT", "/v1/me/retention", { body: settings, schema: RetentionView }),
+    },
+    gateways: {
+      list: () => call("GET", "/v1/gateways", { schema: list(GatewayView) }).then((r) => r.items),
     },
     zones: {
       list: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/zones`, { schema: list(Zone) }).then((r) => r.items),

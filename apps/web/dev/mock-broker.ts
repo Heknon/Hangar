@@ -41,7 +41,41 @@ const id = (prefix: string) => `${prefix}-${randomBytes(3).toString("hex")}`;
 const USERS: Record<string, { password: string; name: string; email: string; admin: boolean }> = {
   alice: { password: "hangar", name: "Alice Varga", email: "alice@corp.example", admin: false },
   admin: { password: "hangar", name: "Hangar operator", email: "platform@corp.example", admin: true },
+  bob: { password: "hangar", name: "Bob Okafor", email: "bob@corp.example", admin: false },
+  dana: { password: "", name: "Dana Ito", email: "dana@corp.example", admin: false },
 };
+
+/** Sign-in methods (GET /v1/auth/providers): an identity provider, the directory, and Hangar's own accounts. */
+const SIGN_IN = [
+  { id: "corp", kind: "oidc", label: "Corp SSO" },
+  { id: "ldap", kind: "ldap", label: "Corporate directory" },
+  { id: "local", kind: "password", label: "Hangar account" },
+] as const;
+/** One-time invite links: /invite#demo-invite sets dana's password. */
+const invites = new Map<string, string>([["demo-invite", "dana"]]);
+
+type ShareRow = { with: string; kind: "user" | "org"; role: "viewer" | "user" | "admin"; grantedBy: string; createdAt: string };
+const shares = new Map<string, ShareRow[]>([
+  ["env-7f3a2c", [{ with: "bob", kind: "user", role: "viewer", grantedBy: "alice", createdAt: "2026-11-30T10:00:00Z" }, { with: "org:platform", kind: "org", role: "user", grantedBy: "alice", createdAt: "2026-12-01T10:00:00Z" }]],
+  ["env-b0b512", [{ with: "alice", kind: "user", role: "user", grantedBy: "bob", createdAt: "2026-12-02T08:00:00Z" }]],
+  ["env-p1a7f0", [{ with: "alice", kind: "user", role: "admin", grantedBy: "admin", createdAt: "2026-12-02T09:00:00Z" }]],
+]);
+const SHARE_NOTES: Record<string, string[]> = {
+  viewer: ["A viewer sees its status, events and previews, and opens nothing else."],
+  user: ["A user can run commands as the environment's Linux user, so they can read your secrets on its disk and your shells there."],
+  admin: ["An admin can also pause, resume, snapshot, share (up to user) and delete it.", "An admin can run commands as the environment's Linux user, so they can read your secrets on its disk and your shells there."],
+};
+type OrgRow = { slug: string; name: string; createdAt: string; members: Map<string, { role: "owner" | "admin" | "member"; joinedAt: string }>; retention: Record<string, number> };
+const orgs = new Map<string, OrgRow>([
+  ["platform", { slug: "platform", name: "Platform team", createdAt: "2026-09-01T09:00:00Z", members: new Map([["admin", { role: "owner", joinedAt: "2026-09-01T09:00:00Z" }], ["alice", { role: "admin", joinedAt: "2026-09-02T09:00:00Z" }], ["bob", { role: "member", joinedAt: "2026-10-12T09:00:00Z" }]]), retention: { deletedDays: 14 } }],
+]);
+const retentionByUser = new Map<string, Record<string, number>>();
+const RETENTION_BOUNDS = { deletedDays: { min: 1, max: 90, default: 30 }, costLedgerDays: { default: 400 }, auditDays: { min: 30, default: 365 } } as const;
+const retentionView = (settings: Record<string, number>) => ({
+  settings,
+  effective: Object.fromEntries(Object.entries(RETENTION_BOUNDS).map(([key, b]) => [key, settings[key] ?? b.default])),
+  bounds: RETENTION_BOUNDS,
+});
 
 const POLICY = Policy.parse({
   apiVersion: "hangar/1",
@@ -368,6 +402,8 @@ function env(partial: Partial<StoredEnv> & Pick<StoredEnv, "envId" | "state">): 
 }
 
 const environments: StoredEnv[] = [
+  env({ envId: "env-b0b512", owner: "bob", name: "ledger-migration", state: "ready", template: "alice/python-uv", labels: { repo: "payments/ledger" }, createdAt: ago(60 * 50), lastActiveAt: ago(30), runtimes: [{ name: "sshd" }] }),
+  env({ envId: "env-p1a7f0", owner: "platform", org: "platform", name: "release-train", state: "paused", template: "alice/python-uv", createdAt: ago(60 * 24 * 6), lastActiveAt: ago(60 * 20) }),
   env({ envId: "env-7f3a2c", state: "ready", template: "alice/python-uv", labels: { repo: "payments/billing-api", thread: "refactor-invoices" }, createdAt: ago(60 * 26), lastActiveAt: ago(2), runtimes: [{ name: "t3-server" }, { name: "sshd" }] }),
   env({
     envId: "env-91bd04",
@@ -450,7 +486,7 @@ const overrides = new Map<string, Spec>([
   ["alice", { remoteEnv: { EDITOR: "vim" }, customizations: { hangar: { skills: ["oci://registry.internal/skills/alice-style:2.0"] } } }],
 ]);
 
-const sessions = new Map<string, { user: string; expiresAt: number }>();
+const sessions = new Map<string, { user: string; expiresAt: number; csrf: string }>();
 const failedLogins: number[] = [];
 
 // ---------------------------------------------------------------------------------------------
@@ -510,9 +546,18 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   }
 }
 
+const cookieSession = (req: IncomingMessage) => /(?:^|;\s*)hangar_session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+
 function principal(req: IncomingMessage): string {
+  // The console's HttpOnly cookie, with the CSRF header on changes; or a bearer token (CLI, scripts).
+  const cookie = cookieSession(req);
+  const fromCookie = cookie ? sessions.get(cookie) : undefined;
+  if (fromCookie && fromCookie.expiresAt > Date.now()) {
+    if (!["GET", "HEAD"].includes(req.method ?? "GET") && req.headers["x-hangar-csrf"] !== fromCookie.csrf) return fail("forbidden", "this change needs the session's CSRF token (X-Hangar-CSRF)");
+    return fromCookie.user;
+  }
   const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
-  if (!token) return fail("unauthorized", "missing bearer token");
+  if (!token) return fail("unauthorized", "not signed in");
   const session = sessions.get(token);
   if (session && session.expiresAt > Date.now()) return session.user;
   const api = tokens.find((t) => t.secret === token);
@@ -641,6 +686,57 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   if (method === "GET" && path === "/.well-known/hangar") {
     return send(res, 200, { name: "hangar", instanceName: "dev-eu1", protocols: ["hangar/1"], apiBase: "/v1", auth: { kind: "token" } });
   }
+  if (method === "GET" && path === "/v1/auth/providers") return send(res, 200, { items: SIGN_IN });
+  const startSession = (username: string, remember: boolean) => {
+    const token = `hgs_${randomBytes(24).toString("base64url")}`;
+    const csrf = randomBytes(32).toString("base64url");
+    const expiresAt = Date.now() + 12 * 3600e3;
+    sessions.set(token, { user: username, expiresAt, csrf });
+    const u = USERS[username]!;
+    const cookie = `hangar_session=${token}; Path=/; HttpOnly; SameSite=Lax${remember ? `; Max-Age=${12 * 3600}` : ""}`;
+    return { cookie, body: { user: { id: username, name: u.name, email: u.email, admin: u.admin, via: "session" }, expiresAt: new Date(expiresAt).toISOString(), csrf } };
+  };
+  if (method === "POST" && path === "/v1/auth/session") {
+    const { username, password, provider, remember } = (await body(req)) as { username?: string; password?: string; provider?: string; remember?: boolean };
+    const t = Date.now();
+    while (failedLogins.length && failedLogins[0]! < t - 60_000) failedLogins.shift();
+    if (failedLogins.length >= 5) {
+      const retry = Math.ceil((failedLogins[0]! + 60_000 - t) / 1000);
+      return send(res, 429, { error: { code: "quota_exceeded", message: "too many sign-in attempts", retryable: true } }, { "retry-after": String(retry) });
+    }
+    if (provider === "ldap" && username === "ldap-down") return fail("backend_unavailable", "LDAP server ldaps://ldap.corp.internal:636 is unreachable");
+    const user = username ? USERS[username] : undefined;
+    if (!user || !user.password || user.password !== password) {
+      failedLogins.push(t);
+      return fail("unauthorized", "invalid username or password");
+    }
+    const started = startSession(username!, !!remember);
+    return send(res, 200, started.body, { "set-cookie": started.cookie });
+  }
+  if (method === "GET" && path === "/v1/auth/session") {
+    const session = sessions.get(cookieSession(req) ?? "");
+    if (!session || session.expiresAt <= Date.now()) return fail("unauthorized", "not signed in");
+    const u = USERS[session.user]!;
+    return send(res, 200, { user: { id: session.user, name: u.name, email: u.email, admin: u.admin, via: "session" }, expiresAt: new Date(session.expiresAt).toISOString(), csrf: session.csrf });
+  }
+  const oidcStart = /^\/v1\/auth\/oidc\/([^/]+)\/start$/.exec(path);
+  if (method === "GET" && oidcStart) {
+    // The mock's identity provider signs Alice in at once.
+    const started = startSession("alice", url.searchParams.get("remember") === "1");
+    const back = url.searchParams.get("return") ?? "/environments";
+    res.writeHead(302, { location: back.startsWith("/") && !back.startsWith("//") ? back : "/environments", "set-cookie": started.cookie });
+    return void res.end();
+  }
+  if (method === "POST" && path === "/v1/auth/invites:accept") {
+    const { token, password, remember } = (await body(req)) as { token?: string; password?: string; remember?: boolean };
+    const userId = invites.get(token ?? "");
+    if (!userId) return fail("unauthorized", "this invite is used, expired or unknown");
+    if (!password || password.length < 12) return fail("invalid_spec", "password: at least 12 characters", "password");
+    invites.delete(token!);
+    USERS[userId]!.password = password;
+    const started = startSession(userId, !!remember);
+    return send(res, 200, started.body, { "set-cookie": started.cookie });
+  }
   if (method === "POST" && path === "/v1/auth/login") {
     const { username, password } = (await body(req)) as { username?: string; password?: string };
     const t = Date.now();
@@ -657,7 +753,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     }
     const token = `hs_${randomBytes(24).toString("base64url")}`;
     const expiresAt = Date.now() + 12 * 3600e3;
-    sessions.set(token, { user: username!, expiresAt });
+    sessions.set(token, { user: username!, expiresAt, csrf: "" });
     return send(res, 200, {
       token,
       expiresAt: new Date(expiresAt).toISOString(),
@@ -678,6 +774,76 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (token) sessions.delete(token);
     return send(res, 200, {});
+  }
+  if (method === "DELETE" && path === "/v1/auth/session") {
+    sessions.delete(cookieSession(req) ?? "");
+    return send(res, 200, {}, { "set-cookie": "hangar_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" });
+  }
+  if (method === "POST" && path === "/v1/auth/invites") {
+    if (!u.admin) return fail("forbidden", "only admins invite people");
+    const input = (await body(req)) as { user?: string; name?: string; email?: string };
+    if (!input.user || !/^[a-z0-9][a-z0-9._-]{0,62}$/.test(input.user)) return fail("invalid_spec", "user: lowercase letters, digits, dots, dashes and underscores", "user");
+    const token = `hgi_${randomBytes(18).toString("base64url")}`;
+    invites.set(token, input.user);
+    USERS[input.user] ??= { password: "", name: input.name ?? input.user, email: input.email ?? "", admin: false };
+    return send(res, 201, { user: input.user, url: `${req.headers.origin ?? "http://127.0.0.1:5173"}/invite#${token}`, expiresAt: new Date(Date.now() + 72 * 3600e3).toISOString() });
+  }
+  if (method === "PUT" && path === "/v1/me/password") {
+    const { current, password } = (await body(req)) as { current?: string; password?: string };
+    if (current !== u.password) return fail("unauthorized", "that is not your current password");
+    if (!password || password.length < 12) return fail("invalid_spec", "password: at least 12 characters", "password");
+    u.password = password;
+    return send(res, 200, {});
+  }
+  if (path === "/v1/me/retention") {
+    if (method === "PUT") {
+      const input = (await body(req)) as Record<string, number>;
+      if (input.deletedDays !== undefined && input.deletedDays > 90) return fail("policy_denied", "policy keeps deletedDays between 1 and 90 days (retention.deletedDays)", "deletedDays");
+      retentionByUser.set(user, input);
+    }
+    return send(res, 200, retentionView(retentionByUser.get(user) ?? {}));
+  }
+  // Orgs: the caller's, with members for one; owners and admins manage them.
+  const orgView = (o: OrgRow, withMembers: boolean) => ({
+    slug: o.slug,
+    name: o.name,
+    role: o.members.get(user)!.role,
+    createdAt: o.createdAt,
+    ...(withMembers ? { members: [...o.members].map(([id, m]) => ({ user: id, name: USERS[id]?.name, role: m.role, joinedAt: m.joinedAt })) } : {}),
+  });
+  if (path === "/v1/orgs" && method === "GET") return send(res, 200, { items: [...orgs.values()].filter((o) => o.members.has(user)).map((o) => orgView(o, false)) });
+  if (path === "/v1/orgs" && method === "POST") {
+    const input = (await body(req)) as { slug?: string; name?: string };
+    if (!input.slug || !/^[a-z0-9][a-z0-9-]{0,38}$/.test(input.slug)) return fail("invalid_spec", "slug: lowercase letters, digits and dashes, at most 39", "slug");
+    if (orgs.has(input.slug) || USERS[input.slug]) return fail("conflict", `${input.slug} is taken; choose another`, "slug");
+    const o: OrgRow = { slug: input.slug, name: input.name ?? input.slug, createdAt: now(), members: new Map([[user, { role: "owner", joinedAt: now() }]]), retention: {} };
+    orgs.set(o.slug, o);
+    return send(res, 201, orgView(o, true));
+  }
+  const orgMatch = /^\/v1\/orgs\/([^/]+)(?:\/(members|retention)(?:\/([^/]+))?)?$/.exec(path);
+  if (orgMatch) {
+    const o = orgs.get(decodeURIComponent(orgMatch[1]!));
+    if (!o || !o.members.has(user)) return fail("not_found", `no org ${orgMatch[1]}`);
+    const role = o.members.get(user)!.role;
+    const manage = () => role !== "member" || fail("forbidden", `that needs the admin role in ${o.slug}, and you are a member`);
+    if (!orgMatch[2] && method === "GET") return send(res, 200, orgView(o, true));
+    if (orgMatch[2] === "retention") {
+      if (method === "PUT") (manage(), (o.retention = (await body(req)) as Record<string, number>));
+      return send(res, 200, retentionView(o.retention));
+    }
+    if (orgMatch[2] === "members" && !orgMatch[3] && method === "POST") {
+      manage();
+      const input = (await body(req)) as { user?: string; role?: "owner" | "admin" | "member" };
+      if (!input.user || !USERS[input.user]) return fail("not_found", `nobody called ${input.user} has signed in here; they sign in once, then you add them`, "user");
+      o.members.set(input.user, { role: input.role ?? "member", joinedAt: o.members.get(input.user)?.joinedAt ?? now() });
+      return send(res, 200, orgView(o, true));
+    }
+    if (orgMatch[2] === "members" && orgMatch[3] && method === "DELETE") {
+      const member = decodeURIComponent(orgMatch[3]);
+      if (member !== user) manage();
+      o.members.delete(member);
+      return send(res, 200, {});
+    }
   }
   if (method === "GET" && path === "/v1/me") return send(res, 200, { id: user, name: u.name, email: u.email, admin: u.admin, via: "session" });
   if (method === "POST" && path === "/v1/hello") {
@@ -909,7 +1075,14 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   if (path === "/v1/environments/events" && method === "GET") return streamAll(user, req, res);
   if (path === "/v1/environments" && method === "GET") {
     if (url.searchParams.get("deleted") === "1") return send(res, 200, listPage(deletedEnvs.filter((e) => e.owner === user), url.searchParams, (e) => ({ ...view(e), spec: e.spec })));
-    return send(res, 200, listPage(environments.filter((e) => e.owner === user), url.searchParams, view));
+    // Yours, plus (unless scope=own) those shared with you, each with the access you have.
+    const scope = url.searchParams.get("scope") ?? "any";
+    const visible = environments.flatMap((e): StoredEnv[] => {
+      if (e.owner === user) return scope === "shared" ? [] : [{ ...e, access: "owner" }];
+      const share = scope === "own" ? undefined : (shares.get(e.envId) ?? []).find((s) => s.with === user);
+      return share ? [{ ...e, access: share.role }] : [];
+    });
+    return send(res, 200, listPage(visible, url.searchParams, view));
   }
   if (path === "/v1/environments" && method === "POST") {
     const input = (await body(req)) as { template?: string; provider?: string; repo?: { url: string; ref?: string }; runtimes?: string[]; labels?: Record<string, string> };
@@ -945,8 +1118,30 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     environments.unshift(e);
     return send(res, 202, view(e));
   }
+  const shareMatch = /^\/v1\/environments\/([^/:]+)\/shares(?:\/([^/]+))?$/.exec(path);
+  if (shareMatch) {
+    const e = environments.find((x) => x.envId === decodeURIComponent(shareMatch[1]!) && (x.owner === user || (shares.get(x.envId) ?? []).some((s) => s.with === user)));
+    if (!e) return fail("not_found", `no environment ${shareMatch[1]}`);
+    const list = shares.get(e.envId) ?? [];
+    const mine = e.owner === user || list.some((s) => s.with === user && s.role === "admin");
+    if (method === "GET") return send(res, 200, { items: list, notes: [] });
+    if (!mine) return fail("forbidden", `sharing it needs the admin role, and you have ${list.find((s) => s.with === user)?.role} access to ${e.owner}/${e.name}`);
+    if (method === "POST" && !shareMatch[2]) {
+      const input = (await body(req)) as { with?: string; role?: "viewer" | "user" | "admin" };
+      const who = input.with ?? "";
+      if (who.startsWith("org:") ? !orgs.has(who.slice(4)) : !USERS[who]) return fail("not_found", who.startsWith("org:") ? `no org ${who.slice(4)}` : `nobody called ${who} has signed in here`, "with");
+      if (who === e.owner) return fail("invalid_spec", `${who} owns it already`, "with");
+      const role = input.role ?? "user";
+      shares.set(e.envId, [...list.filter((s) => s.with !== who), { with: who, kind: who.startsWith("org:") ? "org" : "user", role, grantedBy: user, createdAt: now() }]);
+      return send(res, 200, { items: shares.get(e.envId), notes: SHARE_NOTES[role] ?? [] });
+    }
+    if (method === "DELETE" && shareMatch[2]) {
+      shares.set(e.envId, list.filter((s) => s.with !== decodeURIComponent(shareMatch[2]!)));
+      return send(res, 200, {});
+    }
+  }
   if (envMatch) {
-    const e = environments.find((x) => x.envId === decodeURIComponent(envMatch[1]!) && x.owner === user);
+    const e = environments.find((x) => x.envId === decodeURIComponent(envMatch[1]!) && (x.owner === user || (shares.get(x.envId) ?? []).some((s) => s.with === user)));
     if (!e) return fail("not_found", `no environment ${envMatch[1]}`);
     const [, , action, events] = envMatch;
     if (events && method === "GET") return stream(e.envId, req, res);

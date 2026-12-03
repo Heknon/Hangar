@@ -1,5 +1,5 @@
 import { useId, useMemo, useState, type FormEvent } from "react";
-import type { ApiToken } from "@hangar/protocol";
+import type { ApiToken, RetentionView, TokenScope } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
@@ -7,7 +7,7 @@ import { lineOfPath, parseSource, pathFromDotted } from "../lib/devcontainer.ts"
 import { loadSession } from "../lib/session.ts";
 import { JsonEditor } from "../components/JsonEditor.tsx";
 import { ConnectedAccounts } from "./ConnectedAccounts.tsx";
-import { Button, Callout, CodeBlock, Dialog, Empty, ErrorState, Field, Loading, PageHeader, Select, SecretValue, TextInput, useConfirm, useToast } from "../components/ui.tsx";
+import { Badge, Button, Callout, Checkbox, CodeBlock, Dialog, Empty, ErrorState, Field, Loading, PageHeader, Select, SecretValue, TextInput, useConfirm, useToast } from "../components/ui.tsx";
 
 export function AccountPage() {
   const me = useResource(() => api.me(), []);
@@ -36,6 +36,9 @@ export function AccountPage() {
       )}
       <ConnectedAccounts />
       <Tokens />
+      {user?.via === "session" && <Password />}
+      <Retention />
+      {user?.admin && <Invites />}
       <Credentials />
       <Overrides />
     </div>
@@ -89,6 +92,7 @@ function Tokens() {
             <thead>
               <tr>
                 <th scope="col">Name</th>
+                <th scope="col">Can</th>
                 <th scope="col" className="hide-sm">
                   Created
                 </th>
@@ -108,6 +112,16 @@ function Tokens() {
                   <tr key={t.id}>
                     <td>
                       <span className="cell-main">{t.name}</span>
+                    </td>
+                    <td>
+                      <span className="token-scopes">
+                        {(t.scopes ?? ["admin"]).map((s) => (
+                          <Badge key={s} tone={s === "admin" ? "warn" : "neutral"}>
+                            {SCOPE_LABEL[s] ?? s}
+                          </Badge>
+                        ))}
+                      </span>
+                      {limitText(t) && <span className="muted small block">{limitText(t)}</span>}
                     </td>
                     <td className="hide-sm" title={absoluteTime(t.createdAt)}>
                       {relativeTime(t.createdAt, now)}
@@ -138,10 +152,29 @@ function Tokens() {
   );
 }
 
+/** What each scope lets a token do, in the words the dialog and the table use. */
+const SCOPES: { scope: TokenScope; label: string; hint: string }[] = [
+  { scope: "envs:read", label: "See environments", hint: "list, status and events" },
+  { scope: "envs:create", label: "Create", hint: "new environments" },
+  { scope: "envs:run", label: "Run and connect", hint: "shell, run, ssh, ports, runtimes" },
+  { scope: "envs:pause", label: "Pause and resume", hint: "" },
+  { scope: "envs:delete", label: "Delete", hint: "" },
+  { scope: "snapshots:write", label: "Snapshots", hint: "take and delete" },
+  { scope: "zones:request", label: "Request zones", hint: "" },
+  { scope: "webhooks:manage", label: "Webhooks", hint: "" },
+];
+const SCOPE_LABEL: Partial<Record<TokenScope, string>> = { ...Object.fromEntries(SCOPES.map((s) => [s.scope, s.label])), admin: "Everything" };
+const limitText = (t: ApiToken) => [t.limits?.template && `template ${t.limits.template}`, t.limits?.provider && `provider ${t.limits.provider}`, t.limits?.name && `names ${t.limits.name}`].filter(Boolean).join(" · ");
+
 function CreateTokenDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (t: ApiToken) => void }) {
   const id = useId();
   const [name, setName] = useState("");
   const [days, setDays] = useState("90");
+  // Everything (a CLI login), or only what is ticked (CI, a harness).
+  const [everything, setEverything] = useState(true);
+  const [scopes, setScopes] = useState<TokenScope[]>(["envs:read", "envs:create", "envs:run", "envs:delete"]);
+  const [template, setTemplate] = useState("");
+  const [prefix, setPrefix] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError>();
   const [secret, setSecret] = useState<string>();
@@ -156,7 +189,8 @@ function CreateTokenDialog({ open, onClose, onCreated }: { open: boolean; onClos
     setBusy(true);
     setError(undefined);
     try {
-      const { token, ...view } = await api.tokens.create(name.trim(), days ? Number(days) : undefined);
+      const limits = everything ? {} : { ...(template.trim() ? { template: template.trim() } : {}), ...(prefix.trim() ? { name: `${prefix.trim().replace(/\*$/, "")}*` } : {}) };
+      const { token, ...view } = await api.tokens.create(name.trim(), { expiresInDays: days ? Number(days) : undefined, scopes: everything ? ["admin"] : scopes, limits });
       setSecret(token);
       onCreated(view);
     } catch (cause) {
@@ -181,7 +215,7 @@ function CreateTokenDialog({ open, onClose, onCreated }: { open: boolean; onClos
         ) : (
           <>
             <Button onClick={close}>Cancel</Button>
-            <Button variant="primary" busy={busy} disabled={!name.trim()} onClick={() => submit()}>
+            <Button variant="primary" busy={busy} disabled={!name.trim() || (!everything && !scopes.length)} onClick={() => submit()}>
               Create token
             </Button>
           </>
@@ -200,19 +234,238 @@ function CreateTokenDialog({ open, onClose, onCreated }: { open: boolean; onClos
           <Field label="Name" htmlFor={`${id}-n`} error={error?.path === "name" ? error.message : undefined} hint="Where it's used, so you know what to revoke">
             <TextInput id={`${id}-n`} value={name} onChange={(e) => setName(e.target.value)} placeholder="laptop CLI" maxLength={80} autoFocus />
           </Field>
-          <Field label="Expires" htmlFor={`${id}-d`}>
+          <Field label="Expires" htmlFor={`${id}-d`} hint="Policy sets the longest a token may live.">
             <Select id={`${id}-d`} value={days} onChange={(e) => setDays(e.target.value)}>
               <option value="7">in 7 days</option>
               <option value="30">in 30 days</option>
               <option value="90">in 90 days</option>
-              <option value="365">in a year</option>
-              <option value="">never</option>
+              <option value="">the longest allowed</option>
             </Select>
           </Field>
+          <fieldset className="fieldset stack-xs">
+            <legend className="field-label">What it can do</legend>
+            <Checkbox label="Everything you can" hint="For your own CLI or editor. Untick to limit it, for CI or a harness." checked={everything} onChange={setEverything} />
+            {!everything && (
+              <div className="scope-grid">
+                {SCOPES.map((s) => (
+                  <Checkbox
+                    key={s.scope}
+                    label={s.label}
+                    {...(s.hint ? { hint: s.hint } : {})}
+                    checked={scopes.includes(s.scope)}
+                    onChange={(on) => setScopes((all) => (on ? [...all, s.scope] : all.filter((x) => x !== s.scope)))}
+                  />
+                ))}
+              </div>
+            )}
+          </fieldset>
+          {!everything && (
+            <div className="grid-2">
+              <Field label="Only from template" htmlFor={`${id}-t`} hint="Optional" error={error?.path === "limits.template" ? error.message : undefined}>
+                <TextInput id={`${id}-t`} value={template} onChange={(e) => setTemplate(e.target.value)} placeholder="ci" />
+              </Field>
+              <Field label="Only names starting" htmlFor={`${id}-p`} hint="Optional, like ci-" error={error?.path === "limits.name" ? error.message : undefined}>
+                <TextInput id={`${id}-p`} className="mono" value={prefix} onChange={(e) => setPrefix(e.target.value.toLowerCase())} placeholder="ci-" />
+              </Field>
+            </div>
+          )}
           {error && error.path !== "name" && <p className="field-error">{error.message}</p>}
         </form>
       )}
     </Dialog>
+  );
+}
+
+/** A local account's password (accounts an invite set up); directory and identity-provider accounts change theirs there. */
+function Password() {
+  const id = useId();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError>();
+  const toast = useToast();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      await api.changePassword(current, next);
+      setCurrent("");
+      setNext("");
+      toast.ok("Password changed. Your other sessions were signed out.");
+    } catch (cause) {
+      if (isApiError(cause)) setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="settings-section stack-sm" aria-labelledby="password-title">
+      <header className="card-head">
+        <div>
+          <h2 id="password-title" className="section-title">
+            Password
+          </h2>
+          <p className="muted small">For a Hangar account. A directory or company sign-in changes its password there; this form says so.</p>
+        </div>
+      </header>
+      <form onSubmit={submit} className="stack-sm narrow">
+        <Field label="Current password" htmlFor={`${id}-c`} error={error?.code === "unauthorized" ? "That is not your current password." : undefined}>
+          <TextInput id={`${id}-c`} type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} invalid={error?.code === "unauthorized"} />
+        </Field>
+        <Field label="New password" htmlFor={`${id}-n`} hint="At least 12 characters." error={error && error.code !== "unauthorized" ? error.message : undefined}>
+          <TextInput id={`${id}-n`} type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} invalid={!!error && error.code !== "unauthorized"} />
+        </Field>
+        <div>
+          <Button type="submit" busy={busy} disabled={!current || next.length < 12}>
+            Change password
+          </Button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+/** How long what you delete is kept, within policy's bounds; an org chooses its own on its page. */
+function Retention() {
+  const view = useResource(() => api.retention.get(), []);
+  return (
+    <section className="settings-section stack-sm" aria-labelledby="retention-title">
+      <header className="card-head">
+        <div>
+          <h2 id="retention-title" className="section-title">
+            Retention
+          </h2>
+          <p className="muted small">How long Hangar keeps what you delete. Your orgs choose their own on their pages.</p>
+        </div>
+      </header>
+      {view.error !== undefined && !view.data ? <ErrorState error={view.error} onRetry={view.reload} /> : !view.data ? <Loading /> : <RetentionForm view={view.data} save={(s) => api.retention.put(s)} onSaved={(v) => view.set(() => v)} />}
+    </section>
+  );
+}
+
+const RETENTION_FIELDS = [
+  { key: "deletedDays", label: "Deleted environments", hint: "and their snapshots, for resume" },
+  { key: "auditDays", label: "Audit log", hint: "who did what" },
+  { key: "costLedgerDays", label: "Cost ledger", hint: "kept for when costs are counted" },
+] as const;
+
+export function RetentionForm({ view, save, onSaved, readOnly }: { view: RetentionView; save: (settings: RetentionView["settings"]) => Promise<RetentionView>; onSaved: (view: RetentionView) => void; readOnly?: boolean }) {
+  const id = useId();
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(RETENTION_FIELDS.map((f) => [f.key, view.settings[f.key] ? String(view.settings[f.key]) : ""])));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError>();
+  const toast = useToast();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      const settings = Object.fromEntries(RETENTION_FIELDS.filter((f) => values[f.key]).map((f) => [f.key, Number(values[f.key])]));
+      onSaved(await save(settings));
+      toast.ok("Retention saved");
+    } catch (cause) {
+      if (isApiError(cause)) setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form onSubmit={submit} className="stack-sm">
+      <div className="retention-grid">
+        {RETENTION_FIELDS.map((f) => {
+          const bounds = view.bounds[f.key];
+          const range = bounds.min !== undefined || bounds.max !== undefined ? ` Policy allows ${bounds.min ?? 1} to ${bounds.max ?? 3650}.` : "";
+          return (
+            <Field key={f.key} label={f.label} htmlFor={`${id}-${f.key}`} hint={`Days, ${f.hint}. Now ${view.effective[f.key]}${values[f.key] ? "" : " (the default)"}.${range}`}>
+              <TextInput
+                id={`${id}-${f.key}`}
+                inputMode="numeric"
+                value={values[f.key] ?? ""}
+                placeholder={String(bounds.default)}
+                disabled={readOnly}
+                onChange={(e) => setValues((all) => ({ ...all, [f.key]: e.target.value.replace(/\D/g, "") }))}
+              />
+            </Field>
+          );
+        })}
+      </div>
+      {error && (
+        <Callout tone="bad" title="Not saved">
+          {error.message}
+        </Callout>
+      )}
+      {!readOnly && (
+        <div>
+          <Button type="submit" busy={busy}>
+            Save retention
+          </Button>
+        </div>
+      )}
+    </form>
+  );
+}
+
+/** Operator admins: a one-time link that sets up a Hangar account (or resets its password). */
+function Invites() {
+  const id = useId();
+  const [user, setUser] = useState("");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError>();
+  const [link, setLink] = useState<{ user: string; url: string; expiresAt: string }>();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      setLink(await api.invite({ user: user.trim(), ...(name.trim() ? { name: name.trim() } : {}), ...(email.trim() ? { email: email.trim() } : {}) }));
+      setUser("");
+      setName("");
+      setEmail("");
+    } catch (cause) {
+      if (isApiError(cause)) setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="settings-section stack-sm" aria-labelledby="invites-title">
+      <header className="card-head">
+        <div>
+          <h2 id="invites-title" className="section-title">
+            Invite someone
+          </h2>
+          <p className="muted small">A one-time link to set a password for a Hangar account. Send it privately; it works once.</p>
+        </div>
+      </header>
+      <form onSubmit={submit} className="stack-sm">
+        <div className="grid-3">
+          <Field label="Username" htmlFor={`${id}-u`} error={error?.path === "user" ? error.message : undefined}>
+            <TextInput id={`${id}-u`} className="mono" autoCapitalize="off" value={user} onChange={(e) => setUser(e.target.value.toLowerCase())} placeholder="ada" />
+          </Field>
+          <Field label="Name" htmlFor={`${id}-n`} hint="Optional">
+            <TextInput id={`${id}-n`} value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field label="Email" htmlFor={`${id}-e`} hint="Optional" error={error?.path === "email" ? error.message : undefined}>
+            <TextInput id={`${id}-e`} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+          </Field>
+        </div>
+        {error && !error.path && <p className="field-error">{error.message}</p>}
+        <div>
+          <Button type="submit" busy={busy} disabled={!user.trim()}>
+            Create invite link
+          </Button>
+        </div>
+      </form>
+      {link && (
+        <Callout tone="ok" title={`Invite for ${link.user}`}>
+          <SecretValue value={link.url} label="Invite link" />
+          <p className="small">Works once, until {absoluteTime(link.expiresAt)}.</p>
+        </Callout>
+      )}
+    </section>
   );
 }
 
