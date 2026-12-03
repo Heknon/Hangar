@@ -44,11 +44,13 @@ describe("migrations", () => {
     await insert("env-gone", "deleted", {}, null, null);
 
     expect(await migrate(db)).toEqual(from(5));
-    const { rows } = await db.query<Record<string, unknown>>("select env_id, share_with, deleted_at, idle_seconds, ttl_seconds, idle_at, ttl_at from environments order by env_id");
-    expect(rows[0]).toMatchObject({ env_id: "env-gone", share_with: [], idle_seconds: null, idle_at: null });
+    const { rows } = await db.query<Record<string, unknown>>("select env_id, deleted_at, idle_seconds, ttl_seconds, idle_at, ttl_at from environments order by env_id");
+    expect(rows[0]).toMatchObject({ env_id: "env-gone", idle_seconds: null, idle_at: null });
     expect((rows[0]!.deleted_at as Date).toISOString()).toBe("2026-05-01T10:00:00.000Z");
     expect(rows[1]).toMatchObject({ env_id: "env-shared", idle_seconds: 5400, ttl_seconds: 604800, deleted_at: null });
-    expect([...(rows[1]!.share_with as string[])].sort()).toEqual(["bob", "carol"]);
+    // The share-with label became a column (5), then shares with roles (24): what it gave short of deleting, `user`.
+    const shares = await db.query("select env_id, kind, subject, role, granted_by from shares order by subject");
+    expect(shares.rows).toEqual(["bob", "carol"].map((subject) => ({ env_id: "env-shared", kind: "user", subject, role: "user", granted_by: "alice" })));
     expect((rows[1]!.idle_at as Date).toISOString()).toBe("2026-05-01T11:30:00.000Z");
     expect((rows[1]!.ttl_at as Date).toISOString()).toBe("2026-05-08T10:00:00.000Z");
     await pg.close();
@@ -81,6 +83,54 @@ describe("migrations", () => {
     const names = (await db.query<{ name: string }>("select name from environments order by env_id")).rows.map((r) => r.name);
     expect(names).toEqual([expect.stringMatching(/^environment-[0-9a-f]{8}$/), expect.stringMatching(/^environment-[0-9a-f]{8}$/)]);
     expect(new Set(names).size).toBe(2);
+    await pg.close();
+  });
+
+  it("exposes the forwardPorts of environments from before ports, privately, as create would", async () => {
+    const pg = new PGlite();
+    const db = adaptPglite(pg);
+    await db.query("create table schema_migrations (version integer primary key, applied_at timestamptz not null default now())");
+    for (const [index, statements] of MIGRATIONS.slice(0, 17).entries()) {
+      for (const statement of statements) await db.query(statement);
+      await db.query("insert into schema_migrations (version) values ($1)", [index + 1]);
+    }
+    const insert = (id: string, state: string, spec: object) =>
+      db.query(
+        `insert into environments (env_id, name, provider_scope, provider, owner, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at)
+         values ($1, $1, 'shared', 'local', 'alice', $1, 'h', $2, '[]', '{}', $3, now(), now())`,
+        [id, JSON.stringify(spec), state],
+      );
+    await insert("env-live", "ready", { forwardPorts: [5173, "localhost:8080", "127.0.0.1:9000", "5173", "db:5432", 7022, 70000, { port: 1 }, "x"] });
+    await insert("env-none", "ready", {});
+    await insert("env-odd", "ready", { forwardPorts: "3000" });
+    await insert("env-gone", "deleted", { forwardPorts: [3000] });
+
+    expect(await migrate(db)).toEqual(from(18));
+    const { rows } = await db.query<{ env_id: string; port: number; visibility: string; source: string; created_by: string }>("select env_id, port, visibility, source, created_by from env_ports order by env_id, port");
+    expect(rows).toEqual([5173, 8080, 9000].map((port) => ({ env_id: "env-live", port, visibility: "private", source: "forwardPorts", created_by: "alice" })));
+    await pg.close();
+  });
+
+  it("takes a database at master's ports (18 and 19) on from 20, keeping its ports and links", async () => {
+    const pg = new PGlite();
+    const db = adaptPglite(pg);
+    await db.query("create table schema_migrations (version integer primary key, applied_at timestamptz not null default now())");
+    for (const [index, statements] of MIGRATIONS.slice(0, 19).entries()) {
+      for (const statement of statements) await db.query(statement);
+      await db.query("insert into schema_migrations (version) values ($1)", [index + 1]);
+    }
+    await db.query(
+      `insert into environments (env_id, name, provider_scope, provider, owner, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at)
+       values ('env-p', 'env-p', 'shared', 'local', 'alice', 'r', 'h', '{}', '[]', '{}', 'ready', now(), now())`,
+    );
+    await db.query("insert into env_ports (env_id, port, visibility, source, created_by) values ('env-p', 3000, 'link', 'user', 'alice')");
+    await db.query("insert into env_port_links (id, env_id, port, secret_hash, created_by, expires_at) values ('lnk-1', 'env-p', 3000, 'hash', 'alice', now() + interval '1 hour')");
+
+    expect(await migrate(db)).toEqual(from(20));
+    expect((await db.query("select env_id, port, visibility from env_ports")).rows).toEqual([{ env_id: "env-p", port: 3000, visibility: "link" }]);
+    expect((await db.query("select id from env_port_links")).rows).toEqual([{ id: "lnk-1" }]);
+    expect((await db.query<{ owner: string }>("select owner from environments")).rows).toEqual([{ owner: "alice" }]);
+    expect(await migrate(db)).toEqual([]);
     await pg.close();
   });
 });

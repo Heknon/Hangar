@@ -15,6 +15,13 @@ import { assertFreshBundle } from "../packages/bundle/src/source.ts";
  * through the gateway inside the same process.
  * Uses the real bundle when it has been built (`bun packages/bundle/src/build.ts`), else the docker
  * provider's fixture bundle.
+ *
+ * Deployment modes (next.md section 11), the same tests each time:
+ *   HANGAR_E2E_BROKERS=2          two brokers (each with its gateway) on one Postgres, behind a round-robin
+ *                                 load balancer for the API and another for the gateway (test/load-balancer.ts):
+ *                                 one URL each. Every request and every WebSocket may land on either.
+ *   HANGAR_E2E_BACKGROUND=external no broker runs background work on its own; the load balancer is also the
+ *                                 scheduler, calling POST /internal/tick/<job> through itself all the while.
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -26,6 +33,14 @@ const IMAGE = useRealBundle ? "mirror.gcr.io/library/debian:bookworm-slim" : "mi
 const PREFIX = `hangar-test-e2e-${process.pid}`;
 const TOKEN = "e2e-token-0123456789abcdef";
 const POSTGRES = `hangar-test-broker-e2e-pg-${process.pid}`;
+const BROKERS = Number(process.env.HANGAR_E2E_BROKERS ?? 1);
+const EXTERNAL_TICKS = process.env.HANGAR_E2E_BACKGROUND === "external";
+const CRON_SECRET = "e2e-cron-secret-0123456789abcdef";
+/** A load balancer in front: always with several brokers, and as the scheduler with external ticks. */
+const BALANCED = BROKERS > 1 || EXTERNAL_TICKS;
+type BalancerStats = { served: Record<string, number>; ticks: { ok: number; failed: string[] } };
+const stats = async (url: string) => (await (await fetch(`${url.replace(/^ws/, "http")}/__lb`)).json()) as BalancerStats;
+let gatewayUrl = "";
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const processes: ChildProcess[] = [];
@@ -51,10 +66,11 @@ async function waitHealthy(url: string) {
   throw new Error(`${url} never became healthy`);
 }
 
-function start(args: string[]) {
-  const child = spawn(process.execPath, args, { cwd: ROOT, stdio: ["ignore", "inherit", "inherit"] });
+function start(args: string[], env: Record<string, string> = {}) {
+  const child = spawn(process.execPath, args, { cwd: ROOT, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, ...env } });
   processes.push(child);
 }
+
 
 function hangar(...args: string[]): { code: number; out: string; err: string } {
   const r = spawnSync(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), ...args], {
@@ -64,6 +80,10 @@ function hangar(...args: string[]): { code: number; out: string; err: string } {
     timeout: 5 * 60_000,
   });
   return { code: r.status ?? -1, out: r.stdout, err: r.stderr };
+}
+
+function expectOk(r: { code: number; out: string; err: string }) {
+  expect(r.code, r.err || r.out).toBe(0);
 }
 
 function hangarJson<T>(...args: string[]): T {
@@ -79,8 +99,12 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     if (useRealBundle) await assertFreshBundle(REAL_BUNDLE, { runtimes: ["control", "agents", "echo"] });
     dir = mkdtempSync(join(tmpdir(), "hangar-e2e-"));
     const databaseUrl = await startPostgresContainer(POSTGRES);
+    // The URLs clients and environments use; with several brokers, the proxies' ports.
     const [brokerPort, gatewayPort] = [await freePort(), await freePort()];
     brokerUrl = `http://127.0.0.1:${brokerPort}`;
+    const backends: { broker: number; gateway: number }[] = [];
+    gatewayUrl = `ws://127.0.0.1:${gatewayPort}`;
+    for (let i = 0; i < BROKERS; i++) backends.push(BALANCED ? { broker: await freePort(), gateway: await freePort() } : { broker: brokerPort, gateway: gatewayPort });
     // GitHub's user API, so the broker can check a personal access token.
     forgeApi = createHttpServer((req, res) => {
       const ok = req.url === "/api/user" && req.headers.authorization === "Bearer pat-e2e";
@@ -90,16 +114,21 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     await new Promise<void>((done) => forgeApi!.listen(0, "127.0.0.1", done));
     mkdirSync(join(dir, "templates"));
     writeFileSync(join(dir, "templates/default.jsonc"), `// Plain image for end-to-end tests\n${JSON.stringify({ image: IMAGE, remoteUser: "dev" })}\n`);
-    writeFileSync(
-      join(dir, "broker.yaml"),
+    const listenHost = bridgeGateway ? "0.0.0.0" : "127.0.0.1";
+    const config = (backend: { broker: number; gateway: number }) =>
       JSON.stringify({
         instanceName: "e2e",
         publicUrl: brokerUrl,
         gatewayUrl: `ws://127.0.0.1:${gatewayPort}`,
-        listen: { host: bridgeGateway ? "0.0.0.0" : "127.0.0.1", port: brokerPort },
+        // Both on 127.0.0.1: the suite's sign-ins are its own.
+        allowSharedHost: true,
+        // Several brokers share one key for secrets at rest, and trust the proxy's X-Forwarded-For.
+        ...(BROKERS > 1 ? { encryptionKey: "ZTJlLXNoYXJlZC1lbmNyeXB0aW9uLWtleS0wMTIzNDU=", trustedProxyHops: 1 } : {}),
+        ...(EXTERNAL_TICKS ? { background: { mode: "external" } } : {}),
+        listen: { host: BALANCED ? "127.0.0.1" : listenHost, port: backend.broker },
         ...(bridgeGateway ? { environmentBrokerUrl: `http://${bridgeGateway}:${brokerPort}` } : {}),
-        forges: [{ host: "github.test", kind: "github", apiUrl: `http://127.0.0.1:${(forgeApi.address() as AddressInfo).port}/api` }],
-        dataDir: join(dir, "data"),
+        forges: [{ host: "github.test", kind: "github", apiUrl: `http://127.0.0.1:${(forgeApi!.address() as AddressInfo).port}/api` }],
+        dataDir: join(dir, `data-${backend.broker}`),
         database: { url: databaseUrl },
         auth: { tokens: { [TOKEN]: { user: "alice" } } },
         providers: {
@@ -110,23 +139,33 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
         },
         templates: join(dir, "templates"),
         gatewaySecret: "e2e-gateway-secret-0123456789",
-        gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, activityIntervalSeconds: 1 },
-      }),
-    );
-    // One process: the broker, with the gateway inside it (broker.yaml has a gateway section).
-    start([join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--config", join(dir, "broker.yaml")]);
-    await waitHealthy(`${brokerUrl}/healthz`);
-    await waitHealthy(`http://127.0.0.1:${gatewayPort}/healthz`);
+        gateway: { listen: { host: "127.0.0.1", port: backend.gateway }, activityIntervalSeconds: 1 },
+      });
+    // Each process: a broker, with the gateway inside it (broker.yaml has a gateway section). One at a time,
+    // so the first migrates the database.
+    for (const backend of backends) {
+      writeFileSync(join(dir, `broker-${backend.broker}.yaml`), config(backend));
+      start([join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--config", join(dir, `broker-${backend.broker}.yaml`)], EXTERNAL_TICKS ? { CRON_SECRET } : {});
+      await waitHealthy(`http://127.0.0.1:${backend.broker}/healthz`);
+      await waitHealthy(`http://127.0.0.1:${backend.gateway}/healthz`);
+    }
+    if (BALANCED) {
+      const balancer = join(ROOT, "test/load-balancer.ts");
+      start([balancer, listenHost, String(brokerPort), ...backends.map((b) => String(b.broker)), ...(EXTERNAL_TICKS ? ["--tick", CRON_SECRET] : [])]);
+      start([balancer, "127.0.0.1", String(gatewayPort), ...backends.map((b) => String(b.gateway))]);
+      await waitHealthy(`${brokerUrl}/healthz`);
+      await waitHealthy(`http://127.0.0.1:${gatewayPort}/healthz`);
+    }
   }, 120_000);
 
   afterAll(() => {
     for (const child of processes) child.kill("SIGTERM");
     forgeApi?.close();
     const leftovers = spawnSync("docker", ["ps", "-aq", "--filter", `name=${PREFIX}`], { encoding: "utf8" }).stdout.trim();
-    if (leftovers) spawnSync("docker", ["rm", "-f", ...leftovers.split("\n")]);
+    if (leftovers) spawnSync("docker", ["rm", "-fv", ...leftovers.split("\n")]);
     const volumes = spawnSync("docker", ["volume", "ls", "-q", "--filter", `name=${PREFIX}`], { encoding: "utf8" }).stdout.trim();
     if (volumes) spawnSync("docker", ["volume", "rm", "-f", ...volumes.split("\n")]);
-    spawnSync("docker", ["rm", "-f", POSTGRES]);
+    spawnSync("docker", ["rm", "-fv", POSTGRES]);
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
@@ -182,7 +221,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
 
     expect(hangarJson<{ name: string }>("rename", "e2e-app", "e2e-api").name).toBe("e2e-api");
     expect(hangarJson<{ items: { name: string }[] }>("list").items.map((e) => e.name)).toEqual(["e2e-api"]);
-    expect(hangar("delete", "e2e-api", "--yes").code).toBe(0);
+    expectOk(hangar("delete", "e2e-api", "--yes"));
     expect(hangar("delete", env.envId).code).toBe(3);
     expect(hangar("status", env.envId).code).toBe(3);
   }, 10 * 60_000);
@@ -211,7 +250,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     expect([ran.code, ran.out.trim()]).toEqual([0, dev]);
     const uid = spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/ha", "ngar environment control"], { encoding: "utf8" }).stdout.trim();
     expect(uid).toBe(dev);
-    expect(hangar("delete", "e2e-bare", "--yes").code).toBe(0);
+    expectOk(hangar("delete", "e2e-bare", "--yes"));
   }, 5 * 60_000);
 
   it.skipIf(!useRealBundle)("runs the agent CLIs by default, and T3 Code and VS Code only when chosen", async () => {
@@ -223,7 +262,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     const listed = spawnSync("docker", ["exec", `${PREFIX}-${plain.envId}`, "sh", "-c", "ls -A /opt/hangar/components/t3 /opt/hangar/components/code-server 2>/dev/null | grep -v : | grep -c . || true"], { encoding: "utf8" }).stdout.trim();
     expect(listed).toBe("0");
     expect(await endpoints(plain.envId)).toEqual([]);
-    expect(hangar("delete", "e2e-plain", "--yes").code).toBe(0);
+    expectOk(hangar("delete", "e2e-plain", "--yes"));
 
     if (existsSync(join(BUNDLE, "components/t3/t3"))) {
       const t3 = hangarJson<Created>("new", "e2e-t3", "--runtime", "t3-server");
@@ -234,7 +273,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
         { name: "t3-server", kind: "ws", healthy: true },
       ]);
       expect((await endpoints(t3.envId)).map((e) => e.runtime)).toEqual(["t3-server"]);
-      expect(hangar("delete", "e2e-t3", "--yes").code).toBe(0);
+      expectOk(hangar("delete", "e2e-t3", "--yes"));
     } else console.warn("this bundle has no T3 Code: the t3-server part is not run");
 
     if (existsSync(join(BUNDLE, "components/code-server/bin/code-server"))) {
@@ -250,7 +289,31 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
       expect(health.status).toBe(200);
       const page = await fetch(`${base}?folder=/workspace`, { headers: { "x-hangar-token": token } });
       expect([page.status, (await page.text()).includes("vscode")]).toEqual([200, true]);
-      expect(hangar("delete", "e2e-code", "--yes").code).toBe(0);
+      // Why a share cannot leave out the control runtime and keep the account (next.md section 17): code-server
+      // (like T3 Code and the agents) runs as the environment's user too, and its terminal is a shell as that user.
+      const container = `${PREFIX}-${code.envId}`;
+      const dev = spawnSync("docker", ["exec", container, "id", "-u", "dev"], { encoding: "utf8" }).stdout.trim();
+      const uids = spawnSync("docker", ["exec", container, "sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "code-se", "rver"], { encoding: "utf8" }).stdout.trim();
+      expect(uids).toBe(dev);
+      expectOk(hangar("delete", "e2e-code", "--yes"));
     } else console.warn("this bundle has no code-server (build it with --code-server): the code-server part is not run");
   }, 10 * 60_000);
+
+  it.skipIf(!BALANCED)("ran on every broker and gateway, and the scheduler's ticks were answered", async () => {
+    const api = await stats(brokerUrl);
+    const gateway = await stats(gatewayUrl);
+    console.log(`deployment: ${BROKERS} broker(s), background ${EXTERNAL_TICKS ? "external" : "in-process"}; API served ${JSON.stringify(api.served)}, gateway served ${JSON.stringify(gateway.served)}; ticks ok ${api.ticks.ok}, failed ${JSON.stringify(api.ticks.failed)}`);
+    // Each broker and each gateway served part of the run.
+    for (const counts of [api.served, gateway.served]) {
+      expect(Object.keys(counts).length).toBe(BROKERS);
+      for (const n of Object.values(counts)) expect(n).toBeGreaterThan(0);
+    }
+    if (EXTERNAL_TICKS) {
+      expect(api.ticks.failed).toEqual([]);
+      expect(api.ticks.ok).toBeGreaterThan(5);
+      // A wrong secret is refused.
+      const refused = await fetch(`${brokerUrl}/internal/tick/reap`, { method: "POST", headers: { authorization: "Bearer not-the-secret" } });
+      expect(refused.status).toBe(401);
+    }
+  });
 });

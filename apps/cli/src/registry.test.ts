@@ -51,7 +51,7 @@ describe("the command tree", () => {
     const outside = (await cli(["help"])).out;
     const headings = outside.split("\n").filter((line) => SECTIONS.includes(line as never));
     expect(headings).toEqual(SECTIONS.filter((s) => headings.includes(s)));
-    expect(headings).toEqual(["Environments", "Work inside", "Snapshots", "Account", "Project", "Administration"]);
+    expect(headings).toEqual(["Environments", "Work inside", "Ports", "Snapshots", "Sharing", "Account", "Project", "Administration"]);
     expect(outside).not.toMatch(/Inside an environment|zone <verb>|environment boot/);
     for (const later of fullTree.commands.filter((c) => c.planned)) expect(outside).not.toMatch(new RegExp(`^  ${words(later.path)}\\b`, "m"));
 
@@ -93,7 +93,7 @@ describe("the command tree", () => {
   it("says what is not built yet, and exits 1", async () => {
     expect(await cli(["move", "a", "--provider", "b"])).toMatchObject({ code: 1, err: "error: hangar move is not available yet (phase 4b: moving an environment to another provider)\n" });
     expect(await cli(["logs", "a"])).toMatchObject({ code: 1, err: "error: hangar logs is not available yet (phase 2b: bootstrap and runtime logs)\n" });
-    expect((await cli(["share", "add", "--help"])).out).toBe("usage: hangar share add\n\nNot available yet (phase 4: sharing).\n");
+    expect((await cli(["network", "create", "--help"])).out).toBe("usage: hangar network create\n\nNot available yet (phase 4b: environment networks).\n");
   });
 
   it("leaves the server out of the environment build, and says so", async () => {

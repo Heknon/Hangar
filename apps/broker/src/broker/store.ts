@@ -1,19 +1,14 @@
-import { HangarError, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import { HangarError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
 import { parseDuration } from "@hangar/core";
 import { probe, type Db, type Queryable } from "./db.ts";
 import { heldLease, leaseLost } from "./lease.ts";
 import { migrate } from "./migrations.ts";
 import type { SecretBox } from "./secretbox.ts";
+import type { RetentionKind, RetentionRule } from "./retention.ts";
 
 export type ProviderScope = "shared" | "user";
 
-export const SHARE_LABEL = "hangar.dev/share-with";
 export const ACTIVE_STATES: readonly State[] = ["pending", "provisioning", "bootstrapping", "ready"];
-
-/** The users an environment is shared with, from its `hangar.dev/share-with` label. */
-export const shareWith = (labels: Record<string, string>): string[] => [
-  ...new Set((labels[SHARE_LABEL] ?? "").split(",").map((name) => name.trim()).filter(Boolean)),
-];
 
 export type DeletedReason = "user" | "ttl" | "gone";
 
@@ -57,6 +52,29 @@ export interface EnvRow {
   deletedAt?: string | undefined;
   deletedBy?: string | undefined;
   deletedReason?: DeletedReason | undefined;
+  /** Bumped by every lifecycle change (state, desired state, pause, restore): what a late observation is checked against. */
+  generation: number;
+  /** Who made it: its owner, or for an org's environment, the member who made it. */
+  createdBy: string;
+  /** Its maker left the org that owns it: when it is archived, then deleted, unless an admin takes it over. */
+  offboarding?: Offboarding | undefined;
+}
+
+export interface Offboarding {
+  member: string;
+  since: string;
+  archiveAt: string;
+  deleteAt: string;
+  /** The next step's time: archiveAt, then deleteAt; sooner while a pause that failed is retried. */
+  next: string;
+  /** How many times pausing it has failed since its maker left: the job retries, waiting longer each time. */
+  pauseFailures?: number;
+}
+
+/** An offboarding with no pause left to retry. */
+export function settled(off: Offboarding): Offboarding {
+  const { pauseFailures: _, ...rest } = off;
+  return rest;
 }
 
 /** A named snapshot refused because its owner already has the most named snapshots policy allows. */
@@ -129,9 +147,15 @@ export type ZoneRequestRow = Omit<ZoneApproval, "size" | "until" | "decidedBy" |
 /** One page of `GET /v1/environments`. `viewer` undefined lists everyone's (admins). */
 export interface EnvListFilter {
   viewer: string | undefined;
+  /** `own`: the viewer's; `shared`: shared with the viewer; `any`: both. Deleted ones are only ever the owner's. */
+  scope?: "own" | "shared" | "any";
+  /** A token's limits: its template, provider and name prefix. */
+  limits?: TokenLimits | undefined;
+  /** The viewer's orgs (slugs): org shares reach their members; an org's own environments, its admins and their makers. */
+  orgs?: { all: string[]; admin: string[] };
   deleted: boolean;
-  /** With `deleted`: only deletions at or after this time. */
-  deletedSince?: string | undefined;
+  /** With `deleted`: only deletions each owner still keeps at this time, by their `deletedDays`. */
+  deletedKept?: { now: string; rule: RetentionRule } | undefined;
   states: readonly State[];
   template?: string | undefined;
   provider?: string | undefined;
@@ -194,6 +218,58 @@ export interface UserRow {
   name: string | undefined;
   email: string | undefined;
   admin: boolean;
+  /** Whether `email` was verified (by its identity provider, or the operator); only then does it link a sign-in. */
+  emailVerified?: boolean;
+}
+
+export type UserSource = "ldap" | "oidc" | "static" | "password";
+
+/** Someone who lost access to an environment: `connect`, to its runtimes (they may still look); `all`, to its previews too. */
+export interface Revocation {
+  envId: string;
+  user: string;
+  scope: "connect" | "all";
+}
+
+export interface ShareRow {
+  envId: string;
+  kind: "user" | "org";
+  subject: string;
+  role: "viewer" | "user" | "admin";
+  grantedBy: string;
+  createdAt: string;
+}
+
+const shareFrom = (r: Record<string, unknown>): ShareRow => ({
+  envId: String(r.env_id),
+  kind: r.kind as ShareRow["kind"],
+  subject: String(r.subject),
+  role: r.role as ShareRow["role"],
+  grantedBy: String(r.granted_by),
+  createdAt: (r.created_at instanceof Date ? r.created_at : new Date(String(r.created_at))).toISOString(),
+});
+
+export interface InviteRow {
+  userId: string;
+  name: string | undefined;
+  email: string | undefined;
+  admin: boolean;
+  createdBy: string;
+  expiresAt: string;
+  /** A reset of an existing account keeps its API tokens. */
+  keepTokens?: boolean;
+  /** Made for an account that existed then: a reset of it. */
+  reset?: boolean;
+}
+
+export interface OidcFlowRow {
+  providerId: string;
+  nonce: string;
+  verifier: string;
+  browserHash: string;
+  returnTo: string;
+  remember: boolean;
+  expiresAt: string;
 }
 
 export interface ApiTokenRow {
@@ -203,9 +279,41 @@ export interface ApiTokenRow {
   createdAt: string;
   lastUsedAt: string | undefined;
   expiresAt: string | undefined;
+  scopes: TokenScope[];
+  limits: TokenLimits | undefined;
 }
 
+export interface GatewayRow {
+  id: string;
+  owner: string;
+  url: string;
+  hostSuffix?: string | undefined;
+  tokenHash: string;
+  createdBy: string;
+  createdAt: string;
+  checkedAt?: string | undefined;
+  /** The last check that worked. */
+  verifiedAt?: string | undefined;
+  /** The last check's error, when it failed (cleared by one that works). */
+  lastError?: string | undefined;
+}
+
+const gatewayFrom = (r: Record<string, unknown>): GatewayRow => ({
+  id: String(r.id),
+  owner: String(r.owner),
+  url: String(r.url),
+  hostSuffix: (r.host_suffix as string | null) ?? undefined,
+  tokenHash: String(r.token_hash),
+  createdBy: String(r.created_by),
+  createdAt: iso(r.created_at),
+  checkedAt: isoOpt(r.checked_at),
+  verifiedAt: isoOpt(r.verified_at),
+  lastError: (r.last_error as string | null) ?? undefined,
+});
+
 export interface ProviderSettingsRow {
+  /** A registered gateway (POST /v1/gateways) its environments are reached through instead of the broker's. */
+  gateway?: string | undefined;
   apiServer?: string | undefined;
   namespace: string;
   caCertificate?: string | undefined;
@@ -293,6 +401,16 @@ export interface CatalogFilter {
 
 type Raw = Record<string, unknown>;
 
+/**
+ * How long the owner in `column` keeps `kind`, as an SQL interval: their choice from the retention table, else
+ * the default, clamped to policy's bounds (a choice made before policy narrowed them still obeys them).
+ * `column` must be qualified by its table: the retention table has an `owner` column too.
+ */
+function keptFor(p: (value: unknown) => string, column: string, kind: RetentionKind, rule: RetentionRule): string {
+  const chosen = `(select (r.settings->>'${kind}')::int from retention r where r.owner = ${column})`;
+  return `make_interval(days => greatest(${p(rule.min)}::int, least(${p(rule.max)}::int, coalesce(${chosen}, ${p(rule.default)}::int))))`;
+}
+
 const iso = (value: unknown): string => (value instanceof Date ? value : new Date(String(value))).toISOString();
 const isoOpt = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : iso(value));
 const str = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : String(value));
@@ -328,6 +446,9 @@ const envFrom = (r: Raw): EnvRow => ({
   deletedAt: isoOpt(r.deleted_at),
   deletedBy: str(r.deleted_by),
   deletedReason: (r.deleted_reason ?? undefined) as DeletedReason | undefined,
+  generation: Number(r.generation ?? 0),
+  createdBy: String(r.created_by ?? r.owner),
+  offboarding: (r.offboarding ?? undefined) as Offboarding | undefined,
 });
 
 const zoneFrom = (r: Raw): ZoneRow => ({
@@ -386,9 +507,11 @@ const snapshotFrom = (r: Raw): SnapshotRow => ({
   ...(r.failed ? { failed: String(r.failed) } : {}),
 });
 
-const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true });
+const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true, emailVerified: r.email_verified === true });
 
 const tokenFrom = (r: Raw): ApiTokenRow => ({
+  scopes: (r.scopes ?? ["admin"]) as TokenScope[],
+  limits: (r.limits ?? undefined) as TokenLimits | undefined,
   id: String(r.id),
   userId: String(r.user_id),
   name: String(r.name),
@@ -505,12 +628,12 @@ export class Store {
 
   // Environments
 
-  async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery">): Promise<void> {
+  async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery" | "generation" | "offboarding">): Promise<void> {
     await this.db.query(
       `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at,
-         idle_timeout, ttl, share_with, idle_seconds, ttl_seconds, idle_at, ttl_at, name)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::integer, $19::integer,
-         $14::timestamptz + make_interval(secs => $18::integer), $14::timestamptz + make_interval(secs => $19::integer), $20) on conflict do nothing`,
+         idle_timeout, ttl, idle_seconds, ttl_seconds, idle_at, ttl_at, name, created_by)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::integer, $18::integer,
+         $14::timestamptz + make_interval(secs => $17::integer), $14::timestamptz + make_interval(secs => $18::integer), $19, $20) on conflict do nothing`,
       [
         row.envId,
         row.providerScope,
@@ -528,10 +651,10 @@ export class Store {
         row.lastActiveAt,
         row.idleTimeout ?? null,
         row.ttl ?? null,
-        shareWith(row.labels),
         seconds(row.idleTimeout),
         seconds(row.ttl),
         row.name,
+        row.createdBy,
       ],
     );
   }
@@ -598,11 +721,18 @@ export class Store {
     const p = (value: unknown) => (params.push(value), `$${params.length}`);
     const at = filter.deleted ? "deleted_at" : "created_at";
     const where = [filter.deleted ? "state = 'deleted' and deleted_at is not null" : "state <> 'deleted'"];
-    if (filter.deleted && filter.deletedSince) where.push(`deleted_at >= ${p(filter.deletedSince)}`);
+    if (filter.deleted && filter.deletedKept) where.push(`deleted_at >= ${p(filter.deletedKept.now)}::timestamptz - ${keptFor(p, "environments.owner", "deletedDays", filter.deletedKept.rule)}`);
     if (filter.viewer !== undefined) {
       // Shared environments are someone else's; only their owner sees them once deleted.
       const viewer = p(filter.viewer);
-      where.push(filter.deleted ? `owner = ${viewer}` : `(owner = ${viewer} or share_with @> array[${viewer}]::text[])`);
+      // Their own: theirs, their orgs' for an org admin, and what they made in an org they are still in.
+      const adminOf = p((filter.orgs?.admin ?? []).map((slug) => `org:${slug}`));
+      const made = p((filter.orgs?.all ?? []).map((slug) => `org:${slug}`));
+      const own = `(owner = ${viewer} or owner = any(${adminOf}::text[]) or (created_by = ${viewer} and owner = any(${made}::text[])))`;
+      const scope = filter.deleted ? "own" : (filter.scope ?? "any");
+      // Only bound when used: Postgres cannot type a parameter the statement never mentions.
+      const shared = scope === "own" ? "" : `env_id in (select env_id from shares where (kind = 'user' and subject = ${viewer}) or (kind = 'org' and subject = any(${p(filter.orgs?.all ?? [])}::text[])))`;
+      where.push(scope === "own" ? own : scope === "shared" ? `not ${own} and ${shared}` : `(${own} or ${shared})`);
     }
     if (filter.states.length) {
       // Recovery that gave up shows as failed whatever the last observed state.
@@ -610,6 +740,9 @@ export class Store {
       where.push(`(state = any(${p([...filter.states])}::text[])${gaveUp})`);
     }
     if (filter.template) where.push(`template = ${p(filter.template)}`);
+    if (filter.limits?.template) where.push(`template = ${p(filter.limits.template)}`);
+    if (filter.limits?.provider) where.push(`provider = ${p(filter.limits.provider)}`);
+    if (filter.limits?.name) where.push(`name like ${p(`${filter.limits.name.slice(0, -1).replace(/[\\%_]/g, "\\$&")}%`)}`);
     if (filter.provider) where.push(`provider = ${p(filter.provider)}`);
     if (Object.keys(filter.labels).length) where.push(`labels @> ${p(jsonb(filter.labels))}::jsonb`);
     if (filter.q) {
@@ -629,17 +762,22 @@ export class Store {
   }
 
   /** Environments the reaper may act on: past their idle deadline while active, or their ttl deadline. */
-  async reapCandidates(now: string): Promise<EnvRow[]> {
+  async reapCandidates(now: string, limit = 1000): Promise<EnvRow[]> {
     const { rows } = await this.db.query(
-      "select * from environments where state <> 'deleted' and ((idle_at < $1 and state = any($2::text[])) or ttl_at < $1) order by env_id",
-      [now, [...ACTIVE_STATES]],
+      "select * from environments where state <> 'deleted' and ((idle_at < $1 and state = any($2::text[])) or ttl_at < $1) order by coalesce(least(idle_at, ttl_at), idle_at, ttl_at), env_id limit $3",
+      [now, [...ACTIVE_STATES], limit],
     );
     return rows.map(envFrom);
   }
 
-  /** Environments meant to be running: the only ones recovery looks at. */
-  async recoveryCandidates(): Promise<EnvRow[]> {
-    return (await this.db.query("select * from environments where state <> 'deleted' and desired_state = 'running' order by env_id")).rows.map(envFrom);
+  /**
+   * Environments meant to be running: the only ones recovery looks at, `limit` at a time in envId order
+   * after `after`, so a bounded tick still reaches every one in turn.
+   */
+  async recoveryCandidates(options: { after?: string; limit?: number } = {}): Promise<EnvRow[]> {
+    return (
+      await this.db.query("select * from environments where state <> 'deleted' and desired_state = 'running' and env_id > $1 order by env_id limit $2", [options.after ?? "", options.limit ?? 1000])
+    ).rows.map(envFrom);
   }
 
   /**
@@ -703,13 +841,13 @@ export class Store {
 
   /**
    * What a look at the provider saw (a GET, the list, an event stream), written only if it still applies:
-   * the row is still in the state the look started from, no other lifecycle change holds the lease (the
-   * looker's own does not count), and for `deleted` no archive is in progress or done (an archive deletes
-   * on the provider on purpose). An environment seen gone loses its credential, as a delete takes it (nothing
-   * of it is left to upload a snapshot). False when it did not apply. `leaseAt` stands in for the database's clock
-   * where a test drives it.
+   * the row is still at the generation the look started from (no lifecycle change since, even one that came
+   * back to the same state), no other lifecycle change holds the lease (the looker's own does not count), and
+   * for `deleted` no archive is in progress or done (an archive deletes on the provider on purpose). An
+   * environment seen gone loses its credential, as a delete takes it (nothing of it is left to upload a
+   * snapshot). False when it did not apply. `leaseAt` stands in for the database's clock where a test drives it.
    */
-  async observeState(envId: string, observed: State, next: State, at: string, leaseAt?: string): Promise<boolean> {
+  async observeState(envId: string, seen: Pick<EnvRow, "state" | "generation">, next: State, at: string, leaseAt?: string): Promise<boolean> {
     const { rows } = await this.db.query(
       `update environments set state = $3,
          desired_state = case when $3 = 'deleted' then 'deleted' else desired_state end,
@@ -717,11 +855,11 @@ export class Store {
          deleted_by = case when $3 = 'deleted' then coalesce(deleted_by, 'system') else deleted_by end,
          deleted_reason = case when $3 = 'deleted' then coalesce(deleted_reason, 'gone') else deleted_reason end,
          env_token_hash = case when $3 = 'deleted' then null else env_token_hash end
-       where env_id = $1 and state = $2
+       where env_id = $1 and state = $2 and generation = $7
          and (lease_until is null or lease_until <= coalesce($5::timestamptz, now()) or lease_token = $6)
          and ($3 <> 'deleted' or (pause->'archive' is null and pause->'archived' is null))
        returning env_id`,
-      [envId, observed, next, at, leaseAt ?? null, heldLease(envId)?.token ?? null],
+      [envId, seen.state, next, at, leaseAt ?? null, heldLease(envId)?.token ?? null, seen.generation],
     );
     return rows.length > 0;
   }
@@ -740,14 +878,185 @@ export class Store {
     await this.db.query("delete from environments e where env_id = $1 and not exists (select 1 from snapshots s where s.env_id = e.env_id)", [envId]);
   }
 
-  /** Removes the rows of environments deleted before `before`, except those with snapshots left to resume from. */
-  async pruneDeleted(before: string): Promise<number> {
+  /** Removes the rows of environments deleted longer ago than their owner keeps them, except those with snapshots left to resume from. */
+  async pruneDeleted(now: string, rule: RetentionRule): Promise<number> {
+    const params: unknown[] = [now];
+    const p = (value: unknown) => (params.push(value), `$${params.length}`);
     return (
       await this.db.query(
-        "delete from environments e where state = 'deleted' and deleted_at < $1 and not exists (select 1 from snapshots s where s.env_id = e.env_id) returning env_id",
-        [before],
+        `with gone as (delete from environments e where state = 'deleted' and deleted_at < $1::timestamptz - ${keptFor(p, "e.owner", "deletedDays", rule)}
+             and not exists (select 1 from snapshots s where s.env_id = e.env_id) returning env_id),
+           unshared as (delete from shares where env_id in (select env_id from gone))
+         select env_id from gone`,
+        params,
       )
     ).rows.length;
+  }
+
+  // Gateways people run
+
+  async insertGateway(row: Omit<GatewayRow, "createdAt" | "checkedAt" | "verifiedAt" | "lastError">): Promise<GatewayRow> {
+    const raw = await this.#one("insert into gateways (id, owner, url, host_suffix, token_hash, created_by) values ($1, $2, $3, $4, $5, $6) returning *", [
+      row.id,
+      row.owner,
+      row.url,
+      row.hostSuffix ?? null,
+      row.tokenHash,
+      row.createdBy,
+    ]);
+    return gatewayFrom(raw!);
+  }
+
+  async getGateway(id: string): Promise<GatewayRow | undefined> {
+    const raw = await this.#one("select * from gateways where id = $1", [id]);
+    return raw && gatewayFrom(raw);
+  }
+
+  async gatewayByTokenHash(hash: string): Promise<GatewayRow | undefined> {
+    const raw = await this.#one("select * from gateways where token_hash = $1", [hash]);
+    return raw && gatewayFrom(raw);
+  }
+
+  async gatewaysOf(owners: string[]): Promise<GatewayRow[]> {
+    return (await this.db.query("select * from gateways where owner = any($1::text[]) order by created_at, id", [owners])).rows.map(gatewayFrom);
+  }
+
+  async deleteGateway(id: string): Promise<void> {
+    await this.db.query("delete from gateways where id = $1", [id]);
+  }
+
+  /** A check's outcome: one that worked sets verifiedAt and clears the error; one that failed keeps verifiedAt and sets it. */
+  async setGatewayCheck(id: string, at: string, error: string | undefined): Promise<void> {
+    await this.db.query(
+      error === undefined
+        ? "update gateways set checked_at = $2, verified_at = $2, last_error = null where id = $1"
+        : "update gateways set checked_at = $2, last_error = $3 where id = $1",
+      error === undefined ? [id, at] : [id, at, error],
+    );
+  }
+
+  /** Detaches gateway `id` from every provider attached to it. */
+  async detachGateway(id: string): Promise<void> {
+    await this.db.query("update providers set settings = settings - 'gateway', updated_at = now() where settings->>'gateway' = $1", [id]);
+  }
+
+  /** Detaches `owner`'s providers from the gateways `gatewayOwner` (an org) registered. */
+  async detachGatewaysOf(gatewayOwner: string, owner: string): Promise<void> {
+    await this.db.query("update providers set settings = settings - 'gateway', updated_at = now() where owner = $2 and settings->>'gateway' in (select id from gateways where owner = $1)", [gatewayOwner, owner]);
+  }
+
+  /**
+   * Records that each user lost access to each environment (`connect`: its runtimes; `all`: its previews too),
+   * for the gateways to act on, and forgets those older than a day (a token lives 15 minutes).
+   */
+  async addRevocations(items: readonly Revocation[]): Promise<void> {
+    if (!items.length) return;
+    // One insert at a time (across brokers too), so ids commit in the order they are taken: a gateway reads past
+    // an id only once every smaller one is visible (revocationsAfter's cursor). The lock conflicts with any other
+    // insert's (an older broker's, mid rolling upgrade), and not with reads.
+    await this.db.transaction(async (tx) => {
+      await tx.query("lock table revocations in share row exclusive mode");
+      await tx.query("insert into revocations (env_id, user_id, scope) select * from unnest($1::text[], $2::text[], $3::text[])", [
+        items.map((item) => item.envId),
+        items.map((item) => item.user),
+        items.map((item) => item.scope),
+      ]);
+    });
+    await this.db.query("delete from revocations where at < now() - interval '1 day'");
+  }
+
+  /**
+   * One page of revocations, by their id (which only grows, where many made at once share one `at`): those after
+   * `after`, or with none, those of the last 16 minutes (all a held token lives); only those of environments on
+   * `providers` (`owner/name`) when given. At most `limit`, oldest first. `cursor` is where the next page starts:
+   * the last one given when the page is full, else the newest there is (so filtered-out rows are not read again).
+   * That is safe only because addRevocations inserts one at a time: an insert in flight holds ids above every
+   * committed one, so no id at or below `top` can still appear.
+   */
+  async revocationsAfter(after: number | undefined, providers: readonly string[] | undefined, limit: number): Promise<{ items: (Revocation & { at: string })[]; cursor: number }> {
+    const top = Number((await this.db.query("select coalesce(max(id), 0) as top from revocations")).rows[0]?.top ?? 0);
+    const params: unknown[] = [top, limit];
+    const p = (value: unknown) => (params.push(value), `$${params.length}`);
+    const from = after === undefined ? "r.at > now() - interval '16 minutes'" : `r.id > ${p(after)}`;
+    const onProviders = providers ? `join environments e on e.env_id = r.env_id and e.provider_scope = 'user' and e.provider_owner || '/' || e.provider = any(${p([...providers])}::text[])` : "";
+    const { rows } = await this.db.query(
+      `select r.id, r.env_id, r.user_id, r.scope, r.at from revocations r ${onProviders} where ${from} and r.id <= $1 order by r.id limit $2`,
+      params,
+    );
+    const items = rows.map((r) => ({ envId: String(r.env_id), user: String(r.user_id), scope: r.scope as Revocation["scope"], at: iso(r.at) }));
+    return { items, cursor: rows.length === limit ? Number(rows.at(-1)!.id) : top };
+  }
+
+  /**
+   * Environments `users` may reach through org `slug`: its own, those shared with it, and those shared with them
+   * directly (which, where shares stay within orgs, count only while they are in one with the owner).
+   */
+  async envsReachedThrough(slug: string, users: readonly string[]): Promise<string[]> {
+    const { rows } = await this.db.query(
+      `select env_id from environments where owner = $1 and state <> 'deleted'
+       union select env_id from shares where kind = 'org' and subject = $2
+       union select env_id from shares where kind = 'user' and subject = any($3::text[])`,
+      [`org:${slug}`, slug, [...users]],
+    );
+    return rows.map((r) => String(r.env_id));
+  }
+
+  /** For each live environment `owners` own, the people it is shared with directly. */
+  async usersSharedWithEnvsOf(owners: readonly string[]): Promise<Map<string, string[]>> {
+    const { rows } = await this.db.query(
+      `select s.env_id, s.subject from shares s join environments e on e.env_id = s.env_id
+        where s.kind = 'user' and e.owner = any($1::text[]) and e.state <> 'deleted' order by s.env_id, s.subject`,
+      [[...owners]],
+    );
+    const shared = new Map<string, string[]>();
+    for (const r of rows) shared.set(String(r.env_id), [...(shared.get(String(r.env_id)) ?? []), String(r.subject)]);
+    return shared;
+  }
+
+  /** The live environments `owners` own that are shared with org `slug`. */
+  async envsSharedWithOrgBy(slug: string, owners: readonly string[]): Promise<string[]> {
+    const { rows } = await this.db.query(
+      `select s.env_id from shares s join environments e on e.env_id = s.env_id
+        where s.kind = 'org' and s.subject = $1 and e.owner = any($2::text[]) and e.state <> 'deleted' order by s.env_id`,
+      [slug, [...owners]],
+    );
+    return rows.map((r) => String(r.env_id));
+  }
+
+  /** `owner/name` of the user providers attached to gateway `id`. */
+  async providersOnGateway(id: string): Promise<string[]> {
+    return (await this.db.query("select owner, name from providers where settings->>'gateway' = $1 order by owner, name", [id])).rows.map((r) => `${String(r.owner)}/${String(r.name)}`);
+  }
+
+  // Retention and the audit table
+
+  async getRetention(owner: string): Promise<Partial<Record<RetentionKind, number>> | undefined> {
+    const raw = await this.#one("select settings from retention where owner = $1", [owner]);
+    return raw ? (raw.settings as Partial<Record<RetentionKind, number>>) : undefined;
+  }
+
+  async putRetention(owner: string, settings: Partial<Record<RetentionKind, number>>, by: string): Promise<void> {
+    await this.db.query(
+      "insert into retention (owner, settings, updated_by) values ($1, $2, $3) on conflict (owner) do update set settings = excluded.settings, updated_by = excluded.updated_by, updated_at = now()",
+      [owner, jsonb(settings), by],
+    );
+  }
+
+  /** One audit entry, owned by the owner of the environment it is about, else by the owner it names (an org), else by whoever acted. */
+  async insertAudit(entry: { ts: string; user: string; envId: string | null; owner?: string }, json: unknown): Promise<void> {
+    await this.db.query("insert into audit_entries (ts, owner, env_id, entry) values ($1, coalesce((select owner from environments where env_id = $2), $3), $2, $4)", [entry.ts, entry.envId, entry.owner ?? entry.user, jsonb(json)]);
+  }
+
+  /** The owner's audit entries, newest first. */
+  async auditOf(owner: string, limit: number): Promise<unknown[]> {
+    return (await this.db.query("select entry from audit_entries where owner = $1 order by ts desc, id desc limit $2", [owner, limit])).rows.map((r) => r.entry);
+  }
+
+  /** Forgets audit entries older than their owner keeps them. */
+  async pruneAudit(now: string, rule: RetentionRule): Promise<number> {
+    const params: unknown[] = [now];
+    const p = (value: unknown) => (params.push(value), `$${params.length}`);
+    return (await this.db.query(`delete from audit_entries a where ts < $1::timestamptz - ${keptFor(p, "a.owner", "auditDays", rule)} returning id`, params)).rows.length;
   }
 
   /** Live environment counts per provider for one owner, keyed `scope/providerOwner/name`. */
@@ -865,12 +1174,19 @@ export class Store {
 
   // Users, sessions and API tokens
 
-  async upsertUser(user: UserRow & { source: "ldap" | "oidc" | "static" }, login: boolean): Promise<void> {
+  /** HMAC with the deployment's key (CSRF tokens). */
+  mac(value: string): string {
+    return this.#box.mac(value);
+  }
+
+  /** Without `emailVerified`, an unchanged email keeps its verification and a changed one has none. */
+  async upsertUser(user: UserRow & { source: UserSource }, login: boolean): Promise<void> {
     await this.db.query(
-      `insert into users (id, name, email, admin, source, last_login_at) values ($1, $2, $3, $4, $5, case when $6 then now() end)
+      `insert into users (id, name, email, admin, source, last_login_at, email_verified) values ($1, $2, $3, $4, $5, case when $6 then now() end, coalesce($7, false))
        on conflict (id) do update set name = excluded.name, email = excluded.email, admin = excluded.admin, source = excluded.source,
-         last_login_at = case when $6 then now() else users.last_login_at end`,
-      [user.id, user.name ?? null, user.email ?? null, user.admin, user.source, login],
+         last_login_at = case when $6 then now() else users.last_login_at end,
+         email_verified = coalesce($7, users.email_verified and users.email is not distinct from excluded.email)`,
+      [user.id, user.name ?? null, user.email ?? null, user.admin, user.source, login, user.emailVerified ?? null],
     );
   }
 
@@ -878,9 +1194,114 @@ export class Store {
     await this.db.query("insert into sessions (token_hash, user_id, expires_at) values ($1, $2, $3)", [tokenHash, userId, expiresAt]);
   }
 
-  async sessionUser(tokenHash: string, now: string): Promise<UserRow | undefined> {
-    const raw = await this.#one("select u.* from sessions s join users u on u.id = s.user_id where s.token_hash = $1 and s.expires_at > $2", [tokenHash, now]);
+  async sessionUser(tokenHash: string, now: string): Promise<(UserRow & { sessionExpiresAt: string }) | undefined> {
+    const raw = await this.#one("select u.*, s.expires_at as session_expires_at from sessions s join users u on u.id = s.user_id where s.token_hash = $1 and s.expires_at > $2", [tokenHash, now]);
+    return raw && { ...userFrom(raw), sessionExpiresAt: iso(raw.session_expires_at) };
+  }
+
+  async getUser(id: string): Promise<UserRow | undefined> {
+    const raw = await this.#one("select * from users where id = $1", [id]);
     return raw && userFrom(raw);
+  }
+
+  /** A new user, if nobody has the id yet: false when someone does (a concurrent first sign-in took it). */
+  async insertUser(user: UserRow & { source: UserSource }): Promise<boolean> {
+    const { rows } = await this.db.query(
+      "insert into users (id, name, email, admin, source, last_login_at, email_verified) values ($1, $2, $3, $4, $5, now(), $6) on conflict (id) do nothing returning id",
+      [user.id, user.name ?? null, user.email ?? null, user.admin, user.source, user.emailVerified ?? false],
+    );
+    return rows.length > 0;
+  }
+
+  /** Deletes a user that no identity has (one claimed by a sign-in that lost a race for its identity). */
+  async deleteUnusedUser(id: string): Promise<void> {
+    await this.db.query("delete from users where id = $1 and not exists (select 1 from identities where user_id = $1)", [id]);
+  }
+
+  /** Users with this email, verified, compared without case. */
+  async usersByEmail(email: string): Promise<UserRow[]> {
+    return (await this.db.query("select * from users where lower(email) = lower($1) and email_verified", [email])).rows.map(userFrom);
+  }
+
+  /** The user an identity at a sign-in provider belongs to, marking it signed in. */
+  async identityUser(providerId: string, subject: string): Promise<string | undefined> {
+    const raw = await this.#one("update identities set last_login_at = now() where provider_id = $1 and subject = $2 returning user_id", [providerId, subject]);
+    return str(raw?.user_id);
+  }
+
+  /** False when the identity already belongs to someone (a concurrent first sign-in). */
+  async insertIdentity(providerId: string, subject: string, userId: string): Promise<boolean> {
+    const { rows } = await this.db.query("insert into identities (provider_id, subject, user_id, last_login_at) values ($1, $2, $3, now()) on conflict do nothing returning user_id", [providerId, subject, userId]);
+    return rows.length > 0;
+  }
+
+  async passwordHash(userId: string): Promise<string | undefined> {
+    return str((await this.#one("select hash from passwords where user_id = $1", [userId]))?.hash);
+  }
+
+  async setPasswordHash(userId: string, hash: string): Promise<void> {
+    await this.db.query("insert into passwords (user_id, hash) values ($1, $2) on conflict (user_id) do update set hash = excluded.hash, updated_at = now()", [userId, hash]);
+  }
+
+  /** Every session of a user (a password change ends the others). */
+  async deleteSessionsOf(userId: string, except?: string): Promise<void> {
+    await this.db.query("delete from sessions where user_id = $1 and token_hash <> $2", [userId, except ?? ""]);
+  }
+
+  async insertInvite(tokenHash: string, invite: InviteRow): Promise<void> {
+    await this.db.query("insert into invites (token_hash, user_id, name, email, admin, created_by, expires_at, keep_tokens, reset) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [
+      tokenHash, invite.userId, invite.name ?? null, invite.email ?? null, invite.admin, invite.createdBy, invite.expiresAt, invite.keepTokens ?? false, invite.reset ?? false,
+    ]);
+  }
+
+  /** Whether an invite for `userId` is still valid: its id is spoken for until it is used or expires. */
+  async invitePending(userId: string, now: string): Promise<boolean> {
+    return !!(await this.#one("select 1 from invites where user_id = $1 and expires_at > $2 limit 1", [userId, now]));
+  }
+
+  /** The sign-in providers a user has identities at. */
+  async identityProvidersOf(userId: string): Promise<string[]> {
+    return (await this.db.query<{ provider_id: string }>("select distinct provider_id from identities where user_id = $1 order by provider_id", [userId])).rows.map((row) => row.provider_id);
+  }
+
+  /** The invite, if it is still valid, without using it. */
+  async peekInvite(tokenHash: string, now: string): Promise<InviteRow | undefined> {
+    const raw = await this.#one("select * from invites where token_hash = $1 and expires_at > $2", [tokenHash, now]);
+    return raw && { userId: String(raw.user_id), name: str(raw.name), email: str(raw.email), admin: raw.admin === true, createdBy: String(raw.created_by), expiresAt: iso(raw.expires_at), reset: raw.reset === true };
+  }
+
+  /** The invite, deleted in the same statement: one use. */
+  async takeInvite(tokenHash: string, now: string): Promise<InviteRow | undefined> {
+    const raw = await this.#one("delete from invites where token_hash = $1 returning *", [tokenHash]);
+    if (!raw || iso(raw.expires_at) <= now) return undefined;
+    return { userId: String(raw.user_id), name: str(raw.name), email: str(raw.email), admin: raw.admin === true, createdBy: String(raw.created_by), expiresAt: iso(raw.expires_at), keepTokens: raw.keep_tokens === true, reset: raw.reset === true };
+  }
+
+  async insertOidcFlow(stateHash: string, flow: OidcFlowRow): Promise<void> {
+    await this.db.query(
+      "insert into oidc_flows (state_hash, provider_id, nonce, verifier, browser_hash, return_to, remember, expires_at) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+      [stateHash, flow.providerId, this.#box.encrypt(flow.nonce), this.#box.encrypt(flow.verifier), flow.browserHash, flow.returnTo, flow.remember, flow.expiresAt],
+    );
+  }
+
+  /** The sign-in in progress for this state, deleted in the same statement: a state works once. */
+  async takeOidcFlow(stateHash: string, now: string): Promise<OidcFlowRow | undefined> {
+    const raw = await this.#one("delete from oidc_flows where state_hash = $1 returning *", [stateHash]);
+    if (!raw || iso(raw.expires_at) <= now) return undefined;
+    return {
+      providerId: String(raw.provider_id),
+      nonce: this.#box.decrypt(String(raw.nonce)),
+      verifier: this.#box.decrypt(String(raw.verifier)),
+      browserHash: String(raw.browser_hash),
+      returnTo: String(raw.return_to),
+      remember: raw.remember === true,
+      expiresAt: iso(raw.expires_at),
+    };
+  }
+
+  async deleteExpiredSignIns(now: string): Promise<void> {
+    await this.db.query("delete from oidc_flows where expires_at <= $1", [now]);
+    await this.db.query("delete from invites where expires_at <= $1", [now]);
   }
 
   async deleteSession(tokenHash: string): Promise<void> {
@@ -893,12 +1314,14 @@ export class Store {
 
   async insertApiToken(token: Omit<ApiTokenRow, "lastUsedAt" | "createdAt">, tokenHash: string): Promise<ApiTokenRow> {
     const raw = await unique(`you already have a token named ${token.name}`, () =>
-      this.#one("insert into api_tokens (id, user_id, name, token_hash, expires_at) values ($1, $2, $3, $4, $5) returning *", [
+      this.#one("insert into api_tokens (id, user_id, name, token_hash, expires_at, scopes, limits) values ($1, $2, $3, $4, $5, $6, $7) returning *", [
         token.id,
         token.userId,
         token.name,
         tokenHash,
         token.expiresAt ?? null,
+        jsonb(token.scopes),
+        token.limits ? jsonb(token.limits) : null,
       ]),
     );
     return tokenFrom(raw!);
@@ -906,6 +1329,11 @@ export class Store {
 
   async listApiTokens(userId: string): Promise<ApiTokenRow[]> {
     return (await this.db.query("select * from api_tokens where user_id = $1 order by created_at, id", [userId])).rows.map(tokenFrom);
+  }
+
+  /** Revokes every API token of the user; how many there were. */
+  async deleteApiTokensOf(userId: string): Promise<number> {
+    return (await this.db.query("delete from api_tokens where user_id = $1 returning id", [userId])).rows.length;
   }
 
   async deleteApiToken(userId: string, id: string): Promise<boolean> {
@@ -921,6 +1349,161 @@ export class Store {
     if (!raw) return undefined;
     const token = tokenFrom(raw);
     return { token, user: userFrom({ id: token.userId, name: raw.user_name, email: raw.user_email, admin: raw.user_admin }) };
+  }
+
+  /**
+   * One more sign-in try for `key`, counted before it is checked, and the count with this one; a window that
+   * ended before `since` starts again at `at`. One statement, so concurrent tries each see their own count.
+   */
+  async loginAttempt(key: string, at: string, since: string): Promise<{ count: number; since: string }> {
+    const { rows } = await this.db.query(
+      `insert into login_failures (key_hash, count, since) values ($1, 1, $2)
+       on conflict (key_hash) do update set
+         count = case when login_failures.since <= $3 then 1 else login_failures.count + 1 end,
+         since = case when login_failures.since <= $3 then $2::timestamptz else login_failures.since end
+       returning count, since`,
+      [key, at, since],
+    );
+    return { count: Number(rows[0]!.count), since: iso(rows[0]!.since) };
+  }
+
+  /** Gives back a try counted by loginAttempt that was never checked. */
+  async releaseLoginAttempt(keys: string[]): Promise<void> {
+    await this.db.query("update login_failures set count = greatest(count - 1, 0) where key_hash = any($1::text[])", [keys]);
+  }
+
+  async clearLoginFailures(keys: string[]): Promise<void> {
+    await this.db.query("delete from login_failures where key_hash = any($1::text[])", [keys]);
+  }
+
+  async pruneLoginFailures(since: string): Promise<void> {
+    await this.db.query("delete from login_failures where since <= $1", [since]);
+  }
+
+  // Orgs
+
+  async insertOrg(org: { id: string; slug: string; name: string; createdBy: string }): Promise<boolean> {
+    const { rows } = await this.db.query("insert into orgs (id, slug, name, created_by) values ($1, $2, $3, $4) on conflict do nothing returning id", [org.id, org.slug, org.name, org.createdBy]);
+    return rows.length > 0;
+  }
+
+  /** The org with `slug`, or its tombstone (`deleted`: its slug still taken, nothing else of it there). */
+  async orgBySlug(slug: string): Promise<{ id: string; slug: string; name: string; createdAt: string; deleted: boolean } | undefined> {
+    const raw = await this.#one("select * from orgs where slug = $1", [slug]);
+    return raw && { id: String(raw.id), slug: String(raw.slug), name: String(raw.name), createdAt: iso(raw.created_at), deleted: raw.deleted_at !== null && raw.deleted_at !== undefined };
+  }
+
+  async renameOrg(id: string, name: string): Promise<void> {
+    await this.db.query("update orgs set name = $2 where id = $1", [id, name]);
+  }
+
+  /**
+   * Deletes the org: its members, its shares with others, every share on its environments (deleted ones,
+   * which can come back), its retention choice and its gateways (detached from what they served). The row
+   * stays as a tombstone, its slug taken, until `purgeOrgTombstones` finds nothing kept under it.
+   */
+  async deleteOrg(id: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const raw = (await tx.query("update orgs set deleted_at = now() where id = $1 and deleted_at is null returning slug", [id])).rows[0];
+      if (!raw) return;
+      const owner = `org:${String(raw.slug)}`;
+      await tx.query("delete from org_members where org_id = $1", [id]);
+      await tx.query("delete from shares where kind = 'org' and subject = $1", [String(raw.slug)]);
+      await tx.query("delete from shares s using environments e where s.env_id = e.env_id and e.owner = $1", [owner]);
+      await tx.query("delete from retention where owner = $1", [owner]);
+      await tx.query("update providers set settings = settings - 'gateway', updated_at = now() where settings->>'gateway' in (select id from gateways where owner = $1)", [owner]);
+      await tx.query("delete from gateways where owner = $1", [owner]);
+    });
+  }
+
+  /** Forgets deleted orgs nothing is kept under any more (environments, snapshots, audit entries), freeing their slugs. */
+  async purgeOrgTombstones(): Promise<number> {
+    const { rows } = await this.db.query(
+      `delete from orgs o where o.deleted_at is not null
+         and not exists (select 1 from environments e where e.owner = 'org:' || o.slug)
+         and not exists (select 1 from snapshots s where s.owner = 'org:' || o.slug)
+         and not exists (select 1 from audit_entries a where a.owner = 'org:' || o.slug)
+       returning slug`,
+    );
+    return rows.length;
+  }
+
+  /** The orgs `user` is in, with their role in each. */
+  async orgsOf(user: string): Promise<{ slug: string; name: string; role: "owner" | "admin" | "member"; createdAt: string }[]> {
+    const { rows } = await this.db.query("select o.slug, o.name, o.created_at, m.role from org_members m join orgs o on o.id = m.org_id where m.user_id = $1 order by o.slug", [user]);
+    return rows.map((r) => ({ slug: String(r.slug), name: String(r.name), role: r.role as "owner" | "admin" | "member", createdAt: iso(r.created_at) }));
+  }
+
+  async membershipsOf(user: string): Promise<Map<string, "owner" | "admin" | "member">> {
+    return new Map((await this.orgsOf(user)).map((org) => [org.slug, org.role]));
+  }
+
+  async orgMembers(orgId: string): Promise<{ user: string; name?: string; role: "owner" | "admin" | "member"; joinedAt: string }[]> {
+    const { rows } = await this.db.query("select m.user_id, m.role, m.joined_at, u.name from org_members m left join users u on u.id = m.user_id where m.org_id = $1 order by m.user_id", [orgId]);
+    return rows.map((r) => ({ user: String(r.user_id), ...(r.name ? { name: String(r.name) } : {}), role: r.role as "owner" | "admin" | "member", joinedAt: iso(r.joined_at) }));
+  }
+
+  async putOrgMember(orgId: string, user: string, role: "owner" | "admin" | "member"): Promise<void> {
+    await this.db.query("insert into org_members (org_id, user_id, role) values ($1, $2, $3) on conflict (org_id, user_id) do update set role = excluded.role", [orgId, user, role]);
+  }
+
+  /** Removes the member, and the shares made with them on the org's environments: leaving ends them all. */
+  async removeOrgMember(orgId: string, user: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const raw = (await tx.query("delete from org_members where org_id = $1 and user_id = $2 returning (select slug from orgs where id = $1) as slug", [orgId, user])).rows[0];
+      if (!raw?.slug) return;
+      await tx.query("delete from shares s using environments e where s.env_id = e.env_id and e.owner = $1 and s.kind = 'user' and s.subject = $2", [`org:${String(raw.slug)}`, user]);
+    });
+  }
+
+  /** The live environments `member` made in the org `owner` is. */
+  async envsMadeBy(owner: string, member: string): Promise<EnvRow[]> {
+    return (await this.db.query("select * from environments where owner = $1 and created_by = $2 and state <> 'deleted' order by env_id", [owner, member])).rows.map(envFrom);
+  }
+
+  async setOffboarding(envId: string, offboarding: Offboarding | undefined, createdBy?: string): Promise<void> {
+    await this.db.query(`update environments set offboarding = $2${createdBy ? ", created_by = $3" : ""} where env_id = $1`, [envId, offboarding ? jsonb(offboarding) : null, ...(createdBy ? [createdBy] : [])]);
+  }
+
+  /** Environments whose offboarding has a step due. */
+  async offboardingDue(now: string, limit: number): Promise<EnvRow[]> {
+    return (await this.db.query("select * from environments where offboarding is not null and state <> 'deleted' and offboarding->>'next' <= $1 order by env_id limit $2", [now, limit])).rows.map(envFrom);
+  }
+
+  // Shares
+
+  async listShares(envId: string): Promise<ShareRow[]> {
+    return (await this.db.query("select * from shares where env_id = $1 order by created_at, kind, subject", [envId])).rows.map(shareFrom);
+  }
+
+  /** A share with `kind`/`subject` at `role`; sharing again changes the role. */
+  async putShare(row: Omit<ShareRow, "createdAt">): Promise<void> {
+    await this.db.query(
+      `insert into shares (env_id, kind, subject, role, granted_by) values ($1, $2, $3, $4, $5)
+       on conflict (env_id, kind, subject) do update set role = excluded.role, granted_by = excluded.granted_by`,
+      [row.envId, row.kind, row.subject, row.role, row.grantedBy],
+    );
+  }
+
+  async deleteShare(envId: string, kind: ShareRow["kind"], subject: string): Promise<boolean> {
+    return (await this.db.query("delete from shares where env_id = $1 and kind = $2 and subject = $3 returning env_id", [envId, kind, subject])).rows.length > 0;
+  }
+
+  /** The roles shares give `user` (directly, or through the orgs named) on each of these environments. */
+  async shareRoles(envIds: readonly string[], user: string, orgs: readonly string[] = []): Promise<Map<string, ShareRow["role"][]>> {
+    if (!envIds.length) return new Map();
+    const { rows } = await this.db.query(
+      "select env_id, role from shares where env_id = any($1::text[]) and ((kind = 'user' and subject = $2) or (kind = 'org' and subject = any($3::text[])))",
+      [[...envIds], user, [...orgs]],
+    );
+    const out = new Map<string, ShareRow["role"][]>();
+    for (const r of rows) out.set(String(r.env_id), [...(out.get(String(r.env_id)) ?? []), r.role as ShareRow["role"]]);
+    return out;
+  }
+
+  /** A user row for someone who authenticates without one (a static token), so they can be shared with. */
+  async ensureUser(user: UserRow & { source: UserSource }): Promise<void> {
+    await this.db.query("insert into users (id, name, email, admin, source) values ($1, $2, $3, $4, $5) on conflict do nothing", [user.id, user.name ?? null, user.email ?? null, user.admin, user.source]);
   }
 
   async touchApiToken(id: string, at: string): Promise<void> {
@@ -1363,13 +1946,18 @@ export class Store {
    * Snapshots to delete: beyond each environment's newest `keep`, and every snapshot older than `before` of
    * an environment that no longer exists (resuming a deleted environment is possible until then).
    */
-  async expiredSnapshots(before: string, keep: number): Promise<SnapshotRow[]> {
+  async expiredSnapshots(before: string, keep: number, deleted?: { now: string; rule: RetentionRule }): Promise<SnapshotRow[]> {
     // Named snapshots are never pruned, and do not count toward `keep`.
+    const params: unknown[] = [before, keep];
+    const p = (value: unknown) => (params.push(value), `$${params.length}`);
+    const ofDeleted = deleted
+      ? `(e.env_id is null and ranked.created_at < $1) or (e.state = 'deleted' and e.deleted_at < ${p(deleted.now)}::timestamptz - ${keptFor(p, "e.owner", "deletedDays", deleted.rule)})`
+      : `(ranked.created_at < $1 and (e.env_id is null or e.state = 'deleted'))`;
     const { rows } = await this.db.query(
       `select ranked.* from (select *, row_number() over (partition by env_id order by created_at desc, id desc) as n from snapshots where name is null) ranked
        left join environments e on e.env_id = ranked.env_id
-       where ranked.n > $2 or (ranked.created_at < $1 and (e.env_id is null or e.state = 'deleted'))`,
-      [before, keep],
+       where ranked.n > $2 or ${ofDeleted}`,
+      params,
     );
     return rows.map(snapshotFrom);
   }

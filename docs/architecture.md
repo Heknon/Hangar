@@ -269,6 +269,7 @@ ES256 JWT:
 | `exp` | now + 15 minutes |
 | `upstream` | the provider's endpoint URL |
 | `runtime` | the runtime name |
+| `gw` | only for a registered gateway (below): its id |
 
 and returns a gateway URL with that token. The gateway is stateless: it verifies the JWT against the
 broker's JWKS (`/.well-known/jwks.json`) and proxies HTTP and WebSocket traffic to `upstream`.
@@ -277,7 +278,9 @@ broker's JWKS (`/.well-known/jwks.json`) and proxies HTTP and WebSocket traffic 
 passes through unchanged. This is the form harnesses should use: T3 Code's client, for one, always
 connects to `/ws` at the origin's root, so it cannot live under a path prefix. Without a host suffix,
 URLs are `https://<gateway>/e/<envId>/<runtime>/` and the prefix is stripped. envIds never contain
-`--`, so the host split is unambiguous.
+`--`, so the host split is unambiguous. With a suffix, the path form stays for programs only: it takes a token
+in `Authorization` or `X-Hangar-Token`, never the query or a cookie, so no browser opens a page there (see
+"Cookies across origins"); the broker hands out host URLs, and dials the path form itself (`gatewayInternalUrl`).
 
 **Tokens.** The gateway accepts `Authorization: Bearer`, `X-Hangar-Token`, `?hangar_token=` (then sets
 an HttpOnly cookie and strips the parameter) and that cookie, and uses the first one that verifies.
@@ -300,9 +303,58 @@ clients through `Access-Control-Expose-Headers`): `token-rejected` on a 401 for 
 tampered or mismatched token, and `upstream-unavailable` on a 502 when the runtime's port does not
 answer (typically a paused environment). A client that sees the first connects again for a fresh
 token; the second, resumes the environment and connects again (a restart can change the upstream, so
-old tokens never revive). A response without the header came from the app.
+old tokens never revive). A preview adds `port-unavailable` (502: the environment answers, nothing listens on
+the port). A response without the header came from the app: the gateway strips one an app sends.
+
+**Cookies across origins.** A browser sends the gateway's cookie with any request to its route, including ones
+a page on another origin makes it send (a form post, a fetch with credentials, a WebSocket, which CORS never
+covers). A request that only the cookie lets in is refused (403) when its `Origin` is another host's and it
+changes something: any method but GET, HEAD and OPTIONS, and every upgrade. The `Origin` is compared with the
+`Host` the browser sent (which a page cannot choose), never with a client's `X-Forwarded-Host`. Without a host
+suffix, where every route is at a path of the gateway's origin, the configured public host (`gatewayUrl`, for a
+proxy in front that rewrites `Host`) counts too. With one it never does: the public host is the same site as
+every runtime's hostname, and were any page served there (any environment's runtime, opened with its owner's
+token), it could change every route with a visitor's cookie; so none is (see "Routing"). Previews of one environment may
+call each other (`<envId>--p3000` and `<envId>--p8080`). A token sent in a header or the query is the page's
+own to use and is never checked this way. The gateway answers CORS preflights itself, with credentials only for
+a request this check could let through with the cookie (a read from anywhere, a change from the route's own
+site); any other origin gets CORS without credentials, enough for a page that sends its own token. Every value of a cookie named `hangar_token` is tried, so one set for
+the whole host suffix by a page on a sibling host cannot shadow the gateway's.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
+
+**Bring your own gateway.** Someone whose cluster the operator's gateway cannot reach runs a gateway of
+their own: `POST /v1/gateways {url, hostSuffix?, org?}` registers it to them (or to an org, by its admins)
+and answers once with an `hgw_` token (stored as SHA-256) and the command to run,
+`HANGAR_GATEWAY_TOKEN=… hangar gateway start --broker <publicUrl>`. That gateway asks
+`GET /v1/gateway/self` who it is, trusts the broker's JWKS and issuer like any gateway, and reports
+activity with its token; the broker counts that activity only for environments of providers attached
+to it. A user provider names it in `gateway`: the user's own gateways, or an org's they are an owner or
+admin of (a plain member's is refused as not there). Once its owner is no longer an admin of that org,
+connect through it answers `backend_unavailable`, and leaving the org detaches it; deleting a gateway
+detaches it from whatever it served, without telling its owners whose providers those were. Connect
+then returns URLs on it (its `url` and `hostSuffix`) and puts its id in the token as `gw`: a registered
+gateway accepts only tokens with its own id, and the operator's gateway refuses every token that has
+one, so a token handed to one person's gateway opens nothing elsewhere. `:run` dials it too. Previews of
+such an environment go through it as well (`:connect p<port>` and every port's `url`), and it takes no
+share links: they are redeemed with the gateway secret, which only the operator's gateways hold, so making
+a port open to links, making a link and redeeming one are refused for it.
+Before connect uses it, `POST /v1/gateways/{id}:check` must work: the broker sends a token it signed
+(audience `hangar-gateway-check`, which is never an envId, with `gw` and a nonce) to
+`<url>/.hangar/check`; the gateway verifies it and answers with the nonce keyed by its own token's hash,
+which only it and the broker know. Until a check has worked, and after one fails, connect answers
+`backend_unavailable` and names the gateway and what to do. Since anyone may register a URL, the check is
+no way into the broker's network (`outbound.ts`): a registered URL is an address and a path (no query,
+fragment or credentials); the check resolves it and refuses loopback, link-local, private and other
+reserved ranges (IPv4 carried in IPv6 included: compatible, mapped and translated) unless broker.yaml's `gateways.allowPrivate` names their CIDR,
+connects to the address it checked (no second lookup to rebind), follows no redirect, and reads at most
+64 KB. Every failure reads the same to the caller; the broker's log says which by gateway id. The broker's
+own dials to a registered gateway (`:run`, its WebSocket form, and the rename pushed to a running
+environment) follow the same rule each time, not only at the check: the name is resolved and checked
+again, and the dial goes to that address, so a name pointed elsewhere after a check reaches nothing;
+whatever answers there, or does not, the caller reads one message. The kubernetes provider's network policy
+admits ingress from `userProviders.gateway`, so a cluster behind its own gateway sets that selector to
+match it.
 
 ## The control runtime
 
@@ -320,7 +372,8 @@ signed, issued by it, for this envId and for runtime `control`. The broker hands
 keys with the assertion settings (`assertion.keys`, then `HANGAR_ASSERTION_KEYS`), so the runtime verifies
 without reaching the broker; a key it does not have is looked up at the JWKS URL. A token may be scoped by
 its `control` claim: `run` opens only runs (the broker's `:run` route mints these), `context` only sets the
-name (the broker's rename push); without it, run, shell and tcp; any other value is refused, as is a token
+name (the broker's rename push), `port` only a tcp channel to the port its runtime names (a preview's token,
+whose runtime is `p<port>` instead of `control`); without it, run, shell and tcp; any other value is refused, as is a token
 without `exp`. Anything else on the port gets 401, and the runtime's log says so without the token. A
 process inside the environment that reaches the port gets no more than a token holder would: it runs as the
 same user, so it could start that shell itself.
@@ -446,6 +499,88 @@ are not affected: a pool's shape hash is taken from the spec and the provider's 
 POSIX user name (or nothing is written and ssh does not run); ssh gets it as `-l <user>` with `--` before the
 host, and the envId and name from the broker and a provider's direct address are checked the same way.
 
+## Ports and previews
+
+next.md section 4. A port of an environment is **exposed** (`POST /v1/environments/{id}/ports` with `{ port,
+protocol: "http", visibility }`, `hangar port preview`, the console's Ports), and then previewed through the
+gateway at the reserved runtime name `p<port>`: `https://<envId>--p3000.<gatewayHostSuffix>/`, or
+`<gateway>/e/<envId>/p3000/` on a gateway without a host suffix (one with a suffix serves previews at their
+hostnames only, never at a path of its shared origin). Runtime manifests may not take such a name, and port 7022
+(control's own) cannot be exposed. Exposing an exposed port again changes its visibility only when the request
+gives one. `devcontainer.json`'s `forwardPorts` (numbers, `"3000"`, `"localhost:3000"`) is exposed privately on
+every provider whenever an environment is provisioned (create, recreate, the resume of a deleted one) and taken
+out of the spec providers get, so no provider publishes them on a host of its own or refuses the field. An entry
+Hangar cannot preview (another host's `"db:5432"`, an object, 7022) is refused at create (`unsupported_field` at
+`forwardPorts.<i>`). Exposed ports and share links are rows of their own (migrations 18 and 19; 18 also exposes
+the `forwardPorts` of environments made before it), removed with the environment.
+
+**Transport.** A preview is the control runtime's `tcp` channel, not a second protocol. Its token says runtime
+`p<port>`, `control: "port"`, and upstream the control runtime's address; the gateway takes only such a token on
+a preview route, opens one channel per HTTP request or WebSocket with it, and speaks HTTP over the channel. The
+control runtime lets that token open a tcp channel to that port and nothing else (not another port, a run or a
+shell), and the channel only ever reaches `127.0.0.1`, so a preview reaches its own port of its own environment.
+The gateway never falls back to a socket of its own (the request's hostname cannot resolve) and never reuses a
+channel for another request. The app sees `Host: localhost:<port>`, as dev servers expect, and the visitor's
+address in `X-Forwarded-Host`. Previews carry WebSocket upgrades (Vite's HMR, say) like any request.
+
+**Who gets in.** `private` (the default): the gateway's normal token and cookie, so whoever may connect to the
+environment (the user role up, and `envs:run` for an API token: a viewer sees its ports and opens none); the broker mints the token from `:connect` with `{ runtime: "p3000" }` for an exposed port of a
+running environment. A browser that opens a private preview's URL without a token is sent to the console's
+`/open/<envId>/p<port>?path=…`, which mints one for whoever is signed in and goes back, so the URL is a lasting
+address (it never sends anyone to an address outside the runtime's). The app gets `X-Hangar-User` and the
+assertion. `link`: also anyone with a share link (`POST …/ports/{port}/links` with `{ expiresIn }`, default 1h,
+at most policy's `ports.linkMaxTtl`, 24h by default; `ports.links: false` turns them off). Its URL carries a secret
+(`?hangar_link=hgl_…`, kept only as a hash) that the gateway turns into an HttpOnly cookie on the preview's own
+origin and redeems with the broker (`POST /v1/internal/preview-links`, the gateway secret) for a 5-minute token
+the visitor never holds; it asks again every 30 s, so revoking the links (`DELETE …/links`), making the port
+private or closing it (`DELETE …/ports/{port}`) takes effect within that, for open connections too: a link
+visitor's WebSocket or streamed response is checked again on the same clock and cut when the link no longer
+opens it, or when it expires. That check fails open: while the broker does not answer, connections already
+open stay open (a new visit gets in only on an answer the gateway already holds, at most 30 s old), and once it answers again those
+whose link no longer opens them are cut on the next check. A link lasts only while its maker may make links:
+when a share or an org role change leaves them below `admin` on the environment (or with no role), the links
+they made are revoked, and recorded as revocations for the user `link:<id>` (the user of the tokens its
+visitors were given), so every gateway cuts them on its next revocation check. Every preview WebSocket or streamed response also ends after 12 hours
+(`previewTunnelMaxMs`), whoever opened it. A visitor by link is nobody the
+environment knows: the app gets no user and no assertion. A private token already handed out lasts its 15
+minutes after a port closes; anyone who holds one may connect to the environment anyway.
+
+**Separate origins.** Share links need `gatewayHostSuffix`, and the gateway takes a link (by query or cookie)
+only at a preview's own hostname: at a path, a preview shares the gateway's origin with every runtime opened
+there, and its page could use a visitor's cookies for them. For the same reason a gateway with a host suffix
+serves no preview at a path; one without serves private previews there, with that caveat for apps you do not
+trust. On a preview's responses, and on its answer to a WebSocket upgrade, the gateway drops any `Domain` from
+the app's cookies (an app on `<envId>--p3000.<suffix>` cannot set one for every environment) and any cookie named
+like its own. A page's script can still set a cookie for the whole suffix itself, which every other preview then
+receives (enough of them make requests too large, 431). So `gatewayHostSuffix` must be a domain the operator
+owns and uses for nothing else (not the console's), ideally registered as a private entry in the Public Suffix
+List, which makes browsers refuse such cookies outright. On https the console's cookies are `__Host-`, which
+no other host can set; on a plain-http `publicUrl` they are not, so the broker refuses to start when the
+console's host and the preview hosts share a parent domain (`hangar.example.com` and `apps.example.com` share
+`example.com`; `localhost` and `localhost` share `localhost`) unless `allowSharedHost` is set, and then warns.
+Names are compared the way a browser holds them: in punycode, lowercase, without a trailing dot (`app.bücher.test`
+and `preview.bücher.test` share `xn--bcher-kva.test`; `app.rv.test.` and `preview.rv.test` share `rv.test`).
+
+**Activity and limits.** A preview's bytes, both ways, are the gateway's client traffic for the idle reaper, and
+the control runtime's channel touches the busy signal as any tcp channel does. Each request is a tcp channel, so
+the control runtime's limits apply: 64 channels per environment, 32 per user, and 16 for all share links'
+visitors together (`link:<id>` callers), so they never take the channels of the people who may connect; past
+them the gateway answers 429 `quota_exceeded`. Share links' visitors also get at most 16 of the 32 connections
+still opening there (`linkPending`), and each gateway lets them have at most 16 requests or WebSockets open to an
+environment (`linkChannels`) before it refuses more (429) without asking the environment at all, so a flood of
+visitors cannot crowd its owner out. A channel closes as soon as its visitor goes away, mid-response
+or before the app has answered a WebSocket upgrade included, and an app (or runtime) that does not answer an
+upgrade within 30 s (`upgradeTimeoutMs`) gets its channel closed and the visitor a 502.
+
+**Telemetry.** A preview's port is the environment's own business: logs and spans call its runtime `preview`,
+never `p<port>`, and carry no hostname, path, query, header, cookie or body. A link visitor has no user id. Share
+link secrets (`hgl_`, `hangar_link=`) are redacted like Hangar's other tokens. The leak test drives the port
+routes, both access modes, a WebSocket, refusals and a closed port through the gateway process.
+
+**`hangar port forward`** listens on `127.0.0.1:<local port>` and carries each connection over a control
+runtime tcp channel through the gateway (half-closes too), with a control token it renews before it runs out.
+Nothing is public, and no exposing is needed.
+
 ## Lifecycle, problems and recovery
 
 `lifecycle.idleTimeout` pauses an environment and `lifecycle.ttl` deletes it and its disk; both run
@@ -502,11 +637,28 @@ next one takes it. Released only by its token, so a dead holder's late release l
 every lifecycle write made under the lease is fenced by it (`and lease_token = …`, the lease travelling
 with the work): a holder that lost its lease writes nothing, and stops with a retryable 409 `conflict`,
 as it does before a provider call once renewal found another holder or the deadline passed. Lease times
-are the database's `now()`, never one broker's clock against another's. A user's request that cannot get
-the lease is a retryable 409 `conflict`; background work leaves the environment for its next pass, and
+are the database's `now()`, never one broker's clock against another's. A user's request waits up to 3 s for
+the lease (recovery takes it for a look at every running environment, a provider's status, which a pause,
+resume or delete should wait out); one that still cannot get it is a retryable 409 `conflict`; background work leaves the environment for its next pass, and
 the reaper audits and counts only what it did. What a look at the provider saw (a GET, the list, an event
-stream) is written only if it still applies: the row is in the state the look read, no other change holds
-the lease, and a deletion never lands on an archive in progress or done.
+stream) is written only if it still applies: the row is in the state the look read and at the same
+`generation` (a counter every lifecycle write bumps, so a pause and resume in between, which leaves the
+state as it was, still voids the look), no other change holds the lease, and a deletion never lands on an
+archive in progress or done. Leases are held per environment: work that holds one and calls a provider
+for another environment (or for none, such as capabilities) is not stopped by losing it.
+
+**Background work** (`jobs.ts`): `reap`, `recover`, `forge-refresh`, `offboarding` and `retention` are
+plain functions that each do one bounded batch (`background.batch`) and say what they did. Each runs at
+most once per its interval however many brokers ask: the claim is a row in `jobs`, taken in one
+conditional update on the database's clock, holding a cursor for jobs that walk a long list in turns.
+A claim lasts 10 minutes and its broker renews it every 2 while the pass runs, so a long pass is never
+taken over and run twice; a broker that dies lets it run out.
+With `background.mode: in-process` (default) every broker's timers ask; with `external` none do, and a
+scheduler calls `POST|GET /internal/tick/<job>` with `Authorization: Bearer $CRON_SECRET` (the variable
+`background.cronSecretEnv` names; without it the endpoint answers 404). A tick answers the job's counts,
+or `busy` / `too-soon` with when it may run next. Since one broker runs each pass, the reaper's and
+recovery's counters count each action once, and a dashboard sums them across replicas. The claim is a row,
+not `pg_try_advisory_lock`, which is tied to one connection and would deadlock PGlite's single one.
 
 **Escalation.** `lifecycle.pause` lists steps: the first pauses `idle` after the last activity, each later
 one goes deeper `after` that long in the previous step, at `level` when the provider offers it (else the
@@ -729,7 +881,8 @@ restore, fork from or delete), and retention and each upload's `keep` leave them
 configured again. Deleting their environment keeps its named ones there (audited `snapshots.keep:<id>`),
 listed as kept snapshots of the deleted environment, to delete once that store is back.
 Each upload trims the environment to its newest `keep`.
-The reaper deletes snapshots older than `retention` of environments that no longer exist. Deleting an
+The reaper deletes the unnamed snapshots of a deleted environment once its owner no longer keeps it (their
+`deletedDays`, below), and those older than `retention` of environments with no row left. Deleting an
 environment leaves its credential able to do one thing, upload the snapshot taken as it shuts down; it
 reads no forge tokens.
 
@@ -763,7 +916,7 @@ is not restored or forked from; the CLI and console say why and point at delete.
 
 **Named.** `POST /v1/environments/{id}/snapshots` `{name, kind}` saves one; names follow the environment-name
 rules and are unique per environment. Named snapshots are never pruned, are not counted in `keep`, and
-count against `policy.snapshots.named` (`max`, default 20 per user, checked before one is taken, and `maxBytes`,
+count against `policy.snapshots.named` (`max`, default 20 per owner, whoever saved them, checked before one is taken, and `maxBytes`,
 default 5 GB, for the archives in the broker's store: disk snapshots are the provider's and count toward `max`
 only). Deleting an environment deletes its named snapshots unless `?keepSnapshots=1` (`hangar delete --keep-snapshots`);
 automatic ones stay for resume either way. Kept named snapshots stay until their owner deletes them (by id,
@@ -902,24 +1055,177 @@ zone back, and that is the promise. Writing one: [zone-plugins.md](zone-plugins.
 
 ## Broker state, accounts and tokens
 
-All broker state lives in Postgres. Migrations are ordered code in `apps/broker`, each applied once in
-its own transaction under an advisory lock, so replicas can start together. Secret values at rest
-(user credentials, cluster logins, the ES256 signing key) are AES-256-GCM encrypted with one key that
-every replica must share (`encryptionKey`); a key-check row makes a wrong key fail at startup instead
-of at the first decrypt. The signing key is in the database so every replica's tokens verify against
-the same JWKS.
+All broker state lives in Postgres, so any number of brokers can serve one URL behind a load balancer
+(next.md section 11). Migrations are ordered code in `apps/broker`, each applied once in its own
+transaction under an advisory lock, so replicas can start together. Secret values at rest (user
+credentials, cluster logins, the ES256 signing key) are AES-256-GCM encrypted with one key that every
+replica must share (`encryptionKey`); a key-check row makes a wrong key fail at startup instead of at the
+first decrypt. The signing key is in the database so every replica's tokens verify against the same JWKS.
+Nothing a request depends on is kept in one process: sessions, OIDC flows, invites, the sign-in
+limiter's counters, lifecycle leases and background-job claims are rows. `trustedProxyHops` says how many
+proxies append to X-Forwarded-For, so the limiter and the access log's hashed address see the client, not
+the load balancer.
 
-Sign-in methods combine: static tokens (CI, a bootstrap admin), OIDC, and LDAP passwords. A user is
-their id, whichever method produced it, and owns environments, providers and templates by that id.
-Every API call takes a bearer token, never a cookie, which is why `corsOrigins: ["*"]` stays safe. The
-token's shape picks the verifier: `hgs_` sessions and `hgr_` personal API tokens (random 32 bytes,
-stored only as SHA-256), JWTs for OIDC, anything else for static tokens.
+**Sign-in providers.** `auth.providers` lists them, in the order the sign-in page shows them
+(`GET /v1/auth/providers` answers id, kind and label, nothing else): `oidc`, `ldap` and `password`.
+Static tokens (`auth.tokens`: CI, a bootstrap admin) stay beside them; each names its user by a lowercase
+id, as every user id is, so none is a second spelling of another. A user is their id, whichever
+method produced it, and owns environments, providers and templates by that id. Identities are keyed by
+`(providerId, subject)`; a new identity becomes a new user unless its provider sets `linkByEmail` and
+the ID token's email is verified and belongs to exactly one user.
 
-LDAP sign-in binds as the service account, requires exactly one entry for the escaped username, binds
-as that entry, then checks groups. Every wrong credential returns the same error after the same
-minimum delay. Failed attempts are rate-limited per username and client address in memory, so each
-replica counts its own; behind a proxy the address is the proxy's. Sessions last a fixed 12 hours and
-are not refreshed; the admin flag is captured at sign-in.
+- *OIDC.* The broker is a confidential client for the console: authorization code with PKCE (S256), a
+  `state` stored hashed in `oidc_flows` (single use, 10 minutes), a `nonce` checked in the ID token, and a
+  browser cookie whose hash the flow keeps, so a callback finishes only in the browser that started it. On
+  https that cookie is `__Host-hangar_oidc` (Secure, Path=/, host-only), so a sibling host cannot toss a
+  flow cookie of its own into the visitor's browser and sign them in as itself; on plain http it is
+  `hangar_oidc`. A callback that carries more than one is refused, since which is the browser's own cannot
+  be told. The return path is same-origin only, checked again once its dot segments are resolved (`/.//evil`
+  resolves to `//evil`). ID tokens are verified against the issuer's JWKS with
+  asymmetric algorithms only; `iss` must equal the configured issuer (as the discovery document must also
+  say), `aud` must name the client (`azp` too when there are several audiences), and `exp`, `iat` and
+  `nbf` are checked with `clockSkewSeconds` (default 60) of leeway. A failed callback redirects to
+  `/?signin_error=` with a message that never says which secret was wrong. The CLI's device-flow ID
+  tokens are accepted as bearer tokens when the provider lists their audience.
+- *Password* (local accounts): argon2id hashes (`Bun.password`), set through one-time invite links that
+  an admin makes (`POST /v1/auth/invites`, `hgi_` tokens stored as SHA-256, 72 hours by default) since self-signup
+  waits for SMTP. Accepting an invite or changing a password (`PUT /v1/me/password`) ends the account's
+  other sessions. A pending invite's id is taken: a new identity (or an org) never gets it while the invite
+  can still be used. An invite remembers whether its account existed when it was made (migration 33): one
+  made for a new account is refused at accept once the id has come to hold identities at another provider,
+  so the link never hands over that account; one made for an existing account is the admin's reset of it.
+  For a local account that is implied; for one that signs in elsewhere (an identity provider, the directory)
+  the invite is refused (409, naming where it signs in) unless the admin sends `reset: true`, since whoever
+  signs in there keeps the account too. The answer says `reset`, and the console shows a reset link as one.
+- *LDAP* binds as the service account, searches for exactly one entry with the username escaped as an
+  RFC 4515 filter value, binds as that entry,
+  then checks groups. Its email addresses count as verified (the operator runs the directory), and a
+  verified email is what links a new sign-in to an existing account (an OIDC provider's `linkByEmail`). A
+  directory that lets people edit their own `mail` attribute breaks that assumption: anyone could type
+  another person's address there and be linked to their account. Such a directory sets the provider's
+  `emailVerified: false`, and its addresses then link nothing (each sign-in updates the user's flag).
+
+Every failed password sign-in returns the same error after the same minimum delay. Tries are counted
+in Postgres (`login_failures`, keys hashed) per username and client address, and per username alone with a
+higher limit, so a guess spread over many addresses is slowed too; nothing locks an account for longer
+than the window, and a success clears both. A try is counted, in one statement, before the password is
+checked, so a burst cannot all be checked before any is counted (one the directory could not answer is
+given back); and the username is keyed as a directory compares it (NFKC, trimmed, inner spaces collapsed,
+case folded), so `ALICE`, ` alice` and full-width `ａｌｉｃｅ` share alice's counters.
+
+**Sessions.** A session is an `hgs_` token stored as SHA-256 with its user and expiry
+(`auth.sessionTtlHours`, default 12, not extended by use). The CLI gets the token in the body of
+`POST /v1/auth/login`. The console never sees it: `POST /v1/auth/session` (and the OIDC callback) set it as
+the console's session cookie: `__Host-hangar_session` (Secure, Path=/, host-only by its prefix) when
+`publicUrl` is https, `hangar_session` (host-only, not Secure) on a plain-http laptop; HttpOnly,
+SameSite=Lax, persistent only with "keep me signed in". A console session (`hgc_`) works only as that
+cookie: as a bearer token it is refused, so a copy of it cannot mint API tokens from a script (the CLI's
+sessions, `hgs_`, are bearer tokens). Cookies ignore ports, so **the gateway must be on another host name
+than the console**: the broker refuses to start when `gatewayUrl` and `publicUrl` share one, unless
+`allowSharedHost: true` says nobody signs in to that console (the CLI's single-user `hangar server`, whose
+console has no sign-in, and the end-to-end suites set it). A warning was easy to miss, and what it warned of
+is an environment's app (any repository's code) being sent the console's session cookie and acting as
+whoever opened it. examples/local puts the gateway on `localhost` against the console's `127.0.0.1`. A
+request that carries two cookies of one name (session, the OIDC flow's or a forge connection's) is
+refused: a browser sends one per path and domain it was set for, so the second was set by someone else
+(another path, a sibling host), and which is the browser's own cannot be told. (The CSRF token is a
+header, never a cookie.) The gateway also never
+passes either session cookie to an app, nor lets an app set one (HTTP and upgrade answers alike). `GET /v1/auth/session` answers the user, the expiry and the session's CSRF
+token, an HMAC of the session token, so every replica computes the same one. A request authenticated by
+the cookie that changes anything must carry it in `X-Hangar-CSRF`; one without is refused before its
+route runs. Bearer requests need no CSRF token, which is why `corsOrigins: ["*"]` stays safe: CORS never
+allows credentials. `DELETE /v1/auth/session` ends it. Login CSRF (another site signing the visitor's
+browser in as someone else) is refused twice over: every JSON route takes a body only with Content-Type
+`application/json`, which a cross-site form cannot send without a preflight, and the routes that set the
+cookie without one (`POST /v1/auth/session`, `POST /v1/auth/invites:accept`) refuse an Origin other than
+`publicUrl`'s (or one `corsOrigins` lists by name), and a `Sec-Fetch-Site` other than `same-origin`.
+A JSON body is read up to 1 MiB and refused past it (413) without reading the rest, signed in or not, and a
+sign-in's password is at most 1024 characters. A zone deploy is the one exception: its manifest may be up to
+1,000,000 characters, so its body is read up to six bytes for each of them (the most JSON writes for one
+character) plus 64 KiB. A call's secrets longer than 64 KiB (none is) are matched for
+redaction in parts, so no body can make the redaction pattern too large to compile.
+No request ends the process. The broker and the gateway note a request's client address when it starts, since a
+response that closes early (a refused chunked body) may have lost its connection by the time its close handler
+runs. Their event handlers log what they throw rather than throwing it. `hangar server start` and
+`hangar gateway start` also log any exception or rejection that nothing caught (`Uncaught exception; the server
+keeps serving`) and go on serving. `apps/broker/src/process.test.ts` runs both as a process of their own and
+checks that this last resort is never reached.
+
+**API tokens** are `hgr_` (random 32 bytes, stored as SHA-256) with a required expiry (at most
+`tokens.maxExpiry` in policy), scopes and optional limits. Scopes: `envs:read`, `envs:create`, `envs:run`,
+`envs:pause`, `envs:delete`, `snapshots:write`, `zones:request`, `webhooks:manage`, and `admin` (everything
+its user may do). `apps/broker/src/broker/scopes.ts` maps every route template and method to the scope it
+needs; a route missing there needs `admin`, so a new route is closed to narrow tokens until someone
+decides. The router answers only the routes `API_ROUTES` (http.ts) lists, as method and template, with not
+found before it authenticates; `authz.test.ts` has a row for each (every environment route for every role,
+org standing and scope; every other route by who may call it), and fails for a route without one. Connect and `:run` need `envs:run`, so a token without it gets no gateway token and reaches no
+runtime or control channel. Limits (`template`, `provider`,
+`name` such as `ci-*`) bind creates to them and every other call to environments that match. A `template`
+limit is the template's image and commands too: such a token's create may not carry a `spec`, nor a repo
+unless `useRepoConfig` is false (its devcontainer.json would choose them instead). Limits reach deleted
+environments as well: `:resumable`, `restoreFrom` and `DELETE /v1/snapshots/{id}` see a snapshot only when
+its environment (live or deleted) is within them. A session,
+static token or OIDC bearer can do whatever its user can. The audit entry for each call records the token
+id that acted.
+
+**Ids broker.yaml names are reserved.** Static tokens' users are made at startup, so nobody who signs in
+first takes their ids. `auth.admins` names local, LDAP and static users by id, and an identity provider's
+people as `provider:subject`: a plain id there is never given to a new OIDC identity (it gets `id-2`), since
+whoever signs in at the provider first could otherwise claim it and its admin rights.
+
+**Sharing** (next.md section 17). `POST /v1/environments/{id}/shares {with, role}` shares with a user or
+`org:<slug>` at `viewer`, `user` or `admin`; `roles.ts` says what each may do, and every environment route
+checks the caller's role, owner included, before anything else (a caller with no role gets `not_found`,
+so an environment's existence does not leak). The response's `notes` say what the role allows, including
+that `user` and `admin` run commands as the environment's Linux user; clients show them as they come.
+Owners share at any role policy allows; admins re-share up to `user`; anyone may remove their own share.
+`policy.sharing` can forbid sharing, cap the role or keep it within orgs (`sameOrg`, always on in cloud
+mode: a share counts only while the owner is in the org it goes through, a share with an org while the owner
+is its member, one with a person while the two are in an org together). `GET /v1/environments?scope=own|shared|any` lists one's own, those shared with one, or both, each
+with the caller's `access`. A share is not a way to leave out the control runtime: a viewer is (next.md
+section 17). A viewer runs nothing in the environment, so its views (get, list, the event streams) show the
+spec's names without values that may be secrets (`viewer-spec.ts`): env maps (containerEnv, remoteEnv,
+Hangar's env, MCP servers' env and headers, build args) keep their keys with each value hidden, commands,
+runArgs, feature options and MCP URLs' queries are hidden, and fields Hangar does not know are left out. Snapshots (`DELETE /v1/snapshots/{id}`, `restoreFrom`) go by the caller's role on the
+snapshot's environment too, deleted or not (`admin` and up). So do saving a named snapshot (`POST
+/v1/environments/{id}/snapshots`, scope `snapshots:write`), restoring one (`:restore`, `snapshots:write`) and
+forking (`:fork`, `envs:create`): `admin` and up, never a viewer or a user; listing them is anyone who sees it.
+A named snapshot a sharee saves is the environment owner's (a person's or an org's) and counts toward the
+owner's named quota, as it goes with the environment. A fork is the forker's own environment, within their
+token's limits, and so is the copy of the snapshot a light fork starts from. `POST /v1/providers/{name}:check`
+is the provider's owner's (an operator admin's for a shared one) and needs the `admin` scope. A deleted environment has no shares: only
+those with the owner role on it (its owner; for an org's, the org's owners and admins and the member who
+made it) see it, and resume or recreate it, as its owner's again.
+
+**Taking access away reaches open connections.** A connect token lives 15 minutes and a tunnel as long as it
+is used, so neither may outlive the access that let it in. When a share is removed or lowered to `viewer`,
+or someone leaves an org, changes role in it, or the org is deleted, the broker works out who can no longer
+connect to which environment (their role is computed again, so anyone who keeps access through another
+share or role is left alone; when an owner leaves an org, the people their environments are shared with, and
+the org's members where an environment of theirs is shared with the org, are checked too, since under
+`sameOrg` those shares stop counting) and records it (`revocations`, migration 32: `all`, since
+no role that cannot connect may open previews; `connect`, for someone who could still open them, is kept in the
+protocol and the gateways honour it). Every gateway asks `GET /v1/internal/revocations?after=<cursor>` every 10 s, in pages of 1000 by the
+revocation's id (which only grows; many made at once share a time; brokers insert them one at a time, under a
+table lock, so ids commit in order and no smaller one can appear behind the cursor), asking again while pages come back full
+(`revocationCheckMs`; the operator's with the gateway secret, a registered one with its `hgw_` token and
+only for environments on its providers), cuts their open tunnels and responses opened with a token issued
+before the revocation, and refuses such tokens for the next 16 minutes. A gateway that starts asks for the
+last 16 minutes. Like a share link's re-check, this fails open: while the broker does not answer, open
+tunnels stay, and are cut on the first check that works.
+
+**Orgs** are optional. An org has a slug (from the same namespace as user ids, so `slug/name` addresses
+are unambiguous: an org cannot take a user's id, and a new identity, an invite or an LDAP user never gets an
+org's slug, and the broker refuses to start while a static token's user is one, naming it; `slug/name` resolves to the org's environment first) and members with `owner`, `admin` or `member`. Environments made with `org` set are owned
+by `org:<slug>`; the org's owners and admins have the owner role on all of them, and so does the member
+who made one while they are a member; other members have only what is shared with the org. Nobody outside an org learns anything about it. When a member leaves or is removed,
+what they made in the org is paused at once (a pause that fails is retried by the job a minute later, then
+twice as long each time up to an hour), archived after `orgs.offboarding.archiveAfter` (7 days) and
+deleted after `deleteAfter` (30 days) by the `offboarding` job, unless an admin takes it over first, or
+they are added back (then it is theirs again, still paused). Deleting an org (its owners, once it owns no
+live environment) removes its members, shares, retention choice and gateways, and leaves a tombstone: its
+slug stays taken while anything is kept under `org:<slug>` (deleted environments, snapshots, audit
+entries), so nobody else becomes their owner by taking the slug; the retention job frees it after.
 
 ## Forge credentials
 
@@ -927,10 +1233,14 @@ Users connect forge accounts (the operator's `forges`) in the console, and envir
 tokens for them without anyone signing in inside the environment.
 
 **Connecting.** `POST /v1/forges/{host}/oauth:start` stores a random state and PKCE verifier (hashed
-and encrypted, ten minutes, single use) with the user, and sets an HttpOnly cookie on the callback path
-that binds the flow to this browser; the forge redirects to `GET /v1/oauth/callback`, which needs both,
-exchanges the code, asks the forge who the token belongs to, and redirects to the console. The cookie
-stops an attacker from completing their own authorize link in a victim's browser. A personal access
+and encrypted, ten minutes, single use) with the user, and sets an HttpOnly cookie that binds the flow to
+this browser; the forge redirects to `GET /v1/oauth/callback`, which needs both, exchanges the code, asks
+the forge who the token belongs to, and redirects to the console. The cookie stops an attacker from
+completing their own authorize link in a victim's browser, which is why, as the OIDC flow's, it is
+`__Host-hangar_oauth` (Secure, Path=/, host-only) on https: a preview's page could otherwise set one for
+the parent domain (document.cookie) and finish the attacker's flow with the victim's forge account. On
+plain http it is `hangar_oauth` on the callback path. A callback that carries two connects nothing. The
+gateway also keeps apps from setting any of these names. A personal access
 token (`PUT /v1/forges/{host}/token`) is checked against the forge's user API first. Disconnect revokes
 an OAuth grant at the forge; a personal token is the user's to revoke.
 
@@ -1253,8 +1563,10 @@ removed. Each API request is logged once, when it closes, by route template.
 - *User and org ids* are pseudonyms: HMAC-SHA256 with the deployment's telemetry key, cut to 16 hex
   characters, so one user's requests correlate. The key is `telemetry.hashKey`, or derived from the
   encryption key with a fixed label; it is never logged. A gateway in the broker's process uses the broker's
-  key; a gateway of its own takes `telemetry.hashKey`, and warns at startup without one, since its pseudonyms
-  then match nobody's.
+  key; the operator's gateway of its own takes `telemetry.hashKey`, or else asks the broker for the
+  deployment's key at `GET /v1/internal/telemetry-key` with the gateway secret, and warns at startup when
+  it can do neither, since its pseudonyms then match nobody's. A registered gateway (someone's own) never
+  gets the deployment's key: its pseudonyms are its own.
 - *IP addresses* are hashed with a random key that each process generates for one UTC day and discards at
   midnight: a hash correlates requests within one process and one day, and nobody, the operator included, can
   recompute an earlier day's.
@@ -1338,7 +1650,20 @@ never passes through the logger or the trace pipeline, and telemetry never carri
 removed from its action and result. The OTLP sink sends only to its endpoint, with none of the
 `OTEL_EXPORTER_OTLP_*` settings (headers, certificates) the collector uses. The HTTP sink sends in order,
 retries with backoff, and holds at most 1000 entries, dropping the oldest; what is still queued five seconds
-into shutdown is dropped too; both are counted in `hangar_audit_dropped_total`.
+into shutdown is dropped too; both are counted in `hangar_audit_dropped_total`. The `postgres` sink writes
+to the broker's own `audit_entries` table, each entry owned by the owner of the environment it is about, else
+by the org it is about (`org:<slug>`: its members, retention and gateways, once the actor was found to act for
+it; an outsider's refused try stays the outsider's), else by whoever acted, and is the one sink that follows
+the retention owners choose.
+
+**Retention** is each owner's choice (next.md section 17). `GET/PUT /v1/me/retention`, and
+`/v1/orgs/{slug}/retention` for an org's (its members read it, its admins set it), hold `deletedDays` (how
+long deleted environments and their snapshots stay resumable and listed), `costLedgerDays` and `auditDays`.
+`policy.retention` sets a floor, a ceiling and the default for each; a choice outside them is refused, and
+one made before policy narrowed them is clamped. Pruning runs in Postgres, one statement per kind with each
+owner's window joined in, from the `retention` background job (every `background.retentionSeconds`), which
+also forgets ended sign-in sessions and login-failure windows. broker.yaml's older `retention.deletedDays`
+still sets the default for owners who chose nothing.
 
 ## Runtime: Bun
 
@@ -1390,10 +1715,9 @@ a function cannot, none of it built yet:
 - It listens: `hangar server start` calls `listen` on the API port, and on a second port for `/metrics`. A
   function is handed requests, so it needs an entry that passes them to the broker's request handler
   (`createBrokerHandler`), and metrics go by OTLP push, not a scrape port.
-- It runs background loops on timers in the process: the reaper, recovery, forge token refresh
-  (`server.ts`), the metrics gauge refresh, and the gateway's activity flush. A function does not run
-  between requests, so these need the external ticks of next.md section 11 (`POST /internal/tick/<job>`
-  from Vercel Cron), which do not exist yet.
+- It runs background loops on timers in the process: the jobs above, the metrics gauge refresh, and the
+  gateway's activity flush. A function does not run between requests; the jobs run from external ticks
+  (`background.mode: external`, Vercel Cron calling `/internal/tick/<job>`), the other two do not yet.
 - Event streams (`/v1/environments/{id}/events`, the list's stream) are responses that stay open while the
   client watches; on a function they end at its maximum duration, and the console has to reconnect.
 - The gateway proxies WebSockets through `node:http`'s `upgrade` event, writing to the raw socket and piping

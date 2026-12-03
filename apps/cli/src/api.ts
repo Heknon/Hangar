@@ -47,6 +47,8 @@ export interface CreateInput {
 /** `GET /v1/environments` filters, as the CLI passes them. */
 export interface ListInput {
   all?: boolean | undefined;
+  /** `own`: the caller's and their orgs'; `shared`: shared with them; `any` (the API's default): both. */
+  scope?: "own" | "shared" | "any" | undefined;
   deleted?: boolean | undefined;
   state?: string[] | undefined;
   template?: string | undefined;

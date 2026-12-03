@@ -3,6 +3,7 @@ import { Policy, type Environment } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
+import { assertLeaseHeld, holding } from "./lease.ts";
 import { api, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
 /**
@@ -22,7 +23,8 @@ afterEach(async () => {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function setup() {
+/** `leaseWaitMs`: these tests see a held lease refuse at once, but for the one about waiting. */
+async function setup(leaseWaitMs = 0) {
   let now = Date.parse("2026-11-01T10:00:00Z");
   const memory = memoryProvider({ readyAfterMs: 0, now: () => now });
   const provider = spyClient(inProcessClient(memory));
@@ -56,7 +58,7 @@ async function setup() {
     return { release, arrived };
   };
   const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" } });
-  const broker = await startBroker(testConfig(tempDir()), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now, leaseMs: LEASE_MS });
+  const broker = await startBroker(testConfig(tempDir()), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now, leaseMs: LEASE_MS, leaseWaitMs });
   running.push(broker);
   const alice = api(broker.url, TOKENS.alice);
   const create = async (body: Record<string, unknown> = {}) => (await alice<Environment>("POST", "/v1/environments", { template: "default", ...body })).body;
@@ -146,6 +148,42 @@ describe("the lifecycle lease", () => {
     expect(t.calls("resume", env.envId)).toHaveLength(1);
   });
 
+  it("lets a user's change wait out a short look by recovery instead of refusing it", async () => {
+    const t = await setup(3000);
+    const env = await t.create();
+    // Recovery looks at every running environment, under its lease, for as long as its provider's status takes.
+    const look = t.hold("status");
+    const recovering = t.broker.recover();
+    await look.arrived;
+    const deleting = t.alice<{ error?: { code: string } }>("DELETE", `/v1/environments/${env.envId}`);
+    await wait(150);
+    look.release();
+    expect(await recovering).toEqual([]);
+    expect((await deleting).status).toBe(200);
+  });
+
+  it("asks for the lease less and less often while it waits, so many waiters do not hammer the database", async () => {
+    const t = await setup(3000);
+    const env = await t.create();
+    const store = t.broker.store;
+    const acquire = store.acquireLease.bind(store);
+    let asked = 0;
+    store.acquireLease = (...args: Parameters<typeof acquire>) => (asked++, acquire(...args));
+    const look = t.hold("status");
+    const recovering = t.broker.recover();
+    await look.arrived;
+    asked = 0;
+    const deleting = t.alice("DELETE", `/v1/environments/${env.envId}`);
+    await wait(1500);
+    const meanwhile = asked;
+    look.release();
+    await recovering;
+    expect((await deleting).status).toBe(200);
+    // Every 50 ms would be 30 asks in 1.5 s; backing off 50, 100, then 200 ms is about 9.
+    expect(meanwhile).toBeGreaterThan(3);
+    expect(meanwhile).toBeLessThan(13);
+  });
+
   it("makes every other lifecycle change wait while one runs, in each order", async () => {
     const t = await setup();
     const conflict = async (path: string, body = {}) => {
@@ -197,6 +235,21 @@ describe("the lifecycle lease", () => {
     expect(t.calls("resume", pausing.envId)).toHaveLength(0);
   });
 
+  it("keeps a rename off an environment being deleted, and a renamed name off a deleted one (X1)", async () => {
+    const t = await setup();
+    const env = await t.create({ name: "before" });
+    const deleting = t.hold("delete");
+    const deleted = t.alice("DELETE", `/v1/environments/${env.envId}`);
+    await deleting.arrived;
+    const renamed = await t.alice<{ error?: { code: string; retryable: boolean } }>("PATCH", `/v1/environments/${env.envId}`, { name: "after" });
+    expect([renamed.status, renamed.body.error?.code, renamed.body.error?.retryable]).toEqual([409, "conflict", true]);
+    deleting.release();
+    expect((await deleted).status).toBe(200);
+    // Deleted under the name it had; a rename now finds nothing to rename.
+    expect((await t.broker.store.getEnv(env.envId))!.name).toBe("before");
+    expect((await t.alice("PATCH", `/v1/environments/${env.envId}`, { name: "after" })).status).toBe(404);
+  });
+
   it("never marks an environment deleted from a look that started before an archive deleted it on purpose (E1)", async () => {
     const t = await setup();
     const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
@@ -236,10 +289,28 @@ describe("the lifecycle lease", () => {
 
     // Directly: a look from a state the row has left does not apply, nor one while someone else holds the lease.
     const at = new Date(t.now()).toISOString();
-    expect(await store.observeState(env.envId, "failed", "paused", at, at)).toBe(false);
+    const current = (await store.getEnv(env.envId))!;
+    expect(await store.observeState(env.envId, { ...current, state: "failed" }, "paused", at, at)).toBe(false);
     await store.acquireLease(env.envId, "someone", LEASE_MS, at);
-    expect(await store.observeState(env.envId, restarted, "paused", at, at)).toBe(false);
+    expect(await store.observeState(env.envId, current, "paused", at, at)).toBe(false);
     expect((await store.getEnv(env.envId))!.state).toBe(restarted);
+  });
+
+  it("writes nothing a look saw before a pause and a resume brought the environment back to the same state (ABA)", async () => {
+    const t = await setup();
+    const env = await t.create();
+    const store = t.broker.store;
+    const before = (await store.getEnv(env.envId))!;
+    // A pause and a resume happen while the look is out: the state is what the look read again, the generation is not.
+    await store.setState(env.envId, "paused");
+    await store.setState(env.envId, before.state);
+    const after = (await store.getEnv(env.envId))!;
+    expect([after.state, after.generation > before.generation]).toEqual([before.state, true]);
+    const at = new Date(t.now()).toISOString();
+    expect(await store.observeState(env.envId, before, "failed", at, at)).toBe(false);
+    expect((await store.getEnv(env.envId))!.state).toBe(before.state);
+    // The same look from the current generation applies.
+    expect(await store.observeState(env.envId, after, "failed", at, at)).toBe(true);
   });
 
   it("stops a holder that lost its lease: its late writes do not apply, and it answers a retryable conflict (E2)", async () => {
@@ -264,6 +335,19 @@ describe("the lifecycle lease", () => {
     expect([row.desiredState, row.pause?.level]).toEqual(["paused", "stop"]);
     expect(await store.leaseHolder(env.envId)).toBe("next-holder");
     store.renewLease = renew;
+  });
+});
+
+describe("assertLeaseHeld", () => {
+  it("stops a call for the environment whose lease was lost, and only that one", async () => {
+    const lease = { envId: "env-a", token: "t", lost: true };
+    await holding(lease, async () => {
+      expect(() => assertLeaseHeld("env-a")).toThrow(/lost its lease/);
+      // Another environment's call, or one for no environment, is not this lease's to stop.
+      expect(() => assertLeaseHeld("env-b")).not.toThrow();
+      expect(() => assertLeaseHeld(undefined)).not.toThrow();
+    });
+    expect(() => assertLeaseHeld("env-a")).not.toThrow();
   });
 });
 

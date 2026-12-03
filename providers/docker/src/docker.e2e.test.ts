@@ -39,7 +39,7 @@ setDefaultTimeout(180_000);
 
 describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
   afterAll(() => {
-    for (const id of docker("ps", "-aq", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) docker("rm", "-f", id);
+    for (const id of docker("ps", "-aq", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) docker("rm", "-fv", id);
     for (const v of docker("volume", "ls", "-q", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) docker("volume", "rm", "-f", v);
     for (const i of docker("images", "-q", `${prefix}*`).split("\n").filter(Boolean)) spawnSync("docker", ["rmi", "-f", i]);
   });

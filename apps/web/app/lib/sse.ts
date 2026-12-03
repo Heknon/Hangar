@@ -1,6 +1,5 @@
 import { Environment } from "@hangar/protocol";
 import { ApiError, errorFromResponse, type Fetch } from "./api.ts";
-import { loadSession } from "./session.ts";
 
 export interface SseMessage {
   event: string;
@@ -81,14 +80,16 @@ export interface StreamOptions {
   onMessage: (message: SseMessage) => void;
   onOpen?: () => void;
   fetch?: Fetch;
+  /** A bearer token instead of the console's session cookie (tests). */
   token?: string | undefined;
 }
 
 /** Read one SSE response to its end. Resolves when the server closes the stream. */
 export async function readSse(url: string, options: StreamOptions): Promise<void> {
   const fetchImpl = options.fetch ?? fetch;
-  const token = options.token ?? loadSession()?.token;
+  const token = options.token;
   const response = await fetchImpl(url, {
+    credentials: "same-origin",
     headers: { accept: "text/event-stream", ...(token ? { authorization: `Bearer ${token}` } : {}) },
     signal: options.signal,
     cache: "no-store",

@@ -100,12 +100,14 @@ export function openControl(options: {
   headers?: Record<string, string>;
   /** Another WebSocket class with the same API (the `ws` package's, which can pause reading). */
   WebSocket?: typeof WebSocket;
+  /** More options for that class's constructor (the `ws` package's `lookup`, to dial an address checked beforehand). */
+  socketOptions?: Record<string, unknown>;
 }): ControlConnection {
   const { handlers } = options;
   const url = options.url.replace(/^http/, "ws");
   const headers = { ...options.headers, ...(options.token ? { "x-hangar-token": options.token } : {}) };
   const Impl = options.WebSocket ?? WebSocket;
-  const socket = new Impl(url, { headers } as unknown as string[]);
+  const socket = new Impl(url, { ...options.socketOptions, headers } as unknown as string[]);
   socket.binaryType = "arraybuffer";
   let finished = false;
   let resolveClosed: () => void = () => {};

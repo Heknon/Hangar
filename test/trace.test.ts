@@ -78,6 +78,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
         instanceName: "trace",
         publicUrl: brokerUrl,
         gatewayUrl: "ws://127.0.0.1:1",
+        allowSharedHost: true,
         listen: { host: "127.0.0.1", port },
         dataDir: join(dir, "data"),
         database: { url: databaseUrl },
@@ -106,10 +107,10 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     for (const child of processes) child.kill("SIGTERM");
     const list = (...args: string[]) => spawnSync("docker", [...args, "--filter", `name=${PREFIX}`], { encoding: "utf8" }).stdout.trim().split("\n").filter(Boolean);
     const containers = list("ps", "-aq");
-    if (containers.length) spawnSync("docker", ["rm", "-f", ...containers]);
+    if (containers.length) spawnSync("docker", ["rm", "-fv", ...containers]);
     const volumes = list("volume", "ls", "-q");
     if (volumes.length) spawnSync("docker", ["volume", "rm", "-f", ...volumes]);
-    spawnSync("docker", ["rm", "-f", POSTGRES]);
+    spawnSync("docker", ["rm", "-fv", POSTGRES]);
     await collector?.close();
     if (dir) rmSync(dir, { recursive: true, force: true });
   });

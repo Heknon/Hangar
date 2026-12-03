@@ -75,6 +75,23 @@ export function currentContext(): TelemetryContext {
   return Object.fromEntries(IDS.filter((key) => store[key] !== undefined).map((key) => [key, store[key]])) as TelemetryContext;
 }
 
+/** A passed secret longer than this (none is: a key, a token, a password) is matched in parts. */
+export const MAX_PASSED_SECRET_LENGTH = 64 * 1024;
+const SECRET_PART = 512;
+
+/**
+ * A secret as the values to match: itself, or past MAX_PASSED_SECRET_LENGTH (a request's body, say, before it is
+ * refused) the SECRET_PART-long parts of its first MAX_PASSED_SECRET_LENGTH characters, so no value can grow the
+ * matcher past what a regular expression holds. Any 1 KiB of those characters holds a whole part, and is redacted;
+ * past them, nothing is (no secret is that long).
+ */
+function secretParts(value: string): string[] {
+  if (value.length <= MAX_PASSED_SECRET_LENGTH) return [value];
+  const parts: string[] = [];
+  for (let at = 0; at < MAX_PASSED_SECRET_LENGTH; at += SECRET_PART) parts.push(value.slice(at, at + SECRET_PART));
+  return parts;
+}
+
 /**
  * Secrets that belong to the current call: redacted from everything it writes, error responses included,
  * and never kept past it. Values shorter than four characters are ignored. Without a context, nothing is kept.
@@ -83,7 +100,7 @@ export function addSecrets(values: Iterable<string | undefined>): void {
   const store = storage.getStore();
   if (!store) return;
   store.secrets ??= new Set();
-  for (const value of values) if (value) store.secrets.add(value);
+  for (const value of values) if (value) for (const part of secretParts(value)) store.secrets.add(part);
   store.matcher = secretMatcher(store.secrets, MIN_PASSED_SECRET_LENGTH);
 }
 

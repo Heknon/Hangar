@@ -107,8 +107,39 @@ export const Policy = z.strictObject({
   instructions: z.string().optional(),
   /** PEM (or a path in policy.yaml) of a corporate CA environments trust, e.g. for a TLS-intercepting proxy. */
   ca: z.string().optional(),
+  /** Previews (next.md section 4): whether share links may be made, and the longest one may last (default 1h). */
+  ports: z
+    .strictObject({ links: z.boolean().default(true), linkMaxTtl: Duration.default("24h") })
+    .default({ links: true, linkMaxTtl: "24h" }),
   runtime: z
     .strictObject({ isolation: z.enum(["standard", "sandboxed"]).default("standard") })
     .default({ isolation: "standard" }),
+  /** Who environments may be shared with, and at what role (next.md section 17). */
+  sharing: z
+    .strictObject({
+      enabled: z.boolean().default(true),
+      /** The highest role a share may give. */
+      maxRole: z.enum(["viewer", "user", "admin"]).default("admin"),
+      /** Only with people (and orgs) the owner shares an org with. Cloud mode always requires it. */
+      sameOrg: z.boolean().default(false),
+    })
+    .default({ enabled: true, maxRole: "admin", sameOrg: false }),
+  /** API tokens: the longest expiry one may have (all of them expire). */
+  tokens: z.strictObject({ maxExpiry: Duration.default("90d") }).default({ maxExpiry: "90d" }),
+  /**
+   * Retention people choose for what they own (next.md section 17), within a floor and a ceiling in days.
+   * Unset bounds leave the choice free; `default` applies to owners who chose nothing.
+   */
+  retention: z
+    .strictObject({
+      deletedDays: z.strictObject({ min: z.number().int().positive().optional(), max: z.number().int().positive().optional(), default: z.number().int().positive().default(30) }).default({ default: 30 }),
+      costLedgerDays: z.strictObject({ min: z.number().int().positive().optional(), max: z.number().int().positive().optional(), default: z.number().int().positive().default(400) }).default({ default: 400 }),
+      auditDays: z.strictObject({ min: z.number().int().positive().optional(), max: z.number().int().positive().optional(), default: z.number().int().positive().default(400) }).default({ default: 400 }),
+    })
+    .default({ deletedDays: { default: 30 }, costLedgerDays: { default: 400 }, auditDays: { default: 400 } }),
+  /** What leaving an org does to the environments the person made in it: paused at once, then archived, then deleted. */
+  orgs: z
+    .strictObject({ offboarding: z.strictObject({ archiveAfter: Duration.default("7d"), deleteAfter: Duration.default("30d") }).default({ archiveAfter: "7d", deleteAfter: "30d" }) })
+    .default({ offboarding: { archiveAfter: "7d", deleteAfter: "30d" } }),
 });
 export type Policy = z.infer<typeof Policy>;

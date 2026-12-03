@@ -283,7 +283,193 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 17: the version a rename is pushed into the running environment with: kept in the row so it only grows,
   // whatever any broker's clock says.
   [`alter table environments add column rename_version bigint not null default 0`],
-  // 18 (phase 3): named snapshots, kept until deleted and never pruned; disk snapshots the provider holds
+  // 18: an environment's exposed ports (next.md section 4), each previewed through the gateway at p<port>.
+  [
+    `create table env_ports (
+      env_id text not null references environments (env_id) on delete cascade,
+      port integer not null check (port between 1 and 65535),
+      protocol text not null default 'http' check (protocol in ('http')),
+      visibility text not null check (visibility in ('private', 'link')),
+      source text not null check (source in ('forwardPorts', 'user')),
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      primary key (env_id, port)
+    )`,
+    // Environments from before ports get their forwardPorts exposed privately, as create does now (what create
+    // would skip is skipped: another host's port, control's 7022, anything that is not a port number).
+    `insert into env_ports (env_id, port, protocol, visibility, source, created_by)
+     select distinct e.env_id, p.port, 'http', 'private', 'forwardPorts', e.owner
+     from environments e
+     cross join lateral (
+       select regexp_replace(f #>> '{}', '^(localhost|127[.]0[.]0[.]1):', '')::integer as port
+       from jsonb_array_elements(case when jsonb_typeof(e.spec -> 'forwardPorts') = 'array' then e.spec -> 'forwardPorts' else '[]'::jsonb end) f
+       where jsonb_typeof(f) in ('number', 'string') and (f #>> '{}') ~ '^((localhost|127[.]0[.]0[.]1):)?[0-9]{1,5}$'
+     ) p
+     where e.state <> 'deleted' and p.port between 1 and 65535 and p.port <> 7022
+     on conflict do nothing`,
+  ],
+  // 19: share links to a port's preview; only the secret's hash is kept, and a revoked link stays until it expires.
+  [
+    `create table env_port_links (
+      id text primary key,
+      env_id text not null,
+      port integer not null,
+      secret_hash text not null unique,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      expires_at timestamptz not null,
+      revoked_at timestamptz,
+      foreign key (env_id, port) references env_ports (env_id, port) on delete cascade
+    )`,
+    `create index env_port_links_env on env_port_links (env_id, port)`,
+  ],
+  // 20: a generation every lifecycle change bumps, so a look at the provider that started before a change writes
+  // nothing after it, even when the state has come back to what the look read (paused, then running again).
+  [
+    `alter table environments add column generation bigint not null default 0`,
+    `create function environments_bump_generation() returns trigger language plpgsql as $$
+     begin
+       if new.state is distinct from old.state or new.desired_state is distinct from old.desired_state
+          or new.pause is distinct from old.pause or new.restore_from is distinct from old.restore_from then
+         new.generation := old.generation + 1;
+       end if;
+       return new;
+     end $$`,
+    `create trigger environments_generation before update on environments for each row execute function environments_bump_generation()`,
+  ],
+  // 21: background jobs: who runs each one now, and when it last ran, so every broker and every external tick
+  // runs it at most once per interval.
+  [
+    `create table jobs (
+      name text primary key,
+      holder text,
+      held_until timestamptz,
+      last_started_at timestamptz,
+      last_finished_at timestamptz,
+      cursor text
+    )`,
+  ],
+  // 22: failed sign-ins, so every replica counts the same (they were in each broker's memory). Keys are hashes.
+  [`create table login_failures (key_hash text primary key, count integer not null, since timestamptz not null)`],
+  // 23: sign-in providers. Each person's identity at a provider (its id and their subject there) maps to one
+  // Hangar user; local accounts' password hashes; one-time invite links; OIDC sign-ins in progress.
+  [
+    `alter table users drop constraint users_source_check`,
+    `alter table users add constraint users_source_check check (source in ('ldap', 'oidc', 'static', 'password'))`,
+    `create index users_email on users (lower(email)) where email is not null`,
+    `create table identities (
+      provider_id text not null,
+      subject text not null,
+      user_id text not null references users (id) on delete cascade,
+      created_at timestamptz not null default now(),
+      last_login_at timestamptz,
+      primary key (provider_id, subject)
+    )`,
+    `create index identities_user on identities (user_id)`,
+    `create table passwords (user_id text primary key references users (id) on delete cascade, hash text not null, updated_at timestamptz not null default now())`,
+    `create table invites (
+      token_hash text primary key,
+      user_id text not null,
+      name text,
+      email text,
+      admin boolean not null default false,
+      created_by text not null,
+      expires_at timestamptz not null
+    )`,
+    `create table oidc_flows (
+      state_hash text primary key,
+      provider_id text not null,
+      nonce text not null,
+      verifier text not null,
+      browser_hash text not null,
+      return_to text not null,
+      remember boolean not null default false,
+      expires_at timestamptz not null
+    )`,
+  ],
+  // 24: shares with roles (next.md section 17), with a user or an org, in place of the share-with label, which
+  // gave everyone it named full access. Those become `user` shares, what they could do short of deleting.
+  [
+    `create table shares (
+      env_id text not null,
+      kind text not null check (kind in ('user', 'org')),
+      subject text not null,
+      role text not null check (role in ('viewer', 'user', 'admin')),
+      granted_by text not null,
+      created_at timestamptz not null default now(),
+      primary key (env_id, kind, subject)
+    )`,
+    `create index shares_subject on shares (kind, subject)`,
+    `insert into shares (env_id, kind, subject, role, granted_by)
+       select env_id, 'user', unnest(share_with), 'user', owner from environments where share_with <> '{}' on conflict do nothing`,
+    `drop index environments_share_with`,
+    `alter table environments drop column share_with`,
+  ],
+  // 25: what an API token may do (scopes) and touch (limits). Tokens made before scopes could do everything.
+  [`alter table api_tokens add column scopes jsonb not null default '["admin"]'::jsonb, add column limits jsonb`],
+  // 26: orgs (optional, next.md section 17). An org's environments are owned by `org:<slug>`; who made each is
+  // kept, because when they leave the org what they made is paused, then archived, then deleted (offboarding).
+  [
+    `create table orgs (id text primary key, slug text not null unique, name text not null, created_by text not null, created_at timestamptz not null default now())`,
+    `create table org_members (
+      org_id text not null references orgs (id) on delete cascade,
+      user_id text not null,
+      role text not null check (role in ('owner', 'admin', 'member')),
+      joined_at timestamptz not null default now(),
+      primary key (org_id, user_id)
+    )`,
+    `create index org_members_user on org_members (user_id)`,
+    `alter table environments add column created_by text`,
+    `update environments set created_by = owner`,
+    `alter table environments alter column created_by set not null`,
+    `alter table environments add column offboarding jsonb`,
+    `create index environments_offboarding on environments ((offboarding->>'next')) where offboarding is not null and state <> 'deleted'`,
+  ],
+  // 27: retention each owner chooses (next.md section 17), and the audit trail kept in Postgres (the `postgres`
+  // audit sink) so it can follow it: each entry belongs to the owner of what it is about.
+  [
+    `create table retention (owner text primary key, settings jsonb not null, updated_by text not null, updated_at timestamptz not null default now())`,
+    `create table audit_entries (id bigserial primary key, ts timestamptz not null, owner text not null, env_id text, entry jsonb not null)`,
+    `create index audit_entries_owner on audit_entries (owner, ts)`,
+    `create index audit_entries_ts on audit_entries (ts)`,
+  ],
+  // 28: gateways people run themselves, registered to a user or an org; providers name one in their settings.
+  [
+    `create table gateways (
+      id text primary key,
+      owner text not null,
+      url text not null,
+      host_suffix text,
+      token_hash text not null unique,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      checked_at timestamptz,
+      verified_at timestamptz,
+      last_error text
+    )`,
+    `create index gateways_owner on gateways (owner)`,
+  ],
+  // 29: whether a user's email was verified, by its identity provider or by the operator (an invite, the
+  // directory). Only a verified one links a new sign-in by email. OIDC emails from before are not known to be.
+  [
+    `alter table users add column email_verified boolean not null default false`,
+    `update users set email_verified = true where email is not null and source in ('ldap', 'password', 'static')`,
+  ],
+  // 30: whether an invite that resets an existing account's password keeps its API tokens (by default it does not).
+  [`alter table invites add column keep_tokens boolean not null default false`],
+  // 31: a deleted org stays as a tombstone (its slug taken, its members gone) while anything is kept under
+  // org:<slug> (deleted environments, snapshots, audit entries), so nobody else becomes their owner.
+  [`alter table orgs add column deleted_at timestamptz`],
+  // 32: who lost access to which environment, and when, for gateways to cut their tunnels and refuse the tokens
+  // they hold: `connect` (its runtimes) or `all` (its previews too). Kept a day; gateways ask for the last minutes.
+  [
+    `create table revocations (id bigserial primary key, env_id text not null, user_id text not null, scope text not null, at timestamptz not null default now())`,
+    `create index revocations_at on revocations (at)`,
+  ],
+  // 33: whether an invite was made for an account that already existed (a reset of it, by an admin's choice), so
+  // one made for a new account never hands over one that an identity has come to hold since.
+  [`alter table invites add column reset boolean not null default false`],
+  // 34 (phase 3): named snapshots, kept until deleted and never pruned; disk snapshots the provider holds
   // (`handle`, no archive), `pending` while the provider takes one and `failed` (why) if it could not; the store
   // each snapshot is in; and what each provider's probe found per scope.
   [
@@ -304,10 +490,10 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       primary key (provider_scope, provider_owner, provider, request_scope)
     )`,
   ],
-  // (phase 3) the snapshot an environment's restore step was served: a light fork's starting copy goes only once
+  // 35 (phase 3): the snapshot an environment's restore step was served: a light fork's starting copy goes only once
   // the fork has restored it.
   [`alter table environments add column restored_from text`],
-  // (phase 3) when a failed disk snapshot was last asked about again, so failed ones are asked at most hourly,
+  // 36 (phase 3): when a failed disk snapshot was last asked about again, so failed ones are asked at most hourly,
   // in their own batch, never in the way of the ones still being taken.
   [
     `alter table snapshots add column checked_at timestamptz`,

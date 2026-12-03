@@ -30,6 +30,8 @@ describe("redactSecrets", () => {
     const text = Object.values(shaped).map((value) => `value ${value} end`).join("\n");
     expect(findLeaks(redactSecrets(`Authorization: Bearer ${bearer}\n${text}`), { bearer, ...shaped })).toEqual([]);
     expect(redactSecrets(`token ${LEAK_SECRETS.environmentToken}`)).toBe("token hgv_[redacted]");
+    expect(redactSecrets(`https://env-a--p3000.envs.test/?hangar_link=${LEAK_SECRETS.previewLink}`)).toBe("https://env-a--p3000.envs.test/?hangar_link=[redacted]");
+    expect(redactSecrets(`link ${LEAK_SECRETS.previewLink}`)).toBe("link hgl_[redacted]");
   });
 
   it("keeps the scheme of an authorization header and the user of a URL", () => {
@@ -91,6 +93,23 @@ describe("redactSecrets", () => {
     });
     expect(redactSecrets(`saw ${secret}`)).toBe(`saw ${secret}`);
     await withContext({}, async () => expect(redactSecrets(secret)).toBe(secret));
+  });
+
+  it("takes a call's secret of any size, matching a huge one in parts (round 3, D1)", async () => {
+    // A 16 MiB value (a sign-in's password, before the schema refuses it) made a matcher too large to compile.
+    const huge = Array.from({ length: 16 * 1024 * 1024 / 16 }, (_, i) => i.toString(16).padStart(16, "q")).join("");
+    await withContext({}, async () => {
+      addSecrets([huge]);
+      const out = redactSecrets(`saw ${huge.slice(100, 3100)}`);
+      expect(out).not.toContain(huge.slice(1000, 1100));
+      expect(out).toContain("[redacted]");
+    });
+    // An ordinary one is matched whole, as before.
+    const key = "k".repeat(3000);
+    await withContext({}, async () => {
+      addSecrets([key]);
+      expect(redactSecrets(`saw ${key}`)).toBe("saw [redacted]");
+    });
   });
 
   it("stays fast on adversarial input: telemetry text is cut first, other text is linear", () => {

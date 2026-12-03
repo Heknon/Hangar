@@ -13,7 +13,7 @@ import { silentLogger } from "@hangar/telemetry";
 import { assertionVerifier, startControl, type ControlServer } from "../../../../packages/bundle/src/control/server.ts";
 import { GatewayFileConfig } from "../config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
-import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, shareEnv } from "../testkit.ts";
 import type { Db } from "./db.ts";
 
 /**
@@ -283,7 +283,8 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
 
 describe("ssh addresses from a user's own provider", () => {
   it("are handed to its owner only when they need a local command or a jump host; a sharee gets the tunnel and a note", async () => {
-    const { envId } = await broker.broker.create(alice, { runtimes: ["echo"], labels: { "hangar.dev/share-with": "bob" } });
+    const { envId } = await broker.broker.create(alice, { runtimes: ["echo"] });
+    await shareEnv(broker.broker.store, envId, ["bob"]);
     // As if alice's own provider ran it: a user-scoped provider, owned by alice, whose ssh address runs a command.
     await db.query("update environments set provider_scope = 'user', provider_owner = 'alice' where env_id = $1", [envId]);
     const marker = join(dir, "provider-ran-this");

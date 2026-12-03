@@ -11,7 +11,10 @@ import {
   HelloRequest,
   ListEnvironmentsQuery,
   PauseRequest,
+  PREVIEW_CONTROL_SCOPE,
   PROTOCOL,
+  previewPort,
+  RedeemPreviewLinkRequest,
   RenameEnvironmentRequest,
   RestoreSnapshotRequest,
   SaveSnapshotRequest,
@@ -26,6 +29,9 @@ import {
   type ProbeResult,
   type ProbeScope,
   type Snapshot,
+  type ExposedPort,
+  type PreviewLink,
+  type RedeemPreviewLinkResponse,
   type EnvironmentCredentials,
   type EnvironmentForgeToken,
   type HangarAccess,
@@ -50,7 +56,7 @@ import {
   type SpecPreviewResponse,
   type State,
   type Status,
-  type WellKnown,
+  type WellKnown, ShareRequest, type AccessRole, type Share, type ShareList, type ShareRole
 } from "@hangar/protocol";
 import {
   checkPolicy,
@@ -94,27 +100,43 @@ import { Images, Templates } from "./catalog.ts";
 import { EnvRateLimiter, Forges } from "./forges.ts";
 import { postgresDb, tracedDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
-import { ldapBackend, type PasswordBackend } from "./ldap.ts";
+import type { PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
 import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { failedProbe, forkCapability, PROBE_MAX_AGE_MS, ProbeStore, probes, scopeKey, usableMethods, withoutSecrets, type ProbeKey } from "./probes.ts";
-import { ACTIVE_STATES, NamedQuotaFull, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRecord, type RecoveryRecord, type SnapshotRow } from "./store.ts";
+import { ACTIVE_STATES, NamedQuotaFull, settled, Store, type EnvRow, type Offboarding, type PauseRecord, type RecoveryRecord, type Revocation, type ShareRow, type SnapshotRow } from "./store.ts";
+import { allows, highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
+import { forRole } from "./viewer-spec.ts";
+import { requireScope, withinLimits } from "./scopes.ts";
+import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
+import { Retention } from "./retention.ts";
+import { GATEWAY_UNREACHABLE, Gateways } from "./gateways.ts";
+import { OutboundRefused, pinnedLookup, resolveAllowed } from "./outbound.ts";
+import type { GatewayRow } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { newSnapshotId, SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
+import { checkForwardPorts, notExposed, Ports } from "./ports.ts";
 import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
+import { Jobs } from "./jobs.ts";
 
-export { SHARE_LABEL };
 /** What a light fork brings over, and what it does not: said with every light fork. */
 const LIGHT_FORK_NOTE = "A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.";
 const probeKey = (row: Pick<EnvRow, "providerScope" | "providerOwner" | "provider">): ProbeKey => ({ providerScope: row.providerScope, providerOwner: row.providerOwner, provider: row.provider });
 const formatBytes = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`);
 const TOKEN_TTL_MS = 15 * 60_000;
+/** Revocations per answer of GET /v1/internal/revocations. */
+const REVOCATION_PAGE = 1000;
+
+/** Where the broker dials an environment's control runtime: `pinned` for a registered gateway, the address checked. */
+export type ControlAccess = { url: string; token: string; pinned?: { address: string; family: 4 | 6 } };
+/** A share link's visitors get a token this short-lived, so a revoked link stops working soon after (the gateway asks again). */
+const LINK_TOKEN_TTL_MS = 5 * 60_000;
 /** Asking the environments a list left out: how long a list waits for all of them, how many at once, and how long a failed one is not asked again. */
 const GONE_TIMEOUT_MS = 3000;
 const GONE_CONCURRENCY = 16;
@@ -138,6 +160,16 @@ const noControl = (ref: string) =>
     `${ref} has no control runtime, which hangar shell, run and ssh need: it was created before Hangar had one, or with an older bundle. To add one, recreate it: hangar pause ${ref} --level archive, then hangar resume ${ref} (it keeps its snapshot's files), or create a new environment`,
   );
 
+
+/**
+ * The spec a provider is given: forwardPorts is Hangar's (previews through the gateway, the same on every
+ * provider), so no provider publishes those ports on a host of its own.
+ */
+function forProvider<S extends object>(spec: S): S {
+  if (!("forwardPorts" in spec)) return spec;
+  const { forwardPorts: _forwardPorts, ...rest } = spec as S & { forwardPorts?: unknown };
+  return rest as S;
+}
 
 export const withControl = (runtimes: RuntimeRequest[]): RuntimeRequest[] =>
   runtimes.some((runtime) => runtime.name === CONTROL_RUNTIME) ? runtimes : [{ name: CONTROL_RUNTIME }, ...runtimes];
@@ -165,6 +197,8 @@ const ENV_TOKEN_FETCHES_PER_MINUTE = 30;
 
 export interface BrokerOptions {
   config: BrokerConfig;
+  /** Set by createBroker: the deployment's telemetry key, which the operator's own gateways may ask for. */
+  telemetryKey?: Buffer;
   /** Defaults to a pool on `config.database.url`. */
   db?: Db;
   /** Shared provider clients by name; defaults to clients built from `config.providers`. */
@@ -178,9 +212,11 @@ export interface BrokerOptions {
   now?: () => number;
   /** The lifecycle lease's length (tests make it short). */
   leaseMs?: number;
+  /** How long a user's change waits for the lifecycle lease before it is a retryable conflict (default 3 s). */
+  leaseWaitMs?: number;
   /** For `env:` secrets and the LDAP service password. */
   env?: NodeJS.ProcessEnv;
-  /** Defaults to LDAP when `auth.ldap` is configured. */
+  /** Replaces the LDAP provider's directory (tests). */
   passwordBackend?: PasswordBackend;
   failureFloorMs?: number;
   /** Builds API clients for user-defined clusters. */
@@ -226,7 +262,8 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
   const encryptionKey = loadEncryptionKey(config.encryptionKey, config.dataDir);
   const box = secretBox(encryptionKey);
-  setTelemetryKey(config.telemetry.hashKey ?? deriveTelemetryKey(encryptionKey));
+  const telemetryKey = config.telemetry.hashKey ? Buffer.from(config.telemetry.hashKey, "utf8") : deriveTelemetryKey(encryptionKey);
+  setTelemetryKey(telemetryKey);
   const env = options.env ?? process.env;
   registerConfiguredSecrets(config, env);
   metricsToken(config.telemetry.metrics.tokenEnv, env);
@@ -237,7 +274,9 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   }
   try {
     const store = await Store.open(tracedDb(db), box);
-    return new Broker(options, store, await loadSigner(store, config.publicUrl));
+    const broker = new Broker({ ...options, telemetryKey }, store, await loadSigner(store, config.publicUrl));
+    await broker.accounts.init();
+    return broker;
   } catch (error) {
     await db.close().catch(() => undefined);
     throw error;
@@ -255,12 +294,15 @@ function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv)
   registerSecret(config.gatewaySecret);
   registerSecret(config.encryptionKey);
   registerSecret(config.telemetry.hashKey);
-  registerSecret(config.auth.ldap?.bindPassword);
-  registerSecret(fromEnv(config.auth.ldap?.bindPasswordEnv));
+  for (const provider of config.auth.providers) {
+    if (provider.kind === "ldap") registerSecret(provider.bindPassword ?? fromEnv(provider.bindPasswordEnv));
+    if (provider.kind === "oidc") registerSecret(provider.clientSecret ?? fromEnv(provider.clientSecretEnv));
+  }
   for (const forge of config.forges) registerSecret(forge.oauth?.clientSecret ?? fromEnv(forge.oauth?.clientSecretEnv));
   const store = config.snapshots.store;
   if (store.kind === "s3") for (const name of [store.secretAccessKeyEnv, store.sessionTokenEnv]) registerSecret(fromEnv(name));
   registerSecret(fromEnv(config.telemetry.metrics.tokenEnv));
+  registerSecret(fromEnv(config.background.cronSecretEnv));
   for (const sink of config.audit.sinks) if (sink.kind === "http") registerSecret(fromEnv(sink.tokenEnv));
   if (config.database.url && URL.canParse(config.database.url)) registerSecret(decodeURIComponent(new URL(config.database.url).password) || undefined);
 }
@@ -325,6 +367,12 @@ const LEASE_MS = 2 * 60_000;
  * this is a dead holder's, and its lease is lost (`#withLease`).
  */
 const LEASE_DEADLINE_MS = 40 * 60_000;
+/**
+ * How long a user's change waits for the lifecycle lease: recovery and the reaper take it for a look at every
+ * environment (a provider's status), which a pause, resume or delete should wait out rather than be refused
+ * for. A change that holds it longer (another pause, resume or archive) is still a retryable conflict.
+ */
+const LEASE_WAIT_MS = 3000;
 /** How long an archive keeps trying a delete its provider keeps failing before it keeps the disk instead. */
 const ARCHIVE_DELETE_GIVE_UP_MS = 15 * 60_000;
 
@@ -342,6 +390,7 @@ export class Broker {
   readonly snapshots: Snapshots;
   readonly zones: Zones;
   readonly artifactory: Artifactory;
+  readonly ports: Ports;
   /** The runtimes environments may ask for: the config's, else the bundle manifest's, else DEFAULT_RUNTIMES. */
   readonly runtimes: RuntimeInfo[];
   readonly #repoReader: RepoReader;
@@ -353,6 +402,7 @@ export class Broker {
   /** The lease's clock: the database's, unless a test drives the broker's clock (`now`). */
   readonly #leaseAt: (() => string) | undefined;
   readonly #leaseMs: number;
+  readonly #leaseWaitMs: number;
   readonly #env: NodeJS.ProcessEnv;
   readonly logger: Logger;
   /** Environments a list left out whose status then failed, and until when not to ask again. */
@@ -360,6 +410,13 @@ export class Broker {
   /** The status call under way for each left-out environment, shared by every list that asks meanwhile. */
   readonly #goneInFlight = new Map<string, Promise<GoneCheck>>();
   readonly metrics: BrokerMetrics;
+  /** Background work, run by timers or external ticks, at most once per interval across brokers. */
+  readonly jobs: Jobs;
+  readonly orgs: Orgs;
+  readonly retention: Retention;
+  readonly gateways: Gateways;
+  /** The deployment's telemetry key, for GET /v1/internal/telemetry-key (the operator's standalone gateways). */
+  readonly telemetryKey: Buffer | undefined;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
   #readiness: { at: number; answer: Promise<Readiness> } | undefined;
   /** Whether the snapshot store's readiness probe is written; a write in flight; when one was last tried. */
@@ -381,8 +438,9 @@ export class Broker {
     const driven = options.now;
     this.#leaseAt = driven ? () => new Date(driven()).toISOString() : undefined;
     this.#leaseMs = options.leaseMs ?? LEASE_MS;
+    this.#leaseWaitMs = options.leaseWaitMs ?? LEASE_WAIT_MS;
     this.#env = options.env ?? process.env;
-    const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, onDrop: () => this.metrics.auditDropped.add(1), ...(options.fetch ? { fetch: options.fetch } : {}) });
+    const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, store, onDrop: () => this.metrics.auditDropped.add(1), ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#audit = sinks.log;
     this.#closeAudit = sinks.close;
     this.metrics = brokerMetrics({ env: this.#env, db: store.db });
@@ -390,7 +448,9 @@ export class Broker {
     const common = { store, config, audited: this.#audited, now: this.#now };
     this.accounts = new Accounts({
       ...common,
-      passwordBackend: options.passwordBackend ?? (config.auth.ldap ? ldapBackend(config.auth.ldap, this.#env) : undefined),
+      passwordBackend: options.passwordBackend,
+      env: this.#env,
+      policy: () => this.policy,
       ...(options.failureFloorMs === undefined ? {} : { failureFloorMs: options.failureFloorMs }),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
@@ -399,6 +459,7 @@ export class Broker {
       ...common,
       onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }),
       shared: options.providers ?? providerClients(config.providers),
+      attachGateway: (user, id) => this.gateways.attachable(user, id),
       ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}),
       probes: {
         list: (key) => this.probes.list(key),
@@ -408,6 +469,10 @@ export class Broker {
     });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
+    this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), onJoin: (slug, member) => this.#onboard(slug, member), onChange: (slug, users) => this.#orgChanging(slug, users), reserved: (id) => this.accounts.reserved(id) });
+    this.telemetryKey = options.telemetryKey;
+    this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, logger: this.logger, allowPrivate: config.gateways.allowPrivate });
+    this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
@@ -425,7 +490,9 @@ export class Broker {
           if (!(error instanceof HangarError && error.code === "not_found")) throw error;
         });
       },
+      deletedRule: () => this.retention.rule("deletedDays"),
     });
+    this.ports = new Ports({ db: store.db, policy: this.policy, now: this.#now, gatewayUrl: (envId, runtime) => this.#servedAt(envId, runtime), hostRouting: !!config.gatewayHostSuffix });
     this.zones = new Zones({
       store,
       policy: this.policy,
@@ -454,6 +521,24 @@ export class Broker {
       method === "upload" ? { "hangar.snapshot.reason": SNAPSHOT_REASONS.has(String(args[1])) ? String(args[1]) : "invalid", "hangar.snapshot.bytes": (args[2] as Buffer).length } : {},
     );
     traceMethods(this.forges, "forges", ["refreshDue"]);
+    const { background } = config;
+    if (background.mode === "external" && !this.cronSecret) {
+      throw new Error(`background.mode is external, so jobs run only when ticked, but ${background.cronSecretEnv} is not set (at least 16 characters): set it, or use in-process`);
+    }
+    this.jobs = new Jobs({ db: store.db, logger: this.logger, batch: background.batch, ...(this.#leaseAt ? { at: this.#leaseAt } : {}) });
+    this.jobs.register({ name: "reap", everyMs: background.reapSeconds * 1000, run: async (batch) => ({ counts: { acted: (await this.reap(batch)).length } }) });
+    this.jobs.register({
+      name: "recover",
+      everyMs: background.recoverSeconds * 1000,
+      run: async (batch, after) => {
+        const page: { after: string | undefined; limit: number; next?: string | undefined } = { after, limit: batch };
+        const restarted = await this.recover(page);
+        return { counts: { restarted: restarted.length }, next: page.next };
+      },
+    });
+    this.jobs.register({ name: "forge-refresh", everyMs: background.forgeRefreshSeconds * 1000, run: async () => void (await this.forges.refreshDue()) });
+    this.jobs.register({ name: "offboarding", everyMs: background.reapSeconds * 1000, run: async (batch) => ({ counts: await this.offboardingTick(batch) }) });
+    this.jobs.register({ name: "retention", everyMs: background.retentionSeconds * 1000, run: async () => ({ counts: await this.prune() }) });
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune"]);
 
     // Gauges that count rows are read from a cache refreshed in the background, so a scrape never waits on Postgres.
@@ -482,6 +567,15 @@ export class Broker {
   /** The bearer token for /metrics and /readyz details, when `telemetry.metrics.tokenEnv` names one. */
   get metricsToken(): string | undefined {
     return metricsToken(this.config.telemetry.metrics.tokenEnv, this.#env);
+  }
+
+  /**
+   * The bearer secret `POST /internal/tick/<job>` takes, from `background.cronSecretEnv`. Unset: the tick
+   * endpoint answers not found. External mode without one is refused at startup (nothing would ever run).
+   */
+  get cronSecret(): string | undefined {
+    const secret = this.#env[this.config.background.cronSecretEnv];
+    return secret && secret.length >= 16 ? secret : undefined;
   }
 
   get issuer(): string {
@@ -589,7 +683,7 @@ export class Broker {
 
   /** `auth.password` (beyond the contract's fields) tells clients that POST /v1/auth/login works. */
   wellKnown(): WellKnown & { auth: { password: boolean } } {
-    const { oidc } = this.config.auth;
+    const oidc = this.accounts.cliOidc;
     const password = this.accounts.passwordLogin;
     return {
       name: "hangar",
@@ -597,6 +691,7 @@ export class Broker {
       protocols: [PROTOCOL],
       apiBase: `${this.config.publicUrl.replace(/\/$/, "")}/v1`,
       auth: oidc ? { kind: "oidc", issuer: oidc.issuer, clientId: oidc.clientId, password } : { kind: "token", password },
+      mode: this.config.mode,
     };
   }
 
@@ -623,15 +718,19 @@ export class Broker {
   }
 
   async create(user: Principal, body: unknown): Promise<Environment> {
-    const request = parseOrThrow(CreateEnvironmentRequest, body, "request");
+    const request = this.#withinLimits(user, parseOrThrow(CreateEnvironmentRequest, body, "request"));
     const requestId = request.requestId ?? randomUUID();
-    const existing = await this.store.findByRequest(user.id, requestId);
+    // In an org: the caller must be one of its members; anyone else is told there is no such org.
+    const owner = request.org === undefined ? user.id : await this.#orgOwnerFor(user, request.org);
+    const existing = await this.store.findByRequest(owner, requestId);
     if (existing) return this.#view(existing);
 
     let specHashForAudit: string | null = null;
     return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
-      if (request.name !== undefined && (await this.store.nameTaken(user.id, request.name))) throw new HangarError("conflict", `you already have an environment named ${request.name}`, { path: "name" });
-      const name = request.name ?? (await this.#freeName(user.id));
+      if (request.name !== undefined && (await this.store.nameTaken(owner, request.name))) {
+        throw new HangarError("conflict", owner === user.id ? `you already have an environment named ${request.name}` : `${request.org} already has an environment named ${request.name}`, { path: "name" });
+      }
+      const name = request.name ?? (await this.#freeName(owner, user.limits?.name?.slice(0, -1)));
       const generatedName = request.name === undefined;
       const provider = await this.providers.resolve(user, request.provider);
       const { layers, spec, runtimes } = await this.#resolveRequest(user, request);
@@ -640,16 +739,17 @@ export class Broker {
       // What the provider cannot meet is refused here too, the same way for every provider, before it is asked.
       const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
       if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
+      // forwardPorts are Hangar's to meet (previews), so Hangar says what it cannot preview.
+      checkForwardPorts(spec.forwardPorts);
 
       let restoreFrom: string | undefined;
       if (request.restoreFrom !== undefined) {
         if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
-        const snapshot = await this.snapshots.get(request.restoreFrom);
-        if (!snapshot || !(user.admin || snapshot.owner === user.id)) throw new HangarError("not_found", `snapshot ${request.restoreFrom} not found`, { path: "restoreFrom" });
+        const snapshot = await this.#snapshotFor(user, request.restoreFrom, { path: "restoreFrom" });
         restoreFrom = snapshot.id;
       }
 
-      const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId, ...(restoreFrom ? { restoreFrom } : {}) });
+      const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId, owner, ...(restoreFrom ? { restoreFrom } : {}) });
       if (request.repo && request.useRepoConfig === false) await this.store.setUseRepoConfig(row.envId, false);
       await this.templates.countUse(layers);
       return { result: this.#toEnvironment(row, { state: row.state }, await this.#pauseLevels(row)), envId: row.envId };
@@ -694,6 +794,8 @@ export class Broker {
     let error: SpecCheckResponse["error"];
     try {
       spec = (await this.#resolveRequest(user, request)).spec;
+      // What create refuses for every provider, as create does.
+      checkForwardPorts(spec.forwardPorts);
     } catch (cause) {
       if (!(cause instanceof HangarError) || !["invalid_spec", "locked_field", "policy_denied", "forbidden", "unsupported_field", "not_found"].includes(cause.code)) throw cause;
       error = { code: cause.code, message: cause.message, ...(cause.path ? { path: cause.path } : {}) };
@@ -739,8 +841,14 @@ export class Broker {
       // An envId, or the caller's newest deleted environment of that name (or owner/name, their own).
       const slash = ref.indexOf("/");
       const [owner, wanted] = slash === -1 ? [user.id, ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
-      const found = (await this.store.getEnv(ref)) ?? (owner === user.id ? await this.store.deletedEnvByName(owner, wanted) : undefined);
-      if (!found) throw new HangarError("not_found", `no recently deleted environment ${ref}`);
+      const missing = () => new HangarError("not_found", `no recently deleted environment ${ref}`);
+      const candidate = (await this.store.getEnv(ref)) ?? (await this.store.deletedEnvByName(owner, wanted)) ?? (slash === -1 ? undefined : await this.store.deletedEnvByName(orgOwner(owner), wanted));
+      if (!candidate) throw missing();
+      // By the caller's role on it (owner: its owner, or an org's owners and admins and the member who made it)
+      // and within a token's limits, as every environment route is.
+      const found = await this.#access(user, candidate.envId, { includeDeleted: true, action: "restore" }).catch((error: unknown) => {
+        throw error instanceof HangarError && error.code === "not_found" ? missing() : error;
+      });
       return this.#leased(found.envId, async (row) => this.#recreateFrom(user, ref, row, (hash) => (specHashForAudit = hash)));
     }, { from: ref });
   }
@@ -748,8 +856,8 @@ export class Broker {
   /** A recreate, holding the deleted environment's lease (so two recreates of it never run at once). */
   async #recreateFrom(user: Principal, ref: string, row: EnvRow, audit: (hash: string) => void): Promise<{ result: Environment; envId: string }> {
     {
-      const since = this.#now() - this.config.retention.deletedDays * DAY_MS;
-      if (!row || row.state !== "deleted" || row.owner !== user.id || !row.deletedAt || Date.parse(row.deletedAt) < since) {
+      // Checked again under the lease: the row as it is now (the caller's role was checked on it by recreate).
+      if (!row || row.state !== "deleted" || !row.deletedAt || (await this.retention.deletedUntil(row.owner, row.deletedAt)) <= this.#now()) {
         throw new HangarError("not_found", `no recently deleted environment ${ref}`);
       }
       const provider = await this.providers.resolve(user, row.provider);
@@ -758,22 +866,25 @@ export class Broker {
       const runtimes = this.#rowRuntimes(row);
       const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved, this.policy, { user: user.id, runtimes }));
       audit(specHash(spec));
-      // The old name if nobody took it since.
-      const generatedName = await this.store.nameTaken(user.id, row.name);
-      const name = generatedName ? await this.#freeName(user.id) : row.name;
-      const created = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID() });
+      // Its owner's again (a person's, or an org's), under the old name if nobody took it since.
+      const owner = row.owner;
+      const generatedName = await this.store.nameTaken(owner, row.name);
+      const name = generatedName ? await this.#freeName(owner) : row.name;
+      const created = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID(), owner });
       // Made as the deleted one was: a resume of this one reads the repo's own config only if that one did.
       if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
       return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
     }
   }
 
-  /** Quotas, secrets, the provider's create and the row: what creating and recreating share once policy has passed. */
+  /** Quotas, secrets, the provider's create, the row and its forwarded ports: what creating and recreating share once policy has passed. */
   async #provision(
     user: Principal,
-    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string; source?: DiskSource; restore?: SnapshotRow; restoreFrom?: string },
+    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string; owner?: string; source?: DiskSource; restore?: SnapshotRow; restoreFrom?: string },
   ): Promise<EnvRow> {
     const { provider, spec, runtimes, labels, requestId } = input;
+    // An org's environment is the org's (`org:<slug>`): its names, its quota; the member who made it is kept.
+    const owner = input.owner ?? user.id;
     // The name (given, generated, or carried over from a deleted environment) and labels reach the provider in
     // this call, which may repeat them in an error: they are personal data of this call, whoever chose them.
     addPersonal([input.name, ...Object.values(labels)]);
@@ -781,10 +892,11 @@ export class Broker {
     addEnvironmentNames([input.name]);
     // The resolved image (from the template, the repo or the request) may come back in the provider's error.
     addImageReferences([spec.image]);
-    const used = await this.store.usage(user.id);
+    const used = await this.store.usage(owner);
     const limits = this.policy.limits.perUser;
-    if (used.total >= limits.total) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.total} of ${limits.total} environments`);
-    if (used.running >= limits.running) throw new HangarError("quota_exceeded", `user ${user.id} already has ${used.running} of ${limits.running} running environments`);
+    const who = owner === user.id ? `user ${user.id}` : `org ${orgSlugOf(owner)}`;
+    if (used.total >= limits.total) throw new HangarError("quota_exceeded", `${who} already has ${used.total} of ${limits.total} environments`);
+    if (used.running >= limits.running) throw new HangarError("quota_exceeded", `${who} already has ${used.running} of ${limits.running} running environments`);
 
     const hash = specHash(spec);
     const { secrets, git } = await this.#secrets(user.id, spec);
@@ -795,9 +907,9 @@ export class Broker {
     // Create-to-ready counts from before the provider's create, which can take most of it.
     const since = new Date(this.#now()).toISOString();
     const created = await provider.client.call("create", {
-      requestId: sha256(`${user.id}\0${requestId}`).slice(0, 32),
+      requestId: sha256(`${owner}\0${requestId}`).slice(0, 32),
       owner: user.id,
-      spec,
+      spec: forProvider(spec),
       specHash: hash,
       labels,
       runtimes: withControl(runtimes),
@@ -821,7 +933,8 @@ export class Broker {
       providerScope: provider.scope,
       providerOwner: provider.owner,
       provider: provider.name,
-      owner: user.id,
+      owner,
+      createdBy: user.id,
       template: input.template,
       requestId,
       specHash: hash,
@@ -835,13 +948,13 @@ export class Broker {
       ttl: lifecycle?.ttl,
     });
     await insert(input.name);
-    let row = await this.store.findByRequest(user.id, requestId);
+    let row = await this.store.findByRequest(owner, requestId);
     // A name the broker picked that another create took meanwhile: pick another rather than refuse.
     for (let attempt = 0; !row && input.generatedName && attempt < 5; attempt++) {
-      const name = await this.#freeName(user.id);
+      const name = await this.#freeName(owner);
       addEnvironmentNames([name]);
       await insert(name);
-      row = await this.store.findByRequest(user.id, requestId);
+      row = await this.store.findByRequest(owner, requestId);
     }
     if (!row) {
       // Someone took the name while the provider created this: it goes again rather than linger unrecorded.
@@ -853,7 +966,8 @@ export class Broker {
     if (input.restore) {
       // Its own copy, likewise.
       try {
-        const copy = await this.snapshots.copyTo(input.restore, created.envId);
+        // The fork's own, owned as the fork is (by the forker, whoever owns the source).
+        const copy = await this.snapshots.copyTo(input.restore, created.envId, owner);
         await this.store.setRestoreFrom(created.envId, copy.id);
       } catch (error) {
         // It never came to be: deleted on its provider and forgotten, not listed as a deleted environment.
@@ -863,29 +977,55 @@ export class Broker {
       }
     }
     if (access) await this.store.setEnvToken(created.envId, access.hash);
+    // devcontainer.json's forwardPorts: exposed privately, previewed through the gateway on every provider. Here,
+    // so a recreate and a resume of a deleted environment get them as a create does.
+    await this.ports.exposeForwarded(created.envId, user.id, spec.forwardPorts);
     await this.store.awaitReady(created.envId, "create", since);
-    return (await this.store.findByRequest(user.id, requestId))!;
+    return (await this.store.findByRequest(owner, requestId))!;
   }
 
   /** A generated name (`brisk-otter`) the owner has no live environment by. */
-  #freeName(owner: string): Promise<string> {
-    return freeName((name) => this.store.nameTaken(owner, name));
+  /** A generated name free among the owner's; with a token's name limit (`ci-*`), one that starts with its prefix. */
+  #freeName(owner: string, prefix = ""): Promise<string> {
+    if (!prefix) return freeName((name) => this.store.nameTaken(owner, name));
+    return freeName((name) => this.store.nameTaken(owner, `${prefix}${name}`.slice(0, 39).replace(/-+$/, ""))).then((name) => `${prefix}${name}`.slice(0, 39).replace(/-+$/, ""));
+  }
+
+  /**
+   * A create by a token with limits: only from its template, on its provider, named with its prefix. What the
+   * request leaves out the limits fill in; what it asks for otherwise is refused, saying which limit.
+   */
+  #withinLimits<R extends { template?: string | undefined; provider?: string | undefined; name?: string | undefined; spec?: unknown; repo?: unknown; useRepoConfig?: boolean | undefined }>(user: Principal, request: R): R {
+    const limits = user.limits;
+    if (!limits) return request;
+    const refuse = (what: string, path: string) => new HangarError("forbidden", `this token may only create environments ${what}`, { path });
+    if (limits.template && request.template !== undefined && request.template !== limits.template) throw refuse(`from template ${limits.template}`, "template");
+    // The template decides the image and the commands: a spec, or a repo's own devcontainer.json, would choose them instead.
+    if (limits.template && request.spec !== undefined) throw refuse(`from template ${limits.template}, without a spec of their own`, "spec");
+    if (limits.template && request.repo !== undefined && request.useRepoConfig !== false) throw refuse(`from template ${limits.template}: a repo only with useRepoConfig false, so its devcontainer.json is not used`, "useRepoConfig");
+    if (limits.provider && request.provider !== undefined && request.provider !== limits.provider) throw refuse(`on provider ${limits.provider}`, "provider");
+    if (limits.name && request.name !== undefined && !request.name.startsWith(limits.name.slice(0, -1))) throw refuse(`named ${limits.name}`, "name");
+    return { ...request, ...(limits.template ? { template: limits.template } : {}), ...(limits.provider ? { provider: limits.provider } : {}) };
   }
 
   /** PATCH /v1/environments/{id}: a new name, unique among the owner's environments. The envId, and share links, stay. */
   async rename(user: Principal, ref: string, body: unknown): Promise<Environment> {
     const { name } = parseOrThrow(RenameEnvironmentRequest, body, "rename");
-    return this.#verb(user, "rename", ref, async (row) => {
-      // The name is the owner's to choose: someone it is shared with addresses it as owner/name.
-      if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can rename ${ref}`);
-      if (name !== row.name) {
+    return this.#verb(user, "rename", ref, async (found) => {
+      // The name is the owner's to choose (the role check: rename needs the owner); others address it as owner/name.
+      // Under the lifecycle lease, as every lifecycle change is: a delete (or recreate, resume) in progress reads
+      // and keeps the name it started with, and a rename waits for it, then finds a deleted one not there.
+      const renamed = await this.#leased(found.envId, async (row) => {
+        if (row.state === "deleted") throw new HangarError("not_found", `environment ${ref} not found`);
+        if (name === row.name) return undefined;
         await this.store.rename(row.envId, name);
         // What the row says after the rename (another may have come between), with the version kept with it: the
         // row's counter grows past the database's clock, so neither a broker's clock nor a restore sets it back.
-        const renamed = (await this.store.getEnv(row.envId)) ?? row;
-        await this.#pushName(renamed, renamed.name, renamed.renameVersion ?? 0);
-      }
-      return this.#view((await this.store.getEnv(row.envId))!);
+        return (await this.store.getEnv(row.envId)) ?? row;
+      });
+      // Told to the environment after the lease is let go: a slow answer holds up no pause or delete.
+      if (renamed) await this.#pushName(renamed, renamed.name, renamed.renameVersion ?? 0);
+      return this.#view((await this.store.getEnv(found.envId))!);
     });
   }
 
@@ -903,6 +1043,8 @@ export class Broker {
         const connection = openControl({
           url: access.url,
           token: access.token,
+          // A registered gateway at the address checked just now, never a second lookup.
+          ...(access.pinned ? { WebSocket: WsWebSocket as unknown as typeof WebSocket, socketOptions: { lookup: pinnedLookup(access.pinned) } } : {}),
           open: { type: "context", name, version },
           handlers: { exit: () => (clearTimeout(timer), resolve()), error: (error) => (clearTimeout(timer), reject(error)) },
         });
@@ -916,10 +1058,14 @@ export class Broker {
   async list(user: Principal, input: unknown = {}): Promise<EnvironmentPage> {
     const query = parseOrThrow(ListEnvironmentsQuery, input, "query");
     const labels = Object.fromEntries(query.label.map((label) => [label.slice(0, label.indexOf("=")), label.slice(label.indexOf("=") + 1)]));
-    const { rows, nextCursor } = await this.store.listEnvs({
+    const orgs = await this.orgs.memberships(user.id);
+    const { rows: listed, nextCursor } = await this.store.listEnvs({
       viewer: query.all && user.admin ? undefined : user.id,
+      scope: query.scope,
+      limits: user.limits,
+      orgs: { all: [...orgs.keys()], admin: [...orgs].filter(([, role]) => role !== "member").map(([slug]) => slug) },
       deleted: query.deleted,
-      deletedSince: new Date(this.#now() - this.config.retention.deletedDays * DAY_MS).toISOString(),
+      deletedKept: { now: new Date(this.#now()).toISOString(), rule: this.retention.rule("deletedDays") },
       states: query.state,
       template: query.template,
       provider: query.provider,
@@ -928,11 +1074,38 @@ export class Broker {
       limit: query.limit,
       cursor: query.cursor,
     });
+    // Where shares stay within orgs, one with a person who has since left every org they shared with the owner
+    // gives nothing (#roleFor): such rows are left out here as they are refused there, and the role shown is that one.
+    const counted = new Map<string, AccessRole>();
+    const rows =
+      this.policy.sharing.sameOrg || this.config.mode === "cloud"
+        ? (
+            await Promise.all(
+              listed.map(async (row) => {
+                if ((query.all && user.admin) || row.owner === user.id) return row;
+                const role = await this.#roleFor(user, row);
+                if (role) counted.set(row.envId, role);
+                return role ? row : undefined;
+              }),
+            )
+          ).filter((row): row is EnvRow => !!row)
+        : listed;
     const zones = query.deleted ? undefined : await this.zones.summary();
     const items = query.deleted
       ? rows.map((row) => this.#toEnvironment(row, { state: "deleted" }))
       : (await this.#live(rows)).map((env) => (zones?.has(env.envId) ? { ...env, zones: zones.get(env.envId)! } : env));
-    return { items, ...(nextCursor ? { nextCursor } : {}) };
+    // What the caller may do with each: owner, or the role its shares give.
+    const shared = await this.store.shareRoles(rows.filter((row) => row.owner !== user.id).map((row) => row.envId), user.id, [...orgs.keys()]);
+    const byId = new Map(rows.map((row) => [row.envId, row]));
+    const access = (env: Environment): AccessRole => {
+      const row = byId.get(env.envId)!;
+      const slug = orgSlugOf(row.owner);
+      const inOrg = slug ? orgs.get(slug) : undefined;
+      if (user.admin || row.owner === user.id || (inOrg && (inOrg !== "member" || row.createdBy === user.id))) return "owner";
+      return counted.get(env.envId) ?? highest(shared.get(env.envId) ?? []) ?? "viewer";
+    };
+    // A viewer sees the spec's names, not its values (viewer-spec.ts).
+    return { items: items.map((env) => ({ ...forRole(env, access(env)), access: access(env) })), ...(nextCursor ? { nextCursor } : {}) };
   }
 
   /** Each row with its provider's current status: one `list` call per provider. */
@@ -1064,7 +1237,8 @@ export class Broker {
 
   /** GET /v1/environments:resumable: the caller's deleted environments that have snapshots. */
   async resumable(user: Principal): Promise<Resumable[]> {
-    const rows = await this.store.resumableEnvsOf(user.id);
+    // Outside a token's limits reads as not there, deleted or not.
+    const rows = (await this.store.resumableEnvsOf(user.id)).filter((row) => withinLimits(user.limits, row));
     const live = await this.store.liveEnvsOf(user.id);
     return Promise.all(
       rows.map(async (row) => {
@@ -1081,7 +1255,10 @@ export class Broker {
   }
 
   async get(user: Principal, envId: string): Promise<Environment> {
-    return this.#view(await this.#access(user, envId));
+    const row = await this.#access(user, envId);
+    const access = this.#roles.get(row)!;
+    // A viewer sees the spec's names, not its values (viewer-spec.ts); the event streams show this view too.
+    return { ...forRole(await this.#view(row), access), access };
   }
 
   /** Brings a paused (or failed) environment back on its provider; an archived one, from its snapshot. */
@@ -1141,7 +1318,7 @@ export class Broker {
       requestId: sha256(`${row.owner}\0archive:${row.envId}:${row.pause!.since}`).slice(0, 32),
       envId: row.envId,
       owner: row.owner,
-      spec: row.spec,
+      spec: forProvider(row.spec),
       specHash: row.specHash,
       labels: row.labels,
       // The same environment coming back: what it ran, control included for a row from before every row stored it.
@@ -1403,6 +1580,8 @@ export class Broker {
       }
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
       await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
+      // Its previews and share links go with it.
+      await this.ports.forget(envId);
       return this.#toEnvironment(row, { state: "deleted" });
     }));
   }
@@ -1413,10 +1592,15 @@ export class Broker {
    */
   async connect(user: Principal, ref: string, body: unknown = {}): Promise<ConnectResponse> {
     const { runtime } = parseOrThrow(ConnectRequest, body ?? {}, "connect");
+    // A port's preview (`p3000`): an exposed port, reached through the control runtime's tcp channel.
+    const port = runtime ? previewPort(runtime) : undefined;
+    if (port !== undefined) return this.#verb(user, "preview", ref, (row) => this.#previewAccess(user, ref, row, port));
     return this.#verb(user, "connect", ref, async (row) => {
       const envId = row.envId;
       if (row.pause?.archived) throw new HangarError("conflict", `environment ${envId} is archived; resume it first`);
       if (runtime === CONTROL_RUNTIME && row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
+      // Before the provider: an unusable gateway of the owner's says so whatever the environment's state.
+      const gateway = await this.#gatewayFor(row);
       const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
@@ -1435,8 +1619,8 @@ export class Broker {
           out.push(endpoint);
           continue;
         }
-        const token = await this.signer.sign({ envId, user: user.id, upstream: endpoint.url, runtime: endpoint.runtime }, expiresAt);
-        out.push({ runtime: endpoint.runtime, kind: "ws", url: this.#gatewayUrl(envId, endpoint.runtime), token, expiresAt: expiresAt.toISOString() });
+        const token = await this.signer.sign({ envId, user: user.id, upstream: endpoint.url, runtime: endpoint.runtime, ...(gateway ? { gw: gateway.id } : {}) }, expiresAt);
+        out.push({ runtime: endpoint.runtime, kind: "ws", url: this.#gatewayUrl(envId, endpoint.runtime, gateway), token, expiresAt: expiresAt.toISOString() });
       }
       if (runtime && !out.length) {
         if (runtime === CONTROL_RUNTIME) throw noControl(ref);
@@ -1452,7 +1636,7 @@ export class Broker {
    * command, for the caller (who may connect to it) to run one as the environment's user. The broker
    * dials it itself; the command is never logged.
    */
-  async runAccess(user: Principal, ref: string): Promise<{ envId: string; url: string; token: string }> {
+  async runAccess(user: Principal, ref: string): Promise<{ envId: string } & ControlAccess> {
     return this.#verb(user, "run", ref, async (row) => {
       if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
       const access = await this.#controlAccess(row, user.id, "run");
@@ -1461,14 +1645,137 @@ export class Broker {
     });
   }
 
-  /** The control runtime's gateway URL and a token for it, scoped to `scope` (`run`, or `context` for the broker's own rename push). */
-  async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context" | "snapshot"): Promise<{ url: string; token: string }> {
+  /**
+   * A private preview: a gateway token for `p<port>`, whose upstream is the control runtime and whose scope lets it
+   * open a tcp channel to that port only. The port must be exposed; the caller may connect to the environment.
+   */
+  async #previewAccess(user: Principal, ref: string, row: EnvRow, port: number): Promise<ConnectResponse> {
+    if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
+    if (!(await this.ports.get(row.envId, port))) throw notExposed(ref, port);
+    const runtime = `p${port}`;
+    // Through the gateway that serves the environment: a registered one, for its owner's providers.
+    const gateway = await this.#gatewayFor(row);
+    const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
+    const token = await this.#previewToken(row, user.id, port, expiresAt, gateway);
+    await this.store.touch([row.envId], new Date(this.#now()).toISOString());
+    return { endpoints: [{ runtime, kind: "ws", url: this.#gatewayUrl(row.envId, runtime, gateway), token, expiresAt: expiresAt.toISOString() }] };
+  }
+
+  async #previewToken(row: EnvRow, sub: string, port: number, expiresAt: Date, gateway?: GatewayRow): Promise<string> {
+    const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
+    const control = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
+    if (!control) throw noControl(row.name);
+    return this.signer.sign({ envId: row.envId, user: sub, upstream: control.url, runtime: `p${port}`, control: PREVIEW_CONTROL_SCOPE, ...(gateway ? { gw: gateway.id } : {}) }, expiresAt);
+  }
+
+  /** The id of the registered gateway the environment's provider names, if any (whether or not it is usable now). */
+  async #registeredGateway(row: EnvRow): Promise<string | undefined> {
+    if (row.providerScope !== "user") return undefined;
+    return (await this.store.getProvider(row.providerOwner, row.provider))?.settings.gateway;
+  }
+
+  /** Where a runtime of `envId` is served: its registered gateway when its provider names one, else the operator's. */
+  async #servedAt(envId: string, runtime: string): Promise<string> {
+    const row = await this.store.getEnv(envId);
+    const id = row && (await this.#registeredGateway(row));
+    return this.#gatewayUrl(envId, runtime, (id && (await this.store.getGateway(id))) || undefined);
+  }
+
+  /**
+   * Share links are redeemed by the operator's gateway with its secret; one registered to its owner serves its
+   * previews only to people signed in. So an environment behind one takes no links.
+   */
+  async #linksServed(row: EnvRow): Promise<void> {
+    if (await this.#registeredGateway(row)) {
+      throw new HangarError("unsupported_field", "share links go through Hangar's own gateway, and this environment is served by your own gateway; open its previews signed in instead", { path: "visibility" });
+    }
+  }
+
+  /** GET /v1/environments/{id}/ports */
+  async listPorts(user: Principal, ref: string): Promise<ExposedPort[]> {
+    return this.#verb(user, "ports.list", ref, (row) => this.ports.list(row.envId));
+  }
+
+  /** POST /v1/environments/{id}/ports */
+  async exposePort(user: Principal, ref: string, body: unknown): Promise<ExposedPort> {
+    return this.#verb(user, "ports.expose", ref, async (row) => {
+      if (row.state === "deleted") throw new HangarError("conflict", `${ref} is deleted`);
+      // Opening a port to share links is the admin role's; exposing privately, or making a port private, a user's.
+      if ((body as { visibility?: unknown } | null)?.visibility === "link") {
+        requireRole(this.#roles.get(row) ?? "owner", "links", ref);
+        await this.#linksServed(row);
+      }
+      return this.ports.expose(row.envId, user.id, body);
+    });
+  }
+
+  /** DELETE /v1/environments/{id}/ports/{port} */
+  async closePort(user: Principal, ref: string, port: number): Promise<void> {
+    return this.#verb(user, "ports.close", ref, (row) => this.ports.close(row.envId, port, ref));
+  }
+
+  /** POST /v1/environments/{id}/ports/{port}/links */
+  async createPortLink(user: Principal, ref: string, port: number, body: unknown): Promise<PreviewLink> {
+    return this.#verb(user, "ports.link", ref, async (row) => {
+      await this.#linksServed(row);
+      return this.ports.createLink(row.envId, user.id, port, body, ref);
+    });
+  }
+
+  /** DELETE /v1/environments/{id}/ports/{port}/links */
+  async revokePortLinks(user: Principal, ref: string, port: number): Promise<{ revoked: number }> {
+    return this.#verb(user, "ports.revoke", ref, async (row) => {
+      if (!(await this.ports.get(row.envId, port))) throw notExposed(ref, port);
+      return { revoked: await this.ports.revokeLinks(row.envId, port) };
+    });
+  }
+
+  /**
+   * POST /v1/internal/preview-links (the gateway): a share link's secret, for a short-lived token to its preview.
+   * The visitor never holds the token: the gateway keeps it and asks again before it runs out, so a revoked link
+   * or a closed port stops answering within the gateway's cache lifetime. Refused alike whatever is wrong with the
+   * link, so a secret cannot be probed for which part failed.
+   */
+  async redeemPreviewLink(body: unknown): Promise<RedeemPreviewLinkResponse> {
+    const request = parseOrThrow(RedeemPreviewLinkRequest, body, "request");
+    addSecrets([request.link]);
+    const link = await this.ports.redeem(request.envId, request.port, request.link);
+    const row = link && (await this.store.getEnv(request.envId));
+    if (!link || !row || row.state === "deleted" || (await this.#registeredGateway(row))) throw new HangarError("unauthorized", "the share link is not valid: it expired, was revoked, or is for another preview");
+    if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", "the environment is paused; its owner can resume it");
+    const tokenExpiresAt = new Date(Math.min(this.#now() + LINK_TOKEN_TTL_MS, Date.parse(link.expiresAt)));
+    const token = await this.#previewToken(row, `link:${link.id}`, request.port, tokenExpiresAt);
+    return { token, tokenExpiresAt: tokenExpiresAt.toISOString(), expiresAt: link.expiresAt };
+  }
+
+  /**
+   * The control runtime's gateway URL and a token for it, scoped to `scope` (`run`, `context` for the broker's own
+   * rename push, or `snapshot` for a named snapshot it asks the environment to take). A registered gateway's name is its user's to point anywhere: it is resolved and checked here, as
+   * when the gateway is checked, and `pinned` is the address every dial must use.
+   */
+  async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context" | "snapshot"): Promise<ControlAccess> {
+    const gateway = await this.#gatewayFor(row);
     const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
     const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
     if (!endpoint) throw noControl(row.name);
-    const token = await this.signer.sign({ envId: row.envId, user: sub, upstream: endpoint.url, runtime: CONTROL_RUNTIME, control: scope }, new Date(this.#now() + TOKEN_TTL_MS));
-    const internal = this.config.gatewayInternalUrl;
-    return { url: internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME), token };
+    const token = await this.signer.sign({ envId: row.envId, user: sub, upstream: endpoint.url, runtime: CONTROL_RUNTIME, control: scope, ...(gateway ? { gw: gateway.id } : {}) }, new Date(this.#now() + TOKEN_TTL_MS));
+    // The broker dials a registered gateway where its users do; the operator's, where it is nearest.
+    const internal = gateway ? undefined : this.config.gatewayInternalUrl;
+    const url = internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME, gateway);
+    if (!gateway) return { url, token };
+    try {
+      return { url, token, pinned: await resolveAllowed(new URL(url).hostname, this.gateways.allowPrivate) };
+    } catch (error) {
+      this.logger.warn("A registered gateway was not dialled: its name does not resolve to an address the broker may reach", { gateway_id: gateway.id, env_id: row.envId, reason: error instanceof OutboundRefused ? error.message : "lookup failed" });
+      throw new HangarError("backend_unavailable", GATEWAY_UNREACHABLE);
+    }
+  }
+
+  /** The registered gateway the environment's provider names, if any; refused (backend_unavailable) until it passes a check. */
+  async #gatewayFor(row: EnvRow): Promise<GatewayRow | undefined> {
+    if (row.providerScope !== "user") return undefined;
+    const id = (await this.store.getProvider(row.providerOwner, row.provider))?.settings.gateway;
+    return id ? this.gateways.usable(id, row.provider, row.providerOwner) : undefined;
   }
 
   /** What the environment needs to verify the gateway's assertion: the issuer, its JWKS URL and, so it need not fetch them, the keys. */
@@ -1716,9 +2023,268 @@ export class Broker {
     return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).map(snapshotView);
   }
 
-  async deleteSnapshot(user: Principal, id: string): Promise<void> {
+  /**
+   * Someone left an org: what they made in it is paused at once, archived after policy's
+   * `orgs.offboarding.archiveAfter` and deleted after `deleteAfter`, unless an admin takes it over first.
+   */
+  async #offboard(slug: string, member: string): Promise<void> {
+    await this.gateways.left(slug, member);
+    const { archiveAfter, deleteAfter } = this.policy.orgs.offboarding;
+    const now = this.#now();
+    for (const row of await this.store.envsMadeBy(orgOwner(slug), member)) {
+      const archiveAt = new Date(now + parseDuration(archiveAfter)).toISOString();
+      const off: Offboarding = { member, since: new Date(now).toISOString(), archiveAt, deleteAt: new Date(now + parseDuration(deleteAfter)).toISOString(), next: archiveAt };
+      await this.store.setOffboarding(row.envId, off);
+      if (row.desiredState === "running") await this.#offboardingPause(row.envId, off);
+    }
+  }
+
+  /**
+   * Pauses what someone who left made. One that fails is tried again by the offboarding job, a minute later,
+   * then twice as long each time up to an hour, never later than its archive step (which pauses it too): it
+   * should not run on for days as the work of someone who is gone.
+   */
+  async #offboardingPause(envId: string, off: Offboarding): Promise<boolean> {
+    try {
+      await this.pause("system", envId);
+      if (off.pauseFailures) await this.store.setOffboarding(envId, { ...settled(off), next: off.archiveAt });
+      return true;
+    } catch (error) {
+      const failures = (off.pauseFailures ?? 0) + 1;
+      const retryAt = new Date(this.#now() + Math.min(60_000 * 2 ** (failures - 1), 3_600_000)).toISOString();
+      this.logger.warn("Could not pause an environment whose maker left its org; the offboarding job tries again", { env_id: envId, error, attempt: failures });
+      await this.store.setOffboarding(envId, { ...off, pauseFailures: failures, next: retryAt < off.archiveAt ? retryAt : off.archiveAt });
+      return false;
+    }
+  }
+
+  /**
+   * Someone was added back to an org: what they made there, and was being offboarded since they left, is no
+   * longer archived or deleted. It stays paused (as leaving left it) until someone resumes it.
+   */
+  async #onboard(slug: string, member: string): Promise<void> {
+    for (const row of await this.store.envsMadeBy(orgOwner(slug), member)) {
+      if (row.offboarding?.member === member) await this.store.setOffboarding(row.envId, undefined);
+    }
+  }
+
+  /** The offboarding job: archive, then delete, what members who left made, when each step is due. */
+  async offboardingTick(batch: number): Promise<{ archived: number; deleted: number }> {
+    const counts = { archived: 0, deleted: 0 };
+    const now = new Date(this.#now()).toISOString();
+    for (const row of await this.store.offboardingDue(now, batch)) {
+      const off = row.offboarding!;
+      try {
+        // A pause that failed, retried before the archive step is due.
+        if (off.pauseFailures && off.archiveAt > now && off.deleteAt > now) {
+          if (row.desiredState !== "running") await this.store.setOffboarding(row.envId, { ...settled(off), next: off.archiveAt });
+          else await this.#offboardingPause(row.envId, off);
+          continue;
+        }
+        if (off.deleteAt <= now) {
+          await this.#verb("system", "offboard.delete", row.envId, async (held) =>
+            this.#leased(held.envId, async (leased) => {
+              await this.zones.releaseAll(leased, "system", "its maker left the org that owns it");
+              await (await this.providers.forEnv(leased)).call("delete", { envId: leased.envId });
+              await this.store.markDeleted(leased.envId, "system", "user", now, { keepToken: this.snapshots.enabled });
+            }),
+          );
+          counts.deleted++;
+        } else {
+          // Archived when this deployment can archive; otherwise it stays paused until it is deleted.
+          const levels = await this.#pauseLevels(row);
+          if (levels.some((level) => level.level === "archive") && !row.pause?.archived) await this.pause("system", row.envId, { level: "archive" });
+          else if (row.desiredState === "running") await this.pause("system", row.envId);
+          await this.store.setOffboarding(row.envId, { ...settled(off), next: off.deleteAt });
+          counts.archived++;
+        }
+      } catch (error) {
+        this.logger.warn("An offboarding step failed; the next tick tries again", { env_id: row.envId, error });
+      }
+    }
+    return counts;
+  }
+
+  /**
+   * POST /v1/environments/{id}:takeover: an org admin makes an environment whose maker left theirs, ending its
+   * offboarding. Only then: while its maker is a member it stays theirs (the org's admins have it anyway).
+   */
+  async takeover(user: Principal, ref: string): Promise<Environment> {
+    return this.#verb(user, "takeover", ref, async (row) => {
+      const slug = orgSlugOf(row.owner);
+      const role = slug ? (await this.orgs.memberships(user.id)).get(slug) : undefined;
+      if (!slug || !(role === "owner" || role === "admin" || user.admin)) throw new HangarError("forbidden", `only an admin of the org that owns ${ref} can take it over`);
+      if (!row.offboarding) throw new HangarError("conflict", `${ref} is not being offboarded: its maker is still a member of ${slug}, and it stays theirs`);
+      await this.store.setOffboarding(row.envId, undefined, user.id);
+      return { ...(await this.#view((await this.store.getEnv(row.envId))!)), access: "owner" as const };
+    });
+  }
+
+  /** GET /v1/environments/{id}/shares: who it is shared with; anyone it is shared with may look. */
+  async shares(user: Principal, ref: string): Promise<ShareList> {
+    const row = await this.#access(user, ref);
+    return { items: (await this.store.listShares(row.envId)).map(shareView), notes: [] };
+  }
+
+  /**
+   * POST /v1/environments/{id}/shares: share with a user (or `org:<slug>`) at a role, or change the role.
+   * Its owner may give any role policy allows; someone it is shared with as admin, up to `user`. The answer
+   * says what the role lets them do, for clients to show as is.
+   */
+  async share(user: Principal, ref: string, body: unknown): Promise<ShareList> {
+    const request = parseOrThrow(ShareRequest, body, "share");
+    return this.#verb(user, "share", ref, async (row) => {
+      const role = this.#roles.get(row) ?? "owner";
+      requireRole(role, "share", ref);
+      const sharing = this.policy.sharing;
+      if (!sharing.enabled) throw new HangarError("policy_denied", "sharing is turned off by policy (sharing.enabled)");
+      if (!atMost(request.role, sharing.maxRole)) {
+        throw new HangarError("policy_denied", `policy lets environments be shared up to ${sharing.maxRole} (sharing.maxRole)`, { path: "role" });
+      }
+      if (role !== "owner" && request.role === "admin") throw new HangarError("forbidden", `as an admin of ${ref} you can share it up to user; its owner can make someone an admin`, { path: "role" });
+      const target = await this.#shareTarget(request.with, row, { sharer: user });
+      if (target.kind === "user" && target.subject === row.owner) throw new HangarError("invalid_spec", `${request.with} owns ${ref}`, { path: "with" });
+      // Sharing an org's environment with that org is how its plain members get a role in it: only its maker and
+      // the org's owners and admins have one otherwise.
+      if (role !== "owner") {
+        // An admin may not lower or remove what the owner gave someone above them.
+        const current = (await this.store.listShares(row.envId)).find((s) => s.kind === target.kind && s.subject === target.subject);
+        if (current?.role === "admin") throw new HangarError("forbidden", `${request.with} is an admin of ${ref}; only its owner can change that`);
+      }
+      await this.store.putShare({ envId: row.envId, kind: target.kind, subject: target.subject, role: request.role, grantedBy: user.id });
+      // Made a viewer: their tunnels to its runtimes are cut.
+      await this.#revokeLost([row.envId], await this.#people(target));
+      const items = (await this.store.listShares(row.envId)).map(shareView);
+      const who = target.kind === "org" ? `Every member of ${target.subject}` : request.with;
+      return { items, notes: [shareNote(who, request.role, `${orgSlugOf(row.owner) ?? row.owner}/${row.name}`, row.spec.remoteUser)] };
+    });
+  }
+
+  /** DELETE /v1/environments/{id}/shares/{with}: its owner removes anyone; an admin, shares up to user; anyone, their own. */
+  async unshare(user: Principal, ref: string, subject: string): Promise<ShareList> {
+    return this.#verb(user, "unshare", ref, async (row) => {
+      const role = this.#roles.get(row) ?? "owner";
+      const target = await this.#shareTarget(subject, row, { existing: true });
+      const current = (await this.store.listShares(row.envId)).find((s) => s.kind === target.kind && s.subject === target.subject);
+      if (!current) throw new HangarError("not_found", `${ref} is not shared with ${subject}`);
+      const own = target.kind === "user" && target.subject === user.id;
+      if (!own) {
+        requireRole(role, "share", ref);
+        if (role !== "owner" && current.role === "admin") throw new HangarError("forbidden", `${subject} is an admin of ${ref}; only its owner can remove that`);
+      }
+      await this.store.deleteShare(row.envId, target.kind, target.subject);
+      await this.#revokeLost([row.envId], await this.#people(target));
+      return { items: (await this.store.listShares(row.envId)).map(shareView), notes: [] };
+    });
+  }
+
+  /** Who a share is with: the user, or the org's members. */
+  async #people(target: { kind: "user" | "org"; subject: string }): Promise<string[]> {
+    if (target.kind === "user") return [target.subject];
+    const org = await this.store.orgBySlug(target.subject);
+    return org ? (await this.store.orgMembers(org.id)).map((member) => member.user) : [];
+  }
+
+  /** Before `users`' membership of org `slug` changes: the environments they reach through it, checked once it has. */
+  async #orgChanging(slug: string, users: string[]): Promise<() => Promise<void>> {
+    const envIds = await this.store.envsReachedThrough(slug, users);
+    // Where shares stay within orgs, an owner who leaves one voids what they shared with its members: those people
+    // lose access to the owner's environments, not the owner.
+    const sharedByThem = await this.store.usersSharedWithEnvsOf(users);
+    // And what they shared with the org itself: its members lose it once its owner is not one of them.
+    const sharedWithOrg = await this.store.envsSharedWithOrgBy(slug, users);
+    const members = sharedWithOrg.length ? await this.#people({ kind: "org", subject: slug }) : [];
+    return async () => {
+      await this.#revokeLost(envIds, users);
+      for (const [envId, people] of sharedByThem) await this.#revokeLost([envId], people);
+      if (sharedWithOrg.length) await this.#revokeLost(sharedWithOrg, members);
+    };
+  }
+
+  /**
+   * Of `users`, those who may no longer connect to each of `envIds` (`connect` if they still may open its previews,
+   * which no role allows today: `all`): every gateway
+   * cuts their open tunnels and refuses the tokens they hold within its next check (GET /v1/internal/revocations).
+   * A token lives 15 minutes, a tunnel as long as it is used; neither outlives the access that let it in. The share
+   * links they made go too, once they may no longer make them (each recorded by its visitors' user, `link:<id>`).
+   */
+  async #revokeLost(envIds: Iterable<string>, users: Iterable<string>): Promise<void> {
+    const people = await Promise.all([...new Set(users)].map(async (id): Promise<Principal> => ({ id, admin: (await this.store.getUser(id))?.admin ?? false, via: "session" })));
+    const lost: Revocation[] = [];
+    for (const envId of new Set(envIds)) {
+      const row = await this.store.getEnv(envId);
+      if (!row || row.state === "deleted") continue;
+      for (const person of people) {
+        const role = await this.#roleFor(person, row);
+        if (!allows(role, "connect")) lost.push({ envId, user: person.id, scope: allows(role, "preview") ? "connect" : "all" });
+        // A share link lets in whoever holds it for as long as its maker may make one: no longer. Its visitors'
+        // user is the link, so the gateways cut and refuse them by it.
+        if (!allows(role, "links")) for (const id of await this.ports.revokeLinksBy(envId, person.id)) lost.push({ envId, user: `link:${id}`, scope: "all" });
+      }
+    }
+    await this.store.addRevocations(lost);
+  }
+
+  /**
+   * GET /v1/internal/revocations?after=<cursor>: who lost access to which environment, a page of at most
+   * REVOCATION_PAGE at a time, for the gateways; without a cursor, those of the last 16 minutes (all a held token
+   * lives). A gateway asks again from `cursor` while pages come back full. A registered one learns only of its
+   * providers'.
+   */
+  async revocations(after: string | undefined, gatewayId?: string): Promise<{ items: (Revocation & { at: string })[]; cursor: string }> {
+    if (after !== undefined && !/^[0-9]{1,18}$/.test(after)) throw new HangarError("invalid_spec", "after must be the cursor an earlier answer gave", { path: "after" });
+    const providers = gatewayId === undefined ? undefined : await this.store.providersOnGateway(gatewayId);
+    const page = await this.store.revocationsAfter(after === undefined ? undefined : Number(after), providers, REVOCATION_PAGE);
+    return { items: page.items, cursor: String(page.cursor) };
+  }
+
+  /** `alice` or `org:acme`: someone who has signed in at least once, so a typo never shares with nobody. */
+  async #shareTarget(subject: string, row: EnvRow, options: { existing?: boolean; sharer?: Principal } = {}): Promise<{ kind: "user" | "org"; subject: string }> {
+    // Sharing stays inside orgs when policy says so, and always in cloud mode (sharing is a Team feature there).
+    const sameOrg = this.policy.sharing.sameOrg || this.config.mode === "cloud";
+    const ownerOrgs = async () => {
+      const slug = orgSlugOf(row.owner);
+      return new Set(slug ? [slug] : (await this.orgs.memberships(row.owner)).keys());
+    };
+    if (subject.startsWith("org:")) {
+      const slug = subject.slice(4);
+      if (options.existing) return { kind: "org", subject: slug };
+      // Only into an org the sharer is in: an org outside one's own is not to be found by guessing its slug.
+      if (!options.sharer || !(await this.orgs.memberships(options.sharer.id)).has(slug)) throw new HangarError("not_found", `no org ${slug}`, { path: "with" });
+      if (sameOrg && !(await ownerOrgs()).has(slug)) throw new HangarError("policy_denied", `${row.name} can only be shared within its owner's orgs here`, { path: "with" });
+      return { kind: "org", subject: slug };
+    }
+    if (!options.existing && !(await this.store.getUser(subject))) {
+      throw new HangarError("not_found", `nobody called ${subject} has signed in to this Hangar yet; they need to sign in once before you can share with them`, { path: "with" });
+    }
+    if (!options.existing && sameOrg) {
+      const theirs = await this.orgs.memberships(subject);
+      const shared = [...(await ownerOrgs())].some((slug) => theirs.has(slug));
+      if (!shared) {
+        throw new HangarError("policy_denied", this.config.mode === "cloud" ? `sharing is between members of the same org: add ${subject} to one of yours first` : `policy shares environments only within an org (sharing.sameOrg): ${subject} is not in one with its owner`, { path: "with" });
+      }
+    }
+    return { kind: "user", subject };
+  }
+
+  /**
+   * A snapshot the caller may manage: by their role on its environment, live or deleted (`snapshots`, admin and
+   * up), within a token's limits, as every environment route is. One they cannot see, or whose environment's row
+   * is gone, is not found; one they can see without the role is refused.
+   */
+  async #snapshotFor(user: Principal, id: string, details: { path?: string } = {}) {
     const snapshot = await this.snapshots.get(id);
-    if (!snapshot || !(user.admin || snapshot.owner === user.id)) throw new HangarError("not_found", `snapshot ${id} not found`);
+    const missing = new HangarError("not_found", `snapshot ${id} not found`, details);
+    if (!snapshot) throw missing;
+    const row = await this.#access(user, snapshot.envId, { includeDeleted: true }).catch((error: unknown) => {
+      throw error instanceof HangarError && error.code === "not_found" ? missing : error;
+    });
+    requireRole(this.#roles.get(row)!, "snapshots", snapshot.envId);
+    return snapshot;
+  }
+
+  async deleteSnapshot(user: Principal, id: string): Promise<void> {
+    const snapshot = await this.#snapshotFor(user, id);
     // An environment starting from it has not restored it yet: deleting it now would leave it to start empty.
     const restoring = await this.store.restoringFrom(id);
     if (restoring) throw new HangarError("conflict", `${restoring} is starting and has not restored snapshot ${id} yet; delete it once ${restoring} is ready`, { retryable: true });
@@ -1733,18 +2299,23 @@ export class Broker {
   async resume(user: Principal, ref: string, body: unknown): Promise<Environment> {
     const row = await this.#access(user, ref, { includeDeleted: true, resume: true });
     if (row.state !== "deleted") return this.#resumePaused(user, row.envId);
+    // A deleted environment comes back as a new one of its owner's (a person's, or an org's), by whoever has the
+    // owner role on it: its owner, or for an org's, the org's owners and admins and the member who made it.
+    requireRole(this.#roles.get(row)!, "restore", ref);
+    const owner = row.owner;
+    requireScope(user, "envs:create", "bringing back a deleted environment");
     const envId = row.envId;
     const options = (body ?? {}) as { snapshot?: unknown };
     const snapshots = await this.snapshots.list(row.envId);
     const chosen = typeof options.snapshot === "string" ? snapshots.find((s) => s.id === options.snapshot) : snapshots[0];
     if (!chosen) throw new HangarError("not_found", typeof options.snapshot === "string" ? `snapshot ${options.snapshot} is not one of ${envId}'s` : `environment ${envId} has no snapshot to resume from`);
     // Its old name, unless a live environment has it now (then resume by name found that one instead).
-    const name = row.owner === user.id && !(await this.store.nameTaken(user.id, row.name)) ? row.name : undefined;
+    const name = !(await this.store.nameTaken(owner, row.name)) ? row.name : undefined;
     // The same request resumes once (a retry gets the same environment back); once that one is deleted
     // too, the snapshot can bring it back again, under the next free request id.
     let requestId = `resume:${row.envId}:${chosen.id}`;
-    for (let n = 2; (await this.store.findByRequest(user.id, requestId))?.state === "deleted"; n++) requestId = `resume:${row.envId}:${chosen.id}:${n}`;
-    const existing = await this.store.findByRequest(user.id, requestId);
+    for (let n = 2; (await this.store.findByRequest(owner, requestId))?.state === "deleted"; n++) requestId = `resume:${row.envId}:${chosen.id}:${n}`;
+    const existing = await this.store.findByRequest(owner, requestId);
     if (existing) return this.#view(existing);
     if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
     let specHashForAudit: string | null = null;
@@ -1760,7 +2331,7 @@ export class Broker {
       specHashForAudit = specHash(spec);
       const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
       if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
-      const created = await this.#provision(user, { name: name ?? (await this.#freeName(user.id)), generatedName: !name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId, restoreFrom: chosen.id });
+      const created = await this.#provision(user, { name: name ?? (await this.#freeName(owner)), generatedName: !name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId, owner, restoreFrom: chosen.id });
       // As the deleted one was made: without the repo's own config when it was made without.
       if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
       return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
@@ -1897,11 +2468,13 @@ export class Broker {
     // The name is the user's choice: it stays out of this request's telemetry.
     addPersonal([request.name]);
     return this.#verb(user, "snapshot.save", ref, (found) => this.#leased(found.envId, async (row) => {
-      if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can save snapshots of ${ref}`);
       const existing = (await this.snapshots.list(row.envId)).find((s) => s.name === request.name);
       if (existing) throw new HangarError("conflict", `${row.name} already has a snapshot named ${request.name}; pick another name, or delete it first: hangar snapshot delete ${row.name} ${request.name}`, { path: "name" });
       const quota = this.policy.snapshots.named;
-      const full = (count: number) => new HangarError("quota_exceeded", `you have ${count} named snapshots, the most policy allows (snapshots.named.max); delete one first: hangar snapshot list ${row.name}`);
+      // A named snapshot is the environment's owner's (a person's, or an org's), whoever saves it: it counts toward
+      // the owner's quota, and goes with the environment unless kept, as its other snapshots do.
+      const whose = row.owner === user.id ? "you have" : `${orgSlugOf(row.owner) ? `org ${orgSlugOf(row.owner)}` : "its owner"} has`;
+      const full = (count: number) => new HangarError("quota_exceeded", `${whose} ${count} named snapshots, the most policy allows (snapshots.named.max); delete one first: hangar snapshot list ${row.name}`);
       // Checked before anything is taken, and again, under a lock on the owner, as the name is given.
       const used = await this.store.namedSnapshotUsage(row.owner);
       if (used.count >= quota.max) throw full(used.count);
@@ -1975,7 +2548,6 @@ export class Broker {
     const request = parseOrThrow(RestoreSnapshotRequest, body, "restore");
     addPersonal([request.snapshot]);
     return this.#verb(user, "snapshot.restore", ref, (found) => this.#leased(found.envId, async (row) => {
-      if (!(user.admin || row.owner === user.id)) throw new HangarError("forbidden", `only its owner can restore ${ref}`);
       const snapshot = await this.#snapshotOf(row, request.snapshot);
       const client = await this.providers.forEnv(row);
       if (snapshot.kind === "disk") {
@@ -2146,7 +2718,10 @@ export class Broker {
     addPersonal([name, ...(request.snapshot ? [request.snapshot] : [])]);
     addEnvironmentNames([name]);
     return this.#verb(user, "fork", ref, async (row) => {
-      if (row.owner !== user.id) throw new HangarError("forbidden", `only its owner can fork ${ref}`);
+      // The fork is the forker's own environment, whoever owns the source: within their token's limits, as a create is.
+      if (!withinLimits(user.limits, { template: row.template, provider: row.provider, name })) {
+        throw new HangarError("forbidden", `this token's limits do not allow an environment named ${name} from template ${row.template ?? "none"} on provider ${row.provider}`, { path: "name" });
+      }
       if (await this.store.nameTaken(user.id, name)) throw new HangarError("conflict", `you already have an environment named ${name}`, { path: "name" });
       const client = await this.providers.forEnv(row);
       const from = request.snapshot ? await this.#snapshotOf(row, request.snapshot) : undefined;
@@ -2165,18 +2740,17 @@ export class Broker {
       if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
       const runtimes = this.#rowRuntimes(row);
       const spec = withSpanSync("check policy", {}, () => checkPolicy(withoutRepoCredentials(unstamp(row.spec, this.policy)), this.policy, { user: user.id, runtimes }));
-      const { [SHARE_LABEL]: _, ...labels } = row.labels;
-      const base = { name, provider, spec, runtimes, labels, template: row.template };
+      const base = { name, provider, spec, runtimes, labels: row.labels, template: row.template };
       for (const method of plan.methods) {
         const started = performance.now();
         try {
           let created: EnvRow;
           if (method === "light") {
             const restore = from ?? (await this.#lightSource(row));
-            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, restore });
+            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, restore, owner: user.id });
           } else {
             const source = from?.kind === "disk" ? { method, handle: from.handle! } : { method, envId: row.envId };
-            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, source });
+            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, source, owner: user.id });
           }
           if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
           this.metrics.forks.add(1, { method, result: "ok" });
@@ -2237,23 +2811,23 @@ export class Broker {
 
   /** GET /v1/environments/{id}/zones: what an environment holds, for its owner (and admins). */
   async listZones(user: Principal, envId: string) {
-    return this.zones.list(await this.#access(user, envId, { includeDeleted: true }));
+    return this.zones.list(await this.#access(user, envId, { includeDeleted: true, action: "read" }));
   }
 
   /** The environment whose zone's apps the owner (or an admin) is looking at. */
-  zoneEnvForUser(user: Principal, envId: string): Promise<EnvRow> {
-    return this.#access(user, envId);
+  zoneEnvForUser(user: Principal, envId: string, write: boolean): Promise<EnvRow> {
+    return this.#access(user, envId, { action: write ? "zones" : "read" });
   }
 
   /** The owner answers a zone's checkpoint, or keeps it past the environment going idle, as its agent can. */
   async zoneAction(user: Principal, envId: string, zoneId: string, action: "extend" | "touch", body: unknown) {
-    const row = await this.#access(user, envId);
+    const row = await this.#access(user, envId, { action: "zones" });
     return action === "extend" ? this.zones.extend(row, zoneId, body) : this.zones.touch(row, zoneId, body);
   }
 
   /** DELETE /v1/environments/{id}/zones/{zoneId}: the owner releases a zone. */
   async releaseZone(user: Principal, envId: string, zoneId: string) {
-    return this.zones.release(await this.#access(user, envId), zoneId, user.id, `released by ${user.id}`);
+    return this.zones.release(await this.#access(user, envId, { action: "zones" }), zoneId, user.id, `released by ${user.id}`);
   }
 
   async zoneApprovals(user: Principal) {
@@ -2287,14 +2861,12 @@ export class Broker {
    * agent turn), so each candidate's provider is asked first; unreachable means skip, never act on a guess.
    * Returns the envIds paused or deleted.
    */
-  async reap(): Promise<string[]> {
+  async reap(batch = 1000): Promise<string[]> {
     const now = this.#now();
     const acted: string[] = [];
-    await this.accounts.cleanup().catch(() => undefined);
     // A create or start nobody saw become ready within the cap stops waiting, so one first seen days later records nothing.
     await this.store.expireReadyWaits(new Date(now - READY_WAIT_MAX_MS).toISOString()).catch(() => undefined);
-    await this.prune().catch((error: unknown) => this.logger.warn("Pruning deleted environments failed; the next reaper pass tries again", { error }));
-    for (const row of await this.store.reapCandidates(new Date(now).toISOString())) {
+    for (const row of await this.store.reapCandidates(new Date(now).toISOString(), batch)) {
       const idleMs = row.idleTimeout && ACTIVE.has(row.state) ? parseDuration(row.idleTimeout) : undefined;
       const ttlMs = row.ttl ? parseDuration(row.ttl) : undefined;
       const quietFor = (at: string) => now - Date.parse(at);
@@ -2404,12 +2976,19 @@ export class Broker {
     }
   }
 
-  /** Forgets environments deleted longer ago than `retention.deletedDays`; the audit log keeps their history. Returns how many. */
-  async prune(): Promise<number> {
-    const before = new Date(this.#now() - this.config.retention.deletedDays * DAY_MS).toISOString();
-    const pruned = await this.store.pruneDeleted(before);
-    if (pruned) this.metrics.reaperActions.add(pruned, { action: "prune_environment" });
-    if (pruned) this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "retention.prune", envId: null, specHash: null, result: "ok", count: pruned });
+  /**
+   * The retention job: forgets, per owner, environments deleted longer ago than they keep them (the audit
+   * log keeps their history) and the audit table's entries older than they keep those; also ended sign-in
+   * sessions and failure windows. Returns how many environments and audit entries went.
+   */
+  async prune(): Promise<{ environments: number; audit: number }> {
+    await this.accounts.cleanup().catch((error: unknown) => this.logger.warn("Forgetting ended sessions failed; the next retention pass tries again", { error }));
+    const pruned = await this.retention.prune();
+    if (pruned.environments) this.metrics.reaperActions.add(pruned.environments, { action: "prune_environment" });
+    if (pruned.audit) this.metrics.reaperActions.add(pruned.audit, { action: "prune_audit" });
+    if (pruned.environments || pruned.audit) {
+      this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "retention.prune", envId: null, specHash: null, result: "ok", count: pruned.environments, auditCount: pruned.audit });
+    }
     return pruned;
   }
 
@@ -2418,9 +2997,16 @@ export class Broker {
    * degraded for a while. Retryable problems get up to four attempts with backoff; a few uncertain
    * ones get one; deterministic ones (bad config, missing image, denied) none. Returns the envIds restarted.
    */
-  async recover(): Promise<string[]> {
+  /**
+   * A tick passes `page`: up to `limit` environments meant to run, after `after` in envId order (then the
+   * paused ones to check for drift), and `page.next` is set to where the following tick starts (undefined:
+   * from the start).
+   */
+  async recover(page?: { after?: string | undefined; limit: number; next?: string | undefined }): Promise<string[]> {
     const restarted: string[] = [];
-    for (const candidate of await this.store.recoveryCandidates()) {
+    const candidates = await this.store.recoveryCandidates(page ? { ...(page.after ? { after: page.after } : {}), limit: page.limit } : {});
+    if (page) page.next = candidates.length === page.limit ? candidates.at(-1)?.envId : undefined;
+    for (const candidate of candidates) {
       // Under the lifecycle lease, from the row as it is then: one a user is resuming, or another replica is
       // restarting, is left alone this pass.
       const did = await this.#withLease(candidate.envId, (row) => this.#recoverOne(row), { background: true }).catch((error: unknown) => {
@@ -2564,11 +3150,22 @@ export class Broker {
     return { recovery, gaveUp: { ...record.lastProblem, message: `${record.lastProblem.message}. Gave up after ${n} attempt${n === 1 ? "" : "s"}` } };
   }
 
-  #gatewayUrl(envId: string, runtime: string): string {
-    const base = new URL(this.config.gatewayUrl);
-    const suffix = this.config.gatewayHostSuffix;
+  #gatewayUrl(envId: string, runtime: string, gateway?: GatewayRow): string {
+    const url = gateway ? gateway.url : this.config.gatewayUrl;
+    const base = new URL(url);
+    const suffix = gateway ? gateway.hostSuffix : this.config.gatewayHostSuffix;
     if (suffix) return `${base.protocol}//${envId}--${runtime}.${suffix}${base.port ? `:${base.port}` : ""}/`;
-    return `${this.config.gatewayUrl.replace(/\/$/, "")}/e/${envId}/${runtime}/`;
+    return `${url.replace(/\/$/, "")}/e/${envId}/${runtime}/`;
+  }
+
+  /**
+   * Activity a registered gateway reports: only for environments whose provider names that gateway, so one
+   * person's gateway cannot keep anyone else's environments awake.
+   */
+  async recordGatewayActivity(gatewayId: string, envIds: string[]): Promise<void> {
+    const attached = new Set(await this.store.providersOnGateway(gatewayId));
+    const rows = (await Promise.all(envIds.slice(0, 1000).map((id) => this.store.getEnv(id)))).filter((row): row is EnvRow => !!row);
+    await this.recordActivity(rows.filter((row) => row.providerScope === "user" && attached.has(`${row.providerOwner}/${row.provider}`)).map((row) => row.envId));
   }
 
   /** A fresh environment credential, when there are forge or Artifactory tokens to fetch. Only its hash is stored. */
@@ -2690,18 +3287,69 @@ export class Broker {
    * name, then `owner/name` (an owner's live environment, shared with the caller), then for `resume` only the
    * caller's newest deleted environment of that name that has a snapshot.
    */
-  async #access(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean } = {}): Promise<EnvRow> {
-    const visible = (row: EnvRow | undefined) => !!row && (user.admin || row.owner === user.id || sharedWith(row, user.id));
+  async #access(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean; action?: EnvAction } = {}): Promise<EnvRow> {
+    const found = await this.#find(user, ref, options);
+    const role = this.#roles.get(found)!;
+    requireRole(role, options.action ?? "read", ref);
+    return found;
+  }
+
+  /** The caller's role on each environment it may see (`#access` records it here). */
+  readonly #roles = new WeakMap<EnvRow, AccessRole>();
+
+  /**
+   * The caller's role on `row`: owner (or an operator admin), else the highest a share gives them. A deleted
+   * environment is its owner's alone: shares end with it.
+   */
+  async #roleFor(user: Principal, row: EnvRow): Promise<AccessRole | undefined> {
+    if (user.admin || row.owner === user.id) return "owner";
+    const orgs = await this.orgs.memberships(user.id);
+    const slug = orgSlugOf(row.owner);
+    // An org's environment: its owners and admins own it, and so does the member who made it while they are one.
+    const inOrg = slug ? orgs.get(slug) : undefined;
+    if (inOrg && (inOrg !== "member" || row.createdBy === user.id)) return "owner";
+    if (row.state === "deleted") return undefined;
+    // Where shares stay within orgs, a share counts only while the owner is in the org it goes through: one with an
+    // org while the owner is its member, one with a person while they and the owner are in one together (a share
+    // outlives an org membership in the table; it gives nothing once they are not).
+    let ownerOrgs: Set<string> | undefined;
+    if (this.policy.sharing.sameOrg || this.config.mode === "cloud") ownerOrgs = slug ? new Set([slug]) : orgs.size ? new Set((await this.orgs.memberships(row.owner)).keys()) : new Set();
+    const shareOrgs = [...orgs.keys()].filter((each) => !ownerOrgs || ownerOrgs.has(each));
+    const viaOrgs = shareOrgs.length ? ((await this.store.shareRoles([row.envId], "", shareOrgs)).get(row.envId) ?? []) : [];
+    let direct = (await this.store.shareRoles([row.envId], user.id)).get(row.envId) ?? [];
+    if (direct.length && ownerOrgs && !shareOrgs.length) direct = [];
+    return highest([...viaOrgs, ...direct]);
+  }
+
+  /** `org:<slug>` for a create in an org the caller is in; not found for any other, whether or not it exists. */
+  async #orgOwnerFor(user: Principal, slug: string): Promise<string> {
+    if (!(await this.orgs.memberships(user.id)).has(slug)) throw new HangarError("not_found", `no org ${slug}`, { path: "org" });
+    return orgOwner(slug);
+  }
+
+  async #find(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean }): Promise<EnvRow> {
+    const visible = async (row: EnvRow | undefined) => {
+      // Outside a token's limits reads as not there, as someone else's does.
+      if (row && !withinLimits(user.limits, row)) return false;
+      const role = row && (await this.#roleFor(user, row));
+      if (role) this.#roles.set(row!, role);
+      return !!role;
+    };
     const byId = await this.store.getEnv(ref);
-    if (visible(byId) && (byId!.state !== "deleted" || options.includeDeleted)) return byId!;
+    if ((byId?.state !== "deleted" || options.includeDeleted) && (await visible(byId))) return byId!;
     const slash = ref.indexOf("/");
     const [owner, name] = slash === -1 ? [user.id, ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
+    // `owner/name`: an org's first, then a user's. A slug is never a new user's id; for a database from before that
+    // held, the org's environment wins, and a user's of the same name is reached only by those who cannot see it.
+    const byOrg = slash === -1 ? undefined : await this.store.liveEnvByName(orgOwner(owner), name);
+    if (await visible(byOrg)) return byOrg!;
     const byName = await this.store.liveEnvByName(owner, name);
-    if (visible(byName)) return byName!;
+    if (await visible(byName)) return byName!;
     if (options.resume && owner === user.id) {
       const deleted = await this.store.resumableEnvByName(owner, name);
-      if (deleted) return deleted;
+      if (deleted && (await visible(deleted))) return deleted;
     }
+    // Not found and not shared with the caller read the same: an id or a name says nothing about someone else's.
     throw new HangarError("not_found", `environment ${ref} not found`);
   }
 
@@ -2748,7 +3396,7 @@ export class Broker {
     if (state === row.state) return;
     // Whoever looks (a GET, a list, the reaper), an archive's own delete is not the environment going away.
     if (state === "deleted" && (row.pause?.archive || row.pause?.archived)) return;
-    await this.store.observeState(row.envId, row.state, state, new Date(this.#now()).toISOString(), this.#leaseAt?.());
+    await this.store.observeState(row.envId, row, state, new Date(this.#now()).toISOString(), this.#leaseAt?.());
   }
 
   #toEnvironment(
@@ -2767,7 +3415,9 @@ export class Broker {
     return {
       envId: row.envId,
       name: row.name,
-      owner: row.owner,
+      // An org's environment shows the org's slug: what `slug/name` addresses it by.
+      owner: orgSlugOf(row.owner) ?? row.owner,
+      ...(orgSlugOf(row.owner) ? { org: orgSlugOf(row.owner)! } : {}),
       state,
       ...(archiving ? { phase: "archiving" } : status.phase ? { phase: status.phase } : {}),
       ...(status.message ? { message: status.message } : {}),
@@ -2807,7 +3457,13 @@ export class Broker {
    */
   async #withLease<T>(envId: string, fn: (row: EnvRow) => Promise<T>, options: { background?: boolean } = {}): Promise<T | undefined> {
     const token = randomUUID();
-    const row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
+    let row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
+    // A user's change waits a little for a short holder (recovery's look), asking after 50, 100, then every
+    // 200 ms so that many waiters do not hammer the database; background work never waits.
+    for (let pause = 50, until = Date.now() + this.#leaseWaitMs; !row && !options.background && Date.now() < until; pause = Math.min(pause * 2, 200)) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(pause, Math.max(0, until - Date.now()))));
+      row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
+    }
     if (!row) {
       if (options.background) return undefined;
       throw new HangarError("conflict", `environment ${envId} is being paused, resumed, archived or restarted right now; try again in a moment`, { retryable: true });
@@ -2847,10 +3503,14 @@ export class Broker {
     // Until it resolves, the audit names only what is shaped like an envId; a name is the caller's word.
     let envId: string | null = ref.startsWith("env-") ? ref : null;
     return this.#auditedEnv(user === "system" ? "system" : user.id, action, envId, () => hash, async () => {
-      const row = user === "system" ? await this.store.getEnv(ref) : await this.#access(user, ref);
+      const envAction = VERB_ACTIONS[action];
+      if (user !== "system" && !envAction) throw new Error(`verb ${action} has no role-checked action`);
+      const row = user === "system" ? await this.store.getEnv(ref) : await this.#find(user, ref, {});
       if (!row) throw new HangarError("not_found", `environment ${ref} not found`);
       hash = row.specHash;
       envId = row.envId;
+      // Refused for its role, the audit still names the environment it saw.
+      if (user !== "system") requireRole(this.#roles.get(row)!, envAction!, ref);
       return { result: await fn(row), envId: row.envId };
     }, {}, () => envId);
   }
@@ -2877,9 +3537,36 @@ export class Broker {
   }
 }
 
-function sharedWith(row: EnvRow, user: string): boolean {
-  return shareWith(row.labels).includes(user);
-}
+const SHARE_RANK = { viewer: 1, user: 2, admin: 3 } as const;
+const atMost = (role: ShareRole, max: ShareRole) => SHARE_RANK[role] <= SHARE_RANK[max];
+
+const shareView = (row: ShareRow): Share => ({ with: row.kind === "org" ? `org:${row.subject}` : row.subject, kind: row.kind, role: row.role, grantedBy: row.grantedBy, createdAt: row.createdAt });
+
+/** The role-checked action each verb on an environment is. */
+const VERB_ACTIONS: Record<string, EnvAction> = {
+  rename: "rename",
+  resume: "pause",
+  pause: "pause",
+  delete: "delete",
+  connect: "connect",
+  // A private preview's token: HTTP to one exposed port, for the user role up (roles.ts).
+  preview: "preview",
+  run: "control",
+  share: "read",
+  unshare: "read",
+  takeover: "read",
+  "ports.list": "read",
+  "ports.expose": "ports",
+  "ports.close": "ports",
+  // Share links put a preview in front of anyone with the link: the admin role, as port links are in section 17.
+  "ports.link": "links",
+  "ports.revoke": "links",
+  // Named snapshots (phase 3): saving and restoring one is managing its snapshots, the admin role, as deleting one
+  // is (#snapshotFor). A fork takes a snapshot of it (or copies its disk) for an environment of the forker's own.
+  "snapshot.save": "snapshots",
+  "snapshot.restore": "snapshots",
+  fork: "snapshots",
+};
 
 function runtimeRef(runtime: RuntimeRequest): string {
   return runtime.version ? `${runtime.name}@${runtime.version}` : runtime.name;

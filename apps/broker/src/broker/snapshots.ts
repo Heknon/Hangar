@@ -3,6 +3,7 @@ import { HangarError, durationMs, type Policy, type Snapshot } from "@hangar/pro
 import { parseSize, sha256 } from "@hangar/core";
 import type { EnvRow, SnapshotRow, Store } from "./store.ts";
 import type { SnapshotStore } from "./snapshot-store.ts";
+import type { RetentionRule } from "./retention.ts";
 
 /** gzip of incompressible data is slightly larger than its input. */
 const GZIP_SLACK = 1024 * 1024;
@@ -18,6 +19,8 @@ export interface SnapshotsOptions {
   audit: (actor: string, action: string, envId: string, result: string) => void;
   /** Deletes a disk snapshot on its provider (the row's `handle`); a light one is only an archive in the store. */
   deleteDisk?: (row: SnapshotRow) => Promise<void>;
+  /** How long owners keep what they delete (retention): a deleted environment's snapshots last that long. */
+  deletedRule?: () => RetentionRule;
 }
 
 export const snapshotView = (row: SnapshotRow): Snapshot => ({
@@ -146,23 +149,24 @@ export class Snapshots {
    * pruning the automatic one never takes the named one with it.
    */
   copyAs(source: SnapshotRow, name: string, namedMax?: number): Promise<SnapshotRow> {
-    return this.#copy(source, source.envId, "manual", name, namedMax);
+    return this.#copy(source, source.envId, source.owner, "manual", name, namedMax);
   }
 
   /**
    * A light fork's starting point, copied to the fork as its own unnamed snapshot: whatever the source then
-   * prunes or deletes, the fork still restores it, and the fork's retention removes it in time.
+   * prunes or deletes, the fork still restores it, and the fork's retention removes it in time. It is `owner`'s,
+   * the fork's owner, whoever owns the source.
    */
-  copyTo(source: SnapshotRow, envId: string): Promise<SnapshotRow> {
-    return this.#copy(source, envId, "fork", undefined);
+  copyTo(source: SnapshotRow, envId: string, owner: string): Promise<SnapshotRow> {
+    return this.#copy(source, envId, owner, "fork", undefined);
   }
 
-  async #copy(source: SnapshotRow, envId: string, reason: "manual" | "fork", name: string | undefined, namedMax?: number): Promise<SnapshotRow> {
+  async #copy(source: SnapshotRow, envId: string, owner: string, reason: "manual" | "fork", name: string | undefined, namedMax?: number): Promise<SnapshotRow> {
     const body = await this.#archive(source);
     const id = newSnapshotId();
-    const key = `${sha256(source.owner).slice(0, 16)}/${envId}/${id}.tar.gz`;
+    const key = `${sha256(owner).slice(0, 16)}/${envId}/${id}.tar.gz`;
     await this.#o.objects.put(key, body);
-    const row: SnapshotRow = { id, envId, owner: source.owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), ...(name ? { name } : {}), store: this.kind };
+    const row: SnapshotRow = { id, envId, owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), ...(name ? { name } : {}), store: this.kind };
     try {
       await this.#o.store.insertSnapshot(row, namedMax);
     } catch (error) {
@@ -189,8 +193,10 @@ export class Snapshots {
   async restoreFor(authorization: string | undefined): Promise<Buffer | undefined> {
     const env = await this.#o.envFromToken(authorization, {});
     if (!env.restoreFrom) return undefined;
+    // Whose it is was checked when restoreFrom was set (a create's restoreFrom, a resume, a restore, a fork): only
+    // the broker sets it, after the caller's role on the snapshot's environment allowed it.
     const row = await this.#o.store.getSnapshot(env.restoreFrom);
-    if (!row || row.owner !== env.owner) throw new RestoreGone(`the snapshot to restore (${env.restoreFrom}) was deleted`);
+    if (!row) throw new RestoreGone(`the snapshot to restore (${env.restoreFrom}) was deleted`);
     const body = await this.#archive(row).catch((error: unknown) => {
       throw error instanceof HangarError && error.code === "not_found" ? new RestoreGone(error.message) : error;
     });
@@ -242,8 +248,9 @@ export class Snapshots {
   async prune(): Promise<string[]> {
     const { retention, keep } = this.#o.policy.snapshots;
     const before = new Date(this.#o.now() - durationMs(retention)).toISOString();
+    const rule = this.#o.deletedRule?.();
     // One in another store waits until that store is configured again.
-    const expired = (await this.#o.store.expiredSnapshots(before, keep)).filter((row) => this.#here(row));
+    const expired = (await this.#o.store.expiredSnapshots(before, keep, rule && { now: new Date(this.#o.now()).toISOString(), rule })).filter((row) => this.#here(row));
     for (const row of expired) await this.#remove(row);
     return expired.map((row) => row.id);
   }

@@ -168,9 +168,9 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     await buildBundle({ forgeClis: true, agents: [], t3: false, codeServer: withCodeServer, outDir: bundleOut });
   }, 300_000);
   afterAll(() => {
-    for (const name of containers) spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
+    for (const name of containers) spawnSync("docker", ["rm", "-fv", name], { stdio: "ignore" });
     for (const name of networks) spawnSync("docker", ["network", "rm", name], { stdio: "ignore" });
-    for (const id of docker(["ps", "-aq", "--filter", `name=${prefix}-p-`]).split("\n").filter(Boolean)) spawnSync("docker", ["rm", "-f", id], { stdio: "ignore" });
+    for (const id of docker(["ps", "-aq", "--filter", `name=${prefix}-p-`]).split("\n").filter(Boolean)) spawnSync("docker", ["rm", "-fv", id], { stdio: "ignore" });
     for (const v of docker(["volume", "ls", "-q", "--filter", `name=${prefix}-p-`]).split("\n").filter(Boolean)) spawnSync("docker", ["volume", "rm", "-f", v], { stdio: "ignore" });
     rmSync(bundleOut, { recursive: true, force: true });
   });
@@ -590,7 +590,7 @@ artifactory:
         message: expect.stringContaining("the agents runtime needs an agent CLI, and neither the image nor the bundle has any of claude, codex, opencode"),
       });
     } finally {
-      spawnSync("docker", ["rm", "-f", `${prefix}-agents-missing`], { stdio: "ignore" });
+      spawnSync("docker", ["rm", "-fv", `${prefix}-agents-missing`], { stdio: "ignore" });
       rmSync(withManifest, { recursive: true, force: true });
     }
   }, 60_000);

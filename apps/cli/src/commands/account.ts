@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { ApiToken, HangarError, HelloResponse, LoginResponse, Me, PROTOCOL } from "@hangar/protocol";
+import { ApiToken, HangarError, HelloResponse, LoginResponse, Me, PROTOCOL, TokenScope } from "@hangar/protocol";
 import { parseSpecText } from "@hangar/core";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
@@ -29,17 +29,19 @@ code to enter in your browser. Others take a token or a password:
   --token <token>    sign in with an API token (or give it on stdin)
   --username <user>  sign in with a password, asked for on the terminal
   --password-stdin   read the password from stdin
+  --provider <id>    which sign-in provider checks the password (an LDAP
+                     directory or Hangar's own accounts; default: the first)
   --name <name>      what to call the instance here (default: its host)
   --json             print the instance and user as JSON
 `;
 
-async function passwordLogin(apiRoot: string, username: string, password: string): Promise<InstanceEntry> {
+async function passwordLogin(apiRoot: string, username: string, password: string, provider?: string): Promise<InstanceEntry> {
   let response: Response;
   try {
     response = await fetch(`${apiRoot}/v1/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, ...(provider ? { provider } : {}) }),
     });
   } catch (error) {
     throw new HangarError("backend_unavailable", `cannot reach ${apiRoot}: ${error instanceof Error ? error.message : String(error)}`);
@@ -59,7 +61,7 @@ async function readSecret(ctx: Ctx, prompt: string): Promise<string> {
 async function login(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(
     argv,
-    { token: { type: "string" }, username: { type: "string" }, "password-stdin": { type: "boolean" }, name: { type: "string" }, json: { type: "boolean" } },
+    { token: { type: "string" }, username: { type: "string" }, "password-stdin": { type: "boolean" }, provider: { type: "string" }, name: { type: "string" }, json: { type: "boolean" } },
     loginUsage,
   );
   let [url] = positionals(rest, ["url"], loginUsage, 1);
@@ -76,10 +78,11 @@ async function login(argv: string[], ctx: Ctx): Promise<number> {
     throw new HangarError("unsupported_protocol", `the instance speaks ${wellKnown.protocols.join(", ")}; this CLI speaks ${PROTOCOL}`);
   }
   let entry: InstanceEntry;
+  if (values.provider !== undefined && values.username === undefined) throw new UsageError("--provider picks who checks a password: give --username too", loginUsage);
   if (values.username !== undefined) {
     const password = values["password-stdin"] ? (await ctx.readStdin()).replace(/\r?\n$/, "") : await readSecret(ctx, "password: ");
     if (!password) throw new UsageError("no password given");
-    entry = await passwordLogin(apiRoot, values.username, password);
+    entry = await passwordLogin(apiRoot, values.username, password, values.provider);
   } else if (values.token !== undefined || wellKnown.auth.kind === "token") {
     entry = { url: apiRoot, token: values.token ?? (await readSecret(ctx, "token: ")) };
   } else {
@@ -227,20 +230,41 @@ async function instanceRemove(argv: string[], ctx: Ctx): Promise<number> {
 
 const Tokens = z.union([z.array(ApiToken.loose()), z.object({ items: z.array(ApiToken.loose()) }).transform((v) => v.items)]);
 
-const tokenCreateUsage = `usage: hangar token create <name> [--expires <days>d] [--json]
+const tokenCreateUsage = `usage: hangar token create [<name>] [--scope <s,...>] [options] [--json]
 
 Create an API token for scripts and CI. It is printed once; store it then.
 
-  --expires <n>d   it stops working after n days (default: never)
-  --json           print the token and its details as JSON
+  --scope <s,...>      what it may do (repeatable): envs:read, envs:create,
+                       envs:run, envs:pause, envs:delete, snapshots:write,
+                       zones:request, webhooks:manage, admin (default)
+  --template <name>    it creates environments only from this template
+  --provider <name>    it creates environments only on this provider
+  --names <prefix>*    it touches only environments named so, like ci-*
+  --expires <n>d       it stops working after n days (default: the longest
+                       policy allows)
+  --json               print the token and its details as JSON
+
+A CI token for hangar run --temporary:
+  hangar token create ci --scope envs:create,envs:run,envs:delete --template ci
 `;
 
 async function tokenCreate(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { expires: { type: "string" }, json: { type: "boolean" } }, tokenCreateUsage);
-  const [name] = positionals(rest, ["name"], tokenCreateUsage);
+  const { values, positionals: rest } = parse(
+    argv,
+    { scope: { type: "string", multiple: true }, template: { type: "string" }, provider: { type: "string" }, names: { type: "string" }, expires: { type: "string" }, json: { type: "boolean" } },
+    tokenCreateUsage,
+  );
+  const [given] = positionals(rest, ["name"], tokenCreateUsage, 1);
+  const name = given ?? `token-${new Date().toISOString().slice(0, 10)}`;
   const days = values.expires === undefined ? undefined : /^(\d+)d$/.exec(values.expires)?.[1];
   if (values.expires !== undefined && !days) throw new UsageError("--expires is a number of days, like 7d", tokenCreateUsage);
-  const created = await clientFor(ctx).json(ApiToken.extend({ token: z.string() }).loose(), "POST", "/v1/me/tokens", { body: { name, ...(days ? { expiresInDays: Number(days) } : {}) } });
+  const scopes = (values.scope ?? []).flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean);
+  const unknown = scopes.filter((s) => !TokenScope.safeParse(s).success);
+  if (unknown.length) throw new UsageError(`--scope is one of ${TokenScope.options.join(", ")}; not ${unknown.join(", ")}`, tokenCreateUsage);
+  if (values.names !== undefined && !/^[a-z0-9][a-z0-9-]{0,37}\*$/.test(values.names)) throw new UsageError("--names is a name prefix ending in *, like ci-*", tokenCreateUsage);
+  const limits = { ...(values.template ? { template: values.template } : {}), ...(values.provider ? { provider: values.provider } : {}), ...(values.names ? { name: values.names } : {}) };
+  const body = { name, ...(days ? { expiresInDays: Number(days) } : {}), ...(scopes.length ? { scopes } : {}), ...(Object.keys(limits).length ? { limits } : {}) };
+  const created = await clientFor(ctx).json(ApiToken.extend({ token: z.string() }).loose(), "POST", "/v1/me/tokens", { body });
   if (values.json) ctx.out(json(created));
   else ctx.out(`${created.token}\n`), ctx.err(`token ${created.id} created${created.expiresAt ? `, works until ${created.expiresAt}` : ""}; it is not shown again\n${next("HANGAR_URL=<url> HANGAR_TOKEN=<token> hangar list, in your script")}`);
   return 0;
@@ -257,7 +281,10 @@ async function tokenList(argv: string[], ctx: Ctx): Promise<number> {
   const items = await clientFor(ctx).json(Tokens, "GET", "/v1/me/tokens");
   if (values.json) ctx.out(json({ items }));
   else if (!items.length) ctx.err(`no API tokens\n${next("hangar token create <name>")}`);
-  else ctx.out(table(["id", "name", "created", "last used", "expires"], items.map((t) => [t.id, t.name, t.createdAt.slice(0, 10), t.lastUsedAt?.slice(0, 10) ?? "never", t.expiresAt?.slice(0, 10) ?? "never"])));
+  else {
+    const limited = (t: (typeof items)[number]) => [t.limits?.template && `template ${t.limits.template}`, t.limits?.provider && `provider ${t.limits.provider}`, t.limits?.name && `names ${t.limits.name}`].filter(Boolean).join(", ") || "-";
+    ctx.out(table(["id", "name", "scopes", "limits", "last used", "expires"], items.map((t) => [t.id, t.name, (t.scopes ?? ["admin"]).join(","), limited(t), t.lastUsedAt?.slice(0, 10) ?? "never", t.expiresAt?.slice(0, 10) ?? "never"])));
+  }
   return 0;
 }
 
@@ -395,7 +422,7 @@ export const accountCommands: Command[] = [
   { path: ["instance", "list"], section: "Account", summary: "the instances this CLI knows", usage: instanceListUsage, run: instanceList },
   { path: ["instance", "use"], args: "<name>", section: "Account", summary: "make one the current instance", usage: instanceUseUsage, run: instanceUse },
   { path: ["instance", "remove"], args: "<name>", section: "Account", summary: "forget an instance", usage: instanceRemoveUsage, run: instanceRemove },
-  { path: ["token", "create"], args: "<name>", section: "Account", summary: "create an API token", usage: tokenCreateUsage, run: tokenCreate },
+  { path: ["token", "create"], args: "[<name>]", section: "Account", summary: "create a scoped API token", usage: tokenCreateUsage, run: tokenCreate },
   { path: ["token", "list"], section: "Account", summary: "your API tokens", usage: tokenListUsage, run: tokenList },
   { path: ["token", "revoke"], args: "<id>", section: "Account", summary: "revoke an API token", usage: tokenRevokeUsage, run: tokenRevoke },
   { path: ["credential", "list"], section: "Account", summary: "your credentials", usage: credentialListUsage, run: credentialList },

@@ -106,7 +106,8 @@ const templates = new Map<string, Template>([
 const envBroker = process.env.HANGAR_DEV_DOCKER ? `http://172.17.0.1:${port}` : `http://127.0.0.1:${port}`;
 // The runtimes, with their sizes, of the bundle built here (bun packages/bundle/src/build.ts), when there is one.
 const bundleManifest = new URL("../../../packages/bundle/dist/manifest.json", import.meta.url).pathname;
-const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
+// Previews on hostnames of their own (gatewayHostSuffix), so share links can be made.
+const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), gatewayHostSuffix: "preview.hangar.test", listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, corsOrigins: ["*", `http://127.0.0.1:${process.env.PORT ?? 5173}`], environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
 // With HANGAR_DEV_USER_PROVIDERS=1, users can add their own clusters (Providers): a cluster's probe shows there.
 if (process.env.HANGAR_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "hangar-bundle:dev" };
 const passwordBackend = {
@@ -118,7 +119,7 @@ const passwordBackend = {
 // The clock is the real one, except while the seed below backdates its snapshots.
 let pinned: number | undefined;
 // The reaper runs as it does in production, every 15 s: idle pauses, archive steps, expired zones.
-const reaperConfig = { ...config, reaper: { ...config.reaper, intervalSeconds: 15 } };
+const reaperConfig = { ...config, background: { ...config.background, reapSeconds: 15 } };
 const broker = await startBroker(reaperConfig, { db: testDb(), providers, policy, templates, passwordBackend: passwordBackend as never, eventPollMs: 500, now: () => pinned ?? Date.now() });
 uploadPauseSnapshot = (token) => broker.broker.snapshots.upload(`Bearer ${token}`, "pause", Buffer.from("a memory environment's disk"));
 console.log(`real broker on http://127.0.0.1:${port} (alice, bob or root; password hangar)`);
@@ -164,6 +165,12 @@ if (providers.docker) {
     manifest: "services:\n  web:\n    image: mirror.gcr.io/library/busybox:1.37\n    command: [sh, -c, 'mkdir -p /w && echo ok > /w/index.html && httpd -f -p 8080 -h /w']\n  db:\n    image: mirror.gcr.io/library/busybox:1.37\n    command: [sleep, '86400']\n",
   }, "alice");
 }
+// Ports: a dev server shared by link, an API kept private, and one from the template's forwardPorts.
+await b.ports.expose(perf.envId, "alice", { port: 5173, visibility: "link" });
+await b.ports.createLink(perf.envId, "alice", 5173, { expiresIn: "8h" });
+await b.ports.expose(perf.envId, "alice", { port: 8080 });
+await b.ports.exposeForwarded(perf.envId, "alice", [3000]);
+await b.ports.expose(docs.envId, "alice", { port: 4000 });
 await b.pause(alice, docs.envId);
 await b.delete(alice, old.envId);
 // An archived one: paused at archive, its snapshot in, compute and disk gone.

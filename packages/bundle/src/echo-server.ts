@@ -29,6 +29,17 @@ const server = createServer((request, response) => {
   if (request.url === "/hangar-busy" && process.env.HANGAR_ACTIVITY_FILE) {
     writeFileSync(process.env.HANGAR_ACTIVITY_FILE, `${new Date().toISOString()}\n`);
   }
+  // Test hooks for previews: what the app was sent, and a body echoed back (bytes both ways).
+  if (request.url === "/hangar-request") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ method: request.method, url: request.url, headers: request.headers }));
+    return;
+  }
+  if (request.method === "POST") {
+    response.writeHead(200, { "content-type": "application/octet-stream" });
+    request.pipe(response);
+    return;
+  }
   if (request.url === "/hangar-crash") {
     writeFileSync(CRASH_MARKER, "");
     response.end("bye\n");

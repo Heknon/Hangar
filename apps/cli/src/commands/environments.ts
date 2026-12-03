@@ -7,6 +7,7 @@ import { clientFor, environments, type ApiEnvironment } from "../api.ts";
 import { parse, parseLabels, parseSeconds, positionals, splitCommand } from "../args.ts";
 import { age, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
+import { previewLines } from "./ports.ts";
 import { confirmByName, describe, envArg, madeLine, nextForState, pauseLine, renderEnvironment, stateText, waitFor, workNext } from "./common.ts";
 
 const newUsage = `usage: hangar new [<name>] [options]
@@ -99,16 +100,17 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
   if (values.json) ctx.out(json(env));
   else {
     const size = madeLine(env);
-    ctx.out(`${env.name} is ready on ${env.provider}${size ? ` (${size})` : ""}\n${next(await workNext(env, api.client))}`);
+    ctx.out(`${env.name} is ready on ${env.provider}${size ? ` (${size})` : ""}\n${await previewLines(api.client, env.name)}${next(await workNext(env, api.client))}`);
   }
   return 0;
 }
 
 const listUsage = `usage: hangar list [--all] [options]
 
-Your environments, newest first.
+Your environments and your orgs', newest first.
 
-  --all                 also the deleted ones a snapshot can bring back
+  --all                 also those shared with you (as owner/name), and the
+                        deleted ones a snapshot can bring back
   --state <s,...>       only these states (ready, paused, failed, ...)
   --template <name>     only those made from this template
   --provider <name>     only those on this provider
@@ -143,6 +145,8 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
   do {
     const page = await api.list({
       all: values.everyone,
+      // Plain list: your own and your orgs'; --all (and --everyone) adds those shared with you.
+      ...(values.all || values.everyone ? {} : { scope: "own" as const }),
       state: states,
       template: values.template,
       provider: values.provider,

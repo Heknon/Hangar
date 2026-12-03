@@ -1,11 +1,11 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer as createHttpServer, request, type IncomingHttpHeaders, type Server as HttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { HangarError, type ControlOpenInput } from "@hangar/protocol";
 import { openControl } from "@hangar/core";
 import { assertionVerifier, startControl, type ControlServer } from "../../../packages/bundle/src/control/server.ts";
@@ -16,8 +16,9 @@ import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
 import type { Db, Queryable } from "./broker/db.ts";
 import { loadEncryptionKey, secretBox } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
+import { startFakeIdp, type FakeIdp } from "./fake-idp.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
-import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates } from "./testkit.ts";
+import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
 
 /**
  * The phase 1 leak test. Known secrets and personal data go in through every path the broker, the
@@ -30,6 +31,11 @@ import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates 
  * batches after the calls that made them. Nothing may come out of logs, spans or metrics in any form
  * (as written, in another case, URL-encoded, JSON-escaped, or in part); no secret may come out of an
  * API response. Later phases add their paths here.
+ *
+ * Phase 4 adds sign-in (an OIDC code flow and its replays and forgeries, the CLI's ID tokens, invites, local
+ * passwords right and wrong, cookie sessions and CSRF), sharing, orgs with their members, retention and
+ * offboarding, scoped tokens used inside and outside their scopes, external ticks, the telemetry key, and a
+ * gateway someone runs themselves (its registration, check, activity, and its own process's logs).
  */
 
 /**
@@ -91,6 +97,13 @@ const NAMES = {
   rvUniCwd: "rvuni-zéphyr-ünï",
   rvRenamed: "rv-walrus-renamed",
   rvShortCwd: "rvq",
+  /** Previews: what a visitor sends an app and the app answers, none of it telemetry. */
+  previewPath: "heron-preview-path",
+  previewQuery: "marten-preview-query",
+  previewBody: "plover-preview-body",
+  previewCookie: "wren-preview-cookie",
+  previewWsWord: "ibex-preview-socket",
+  previewAnswer: "gecko-preview-answer",
   /** A paused environment its provider runs anyway: recovery's repair fails, with no request in flight. */
   drifted: "quartz-drift-pond",
   /** An environment asked for on hangar server start --local. */
@@ -109,10 +122,27 @@ const NAMES = {
   snapshotRef: "sandpiper-restore-ref",
   forkSource: "puffin-fork-origin",
   forkName: "gannet-fork-copy",
+  /** Phase 4: an environment shared with someone, environments made in an org, and names a scoped token may and may not use. */
+  shareEnv: "lilac-shared-env",
+  orgEnv: "fennel-org-env",
+  orgTaken: "sorrel-taken-env",
+  tokenEnv: "ci-thistle-env",
+  tokenRefused: "tansy-refused-name",
+  /** Round 2: an environment behind the person's own gateway, which the broker dials at the address it checked. */
+  gwProvider: "gannet-own-gateway",
+  gwEnv: "puffin-behind-gateway",
+  gwRenamed: "puffin-renamed-behind",
 } as const;
 const generated: Record<string, string> = {};
-/** Ids the control runtime gave (a shell's session): never telemetry. */
+/** Ids the control runtime gave (a shell's session): never telemetry. Share links the broker made: secrets. */
 const controlIds: Record<string, string> = {};
+/** Previews are served at `<envId>--p<port>.<suffix>`; the gateway and the broker route both forms. */
+const PREVIEW_SUFFIX = "envs.leak.test";
+/** The app a preview reaches, on a port of this machine standing for one inside the environment. */
+let previewApp: HttpServer | undefined;
+let previewPort = 0;
+let previewClosedPort = 0;
+let previewAppSaw: IncomingHttpHeaders = {};
 /** Requests come from this address, on the socket itself (nothing reads X-Forwarded-For): it must never appear. */
 const CLIENT_IP = "127.0.0.77";
 const ROOT = join(import.meta.dirname, "..", "..", "..");
@@ -153,6 +183,22 @@ let kubeUrl = "";
 const SPARE_NS = "spare-ns";
 let breakSpare = false;
 
+/** Phase 4's people: the IdP's (the same person as the static token's), a local account, and the root admin. */
+const LOCAL_USER = `${username}-local`;
+const ORG = `${username}-lab`;
+const OIDC_CLIENT_SECRET = "leak-oidc-client-secret-5d2e";
+const CRON_SECRET = "leak-cron-tick-secret-8a4b";
+let idp: FakeIdp;
+/** Secrets the broker mints or is configured with (sessions, CSRF, invites, tokens, OIDC state and codes): never telemetry. */
+const minted: Record<string, string> = { OIDC_CLIENT_SECRET, CRON_SECRET };
+/** The user ids requests were made as, for the pseudonym check. */
+const users = new Set<string>([username]);
+/** Response headers per call, for redirects and cookies. */
+const heads: Record<string, Record<string, string | string[] | undefined>> = {};
+/** A gateway someone runs themselves, as its own process. */
+let registered: ChildProcess | undefined;
+const registeredLines: string[] = [];
+
 async function userCluster(): Promise<void> {
   kube = new FakeKubeApi();
   kubeUrl = await kube.listen();
@@ -190,16 +236,18 @@ function call(name: string, method: string, path: string, body?: unknown, header
       {
         method,
         localAddress: CLIENT_IP,
-        headers: {
+        headers: Object.fromEntries(Object.entries({
           authorization: `Bearer ${TOKEN}`,
           "user-agent": userAgent,
           "x-forwarded-for": `${ipv4}, ${ipv6}`,
           traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
           ...(body === undefined ? {} : { "content-type": "application/json" }),
+          // An empty value drops a default (the bearer token, for a cookie or no credentials at all).
           ...headers,
-        },
+        }).filter(([, value]) => value !== "")),
       },
       (res) => {
+        heads[name] = res.headers;
         let text = "";
         res.on("data", (chunk) => (text += chunk));
         res.on("end", () => {
@@ -252,8 +300,19 @@ function start(db: Db) {
   return startBroker(
     testConfig(join(dir, "data"), {
       gatewayUrl: `http://127.0.0.1:${gatewayPort}`,
-      auth: { tokens: { [TOKEN]: { user: username, name: displayName }, [`${TOKEN}-admin`]: { user: username, name: displayName, admin: true } } },
+      // Previews on hostnames of their own, so share links can be made; the broker reaches the gateway at its path form.
+      gatewayHostSuffix: PREVIEW_SUFFIX,
+      gatewayInternalUrl: `http://127.0.0.1:${gatewayPort}`,
+      auth: {
+        tokens: { [TOKEN]: { user: username, name: displayName }, [`${TOKEN}-admin`]: { user: username, name: displayName, admin: true }, [TOKENS.root]: { user: "root", admin: true } },
+        providers: [
+          { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: "hangar-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "hangar-cli" },
+          { kind: "password", label: "Hangar account" },
+        ],
+      },
       telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
+      // The gateway the person runs listens on loopback, which broker.yaml must allow by name.
+      gateways: { allowPrivate: ["127.0.0.1/32"] },
       userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] } } },
       snapshots: { store: { kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "snapshots" } },
       providers: {
@@ -290,7 +349,7 @@ function start(db: Db) {
       failureFloorMs: 0,
       now: () => Date.now() + skew,
       logger: brokerLogger,
-      env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey },
+      env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
       repoReader: {
         async read({ url }) {
           throw new HangarError("backend_unavailable", `cannot read ${url} into ${homePath} for ${email} (${ldapDn}) with Bearer ${LEAK_SECRETS.githubToken}`);
@@ -300,6 +359,206 @@ function start(db: Db) {
   );
 }
 
+/** A cookie the named call set, or "". */
+function cookieOf(name: string, cookie: string): string {
+  for (const header of [heads[name]?.["set-cookie"] ?? []].flat()) {
+    const pair = header.split(";")[0]!;
+    if (pair.slice(0, pair.indexOf("=")) === cookie) return pair.slice(pair.indexOf("=") + 1);
+  }
+  return "";
+}
+const remember = (key: string, value: unknown) => {
+  if (typeof value === "string" && value) minted[key] = value;
+};
+
+/** Phase 4's paths, on the restarted broker. */
+async function phaseFour(): Promise<void> {
+  const path = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
+  const anon = { authorization: "" };
+  const location = (name: string) => String(heads[name]?.location ?? "");
+
+  // OIDC: the browser's code flow through the broker, returning to a path of the person's own.
+  const oidc = async (name: string, replay = false) => {
+    await call(`${name}-start`, "GET", `/v1/auth/oidc/idp/start?return=${encodeURIComponent(`/environments/${environmentName}`)}`, undefined, anon);
+    const flow = cookieOf(`${name}-start`, "__Host-hangar_oidc");
+    remember(`${name}Flow`, flow);
+    const atIdp = await fetch(location(`${name}-start`), { redirect: "manual" });
+    const back = new URL(atIdp.headers.get("location")!);
+    remember(`${name}State`, back.searchParams.get("state"));
+    remember(`${name}Code`, back.searchParams.get("code"));
+    await call(`${name}-callback`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-hangar_oidc=${flow}` });
+    if (replay) await call(`${name}-replayed`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-hangar_oidc=${flow}` });
+    return cookieOf(`${name}-callback`, "__Host-hangar_session");
+  };
+  const oidcSession = await oidc("oidc", true);
+  remember("oidcSession", oidcSession);
+  // A callback with no flow cookie, and one whose ID token is for another audience: both refused.
+  await call("oidc-no-cookie", "GET", `/v1/auth/oidc/callback?code=${encodeURIComponent(email)}&state=${encodeURIComponent(displayName)}`, undefined, anon);
+  idp.tamper = { claims: { aud: `${username}-other-client` } };
+  await oidc("oidc-tampered");
+  idp.tamper = {};
+  const asOidc = { authorization: "", cookie: `__Host-hangar_session=${oidcSession}` };
+  const oidcView = await call("oidc-session-view", "GET", "/v1/auth/session", undefined, asOidc);
+  remember("oidcCsrf", oidcView.csrf);
+  users.add(String((oidcView.user as { id?: string } | undefined)?.id ?? username));
+  // The CLI's ID tokens as bearer tokens: a good one, an expired one, one for the console's client.
+  const idToken = await idp.idToken();
+  const expired = await idp.idToken({ exp: Math.floor(Date.now() / 1000) - 600 });
+  const consoleAudience = await idp.idToken({}, "hangar-console");
+  Object.assign(minted, { idToken, expired, consoleAudience });
+  await call("oidc-bearer", "GET", "/v1/me", undefined, { authorization: `Bearer ${idToken}` });
+  await call("oidc-bearer-expired", "GET", "/v1/me", undefined, { authorization: `Bearer ${expired}` });
+  await call("oidc-bearer-audience", "GET", "/v1/me", undefined, { authorization: `Bearer ${consoleAudience}` });
+  // A change without the CSRF token, then with it, then signing out.
+  await call("csrf-missing", "POST", "/v1/me/tokens", { name: `${displayName} ${email}` }, asOidc);
+  await call("csrf-wrong", "POST", "/v1/me/tokens", { name: `${displayName} ${email}` }, { ...asOidc, "x-hangar-csrf": LEAK_SECRETS.session });
+  await call("oidc-logout", "DELETE", "/v1/auth/session", undefined, { ...asOidc, "x-hangar-csrf": minted.oidcCsrf ?? "" });
+  await call("oidc-after-logout", "GET", "/v1/me", undefined, asOidc);
+
+  // Invites and local accounts: made by an admin with the person's name and email, accepted with a password.
+  const root = { authorization: `Bearer ${TOKENS.root}` };
+  users.add("root");
+  const invite = await call("invite", "POST", "/v1/auth/invites", { user: LOCAL_USER, name: displayName, email }, root);
+  const inviteToken = new URL(String(invite.url ?? "https://x/#")).hash.slice(1);
+  remember("invite", inviteToken);
+  await call("invite-short-password", "POST", "/v1/auth/invites:accept", { token: inviteToken, password: "short" }, anon);
+  await call("invite-accept", "POST", "/v1/auth/invites:accept", { token: inviteToken, password: LEAK_SECRETS.secretValue }, anon);
+  await call("invite-replayed", "POST", "/v1/auth/invites:accept", { token: inviteToken, password: LEAK_SECRETS.secretValue }, anon);
+  // Round 3: an invite for the account that signs in with the IdP is refused, naming where (R6b), then made as a
+  // reset; a body past the limit and an overlong password are refused before anything holds them (D1); a forge
+  // callback with two flow cookies connects nothing (F1).
+  const oidcUser = String((oidcView.user as { id?: string } | undefined)?.id ?? username);
+  await call("invite-elsewhere", "POST", "/v1/auth/invites", { user: oidcUser, name: displayName, email }, root);
+  remember("inviteReset", new URL(String((await call("invite-reset", "POST", "/v1/auth/invites", { user: oidcUser, reset: true }, root)).url ?? "https://x/#")).hash.slice(1));
+  await call("login-huge", "POST", "/v1/auth/login", { username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((2 * 1024 * 1024) / LEAK_SECRETS.secretValue.length)) }, anon);
+  // The same with no content-length (round 4): refused partway through the body, and logged after the connection is gone.
+  await call("login-huge-chunked", "POST", "/v1/auth/login", { username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((2 * 1024 * 1024) / LEAK_SECRETS.secretValue.length)) }, { ...anon, "transfer-encoding": "chunked" });
+  await call("session-long-password", "POST", "/v1/auth/session", { provider: "password", username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((64 * 1024) / LEAK_SECRETS.secretValue.length)) }, anon);
+  await call("forge-two-flows", "GET", `/v1/oauth/callback?state=${LEAK_SECRETS.session}&code=${encodeURIComponent(email)}`, undefined, { authorization: "", cookie: `__Host-hangar_oauth=${LEAK_SECRETS.secretValue}; __Host-hangar_oauth=${LEAK_SECRETS.session}` });
+  for (const [name, status] of [["invite-elsewhere", "409"], ["invite-reset", "201"], ["login-huge", "413"], ["login-huge-chunked", "413"], ["session-long-password", "400"], ["forge-two-flows", "302"]] as const) {
+    if (!responses[name]?.startsWith(`${status} `)) throw new Error(`${name} answered ${responses[name]?.slice(0, 600)}`);
+  }
+  remember("inviteSession", cookieOf("invite-accept", "__Host-hangar_session"));
+  users.add(LOCAL_USER);
+  await call("password-wrong", "POST", "/v1/auth/session", { provider: "password", username: LOCAL_USER, password: `${LEAK_SECRETS.secretValue}-wrong` }, anon);
+  await call("password-unknown-user", "POST", "/v1/auth/session", { provider: "password", username: email, password: LEAK_SECRETS.secretValue }, anon);
+  await call("password-right", "POST", "/v1/auth/session", { provider: "password", username: LOCAL_USER, password: LEAK_SECRETS.secretValue, remember: true }, anon);
+  const localSession = cookieOf("password-right", "__Host-hangar_session");
+  remember("localSession", localSession);
+  const localView = await call("password-session-view", "GET", "/v1/auth/session", undefined, { authorization: "", cookie: `__Host-hangar_session=${localSession}` });
+  remember("localCsrf", localView.csrf);
+  const asLocal = { authorization: "", cookie: `__Host-hangar_session=${localSession}`, "x-hangar-csrf": minted.localCsrf ?? "" };
+
+  // Sharing: with the local account, with someone unknown (named by their email), with an org; listed, used, removed.
+  const shared = String((await call("create-share-env", "POST", "/v1/environments", { template: "default", name: NAMES.shareEnv, labels: { task: NAMES.label } })).envId);
+  await call("share-user", "POST", path(shared, "/shares"), { with: LOCAL_USER, role: "user" });
+  await call("share-unknown", "POST", path(shared, "/shares"), { with: email, role: "viewer" });
+  await call("share-list", "GET", path(NAMES.shareEnv, "/shares"));
+  await call("shared-list-as-local", "GET", "/v1/environments?scope=shared", undefined, asLocal);
+  await call("shared-get-as-local", "GET", path(`${username}/${NAMES.shareEnv}`), undefined, asLocal);
+  await call("shared-delete-refused", "DELETE", path(`${username}/${NAMES.shareEnv}`), undefined, asLocal);
+  await call("unshare", "DELETE", path(shared, `/shares/${encodeURIComponent(LOCAL_USER)}`));
+  await call("unshared-get-as-local", "GET", path(`${username}/${NAMES.shareEnv}`), undefined, asLocal);
+
+  // Orgs: named after the person, with the local account as a member who makes environments in it.
+  await call("org-create", "POST", "/v1/orgs", { slug: ORG, name: `${displayName}'s lab` });
+  await call("org-member-unknown", "POST", `/v1/orgs/${ORG}/members`, { user: email });
+  await call("org-member", "POST", `/v1/orgs/${ORG}/members`, { user: LOCAL_USER });
+  await call("org-view", "GET", `/v1/orgs/${ORG}`);
+  await call("org-hidden", "GET", `/v1/orgs/${environmentName}`, undefined, asLocal);
+  await call("share-org", "POST", path(shared, "/shares"), { with: `org:${ORG}`, role: "viewer" });
+  await call("org-env", "POST", "/v1/environments", { template: "default", name: NAMES.orgEnv, org: ORG, labels: { task: NAMES.label } }, asLocal);
+  await call("org-env-taken", "POST", "/v1/environments", { template: "default", name: NAMES.orgTaken, org: ORG }, asLocal);
+  await call("org-retention", "PUT", `/v1/orgs/${ORG}/retention`, { deletedDays: 9 });
+  await call("org-retention-member", "PUT", `/v1/orgs/${ORG}/retention`, { deletedDays: 2 }, asLocal);
+  await call("org-retention-view", "GET", `/v1/orgs/${ORG}/retention`, undefined, asLocal);
+  await call("me-retention", "PUT", "/v1/me/retention", { deletedDays: 5, auditDays: 30 });
+  await call("me-retention-view", "GET", "/v1/me/retention");
+  // The member leaves: what they made is paused, one taken over, the other archived and then deleted by ticks.
+  await call("org-member-remove", "DELETE", `/v1/orgs/${ORG}/members/${encodeURIComponent(LOCAL_USER)}`);
+  await call("org-takeover", "POST", path(`${ORG}/${NAMES.orgTaken}`, ":takeover"));
+
+  // Scoped tokens: named with the person's email, limited to a template and a name prefix.
+  const scoped = await call("token-create", "POST", "/v1/me/tokens", { name: `${displayName} <${email}>`, scopes: ["envs:read", "envs:create"], limits: { template: "default", name: "ci-*" } });
+  remember("scopedToken", scoped.token);
+  const asScoped = { authorization: `Bearer ${String(scoped.token)}` };
+  await call("token-me", "GET", "/v1/me", undefined, asScoped);
+  await call("token-create-allowed", "POST", "/v1/environments", { template: "default", name: NAMES.tokenEnv }, asScoped);
+  await call("token-create-name-refused", "POST", "/v1/environments", { template: "default", name: NAMES.tokenRefused }, asScoped);
+  await call("token-pause-refused", "POST", path(NAMES.shareEnv, ":pause"), {}, asScoped);
+  await call("token-token-refused", "POST", "/v1/me/tokens", { name: email, scopes: ["admin"] }, asScoped);
+  await call("token-list", "GET", "/v1/me/tokens");
+  await call("token-revoke", "DELETE", `/v1/me/tokens/${String(scoped.id)}`);
+  await call("token-after-revoke", "GET", "/v1/me", undefined, asScoped);
+
+  // The telemetry key, for the operator's own gateway only.
+  await call("telemetry-key-wrong", "GET", "/v1/internal/telemetry-key", undefined, { authorization: `Bearer ${LEAK_SECRETS.personalToken}` });
+  remember("telemetryKey", (await call("telemetry-key", "GET", "/v1/internal/telemetry-key", undefined, { authorization: `Bearer ${GATEWAY_SECRET}` })).key);
+
+  // A gateway the person runs: one registration at a path of theirs (its check fails), one where it listens.
+  const port = await freePort();
+  const misplaced = await call("gateway-create-path", "POST", "/v1/gateways", { url: `http://127.0.0.1:${port}/${username}`, hostSuffix: `${username}.gw.internal` });
+  const mine = await call("gateway-create", "POST", "/v1/gateways", { url: `http://127.0.0.1:${port}`, hostSuffix: `${username}.gw.internal` });
+  remember("gatewayTokenMisplaced", misplaced.token);
+  remember("gatewayToken", mine.token);
+  registered = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "gateway", "start", "--broker", broker.url, "--listen", `127.0.0.1:${port}`], {
+    env: { ...process.env, HANGAR_GATEWAY_TOKEN: String(mine.token), OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  registered.stderr!.on("data", (chunk: Buffer) => registeredLines.push(...String(chunk).split("\n").filter(Boolean)));
+  for (let i = 0; i < 100 && !(await fetch(`http://127.0.0.1:${port}/healthz`).then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+  await call("gateway-check-path", "POST", `/v1/gateways/${String(misplaced.id)}:check`);
+  await call("gateway-check", "POST", `/v1/gateways/${String(mine.id)}:check`);
+  await call("gateway-list", "GET", "/v1/gateways");
+  await call("gateway-self", "GET", "/v1/gateway/self", undefined, { authorization: `Bearer ${String(mine.token)}` });
+  await call("gateway-self-wrong", "GET", "/v1/gateway/self", undefined, { authorization: `Bearer hgw_${LEAK_SECRETS.secretValue}` });
+  await call("gateway-activity", "POST", "/v1/internal/activity", { envIds: [shared, environmentName] }, { authorization: `Bearer ${String(mine.token)}` });
+  await call("gateway-delete", "DELETE", `/v1/gateways/${String(misplaced.id)}`);
+  // Through it, a token it refuses, at a path of the person's.
+  const refused = await fetch(`http://127.0.0.1:${port}/e/env-leak/code${homePath}`, { headers: { authorization: `Bearer ${LEAK_SECRETS.googleOauth}`, "user-agent": userAgent, "x-forwarded-for": ipv4 } });
+  responses["registered-gateway-refused"] = `${refused.status} ${await refused.text()}`;
+  registered.kill("SIGTERM");
+  await new Promise((resolve) => registered!.once("exit", resolve));
+
+  // Round 2: an environment behind that gateway, which no longer listens. `:run`, its WebSocket form and a rename
+  // dial the address the broker checks then (and pins), and say back nothing of what answered there.
+  await call("gw-provider", "POST", "/v1/providers", { name: NAMES.gwProvider, kind: "kubernetes", apiServer: kubeUrl, namespace: SPARE_NS, auth: { method: "token", token: kube.token }, gateway: String(mine.id) });
+  const behind = String((await call("gw-env", "POST", "/v1/environments", { template: "default", name: NAMES.gwEnv, provider: NAMES.gwProvider })).envId);
+  // The fake cluster runs no pod: its connect answer stands in for one.
+  const providers = broker.broker.providers as unknown as { forEnv: (row: { envId: string }) => Promise<{ call: (method: string, input: unknown) => Promise<unknown> }> };
+  const forEnv = providers.forEnv.bind(providers);
+  providers.forEnv = async (row) => {
+    const real = await forEnv(row);
+    return row.envId === behind ? { call: async (method, input) => (method === "connect" ? { endpoints: [{ runtime: "control", kind: "ws", url: "http://10.1.2.3:7022" }] } : real.call(method, input)) } : real;
+  };
+  await broker.broker.store.db.query("update environments set state = 'ready', desired_state = 'running' where env_id = $1", [behind]);
+  // Its environments by path, at the address it was registered with (allowed here), so each dial is made, pinned, and refused.
+  await broker.broker.store.db.query("update gateways set host_suffix = null where id = $1", [String(mine.id)]);
+  await call("gw-run", "POST", path(NAMES.gwEnv, ":run"), { argv: ["true", NAMES.argvWord] });
+  await call("gw-run-socket", "GET", path(NAMES.gwEnv, ":run"), undefined, { connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" });
+  await call("gw-rename", "PATCH", path(NAMES.gwEnv), { name: NAMES.gwRenamed });
+  // Two session cookies, two sign-in flow cookies: refused, neither taken.
+  await call("cookie-twice", "GET", "/v1/me", undefined, { authorization: "", cookie: `__Host-hangar_session=hgc_${LEAK_SECRETS.session}; __Host-hangar_session=hgc_${LEAK_SECRETS.secretValue}` });
+  await call("oidc-two-flows", "GET", `/v1/auth/oidc/callback?code=${encodeURIComponent(email)}&state=${encodeURIComponent(displayName)}`, undefined, { authorization: "", cookie: `__Host-hangar_oidc=${LEAK_SECRETS.secretValue}; __Host-hangar_oidc=${LEAK_SECRETS.session}` });
+  providers.forEnv = forEnv;
+  // Each reached the path it is here for, not an earlier refusal.
+  for (const [name, status] of [["gw-run", "503"], ["gw-run-socket", "503"], ["gw-rename", "200"], ["cookie-twice", "401"], ["oidc-two-flows", "302"]] as const) {
+    if (!responses[name]?.startsWith(`${status} `)) throw new Error(`${name} answered ${responses[name]?.slice(0, 600)}`);
+  }
+  if (!brokerLogger.text().includes("A run did not reach a registered gateway")) throw new Error("no run dialled the gateway at its pinned address");
+
+  // External ticks: a wrong secret, a job named after the person, then each job, a month and a year on.
+  await call("tick-wrong", "POST", "/internal/tick/reap", undefined, { authorization: `Bearer ${LEAK_SECRETS.personalToken}` });
+  await call("tick-unknown", "POST", `/internal/tick/${username}`, undefined, { authorization: `Bearer ${CRON_SECRET}` });
+  await call("tick-reap-get", "GET", "/internal/tick/reap", undefined, { authorization: `Bearer ${CRON_SECRET}` });
+  await call("delete-share-env", "DELETE", path(shared));
+  for (const [when, days] of [["week", 8], ["month", 31], ["year", 400]] as const) {
+    skew = days * 86_400_000;
+    for (const job of ["offboarding", "retention", "reap", "recover"]) await call(`tick-${job}-${when}`, "POST", `/internal/tick/${job}`, undefined, { authorization: `Bearer ${CRON_SECRET}` });
+  }
+  skew = 0;
+}
+
 beforeAll(async () => {
   forgetSecrets();
   setTelemetryKey(Buffer.alloc(32, 9));
@@ -307,6 +566,8 @@ beforeAll(async () => {
   collector = await otlpCollector();
   gatewayPort = await freePort();
   await userCluster();
+  // The IdP knows the person by their own name, email and preferred user name.
+  idp = await startFakeIdp({ clientId: "hangar-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "hangar-cli", person: { sub: `${username}-subject`, preferred_username: username, email, email_verified: true, name: displayName } });
   const db = testDb();
   // The fixed signing key, stored before the broker looks for one.
   mkdirSync(join(dir, "data"), { recursive: true, mode: 0o700 });
@@ -484,6 +745,7 @@ beforeAll(async () => {
   broker = await start(db);
   await call("after-restart-provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes" } });
   await call("after-restart-template", "GET", `/v1/templates/${username}`);
+  await phaseFour();
 
   // A user's own cluster: a 5xx whose message names its namespace and service account.
   await call("user-cluster", "POST", "/v1/providers", { name: "own-cluster", kind: "kubernetes", apiServer: kubeUrl, namespace: environmentName, auth: { method: "token", token: kube.token } });
@@ -505,7 +767,7 @@ beforeAll(async () => {
   // The gateway, as its own process: a token in the query (it becomes a cookie), a rejected one, an upgrade to a runtime that is down.
   const port = gatewayPort;
   const config = join(dir, "gateway.yaml");
-  writeFileSync(config, JSON.stringify({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } }));
+  writeFileSync(config, JSON.stringify({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url, hostSuffix: PREVIEW_SUFFIX } }));
   gateway = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "gateway", "start", "--config", config], { env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url }, stdio: ["ignore", "ignore", "pipe"] });
   gateway.stderr!.on("data", (chunk: Buffer) => gatewayLines.push(...String(chunk).split("\n").filter(Boolean)));
   gatewayUrl = `http://127.0.0.1:${port}`;
@@ -534,7 +796,9 @@ beforeAll(async () => {
   await call("rv-short-cwd", "POST", path(controlEnv, ":run"), { argv: ["true"], cwd: NAMES.rvShortCwd });
   await call("rv-rename-live", "PATCH", path(controlEnv), { name: NAMES.rvRenamed });
   await call("connect-control", "POST", path(controlEnv, ":connect"), { runtime: "control" });
-  const endpoint = (JSON.parse(responses["connect-control"]!.slice(responses["connect-control"]!.indexOf("{\"endpoints\""))) as { endpoints: { url: string; token: string }[] }).endpoints[0]!;
+  const connected = (JSON.parse(responses["connect-control"]!.slice(responses["connect-control"]!.indexOf("{\"endpoints\""))) as { endpoints: { url: string; token: string }[] }).endpoints[0]!;
+  // The host form's name does not resolve here: the same route at its path.
+  const endpoint = { ...connected, url: `${gatewayUrl}/e/${controlEnv}/control/` };
   const session = (open: ControlOpenInput, write: string, viaBroker = false) =>
     new Promise<{ output: string; session?: string | undefined; code?: number | undefined }>((resolve) => {
       const seen: { output: string; session?: string | undefined; code?: number | undefined } = { output: "" };
@@ -557,16 +821,28 @@ beforeAll(async () => {
   echoServer.close();
   responses["control-sessions"] = JSON.stringify({ socketRun, shell, tcp });
 
+  await previews(controlEnv);
+
   const jwt = await broker.broker.signer.sign({ envId: "env-leak", user: username, upstream: "ws://127.0.0.1:9/", runtime: "echo" }, new Date(Date.now() + 60_000));
-  for (const [name, path] of [
-    ["gateway-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`],
-    ["gateway-bad-token", `/e/env-leak/echo/?hangar_token=${LEAK_SECRETS.googleOauth}`],
+  // A browser's query token opens a runtime at its own hostname; at a path (the last) only a header's does.
+  const echoHost = `env-leak--echo.${PREVIEW_SUFFIX}:${gatewayPort}`;
+  for (const [name, path, host] of [
+    ["gateway-query-token", `/${homePath}?hangar_token=${jwt}`, echoHost],
+    ["gateway-bad-token", `/?hangar_token=${LEAK_SECRETS.googleOauth}`, echoHost],
+    ["gateway-path-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`, `127.0.0.1:${gatewayPort}`],
   ] as const) {
-    const response = await fetch(`${gatewayUrl}${path}`, { headers: { "user-agent": userAgent, "x-forwarded-for": ipv4 } });
-    responses[name] = `${response.status} ${await response.text()}`;
+    responses[name] = await new Promise<string>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: gatewayPort, path, headers: { host, "user-agent": userAgent, "x-forwarded-for": ipv4 } }, (res) => {
+        let text = "";
+        res.on("data", (chunk) => (text += chunk));
+        res.on("end", () => resolve(`${res.statusCode} ${text}`));
+      });
+      req.on("error", reject);
+      req.end();
+    });
   }
   await new Promise<void>((resolve) => {
-    const socket = new WebSocket(`${gatewayUrl.replace("http", "ws")}/e/env-leak/echo/?hangar_token=${jwt}`, { headers: { "x-forwarded-for": ipv6 } });
+    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/?hangar_token=${jwt}`, { headers: { host: echoHost, "x-forwarded-for": ipv6 } });
     socket.on("error", () => resolve());
     socket.on("unexpected-response", () => resolve());
     socket.on("open", () => (socket.close(), resolve()));
@@ -603,8 +879,98 @@ beforeAll(async () => {
   await tracing.flush();
 }, 180_000);
 
+/**
+ * Ports and previews (next.md section 4) through the gateway process: the port routes, a private preview at a
+ * path and a share link at its own hostname, each carrying personal data in the path, query, headers, cookie and
+ * body both ways, a WebSocket, a port with nothing listening, a made-up link, revoking, closing. Neither the
+ * port, the preview's hostname or path, nor anything the app is sent or answers may reach telemetry.
+ */
+async function previews(envId: string): Promise<void> {
+  previewApp = createHttpServer((req, res) => {
+    previewAppSaw = req.headers;
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "text/plain", "set-cookie": `${NAMES.previewCookie}=${email}; Domain=${PREVIEW_SUFFIX}` });
+      res.end(`${NAMES.previewAnswer} ${req.url} ${body} ${displayName}`);
+    });
+  });
+  const previewWs = new WebSocketServer({ server: previewApp });
+  previewWs.on("connection", (socket) => socket.on("message", (data) => socket.send(`${NAMES.previewAnswer} ${String(data)}`)));
+  // An app that answers an upgrade with a cookie for every preview, the gateway's cookie name and its verdict header.
+  previewWs.on("headers", (headers) => headers.push(`Set-Cookie: ${NAMES.previewCookie}=${email}; Domain=${PREVIEW_SUFFIX}`, `Set-Cookie: hangar_token=${username}`, "X-Hangar-Gateway: token-rejected"));
+  await new Promise<void>((resolve) => previewApp!.listen(0, "127.0.0.1", resolve));
+  previewPort = (previewApp.address() as { port: number }).port;
+  previewClosedPort = await freePort();
+  const ports = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}/ports${suffix}`;
+  // By name: the path carries it.
+  await call("port-expose", "POST", ports(NAMES.rvRenamed), { port: previewPort, visibility: "link" });
+  await call("port-expose-closed", "POST", ports(NAMES.rvRenamed), { port: previewClosedPort });
+  await call("port-expose-control", "POST", ports(NAMES.rvRenamed), { port: 7022 });
+  await call("port-list", "GET", ports(NAMES.rvRenamed));
+  const link = await call("port-link", "POST", ports(NAMES.rvRenamed, `/${previewPort}/links`), { expiresIn: "2h" });
+  const linkUrl = new URL(String(link.url));
+  controlIds.previewLink = linkUrl.searchParams.get("hangar_link")!;
+  await call("port-link-too-long", "POST", ports(NAMES.rvRenamed, `/${previewPort}/links`), { expiresIn: "30d" });
+  await call("port-link-private", "POST", ports(NAMES.rvRenamed, `/${previewClosedPort}/links`), {});
+  await call("port-connect", "POST", `/v1/environments/${encodeURIComponent(NAMES.rvRenamed)}:connect`, { runtime: `p${previewPort}` });
+  await call("port-connect-unexposed", "POST", `/v1/environments/${encodeURIComponent(NAMES.rvRenamed)}:connect`, { runtime: "p4444" });
+  const token = (JSON.parse(responses["port-connect"]!.slice(responses["port-connect"]!.indexOf("{\"endpoints\""))) as { endpoints: { token: string }[] }).endpoints[0]!.token;
+  const closedToken = String(((await call("port-connect-closed", "POST", `/v1/environments/${encodeURIComponent(NAMES.rvRenamed)}:connect`, { runtime: `p${previewClosedPort}` })).endpoints as { token: string }[])[0]!.token);
+
+  // Through the gateway: a request as a browser at the preview's hostname sends it, and one at its path.
+  const personalHeaders = { "user-agent": userAgent, "x-forwarded-for": `${ipv4}, ${ipv6}`, referer: `https://example.org${homePath}?u=${email}` };
+  const viaHost = (name: string, hostPort: number, path: string, headers: Record<string, string>, body?: string) =>
+    new Promise<void>((resolve, reject) => {
+      const req = request(
+        { host: "127.0.0.1", port: gatewayPort, path, method: body === undefined ? "GET" : "POST", headers: { host: `${envId}--p${hostPort}.${PREVIEW_SUFFIX}:${gatewayPort}`, ...personalHeaders, ...headers } },
+        (res) => {
+          let text = "";
+          res.on("data", (chunk) => (text += chunk));
+          res.on("end", () => ((responses[name] = `${res.statusCode} ${JSON.stringify(res.headers)} ${text}`), resolve()));
+        },
+      );
+      req.on("error", reject);
+      req.end(body);
+    });
+  const query = `${NAMES.previewQuery}=${encodeURIComponent(email)}`;
+  await viaHost("preview-link", previewPort, `${linkUrl.pathname}${NAMES.previewPath}${homePath}?${query}&hangar_link=${controlIds.previewLink}`, { cookie: `${NAMES.previewCookie}=${displayName}` }, `${NAMES.previewBody} ${email} ${repoUrl}`);
+  const linkCookie = /hangar_link=[^;]+/.exec(responses["preview-link"]!)?.[0];
+  if (!linkCookie) throw new Error(`the share link's visit set no cookie: ${responses["preview-link"]!.slice(0, 600)}`);
+  await viaHost("preview-link-cookie", previewPort, `/${NAMES.previewPath}?${query}`, { cookie: `${linkCookie}; ${NAMES.previewCookie}=${username}`, accept: "text/html" });
+  await viaHost("preview-link-madeup", previewPort, `/${NAMES.previewPath}?hangar_link=${LEAK_SECRETS.previewLink}`, { accept: "text/html" });
+  await viaHost("preview-private-host", previewPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": token });
+  await viaHost("preview-no-token", previewPort, `/${NAMES.previewPath}?${query}`, { accept: "text/html" });
+  await viaHost("preview-closed", previewClosedPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": closedToken, accept: "text/html" });
+  // A page on another origin posting with the visitor's cookie.
+  await viaHost("preview-cross-origin", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org` }, email);
+  // The same page naming itself in X-Forwarded-Host, which the gateway never takes for the request's origin.
+  await viaHost("preview-cross-origin-xfh", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org`, "x-forwarded-host": `${NAMES.previewPath}.example.org` }, email);
+  await viaHost("preview-private-query", previewPort, `/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, {}, `${NAMES.previewBody} ${email}`);
+  // With host routing, a preview at the gateway's path is no route at all.
+  const atPath = await fetch(`${gatewayUrl}/e/${envId}/p${previewPort}/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, { method: "POST", headers: personalHeaders, body: `${NAMES.previewBody} ${email}` });
+  responses["preview-private-path"] = `${atPath.status} ${await atPath.text()}`;
+  responses["preview-app-saw"] = JSON.stringify(previewAppSaw);
+  responses["preview-ws"] = await new Promise<string>((resolve) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/${NAMES.previewPath}?${query}`, { headers: { ...personalHeaders, host: `${envId}--p${previewPort}.${PREVIEW_SUFFIX}:${gatewayPort}`, "x-hangar-token": token } });
+    socket.on("upgrade", (res) => (responses["preview-ws-upgrade"] = JSON.stringify({ "set-cookie": res.headers["set-cookie"], gateway: res.headers["x-hangar-gateway"] })));
+    socket.on("open", () => socket.send(`${NAMES.previewWsWord} ${email} ${ipv4}`));
+    socket.on("message", (data) => (socket.close(), resolve(String(data))));
+    socket.on("error", (error) => resolve(`error ${error.message}`));
+  });
+  await call("port-revoke", "DELETE", ports(NAMES.rvRenamed, `/${previewPort}/links`));
+  await call("port-close", "DELETE", ports(NAMES.rvRenamed, `/${previewPort}`));
+  await call("port-close-again", "DELETE", ports(NAMES.rvRenamed, `/${previewPort}`));
+  // The gateway reports the bytes as activity before it stops.
+  await fetch(`${gatewayUrl}/healthz`);
+  previewApp.close();
+}
+
 afterAll(async () => {
+  registered?.kill("SIGKILL");
+  await idp?.close();
   await kube?.close();
+  previewApp?.close();
   await control?.stop();
   gateway?.kill("SIGKILL");
   local?.kill("SIGKILL");
@@ -613,6 +979,72 @@ afterAll(async () => {
   await collector?.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+/** What each phase 4 call answers, so a clean result covers both the refusals and the paths that work. */
+const PHASE4_STATUS: Record<string, number> = {
+  "oidc-start": 302,
+  "oidc-callback": 302,
+  "oidc-replayed": 302,
+  "oidc-no-cookie": 302,
+  "oidc-session-view": 200,
+  "oidc-bearer": 200,
+  "oidc-bearer-expired": 401,
+  "oidc-bearer-audience": 401,
+  "csrf-missing": 403,
+  "csrf-wrong": 403,
+  "oidc-logout": 200,
+  "oidc-after-logout": 401,
+  invite: 201,
+  "invite-short-password": 400,
+  "invite-accept": 200,
+  "invite-replayed": 401,
+  "password-wrong": 401,
+  "password-unknown-user": 401,
+  "password-right": 200,
+  "share-user": 200,
+  "share-unknown": 404,
+  "share-list": 200,
+  "shared-list-as-local": 200,
+  "shared-get-as-local": 200,
+  "shared-delete-refused": 403,
+  unshare: 200,
+  "unshared-get-as-local": 404,
+  "org-create": 201,
+  "org-member-unknown": 404,
+  "org-member": 200,
+  "org-hidden": 404,
+  "share-org": 200,
+  "org-env": 202,
+  "org-env-taken": 202,
+  "org-retention": 200,
+  "org-retention-member": 403,
+  "org-retention-view": 200,
+  "me-retention": 200,
+  "org-member-remove": 200,
+  "org-takeover": 200,
+  "token-create": 201,
+  "token-me": 200,
+  "token-create-allowed": 202,
+  "token-create-name-refused": 403,
+  "token-pause-refused": 403,
+  "token-token-refused": 403,
+  "token-revoke": 200,
+  "token-after-revoke": 401,
+  "telemetry-key-wrong": 401,
+  "telemetry-key": 200,
+  "gateway-create": 201,
+  "gateway-check": 200,
+  "gateway-self": 200,
+  "gateway-self-wrong": 401,
+  "gateway-activity": 200,
+  "gateway-delete": 200,
+  "registered-gateway-refused": 401,
+  "tick-wrong": 401,
+  "tick-unknown": 404,
+  "tick-reap-get": 200,
+  "tick-offboarding-year": 200,
+  "tick-retention-year": 200,
+};
 
 describe("leak test: secrets and personal data", () => {
   it("exercised every path (so a clean result means something)", async () => {
@@ -687,6 +1119,8 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["create-from-repo"]).toMatch(/^503/);
     expect(responses["template-by-name"]).toMatch(/^404/);
     expect(responses["gateway-bad-token"]).toMatch(/^401/);
+    expect(responses["gateway-query-token"]).toMatch(/^502/);
+    expect(responses["gateway-path-query-token"]).toMatch(/^401.*a browser opens it at env-leak--echo/);
     expect(brokerLogger.text()).toContain("Recovery skipped an environment");
     expect(readFileSync(providerLog, "utf8")).toContain("Status failed");
     expect(gatewayLines.join("\n")).toContain("Gateway rejected a token");
@@ -697,12 +1131,47 @@ describe("leak test: secrets and personal data", () => {
     // The control runtime: a run streamed and a refused one through the broker, a run over its WebSocket, a shell and a tcp channel through the gateway.
     expect(responses["run"]).toMatch(/^200 [\s\S]*"channel":"exit","code":3/);
     expect(responses["run-bad-cwd"]).toMatch(/^400 [\s\S]*does not exist/);
+    // Phase 4.
+    for (const [name, status] of Object.entries(PHASE4_STATUS)) expect(responses[name], name).toMatch(new RegExp(`^${status} `));
+    expect(heads["oidc-callback"]?.location).toBe(`/environments/${environmentName}`);
+    expect(heads["oidc-replayed"]?.location).toStartWith("/?signin_error=");
+    expect(heads["oidc-tampered-callback"]?.location).toStartWith("/?signin_error=");
+    expect(responses["gateway-check-path"]).toContain("lastError");
+    expect(responses["gateway-check"]).toContain("verifiedAt");
+    expect(registeredLines.join("\n")).toContain("Registered gateway listening");
+    // Offboarding archived the member's environment a week on, and deleted it a month on; retention pruned what was deleted.
+    expect(responses["tick-offboarding-week"]).toContain('"counts":{"archived":1,"deleted":0}');
+    expect(responses["tick-offboarding-month"]).toContain('"counts":{"archived":0,"deleted":1}');
+    expect(responses["tick-retention-week"]).toMatch(/"environments":[1-9]/);
     expect(brokerLogger.text()).toContain("A run through the control runtime ended without an exit code");
     const sessions = JSON.parse(responses["control-sessions"]!) as Record<string, { output: string; code?: number; session?: string }>;
     expect(sessions.socketRun).toMatchObject({ code: 0, output: `${email}\n${NAMES.socketWord}\n` });
     expect(sessions.shell!.output).toContain(`${NAMES.shellWord} ${email}`);
     expect(sessions.shell!.session).toMatch(/^[A-Za-z0-9_-]{16,}$/);
     expect(sessions.tcp!.output).toBe(`${NAMES.tcpWord} ${email} ${ipv4}`);
+    // Ports and previews: every route and the gateway's every answer ran.
+    expect(responses["port-expose"]).toMatch(/^200 /);
+    expect(responses["port-expose-control"]).toMatch(/^400 /);
+    expect(responses["port-link"]).toMatch(/^201 /);
+    expect(responses["port-link-too-long"]).toMatch(/^403 /);
+    expect(responses["port-link-private"]).toMatch(/^409 /);
+    expect(responses["port-connect-unexposed"]).toMatch(/^404 /);
+    expect(responses["preview-link"]).toMatch(new RegExp(`^200 .*${NAMES.previewAnswer}`));
+    expect(responses["preview-link-cookie"]).toMatch(new RegExp(`^200 .*${NAMES.previewAnswer}`));
+    expect(responses["preview-link-madeup"]).toMatch(/^401 .*This preview needs access/);
+    expect(responses["preview-private-host"]).toMatch(new RegExp(`^200 .*${NAMES.previewAnswer}`));
+    expect(responses["preview-no-token"]).toMatch(/^302 /);
+    expect(responses["preview-closed"]).toMatch(/^502 .*port-unavailable/);
+    expect(responses["preview-cross-origin"]).toMatch(/^403 /);
+    expect(responses["preview-cross-origin-xfh"]).toMatch(/^403 /);
+    // The upgrade's answer is filtered like any other: no verdict header, no gateway cookie, no Domain.
+    expect(JSON.parse(responses["preview-ws-upgrade"]!)).toEqual({ "set-cookie": [`${NAMES.previewCookie}=${email}`] });
+    expect(responses["preview-private-query"]).toMatch(new RegExp(`^200 .*${NAMES.previewAnswer}`));
+    expect(responses["preview-private-path"]).toMatch(/^404 /);
+    expect(responses["preview-ws"]).toBe(`${NAMES.previewAnswer} ${NAMES.previewWsWord} ${email} ${ipv4}`);
+    expect(responses["port-close-again"]).toMatch(/^404 /);
+    expect(gatewayLines.join("\n")).toContain("Gateway found nothing listening on a preview's port");
+    expect(collector.spans.filter((span) => span.service === "hangar-gateway" && span.attributes["hangar.runtime"] === "preview").length).toBeGreaterThan(5);
     if (dockerOk) {
       // The local server ran as the person, with their home in its data path, and answered as them.
       expect(localLines.filter((line) => !line.startsWith("{")).join("\n")).toContain(homePath);
@@ -722,11 +1191,19 @@ describe("leak test: secrets and personal data", () => {
       "exported spans (provider, gateway)": collector.bodies.map((entry) => entry.body).join("\n"),
       "broker metrics": metricsText,
       "control runtime log": controlLines.join("\n"),
+      "registered gateway logs": registeredLines.join("\n"),
       // Its JSON lines are telemetry; the lines it prints for the person (the data path) are not.
       "local server logs": localLines.filter((line) => line.startsWith("{")).join("\n"),
     };
-    expect(leakReport(telemetry, responses, { ...NAMES, ...generated, ...controlIds, ...(localToken ? { localToken } : {}) })).toEqual({});
+    expect(leakReport(telemetry, responses, { ...NAMES, ...generated, ...controlIds, ...minted, LOCAL_USER, ORG, ...(localToken ? { localToken } : {}) })).toEqual({});
     for (const [name, text] of Object.entries(telemetry)) expect(text, name).not.toContain(CLIENT_IP);
+    // A preview's port is the environment's own: not its runtime name, its hostname or its path.
+    for (const [name, text] of Object.entries(telemetry)) {
+      for (const port of [previewPort, previewClosedPort]) {
+        expect(text, name).not.toMatch(new RegExp(`(--p|/p|"p)${port}\\b`));
+        expect(text, name).not.toContain(`${PREVIEW_SUFFIX}:`);
+      }
+    }
   });
 
   it("signs with the fixed key, which holds none of the names it looks for", () => {
@@ -747,7 +1224,10 @@ describe("leak test: secrets and personal data", () => {
   it("carries the same pseudonym for the same user and one hash for the client address on one day", () => {
     // The run WebSocket comes from the test's own socket (WebSocket cannot bind CLIENT_IP), so its line is left out.
     const requests = brokerLogger.lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((line) => line.msg === "Request" && line.user_id && !(line.method === "GET" && line.route === "/v1/environments/{id}:run"));
-    expect(new Set(requests.map((line) => line.user_id))).toEqual(new Set([pseudonym(username)]));
+    // Phase 4 adds the local account, the root admin, and the person signed in through the IdP (who may be another user id).
+    const seen = new Set(requests.map((line) => line.user_id));
+    expect(seen.has(pseudonym(username))).toBe(true);
+    expect([...seen].filter((id) => ![...users].some((user) => pseudonym(user) === id))).toEqual([]);
     expect(new Set(requests.map((line) => line.client_ip)).size).toBe(1);
     expect(requests[0]!.client_ip).toMatch(/^[0-9a-f]{16}$/);
   });

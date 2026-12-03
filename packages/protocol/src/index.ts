@@ -11,3 +11,5 @@ export * from "./pause.ts";
 export * from "./placement.ts";
 export * from "./control.ts";
 export * from "./fork.ts";
+export * from "./access.ts";
+export * from "./ports.ts";

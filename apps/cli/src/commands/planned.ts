@@ -1,8 +1,10 @@
 import { planned, type Command } from "../registry.ts";
 import { runCommand } from "./run.ts";
 import { forkCommandEntry } from "./snapshots.ts";
+import { shareCommands } from "./sharing.ts";
 import { shellCommand } from "./shell.ts";
 import { sshCommand } from "./ssh.ts";
+import { portCommands } from "./ports.ts";
 
 /**
  * Section 2 commands whose backend does not exist yet. Each is one line: the phase that builds the backend
@@ -19,10 +21,8 @@ export const plannedCommands: Command[] = [
   runCommand,
   sshCommand,
 
-  planned(["port", "preview"], "Ports", "2b", "preview URLs"),
-  planned(["port", "forward"], "Ports", "2b", "port forwarding"),
-  planned(["port", "list"], "Ports", "2b", "ports"),
-  planned(["port", "close"], "Ports", "2b", "ports"),
+  // Ports and previews (phase 2e).
+  ...portCommands,
 
   planned(["network", "create"], "Networks", "4b", "environment networks"),
   planned(["network", "list"], "Networks", "4b", "environment networks"),
@@ -33,9 +33,8 @@ export const plannedCommands: Command[] = [
   planned(["network", "unexpose"], "Networks", "4b", "environment networks"),
   planned(["network", "status"], "Networks", "4b", "environment networks"),
 
-  planned(["share", "add"], "Sharing", "4", "sharing"),
-  planned(["share", "list"], "Sharing", "4", "sharing"),
-  planned(["share", "remove"], "Sharing", "4", "sharing"),
+  // Sharing (phase 4).
+  ...shareCommands,
 
   planned(["cost"], "Cost and storage", "7", "cost"),
   planned(["storage"], "Cost and storage", "6a", "storage usage"),

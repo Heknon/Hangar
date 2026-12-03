@@ -12,6 +12,8 @@ import {
   CONTROL_RUNTIME,
   CONTROL_SIGNALS,
   ControlOpen,
+  PREVIEW_CONTROL_SCOPE,
+  previewPort,
   type ControlContext,
   type ControlExit,
   type ControlMessage,
@@ -38,8 +40,15 @@ export interface ControlLimits {
   perUser: { shells: number; runs: number; tcp: number };
   runs: number;
   tcp: number;
+  /**
+   * Tcp channels every share link's visitors (callers `link:<id>`) hold at once, all links together: they are
+   * nobody the environment knows, and must never take the channels of the people who may connect.
+   */
+  linkTcp: number;
   /** Connections that have not yet said what they open. */
   pending: number;
+  /** Of those, the most share links' visitors may hold: the rest stay for the people who may connect. */
+  linkPending: number;
   /** A shell's output kept for a reconnect. */
   ringBytes: number;
   /** How long a shell without a client lives on for one to reattach. */
@@ -54,12 +63,17 @@ export interface ControlLimits {
   openTimeoutMs: number;
 }
 
+/** The caller a share link's visitor comes as (the broker's preview token for a link has sub `link:<id>`). */
+const LINK_CALLER = "link:";
+
 export const DEFAULT_LIMITS: ControlLimits = {
   shells: 16,
   perUser: { shells: 8, runs: 16, tcp: 32 },
   runs: 32,
   tcp: 64,
+  linkTcp: 16,
   pending: 32,
+  linkPending: 16,
   ringBytes: 256 * 1024,
   reattachMs: 10 * 60_000,
   stdinBufferBytes: 8 << 20,
@@ -68,10 +82,15 @@ export const DEFAULT_LIMITS: ControlLimits = {
   openTimeoutMs: 10_000,
 };
 
-/** Who connected, from the assertion: the user, and what the token was minted for (`run` only, or `context` and `snapshot` for the broker). */
+/**
+ * Who connected, from the assertion: the user, and what the token was minted for (`run` only, `context` and
+ * `snapshot` for the broker, or `port`: a preview's, a tcp channel to `port` only).
+ */
 export interface Caller {
   sub: string;
-  scope?: "run" | "context" | "snapshot" | undefined;
+  scope?: "run" | "context" | "snapshot" | "port" | undefined;
+  /** For `port`: the one port it may reach. */
+  port?: number | undefined;
 }
 const SCOPES: readonly string[] = ["run", "context", "snapshot"];
 export type Verifier = (token: string) => Promise<Caller>;
@@ -96,10 +115,14 @@ export function assertionVerifier(options: { issuer: string; audience: string; j
       result = await jwtVerify(token, remote, check);
     }
     const { payload } = result;
-    if (payload.runtime !== CONTROL_RUNTIME) throw new Error("the token is for another runtime");
+    // A preview's token (runtime p<port>) reaches the runtime through the gateway's preview route, scoped to its port.
+    const port = typeof payload.runtime === "string" ? previewPort(payload.runtime) : undefined;
+    const preview = port !== undefined && payload.control === PREVIEW_CONTROL_SCOPE;
+    if (payload.runtime !== CONTROL_RUNTIME && !preview) throw new Error("the token is for another runtime");
     if (typeof payload.sub !== "string" || !payload.sub) throw new Error("the token names no user");
-    // A scope this runtime does not know is refused, never taken for no scope at all.
-    if (payload.control !== undefined && !SCOPES.includes(String(payload.control))) throw new Error("the token has a scope this runtime does not know");
+    // A scope this runtime does not know is refused, never taken for no scope at all; `port` only with a preview's runtime.
+    if (payload.control !== undefined && !SCOPES.includes(String(payload.control)) && !preview) throw new Error("the token has a scope this runtime does not know");
+    if (preview) return { sub: payload.sub, scope: "port", port };
     const scope = payload.control as Caller["scope"];
     return { sub: payload.sub, scope };
   };
@@ -183,6 +206,13 @@ export function startControl(options: ControlOptions) {
   const shells = new Map<string, ShellSession>();
   const live = new Set<Session>();
   let pending = 0;
+  let linkPending = 0;
+  const isLink = (caller: Caller) => caller.sub.startsWith(LINK_CALLER);
+  /** A connection no longer pending: it said what it opens, or it went away. */
+  const settle = (ws: { data: { caller: Caller } }) => {
+    pending--;
+    if (isLink(ws.data.caller)) linkPending--;
+  };
   let lastBytes = 0;
 
   const childEnv = (extra: Record<string, string> = {}) => {
@@ -549,6 +579,9 @@ export function startControl(options: ControlOptions) {
   const tcp = (ws: Ws, open: ControlTcp): Session | undefined => {
     if (count("tcp") >= limits.tcp) return void refuse(ws, "quota_exceeded", `this environment already has ${limits.tcp} tcp channels open`, CONTROL_CLOSE.limit);
     if (count("tcp", ws.data.caller.sub) >= limits.perUser.tcp) return void refuse(ws, "quota_exceeded", `you already have ${limits.perUser.tcp} tcp channels open in this environment`, CONTROL_CLOSE.limit);
+    if (isLink(ws.data.caller) && [...live].filter((session) => session.kind === "tcp" && session.owner.startsWith(LINK_CALLER)).length >= limits.linkTcp) {
+      return void refuse(ws, "quota_exceeded", `share links' visitors already hold ${limits.linkTcp} connections to this environment; try again in a moment`, CONTROL_CLOSE.limit);
+    }
     if (open.port === server.port) return void refuse(ws, "forbidden", "the control runtime's own port cannot be tunnelled");
     let client: Ws | undefined = ws;
     let connected = false;
@@ -649,6 +682,8 @@ export function startControl(options: ControlOptions) {
     if (scope === "run" && open.type !== "run") return refuse(ws, "forbidden", "this token may only run commands", CONTROL_CLOSE.refused);
     if (scope === "context" && open.type !== "context") return refuse(ws, "forbidden", "this token may only set the environment's name", CONTROL_CLOSE.refused);
     if (scope === "snapshot" && open.type !== "snapshot") return refuse(ws, "forbidden", "this token may only ask for a snapshot", CONTROL_CLOSE.refused);
+    // A preview's token: a tcp channel to its own port, nothing else.
+    if (scope === "port" && (open.type !== "tcp" || open.port !== ws.data.caller.port)) return refuse(ws, "forbidden", "this token may only reach its preview's port", CONTROL_CLOSE.refused);
     const session = open.type === "run" ? run(ws, open) : open.type === "shell" ? shell(ws, open) : open.type === "tcp" ? tcp(ws, open) : open.type === "context" ? context(ws, open) : snapshot(ws);
     if (!session) return;
     ws.data.session = session;
@@ -672,7 +707,9 @@ export function startControl(options: ControlOptions) {
         log(`hangar: refused a connection without a valid gateway assertion (${(error as Error).name})`);
         return new Response("the control runtime takes connections through Hangar's gateway only\n", { status: 401, headers: { [CONTROL_HEADER]: "assertion-rejected" } });
       }
-      if (pending >= limits.pending) return new Response("too many connections are opening at once\n", { status: 503, headers: { [CONTROL_HEADER]: "busy" } });
+      if (pending >= limits.pending || (isLink(caller) && linkPending >= limits.linkPending)) {
+        return new Response("too many connections are opening at once\n", { status: 503, headers: { [CONTROL_HEADER]: "busy" } });
+      }
       if (srv.upgrade(request, { data: { caller } })) return undefined;
       return new Response("upgrade failed\n", { status: 400 });
     },
@@ -681,6 +718,7 @@ export function startControl(options: ControlOptions) {
       idleTimeout: 0,
       open(ws) {
         pending++;
+        if (isLink(ws.data.caller)) linkPending++;
         ws.data.timer = setTimeout(() => refuse(ws, "invalid_spec", "no session was opened in time"), limits.openTimeoutMs);
       },
       message(ws, data) {
@@ -689,7 +727,7 @@ export function startControl(options: ControlOptions) {
           if (ws.data.timer === undefined) return;
           clearTimeout(ws.data.timer);
           ws.data.timer = undefined;
-          pending--;
+          settle(ws);
           if (typeof data !== "string") return refuse(ws, "invalid_spec", "the first message must be a text frame that opens a session");
           return begin(ws, data);
         }
@@ -704,7 +742,7 @@ export function startControl(options: ControlOptions) {
         if (ws.data.timer !== undefined) {
           clearTimeout(ws.data.timer);
           ws.data.timer = undefined;
-          pending--;
+          settle(ws);
         }
         ws.data.session?.closed(ws);
       },

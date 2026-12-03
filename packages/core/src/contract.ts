@@ -3,6 +3,8 @@ import { chosenRuntimes } from "./runtimes.ts";
 import { parseSize } from "./util.ts";
 
 const KNOWN_FIELDS: ReadonlySet<string> = new Set([...REQUIRED_FIELDS, ...OPTIONAL_FIELDS]);
+/** The optional field the broker meets itself, never asking the provider. */
+const HANGAR_FIELDS = "forwardPorts";
 
 /** Whether a region is the portable form (`eu`, `eu-de`), which every provider maps to its own locations. */
 export const isPortableRegion = (region: string) => PORTABLE_REGION.test(region);
@@ -32,6 +34,8 @@ export function unmetFields(spec: Spec, capabilities: Capabilities, name = capab
   // The devcontainer fields Hangar knows; anything else is passed through for the provider to use or refuse at create.
   for (const field of Object.keys(spec)) {
     if (!KNOWN_FIELDS.has(field) || (spec as Record<string, unknown>)[field] === undefined) continue;
+    // Hangar meets forwardPorts itself, on every provider: the ports become previews through the gateway.
+    if (field === HANGAR_FIELDS) continue;
     if (!capabilities.supportedFields.includes(field)) out.push({ field, reason: `the ${provider} provider does not support ${field}` });
   }
   const size = spec.hostRequirements ?? {};

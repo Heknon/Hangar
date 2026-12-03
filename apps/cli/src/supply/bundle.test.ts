@@ -160,7 +160,7 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
   afterAll(() => {
     for (const tag of pushedTags) docker("image", "rm", tag);
     if (!hadBusybox) docker("image", "rm", `${BUSYBOX}@${BUSYBOX_DIGEST}`);
-    docker("rm", "-f", name);
+    docker("rm", "-fv", name);
   });
 
   async function seedSkill(): Promise<string> {

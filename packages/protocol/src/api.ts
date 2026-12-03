@@ -17,6 +17,8 @@ export const WellKnown = z.object({
     issuer: z.string().optional(),
     clientId: z.string().optional(),
   }),
+  /** `cloud` for the hosted service, `self-hosted` otherwise. */
+  mode: z.enum(["self-hosted", "cloud"]).optional(),
 });
 export type WellKnown = z.infer<typeof WellKnown>;
 
@@ -99,6 +101,8 @@ export const CreateEnvironmentRequest = z.object({
   provider: z.string().optional(),
   /** A snapshot (from GET /v1/environments/{id}/snapshots) to restore into the new environment's fresh disk. */
   restoreFrom: z.string().optional(),
+  /** Create it owned by this org (its slug), which the caller is a member of; others then address it as `slug/name`. */
+  org: z.string().optional(),
 });
 export type CreateEnvironmentRequest = z.input<typeof CreateEnvironmentRequest>;
 
@@ -121,6 +125,10 @@ export const Environment = Status.extend({
    * the broker's notes for this environment. Clients build the pause menu from these alone.
    */
   pauseLevels: z.array(PauseDescriptor).default([]),
+  /** What the caller may do with it: `owner`, or the role a share (or the org) gives. Clients offer only what it allows. */
+  access: z.enum(["owner", "admin", "user", "viewer"]).optional(),
+  /** The org that owns it, when an org does (`owner` is then the org's slug). */
+  org: z.string().optional(),
 });
 export type Environment = z.infer<typeof Environment>;
 
@@ -219,6 +227,8 @@ export const ListEnvironmentsQuery = z.object({
   q: z.string().min(1).optional(),
   /** Everyone's environments (admins). */
   all: flag.default(false),
+  /** `own`: the caller's and their orgs'; `shared`: those shared with the caller; `any` (default): both. */
+  scope: z.enum(["own", "shared", "any"]).default("any"),
   /** Recently deleted environments instead of live ones, newest deletion first. */
   deleted: flag.default(false),
 });

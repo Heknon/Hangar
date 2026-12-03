@@ -1,16 +1,19 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
-import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
+import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, telemetryKey, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
-import { OAUTH_COOKIE } from "./forges.ts";
+import { OAUTH_CALLBACK_PATH, oauthCookieName } from "./forges.ts";
+import { CONSOLE_SESSION_PREFIX, OIDC_CALLBACK_PATH, oidcCookieName, sessionCookieName, type StartedSession } from "./accounts.ts";
 import type { StaticHandler } from "./static.ts";
 import { statusClass } from "./metrics.ts";
 import { runUpgrade, streamRun } from "./run.ts";
 import { RestoreGone } from "./snapshots.ts";
+import { actingAs } from "./audit.ts";
+import { requiredScope, requireScope } from "./scopes.ts";
+import { orgOwner } from "./orgs.ts";
 import type { Duplex } from "node:stream";
 
 export interface HttpOptions {
@@ -27,9 +30,27 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
   res.end(JSON.stringify(body));
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  const raw = await text(req);
+/** The largest JSON request body the API reads: far past any it takes (a template, a provider's kubeconfig). */
+export const JSON_BODY_LIMIT = 1024 * 1024;
+/**
+ * A zone deploy's body, the one route whose schema takes more: a manifest of up to 1,000,000 characters, each at
+ * most six bytes as JSON writes it (`\u0001`, or a lone surrogate), with room for the rest of the body.
+ */
+export const ZONE_DEPLOY_BODY_LIMIT = 6 * 1_000_000 + 64 * 1024;
+
+/**
+ * A JSON request body. Only with Content-Type application/json (or `+json`): a cross-site form can send
+ * text/plain, form-urlencoded or multipart without a CORS preflight, never JSON, so a body a form could have
+ * sent is never taken for one (login CSRF).
+ */
+async function readJson(req: IncomingMessage, limit = JSON_BODY_LIMIT): Promise<unknown> {
+  // Past the limit: 413, the rest unread (a sign-in's body, say, before anyone is signed in).
+  const raw = (await readBody(req, limit)).toString("utf8");
   if (!raw.trim()) return {};
+  const type = (req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+  if (type !== "application/json" && !/^application\/[\w.-]+\+json$/.test(type)) {
+    throw new HangarError("unsupported_protocol", "send the request body as JSON, with Content-Type: application/json");
+  }
   let body: unknown;
   try {
     body = JSON.parse(raw);
@@ -53,7 +74,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 /** Routes that are not worth a log line per request. */
-const QUIET_ROUTES = new Set(["/healthz", "/readyz", "ui"]);
+const QUIET_ROUTES = new Set(["/healthz", "/readyz", "/v1/internal/revocations", "ui"]);
 
 /** The request's URL; a request line that is not a path (`//`, `*`) still parses, as a path that matches no route. */
 function requestUrl(req: IncomingMessage): URL {
@@ -88,14 +109,51 @@ async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/** Each request's connection address, as it was when the request started. */
+const directAddresses = new WeakMap<IncomingMessage, string>();
+
+/**
+ * The address of the connection a request came on, noted the first time it is asked for, which handlers do as the
+ * request starts: once the request is over (a response's close handler) Bun's node:http may have let go of
+ * `req.socket`, and then the address is the one noted.
+ */
+export function directAddress(req: IncomingMessage): string {
+  let address = directAddresses.get(req);
+  if (address === undefined) {
+    address = (req.socket as IncomingMessage["socket"] | null | undefined)?.remoteAddress ?? "";
+    directAddresses.set(req, address);
+  }
+  return address;
+}
+
+/**
+ * The client's address: the connection's, or with `hops` trusted proxies in front, the entry they appended
+ * to X-Forwarded-For (`hops` from the right). Entries further left are the client's own claim and never used.
+ */
+export function clientAddress(req: IncomingMessage, hops: number): string {
+  const direct = directAddress(req);
+  if (hops <= 0) return direct;
+  const header = req.headers["x-forwarded-for"];
+  const entries = (Array.isArray(header) ? header.join(",") : (header ?? "")).split(",").map((entry) => entry.trim()).filter(Boolean);
+  return entries[entries.length - hops] ?? direct;
+}
+
 function secretMatches(header: string | undefined, secret: string): boolean {
   const presented = Buffer.from(header?.replace(/^Bearer\s+/i, "") ?? "");
   const expected = Buffer.from(secret);
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|fork|restore)|\/(events|snapshots))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover|fork|restore)|\/(events|snapshots|shares))?$/;
+/** An org, its members, one member: `/v1/orgs/{slug}[/members[/{user}]]`. */
+/** A registered gateway: `/v1/gateways/{id}[:check]`. */
+const GATEWAY_ROUTE = /^\/v1\/gateways\/([^/:]+)(?::(check))?$/;
+const ORG_ROUTE = /^\/v1\/orgs\/([^/]+)(?:\/(members|retention)(?:\/([^/]+))?)?$/;
+/** One share of an environment: `/v1/environments/{id}/shares/{user or org:slug}`. */
+const SHARE_ROUTE = /^\/v1\/environments\/([^/:]+)\/shares\/([^/]+)$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
+/** An environment's exposed ports, one port, and its share links. */
+const PORT_ROUTE = /^\/v1\/environments\/([^/:]+)\/ports(?:\/([0-9]{1,5})(\/links)?)?$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
 /** A zone's apps, the same for an environment's credential and for its owner. */
@@ -109,30 +167,58 @@ const CATALOG_ROUTE = /^\/v1\/catalog\/templates\/([^/]+)\/([^/:]+)(:copy)?$/;
 const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
 const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test|:check)?$/;
 const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
+const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
 
 function cookie(req: IncomingMessage, name: string): string | undefined {
-  for (const part of (req.headers.cookie ?? "").split(";")) {
-    const [key, ...value] = part.trim().split("=");
-    if (key === name) return decodeSegment(value.join("="), `the ${name} cookie`);
-  }
-  return undefined;
+  const found = cookies(req, name);
+  // Two of one name: one was set by someone else (another path, or a sibling host), and which is this browser's own
+  // cannot be told, so neither is taken.
+  if (found.length > 1) throw new HangarError("unauthorized", `this browser sent more than one ${name} cookie, so which is its own cannot be told; clear this site's cookies and sign in again`);
+  return found[0];
 }
 
-const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path === "/healthz" || path === "/readyz";
+/** Every cookie named `name` the request carries, in order: a browser sends one per path and domain it was set for. */
+function cookies(req: IncomingMessage, name: string): string[] {
+  const found: string[] = [];
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) found.push(decodeSegment(value.join("="), `the ${name} cookie`));
+  }
+  return found;
+}
+
+/**
+ * A flow's cookie (OIDC sign-in, accounts.ts OIDC_COOKIES; a forge connection, forges.ts OAUTH_COOKIES), set and
+ * cleared alike: `__Host-`, Path=/ and Secure on https; on plain http, on its callback's path.
+ */
+function flowCookie(broker: Broker, flow: "oidc" | "oauth", value: string | undefined): string {
+  const https = broker.config.publicUrl.startsWith("https:");
+  const [name, callback] = flow === "oidc" ? [oidcCookieName(broker.config.publicUrl), OIDC_CALLBACK_PATH] : [oauthCookieName(broker.config.publicUrl), OAUTH_CALLBACK_PATH];
+  const attributes = `${https ? "Path=/" : `Path=${callback}`}; ${value === undefined ? "Max-Age=0" : "Max-Age=600"}; HttpOnly; SameSite=Lax${https ? "; Secure" : ""}`;
+  return `${name}=${value ?? ""}; ${attributes}`;
+}
+
+const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path.startsWith("/internal/") || path === "/healthz" || path === "/readyz";
+
+/** A scheduler's tick for one background job (next.md section 11). */
+const TICK_ROUTE = /^\/internal\/tick\/([^/]+)$/;
 
 /** Every path the API answers that has no variable part. */
 const STATIC_PATHS = new Set([
-  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/environment/credentials",
+  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/internal/revocations", "/v1/internal/preview-links", "/v1/environment/credentials",
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
-  "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials",
+  "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
+  "/v1/orgs", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [ENV_ROUTE, (m) => `/v1/environments/{id}${m[2] ? `:${m[2]}` : m[3] ? `/${m[3]}` : ""}`],
   [SNAPSHOT_ROUTE, () => "/v1/snapshots/{id}"],
+  [SHARE_ROUTE, () => "/v1/environments/{id}/shares/{id}"],
+  [PORT_ROUTE, (m) => `/v1/environments/{id}/ports${m[2] ? "/{port}" : ""}${m[3] ?? ""}`],
   [ENV_ZONE_ROUTE, (m) => `/v1/environment/zones${m[1] ? "/{id}" : ""}${m[2] ? `:${m[2]}` : m[3] ? `/${m[3]}` : ""}`],
   [APP_ROUTE, (m) => `/v1/${m[1] ? "environments/{id}" : "environment"}/zones/{id}/apps${m[3] ? "/{id}" : ""}${m[4] ? "/logs" : ""}`],
   [USER_ZONE_ROUTE, (m) => `/v1/environments/{id}/zones${m[2] ? "/{id}" : ""}${m[3] ? `:${m[3]}` : ""}`],
@@ -144,6 +230,10 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [IMAGE_ROUTE, () => "/v1/images/{id}"],
   [PROVIDER_ROUTE, (m) => `/v1/providers/{id}${m[2] ?? ""}`],
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
+  [TICK_ROUTE, () => "/internal/tick/{id}"],
+  [GATEWAY_ROUTE, (m) => `/v1/gateways/{id}${m[2] ? ":check" : ""}`],
+  [ORG_ROUTE, (m) => `/v1/orgs/{id}${m[2] ? `/${m[2]}` : ""}${m[3] ? "/{id}" : ""}`],
+  [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
 ];
 
 /**
@@ -161,8 +251,158 @@ export function routeTemplate(path: string): string {
   return "unmatched";
 }
 
+/**
+ * Every route the API answers, as `METHOD template` (`routeTemplate`). The router answers nothing else (not found,
+ * before it authenticates), and the authorization matrix (authz.test.ts) has a row for each: a route added here
+ * without one fails that test, and one handled below but missing here is never reached.
+ */
+export const API_ROUTES: ReadonlySet<string> = new Set([
+  // Public, or with credentials of their own (a gateway's, the scheduler's, an environment's, a sign-in flow's).
+  "GET /.well-known/hangar",
+  "GET /.well-known/jwks.json",
+  "GET /healthz",
+  "GET /readyz",
+  "GET /internal/tick/{id}",
+  "POST /internal/tick/{id}",
+  "POST /v1/internal/activity",
+  "GET /v1/internal/revocations",
+  "GET /v1/gateway/self",
+  "GET /v1/internal/telemetry-key",
+  "POST /v1/internal/preview-links",
+  "GET /v1/environment/credentials",
+  "GET /v1/environment/snapshot",
+  "PUT /v1/environment/snapshot",
+  "GET /v1/environment/forge-tokens",
+  "GET /v1/environment/zones:kinds",
+  "GET /v1/environment/zones",
+  "POST /v1/environment/zones",
+  "GET /v1/environment/zones/{id}",
+  "DELETE /v1/environment/zones/{id}",
+  "GET /v1/environment/zones/{id}/credentials",
+  "POST /v1/environment/zones/{id}:resize",
+  "POST /v1/environment/zones/{id}:extend",
+  "POST /v1/environment/zones/{id}:touch",
+  "GET /v1/environment/zones/{id}/apps",
+  "POST /v1/environment/zones/{id}/apps",
+  "DELETE /v1/environment/zones/{id}/apps/{id}",
+  "GET /v1/environment/zones/{id}/apps/{id}/logs",
+  "GET /v1/oauth/callback",
+  "POST /v1/auth/login",
+  "GET /v1/auth/providers",
+  "POST /v1/auth/session",
+  "POST /v1/auth/invites:accept",
+  "GET /v1/auth/oidc/{id}/start",
+  `GET ${OIDC_CALLBACK_PATH}`,
+  // A signed-in caller's.
+  "POST /v1/auth/logout",
+  "GET /v1/auth/session",
+  "DELETE /v1/auth/session",
+  "POST /v1/auth/invites",
+  "PUT /v1/me/password",
+  "GET /v1/me",
+  "GET /v1/me/retention",
+  "PUT /v1/me/retention",
+  "GET /v1/me/tokens",
+  "POST /v1/me/tokens",
+  "DELETE /v1/me/tokens/{id}",
+  "GET /v1/me/overrides",
+  "PUT /v1/me/overrides",
+  "DELETE /v1/me/overrides",
+  "GET /v1/me/credentials",
+  "PUT /v1/me/credentials/{id}",
+  "DELETE /v1/me/credentials/{id}",
+  "GET /v1/gateways",
+  "POST /v1/gateways",
+  "DELETE /v1/gateways/{id}",
+  "POST /v1/gateways/{id}:check",
+  "GET /v1/orgs",
+  "POST /v1/orgs",
+  "GET /v1/orgs/{id}",
+  "PATCH /v1/orgs/{id}",
+  "DELETE /v1/orgs/{id}",
+  "GET /v1/orgs/{id}/retention",
+  "PUT /v1/orgs/{id}/retention",
+  "POST /v1/orgs/{id}/members",
+  "DELETE /v1/orgs/{id}/members/{id}",
+  "GET /v1/forges",
+  "POST /v1/forges/{id}/oauth:start",
+  "PUT /v1/forges/{id}/token",
+  "DELETE /v1/forges/{id}",
+  "GET /v1/artifactory",
+  "DELETE /v1/artifactory",
+  "PUT /v1/artifactory/token",
+  "GET /v1/artifactory/repositories",
+  "GET /v1/secrets",
+  "GET /v1/network-profiles",
+  "GET /v1/storage-volumes",
+  "GET /v1/environments/events",
+  "GET /v1/zone-requests/events",
+  "POST /v1/hello",
+  "POST /v1/specs:preview",
+  "POST /v1/specs:check",
+  "GET /v1/templates",
+  "POST /v1/templates",
+  "GET /v1/templates/{id}",
+  "PUT /v1/templates/{id}",
+  "DELETE /v1/templates/{id}",
+  "GET /v1/catalog/templates",
+  "GET /v1/catalog/templates/{id}/{id}",
+  "POST /v1/catalog/templates/{id}/{id}:copy",
+  "GET /v1/images",
+  "POST /v1/images",
+  "DELETE /v1/images/{id}",
+  "GET /v1/providers",
+  "POST /v1/providers",
+  "POST /v1/providers:test",
+  "GET /v1/providers/{id}",
+  "PUT /v1/providers/{id}",
+  "DELETE /v1/providers/{id}",
+  "POST /v1/providers/{id}:test",
+  "POST /v1/providers/{id}:check",
+  "GET /v1/zone-requests",
+  "POST /v1/zone-requests/{id}:approve",
+  "POST /v1/zone-requests/{id}:deny",
+  "GET /v1/environments",
+  "POST /v1/environments",
+  "GET /v1/environments:resumable",
+  // One environment's: each by the caller's role on it (roles.ts).
+  "GET /v1/environments/{id}",
+  "PATCH /v1/environments/{id}",
+  "DELETE /v1/environments/{id}",
+  "GET /v1/environments/{id}/events",
+  "GET /v1/environments/{id}/snapshots",
+  "POST /v1/environments/{id}/snapshots",
+  "GET /v1/environments/{id}/shares",
+  "POST /v1/environments/{id}/shares",
+  "DELETE /v1/environments/{id}/shares/{id}",
+  "POST /v1/environments/{id}:pause",
+  "POST /v1/environments/{id}:resume",
+  "POST /v1/environments/{id}:connect",
+  "POST /v1/environments/{id}:run",
+  // The WebSocket upgrade (createUpgradeHandler); a plain GET finds nothing there.
+  "GET /v1/environments/{id}:run",
+  "POST /v1/environments/{id}:recreate",
+  "POST /v1/environments/{id}:takeover",
+  "POST /v1/environments/{id}:fork",
+  "POST /v1/environments/{id}:restore",
+  "GET /v1/environments/{id}/ports",
+  "POST /v1/environments/{id}/ports",
+  "DELETE /v1/environments/{id}/ports/{port}",
+  "POST /v1/environments/{id}/ports/{port}/links",
+  "DELETE /v1/environments/{id}/ports/{port}/links",
+  "GET /v1/environments/{id}/zones",
+  "DELETE /v1/environments/{id}/zones/{id}",
+  "POST /v1/environments/{id}/zones/{id}:extend",
+  "POST /v1/environments/{id}/zones/{id}:touch",
+  "GET /v1/environments/{id}/zones/{id}/apps",
+  "POST /v1/environments/{id}/zones/{id}/apps",
+  "DELETE /v1/environments/{id}/zones/{id}/apps/{id}",
+  "GET /v1/environments/{id}/zones/{id}/apps/{id}/logs",
+  "DELETE /v1/snapshots/{id}",
+]);
+
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
 const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
@@ -177,7 +417,7 @@ export function pathNames(path: string): string[] {
   return segments
     // An id only where the route puts ids (after environments, snapshots, zones): a template or provider
     // named like one before that was refused is still a name.
-    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")))
+    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")) && !(segments[i - 1] === "ports" && /^[0-9]+$/.test(segment)))
     .flatMap((segment) => {
       try {
         const decoded = decodeURIComponent(segment);
@@ -197,13 +437,55 @@ const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-r
 const ERROR_CODE = Symbol("hangar error code");
 type WithCode = ServerResponse & { [ERROR_CODE]?: string };
 
+/** Methods that change nothing: a cookie-authenticated request needs no CSRF token for them. */
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * The console's session cookie: host-only, Path=/, HttpOnly, SameSite=Lax, and persistent only when asked to be. On
+ * https it is `__Host-hangar_session` and Secure (accounts.ts, SESSION_COOKIES).
+ */
+function sessionCookie(broker: Broker, session: { token: string; expiresAt: string; remember: boolean } | undefined): string {
+  const name = sessionCookieName(broker.config.publicUrl);
+  const secure = broker.config.publicUrl.startsWith("https:") ? "; Secure" : "";
+  if (!session) return `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure}`;
+  const maxAge = session.remember ? `; Max-Age=${Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000))}` : "";
+  return `${name}=${session.token}; Path=/${maxAge}; HttpOnly; SameSite=Lax${secure}`;
+}
+
+/**
+ * A request that sets the console's session cookie without one (sign-in, accepting an invite) comes from the
+ * console's own pages: another site's page must not sign the visitor's browser in as someone else (login CSRF).
+ * A browser says where a request comes from by Origin, and by Sec-Fetch-Site; a script that sends neither is not
+ * a browser, and has no one's cookies to set. Origins `corsOrigins` lists (not `*`) count as the console's too
+ * (a development server in front of the broker).
+ */
+function sameOriginOnly(req: IncomingMessage, broker: Broker): void {
+  const refuse = () => {
+    throw new HangarError("forbidden", "sign in from this Hangar's own console page; a request from another site cannot sign anyone in");
+  };
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    const allowed = new Set([new URL(broker.config.publicUrl).origin, ...broker.config.corsOrigins.filter((each) => each !== "*")]);
+    if (!allowed.has(origin)) refuse();
+    return;
+  }
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin" && site !== "none") refuse();
+}
+
+/** The answer to a console sign-in: the session (never its token) and the cookie that carries it. */
+function sendSession(res: ServerResponse, broker: Broker, started: StartedSession): void {
+  addSecrets([started.token]);
+  sendJson(res, 200, { user: started.user, expiresAt: started.expiresAt, csrf: broker.accounts.csrf(started.token) }, { "set-cookie": sessionCookie(broker, started) });
+}
+
 /** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
 export function createBrokerHandler(broker: Broker, options: HttpOptions) {
   const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const appRoutes = async (zones: Broker["zones"], env: EnvRow, zoneId: string, app: string | undefined, logs: string | undefined, actor: string) => {
       const method = req.method ?? "GET";
       if (!app && method === "GET") return sendJson(res, 200, { items: await zones.apps(env, zoneId) });
-      if (!app && method === "POST") return sendJson(res, 200, await zones.deploy(env, zoneId, await readJson(req), actor));
+      if (!app && method === "POST") return sendJson(res, 200, await zones.deploy(env, zoneId, await readJson(req, ZONE_DEPLOY_BODY_LIMIT), actor));
       if (app && logs && method === "GET") return sendJson(res, 200, await zones.logs(env, zoneId, app, Number(requestUrl(req).searchParams.get("tail") ?? 200)));
       if (app && !logs && method === "DELETE") return sendJson(res, 200, await zones.removeApp(env, zoneId, app, actor));
       throw new HangarError("not_found", `no route ${method} ${req.url}`);
@@ -216,6 +498,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (options.ui(req, res)) return;
       throw new HangarError("not_found", `no file ${path}`);
     }
+    if (!API_ROUTES.has(`${method} ${routeTemplate(path)}`)) throw new HangarError("not_found", `no route ${method} ${path}`);
     if (method === "GET" && path === "/.well-known/hangar") return sendJson(res, 200, broker.wellKnown());
     if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
@@ -226,12 +509,41 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const readiness = await broker.readiness();
       return sendJson(res, readiness.ready ? 200 : 503, detailed ? readiness : { ready: readiness.ready, checks: readiness.checks });
     }
+    const tick = TICK_ROUTE.exec(path);
+    // GET too: Vercel Cron calls with GET and `Authorization: Bearer $CRON_SECRET`.
+    if (tick && (method === "POST" || method === "GET")) {
+      const secret = broker.cronSecret;
+      if (!secret) throw new HangarError("not_found", `no route ${method} /internal/tick/{job}: set ${broker.config.background.cronSecretEnv} to enable ticks`);
+      if (!secretMatches(req.headers.authorization, secret)) throw new HangarError("unauthorized", "invalid tick secret");
+      return sendJson(res, 200, await broker.jobs.tick(decodeSegment(tick[1]!)));
+    }
     if (method === "POST" && path === "/v1/internal/activity") {
-      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      // The operator's gateway (the deployment's secret), or a registered one (its own token, its own environments).
+      const registered = /^Bearer\s+hgw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
+      if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
       const body = (await readJson(req)) as { envIds?: unknown };
       const envIds = Array.isArray(body.envIds) ? body.envIds.filter((id): id is string => typeof id === "string") : [];
-      await broker.recordActivity(envIds);
+      if (registered) await broker.recordGatewayActivity(registered.id, envIds);
+      else await broker.recordActivity(envIds);
       return sendJson(res, 200, { ok: true });
+    }
+    // Gateways ask every few seconds whose access was taken away, to cut their tunnels and refuse their tokens.
+    if (method === "GET" && path === "/v1/internal/revocations") {
+      const registered = /^Bearer\s+hgw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
+      if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      return sendJson(res, 200, await broker.revocations(url.searchParams.get("after") ?? undefined, registered?.id));
+    }
+    // A registered gateway starting up: who it is and whose keys to trust.
+    if (method === "GET" && path === "/v1/gateway/self") return sendJson(res, 200, await broker.gateways.self(req.headers.authorization));
+    // The operator's own standalone gateway, without telemetry.hashKey, takes the deployment's telemetry key from
+    // here so its pseudonyms match the broker's. Never a registered gateway: their owners are not the operator.
+    if (method === "GET" && path === "/v1/internal/telemetry-key") {
+      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      return sendJson(res, 200, { key: (broker.telemetryKey ?? telemetryKey()).toString("base64url") });
+    }
+    if (method === "POST" && path === "/v1/internal/preview-links") {
+      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      return sendJson(res, 200, await broker.redeemPreviewLink(await readJson(req)));
     }
     if (method === "GET" && path === "/v1/environment/credentials") return sendJson(res, 200, await broker.environmentCredentials(req.headers.authorization));
     if (path === "/v1/environment/snapshot") {
@@ -289,172 +601,289 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/v1/environment/forge-tokens") {
       return sendJson(res, 200, { items: await broker.environmentForgeTokens(req.headers.authorization) });
     }
-    if (method === "GET" && path === "/v1/oauth/callback") {
+    if (method === "GET" && path === OAUTH_CALLBACK_PATH) {
       // A top-level redirect from the forge: no bearer token, so the state and this browser's cookie identify the flow.
-      const location = await broker.forges.callback(url.searchParams, cookie(req, OAUTH_COOKIE));
-      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": `${OAUTH_COOKIE}=; Path=/v1/oauth/callback; Max-Age=0; HttpOnly; SameSite=Lax` });
+      const location = await broker.forges.callback(url.searchParams, cookies(req, oauthCookieName(broker.config.publicUrl)));
+      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": flowCookie(broker, "oauth", undefined) });
       res.end();
       return;
     }
     if (method === "POST" && path === "/v1/auth/login") {
       const body = await readJson(req);
       addSecrets([(body as { password?: unknown } | null)?.password as string | undefined]);
-      return sendJson(res, 200, await broker.accounts.login(body, req.socket.remoteAddress ?? ""));
+      return sendJson(res, 200, await broker.accounts.login(body, clientAddress(req, broker.config.trustedProxyHops)));
+    }
+    if (method === "GET" && path === "/v1/auth/providers") return sendJson(res, 200, { items: broker.accounts.providers() });
+    if (method === "POST" && path === "/v1/auth/session") {
+      sameOriginOnly(req, broker);
+      const body = await readJson(req);
+      addSecrets([(body as { password?: unknown } | null)?.password as string | undefined]);
+      return sendSession(res, broker, await broker.accounts.consoleLogin(body, clientAddress(req, broker.config.trustedProxyHops)));
+    }
+    if (method === "POST" && path === "/v1/auth/invites:accept") {
+      sameOriginOnly(req, broker);
+      const body = (await readJson(req)) as { password?: unknown; token?: unknown } | null;
+      addSecrets([body?.password as string | undefined, body?.token as string | undefined]);
+      return sendSession(res, broker, await broker.accounts.acceptInvite(body));
+    }
+    const oidcStart = OIDC_START_ROUTE.exec(path);
+    if (method === "GET" && oidcStart) {
+      const remember = ["1", "true"].includes(url.searchParams.get("remember") ?? "");
+      const { location, browserNonce } = await broker.accounts.oidcStart(decodeSegment(oidcStart[1]!), url.searchParams.get("return"), remember);
+      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": flowCookie(broker, "oidc", browserNonce) });
+      return void res.end();
+    }
+    if (method === "GET" && path === OIDC_CALLBACK_PATH) {
+      // A top-level redirect from the identity provider: the state and this browser's flow cookie identify it.
+      const clearFlow = flowCookie(broker, "oidc", undefined);
+      try {
+        // Two flow cookies: one was set by someone else (another path, or a sibling host on plain http), and which
+        // is this browser's own cannot be told, so neither is taken.
+        const flows = cookies(req, oidcCookieName(broker.config.publicUrl));
+        if (flows.length > 1) throw new HangarError("unauthorized", "the sign-in did not complete: this browser sent more than one sign-in cookie, so which flow is its own cannot be told; sign in again");
+        const signedIn = await broker.accounts.oidcCallback(url.searchParams, flows[0]);
+        addSecrets([signedIn.token]);
+        res.writeHead(302, { location: signedIn.returnTo, "cache-control": "no-store", "set-cookie": [clearFlow, sessionCookie(broker, signedIn)] });
+      } catch (cause) {
+        // The console's sign-in page says what failed; the message is the broker's own, never the provider's text.
+        const error = HangarError.wrap(cause);
+        (res as WithCode)[ERROR_CODE] = error.code;
+        res.writeHead(302, { location: `/?signin_error=${encodeURIComponent(redactSecrets(error.message))}`, "cache-control": "no-store", "set-cookie": clearFlow });
+      }
+      return void res.end();
     }
 
+    // The console's session cookie stands in for a bearer token, only when there is none and only for an `hgc_`
+    // console session; a console session is never taken as a bearer token (accounts.ts, CONSOLE_SESSION_PREFIX).
+    const fromCookie = req.headers.authorization ? undefined : cookie(req, sessionCookieName(broker.config.publicUrl));
+    const cookieSession = fromCookie?.startsWith(CONSOLE_SESSION_PREFIX) ? fromCookie : undefined;
+    const authorization = req.headers.authorization ?? (cookieSession ? `Bearer ${cookieSession}` : undefined);
     // The caller's own token is a secret of this request: redacted from everything it causes, its own error response included.
-    addSecrets([/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1]]);
-    const user: Principal = await broker.accounts.authenticate(req.headers.authorization);
-    // Telemetry carries a pseudonym of the id, never the id, name, email or User-Agent, not even inside an error message.
-    addContext({ user_id: user.id });
-    addPersonal([user.id, user.name, user.email, ...(user.name ? user.name.split(/\s+/) : [])]);
-    const { accounts, providers, templates, images } = broker;
-    if (method === "POST" && path === "/v1/auth/logout") return (await accounts.logout(user, req.headers.authorization), sendJson(res, 200, {}));
-    if (method === "GET" && path === "/v1/me") return sendJson(res, 200, accounts.me(user));
-    if (path === "/v1/me/tokens") {
-      if (method === "GET") return sendJson(res, 200, { items: await accounts.listTokens(user) });
-      if (method === "POST") return sendJson(res, 201, await accounts.createToken(user, await readJson(req)));
+    addSecrets([/^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1]]);
+    const user: Principal = cookieSession ? await broker.accounts.cookieSession(cookieSession) : await broker.accounts.authenticate(authorization);
+    // A cookie is sent by the browser whoever made the request: anything that changes state needs the session's CSRF token too.
+    if (cookieSession && !SAFE_METHODS.has(method)) {
+      const header = req.headers["x-hangar-csrf"];
+      broker.accounts.checkCsrf(cookieSession, typeof header === "string" ? header : undefined);
     }
-    const token = TOKEN_ROUTE.exec(path);
-    if (token && method === "DELETE") return (await accounts.deleteToken(user, decodeSegment(token[1]!)), sendJson(res, 200, {}));
-
-    if (method === "GET" && path === "/v1/forges") return sendJson(res, 200, { items: await broker.forges.list(user) });
-    const forge = FORGE_ROUTE.exec(path);
-    if (forge) {
-      const host = decodeSegment(forge[1]!);
-      if (method === "POST" && forge[2] === "/oauth:start") {
-        const { authorizeUrl, browserNonce } = await broker.forges.startOAuth(user, host);
-        const secure = broker.config.publicUrl.startsWith("https:") ? "; Secure" : "";
-        return sendJson(res, 200, { authorizeUrl }, { "set-cookie": `${OAUTH_COOKIE}=${browserNonce}; Path=/v1/oauth/callback; Max-Age=600; HttpOnly; SameSite=Lax${secure}` });
+    // An API token does only what its scopes allow, here, before any route runs: a route nobody listed needs `admin`.
+    const template = routeTemplate(path);
+    requireScope(user, requiredScope(method, template), `${method} ${template}`);
+    // Every audit entry this request causes names the token that acted.
+    return actingAs(user.tokenId, async () => {
+      // Telemetry carries a pseudonym of the id, never the id, name, email or User-Agent, not even inside an error message.
+      addContext({ user_id: user.id });
+      addPersonal([user.id, user.name, user.email, ...(user.name ? user.name.split(/\s+/) : [])]);
+      const { accounts, providers, templates, images } = broker;
+      if (method === "POST" && path === "/v1/auth/logout") return (await accounts.logout(user, authorization), sendJson(res, 200, {}));
+      if (path === "/v1/auth/session") {
+        const token = /^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1] ?? "";
+        if (method === "GET") return sendJson(res, 200, accounts.consoleSession(user, token));
+        if (method === "DELETE") return (await accounts.logout(user, authorization), sendJson(res, 200, {}, { "set-cookie": sessionCookie(broker, undefined) }));
       }
-      if (method === "PUT" && forge[2] === "/token") return sendJson(res, 200, await broker.forges.putToken(user, host, await readJson(req)));
-      if (method === "DELETE" && !forge[2]) return (await broker.forges.disconnect(user, host), sendJson(res, 200, {}));
-    }
-    if (path === "/v1/artifactory") {
-      if (method === "GET") return sendJson(res, 200, await broker.artifactory.view(user));
-      if (method === "DELETE") return (await broker.artifactory.disconnect(user), sendJson(res, 200, {}));
-    }
-    if (method === "PUT" && path === "/v1/artifactory/token") return sendJson(res, 200, await broker.artifactory.putToken(user, await readJson(req)));
-    if (method === "GET" && path === "/v1/artifactory/repositories") return sendJson(res, 200, { items: await broker.artifactory.repositories(user, url.searchParams.get("type") ?? undefined) });
-    if (method === "GET" && path === "/v1/secrets") return sendJson(res, 200, { items: broker.secrets(user) });
-    if (method === "GET" && path === "/v1/network-profiles") return sendJson(res, 200, { items: broker.networkProfiles() });
-    if (method === "GET" && path === "/v1/storage-volumes") return sendJson(res, 200, { items: broker.storageVolumes(user) });
-    if (method === "GET" && path === "/v1/environments/events") return streamAll(broker, user, req, res, options.eventPollMs);
-    if (method === "GET" && path === "/v1/zone-requests/events") return streamApprovals(broker, user, req, res, options.eventPollMs);
-    if (method === "POST" && path === "/v1/hello") return sendJson(res, 200, await broker.hello(user, await readJson(req)));
-    if (method === "POST" && path === "/v1/specs:preview") return sendJson(res, 200, await broker.previewSpec(user, await readJson(req)));
-    if (method === "POST" && path === "/v1/specs:check") return sendJson(res, 200, await broker.checkSpec(user, await readJson(req)));
-
-    if (path === "/v1/templates") {
-      if (method === "GET") return sendJson(res, 200, { items: await templates.list(user) });
-      if (method === "POST") return sendJson(res, 201, await templates.create(user, await readJson(req)));
-    }
-    const template = TEMPLATE_ROUTE.exec(path);
-    if (template) {
-      const name = decodeSegment(template[1]!);
-      if (method === "GET") return sendJson(res, 200, await templates.get(user, name));
-      if (method === "PUT") return sendJson(res, 200, await templates.update(user, name, await readJson(req)));
-      if (method === "DELETE") return (await templates.delete(user, name), sendJson(res, 200, {}));
-    }
-    if (method === "GET" && path === "/v1/catalog/templates") return sendJson(res, 200, await templates.catalog(user, Object.fromEntries(url.searchParams)));
-    const listed = CATALOG_ROUTE.exec(path);
-    if (listed) {
-      const [author, name] = [decodeSegment(listed[1]!), decodeSegment(listed[2]!)];
-      if (method === "GET" && !listed[3]) return sendJson(res, 200, await templates.getPublic(user, author, name));
-      if (method === "POST" && listed[3]) return sendJson(res, 201, await templates.copy(user, author, name, await readJson(req)));
-    }
-
-    if (path === "/v1/images") {
-      if (method === "GET") return sendJson(res, 200, { items: await images.list(user) });
-      if (method === "POST") return sendJson(res, 201, await images.create(user, await readJson(req)));
-    }
-    const image = IMAGE_ROUTE.exec(path);
-    if (image && method === "DELETE") return (await images.delete(user, decodeSegment(image[1]!)), sendJson(res, 200, {}));
-
-    if (path === "/v1/providers") {
-      if (method === "GET") return sendJson(res, 200, { items: await providers.list(user) });
-      if (method === "POST") return sendJson(res, 201, await providers.create(user, await readJson(req)));
-    }
-    if (method === "POST" && path === "/v1/providers:test") return sendJson(res, 200, await providers.testInput(user, await readJson(req)));
-    const provider = PROVIDER_ROUTE.exec(path);
-    if (provider) {
-      const name = decodeSegment(provider[1]!);
-      if (method === "POST" && provider[2] === ":test") return sendJson(res, 200, await providers.test(user, name, await readJson(req)));
-      if (method === "POST" && provider[2] === ":check") return sendJson(res, 200, { probe: (await providers.check(user, name)) ?? null });
-      if (method === "GET" && !provider[2]) return sendJson(res, 200, await providers.get(user, name));
-      if (method === "PUT" && !provider[2]) return sendJson(res, 200, await providers.update(user, name, await readJson(req)));
-      if (method === "DELETE" && !provider[2]) return (await providers.delete(user, name), sendJson(res, 200, {}));
-    }
-
-    if (method === "GET" && path === "/v1/environments:resumable") return sendJson(res, 200, { items: await broker.resumable(user) });
-    if (path === "/v1/environments") {
-      if (method === "POST") return sendJson(res, 202, await broker.create(user, await readJson(req)));
-      if (method === "GET") {
-        const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label") };
-        return sendJson(res, 200, await broker.list(user, query));
+      if (method === "POST" && path === "/v1/auth/invites") return sendJson(res, 201, await accounts.createInvite(user, await readJson(req)));
+      if (method === "PUT" && path === "/v1/me/password") {
+        const body = (await readJson(req)) as { current?: unknown; password?: unknown } | null;
+        addSecrets([body?.current as string | undefined, body?.password as string | undefined]);
+        return (await accounts.changePassword(user, body, cookieSession ?? /^Bearer\s+(hgs_\S+)$/i.exec(authorization ?? "")?.[1], clientAddress(req, broker.config.trustedProxyHops)), sendJson(res, 200, {}));
       }
+      if (method === "GET" && path === "/v1/me") {
+      const orgs = [...(await broker.orgs.memberships(user.id))].map(([slug, role]) => ({ slug, role }));
+      return sendJson(res, 200, { ...accounts.me(user), ...(orgs.length ? { orgs } : {}) });
     }
-    if (path === "/v1/me/overrides") {
-      if (method === "GET") return sendJson(res, 200, await broker.getOverrides(user));
-      if (method === "PUT") return sendJson(res, 200, await broker.putOverrides(user, await readJson(req)));
-      if (method === "DELETE") return (await broker.deleteOverrides(user), sendJson(res, 200, {}));
+    if (path === "/v1/me/retention") {
+      if (method === "GET") return sendJson(res, 200, await broker.retention.view(user.id));
+      if (method === "PUT") return sendJson(res, 200, await broker.retention.put(user.id, user.id, await readJson(req)));
     }
-    if (method === "GET" && path === "/v1/me/credentials") return sendJson(res, 200, { items: (await broker.credentialNames(user)).map((name) => ({ name })) });
-    const credential = CREDENTIAL_ROUTE.exec(path);
-    if (credential) {
-      const name = decodeSegment(credential[1]!);
-      if (method === "PUT") return (await broker.putCredential(user, name, await readJson(req)), sendJson(res, 200, { name }));
-      if (method === "DELETE") return (await broker.deleteCredential(user, name), sendJson(res, 200, { name }));
+    if (path === "/v1/gateways") {
+      if (method === "GET") return sendJson(res, 200, { items: await broker.gateways.list(user) });
+      if (method === "POST") return sendJson(res, 201, await broker.gateways.create(user, await readJson(req)));
     }
+    const gw = GATEWAY_ROUTE.exec(path);
+    if (gw) {
+      const id = decodeSegment(gw[1]!);
+      if (gw[2] === "check" && method === "POST") return sendJson(res, 200, await broker.gateways.check(user, id));
+      if (!gw[2] && method === "DELETE") return (await broker.gateways.delete(user, id), sendJson(res, 200, {}));
+    }
+    if (path === "/v1/orgs") {
+      if (method === "GET") return sendJson(res, 200, { items: await broker.orgs.list(user) });
+      if (method === "POST") return sendJson(res, 201, await broker.orgs.create(user, await readJson(req)));
+    }
+    const org = ORG_ROUTE.exec(path);
+    if (org) {
+      const [, slugRaw, members, memberRaw] = org;
+      const slug = decodeSegment(slugRaw!);
+      if (members === "retention" && !memberRaw) {
+        // Its members read it; its admins choose it.
+        if (method === "GET") return (await broker.orgs.require(user, slug), sendJson(res, 200, await broker.retention.view(orgOwner(slug))));
+        if (method === "PUT") return (await broker.orgs.require(user, slug, "admin"), sendJson(res, 200, await broker.retention.put(user.id, orgOwner(slug), await readJson(req))));
+      }
+      if (!members && method === "GET") return sendJson(res, 200, await broker.orgs.get(user, slug));
+      if (!members && method === "PATCH") return sendJson(res, 200, await broker.orgs.rename(user, slug, await readJson(req)));
+      if (!members && method === "DELETE") return (await broker.orgs.delete(user, slug), sendJson(res, 200, {}));
+      if (members === "members" && !memberRaw && method === "POST") return sendJson(res, 200, await broker.orgs.putMember(user, slug, await readJson(req)));
+      if (members === "members" && memberRaw && method === "DELETE") return (await broker.orgs.removeMember(user, slug, decodeSegment(memberRaw)), sendJson(res, 200, {}));
+    }
+      if (path === "/v1/me/tokens") {
+        if (method === "GET") return sendJson(res, 200, { items: await accounts.listTokens(user) });
+        if (method === "POST") return sendJson(res, 201, await accounts.createToken(user, await readJson(req)));
+      }
+      const token = TOKEN_ROUTE.exec(path);
+      if (token && method === "DELETE") return (await accounts.deleteToken(user, decodeSegment(token[1]!)), sendJson(res, 200, {}));
 
-    const env = ENV_ROUTE.exec(path);
-    if (env) {
-      // An envId, a name, or owner/name (its slash percent-encoded): the broker resolves it.
-      const envId = decodeSegment(env[1]!);
-      const [, , action, sub] = env;
-      const events = sub === "events" ? sub : undefined;
-      if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
-      if (method === "POST" && sub === "snapshots") return sendJson(res, 201, await broker.saveSnapshot(user, envId, await readJson(req)));
-      if (method === "POST" && action === "fork") {
-        const body = await readJson(req);
-        const dryRun = (body as { dryRun?: unknown } | undefined)?.dryRun === true;
-        return sendJson(res, dryRun ? 200 : 202, await broker.fork(user, envId, body));
+      if (method === "GET" && path === "/v1/forges") return sendJson(res, 200, { items: await broker.forges.list(user) });
+      const forge = FORGE_ROUTE.exec(path);
+      if (forge) {
+        const host = decodeSegment(forge[1]!);
+        if (method === "POST" && forge[2] === "/oauth:start") {
+          const { authorizeUrl, browserNonce } = await broker.forges.startOAuth(user, host);
+          return sendJson(res, 200, { authorizeUrl }, { "set-cookie": flowCookie(broker, "oauth", browserNonce) });
+        }
+        if (method === "PUT" && forge[2] === "/token") return sendJson(res, 200, await broker.forges.putToken(user, host, await readJson(req)));
+        if (method === "DELETE" && !forge[2]) return (await broker.forges.disconnect(user, host), sendJson(res, 200, {}));
       }
-      if (method === "POST" && action === "restore") return sendJson(res, 202, await broker.restoreSnapshot(user, envId, await readJson(req)));
-      if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
-      if (method === "POST" && action === "pause") return sendJson(res, 202, await broker.pause(user, envId, await readJson(req)));
-      if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
-      if (method === "POST" && action === "run") return streamRun(broker, user, envId, await readJson(req), req, res);
-      if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
-      if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
-      if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
-      if (method === "PATCH" && !action && !sub) return sendJson(res, 200, await broker.rename(user, envId, await readJson(req)));
-      if (method === "DELETE" && !action) {
-        const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
-        const keepSnapshots = ["1", "true"].includes(url.searchParams.get("keepSnapshots") ?? "");
-        return sendJson(res, 200, await broker.delete(user, envId, keepDisk, keepSnapshots));
+      if (path === "/v1/artifactory") {
+        if (method === "GET") return sendJson(res, 200, await broker.artifactory.view(user));
+        if (method === "DELETE") return (await broker.artifactory.disconnect(user), sendJson(res, 200, {}));
       }
-    }
-    if (appRoute && appRoute[1]) {
-      const env = await broker.zoneEnvForUser(user, decodeSegment(appRoute[1]));
-      return appRoutes(broker.zones, env, appRoute[2]!, appRoute[3], appRoute[4], user.id);
-    }
-    const userZone = USER_ZONE_ROUTE.exec(path);
-    if (userZone) {
-      const [, envId, zoneId, zoneAction] = userZone;
-      if (!zoneId && method === "GET") return sendJson(res, 200, { items: await broker.listZones(user, decodeSegment(envId!)) });
-      if (zoneId && !zoneAction && method === "DELETE") return sendJson(res, 200, await broker.releaseZone(user, decodeSegment(envId!), zoneId));
-      if (zoneId && zoneAction && method === "POST") return sendJson(res, 200, await broker.zoneAction(user, decodeSegment(envId!), zoneId, zoneAction as "extend" | "touch", await readJson(req)));
-    }
-    const zoneRequest = ZONE_REQUEST_ROUTE.exec(path);
-    if (zoneRequest) {
-      const [, requestId, decision] = zoneRequest;
-      if (!requestId && method === "GET") return sendJson(res, 200, await broker.zoneApprovals(user));
-      if (requestId && method === "POST") return sendJson(res, 200, await broker.decideZoneRequest(user, decodeSegment(requestId), decision === "approve", await readJson(req)));
-    }
-    const snapshot = SNAPSHOT_ROUTE.exec(path);
-    if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!)), sendJson(res, 200, {}));
-    throw new HangarError("not_found", `no route ${method} ${path}`);
+      if (method === "PUT" && path === "/v1/artifactory/token") return sendJson(res, 200, await broker.artifactory.putToken(user, await readJson(req)));
+      if (method === "GET" && path === "/v1/artifactory/repositories") return sendJson(res, 200, { items: await broker.artifactory.repositories(user, url.searchParams.get("type") ?? undefined) });
+      if (method === "GET" && path === "/v1/secrets") return sendJson(res, 200, { items: broker.secrets(user) });
+      if (method === "GET" && path === "/v1/network-profiles") return sendJson(res, 200, { items: broker.networkProfiles() });
+      if (method === "GET" && path === "/v1/storage-volumes") return sendJson(res, 200, { items: broker.storageVolumes(user) });
+      if (method === "GET" && path === "/v1/environments/events") return streamAll(broker, user, req, res, options.eventPollMs);
+      if (method === "GET" && path === "/v1/zone-requests/events") return streamApprovals(broker, user, req, res, options.eventPollMs);
+      if (method === "POST" && path === "/v1/hello") return sendJson(res, 200, await broker.hello(user, await readJson(req)));
+      if (method === "POST" && path === "/v1/specs:preview") return sendJson(res, 200, await broker.previewSpec(user, await readJson(req)));
+      if (method === "POST" && path === "/v1/specs:check") return sendJson(res, 200, await broker.checkSpec(user, await readJson(req)));
+
+      if (path === "/v1/templates") {
+        if (method === "GET") return sendJson(res, 200, { items: await templates.list(user) });
+        if (method === "POST") return sendJson(res, 201, await templates.create(user, await readJson(req)));
+      }
+      const template = TEMPLATE_ROUTE.exec(path);
+      if (template) {
+        const name = decodeSegment(template[1]!);
+        if (method === "GET") return sendJson(res, 200, await templates.get(user, name));
+        if (method === "PUT") return sendJson(res, 200, await templates.update(user, name, await readJson(req)));
+        if (method === "DELETE") return (await templates.delete(user, name), sendJson(res, 200, {}));
+      }
+      if (method === "GET" && path === "/v1/catalog/templates") return sendJson(res, 200, await templates.catalog(user, Object.fromEntries(url.searchParams)));
+      const listed = CATALOG_ROUTE.exec(path);
+      if (listed) {
+        const [author, name] = [decodeSegment(listed[1]!), decodeSegment(listed[2]!)];
+        if (method === "GET" && !listed[3]) return sendJson(res, 200, await templates.getPublic(user, author, name));
+        if (method === "POST" && listed[3]) return sendJson(res, 201, await templates.copy(user, author, name, await readJson(req)));
+      }
+
+      if (path === "/v1/images") {
+        if (method === "GET") return sendJson(res, 200, { items: await images.list(user) });
+        if (method === "POST") return sendJson(res, 201, await images.create(user, await readJson(req)));
+      }
+      const image = IMAGE_ROUTE.exec(path);
+      if (image && method === "DELETE") return (await images.delete(user, decodeSegment(image[1]!)), sendJson(res, 200, {}));
+
+      if (path === "/v1/providers") {
+        if (method === "GET") return sendJson(res, 200, { items: await providers.list(user) });
+        if (method === "POST") return sendJson(res, 201, await providers.create(user, await readJson(req)));
+      }
+      if (method === "POST" && path === "/v1/providers:test") return sendJson(res, 200, await providers.testInput(user, await readJson(req)));
+      const provider = PROVIDER_ROUTE.exec(path);
+      if (provider) {
+        const name = decodeSegment(provider[1]!);
+        if (method === "POST" && provider[2] === ":test") return sendJson(res, 200, await providers.test(user, name, await readJson(req)));
+        if (method === "POST" && provider[2] === ":check") return sendJson(res, 200, { probe: (await providers.check(user, name)) ?? null });
+        if (method === "GET" && !provider[2]) return sendJson(res, 200, await providers.get(user, name));
+        if (method === "PUT" && !provider[2]) return sendJson(res, 200, await providers.update(user, name, await readJson(req)));
+        if (method === "DELETE" && !provider[2]) return (await providers.delete(user, name), sendJson(res, 200, {}));
+      }
+
+      if (method === "GET" && path === "/v1/environments:resumable") return sendJson(res, 200, { items: await broker.resumable(user) });
+      if (path === "/v1/environments") {
+        if (method === "POST") return sendJson(res, 202, await broker.create(user, await readJson(req)));
+        if (method === "GET") {
+          const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label") };
+          return sendJson(res, 200, await broker.list(user, query));
+        }
+      }
+      if (path === "/v1/me/overrides") {
+        if (method === "GET") return sendJson(res, 200, await broker.getOverrides(user));
+        if (method === "PUT") return sendJson(res, 200, await broker.putOverrides(user, await readJson(req)));
+        if (method === "DELETE") return (await broker.deleteOverrides(user), sendJson(res, 200, {}));
+      }
+      if (method === "GET" && path === "/v1/me/credentials") return sendJson(res, 200, { items: (await broker.credentialNames(user)).map((name) => ({ name })) });
+      const credential = CREDENTIAL_ROUTE.exec(path);
+      if (credential) {
+        const name = decodeSegment(credential[1]!);
+        if (method === "PUT") return (await broker.putCredential(user, name, await readJson(req)), sendJson(res, 200, { name }));
+        if (method === "DELETE") return (await broker.deleteCredential(user, name), sendJson(res, 200, { name }));
+      }
+
+      const env = ENV_ROUTE.exec(path);
+      if (env) {
+        // An envId, a name, or owner/name (its slash percent-encoded): the broker resolves it.
+        const envId = decodeSegment(env[1]!);
+        const [, , action, sub] = env;
+        const events = sub === "events" ? sub : undefined;
+        if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
+        if (method === "GET" && sub === "shares") return sendJson(res, 200, await broker.shares(user, envId));
+        if (method === "POST" && sub === "shares") return sendJson(res, 200, await broker.share(user, envId, await readJson(req)));
+        if (method === "POST" && sub === "snapshots") return sendJson(res, 201, await broker.saveSnapshot(user, envId, await readJson(req)));
+        if (method === "POST" && action === "fork") {
+          const body = await readJson(req);
+          const dryRun = (body as { dryRun?: unknown } | undefined)?.dryRun === true;
+          return sendJson(res, dryRun ? 200 : 202, await broker.fork(user, envId, body));
+        }
+        if (method === "POST" && action === "restore") return sendJson(res, 202, await broker.restoreSnapshot(user, envId, await readJson(req)));
+        if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
+        if (method === "POST" && action === "pause") return sendJson(res, 202, await broker.pause(user, envId, await readJson(req)));
+        if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
+        if (method === "POST" && action === "run") return streamRun(broker, user, envId, await readJson(req), req, res);
+        if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
+      if (method === "POST" && action === "takeover") return sendJson(res, 200, await broker.takeover(user, envId));
+        if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
+        if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
+        if (method === "PATCH" && !action && !sub) return sendJson(res, 200, await broker.rename(user, envId, await readJson(req)));
+        if (method === "DELETE" && !action) {
+          const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
+          const keepSnapshots = ["1", "true"].includes(url.searchParams.get("keepSnapshots") ?? "");
+          return sendJson(res, 200, await broker.delete(user, envId, keepDisk, keepSnapshots));
+        }
+      }
+      const share = SHARE_ROUTE.exec(path);
+      if (share && method === "DELETE") return sendJson(res, 200, await broker.unshare(user, decodeSegment(share[1]!), decodeSegment(share[2]!)));
+      const portRoute = PORT_ROUTE.exec(path);
+      if (portRoute) {
+        const envId = decodeSegment(portRoute[1]!);
+        const port = portRoute[2] === undefined ? undefined : Number(portRoute[2]);
+        const links = !!portRoute[3];
+        if (port === undefined && method === "GET") return sendJson(res, 200, { items: await broker.listPorts(user, envId) });
+        if (port === undefined && method === "POST") return sendJson(res, 200, await broker.exposePort(user, envId, await readJson(req)));
+        if (port !== undefined && !links && method === "DELETE") return (await broker.closePort(user, envId, port), sendJson(res, 200, {}));
+        if (port !== undefined && links && method === "POST") return sendJson(res, 201, await broker.createPortLink(user, envId, port, await readJson(req)));
+        if (port !== undefined && links && method === "DELETE") return sendJson(res, 200, await broker.revokePortLinks(user, envId, port));
+      }
+      if (appRoute && appRoute[1]) {
+        const env = await broker.zoneEnvForUser(user, decodeSegment(appRoute[1]), method !== "GET");
+        return appRoutes(broker.zones, env, appRoute[2]!, appRoute[3], appRoute[4], user.id);
+      }
+      const userZone = USER_ZONE_ROUTE.exec(path);
+      if (userZone) {
+        const [, envId, zoneId, zoneAction] = userZone;
+        if (!zoneId && method === "GET") return sendJson(res, 200, { items: await broker.listZones(user, decodeSegment(envId!)) });
+        if (zoneId && !zoneAction && method === "DELETE") return sendJson(res, 200, await broker.releaseZone(user, decodeSegment(envId!), zoneId));
+        if (zoneId && zoneAction && method === "POST") return sendJson(res, 200, await broker.zoneAction(user, decodeSegment(envId!), zoneId, zoneAction as "extend" | "touch", await readJson(req)));
+      }
+      const zoneRequest = ZONE_REQUEST_ROUTE.exec(path);
+      if (zoneRequest) {
+        const [, requestId, decision] = zoneRequest;
+        if (!requestId && method === "GET") return sendJson(res, 200, await broker.zoneApprovals(user));
+        if (requestId && method === "POST") return sendJson(res, 200, await broker.decideZoneRequest(user, decodeSegment(requestId), decision === "approve", await readJson(req)));
+      }
+      const snapshot = SNAPSHOT_ROUTE.exec(path);
+      if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!)), sendJson(res, 200, {}));
+      throw new HangarError("not_found", `no route ${method} ${path}`);
+    });
   };
 
   const origins = broker.config.corsOrigins;
@@ -517,13 +946,19 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const traceparent = header("traceparent");
       const caller = contextFromCarrier(traceparent ? { traceparent } : undefined);
       const started = performance.now();
-      // "close" fires for every response, including event streams the client hangs up on.
-      res.once("close", () => {
-        const code = (res as WithCode)[ERROR_CODE];
-        if (route !== "ui") broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method, status_class: statusClass(res.statusCode), code: code ?? "ok" });
-        if (QUIET_ROUTES.has(route)) return;
-        context.with(caller, () => withContext({ request_id: requestId }, () => logger.info("Request", { method, route, status: res.statusCode, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: req.socket.remoteAddress })));
-      });
+      // Now, while the connection is there: by the time the response closes it may not be.
+      const clientIp = clientAddress(req, broker.config.trustedProxyHops);
+      // "close" fires for every response, including event streams the client hangs up on. An exception thrown in
+      // an event handler is nobody's to catch, and would end the process: this one keeps its own.
+      res.once(
+        "close",
+        guarded((error) => logger.error("Logging a request failed", { error }), () => {
+          const code = (res as WithCode)[ERROR_CODE];
+          if (route !== "ui") broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method, status_class: statusClass(res.statusCode), code: code ?? "ok" });
+          if (QUIET_ROUTES.has(route)) return;
+          context.with(caller, () => withContext({ request_id: requestId }, () => logger.info("Request", { method, route, status: res.statusCode, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: clientIp })));
+        }),
+      );
       await context.with(caller, () =>
         withContext({ request_id: requestId }, () => {
           // Ids are already out (pathNames); what is left is names, id-shaped or not.
@@ -589,6 +1024,24 @@ async function streamAll(broker: Broker, user: Principal, req: IncomingMessage, 
   res.end();
 }
 
+/**
+ * An event handler that logs what it throws instead of throwing it: nothing catches an exception thrown in an
+ * event handler, so it would end the process.
+ */
+export function guarded<A extends unknown[]>(onError: (error: unknown) => void, handler: (...args: A) => void): (...args: A) => void {
+  return (...args) => {
+    try {
+      handler(...args);
+    } catch (error) {
+      try {
+        onError(error);
+      } catch {
+        // A logger that throws has nowhere left to say so.
+      }
+    }
+  };
+}
+
 export function listen(server: Server, port: number, host: string): Promise<Server> {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -608,6 +1061,7 @@ export function createUpgradeHandler(broker: Broker, options: HttpOptions) {
     const match = ENV_ROUTE.exec(path);
     const requestId = randomUUID();
     const started = performance.now();
+    const clientIp = clientAddress(req, broker.config.trustedProxyHops);
     socket.on("error", () => socket.destroy());
     void withContext({ request_id: requestId }, async () => {
       const chosen = pathNames(path);
@@ -619,9 +1073,10 @@ export function createUpgradeHandler(broker: Broker, options: HttpOptions) {
         if (!match || match[2] !== "run") throw new HangarError("not_found", "only POST /v1/environments/{id}:run takes a WebSocket upgrade");
         addSecrets([/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1]]);
         const user = await broker.accounts.authenticate(req.headers.authorization);
+        requireScope(user, requiredScope("GET", route), `GET ${route}`);
         addContext({ user_id: user.id });
         addPersonal([user.id, user.name, user.email, ...(user.name ? user.name.split(/\s+/) : [])]);
-        await runUpgrade(broker, user, decodeSegment(match[1]!), req, socket, head);
+        await actingAs(user.tokenId, () => runUpgrade(broker, user, decodeSegment(match[1]!), req, socket, head));
       } catch (cause) {
         const error = HangarError.wrap(cause);
         status = error.httpStatus;
@@ -631,8 +1086,8 @@ export function createUpgradeHandler(broker: Broker, options: HttpOptions) {
         socket.end(`HTTP/1.1 ${status} ${code}\r\ncontent-type: application/json\r\nx-hangar-error-code: ${code}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
       }
       broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method: "GET", status_class: statusClass(status), code: code ?? "ok" });
-      logger.info("Request", { method: "GET", route, status, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: req.socket.remoteAddress });
-    });
+      logger.info("Request", { method: "GET", route, status, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: clientIp });
+    }).catch((error: unknown) => logger.error("An upgrade failed after its answer", { error }));
   };
 }
 

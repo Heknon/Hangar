@@ -1,60 +1,45 @@
-import { LoginResponse, type Me } from "@hangar/protocol";
+import type { ConsoleSession, Me } from "@hangar/protocol";
 
-/** A signed-in console session. Kept in sessionStorage unless the user asked to stay signed in. */
-export interface Session {
-  token: string;
-  expiresAt: string;
-  user: Me;
-}
+/**
+ * The console's session. The session itself is an HttpOnly cookie the broker sets, which no script on the
+ * page can read; the page keeps only who is signed in, until when, and the CSRF token that every change
+ * sends back (X-Hangar-CSRF). Nothing goes to localStorage or sessionStorage: a reload asks the broker
+ * (GET /v1/auth/session) and the cookie answers.
+ */
+export type Session = ConsoleSession;
 
-const KEY = "hangar.session";
-
-function stores(): Storage[] {
-  const out: Storage[] = [];
-  try {
-    out.push(window.sessionStorage, window.localStorage);
-  } catch {
-    // Storage can be disabled (privacy modes); the session then lives only in memory.
-  }
-  return out;
-}
+/** Where consoles before cookie sessions kept a bearer token: cleared, so no token outlives the upgrade. */
+const LEGACY_KEY = "hangar.session";
 
 let memory: Session | undefined;
 
 export function loadSession(now = Date.now()): Session | undefined {
-  if (memory) return memory;
-  for (const store of stores()) {
-    const raw = store.getItem(KEY);
-    if (!raw) continue;
-    try {
-      const parsed = LoginResponse.parse(JSON.parse(raw));
-      if (Date.parse(parsed.expiresAt) <= now) {
-        store.removeItem(KEY);
-        continue;
-      }
-      memory = parsed;
-      return parsed;
-    } catch {
-      store.removeItem(KEY);
-    }
-  }
-  return undefined;
+  if (memory && Date.parse(memory.expiresAt) <= now) memory = undefined;
+  return memory;
 }
 
-export function saveSession(session: Session, remember: boolean): void {
-  clearSession();
+export function saveSession(session: Session): void {
+  forgetLegacy();
   memory = session;
-  const [sessionStore, localStore] = stores();
-  (remember ? localStore : sessionStore)?.setItem(KEY, JSON.stringify(session));
 }
 
 export function updateSessionUser(user: Me): void {
-  if (!memory) return;
-  memory = { ...memory, user };
-  for (const store of stores()) if (store.getItem(KEY)) store.setItem(KEY, JSON.stringify(memory));
+  if (memory) memory = { ...memory, user };
 }
 
 export function clearSession(): void {
   memory = undefined;
-  for (const store of stores()) store.removeItem(KEY);
+  forgetLegacy();
+}
+
+/** The CSRF token for requests that change something, while signed in. */
+export const csrfToken = () => loadSession()?.csrf;
+
+function forgetLegacy(): void {
+  try {
+    window.sessionStorage.removeItem(LEGACY_KEY);
+    window.localStorage.removeItem(LEGACY_KEY);
+  } catch {
+    // Storage can be disabled (privacy modes): nothing is kept there then either.
+  }
 }

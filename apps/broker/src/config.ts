@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
@@ -7,61 +8,117 @@ import { KubernetesConfig } from "@hangar/provider-kubernetes";
 
 const Listen = z.strictObject({ host: z.string().default("0.0.0.0"), port: z.number().int().min(0).default(8080) });
 
+/** A user id: lowercase, so each has one spelling (ids are compared as they are written). */
+export const USER_ID = /^[a-z0-9][a-z0-9._@+-]{0,62}$/;
+
 const StaticTokens = z.record(
   z.string().min(16),
-  z.strictObject({ user: z.string().min(1), name: z.string().optional(), admin: z.boolean().default(false) }),
+  z.strictObject({ user: z.string().regex(USER_ID, "a user id: lowercase letters, digits and . _ @ + -, starting with a letter or digit, at most 63"), name: z.string().optional(), admin: z.boolean().default(false) }),
 );
-const Oidc = z.strictObject({
-  issuer: z.url(),
-  clientId: z.string(),
-  audience: z.string().optional(),
-  userClaim: z.string().default("preferred_username"),
-});
-export const LdapConfig = z
-  .strictObject({
-    url: z.string().regex(/^ldaps?:\/\//, "must be ldap:// or ldaps://"),
-    bindDN: z.string().min(1),
-    bindPassword: z.string().optional(),
-    /** Name of the environment variable holding the service account's password. */
-    bindPasswordEnv: z.string().optional(),
-    userSearchBase: z.string().min(1),
-    /** `{username}` is replaced with the RFC 4515-escaped username. */
-    userFilter: z.string().default("(uid={username})"),
-    /** Group DNs. Membership comes from the user's memberOf attribute, or a group search when groupSearchBase is set. */
-    requiredGroup: z.string().optional(),
-    adminGroup: z.string().optional(),
-    groupSearchBase: z.string().optional(),
-    /** `{dn}` is replaced with the escaped user DN. */
-    groupFilter: z.string().default("(|(member={dn})(uniqueMember={dn}))"),
-    attributes: z
-      .strictObject({
-        username: z.string().default("uid"),
-        name: z.string().default("cn"),
-        email: z.string().default("mail"),
-        memberOf: z.string().default("memberOf"),
-      })
-      .default({ username: "uid", name: "cn", email: "mail", memberOf: "memberOf" }),
-    tls: z
-      .strictObject({ ca: z.string().optional(), rejectUnauthorized: z.boolean().default(true) })
-      .default({ rejectUnauthorized: true }),
-    startTLS: z.boolean().default(false),
-    timeoutSeconds: z.number().positive().default(10),
-  })
-  .refine((l) => l.bindPassword !== undefined || l.bindPasswordEnv !== undefined, "ldap needs bindPassword or bindPasswordEnv");
-export type LdapConfig = z.infer<typeof LdapConfig>;
+/** A sign-in provider's id: what users pick and identities are keyed by. */
+const ProviderId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/, "lowercase letters, digits and dashes, at most 31");
 
-/** Any combination of sign-in methods; at least one. */
+/**
+ * An OpenID Connect issuer (Google, Entra ID, ADFS 2016+, Okta, Keycloak, Authentik): the console signs in
+ * with the authorization code flow (state, nonce, PKCE), and the CLI with the device flow against
+ * `cliClientId`, whose ID tokens the broker then accepts as bearer tokens.
+ */
+export const OidcProviderConfig = z
+  .strictObject({
+    kind: z.literal("oidc"),
+    id: ProviderId,
+    label: z.string().max(60).optional(),
+    /** Exactly as the issuer's discovery document says it (`iss` is checked against it). */
+    issuer: z.url(),
+    /** The confidential client the console's code flow uses. */
+    clientId: z.string().min(1),
+    clientSecret: z.string().optional(),
+    clientSecretEnv: z.string().optional(),
+    clientSecretFile: z.string().optional(),
+    scopes: z.array(z.string()).default(["openid", "email", "profile"]),
+    /** The claim a new user's id is taken from; without it, a verified email's local part; else one derived from `sub`. */
+    userClaim: z.string().default("preferred_username"),
+    /** A public client for the CLI's device flow; its ID tokens are accepted as bearer tokens. */
+    cliClientId: z.string().optional(),
+    /** More client ids whose ID tokens are accepted as bearer tokens (a harness of your own). */
+    bearerClientIds: z.array(z.string()).default([]),
+    /** Link a first sign-in to the existing user with the same verified email (`email_verified`), instead of a new user. */
+    linkByEmail: z.boolean().default(false),
+    /** Only these email domains may sign in (Google Workspace: your domain). Empty: anyone the issuer signs in. */
+    allowedDomains: z.array(z.string()).default([]),
+    /** Seconds of clock difference allowed when checking `exp`, `iat` and `nbf`. */
+    clockSkewSeconds: z.number().int().min(0).max(300).default(60),
+  })
+  .refine((o) => [o.clientSecret, o.clientSecretEnv, o.clientSecretFile].filter((v) => v !== undefined).length === 1, "oidc needs exactly one of clientSecret, clientSecretEnv or clientSecretFile");
+export type OidcProviderConfig = z.infer<typeof OidcProviderConfig>;
+
+const LdapFields = z.strictObject({
+  url: z.string().regex(/^ldaps?:\/\//, "must be ldap:// or ldaps://"),
+  bindDN: z.string().min(1),
+  bindPassword: z.string().optional(),
+  /** Name of the environment variable holding the service account's password. */
+  bindPasswordEnv: z.string().optional(),
+  userSearchBase: z.string().min(1),
+  /** `{username}` is replaced with the RFC 4515-escaped username. */
+  userFilter: z.string().default("(uid={username})"),
+  /** Group DNs. Membership comes from the user's memberOf attribute, or a group search when groupSearchBase is set. */
+  requiredGroup: z.string().optional(),
+  adminGroup: z.string().optional(),
+  groupSearchBase: z.string().optional(),
+  /** `{dn}` is replaced with the escaped user DN. */
+  groupFilter: z.string().default("(|(member={dn})(uniqueMember={dn}))"),
+  attributes: z
+    .strictObject({
+      username: z.string().default("uid"),
+      name: z.string().default("cn"),
+      email: z.string().default("mail"),
+      memberOf: z.string().default("memberOf"),
+    })
+    .default({ username: "uid", name: "cn", email: "mail", memberOf: "memberOf" }),
+  tls: z
+    .strictObject({ ca: z.string().optional(), rejectUnauthorized: z.boolean().default(true) })
+    .default({ rejectUnauthorized: true }),
+  startTLS: z.boolean().default(false),
+  timeoutSeconds: z.number().positive().default(10),
+  /**
+   * Whether the directory's email addresses are verified: true by default, since the operator runs the directory.
+   * Set false where people may edit their own mail attribute (self-service), since an address they typed proves
+   * nothing: a verified email links a new sign-in to an account (an OIDC provider's `linkByEmail`).
+   */
+  emailVerified: z.boolean().default(true),
+});
+const needsBindPassword = (l: { bindPassword?: string | undefined; bindPasswordEnv?: string | undefined }) => l.bindPassword !== undefined || l.bindPasswordEnv !== undefined;
+export const LdapConfig = LdapFields.refine(needsBindPassword, "ldap needs bindPassword or bindPasswordEnv");
+export type LdapConfig = z.infer<typeof LdapConfig>;
+const LdapProviderConfig = LdapFields.extend({ kind: z.literal("ldap"), id: ProviderId, label: z.string().max(60).optional() }).refine(needsBindPassword, "ldap needs bindPassword or bindPasswordEnv");
+
+/**
+ * Local accounts: argon2id password hashes in Postgres. Admins invite people with one-time links (POST
+ * /v1/auth/invites); self-signup needs email verification, so it waits for SMTP support.
+ */
+const PasswordProviderConfig = z.strictObject({ kind: z.literal("password"), id: ProviderId.default("password"), label: z.string().max(60).optional() });
+
+export const AuthProviderConfig = z.union([OidcProviderConfig, LdapProviderConfig, PasswordProviderConfig]);
+export type AuthProviderConfig = z.infer<typeof AuthProviderConfig>;
+
+/** Any combination of sign-in methods; at least one. HANGAR_AUTH_PROVIDERS (a JSON list) replaces `providers`. */
 const Auth = z
   .strictObject({
     /** Static bearer tokens (CI, a bootstrap admin). */
     tokens: StaticTokens.optional(),
-    oidc: Oidc.optional(),
-    ldap: LdapConfig.optional(),
-    /** User ids that are admins when they sign in with OIDC or LDAP (LDAP can also use adminGroup). */
+    /** Sign-in providers, in the order the sign-in page offers them. */
+    providers: z.array(AuthProviderConfig).default([]),
+    /**
+     * Who is an operator admin. A plain user id names a local, LDAP or static-token user (LDAP can also use
+     * adminGroup); an identity provider's person is named `provider:subject` (its `sub`), since whoever signs in
+     * there first could claim any id. A plain id here is never given to a new identity provider's person.
+     */
     admins: z.array(z.string()).default([]),
     sessionTtlHours: z.number().positive().default(12),
   })
-  .refine((a) => a.tokens || a.oidc || a.ldap, "auth needs at least one of tokens, oidc or ldap");
+  .refine((a) => a.tokens || a.providers.length, "auth needs static tokens or at least one sign-in provider")
+  .refine((a) => new Set(a.providers.map((p) => p.id)).size === a.providers.length, "sign-in provider ids must be unique")
+  .refine((a) => a.providers.filter((p) => p.kind === "password").length <= 1, "at most one password provider");
 
 const Selector = z.strictObject({ namespaceSelector: z.record(z.string(), z.string()).optional(), podSelector: z.record(z.string(), z.string()).optional() });
 
@@ -202,6 +259,12 @@ export const BrokerConfig = z.strictObject({
   instanceName: z.string().min(1),
   publicUrl: z.url(),
   gatewayUrl: z.url(),
+  /**
+   * Start though gatewayUrl and publicUrl share a host name. Cookies ignore ports, so an environment's app served
+   * there could be sent the console's session cookie: only for a broker whose console nobody signs in to (the CLI's
+   * single-user `hangar server`, tests), or where the operator has decided that risk is theirs.
+   */
+  allowSharedHost: z.boolean().default(false),
   /** When set, connect returns `<scheme>://<envId>--<runtime>.<suffix>[:port]/` instead of the path form. */
   gatewayHostSuffix: z.string().optional(),
   /**
@@ -234,23 +297,60 @@ export const BrokerConfig = z.strictObject({
   defaultTemplate: z.string().default("default"),
   policy: z.string().optional(),
   gatewaySecret: z.string().min(16),
+  /**
+   * How many proxies in front of the broker append to X-Forwarded-For (a load balancer: 1). The client's
+   * address, for sign-in rate limits and the access log's hashed address, is that many entries from the
+   * right; 0 (default) uses the connection's own address and ignores the header, which a client can forge.
+   */
+  trustedProxyHops: z.number().int().min(0).max(5).default(0),
   /** Browser origins allowed to call the API (harnesses like T3 Code's web app). Bearer auth only, so "*" is safe. */
   corsOrigins: z.array(z.string()).default(["*"]),
-  reaper: z
+  /**
+   * `self-hosted` (default) or `cloud` (next.md section 14, billing.md). HANGAR_MODE takes precedence. In
+   * cloud mode, sharing is between members of the same org.
+   */
+  mode: z.enum(["self-hosted", "cloud"]).default("self-hosted"),
+  /**
+   * Background work: the reaper, recovery, forge token refresh, retention. Each job runs at most once per
+   * its interval across every broker. `in-process`: each broker's own timers ask. `external`: nothing runs
+   * until a scheduler calls `POST /internal/tick/<job>` with the bearer secret in `cronSecretEnv`.
+   */
+  background: z
     .strictObject({
-      intervalSeconds: z.number().positive().default(60),
-      recoverIntervalSeconds: z.number().positive().default(15),
+      mode: z.enum(["in-process", "external"]).default("in-process"),
+      /** The variable holding the tick endpoint's bearer secret; the endpoint answers only when it is set. */
+      cronSecretEnv: z.string().default("CRON_SECRET"),
+      /** At most this many environments per job per tick. */
+      batch: z.number().int().positive().default(100),
+      reapSeconds: z.number().positive().default(60),
+      recoverSeconds: z.number().positive().default(15),
       /** How often OAuth forge tokens near expiry are refreshed. */
-      forgeRefreshIntervalSeconds: z.number().positive().default(60),
+      forgeRefreshSeconds: z.number().positive().default(60),
+      /** Retention: deleted environments, snapshots, sessions, audit entries. */
+      retentionSeconds: z.number().positive().default(600),
     })
-    .default({ intervalSeconds: 60, recoverIntervalSeconds: 15, forgeRefreshIntervalSeconds: 60 }),
+    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600 }),
   /** The runtimes environments may ask for. Default: `bundleManifest`'s when it is set, else DEFAULT_RUNTIMES. */
   runtimes: z.array(RuntimeInfo).optional(),
   /** The bundle's manifest.json (packages/bundle/dist/manifest.json once built): the runtimes it carries, with their sizes. */
   bundleManifest: z.string().optional(),
   /** Deleted environments stay listed (and recreatable) this long, then their rows are pruned; the audit log keeps history. */
-  retention: z.strictObject({ deletedDays: z.number().int().positive().default(30) }).default({ deletedDays: 30 }),
+  /**
+   * Deprecated: retention is each owner's choice within policy.retention's bounds now. When set, deletedDays
+   * is the default for owners who chose nothing, in place of policy.retention.deletedDays.default.
+   */
+  retention: z.strictObject({ deletedDays: z.number().int().positive().optional() }).optional(),
   gateway: GatewaySection.optional(),
+  /**
+   * Gateways people register (`POST /v1/gateways`): the broker checks each at its address, which must be public
+   * (not loopback, link-local, private or another reserved range, after DNS resolution) unless it is in
+   * `allowPrivate`, CIDRs the operator names for gateways inside their own network (`10.20.0.0/16`).
+   */
+  gateways: z
+    .strictObject({
+      allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+    })
+    .default({ allowPrivate: [] }),
   userProviders: UserProviders.default({
     enabled: false,
     bundleImage: "ghcr.io/heknon/hangar-bundle:0.1.0",
@@ -312,6 +412,8 @@ export const BrokerConfig = z.strictObject({
             z.strictObject({ kind: z.literal("http"), url: z.url(), tokenEnv: z.string().optional() }),
             /** OTLP log records, to this endpoint only: never the telemetry collector by default. */
             z.strictObject({ kind: z.literal("otlp"), endpoint: z.url({ protocol: /^https?$/ }) }),
+            /** The broker's own Postgres table: kept per owner for the `auditDays` each owner chooses (policy.retention). */
+            z.strictObject({ kind: z.literal("postgres") }),
           ]),
         )
         .default([{ kind: "file" }]),
@@ -326,6 +428,8 @@ export type AuthConfig = BrokerConfig["auth"];
 /** The subset of a broker config the gateway needs, so a gateway-only file can stay small. */
 export const GatewayFileConfig = z.object({
   publicUrl: z.url(),
+  /** The gateway's own public address: a page there counts as the gateway's origin even behind a proxy that rewrites Host. */
+  gatewayUrl: z.url().optional(),
   gatewaySecret: z.string().min(16),
   gatewayHostSuffix: z.string().optional(),
   gateway: GatewaySection.default({ listen: { host: "0.0.0.0", port: 8081 }, idleTimeoutMinutes: 60, activityIntervalSeconds: 30 }),
@@ -344,6 +448,7 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
   const base = dirname(resolve(path));
   const rel = (p: string | undefined) => (p === undefined ? undefined : resolve(base, p));
   const encryptionKey = env.HANGAR_ENCRYPTION_KEY ? parseOrThrow(Base64Key, env.HANGAR_ENCRYPTION_KEY, "HANGAR_ENCRYPTION_KEY") : config.encryptionKey;
+  const providers = env.HANGAR_AUTH_PROVIDERS ? parseOrThrow(z.array(AuthProviderConfig), JSON.parse(env.HANGAR_AUTH_PROVIDERS), "HANGAR_AUTH_PROVIDERS") : config.auth.providers;
   return {
     ...config,
     dataDir: resolve(base, config.dataDir),
@@ -353,6 +458,9 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
     database: { url: env.HANGAR_DATABASE_URL || config.database.url },
     audit: { sinks: config.audit.sinks.map((sink) => (sink.kind === "file" && sink.path ? { ...sink, path: resolve(base, sink.path) } : sink)) },
     ...(encryptionKey ? { encryptionKey } : {}),
+    // A client secret file is read relative to broker.yaml, like every other path in it.
+    auth: { ...config.auth, providers: providers.map((p) => (p.kind === "oidc" && p.clientSecretFile ? { ...p, clientSecretFile: resolve(base, p.clientSecretFile) } : p)) },
+    ...(env.HANGAR_MODE ? { mode: parseOrThrow(BrokerConfig.shape.mode, env.HANGAR_MODE, "HANGAR_MODE") } : {}),
     ui: { ...(config.ui.dir ? { dir: resolve(base, config.ui.dir) } : {}) },
     snapshots: config.snapshots.store.kind === "filesystem" && config.snapshots.store.dir ? { store: { kind: "filesystem", dir: resolve(base, config.snapshots.store.dir) } } : config.snapshots,
   };

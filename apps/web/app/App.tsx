@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, onUnauthorized } from "./lib/api.ts";
-import { clearSession, loadSession, type Session } from "./lib/session.ts";
+import { clearSession, loadSession, saveSession, type Session } from "./lib/session.ts";
 import { Link, match, navigate, useLocation } from "./lib/router.tsx";
 import { Icon, Logo, type IconName } from "./components/icons.tsx";
 import { cx, ToastProvider, useToast } from "./components/ui.tsx";
-import { Landing } from "./pages/Landing.tsx";
+import { InvitePage, Landing } from "./pages/Landing.tsx";
+import { OrgsPage } from "./pages/Orgs.tsx";
 import { EnvironmentsPage } from "./pages/Environments.tsx";
 import { TemplatesPage } from "./pages/Templates.tsx";
 import { TemplateBuilder } from "./pages/TemplateBuilder.tsx";
@@ -14,6 +15,7 @@ import { ProvidersPage } from "./pages/Providers.tsx";
 import { ProviderFormPage } from "./pages/ProviderForm.tsx";
 import { AccountPage } from "./pages/Account.tsx";
 import { ApprovalsPage } from "./pages/Approvals.tsx";
+import { OpenPage } from "./pages/Open.tsx";
 
 export function App() {
   return (
@@ -25,9 +27,23 @@ export function App() {
 
 function Root() {
   const [session, setSession] = useState<Session | undefined>(() => loadSession());
+  // A reload knows nothing until the broker says whose cookie this is.
+  const [checking, setChecking] = useState(() => !loadSession());
   const toast = useToast();
   const toastRef = useRef(toast);
   toastRef.current = toast;
+  const { path } = useLocation();
+
+  useEffect(() => {
+    if (!checking) return;
+    api.session().then(
+      (found) => {
+        saveSession(found);
+        setSession(found);
+      },
+      () => undefined,
+    ).finally(() => setChecking(false));
+  }, [checking]);
 
   useEffect(() => {
     onUnauthorized(() => {
@@ -37,7 +53,14 @@ function Root() {
     });
   }, []);
 
-  if (!session) return <Landing onSignedIn={setSession} />;
+  const signedIn = (next: Session) => {
+    saveSession(next);
+    setSession(next);
+  };
+  // An invite link works signed in or not: it sets a password and signs in as its account.
+  if (path === "/invite") return <InvitePage onSignedIn={signedIn} />;
+  if (checking) return <div className="landing" aria-busy="true" />;
+  if (!session) return <Landing onSignedIn={signedIn} />;
   return (
     <Shell
       session={session}
@@ -57,12 +80,14 @@ const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: "/catalog", label: "Catalog", icon: "catalog" },
   { href: "/images", label: "Images", icon: "images" },
   { href: "/providers", label: "Providers", icon: "providers" },
+  { href: "/orgs", label: "Orgs", icon: "orgs" },
   { href: "/account", label: "Account", icon: "account" },
 ];
 
-function routeFor(path: string): ReactNode {
+function routeFor(path: string, query: URLSearchParams = new URLSearchParams()): ReactNode {
   if (path === "/" || path === "/environments") return <EnvironmentsPage />;
   let m: Record<string, string> | undefined;
+  if ((m = match("/open/:envId/:runtime", path))) return <OpenPage key={`${m.envId}/${m.runtime}`} envId={m.envId!} runtime={m.runtime!} path={query.get("path")} />;
   if ((m = match("/environments/:envId", path))) return <EnvironmentsPage envId={m.envId!} />;
   if (path === "/templates") return <TemplatesPage />;
   if (path === "/templates/new") return <TemplateBuilder key="new" />;
@@ -74,6 +99,8 @@ function routeFor(path: string): ReactNode {
   if (path === "/providers/new") return <ProviderFormPage key="new" />;
   if ((m = match("/providers/:name", path))) return <ProviderFormPage key={m.name} name={m.name!} />;
   if (path === "/account") return <AccountPage />;
+  if (path === "/orgs") return <OrgsPage />;
+  if ((m = match("/orgs/:slug", path))) return <OrgsPage key={m.slug} slug={m.slug!} />;
   if (path === "/approvals") return <ApprovalsPage />;
   return (
     <div className="page">
@@ -86,7 +113,7 @@ function routeFor(path: string): ReactNode {
 }
 
 function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
-  const { path } = useLocation();
+  const { path, query } = useLocation();
   const [navOpen, setNavOpen] = useState(false);
   const [instance, setInstance] = useState<string>();
   useEffect(() => {
@@ -172,7 +199,7 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
       </aside>
       <div className="scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />
       <main id="main" className="main" tabIndex={-1}>
-        {routeFor(path)}
+        {routeFor(path, query)}
       </main>
     </div>
   );

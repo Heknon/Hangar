@@ -528,6 +528,70 @@ describe("tcp", () => {
     await self.closed;
     expect(self.error).toContain("own port");
   });
+
+  it("lets a preview's token reach its own port and nothing else", async () => {
+    const preview = await token({ runtime: `p${echoPort}`, control: "port" }, "link:abc");
+    const seen = await open({ type: "tcp", port: echoPort }, preview);
+    await until("opened", () => !!seen.opened);
+    seen.connection.write("via preview\n");
+    await until("the echo", () => seen.stdout === "VIA PREVIEW\n");
+    seen.connection.close();
+    await seen.closed;
+    // Another port, a run, a shell: refused, each with nothing started.
+    for (const request of [{ type: "tcp", port: echoPort + 1 }, { type: "run", argv: ["id"] }, { type: "shell", cols: 80, rows: 24 }] as ControlOpenInput[]) {
+      const refused = await open(request, preview);
+      await refused.closed;
+      expect(refused.error).toBe("this token may only reach its preview's port");
+      expect(refused.stdout).toBe("");
+    }
+    // A preview runtime without the port scope, and the scope without a preview runtime: not tokens this runtime takes.
+    for (const assertion of [await token({ runtime: `p${echoPort}` }), await token({ control: "port" }), await token({ runtime: `p${echoPort}`, control: "run" })]) {
+      const refused = await open({ type: "tcp", port: echoPort }, assertion);
+      await refused.closed;
+      expect(refused.opened).toBeUndefined();
+      expect(refused.stdout).toBe("");
+    }
+    expect(server.sessions().tcp).toBe(0);
+  });
+
+  it("gives every share link's visitors one small pool of channels together, so they cannot lock the people who may connect out", async () => {
+    const asLink = (id: string) => token({ runtime: `p${echoPort}`, control: "port" }, `link:${id}`);
+    const held: Seen[] = [];
+    // Two links, each under the per-user limit (32), fill the links' pool of 16 between them.
+    for (const [id, n] of [["one", 10], ["two", 6]] as const) {
+      for (let i = 0; i < n; i++) held.push(await open({ type: "tcp", port: echoPort }, await asLink(id)));
+    }
+    await until("sixteen opened", () => held.every((seen) => !!seen.opened));
+    const third = await open({ type: "tcp", port: echoPort }, await asLink("three"));
+    await third.closed;
+    expect(third.error).toContain("share links");
+    // Someone who may connect still gets a channel.
+    const owner = await open({ type: "tcp", port: echoPort });
+    await until("the owner's channel", () => !!owner.opened || !!owner.error);
+    expect(owner.error).toBeUndefined();
+    for (const seen of [...held, owner]) seen.connection.close();
+    await until("all closed", () => server.sessions().tcp === 0);
+  }, 20_000);
+
+  it("keeps share links' visitors to half of the connections still opening, so the people who may connect always get one", async () => {
+    const asLink = (id: string) => token({ runtime: `p${echoPort}`, control: "port" }, `link:${id}`);
+    /** A connection that says nothing yet (one of the pending ones), or how it was refused. */
+    const silent = (assertion: string) =>
+      new Promise<{ socket: WebSocket; opened: boolean }>((resolve) => {
+        const socket = new WebSocket(url, { headers: { "x-hangar-assertion": assertion } } as unknown as string[]);
+        socket.onopen = () => resolve({ socket, opened: true });
+        socket.onerror = () => resolve({ socket, opened: false });
+      });
+    const links = [];
+    for (let i = 0; i < 16; i++) links.push(await silent(await asLink(`flood${i % 3}`)));
+    expect(links.every((link) => link.opened)).toBe(true);
+    expect((await silent(await asLink("one-more"))).opened).toBe(false);
+    // Another half stays for everyone else.
+    const others = [];
+    for (let i = 0; i < 16; i++) others.push(await silent(await token()));
+    expect(others.every((other) => other.opened)).toBe(true);
+    for (const each of [...links, ...others]) each.socket.close();
+  }, 20_000);
 });
 
 describe("context", () => {

@@ -7,14 +7,32 @@ import { PlacementCapabilities, UnmetField } from "./placement.ts";
  * Harness-facing environment endpoints live in api.ts.
  */
 
-/** POST /v1/auth/login — LDAP (or any password backend) sign-in; returns a session token. */
-export const LoginRequest = z.object({ username: z.string().min(1), password: z.string().min(1) });
+/** POST /v1/auth/login: sign-in with a password (LDAP or a local account) for the CLI; returns a session token. */
+export const LoginRequest = z.object({
+  username: z.string().min(1).max(320),
+  password: z.string().min(1).max(1024),
+  /** Which sign-in provider checks it (GET /v1/auth/providers); omitted: the first that takes passwords. */
+  provider: z.string().min(1).optional(),
+});
 export const LoginResponse = z.object({
   token: z.string(),
   expiresAt: z.string(),
   user: z.lazy(() => Me),
 });
 export type LoginResponse = z.infer<typeof LoginResponse>;
+
+/** What a token may do. `admin` is everything its user can do, never more. */
+export const TokenScope = z.enum(["envs:read", "envs:create", "envs:run", "envs:pause", "envs:delete", "snapshots:write", "zones:request", "webhooks:manage", "admin"]);
+export type TokenScope = z.infer<typeof TokenScope>;
+
+/** What a token may touch: environments from this template, on this provider, or named with this prefix (`ci-*`). */
+export const TokenLimits = z.object({
+  template: z.string().min(1).optional(),
+  provider: z.string().min(1).optional(),
+  /** A name prefix ending in `*`, like `ci-*`. */
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,37}\*$/, "a name prefix ending in *, like ci-*").optional(),
+});
+export type TokenLimits = z.infer<typeof TokenLimits>;
 
 /** GET /v1/me */
 export const Me = z.object({
@@ -24,6 +42,12 @@ export const Me = z.object({
   admin: z.boolean(),
   /** How this request was authenticated. */
   via: z.enum(["session", "api-token", "static-token", "oidc"]),
+  /** An API token's id, scopes and limits; a session or a static token can do everything its user can. */
+  tokenId: z.string().optional(),
+  scopes: z.array(TokenScope).optional(),
+  limits: TokenLimits.optional(),
+  /** The orgs the user is in, and their role in each. */
+  orgs: z.array(z.object({ slug: z.string(), role: z.enum(["owner", "admin", "member"]) })).optional(),
 });
 export type Me = z.infer<typeof Me>;
 
@@ -34,9 +58,21 @@ export const ApiToken = z.object({
   createdAt: z.string(),
   lastUsedAt: z.string().optional(),
   expiresAt: z.string().optional(),
+  /** What it may do; tokens made before scopes can do everything (`admin`). */
+  scopes: z.array(TokenScope).default(["admin"]),
+  limits: TokenLimits.optional(),
 });
 export type ApiToken = z.infer<typeof ApiToken>;
-export const CreateApiTokenRequest = z.object({ name: z.string().min(1).max(80), expiresInDays: z.number().int().positive().optional() });
+/**
+ * Every token expires: without `expiresInDays` it gets policy's longest (`tokens.maxExpiry`, 90 days by
+ * default), and a longer one is refused. A token may only make tokens that can do less than it can.
+ */
+export const CreateApiTokenRequest = z.object({
+  name: z.string().min(1).max(80),
+  expiresInDays: z.number().int().positive().optional(),
+  scopes: z.array(TokenScope).min(1).default(["admin"]),
+  limits: TokenLimits.optional(),
+});
 /** The token value is returned exactly once. */
 export const CreateApiTokenResponse = ApiToken.extend({ token: z.string() });
 
@@ -80,6 +116,8 @@ export const ProviderInput = ProviderSettings.extend({
   kind: ProviderKind,
   description: z.string().max(200).optional(),
   auth: ClusterAuth,
+  /** A gateway registered with POST /v1/gateways: connect then returns URLs on it. */
+  gateway: z.string().optional(),
 });
 export type ProviderInput = z.input<typeof ProviderInput>;
 export const ProviderUpdate = ProviderInput.omit({ name: true }).extend({ auth: ClusterAuth.optional() });
@@ -103,6 +141,8 @@ export const ProviderView = ProviderSettings.extend({
   probes: z.array(ProbeResult).optional(),
   /** Where it can run environments (regions, architectures), when it answered quickly enough to say. */
   placement: PlacementCapabilities.optional(),
+  /** The registered gateway its environments are reached through, when it is not the broker's own. */
+  gateway: z.string().optional(),
 });
 export type ProviderView = z.infer<typeof ProviderView>;
 
