@@ -114,7 +114,7 @@ export interface RunningGateway {
   close(): Promise<void>;
 }
 
-export async function startGateway(config: GatewayFileConfig, overrides: { fetch?: typeof fetch; logger?: Logger; linkCheckMs?: number; previewTunnelMaxMs?: number } = {}): Promise<RunningGateway> {
+export async function startGateway(config: GatewayFileConfig, overrides: { fetch?: typeof fetch; logger?: Logger; linkCheckMs?: number; previewTunnelMaxMs?: number; upgradeTimeoutMs?: number } = {}): Promise<RunningGateway> {
   const section = config.gateway;
   const logger = overrides.logger ?? createLogger({ service: "hangar-gateway" });
   // A gateway in the broker's process uses the broker's key. A gateway of its own needs telemetry.hashKey for

@@ -49,6 +49,8 @@ export interface GatewayOptions {
   linkCheckMs?: number;
   /** The longest a preview's WebSocket (or streamed response) may stay open, whoever opened it. Default 12 h. */
   previewTunnelMaxMs?: number;
+  /** How long a runtime or a preview's app has to answer a WebSocket upgrade before the gateway gives up. Default 30 s. */
+  upgradeTimeoutMs?: number;
 }
 
 interface Route {
@@ -328,6 +330,7 @@ export function createGateway(options: GatewayOptions): Gateway {
   const publicHost = options.publicUrl ? new URL(options.publicUrl).hostname.toLowerCase() : undefined;
   const linkCheckMs = options.linkCheckMs ?? 30_000;
   const previewTunnelMaxMs = options.previewTunnelMaxMs ?? 12 * 3600_000;
+  const upgradeTimeoutMs = options.upgradeTimeoutMs ?? 30_000;
   const redeemLink = linkRedeemer({ brokerUrl, gatewaySecret: options.gatewaySecret, fetch: fetchImpl, ...(options.linkCheckMs !== undefined ? { checkMs: options.linkCheckMs } : {}) });
   /**
    * Keeps a preview's open connection honest: `cut` once it has lived previewTunnelMaxMs, and for a share link's
@@ -653,7 +656,9 @@ export function createGateway(options: GatewayOptions): Gateway {
           };
           const timer = setTimeout(() => settle("timeout"), UPGRADE_SPAN_MS);
           timer.unref();
-          socket.once("close", () => settle(call.outcome === "ok" ? "client-closed" : undefined));
+          const left = () => settle(call.outcome === "ok" ? "client-closed" : undefined);
+          socket.once("end", left);
+          socket.once("close", left);
           void upgrade(req, socket, head, call, () => settle());
         }),
     );
@@ -661,6 +666,19 @@ export function createGateway(options: GatewayOptions): Gateway {
   const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer, call: Call, settled: () => void) => {
     const span = call.span;
     socket.on("error", () => socket.destroy());
+    // A client gone before the runtime answers takes the attempt (and a preview's channel) with it. An upgrade's
+    // socket is half-open: a client that goes away only ends it, and it never closes by itself.
+    let tunnelled = false;
+    let gone = false;
+    let abandon = () => {};
+    const leave = () => {
+      if (tunnelled) return;
+      gone = true;
+      abandon();
+      socket.destroy();
+    };
+    socket.once("end", leave);
+    socket.once("close", leave);
     const route = routeOf(req, options.hostSuffix);
     if (!route) return ((call.outcome = "not_found"), socketError(req, socket, new HangarError("not_found", "no such route")), settled());
     identify(span, route);
@@ -672,20 +690,29 @@ export function createGateway(options: GatewayOptions): Gateway {
       return (socketError(req, socket, HangarError.wrap(error)), settled());
     }
     identify(span, route, verified.user);
+    if (gone) return ((call.outcome = "client-closed"), settled());
     const forbidden = crossOrigin(req, verified, true);
     if (forbidden) return ((call.outcome = forbidden.code), socketError(req, socket, forbidden), settled());
     active.add(route.envId);
     const { target, connection, channel } = upstreamFor(route, verified);
     const preview = route.preview !== undefined;
     const upstreamReq = request(target, connection, { method: req.method, headers: upstreamHeaders(req, verified, target, true) });
-    // A client gone before the runtime answers takes the attempt (and a preview's channel) with it.
-    let tunnelled = false;
-    socket.once("close", () => {
-      if (tunnelled) return;
+    abandon = () => {
+      clearTimeout(waiting);
       upstreamReq.destroy();
       channel()?.destroy();
-    });
+    };
+    // An upstream that takes the upgrade and never answers it would hold the channel for as long as the client waits.
+    const waiting = setTimeout(() => {
+      const failure = new HangarError("backend_unavailable", `the ${preview ? "app" : "runtime"} did not answer the WebSocket upgrade within ${Math.round(upgradeTimeoutMs / 1000)} s`);
+      abandon();
+      refused(call, route, failure);
+      socketError(req, socket, failure);
+      settled();
+    }, upgradeTimeoutMs);
+    waiting.unref();
     upstreamReq.on("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
+      clearTimeout(waiting);
       tunnelled = true;
       // Filtered as any answer of an app is: never the gateway's verdict, and from a preview no gateway cookie or Domain.
       socket.write(rawDownstream(`HTTP/1.1 101 ${upstreamRes.statusMessage ?? "Switching Protocols"}`, upstreamRes.rawHeaders, preview));
@@ -714,6 +741,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       settled();
     });
     upstreamReq.on("response", (upstreamRes) => {
+      clearTimeout(waiting);
       socket.write(rawDownstream(`HTTP/1.1 ${upstreamRes.statusCode} ${upstreamRes.statusMessage ?? ""}`, upstreamRes.rawHeaders, preview));
       upstreamRes.pipe(socket);
       span.setAttribute("http.response.status_code", upstreamRes.statusCode ?? 502);
@@ -721,6 +749,8 @@ export function createGateway(options: GatewayOptions): Gateway {
       settled();
     });
     upstreamReq.on("error", (error) => {
+      clearTimeout(waiting);
+      if (gone) return settled();
       const failure = preview ? channelFailure(error, channel()) : new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
       refused(call, route, failure);
       socketError(req, socket, failure);

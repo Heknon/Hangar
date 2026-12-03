@@ -787,4 +787,50 @@ describe("a preview's channels", () => {
     next.abort();
     app.close();
   }, 30_000);
+
+  it("are closed when the visitor gives up on an upgrade the app has not answered, and such an upgrade times out", async () => {
+    // An app that takes upgrades and never answers them.
+    const held: import("node:net").Socket[] = [];
+    const silent = createServer();
+    silent.on("upgrade", (_req, socket: import("node:net").Socket) => held.push(socket));
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    const port = (silent.address() as AddressInfo).port;
+    const envId = await environment();
+    await expose(envId, port);
+    const token = await previewToken(envId, port);
+    const until = async (done: () => boolean) => {
+      for (const deadline = Date.now() + 5000; !done() && Date.now() < deadline; ) await Bun.sleep(10);
+    };
+    // More abandoned upgrades than a user's channels: each must give its channel back.
+    for (let i = 0; i < 40; i++) {
+      const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/`, { headers: { host: new URL(previewUrl(envId, port)).host, "x-hangar-token": token } });
+      socket.on("error", () => {});
+      await until(() => held.length > i);
+      expect(held.length).toBe(i + 1);
+      socket.terminate();
+    }
+    await until(() => controls.get(envId)!.sessions().tcp === 0);
+    expect(controls.get(envId)!.sessions().tcp).toBe(0);
+    expect((await at(previewUrl(envId, appPort), { headers: { "x-hangar-token": await (expose(envId, appPort), previewToken(envId, appPort)) } })).status).toBe(200);
+
+    // A visitor who waits is answered once the app has had its time, and the channel is closed.
+    const quick = await startGateway(
+      GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url, hostSuffix: SUFFIX } }),
+      { logger: silentLogger, upgradeTimeoutMs: 300 },
+    );
+    try {
+      const socket = new WebSocket(`${quick.url.replace("http", "ws")}/`, { headers: { host: new URL(previewUrl(envId, port)).host, "x-hangar-token": token } });
+      const answer = await new Promise<{ status: number; verdict: unknown }>((resolve) => {
+        socket.on("unexpected-response", (_req, res) => resolve({ status: res.statusCode ?? 0, verdict: res.headers["x-hangar-gateway"] }));
+        socket.on("error", () => resolve({ status: -1, verdict: undefined }));
+      });
+      expect(answer).toEqual({ status: 502, verdict: "upstream-unavailable" });
+      await until(() => controls.get(envId)!.sessions().tcp === 0);
+      expect(controls.get(envId)!.sessions().tcp).toBe(0);
+    } finally {
+      await quick.close();
+      for (const socket of held) socket.destroy();
+      silent.close();
+    }
+  }, 30_000);
 });

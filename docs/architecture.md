@@ -522,7 +522,8 @@ the control runtime's channel touches the busy signal as any tcp channel does. E
 the control runtime's limits apply: 64 channels per environment, 32 per user, and 16 for all share links'
 visitors together (`link:<id>` callers), so they never take the channels of the people who may connect; past
 them the gateway answers 429 `quota_exceeded`. A channel closes as soon as its visitor goes away, mid-response
-included.
+or before the app has answered a WebSocket upgrade included, and an app (or runtime) that does not answer an
+upgrade within 30 s (`upgradeTimeoutMs`) gets its channel closed and the visitor a 502.
 
 **Telemetry.** A preview's port is the environment's own business: logs and spans call its runtime `preview`,
 never `p<port>`, and carry no hostname, path, query, header, cookie or body. A link visitor has no user id. Share
