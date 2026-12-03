@@ -91,7 +91,36 @@ export type ControlContext = z.infer<typeof ControlContext>;
 export const ControlSnapshot = z.object({ type: z.literal("snapshot") });
 export type ControlSnapshot = z.infer<typeof ControlSnapshot>;
 
-export const ControlOpen = z.discriminatedUnion("type", [ControlRun, ControlShell, ControlTcp, ControlContext, ControlSnapshot]);
+/**
+ * Another environment of a network this one is in (next.md section 19), with a token whose scope is `peer`
+ * and whose subject is `env:<its envId>`. The frames carry a Noise KK handshake and then the stream, encrypted
+ * end to end between the two control runtimes (`PEER_FRAME`), so the gateway that relays them sees no bytes and
+ * not even the port. `session` names the stream: opening it again with `received` resumes it after the
+ * WebSocket under it ended (a relay reconnect, a gateway restart), and the application's connection stays open.
+ */
+export const ControlPeer = z.object({
+  type: z.literal("peer"),
+  session: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/),
+  /** Resuming: how many stream frames this side has received, so the other sends what followed. */
+  received: z.number().int().min(0).optional(),
+});
+export type ControlPeer = z.infer<typeof ControlPeer>;
+
+/** The token scope that opens only peer channels. */
+export const PEER_CONTROL_SCOPE = "peer";
+/** The subject of a peer's token: the environment it comes from. */
+export const peerSubject = (envId: string) => `env:${envId}`;
+
+/**
+ * What a peer channel's binary frames hold (on `stdin` to the runtime, `stdout` back): one byte of kind, then
+ * its payload. `hello` frames carry the Noise handshake (the dialing side's first, holding the port it wants,
+ * then the answer); `data` frames a big-endian uint64 sequence number and the AEAD ciphertext, whose nonce is that
+ * number; `ack` a big-endian uint64 count received, so the sender can drop what it buffered; `resume` (from the
+ * runtime, first on a resumed channel) a uint64 count it received.
+ */
+export const PEER_FRAME = { hello: 1, data: 2, ack: 3, resume: 4 } as const;
+
+export const ControlOpen = z.discriminatedUnion("type", [ControlRun, ControlShell, ControlTcp, ControlContext, ControlSnapshot, ControlPeer]);
 export type ControlOpen = z.infer<typeof ControlOpen>;
 export type ControlOpenInput = z.input<typeof ControlOpen>;
 

@@ -105,6 +105,13 @@ export type SaveSnapshotRequest = z.input<typeof SaveSnapshotRequest>;
 export const RestoreSnapshotRequest = z.object({ snapshot: z.string().min(1) });
 export type RestoreSnapshotRequest = z.infer<typeof RestoreSnapshotRequest>;
 
+/** "A copy, but changed": what a fork or a move may change about the source's spec. */
+export const SpecOverrides = z.strictObject({
+  /** A portable region (`eu`, `eu-de`) or the target provider's own location name. */
+  region: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/).optional(),
+});
+export type SpecOverrides = z.infer<typeof SpecOverrides>;
+
 /**
  * POST /v1/environments/{id}:fork: a new environment with the source's files (and its agents' stored
  * history), its own envId, disk, credentials and secrets. Zones are not copied. `snapshot` forks from one of
@@ -117,8 +124,41 @@ export const ForkRequest = z.object({
   snapshot: z.string().min(1).optional(),
   dryRun: z.boolean().default(false),
   personal: z.boolean().optional(),
+  /**
+   * Fork onto another provider (next.md section 19): a light fork, since a disk cannot cross providers. Absent,
+   * the source's provider.
+   */
+  provider: z.string().min(1).optional(),
+  overrides: SpecOverrides.optional(),
 });
 export type ForkRequest = z.input<typeof ForkRequest>;
+
+/**
+ * POST /v1/environments/{id}:move: to another provider (or region), keeping the envId, name, shares, ports,
+ * network memberships and identity subject. A light snapshot, a start on the target from it, then the source's
+ * compute and disk are deleted once the target is ready; if the target fails, the source is resumed as it was.
+ * `dryRun` says what would be carried over without moving.
+ */
+export const MoveRequest = z.object({
+  provider: z.string().min(1),
+  overrides: SpecOverrides.optional(),
+  dryRun: z.boolean().default(false),
+});
+export type MoveRequest = z.input<typeof MoveRequest>;
+
+/** What a move did (or, with `dryRun`, would do). */
+export const MoveResult = z.object({
+  envId: z.string(),
+  name: z.string(),
+  from: z.string(),
+  to: z.string(),
+  /** What it carries: always `workspace` (the workspace and the declared state paths of a light snapshot). */
+  fidelity: z.literal("workspace"),
+  /** What was not carried over and similar, in words. */
+  notes: z.array(z.string()).default([]),
+  dryRun: z.boolean().optional(),
+});
+export type MoveResult = z.infer<typeof MoveResult>;
 
 /** A method the broker passed over, and why (a stored probe result, or the provider's `unsupported`). */
 export const SkippedMethod = z.object({ method: ForkMethod, reason: z.string() });

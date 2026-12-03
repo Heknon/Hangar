@@ -215,6 +215,12 @@ const WsEndpoint = z.object({
   url: z.string(),
   token: z.string().optional(),
   expiresAt: z.string().optional(),
+  /**
+   * Where other environments reach this runtime without the gateway, best first, when they share one of the
+   * provider's direct scopes (`capabilities.network.direct`): its address on the private network, then `url` if
+   * that is reachable too. Absent: `url` alone. Used for environment networks' `direct` path (next.md section 19).
+   */
+  direct: z.array(z.string()).max(4).optional(),
 });
 const SshEndpoint = z.object({
   runtime: z.string(),
@@ -290,7 +296,12 @@ export type EnvironmentTelemetry = z.infer<typeof EnvironmentTelemetry>;
  * What the environment is told about itself (the environment contract): its name and the Hangar URL it can
  * reach, as HANGAR_ENV_NAME and HANGAR_URL. Providers add the region they picked and pass it to inputs.json.
  */
-export const EnvironmentContext = z.object({ name: z.string().max(64).optional(), url: z.string().max(2048).optional() });
+export const EnvironmentContext = z.object({
+  name: z.string().max(64).optional(),
+  url: z.string().max(2048).optional(),
+  /** The networks it is in at start, by name (HANGAR_NETWORKS); the control runtime keeps the live list. */
+  networks: z.array(z.string().max(64)).max(64).optional(),
+});
 export type EnvironmentContext = z.infer<typeof EnvironmentContext>;
 
 /** Every provider request carries the protocol version. */
@@ -332,14 +343,21 @@ export const Verbs = {
       snapshots: SnapshotCapabilities.optional(),
       /** The disk methods `create` takes a `source` by, best first (absent: none; the broker forks light). */
       fork: ForkCapabilities.optional(),
+      /**
+       * Environment networks (next.md section 19): `direct` names the private networks its environments are on
+       * (an operator's words: `lab`, `vpc-eu`). Two environments whose providers share a scope try each other's
+       * `direct` addresses before the gateway's relay. Absent or empty: relay only.
+       */
+      network: z.object({ direct: z.array(z.string().min(1).max(64)).max(16).default([]) }).optional(),
     }),
   },
   create: {
     request: Req({
       requestId: z.string().min(1),
       /**
-       * Recreate under this envId, one the provider returned before and has since deleted: resuming an
-       * archived environment keeps its id. Absent, the provider picks one.
+       * Create under this envId: one the provider returned before and has since deleted (resuming an archived
+       * environment keeps its id), or one another provider gave (a move between providers keeps it). Absent, the
+       * provider picks one.
        */
       envId: z.string().optional(),
       owner: z.string().min(1),
