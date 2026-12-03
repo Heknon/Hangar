@@ -328,6 +328,24 @@ describe("named snapshots", () => {
     expect(await t.broker.store.namedSnapshotUsage("alice")).toEqual({ count: 0, bytes: 0 });
   });
 
+  it("in another kind of store than the broker now uses are refused by that store's name, never deleted or pruned", async () => {
+    const t = await setup({ keep: 1 });
+    const env = await t.create("app");
+    const saved = (await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "old" })).body;
+    for (let i = 0; i < 2; i++) (t.advance(60_000), await fetch(`${t.url}/v1/environment/snapshot?reason=periodic`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(env.envId)}` }, body: "auto" }));
+    const all = (await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items.length;
+    // The broker's store was s3 when they were put; it is filesystem now.
+    await t.broker.store.db.query("update snapshots set store = 's3' where env_id = $1", [env.envId]);
+    const why = `is in the s3 store, but this broker now uses the filesystem store; configure the s3 store again to`;
+    const fork = await t.alice("POST", "/v1/environments/app:fork", { name: "copy", snapshot: "old" });
+    expect([fork.status, fork.body.error?.message]).toEqual([409, `snapshot ${saved.id} ${why} read it`]);
+    const deleted = await t.alice("DELETE", `/v1/snapshots/${saved.id}`);
+    expect([deleted.status, deleted.body.error?.message]).toEqual([409, `snapshot ${saved.id} ${why} delete it`]);
+    // Retention would take the automatic ones past the newest (keep 1); they wait for their store instead.
+    await t.broker.reap();
+    expect((await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items).toHaveLength(all);
+  });
+
   it("disk ones are the provider's: taken, restored, forked from and deleted through it", async () => {
     const t = await setup({ disk: { methods: ["volume-snapshot"], snapshots: true } });
     const env = await t.create("app");

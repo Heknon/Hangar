@@ -79,7 +79,10 @@ export interface SnapshotRow {
   name?: string | undefined;
   /** Absent: light. */
   kind?: "light" | "disk" | undefined;
-  /** The snapshot store's kind when it was stored (`filesystem`, `s3`), so a later config change never strands it. */
+  /**
+   * The snapshot store's kind when it was stored (`filesystem`, `s3`): after a config change to another kind, its
+   * archive is refused by name, and never deleted or pruned, rather than looked for in the wrong store.
+   */
   store?: string | undefined;
   /** A disk snapshot's provider handle. */
   handle?: string | undefined;

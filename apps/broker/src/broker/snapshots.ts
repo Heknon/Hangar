@@ -56,6 +56,22 @@ export class Snapshots {
     return this.#o.objects.kind;
   }
 
+  /**
+   * A light snapshot's archive, from the store it was put in. One stored in another kind of store than this
+   * broker now uses (its config changed) is refused, naming that store, rather than looked for where it is not.
+   */
+  async #archive(row: SnapshotRow): Promise<Buffer> {
+    this.#sameStore(row, "read");
+    const body = await this.#o.objects.get(row.key);
+    if (!body) throw new HangarError("not_found", `snapshot ${row.id} is gone from the ${this.kind} store`);
+    return body;
+  }
+
+  #sameStore(row: SnapshotRow, verb: "read" | "delete"): void {
+    if (row.kind === "disk" || !row.store || row.store === this.kind) return;
+    throw new HangarError("conflict", `snapshot ${row.id} is in the ${row.store} store, but this broker now uses the ${this.kind} store; configure the ${row.store} store again to ${verb} it`);
+  }
+
   /** Throws unless the store answers a read within `timeoutMs` (GET /readyz). */
   check(timeoutMs: number): Promise<void> {
     return this.#o.objects.check(timeoutMs);
@@ -119,8 +135,7 @@ export class Snapshots {
   }
 
   async #copy(source: SnapshotRow, envId: string, name: string | undefined, namedMax?: number): Promise<SnapshotRow> {
-    const body = await this.#o.objects.get(source.key);
-    if (!body) throw new HangarError("not_found", `snapshot ${source.id} is gone from the ${this.kind} store`);
+    const body = await this.#archive(source);
     const id = newSnapshotId();
     const key = `${sha256(source.owner).slice(0, 16)}/${envId}/${id}.tar.gz`;
     await this.#o.objects.put(key, body);
@@ -153,8 +168,7 @@ export class Snapshots {
     if (!env.restoreFrom) return undefined;
     const row = await this.#o.store.getSnapshot(env.restoreFrom);
     if (!row || row.owner !== env.owner) return undefined;
-    const body = await this.#o.objects.get(row.key);
-    if (!body) throw new HangarError("not_found", `snapshot ${row.id} is gone from the ${this.kind} store`);
+    const body = await this.#archive(row);
     this.#o.audit(`env:${env.envId}`, `snapshots.restore:${row.id}`, env.envId, "ok");
     return body;
   }
@@ -175,7 +189,11 @@ export class Snapshots {
     if (row.kind === "disk") {
       if (!this.#o.deleteDisk) throw new HangarError("internal", "this broker cannot delete disk snapshots");
       await this.#o.deleteDisk(row);
-    } else await this.#o.objects.delete(row.key);
+    } else {
+      // Deleting the row alone would strand the archive in the other store, so neither goes.
+      this.#sameStore(row, "delete");
+      await this.#o.objects.delete(row.key);
+    }
     await this.#o.store.deleteSnapshot(row.id);
   }
 
@@ -183,7 +201,8 @@ export class Snapshots {
   async prune(): Promise<string[]> {
     const { retention, keep } = this.#o.policy.snapshots;
     const before = new Date(this.#o.now() - durationMs(retention)).toISOString();
-    const expired = await this.#o.store.expiredSnapshots(before, keep);
+    // One in another store waits until that store is configured again.
+    const expired = (await this.#o.store.expiredSnapshots(before, keep)).filter((row) => row.kind === "disk" || !row.store || row.store === this.kind);
     for (const row of expired) await this.#remove(row);
     return expired.map((row) => row.id);
   }

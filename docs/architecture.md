@@ -713,7 +713,10 @@ saw activity since the last one, so a crash loses little and idle environments c
 the same one it uses for forge tokens; with snapshots on, every environment gets one. The broker keeps
 metadata in its database and archives in `snapshots.store` in broker.yaml: a directory (default
 `<dataDir>/snapshots`) or S3 and S3-compatible stores (MinIO, Ceph RGW), signed with SigV4 and keyed
-`<prefix><owner-hash>/<envId>/<id>.tar.gz`. Each upload trims the environment to its newest `keep`.
+`<prefix><owner-hash>/<envId>/<id>.tar.gz`. Each snapshot records the kind of store it went to; after
+`snapshots.store` changes to another kind, the ones in the old one are refused by that store's name (read,
+restore, fork from or delete), and retention leaves them, until that store is configured again.
+Each upload trims the environment to its newest `keep`.
 The reaper deletes snapshots older than `retention` of environments that no longer exist. Deleting an
 environment leaves its credential able to do one thing, upload the snapshot taken as it shuts down; it
 reads no forge tokens.
