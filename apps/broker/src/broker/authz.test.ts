@@ -101,6 +101,17 @@ const RESTORE_FROM: Row = {
 };
 
 /** Each environment route: what it does to it, and the token scope it needs. */
+/** Ports are published to a network (review S4): alice puts the environment in one of her own, once. */
+async function inANetwork(envId: string): Promise<void> {
+  // An org's environment goes in a network of that org's, as frank (its owner) makes it.
+  const { body } = await as("alice")<{ org?: string }>("GET", `/v1/environments/${envId}`);
+  const who = body.org ? "frank" : "alice";
+  const name = `p-${envId.slice(-8)}`;
+  await as(who)("POST", "/v1/networks", { name, ...(body.org ? { org: body.org } : {}) });
+  const added = await as(who)("POST", `/v1/networks/${body.org ? `${body.org}%2F` : ""}${name}/members`, { env: envId });
+  expect([200, 409]).toContain(added.status);
+}
+
 const ROUTES: Row[] = [
   { name: "get", route: "GET /v1/environments/{id}", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}`] },
   { name: "follow events", route: "GET /v1/environments/{id}/events", action: "read", scope: "envs:read", via: "events", call: (ref) => ["GET", `/v1/environments/${ref}/events`] },
@@ -193,13 +204,24 @@ const ROUTES: Row[] = [
   },
   // Networks (phase 4b): seeing what it publishes is a viewer's; publishing to its networks and moving it an admin's.
   { name: "list network ports", route: "GET /v1/environments/{id}/network-ports", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/network-ports`] },
-  { name: "publish a port to its networks", route: "POST /v1/environments/{id}/network-ports", action: "network", scope: "admin", call: (ref) => ["POST", `/v1/environments/${ref}/network-ports`, { port: 5432 }] },
+  {
+    name: "publish a port to its network",
+    route: "POST /v1/environments/{id}/network-ports",
+    action: "network",
+    scope: "admin",
+    prepare: async (envId) => (await inANetwork(envId), {}),
+    call: (ref) => ["POST", `/v1/environments/${ref}/network-ports`, { port: 5432 }],
+  },
   {
     name: "unpublish a port",
     route: "DELETE /v1/environments/{id}/network-ports/{port}",
     action: "network",
     scope: "admin",
-    prepare: async (envId) => (expect((await as("alice")("POST", `/v1/environments/${envId}/network-ports`, { port: 6379 })).status).toBe(200), {}),
+    prepare: async (envId) => {
+      await inANetwork(envId);
+      expect((await as("alice")("POST", `/v1/environments/${envId}/network-ports`, { port: 6379 })).status).toBe(200);
+      return {};
+    },
     call: (ref) => ["DELETE", `/v1/environments/${ref}/network-ports/6379`],
   },
   { name: "move (dry run)", route: "POST /v1/environments/{id}:move", action: "move", scope: "admin", call: (ref) => ["POST", `/v1/environments/${ref}:move`, { provider: "local", dryRun: true }] },

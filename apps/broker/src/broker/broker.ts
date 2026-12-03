@@ -3495,7 +3495,8 @@ export class Broker {
       const targetClient = record.phase === "creating" ? await this.providers.forEnv(row).catch(() => undefined) : undefined;
       const status = targetClient && (await targetClient.call("status", { envId: row.envId }).catch(() => undefined));
       const forward = status?.state === "ready";
-      this.logger.warn(forward ? "A move left unfinished went forward: its target is ready" : "A move left unfinished was rolled back to its source", { env_id: row.envId });
+      if (forward) this.logger.warn("A move left unfinished went forward: its target is ready", { env_id: row.envId });
+      else this.logger.warn("A move left unfinished was rolled back to its source", { env_id: row.envId });
       this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "move.settle", envId: row.envId, specHash: row.specHash, result: forward ? "forward" : "rollback" });
       if (forward) await this.#moveForward(row, record);
       else await this.#rollBackMove(row, record, sourceClient, targetClient);
