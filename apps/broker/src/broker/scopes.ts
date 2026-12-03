@@ -69,6 +69,19 @@ const ROUTES: Record<string, TokenScope | "any"> = {
   "POST /v1/environments/{id}/ports/{port}/links": "admin",
   "DELETE /v1/environments/{id}/ports/{port}/links": "admin",
 
+  // Networks (phase 4b): seeing them is a read; making them, changing who is in one, publishing a port to them and
+  // moving an environment to another provider reach other environments or other infrastructure: admin.
+  "GET /v1/networks": "envs:read",
+  "GET /v1/networks/{id}": "envs:read",
+  "POST /v1/networks": "admin",
+  "DELETE /v1/networks/{id}": "admin",
+  "POST /v1/networks/{id}/members": "admin",
+  "DELETE /v1/networks/{id}/members/{id}": "admin",
+  "GET /v1/environments/{id}/network-ports": "envs:read",
+  "POST /v1/environments/{id}/network-ports": "admin",
+  "DELETE /v1/environments/{id}/network-ports/{port}": "admin",
+  "POST /v1/environments/{id}:move": "admin",
+
   "GET /v1/environments/{id}/zones": "envs:read",
   "DELETE /v1/environments/{id}/zones/{id}": "zones:request",
   "POST /v1/environments/{id}/zones/{id}:extend": "zones:request",

@@ -152,6 +152,9 @@ instead, which needs the org's admin role.
 
   --from <snapshot>     fork from one of its snapshots instead of how it is now
   --personal            make a fork of an org's environment your own
+  --provider <name>     put the fork on another provider (copies its files, not
+                        the disk: a disk cannot cross providers)
+  --region <region>     put the fork in another region (likewise)
   --no-wait             return once the fork has started
   --timeout <seconds>   how long to wait until it is ready (default 600)
   --json                print the result as JSON
@@ -168,13 +171,17 @@ function planLines(plan: ForkPlan): string[] {
 }
 
 async function forkCommand(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { from: { type: "string" }, personal: { type: "boolean" }, "no-wait": { type: "boolean" }, timeout: { type: "string" }, json: { type: "boolean" } }, forkUsage);
+  const { values, positionals: rest } = parse(
+    argv,
+    { from: { type: "string" }, personal: { type: "boolean" }, provider: { type: "string" }, region: { type: "string" }, "no-wait": { type: "boolean" }, timeout: { type: "string" }, json: { type: "boolean" } },
+    forkUsage,
+  );
   if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
   const [ref, name] = positionals(rest, ["env", "new-name"], forkUsage);
   const timeoutMs = parseSeconds(values.timeout, 600, "timeout");
   const api = environments(clientFor(ctx));
   const source = await envArg(ctx, ref, forkUsage, api);
-  const options = { snapshot: values.from, personal: values.personal };
+  const options = { snapshot: values.from, personal: values.personal, provider: values.provider, region: values.region };
   // Said ahead of time when it is less than the whole disk, so nobody is surprised by what is missing, and
   // when it will be an org's rather than theirs.
   if (!values.json) {

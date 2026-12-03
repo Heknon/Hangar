@@ -155,6 +155,21 @@ export const Policy = z.strictObject({
   runtime: z
     .strictObject({ isolation: z.enum(["standard", "sandboxed"]).default("standard") })
     .default({ isolation: "standard" }),
+  /**
+   * Environment networks (next.md section 19): on or off; `sameOrg` keeps each network to one org's environments
+   * (an org's network holds only its own, a person's none of an org's); `crossProvider: false` keeps each network to
+   * one provider.
+   */
+  networks: z
+    .strictObject({ enabled: z.boolean().default(true), sameOrg: z.boolean().default(false), crossProvider: z.boolean().default(true) })
+    .default({ enabled: true, sameOrg: false, crossProvider: true }),
+  /**
+   * Moves (next.md section 19): a copy a move left behind whose provider has not been configured for `abandonAfter`
+   * is given up (audited as `move.abandon`); until then, a provider missing by mistake can come back.
+   */
+  moves: z.strictObject({ abandonAfter: Duration.default("24h") }).default({ abandonAfter: "24h" }),
+  /** Workload identity tokens (next.md section 19): on unless turned off. */
+  identity: z.strictObject({ enabled: z.boolean().default(true) }).default({ enabled: true }),
   /** Who environments may be shared with, and at what role (next.md section 17). */
   sharing: z
     .strictObject({

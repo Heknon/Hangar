@@ -39,6 +39,7 @@ import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
 import { ZonesSection } from "../components/Zones.tsx";
 import { SnapshotsSection } from "../components/Snapshots.tsx";
 import { ForkPanel } from "../components/Fork.tsx";
+import { MovePanel } from "../components/Move.tsx";
 import { SharingSection } from "../components/Sharing.tsx";
 import { PortsSection } from "../components/Ports.tsx";
 import { BudgetBanner, CostSection } from "../components/Cost.tsx";
@@ -525,7 +526,7 @@ function RowActions({
 }
 
 /** The drawer's actions, spelled out. */
-function EnvActions({ env, busy, onAction, onConnect, onFork, quiet }: { env: Environment; busy: string | undefined; onAction: (a: EnvAction) => void; onConnect: () => void; onFork: () => void; quiet?: boolean }) {
+function EnvActions({ env, busy, onAction, onConnect, onFork, onMove, quiet }: { env: Environment; busy: string | undefined; onAction: (a: EnvAction) => void; onConnect: () => void; onFork: () => void; onMove?: () => void; quiet?: boolean }) {
   // A Pause replaced by Resume (or the other way) keeps the keyboard on the control that replaced it.
   const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
   const alwaysOn = useAlwaysOn();
@@ -546,6 +547,11 @@ function EnvActions({ env, busy, onAction, onConnect, onFork, quiet }: { env: En
       {env.state !== "deleted" && (
         <Button size="sm" onClick={onFork}>
           Fork
+        </Button>
+      )}
+      {onMove && (env.state === "ready" || env.state === "paused") && (
+        <Button size="sm" onClick={onMove}>
+          Move
         </Button>
       )}
       <Button size="sm" variant="ghost" icon="trash" busy={busy === "delete"} disabled={env.state === "pausing"} onClick={() => onAction("delete")}>
@@ -779,6 +785,9 @@ function EnvironmentDrawer({
   const alwaysOn = useAlwaysOn();
   // Fork, in place under the actions: from how it is now, or from one of its snapshots (`from`).
   const [forking, setForking] = useState<{ from?: string } | undefined>();
+  // Move, in the same place: one panel at a time.
+  const [moving, setMoving] = useState(false);
+  useEffect(() => setMoving(false), [envId]);
   const { query } = useLocation();
   // The list's row menu opens the drawer with ?fork=1: open the panel, and take it out of the URL.
   // Another environment closes the panel, unless the URL asks for it.
@@ -808,8 +817,9 @@ function EnvironmentDrawer({
           <div className="drawer-status" aria-live="polite">
             <StateBadge state={env.state} phase={env.phase} pause={env.pause} />
             <HealthBadges env={env} />
-            <EnvActions env={env} busy={busy} onAction={onAction} onConnect={onConnect} onFork={() => setForking({})} quiet={!!forking} />
+            <EnvActions env={env} busy={busy} onAction={onAction} onConnect={onConnect} onFork={() => (setMoving(false), setForking({}))} onMove={() => (setForking(undefined), setMoving(true))} quiet={!!forking || moving} />
           </div>
+          {moving && <MovePanel envId={env.envId} envName={env.name} provider={env.provider} onClose={() => setMoving(false)} onMoved={() => (setMoving(false), detail.reload())} />}
           {forking && (
             <ForkPanel
               key={forking.from ?? ""}

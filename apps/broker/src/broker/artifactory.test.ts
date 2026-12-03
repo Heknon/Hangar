@@ -22,7 +22,8 @@ async function setup(withArtifactory = true) {
           osPackages: "allow" as const,
           artifactory: ArtifactoryPolicy.parse({ url: fake.url, allowRepos: ["pypi-*"], ecosystems: { pypi: { default: "pypi-official" }, apt: { default: { "debian-12": "debian-bookworm" } } } }),
         }
-      : {}),
+      : // Nothing else for an environment credential to fetch either (networks and workload identity are on by default).
+        { networks: { enabled: false, sameOrg: false, crossProvider: true }, identity: { enabled: false } }),
   };
   const t = await testBroker({ providers: { local: provider }, policy, logger: silentLogger });
   closers.push(t.close);

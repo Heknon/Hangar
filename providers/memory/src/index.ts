@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { CONTROL_RUNTIME, HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type DiskMethod, type DiskSource, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
-import { placementFor } from "@hangar/core";
+import { parseSize, placementFor } from "@hangar/core";
 import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { cloudEstimate, type LivePricing } from "@hangar/pricing";
 
@@ -16,6 +16,8 @@ interface Record_ {
   /** The disk it was made from (`create` with a `source`), and the disk snapshot restored onto it last. */
   source?: DiskSource;
   restored?: string;
+  /** What a program in it would see (`inside`): no machine, so what the spec it was created with gives. */
+  inside?: Inside;
 }
 
 interface ZoneRecord {
@@ -66,6 +68,11 @@ export interface MemoryProviderOptions {
    */
   disk?: { methods?: DiskMethod[]; snapshots?: boolean };
   /**
+   * The private networks it says its environments are on (`capabilities.network.direct`); its control endpoints
+   * then carry a `direct` address on it (`ws://<envId>.<scope>.memory.invalid:7022/`). None by default.
+   */
+  directNetworks?: string[];
+  /**
    * Price environments as a cloud would (the `estimate` verb): `cloud` and `region` pick the bundled sheet,
    * `live` a live source tried first. With it, its pause level bills storage, as a stopped cloud VM's disk does.
    * None by default, so it advertises no estimate and the broker falls back to a rate card.
@@ -85,6 +92,20 @@ export interface MemoryTestHooks {
   revoke(capability: string, reason: string | undefined): void;
   /** The disk an environment was made from, and the disk snapshot last restored onto it. */
   diskOf(envId: string): { source?: DiskSource; restored?: string };
+  /**
+   * What a program in the environment would see of the contract (next.md section 19), as a provider that runs
+   * one honours it: the spec's user, workspace, size and variables, and the contract's own. The cross-provider
+   * suite's `inside` probe for a memory provider.
+   */
+  inside(envId: string): Promise<Inside>;
+}
+
+interface Inside {
+  user: string;
+  workspace: string;
+  cpus?: number;
+  memoryBytes?: number;
+  env: Record<string, string>;
 }
 
 export function memoryProvider(options: MemoryProviderOptions = {}): Provider & MemoryTestHooks {
@@ -150,6 +171,8 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     connectKinds: ["ws"],
     maxResources: {},
     persistentDisk: true,
+    adoptsEnvId: true,
+    envIds: { hosted: true, maxLength: 64 },
     root: options.root ?? true,
     zoneKinds: options.zones === false ? [] : ["namespace"],
     zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],
@@ -158,6 +181,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     placement: { regions: options.regions ?? [], arch: options.arch ?? [], capacity: ["on-demand"] },
     ...(options.disk?.methods?.length ? { fork: { methods: options.disk.methods } } : {}),
     ...(options.disk?.snapshots ? { snapshots: { disk: true } } : {}),
+    ...(options.directNetworks?.length ? { network: { direct: options.directNetworks } } : {}),
     ...(options.pricing ? { estimate: { sources: options.pricing.live ? (["live", "bundled"] as const).slice() : ["bundled" as const] } } : {}),
   });
   /** Throws `unsupported` when `capability` was revoked: the provider finding out at the call, as a real one would. */
@@ -312,6 +336,13 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
         target: "ready",
         status: { envId, owner, state: "pending", createdAt: at, lastActiveAt: at, specHash, labels, runtimes, placement: placementFor(spec, capabilities()) },
         ...(source ? { source } : {}),
+        inside: {
+          user: spec.remoteUser ?? "root",
+          workspace: spec.workspaceFolder ?? "/workspace",
+          ...(spec.hostRequirements?.cpus !== undefined ? { cpus: spec.hostRequirements.cpus } : {}),
+          ...(spec.hostRequirements?.memory !== undefined ? { memoryBytes: parseSize(spec.hostRequirements.memory) } : {}),
+          env: { ...Object.fromEntries(Object.entries(spec.containerEnv ?? {}).map(([k, v]) => [k, String(v)])), HANGAR_ENV_ID: envId, HANGAR_OWNER: owner },
+        },
       };
       save(store);
       return { envId, state: "pending" };
@@ -359,7 +390,12 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       return {
         endpoints: started(record.status.runtimes)
           .filter((runtime) => runtime.kind !== "none")
-          .map((runtime) => ({ runtime: runtime.name, kind: "ws" as const, url: `ws://memory.invalid/${envId}/${runtime.name}` })),
+          .map((runtime) => ({
+            runtime: runtime.name,
+            kind: "ws" as const,
+            url: `ws://memory.invalid/${envId}/${runtime.name}`,
+            ...(runtime.name === "control" && options.directNetworks?.length ? { direct: [`ws://${envId}.${options.directNetworks[0]}.memory.invalid:7022/`] } : {}),
+          })),
       };
     },
     list: ({ owner, labels }) => ({
@@ -393,5 +429,10 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     const record = load().envs[envId];
     return { ...(record?.source ? { source: record.source } : {}), ...(record?.restored ? { restored: record.restored } : {}) };
   };
-  return Object.assign(provider, { setLastActiveAt, crash, revoke, diskOf });
+  const inside: MemoryTestHooks["inside"] = async (envId) => {
+    const record = get(load(), envId);
+    if (!record.inside) throw new HangarError("not_found", `${envId} was made before the memory provider kept what it would see`);
+    return record.inside;
+  };
+  return Object.assign(provider, { setLastActiveAt, crash, revoke, diskOf, inside });
 }

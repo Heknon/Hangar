@@ -111,7 +111,7 @@ environment are listed only there.
 | `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `my-app paused (Park) · disk kept · billed for storage · $0.0011/hr`, then `so far $0.0014 (estimate)` on its own line |
 | `hangar resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files`, then `cost: $0.0416/hr (estimate, sample prices as of 2026-11-01) · so far $0.0014` |
 | `hangar fork <env> <new-name> [--from SNAPSHOT] [--personal] [--provider P]` | section 6; to another provider, section 19. A fork of an org's environment is the org's; `--personal` (the org's admins only) makes it yours |
-| `hangar move <env> --provider <name> [--region eu]` | move to another provider or region, keeping the envId, name, shares and networks (section 19) |
+| `hangar move <env> --provider <name> [--region eu]` | move to another provider (`--region`: a region there), keeping the envId, name, shares and networks (section 19) |
 | `hangar rename <env> <new-name>` | rename |
 | `hangar delete <env> [--keep-snapshots]` | delete |
 
@@ -1177,7 +1177,7 @@ provider can call any cloud without a stored key.
   not the gateway's). The control runtime keeps a fresh token at `$HANGAR_HOME/identity/token`
   (15 minutes, refreshed at 10), and `hangar identity token --audience <aud>` prints one for any
   audience.
-- Claims: `sub` = `env:<owner>/<name>`, plus `env_id`, `owner`, `org`, `template` and `networks`.
+- Claims: `sub` = `env:<owner>/<envId>` (the envId moves with the environment, stays through a rename and is never reused, so a new environment with a deleted one's name is another subject), plus `env_id`, `env_name` (its name now), `owner`, `org`, `template` and `networks`.
   There is no provider claim, so a trust policy written for an environment keeps working when the
   environment moves.
 - It works with AWS `AssumeRoleWithWebIdentity`, GCP Workload Identity Federation, Azure federated
@@ -1209,6 +1209,18 @@ The conformance suite grows a cross-provider part that runs every pair of provid
 
 `bun run check` runs it on `memory`, `docker` and `ssh`. Each cloud provider's opt-in e2e runs it paired
 with `docker`.
+
+What each pair checks today (phase 4b). The provider-pair suite cannot carry a workspace, reach a port or mint a
+token: the broker and the bundle do those, so `test/networks.e2e.test.ts` checks them with real ones.
+
+| Pair | Checked | Not checked yet |
+| --- | --- | --- |
+| memory × memory | labels; inside (the memory provider's own view: user, workspace, CPUs, memory, variables); move and back | anything a machine does: it has none |
+| docker × docker, real bundle (`packages/bundle/src/contract.test.ts`) | labels; inside by `exec`: user, workspace, CPU and memory limits (cgroup v1 or v2), the contract's and the spec's variables, the same on both and after the move | |
+| docker × docker, networks e2e | names; direct on a shared bridge and relayed otherwise; published ports answer, unpublished ones are refused (direct and relayed); a relayed connection across a gateway restart; identity token claims and a role assumed on the fake AWS; a move that carries what was written up to its pause | |
+| docker × kubernetes (k3s) | names (`/etc/hosts`, and `HANGAR_PEERS` in a restricted pod); relayed both ways; a move from docker to kubernetes keeping envId, shares, network ports and files; then direct inside the cluster | unpublished ports refused, a relay reconnect, the identity token from a pod, and the inside checks paired (the single-provider contract suite covers user and variables on a real cluster) |
+| docker × memory, ssh × memory | labels; move and back at the provider level | inside checks (not wired for these runs); ssh takes no moved environment (`adoptsEnvId: false`) and names no private network, so its members always relay and it is not in the networks e2e |
+| any pair, fork | a cross-provider fork runs the move's light path into a new environment | comparing the workspace before and after a cross-provider fork end to end (the move's file checks cover the same path) |
 
 ## Phases
 
@@ -1279,9 +1291,10 @@ Found in review, not blocking, each owned by the phase named:
   `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
   `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
-- CLI (from 2c), not built yet, each with its phase: `provider add` (6a); `move` (4b), `network`, `storage`,
-  `webhook`, `identity token`. (The hourly rate in `new` and `pause`, `cost` and `budget` came with phase 7.) (`fork`,
-  `snapshot save|restore|delete` and `delete --keep-snapshots` came with phase 3.) `hangar init` asks only for
+- CLI (from 2c), not built yet, each with its phase: `provider add` (6a); `storage`, `webhook`. (The hourly rate
+  in `new` and `pause`, `cost` and `budget` came with phase 7.) (`fork`, `snapshot save|restore|delete` and
+  `delete --keep-snapshots` came with phase 3; `move`, `network`, `fork --provider`, and inside an environment
+  `network hosts` and `identity token`, with phase 4b.) `hangar init` asks only for
   the image and the user.
   `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console
   keep it. `list --everyone` (admins) is not in section 2.
@@ -1351,6 +1364,39 @@ Found in review, not blocking, each owned by the phase named:
   operator page or alert yet (a warning by kind only). When an org loses Team, tunnels its owners and
   admins already hold to others' environments run until their tokens expire (15 minutes); new ones
   are refused.
+
+- Phase 4b, as built (docs/architecture.md, "Environment networks", "Workload identity", "Move and cross-provider
+  fork"), where it differs from section 19:
+  - The peer channel is Noise_KK_25519_AESGCM_SHA256, not ChaChaPoly: WebCrypto has AES-GCM, and the bundle adds
+    no dependency for it.
+  - The identity token file is `/run/hangar/identity/token` (`HANGAR_IDENTITY_TOKEN_FILE`), not
+    `$HANGAR_HOME/identity/token` (`$HANGAR_HOME` is the read-only bundle), and is for the audience `hangar`,
+    refreshed when 5 minutes of it remain; other audiences come from the broker each time.
+  - The identity subject is the owner and the envId (`env:<owner>/<envId>`), not the name, so a name reused after a
+    delete does not inherit a trust policy written for the old environment, and a rename keeps it; the name is the
+    `env_name` claim.
+  - `HANGAR_PEERS` is always set (the file is always written), whether or not `/etc/hosts` is too.
+  - A move to another region of the same provider is refused with a pointer at `hangar fork --region`: one
+    provider cannot hold one envId twice while the target starts.
+  - A move onto ssh from another provider is refused (`unsupported`): ssh envIds name their host. Fork there.
+    Moving off ssh works: providers say which envIds they adopt (`envIds`: the ssh form too, and how long), and
+    docker, Kubernetes and DevPod take ssh's; a target that would refuse an envId is refused before anything is
+    made there, the dry run included, and the console does not offer it.
+  - A rolled-back move revokes the credential its target was given, and retries the target's delete
+    (`target_delete`) as it does the old copy's after a move. The rollback records `rolling_back` before it
+    revokes or moves anything, so a broker that dies in it leaves a move that is only ever rolled back, and the
+    target's delete is bounded (2 minutes). Identity tokens the target minted before the rollback stay valid until
+    they expire (15 minutes at most). A copy whose provider is no longer configured is abandoned only once it has
+    been missing for `policy.moves.abandonAfter` (24 h), audited as `move.abandon` naming the provider (in the
+    audit log, not the logs); one on a user's own provider shows them a problem.
+  - Taking a member out cuts its relayed connections at the gateways at once; a direct session already open between
+    two private addresses lasts until it closes (new ones are refused, since the peer is no longer in the directory).
+  - ssh names no private network, so ssh members always relay. Docker and Kubernetes name one only when configured
+    (`directNetwork`), since only the operator knows which providers share one.
+  - Relayed bytes are not yet counted toward the owner's proxy quota (billing.md); the pairs' paths and latency are
+    shown.
+  - Not built: publishing the JWKS to a bucket or Vault for issuers behind a firewall, and `/docs` trust policies
+    for each cloud (phase 9). Org networks are not yet a Team-only feature in cloud mode.
 
 ## Open questions
 

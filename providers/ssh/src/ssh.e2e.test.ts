@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { resolveSpec } from "@hangar/core";
-import { cliClient, inProcessClient, runConformance, runContractConformance, waitForState } from "@hangar/provider-kit";
+import { cliClient, inProcessClient, runConformance, runContractConformance, runCrossProviderConformance, waitForState } from "@hangar/provider-kit";
+import { memoryProvider } from "../../memory/src/index.ts";
 import { buildBundle } from "../../../packages/bundle/src/build.ts";
 import type { VerbResponse } from "@hangar/protocol";
 import { parseEnvId, sshProvider, type SshConfigInput } from "./index.ts";
@@ -101,6 +102,17 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
     const client = cliClient([process.execPath, join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts"), "provider", "serve", "ssh"], { env: { ...process.env, HANGAR_SSH_CONFIG: configFile }, timeoutMs: 120_000 });
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/busybox" } });
     const results = await runConformance(client, { spec, runtimes: [{ name: "echo" }], checkConnect, timeoutMs: 60_000 });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+  });
+
+  it("passes cross-provider conformance against the memory provider: a move away and back under its own id", async () => {
+    const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/busybox" } });
+    const results = await runCrossProviderConformance(inProcessClient(sshProvider(base, { logger })), inProcessClient(memoryProvider({ readyAfterMs: 0 })), {
+      spec,
+      runtimes: [{ name: "echo" }],
+      timeoutMs: 60_000,
+      checkPair: async ({ shared }) => expect(shared).toEqual([]),
+    });
     expect(results.filter((r) => !r.ok)).toEqual([]);
   });
 

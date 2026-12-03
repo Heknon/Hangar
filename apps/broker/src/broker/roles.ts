@@ -9,10 +9,11 @@ import { HangarError, type AccessRole, type ShareRole } from "@hangar/protocol";
  * - user: also connect to its runtimes, open its private previews, and use its control runtime (shell, run,
  *   ssh, `port forward`), as its Linux user, and expose and close ports privately;
  * - admin: also pause, resume, delete, its snapshots and zones, port share links (making a port open to links,
- *   making and revoking links), and share it (up to user);
+ *   making and revoking links), its networks (joining and leaving them, publishing ports to them), moving it to
+ *   another provider, and share it (up to user);
  * - owner: also rename it, share at any role policy allows, and bring it back once deleted.
  */
-export type EnvAction = "read" | "preview" | "connect" | "control" | "ports" | "links" | "pause" | "delete" | "snapshots" | "zones" | "share" | "rename" | "restore";
+export type EnvAction = "read" | "preview" | "connect" | "control" | "ports" | "links" | "pause" | "delete" | "snapshots" | "zones" | "network" | "move" | "share" | "rename" | "restore";
 
 const NEEDS: Record<EnvAction, AccessRole> = {
   read: "viewer",
@@ -25,6 +26,8 @@ const NEEDS: Record<EnvAction, AccessRole> = {
   delete: "admin",
   snapshots: "admin",
   zones: "admin",
+  network: "admin",
+  move: "admin",
   share: "admin",
   rename: "owner",
   restore: "owner",
@@ -44,6 +47,8 @@ const DOING: Record<EnvAction, string> = {
   delete: "deleting it",
   snapshots: "managing its snapshots",
   zones: "managing its zones",
+  network: "putting it in networks and publishing its ports to them",
+  move: "moving it to another provider",
   share: "sharing it",
   rename: "renaming it",
   restore: "bringing it back",

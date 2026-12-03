@@ -83,6 +83,19 @@ export function contractEnv(inputs: Inputs, imageEnv: Record<string, string | un
 }
 
 /**
+ * Environment networks and workload identity (next.md section 19), the same on every provider: the networks it
+ * started in, the file its peers' names are kept in (also /etc/hosts where the environment may write it), and the
+ * identity token the control runtime keeps fresh.
+ */
+export function networkEnv(inputs: Inputs, paths: { network: string; identity: string }): Record<string, string> {
+  return {
+    HANGAR_NETWORKS: (inputs.context?.networks ?? []).join(","),
+    HANGAR_PEERS: join(paths.network, "hosts"),
+    HANGAR_IDENTITY_TOKEN_FILE: join(paths.identity, "token"),
+  };
+}
+
+/**
  * What hooks and runtimes start from: the image's variables, the spec's layers, then the contract's over
  * them all. A template may choose TZ (contractEnv leaves it out then), nothing else of the contract; an
  * image's own ENV TZ is kept too.
@@ -249,6 +262,14 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       ensureOwnedDir(workspace, user);
       chownSync(paths.activity, user.uid, user.gid);
       if (existsSync(paths.control)) chownSync(paths.control, user.uid, user.gid);
+      for (const dir of [paths.network, paths.identity]) if (existsSync(dir)) chownSync(dir, user.uid, user.gid);
+      // The control runtime (as the user) keeps its network peers' names in /etc/hosts; without root it cannot, and
+      // they are in HANGAR_PEERS only (next.md section 19). Only the file, rewritten in place: it is often a bind mount.
+      try {
+        if (existsSync("/etc/hosts")) chownSync("/etc/hosts", user.uid, user.gid);
+      } catch (error) {
+        log(`could not let ${user.name} write /etc/hosts, so network peers' names are in HANGAR_PEERS only: ${(error as NodeJS.ErrnoException).code ?? "error"}`);
+      }
       chownSync(paths.secrets, user.uid, user.gid);
       for (const name of Object.keys(inputs.secrets)) chownSync(join(paths.secrets, name), user.uid, user.gid);
     }
@@ -256,8 +277,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     return { user, identity };
   });
 
-  const contract = contractEnv(inputs, imageEnv);
-  const base = baseEnv(inputs, imageEnv, user);
+  const contract = { ...contractEnv(inputs, imageEnv), ...networkEnv(inputs, paths) };
+  const base = { ...baseEnv(inputs, imageEnv, user), ...networkEnv(inputs, paths) };
   const components = await step("components", async (log) => {
     const needed = neededComponents(hangar, runtimes.map((entry) => entry.manifest.name));
     let image = new Map<string, Found>();

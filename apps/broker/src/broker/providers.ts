@@ -152,7 +152,7 @@ export class Providers {
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
   /** Per provider: the placement it last gave, and until when not to wait for it because it was slow. */
-  readonly #placements = new Map<string, { value?: Capabilities["placement"] | undefined; slowUntil?: number | undefined }>();
+  readonly #placements = new Map<string, { value?: Pick<Capabilities, "placement" | "adoptsEnvId" | "envIds"> | undefined; slowUntil?: number | undefined }>();
 
   constructor(options: ProvidersOptions) {
     this.#onCall = options.onCall;
@@ -204,6 +204,12 @@ export class Providers {
     // A user provider's name, even one named like an id before that was refused.
     addPersonal(rows.flatMap((row) => (row.providerScope === "user" ? [row.provider] : [])), { idShaped: true });
     addEnvironmentNames(rows.flatMap((row) => [row.name, ...(row.formerNames ?? [])]));
+  }
+
+  /** Whether a provider is still configured (a shared one in the config, a user's own still saved): one that is not never comes back by itself. */
+  async configured(key: { scope: "shared" | "user"; owner: string; name: string }): Promise<boolean> {
+    if (key.scope === "shared") return !!this.shared[key.name];
+    return this.#enabled && !!(await this.#store.getProvider(key.owner, key.name));
   }
 
   async forEnv(row: EnvRow): Promise<ProviderClient> {
@@ -297,14 +303,15 @@ export class Providers {
   async #placed(view: ProviderListItem, key: string, client: () => ProviderClient): Promise<ProviderListItem> {
     const known = this.#placements.get(key) ?? {};
     this.#placements.set(key, known);
-    const placed = (placement: Capabilities["placement"] | undefined) => (placement ? { ...view, placement } : view);
+    const placed = (said: Pick<Capabilities, "placement" | "adoptsEnvId" | "envIds"> | undefined) =>
+      said ? { ...view, placement: said.placement, ...(said.adoptsEnvId !== undefined ? { adoptsEnvId: said.adoptsEnvId } : {}), ...(said.envIds ? { envIds: said.envIds } : {}) } : view;
     const asked = Promise.resolve()
       .then(() => this.capabilities(client()))
       .then(
         (capabilities) => {
-          known.value = capabilities.placement;
+          known.value = { placement: capabilities.placement, ...(capabilities.adoptsEnvId !== undefined ? { adoptsEnvId: capabilities.adoptsEnvId } : {}), ...(capabilities.envIds ? { envIds: capabilities.envIds } : {}) };
           known.slowUntil = undefined;
-          return capabilities.placement;
+          return known.value;
         },
         () => known.value,
       );

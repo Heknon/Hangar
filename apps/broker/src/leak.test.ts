@@ -14,7 +14,7 @@ import { capturingLogger, LEAK_PERSONAL, LEAK_SECRETS, leakReport, memoryTracing
 import type { KubeObject } from "@hangar/provider-kubernetes";
 import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
 import type { Db, Queryable } from "./broker/db.ts";
-import { loadEncryptionKey, secretBox } from "./broker/secretbox.ts";
+import { loadEncryptionKey, secretBox, sha256Hex } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
 import { startFakeIdp, type FakeIdp } from "./fake-idp.ts";
 import { inProcessClient } from "@hangar/provider-kit";
@@ -142,6 +142,13 @@ const NAMES = {
   gwProvider: "gannet-own-gateway",
   gwEnv: "puffin-behind-gateway",
   gwRenamed: "puffin-renamed-behind",
+  /** Phase 4b: a network and its members (names people chose), one never made, and an environment moved between providers. */
+  network: "kestrel-mesh-net",
+  netEnvA: "alder-net-alpha",
+  netEnvB: "rowan-net-beta",
+  netMissing: "sedge-net-missing",
+  moveEnv: "linden-move-env",
+  moveFails: "hazel-move-fails",
   /** Phase 7: an environment whose cost is read, one made while estimates fail, an image only a spec check names, and a budget's amount. */
   costEnv: "saffron-costed-env",
   costUnpriced: "nutmeg-unpriced-env",
@@ -175,6 +182,8 @@ const failCreate = join(dir, "fail-create");
 const failPause = join(dir, "fail-pause");
 const failSource = join(dir, "fail-source");
 const failProbe = join(dir, "fail-probe");
+const failConnect = join(dir, "fail-connect");
+const failDelete = join(dir, "fail-delete");
 const failEstimate = join(dir, "fail-estimate");
 const euroEstimate = join(dir, "euro-estimate");
 const controlUrl = join(dir, "control-url");
@@ -348,11 +357,25 @@ function start(db: Db) {
             LEAK_FAIL_START: failStart,
             LEAK_FAIL_CREATE: failCreate,
             LEAK_FAIL_PAUSE: failPause,
+            LEAK_FAIL_DELETE: failDelete,
             LEAK_FAIL_SOURCE: failSource,
             LEAK_FAIL_PROBE: failProbe,
+            LEAK_FAIL_CONNECT: failConnect,
             LEAK_FAIL_ESTIMATE: failEstimate,
             LEAK_EURO_ESTIMATE: euroEstimate,
             LEAK_CONTROL_URL: controlUrl,
+            OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
+          },
+        },
+        // Phase 4b: a second backend to move environments to, failing as the first does.
+        leakyb: {
+          cli: [process.execPath, join(import.meta.dirname, "leak-fixtures", "provider.ts")],
+          env: {
+            HANGAR_MEMORY_STATE: join(dir, "memory-b.json"),
+            LEAK_LOG: providerLog,
+            LEAK_NAMES: join(dir, "names.json"),
+            LEAK_FAIL_CREATE: failCreate,
+            LEAK_FAIL_DELETE: failDelete,
             OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
           },
         },
@@ -397,6 +420,107 @@ function cookieOf(name: string, cookie: string): string {
 const remember = (key: string, value: unknown) => {
   if (typeof value === "string" && value) minted[key] = value;
 };
+
+/**
+ * Phase 4b's paths: a network named by the person, its members' control runtimes' calls with their own
+ * credentials (a key, the network's view with peer tokens, paths whose reasons repeat an address and an email, a
+ * peer whose provider fails its connect repeating the record), workload identity tokens for an audience that
+ * names the person, and moves between two backends, one failing.
+ */
+async function phaseFourB(): Promise<void> {
+  const path = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
+  const idOf = (body: Record<string, unknown>) => String(body.envId);
+  const credential = async (envId: string, key: string) => {
+    const token = `hgv_${key}${"x".repeat(32)}`.slice(0, 47);
+    await broker.broker.store.setEnvToken(envId, sha256Hex(token));
+    remember(key, token);
+    return { authorization: `Bearer ${token}` };
+  };
+  const a = idOf(await call("net-env-a", "POST", "/v1/environments", { template: "default", name: NAMES.netEnvA }));
+  const b = idOf(await call("net-env-b", "POST", "/v1/environments", { template: "default", name: NAMES.netEnvB }));
+  await call("net-create", "POST", "/v1/networks", { name: NAMES.network });
+  await call("net-create-taken", "POST", "/v1/networks", { name: NAMES.network });
+  await call("net-add-a", "POST", `/v1/networks/${NAMES.network}/members`, { env: NAMES.netEnvA });
+  await call("net-add-b", "POST", `/v1/networks/${encodeURIComponent(NAMES.network)}/members`, { env: `${username}/${NAMES.netEnvB}` });
+  await call("net-add-missing", "POST", `/v1/networks/${NAMES.network}/members`, { env: NAMES.netMissing });
+  await call("net-get-missing", "GET", `/v1/networks/${NAMES.netMissing}`);
+  await call("net-publish", "POST", path(NAMES.netEnvB, "/network-ports"), { port: 5432 });
+  await call("net-unpublish-missing", "DELETE", path(NAMES.netEnvB, "/network-ports/6543"));
+  const envA = await credential(a, "netCredentialA");
+  const envB = await credential(b, "netCredentialB");
+  await call("net-join-a", "PUT", "/v1/environment/network", { key: Buffer.alloc(32, 7).toString("base64url"), names: "hosts" }, envA);
+  await call("net-join-b", "PUT", "/v1/environment/network", { key: Buffer.alloc(32, 8).toString("base64url"), names: "file" }, envB);
+  await call("net-join-bad", "PUT", "/v1/environment/network", { key: `${email} ${ipv4}`, names: "hosts" }, envB);
+  const view = await call("net-view-a", "GET", "/v1/environment/network", undefined, envA);
+  const peer = (view.peers as { relay?: { token: string } }[] | undefined)?.[0];
+  remember("peerToken", peer?.relay?.token);
+  // The dialing side's reasons are its own words: an address and whatever else it saw.
+  await call("net-paths", "POST", "/v1/environment/network/paths", { items: [{ envId: b, path: "relay", latencyMs: 12, reason: `direct ws://${ipv4}:7022 refused for ${email}` }] }, envA);
+  await call("net-status", "GET", `/v1/networks/${NAMES.network}`);
+  await call("net-list", "GET", "/v1/networks");
+  // The peer's provider fails its connect, repeating its record: logged, never with the names.
+  writeFileSync(failConnect, "");
+  await call("net-view-connect-fails", "GET", "/v1/environment/network", undefined, envB);
+  rmSync(failConnect);
+  // Workload identity: discovery, keys, and tokens for an audience that names the person.
+  await call("identity-discovery", "GET", "/.well-known/openid-configuration", undefined, { authorization: "" });
+  await call("identity-jwks", "GET", "/.well-known/identity-jwks.json", undefined, { authorization: "" });
+  const minted4b = await call("identity-token", "POST", "/v1/environment/identity-token", { audience: `https://${username}.example/${environmentName}` }, envA);
+  remember("identityToken", minted4b.token);
+  await call("identity-token-bad", "POST", "/v1/environment/identity-token", { audience: `${email} ${displayName}` }, envA);
+  await call("identity-token-user", "POST", "/v1/environment/identity-token", {});
+  await call("net-remove-b", "DELETE", `/v1/networks/${NAMES.network}/members/${NAMES.netEnvB}`);
+  await call("net-remove-again", "DELETE", `/v1/networks/${NAMES.network}/members/${NAMES.netEnvB}`);
+  await call("net-delete", "DELETE", `/v1/networks/${NAMES.network}`);
+
+  // Move: refused onto a provider named after the person, onto its own provider, then failing at the target
+  // (whose create repeats the request: its name, its secrets), then done; each from its newest snapshot.
+  const mover = idOf(await call("move-env", "POST", "/v1/environments", { template: "default", name: NAMES.moveEnv, labels: { task: NAMES.label } }));
+  const failing = idOf(await call("move-fails-env", "POST", "/v1/environments", { template: "default", name: NAMES.moveFails, labels: { task: NAMES.label } }));
+  for (const [envId, key] of [[mover, "move"], [failing, "move-fails"]] as const) {
+    await call(`${key}-pause`, "POST", path(envId, ":pause"), {});
+    await broker.broker.store.insertSnapshot({ id: `snap-leak${key.replace("-", "")}`, envId, owner: username, key: `k-${key}`, size: 1, reason: "pause", createdAt: new Date().toISOString() });
+  }
+  await call("move-unknown-provider", "POST", path(NAMES.moveEnv, ":move"), { provider: `${username}-cloud` });
+  await call("move-same-provider", "POST", path(NAMES.moveEnv, ":move"), { provider: "leaky" });
+  await call("move-dry-run", "POST", path(NAMES.moveEnv, ":move"), { provider: "leakyb", dryRun: true });
+  // The target fails, and its copy will not go either: the rollback records it, and recovery deletes it.
+  writeFileSync(failCreate, "");
+  writeFileSync(failDelete, "");
+  await call("move-target-fails", "POST", path(NAMES.moveFails, ":move"), { provider: "leakyb" });
+  await call("move-target-left", "GET", path(NAMES.moveFails));
+  rmSync(failCreate);
+  rmSync(failDelete);
+  // Moved, but its old copy's delete fails, repeating its record: kept as a problem, retried by recovery.
+  writeFileSync(failDelete, "");
+  await call("move", "POST", path(NAMES.moveEnv, ":move"), { provider: "leakyb" });
+  await call("move-after", "GET", path(NAMES.moveEnv));
+  // A move to where it is now is refused as such; a move back to the old copy's provider says it waits.
+  await call("move-again-refused", "POST", path(NAMES.moveEnv, ":move"), { provider: "leakyb" });
+  await call("move-back-refused", "POST", path(NAMES.moveEnv, ":move"), { provider: "leaky" });
+  rmSync(failDelete);
+  // A move a broker left unfinished: one whose source provider is gone (named after the person), which recovery
+  // cannot settle; then one whose target never got it, rolled back by the next change that takes the lease.
+  const store = broker.broker.store;
+  const row = (await store.getEnv(failing))!;
+  const record = { phase: "creating" as const, since: new Date().toISOString(), target: { scope: "shared" as const, owner: "", name: "leakyb" }, spec: row.spec, specHash: row.specHash, state: row.state, running: false };
+  await store.setMove(failing, { ...record, source: { scope: "shared", owner: "", name: `${username}-gone` } });
+  await broker.broker.recover();
+  // An old copy on that provider, which is not configured any more: noted missing, then (missing for longer than
+  // policy.moves.abandonAfter) abandoned, so the environment moves again; one on a user's own provider tells them.
+  await store.setMove(failing, { ...record, phase: "source_delete", source: { scope: "shared", owner: "", name: `${username}-gone` } });
+  await broker.broker.recover();
+  const longAgo = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  await store.setMove(failing, { ...record, phase: "source_delete", missingSince: longAgo, source: { scope: "shared", owner: "", name: `${username}-gone` } });
+  await broker.broker.recover();
+  await store.setMove(failing, { ...record, phase: "target_delete", targetLeft: true, missingSince: longAgo, source: { scope: "shared", owner: "", name: "leaky" }, target: { scope: "user", owner: username, name: `${username}-cloud` } });
+  await broker.broker.recover();
+  await store.setProvider(failing, { scope: "shared", owner: "", name: "leakyb" }, row.spec, row.specHash);
+  await store.setMove(failing, { ...record, source: { scope: "shared", owner: "", name: "leaky" } });
+  await call("move-settle-view", "GET", path(NAMES.moveFails));
+  await call("move-settle", "POST", path(NAMES.moveFails, ":pause"), {});
+  await call("move-settle-after", "GET", path(NAMES.moveFails));
+}
 
 /** Phase 7's paths: estimates, the ledger, cost reports and budgets, on the restarted broker. */
 async function phaseSeven(): Promise<void> {
@@ -819,6 +943,7 @@ beforeAll(async () => {
   await call("after-restart-provider-error", "POST", "/v1/environments", { template: "default", labels: { fail: "yes" } });
   await call("after-restart-template", "GET", `/v1/templates/${username}`);
   await phaseFour();
+  await phaseFourB();
   await phaseSeven();
 
   // A user's own cluster: a 5xx whose message names its namespace and service account.
@@ -1085,6 +1210,45 @@ const PHASE7_STATUS: Record<string, number> = {
 };
 
 /** What each phase 4 call answers, so a clean result covers both the refusals and the paths that work. */
+const PHASE4B_STATUS: Record<string, number> = {
+  "net-create": 201,
+  "net-create-taken": 409,
+  "net-add-a": 200,
+  "net-add-b": 200,
+  "net-add-missing": 404,
+  "net-get-missing": 404,
+  "net-publish": 200,
+  "net-unpublish-missing": 404,
+  "net-join-a": 200,
+  "net-join-b": 200,
+  "net-join-bad": 400,
+  "net-view-a": 200,
+  "net-paths": 200,
+  "net-status": 200,
+  "net-list": 200,
+  "net-view-connect-fails": 200,
+  "identity-discovery": 200,
+  "identity-jwks": 200,
+  "identity-token": 200,
+  "identity-token-bad": 400,
+  "identity-token-user": 401,
+  "net-remove-b": 200,
+  "net-remove-again": 404,
+  "net-delete": 200,
+  "move-unknown-provider": 400,
+  "move-same-provider": 409,
+  "move-dry-run": 200,
+  "move-target-fails": 503,
+  "move-target-left": 200,
+  "move": 200,
+  "move-after": 200,
+  "move-again-refused": 409,
+  "move-back-refused": 409,
+  "move-settle-view": 200,
+  "move-settle": 202,
+  "move-settle-after": 200,
+};
+
 const PHASE4_STATUS: Record<string, number> = {
   "oidc-start": 302,
   "oidc-callback": 302,
@@ -1239,6 +1403,25 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["run-bad-cwd"]).toMatch(/^400 [\s\S]*does not exist/);
     // Phase 4.
     for (const [name, status] of Object.entries(PHASE4_STATUS)) expect(responses[name], name).toMatch(new RegExp(`^${status} `));
+    // Phase 4b.
+    for (const [name, status] of Object.entries(PHASE4B_STATUS)) expect(responses[name], name).toMatch(new RegExp(`^${status} `));
+    expect(brokerLogger.text()).toContain("Could not give an environment a route to a peer");
+    expect(brokerLogger.text()).toContain("Moved an environment to another provider");
+    expect(readFileSync(providerLog, "utf8")).toContain("Connect failed");
+    expect(responses["move-after"]).toContain('"provider":"leakyb"');
+    expect(responses["move-after"]).toContain("was not deleted yet");
+    expect(responses["move-again-refused"]).toContain("is already on leakyb");
+    expect(responses["move-target-left"]).toContain("was rolled back, but the copy it started there was not deleted yet");
+    expect(brokerLogger.text()).toContain("A move was rolled back, but the copy it started on its target was not deleted");
+    expect(brokerLogger.text()).toContain("A copy a move left behind was abandoned");
+    expect(responses["move-back-refused"]).toContain("so it cannot move back there until it is");
+    expect(brokerLogger.text()).toContain("A moved environment's old copy was not deleted");
+    expect(readFileSync(providerLog, "utf8")).toContain("Delete failed");
+    expect(brokerLogger.text()).toContain("Recovery could not settle a move");
+    expect(responses["move-settle-view"]).toContain('"phase":"moving"');
+    expect(brokerLogger.text()).toContain("A move left unfinished was rolled back to its source");
+    expect(responses["move-settle-after"]).toContain('"provider":"leaky"');
+    expect(responses["net-status"]).toContain(ipv4);
     // Phase 7: priced from the bundled sheet; a failing price list leaves the environment unpriced; the cap refused.
     for (const [name, status] of Object.entries(PHASE7_STATUS)) expect(responses[name], name).toMatch(new RegExp(`^${status} `));
     expect(responses["cost-create"]).toContain('"pricingSource":"bundled"');

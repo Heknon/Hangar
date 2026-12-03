@@ -29,7 +29,7 @@ const STATIC: Record<string, string> = {
   grace: "grace-token-0123456789a",
 };
 
-type Action = "read" | "preview" | "connect" | "control" | "ports" | "links" | "pause" | "delete" | "snapshots" | "zones" | "share" | "rename" | "restore";
+type Action = "read" | "preview" | "connect" | "control" | "ports" | "links" | "pause" | "delete" | "snapshots" | "zones" | "network" | "move" | "share" | "rename" | "restore";
 const RANK: Record<AccessRole, number> = { viewer: 1, user: 2, admin: 3, owner: 4 };
 const NEEDS: Record<Action, AccessRole> = {
   read: "viewer",
@@ -43,6 +43,8 @@ const NEEDS: Record<Action, AccessRole> = {
   delete: "admin",
   snapshots: "admin",
   zones: "admin",
+  network: "admin",
+  move: "admin",
   share: "admin",
   rename: "owner",
   restore: "owner",
@@ -99,6 +101,17 @@ const RESTORE_FROM: Row = {
 };
 
 /** Each environment route: what it does to it, and the token scope it needs. */
+/** Ports are published to a network (review S4): alice puts the environment in one of her own, once. */
+async function inANetwork(envId: string): Promise<void> {
+  // An org's environment goes in a network of that org's, as frank (its owner) makes it.
+  const { body } = await as("alice")<{ org?: string }>("GET", `/v1/environments/${envId}`);
+  const who = body.org ? "frank" : "alice";
+  const name = `p-${envId.slice(-8)}`;
+  await as(who)("POST", "/v1/networks", { name, ...(body.org ? { org: body.org } : {}) });
+  const added = await as(who)("POST", `/v1/networks/${body.org ? `${body.org}%2F` : ""}${name}/members`, { env: envId });
+  expect([200, 409]).toContain(added.status);
+}
+
 const ROUTES: Row[] = [
   { name: "get", route: "GET /v1/environments/{id}", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}`] },
   { name: "follow events", route: "GET /v1/environments/{id}/events", action: "read", scope: "envs:read", via: "events", call: (ref) => ["GET", `/v1/environments/${ref}/events`] },
@@ -191,6 +204,29 @@ const ROUTES: Row[] = [
     prepare: snapshotOf,
     call: (ref, made) => ["POST", `/v1/environments/${ref}:restore`, { snapshot: made.snapshot }],
   },
+  // Networks (phase 4b): seeing what it publishes is a viewer's; publishing to its networks and moving it an admin's.
+  { name: "list network ports", route: "GET /v1/environments/{id}/network-ports", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/network-ports`] },
+  {
+    name: "publish a port to its network",
+    route: "POST /v1/environments/{id}/network-ports",
+    action: "network",
+    scope: "admin",
+    prepare: async (envId) => (await inANetwork(envId), {}),
+    call: (ref) => ["POST", `/v1/environments/${ref}/network-ports`, { port: 5432 }],
+  },
+  {
+    name: "unpublish a port",
+    route: "DELETE /v1/environments/{id}/network-ports/{port}",
+    action: "network",
+    scope: "admin",
+    prepare: async (envId) => {
+      await inANetwork(envId);
+      expect((await as("alice")("POST", `/v1/environments/${envId}/network-ports`, { port: 6379 })).status).toBe(200);
+      return {};
+    },
+    call: (ref) => ["DELETE", `/v1/environments/${ref}/network-ports/6379`],
+  },
+  { name: "move (dry run)", route: "POST /v1/environments/{id}:move", action: "move", scope: "admin", call: (ref) => ["POST", `/v1/environments/${ref}:move`, { provider: "local", dryRun: true }] },
   {
     name: "fork",
     route: "POST /v1/environments/{id}:fork",
@@ -244,6 +280,13 @@ const ELSEWHERE: Record<string, Who> = {
   "POST /v1/environment/zones/{id}/apps": "environment",
   "DELETE /v1/environment/zones/{id}/apps/{id}": "environment",
   "GET /v1/environment/zones/{id}/apps/{id}/logs": "environment",
+  "GET /v1/environment/network": "environment",
+  "PUT /v1/environment/network": "environment",
+  "POST /v1/environment/network/paths": "environment",
+  "POST /v1/environment/identity-token": "environment",
+  // The workload identity issuer's discovery and keys: what clouds fetch, unauthenticated.
+  "GET /.well-known/openid-configuration": "public",
+  "GET /.well-known/identity-jwks.json": "public",
   "POST /v1/auth/logout": "signed-in",
   "GET /v1/auth/session": "signed-in",
   "DELETE /v1/auth/session": "signed-in",
@@ -279,6 +322,14 @@ const ELSEWHERE: Record<string, Who> = {
   "DELETE /v1/budgets/{id}/{id}": "signed-in",
   "POST /v1/orgs/{id}/members": "signed-in",
   "DELETE /v1/orgs/{id}/members/{id}": "signed-in",
+  // A network is its owner's (or its org's): each route decides by the network, and adding an environment by the
+  // admin role on it (networks.test.ts).
+  "GET /v1/networks": "signed-in",
+  "POST /v1/networks": "signed-in",
+  "GET /v1/networks/{id}": "signed-in",
+  "DELETE /v1/networks/{id}": "signed-in",
+  "POST /v1/networks/{id}/members": "signed-in",
+  "DELETE /v1/networks/{id}/members/{id}": "signed-in",
   // Cloud mode only (not found here): the org's owners and admins, cells in billing.test.ts.
   "GET /v1/orgs/{id}/billing": "signed-in",
   "POST /v1/orgs/{id}/billing:checkout": "signed-in",

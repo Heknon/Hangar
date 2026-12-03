@@ -453,6 +453,21 @@ describe("provider against a fake API server", () => {
     for (const { envId } of [seed, a!, b!]) await client.call("delete", { envId });
   });
 
+  it("with a direct network, says so, gives the control runtime's Service as its direct address, and lets other environments in on 7022 alone", async () => {
+    expect((await inProcessClient(provider()).call("capabilities", {})).network).toBeUndefined();
+    const client = inProcessClient(provider({ directNetwork: "cluster-1", runtimePorts: { control: 7022 } }));
+    expect((await client.call("capabilities", {})).network).toEqual({ direct: ["cluster-1"] });
+    const { envId } = await client.call("create", { requestId: "r-direct", owner: "bob", spec: spec(), specHash: "h", runtimes: [{ name: "control" }] });
+    await untilReady(client, envId);
+    const host = `hangar-${envId}.${NS}.svc.cluster.local`;
+    expect((await client.call("connect", { envId })).endpoints).toContainEqual({ runtime: "control", kind: "ws", url: `http://${host}:7022`, direct: [`ws://${host}:7022/`] });
+    const policy = fake.objects.get(`${paths.networkPolicies(NS)}/hangar-${envId}`)!.spec as { ingress: unknown[]; egress: unknown[] };
+    const environments = { podSelector: { matchLabels: { "hangar.dev/managed": "true", "hangar.dev/role": "environment" } } };
+    expect(policy.ingress).toContainEqual({ from: [environments], ports: [{ protocol: "TCP", port: 7022 }] });
+    expect(policy.egress).toContainEqual({ to: [environments], ports: [{ protocol: "TCP", port: 7022 }] });
+    await client.call("delete", { envId });
+  });
+
   it("start refreshes secrets, connect exposes ws ports through a Service, keepDisk keeps the PVC out of the environment", async () => {
     const client = inProcessClient(provider());
     const { envId } = await client.call("create", { requestId: "r-keep", owner: "bob", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" } });
@@ -571,6 +586,21 @@ describe("restart with graceful pod shutdown", () => {
     expect(fake.objects.get(pod)!.metadata.deletionTimestamp).toBeUndefined();
     await untilReady(client, envId);
     await client.call("delete", { envId });
+  });
+
+  it("takes an envId another provider gave, the ssh provider's env-<host>-<id> too, up to the 48 characters its names allow (review round 2)", async () => {
+    const client = provider();
+    expect((await client.call("capabilities", {})).envIds).toEqual({ hosted: true, maxLength: 48 });
+    const request = { requestId: "moved-ssh", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, envId: "env-h0-abc1" };
+    expect((await client.call("create", request)).envId).toBe("env-h0-abc1");
+    expect(fake.objects.has(`${paths.pods(NS)}/hangar-env-h0-abc1`)).toBe(true);
+    await untilReady(client, "env-h0-abc1");
+    await client.call("delete", { envId: "env-h0-abc1" });
+    const long = `env-${"h".repeat(20)}-${"a".repeat(23)}`;
+    expect(long.length).toBe(48);
+    expect((await client.call("create", { ...request, requestId: "moved-long", envId: long })).envId).toBe(long);
+    await client.call("delete", { envId: long });
+    await expect(client.call("create", { ...request, requestId: "moved-too-long", envId: `${long}a` })).rejects.toMatchObject({ code: "invalid_spec" });
   });
 
   it("refuses a reused envId with a retryable conflict while its last life is still going", async () => {

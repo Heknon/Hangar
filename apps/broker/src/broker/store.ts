@@ -62,6 +62,48 @@ export interface EnvRow {
   cost?: StoredCost | undefined;
   /** Why nothing prices it, and the pricing settings that said so (costs.ts): not asked again until they change. */
   unpriced?: Unpriced | undefined;
+  /** A move to another provider in progress, or a moved environment's old copy still to delete. */
+  move?: MoveRecord | undefined;
+}
+
+export interface MoveProvider {
+  scope: ProviderScope;
+  owner: string;
+  name: string;
+}
+
+/**
+ * A move (next.md section 19), written before the row changes and at each step, so whoever holds the lease next
+ * (another broker, after this one died) finishes it: `pausing` and `creating` roll back to the source unless the
+ * row points at the target and the target is ready (then forward); `resuming_source` (a rollback whose row is back
+ * on the source) resumes the source; `rolling_back` (written before a rollback revokes the target's credential or
+ * moves the row back) only ever finishes the rollback; `source_delete` deletes the old copy, and `target_delete` the
+ * copy a rolled-back move left on its target, each retried by recovery until it goes (or given up, and audited as
+ * abandoned, once its provider has been missing for policy.moves.abandonAfter); `abandoned` (a user's own provider's
+ * copy given up) only tells the owner. The target is always the record's, never the row's provider: a broker can
+ * die before the row moves, or after a rollback moved it back.
+ */
+export interface MoveRecord {
+  phase: "pausing" | "creating" | "rolling_back" | "resuming_source" | "source_delete" | "target_delete" | "abandoned";
+  since: string;
+  source: MoveProvider;
+  target: MoveProvider;
+  /** What the row had on the source, to put back on a rollback. */
+  spec: ResolvedSpec;
+  specHash: string;
+  state: State;
+  /** It ran on the source: a rollback resumes it there. */
+  running: boolean;
+  /** The light snapshot the target restores. */
+  snapshot?: string | undefined;
+  /** A rollback could not delete the target's copy: it is deleted (`target_delete`) once the rollback is done. */
+  targetLeft?: boolean | undefined;
+  /** Since when the provider of a copy left behind has not been configured (it is given up after a while). */
+  missingSince?: string | undefined;
+  /** The last failure deleting the old copy (or the target's), and when it is tried again. */
+  error?: string | undefined;
+  attempts?: number | undefined;
+  retryAt?: string | undefined;
 }
 
 /** Why an environment has no prices (`priced in USD; policy is EUR`), and under which pricing settings. */
@@ -474,6 +516,7 @@ const envFrom = (r: Raw): EnvRow => ({
   generation: Number(r.generation ?? 0),
   createdBy: String(r.created_by ?? r.owner),
   offboarding: (r.offboarding ?? undefined) as Offboarding | undefined,
+  move: (r.move ?? undefined) as MoveRecord | undefined,
   cost: (r.cost ?? undefined) as StoredCost | undefined,
   unpriced: (r.unpriced ?? undefined) as Unpriced | undefined,
 });
@@ -910,7 +953,7 @@ export class Store {
          env_token_hash = case when $3 = 'deleted' then null else env_token_hash end
        where env_id = $1 and state = $2 and generation = $7
          and (lease_until is null or lease_until <= coalesce($5::timestamptz, now()) or lease_token = $6)
-         and ($3 <> 'deleted' or (pause->'archive' is null and pause->'archived' is null))
+         and ($3 <> 'deleted' or (pause->'archive' is null and pause->'archived' is null and move is null))
        returning env_id`,
       [envId, seen.state, next, at, leaseAt ?? null, heldLease(envId)?.token ?? null, seen.generation],
     );
@@ -1133,11 +1176,30 @@ export class Store {
     await this.#updateEnv(envId, "update environments set state = $2 where env_id = $1", [envId, state]);
   }
 
-  /** The level an environment paused at, and when the reaper next looks at it; undefined clears both (a resume). */
+  /** A move (next.md section 19): the environment is now on this provider, with this spec (a region override). */
+  async setProvider(envId: string, provider: { scope: ProviderScope; owner: string; name: string }, spec: ResolvedSpec, hash: string): Promise<void> {
+    await this.#updateEnv(
+      envId,
+      "update environments set provider_scope = $2, provider_owner = $3, provider = $4, spec = $5, spec_hash = $6, generation = generation + 1 where env_id = $1",
+      [envId, provider.scope, provider.owner, provider.name, jsonb(spec), hash],
+    );
+  }
+
   async setUseRepoConfig(envId: string, use: boolean): Promise<void> {
     await this.#updateEnv(envId, "update environments set use_repo_config = $2 where env_id = $1", [envId, use]);
   }
 
+  /** A move's record (MoveRecord), written before each step; undefined once it is done. */
+  async setMove(envId: string, move: MoveRecord | undefined): Promise<void> {
+    await this.#updateEnv(envId, "update environments set move = $2 where env_id = $1", [envId, move === undefined ? null : jsonb(move)]);
+  }
+
+  /** Environments with a move record: a move whose broker died, or a moved one's source still to delete. */
+  async moving(): Promise<EnvRow[]> {
+    return (await this.db.query("select * from environments where move is not null and move->>'phase' <> 'abandoned' order by env_id")).rows.map(envFrom);
+  }
+
+  /** The level an environment paused at, and when the reaper next looks at it; undefined clears both (a resume). */
   async setPause(envId: string, pause: PauseRecord | undefined, escalateAt: string | undefined): Promise<void> {
     await this.#updateEnv(envId, "update environments set pause = $2, escalate_at = $3 where env_id = $1", [envId, pause === undefined ? null : jsonb(pause), escalateAt ?? null]);
   }
@@ -2024,6 +2086,30 @@ export class Store {
     await this.db.query("insert into signing_keys (id, jwk) values ('primary', $1) on conflict do nothing", [this.#box.encrypt(await generate())]);
     const raw = await this.#one("select jwk from signing_keys order by created_at, id limit 1", []);
     return this.#box.decrypt(String(raw!.jwk));
+  }
+
+  /** The workload identity issuer's keys, newest first, decrypted: current ones and retired ones still verifying. */
+  async identityKeys(): Promise<{ kid: string; privateJwk: string; createdAt: string; retiredAt?: string }[]> {
+    const { rows } = await this.db.query<Record<string, unknown>>("select * from identity_keys order by created_at desc, kid desc");
+    return rows.map((r) => ({
+      kid: String(r.kid),
+      privateJwk: this.#box.decrypt(String(r.private_jwk)),
+      createdAt: new Date(String(r.created_at)).toISOString(),
+      ...(r.retired_at ? { retiredAt: new Date(String(r.retired_at)).toISOString() } : {}),
+    }));
+  }
+
+  /** Adds a key (encrypted), retiring the ones before it at `at`; keys retired before `dropBefore` are deleted. */
+  async rotateIdentityKey(kid: string, privateJwk: string, at: string, dropBefore: string, unlessNewerThan?: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      await tx.query("lock table identity_keys in share row exclusive mode");
+      // Another replica rotated meanwhile: its key serves.
+      if (unlessNewerThan && (await tx.query("select 1 from identity_keys where created_at > $1 limit 1", [unlessNewerThan])).rows.length) return false;
+      await tx.query("update identity_keys set retired_at = $1 where retired_at is null", [at]);
+      await tx.query("insert into identity_keys (kid, private_jwk, created_at) values ($1, $2, $3)", [kid, this.#box.encrypt(privateJwk), at]);
+      await tx.query("delete from identity_keys where retired_at is not null and retired_at < $1", [dropBefore]);
+      return true;
+    });
   }
 
   async insertZone(row: ZoneRow): Promise<void> {

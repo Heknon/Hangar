@@ -8,6 +8,7 @@
  * LEAK_STATUS_FAILED (status reports the environment failed), LEAK_FAIL_START (start throws),
  * LEAK_FAIL_CREATE (create throws), LEAK_FAIL_PAUSE (pause throws), LEAK_FAIL_SOURCE (a create from a disk
  * answers `unsupported`, as one whose RBAC was revoked after its probe would), LEAK_FAIL_PROBE (probe throws),
+ * LEAK_FAIL_DELETE (delete throws),
  * LEAK_FAIL_ESTIMATE (estimate throws, repeating the spec it was asked to price; it prices from AWS's bundled sheet otherwise),
  * LEAK_EURO_ESTIMATE (it prices in euros, which policy's dollars cannot use).
  * Its pretend disks can be cloned and snapshotted, and its probe's reasons repeat personal data. It remembers
@@ -115,10 +116,22 @@ const provider = defineProvider("leaky", {
   },
   // Its environments' control runtime: one the test runs, at the URL in LEAK_CONTROL_URL once that file exists.
   connect: async (request) => {
+    if (on("LEAK_FAIL_CONNECT")) {
+      // A peer's route asked of it (environment networks): its answer repeats the record, name included.
+      logger.warn("Connect failed", { error: `connect of ${JSON.stringify(request)} failed | ${noise}` });
+      throw new HangarError("backend_unavailable", `connect of ${JSON.stringify(request)} (${await record(request.envId)}) failed at 10.42.7.9 | ${noise}`);
+    }
     const { endpoints } = await inner.connect(request);
     const file = process.env.LEAK_CONTROL_URL;
     if (!file || !existsSync(file)) return { endpoints };
     return { endpoints: [...endpoints.filter((each) => each.runtime !== "control"), { runtime: "control", kind: "ws" as const, url: readFileSync(file, "utf8").trim() }] };
+  },
+  delete: async (request) => {
+    if (on("LEAK_FAIL_DELETE")) {
+      logger.error("Delete failed", { error: `delete of ${JSON.stringify(request)} failed | ${noise}` });
+      throw new HangarError("backend_unavailable", `delete of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
+    }
+    return inner.delete(request);
   },
   resume: async (request) => {
     if (on("LEAK_FAIL_START")) {
