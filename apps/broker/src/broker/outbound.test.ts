@@ -26,6 +26,8 @@ beforeAll(async () => {
     req.resume();
     res.writeHead(status, declared ? { "content-length": String(size) } : {});
     const chunk = Buffer.alloc(64 * 1024, 120);
+    // A bucket that stops answering partway: one chunk, then nothing, the connection left open.
+    if (url.pathname.includes("/stall/")) return void (sent[name] = chunk.length, res.write(chunk));
     const pump = () => {
       while (sent[name]! < size) {
         const part = chunk.subarray(0, Math.min(chunk.length, size - sent[name]!));
@@ -71,7 +73,7 @@ describe("checkedFetch reads no more than its call allows", () => {
 });
 
 describe("a bucket read through checkedFetch", () => {
-  const store = (maxBytes?: number) =>
+  const store = (maxBytes?: number, idleTimeoutMs?: number) =>
     s3Store({
       endpoint: base,
       region: "eu-test-1",
@@ -80,6 +82,7 @@ describe("a bucket read through checkedFetch", () => {
       forcePathStyle: true,
       credentials: () => ({ accessKeyId: "AKIATEST", secretAccessKey: "secret" }),
       ...(maxBytes ? { maxBytes } : {}),
+      ...(idleTimeoutMs ? { idleTimeoutMs } : {}),
       fetch: fetchIt,
     });
 
@@ -107,6 +110,24 @@ describe("a bucket read through checkedFetch", () => {
     expect(sent["/b/held/undeclared/size-" + 32 * MB]).toBeLessThan(16 * MB);
     held.body.destroy();
   });
+
+  test("an archive opened for a restore has no limit on its whole length, only on a pause with no byte (review 6a r3 S2)", async () => {
+    // A slow environment: 2 MiB read at about 1.5 MiB/s, taking several idle limits in all.
+    const slow = (await store(3 * MB, 400).open!(`slow/size-${2 * MB}`))!;
+    const started = Date.now();
+    let bytes = 0;
+    for await (const chunk of slow.body) {
+      bytes += (chunk as Buffer).length;
+      await new Promise((resolve) => setTimeout(resolve, Math.ceil((chunk as Buffer).length / (64 * 1024)) * 40));
+    }
+    expect(bytes).toBe(2 * MB);
+    expect(Date.now() - started).toBeGreaterThan(800);
+    // A bucket that stops sending is given up after the idle limit, in the broker's words.
+    const stalled = (await store(3 * MB, 400).open!(`stall/size-${2 * MB}`))!;
+    const error = await drain(stalled.body).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HangarError);
+    expect((error as HangarError).message).toContain("the snapshot store could not be reached (GET)");
+  }, 15_000);
 
   test("an archive opened for a restore is cut at the policy's size, in the broker's words", async () => {
     const refused = await store(3 * MB).open!(`over/size-${4 * MB}`).catch((e: unknown) => e);

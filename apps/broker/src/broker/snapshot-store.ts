@@ -150,6 +150,11 @@ export interface S3StoreOptions {
   maxBytes?: number;
   fetch?: typeof fetch;
   now?: () => number;
+  /**
+   * How long a streamed GET (open) may go without a byte before it is given up (default 60 s): it has no limit on
+   * its whole length, which follows the pace of the environment reading it (review 6a r3 S2).
+   */
+  idleTimeoutMs?: number;
 }
 
 export function s3Store(options: S3StoreOptions): SnapshotStore {
@@ -176,7 +181,7 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
       throw unreachable(method, error);
     }
   };
-  const send = async (method: string, key: string, body?: Buffer, timeoutMs = 120_000, maxBytes?: number) => {
+  const send = async (method: string, key: string, body?: Buffer, timeoutMs = 120_000, maxBytes?: number, signal?: AbortSignal) => {
     const url = urlFor(key);
     const headers = signRequest({
       method,
@@ -189,7 +194,7 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     });
     let response: Response;
     try {
-      response = await fetchImpl(url, { method, headers, ...(body ? { body: new Uint8Array(body) } : {}), ...(maxBytes ? { maxBytes } : {}), signal: AbortSignal.timeout(timeoutMs) });
+      response = await fetchImpl(url, { method, headers, ...(body ? { body: new Uint8Array(body) } : {}), ...(maxBytes ? { maxBytes } : {}), signal: signal ?? AbortSignal.timeout(timeoutMs) });
     } catch (error) {
       throw unreachable(method, error);
     }
@@ -214,18 +219,41 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
       return read("GET", response);
     },
     async open(key) {
-      // Cut at maxBytes as it streams (checkedFetch), and read only as fast as the restore sends it on.
-      const response = await send("GET", key, undefined, undefined, options.maxBytes);
+      // Cut at maxBytes as it streams (checkedFetch), and read only as fast as the restore sends it on: no limit on
+      // the whole, which a slow environment may take minutes over, but one on a pause with no byte at all.
+      const idleMs = options.idleTimeoutMs ?? 60_000;
+      const controller = new AbortController();
+      let stalled = false;
+      let idle = setTimeout(() => controller.abort(), idleMs);
+      const response = await send("GET", key, undefined, undefined, options.maxBytes, controller.signal).catch((error: unknown) => {
+        clearTimeout(idle);
+        throw error;
+      });
+      if (response.status === 404 || !response.ok || !response.body) clearTimeout(idle);
       if (response.status === 404) return (await read("GET", response), undefined);
       if (!response.ok) throw await fail("GET", response);
       const declared = Number(response.headers.get("content-length") ?? Number.NaN);
       if (!response.body) return { body: Readable.from([]), size: 0 };
       const source = Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
       const body = new PassThrough();
+      const rearm = () => {
+        clearTimeout(idle);
+        idle = setTimeout(() => {
+          stalled = true;
+          controller.abort();
+          source.destroy();
+        }, idleMs);
+      };
+      rearm();
       // A failure partway is said in the broker's words, like get()'s: never the endpoint's.
       source.once("error", (error) => body.destroy(unreachable("GET", error)));
-      body.once("close", () => source.destroy());
+      source.once("close", () => {
+        clearTimeout(idle);
+        if (stalled) body.destroy(new HangarError("backend_unavailable", "the snapshot store could not be reached (GET): no answer in time"));
+      });
+      body.once("close", () => (clearTimeout(idle), source.destroy()));
       source.pipe(body);
+      source.on("data", rearm);
       return { body, ...(Number.isInteger(declared) && declared >= 0 ? { size: declared } : {}) };
     },
     async delete(key) {
