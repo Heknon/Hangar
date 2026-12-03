@@ -21,6 +21,9 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | `packages/bundle` | What runs inside an environment: init (`hangar environment boot`), bootstrap, the materializer, the control runtime (`hangar environment control`), `hangar package` and `hangar zone`, runtime manifests, and the bundle build (which compiles the slim CLI into the bundle's one program). |
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
 | `apps/broker` | The Hangar API, accounts, template catalog, user-defined providers, policy, audit log, idle reaper, the gateway, and serving the web console. |
+| `packages/sdk` | `@hangar/sdk`, the TypeScript SDK: generated types and operations, a hand-written layer, and webhook verification. See [The API document and the SDKs](#the-api-document-and-the-sdks). |
+| `sdks/python`, `sdks/terraform` | The Python SDK (`hangar-sdk`, standard library only) and the `hangar/hangar` Terraform provider (Go). |
+| `examples/webhooks` | Webhook receivers in TypeScript, Python and Go that check the signature, run by its test against a broker. |
 | `apps/cli` | The one `hangar` binary: the command tree and its registry, `server start` (broker and gateway), `gateway start`, `provider serve <kind>`, `airgap`, and its builds (one executable per platform, and the slim one the bundle ships). See [The CLI](#the-cli). |
 
 Everything runs on Bun (see [Runtime](#runtime-bun)).
@@ -1515,6 +1518,87 @@ A bare template name means the caller's own template, then a shared one of that 
 means the caller's own or a public one. User templates reach the resolver as `author/name`, so they
 never collide with names the operator keys warm pools on. Environments store the resolved spec, so
 editing, unpublishing or deleting a template never changes existing environments.
+
+## The API document and the SDKs
+
+`apps/broker/src/openapi` turns the broker's route table into an OpenAPI 3.1 document. `API_ROUTES`
+(http.ts) is the list of every route the broker answers; `ROUTE_DOCS` (openapi/routes.ts) gives each one
+its operation id, summary, tag, and the Zod schemas of its body, query and answer (or what it streams:
+NDJSON, SSE, gzip, a redirect, a WebSocket). Nothing about paths is written twice: a route added to
+`API_ROUTES` appears in the document at once, as `x-hangar-undocumented` with a derived id until it is
+described, and the test names it. Path parameters are named after the word before them
+(`/v1/orgs/{org}/members/{member}`). Each operation's security comes from `routeAuth`, the function that
+classifies routes for the authorization check, so the document says what the broker enforces: a bearer
+token with the scope `scopes.ts` requires (also as `x-hangar-scope`), a console session (cookie, plus the
+CSRF header on unsafe methods), the gateway or cron secret, an environment credential, or nothing. The
+authz test checks the two agree.
+
+Schemas are emitted with `z.toJSONSchema` (draft 2020-12). A schema that reads differently as input and
+output (defaults, transforms) is emitted twice, `X` for answers and `XInput` for requests. Answers are
+open (no `additionalProperties: false`), so a client generated today keeps working when the broker adds a
+field; requests stay closed, as the broker parses them. Every operation has the shared `ErrorResponse`
+as its default answer.
+
+`openapi/codegen.ts` reads only the document (not the Zod schemas) and writes the TypeScript types and
+operation table (`packages/sdk/src/generated.ts`), Python `TypedDict`s and operations
+(`sdks/python/hangar_sdk/_generated.py`), and Go structs and `Op` constants for the components the
+Terraform provider uses (`sdks/terraform/internal/client/generated.go`, gofmt-clean). `bun run generate`
+writes all four files; a test fails when any committed file differs from what it would write, so
+`bun run check` catches drift. The broker serves the document at `GET /v1/openapi.json`, without
+credentials (it describes routes, not data), built once per process.
+
+The SDKs are a thin layer over that: a client with a base URL and a token, a generic call by operation
+id, and named methods for what people do most (create and wait, run and stream, pause and resume, fork,
+snapshot, share, preview). Errors carry the broker's code, `retryable`, the field path and the request id.
+Neither SDK depends on anything outside its language's standard library and `fetch`. Both have
+`verifyWebhook`, the same check as the examples.
+
+## Webhooks
+
+A webhook belongs to a user, or to an org (`owner` is `org:<slug>`; its admins and owners manage it). It
+has a URL, a set of event types, an optional description, `enabled`, and a secret stored in the database
+and shown only by create and rotate. Others read it as not found.
+
+Events are written where the change is recorded: `Broker.#event` for environments (ready, resumed,
+paused with its level, archived, failed, deleted with why, snapshot, forked) and zones (requested,
+approved, released). `Webhooks.emit` writes one delivery row per enabled webhook of the owner that asked
+for that type, all with the same event id and payload, and starts a delivery pass. It never throws: a
+failed write is logged and the change it reports stands. The `webhooks` background job runs a pass too,
+so a delivery survives a broker restart, and with several brokers `takeDueDeliveries` gives each due
+delivery to one of them (one update takes it and moves its next attempt past a hold time). In a pass, a webhook's deliveries go one at a time in
+order, and different webhooks go side by side.
+
+Each attempt POSTs the payload (`{ id, type, createdAt, owner, org?, data }`) through `checkedRequest`
+(outbound.ts): the URL's host is resolved, every address checked against the public ranges (or
+`webhooks.allowPrivate`), and the connection made to the address that was checked, so a DNS answer
+cannot change between the check and the dial. Redirects are not followed, the answer is read up to 16 KiB,
+and the attempt times out after `webhooks.timeoutSeconds`. A 2xx is delivered; anything else is retried
+after 30 s, doubling to 6 h, for 14 attempts, then failed. A test delivery is tried once. The outcome
+(status, `refused`, `no-answer`, `timeout` or `status`, and how long it took) is stored on the row and
+shown in the delivery log, which keeps 30 days. Redeliver sends a failed or waiting delivery again now.
+
+Telemetry gets the outcome and counts, never the URL (personal data: the scrubber is told its host, path
+and query), the payload or the secret (registered as a secret when it is made and before each
+attempt). The leak test covers a webhook URL with personal data in its path and query, a failed
+database write, a URL that is refused (the cloud metadata address), and an environment's name carried in
+a payload.
+
+## The Terraform provider
+
+`sdks/terraform` is the `hangar/hangar` provider, on terraform-plugin-framework. Its client is the
+generated Go types and `Op` constants plus `client.Do(ctx, op, params, body, out)`, which fills the path
+parameters (escaped) and maps a refusal to `*client.Error` with the broker's code. Each resource reads
+itself back on refresh, and a 404 removes it from the state, so a change or deletion made elsewhere
+shows in the plan. What cannot change in place (a token, a gateway, an org's slug, a template's name)
+is replaced. Secrets the broker shows once are kept in the state from create and are null after an
+import; credentials given to `hangar_provider` are never read back.
+
+The acceptance tests (`internal/provider/provider_test.go`, terraform-plugin-testing) take each resource
+through create, import (with the state compared), a change made through the API that the next plan must
+show, an apply that puts it right, a deletion made through the API that the next plan must make again,
+and an update in place where there is one. `sdks/terraform/acceptance.test.ts` starts the broker they run
+against (memory provider, a fake Kubernetes API for `hangar_provider` and its probe, a local webhook
+receiver) when `HANGAR_TF_ACC=1` and a Terraform binary are given.
 
 ## Observability
 
