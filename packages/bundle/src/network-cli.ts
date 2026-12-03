@@ -49,6 +49,16 @@ function hosts(argv: string[], io: Io): number {
   return 0;
 }
 
+/** When a JWT expires (ms since the epoch), from its `exp`; 0 when it does not say. */
+function expiresAt(jwt: string): number {
+  try {
+    const exp = (JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")) as { exp?: unknown }).exp;
+    return typeof exp === "number" ? exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
 const BY_STATUS = { 400: "invalid_spec", 401: "unauthorized", 403: "forbidden", 404: "not_found", 429: "quota_exceeded" } as const;
 
 async function token(argv: string[], io: Io): Promise<number> {
@@ -62,7 +72,8 @@ async function token(argv: string[], io: Io): Promise<number> {
     const file = env.HANGAR_IDENTITY_TOKEN_FILE ?? join(bundlePaths(env).identity, "token");
     try {
       const kept = readFileSync(file, "utf8").trim();
-      if (kept) {
+      // Only while it has a minute left: a runtime that stopped refreshing it leaves an expired one behind.
+      if (kept && expiresAt(kept) > Date.now() + 60_000) {
         io.out(`${kept}\n`);
         return 0;
       }

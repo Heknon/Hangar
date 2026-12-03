@@ -177,7 +177,7 @@ async function networkStatus(argv: string[], ctx: Ctx): Promise<number> {
 
 const moveUsage = `usage: hangar move [<env>] --provider <name> [--region <region>] [options]
 
-Move an environment to another provider (or region): it keeps its envId,
+Move an environment to another provider: it keeps its envId,
 name, shares, exposed ports, networks and identity subject. Hangar takes a
 light snapshot (the repository's files, uncommitted work included, and agent
 history), starts the environment from it on the target, and deletes it from
@@ -189,7 +189,6 @@ declared state paths are not carried; --dry-run says what will be.
   --region <region>     a region there
   --dry-run             say what would happen, without moving
   -y, --yes             do not ask (needed without a terminal)
-  --no-wait             return once the move has been asked for
   --timeout <seconds>   how long to wait until it is ready (default 900)
   --json                print the result as JSON
 `;
@@ -197,7 +196,7 @@ declared state paths are not carried; --dry-run says what will be.
 async function moveCommand(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(
     argv,
-    { provider: { type: "string" }, region: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean", short: "y" }, "no-wait": { type: "boolean" }, timeout: { type: "string" }, json: { type: "boolean" } },
+    { provider: { type: "string" }, region: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean", short: "y" }, timeout: { type: "string" }, json: { type: "boolean" } },
     moveUsage,
   );
   const [given] = positionals(rest, ["env"], moveUsage, 1);
@@ -217,7 +216,7 @@ async function moveCommand(argv: string[], ctx: Ctx): Promise<number> {
   await confirmByName(ctx, plan.name, values.yes, moveUsage, `hangar move ${ref} --provider ${values.provider}`);
   const moved = await api.client.json(MoveResult, "POST", path, { body });
   let env = await api.get(moved.envId);
-  if (!values["no-wait"]) env = await waitFor(ctx, api, moved.envId, ["ready"], `moving ${moved.name} to ${moved.to}`, timeoutMs);
+  if (env.state !== "ready") env = await waitFor(ctx, api, moved.envId, ["ready"], `moving ${moved.name} to ${moved.to}`, timeoutMs);
   if (values.json) {
     ctx.out(json({ ...moved, environment: env }));
     return 0;

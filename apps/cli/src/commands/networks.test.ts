@@ -78,6 +78,11 @@ describe("hangar move", () => {
   it("says what a move carries, then moves keeping the envId", async () => {
     const before = await t.as(TOKENS.alice)<Environment>("GET", "/v1/environments/api");
     expect((await cli(["move", "api"], alice())).code).toBe(2);
+    // It waits for the move; there is no --no-wait, and the help says what a move does, no more.
+    const help = await cli(["move", "--help"], alice());
+    expect(help.out + help.err).toContain("Move an environment to another provider: it keeps its envId");
+    expect(help.out + help.err).not.toMatch(/or region|no-wait/);
+    expect((await cli(["move", "api", "--provider", "far", "--no-wait", "--yes"], alice())).code).toBe(2);
     const dry = await cli(["move", "api", "--provider", "far", "--dry-run"], alice());
     expect(dry.err).toBe("");
     expect(dry.code).toBe(0);
@@ -121,13 +126,24 @@ describe("inside an environment", () => {
 
   it("identity token prints the kept token, or one for another audience from the broker", async () => {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "token"), "kept.jwt.token\n");
-    expect(await cli(["identity", "token"], inside())).toMatchObject({ code: 0, out: "kept.jwt.token\n" });
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const jwt = (exp: number) => `${b64({ alg: "RS256" })}.${b64({ sub: "env:alice/db/env-x", aud: "hangar", exp: Math.floor(exp / 1000) })}.sig`;
+    const fresh = jwt(Date.now() + 10 * 60_000);
+    writeFileSync(join(dir, "token"), `${fresh}\n`);
+    expect(await cli(["identity", "token"], inside())).toMatchObject({ code: 0, out: `${fresh}\n` });
+    // A kept token that expired (its runtime stopped refreshing it) is not printed: the broker is asked, and without
+    // a credential it says so.
+    writeFileSync(join(dir, "token"), `${jwt(Date.now() - 60 * 60_000)}\n`);
+    expect((await cli(["identity", "token"], inside())).code).toBe(4);
     expect((await cli(["identity", "token", "--audience", "has space"], inside())).code).toBe(2);
     // For another audience it asks the broker with the environment's own credential.
     expect((await cli(["identity", "token", "--audience", "sts.amazonaws.com"], inside())).code).toBe(4);
     const env = (await t.as(TOKENS.alice)<Environment>("GET", "/v1/environments/db")).body;
     writeFileSync(join(dir, "access.json"), JSON.stringify({ url: t.url, token: credentials.db }));
+    // With one, the expired kept token gives way to a fresh one from the broker.
+    const renewed = (await cli(["identity", "token"], inside())).out.trim();
+    expect(JSON.parse(Buffer.from(renewed.split(".")[1]!, "base64url").toString())).toMatchObject({ aud: "hangar", sub: `env:alice/db/${env.envId}` });
+    expect(JSON.parse(Buffer.from(renewed.split(".")[1]!, "base64url").toString()).exp * 1000).toBeGreaterThan(Date.now());
     const minted = await cli(["identity", "token", "--audience", "sts.amazonaws.com", "--json"], inside());
     expect(minted.code).toBe(0);
     const { token, audience, expiresAt } = JSON.parse(minted.out) as { token: string; audience: string; expiresAt: string };
