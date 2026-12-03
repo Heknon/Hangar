@@ -105,7 +105,7 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
     );
   }
   const broker = await createBroker({ ...brokerOptions, logger, config });
-  if (parent) logger.warn("On plain http, the preview hosts share a parent domain with the console, allowed by allowSharedHost: an environment's page could set cookies the console takes as its own", { domain: parent });
+  if (parent) logger.warn("On plain http, the preview hosts share a parent domain with the console, allowed by allowSharedHost: an environment's page could set cookies the console takes as its own", { host: parent });
   if (shared) logger.warn("The gateway shares a host name with the console (publicUrl), allowed by allowSharedHost: an environment's app could be sent the console's session cookie", { host: shared });
   const uiDir = config.ui.dir ?? defaultUiDir();
   const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir) : undefined };
