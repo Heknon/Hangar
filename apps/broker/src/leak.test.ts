@@ -413,9 +413,11 @@ async function phaseFour(): Promise<void> {
   await call("invite-elsewhere", "POST", "/v1/auth/invites", { user: oidcUser, name: displayName, email }, root);
   remember("inviteReset", new URL(String((await call("invite-reset", "POST", "/v1/auth/invites", { user: oidcUser, reset: true }, root)).url ?? "https://x/#")).hash.slice(1));
   await call("login-huge", "POST", "/v1/auth/login", { username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((2 * 1024 * 1024) / LEAK_SECRETS.secretValue.length)) }, anon);
+  // The same with no content-length (round 4): refused partway through the body, and logged after the connection is gone.
+  await call("login-huge-chunked", "POST", "/v1/auth/login", { username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((2 * 1024 * 1024) / LEAK_SECRETS.secretValue.length)) }, { ...anon, "transfer-encoding": "chunked" });
   await call("session-long-password", "POST", "/v1/auth/session", { provider: "password", username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((64 * 1024) / LEAK_SECRETS.secretValue.length)) }, anon);
   await call("forge-two-flows", "GET", `/v1/oauth/callback?state=${LEAK_SECRETS.session}&code=${encodeURIComponent(email)}`, undefined, { authorization: "", cookie: `__Host-hangar_oauth=${LEAK_SECRETS.secretValue}; __Host-hangar_oauth=${LEAK_SECRETS.session}` });
-  for (const [name, status] of [["invite-elsewhere", "409"], ["invite-reset", "201"], ["login-huge", "413"], ["session-long-password", "400"], ["forge-two-flows", "302"]] as const) {
+  for (const [name, status] of [["invite-elsewhere", "409"], ["invite-reset", "201"], ["login-huge", "413"], ["login-huge-chunked", "413"], ["session-long-password", "400"], ["forge-two-flows", "302"]] as const) {
     if (!responses[name]?.startsWith(`${status} `)) throw new Error(`${name} answered ${responses[name]?.slice(0, 600)}`);
   }
   remember("inviteSession", cookieOf("invite-accept", "__Host-hangar_session"));
