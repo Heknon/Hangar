@@ -639,6 +639,11 @@ describe("leak test: secrets and personal data", () => {
     // Phase 3: the probe's own words are shown, the snapshot's name reached a database error, the fork fell back to light.
     expect(responses["probe-check"]).toMatch(/^200 .*no rate card for/);
     expect(responses["snapshot-disk-db-error"]).toMatch(/^500/);
+    // The save's name really reaches a log line, in the database's error, and is scrubbed there. Two layers keep it
+    // out, each enough alone: the HTTP layer registers every body's `name`, and saveSnapshot registers it again.
+    // Removing both leaks it ("broker logs": ["snapshotName"]); removing either one does not.
+    expect(responses["snapshot-disk-db-error"]).toContain(NAMES.snapshotName);
+    expect(brokerLogger.lines.find((line) => line.includes('"msg":"Request failed"') && line.includes("/ disk / mem-snap-"))).toMatch(/could not store snap-\w+ \/ env-\w+ \/ \[name\] \/ .* \/ \[name\] \/ disk/);
     expect(responses["fork-dry-run"]).toMatch(/^200 .*"method":"volume-clone"/);
     expect(responses["fork-falls-back"]).toMatch(/^202 .*"method":"light".*"skipped":\[\{"method":"volume-clone","reason":"RBAC: cannot copy the disk/);
     expect(responses["fork-taken"]).toMatch(/^409/);
