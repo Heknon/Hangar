@@ -979,7 +979,10 @@ the ID token's email is verified and belongs to exactly one user.
 - *Password* (local accounts): argon2id hashes (`Bun.password`), set through one-time invite links that
   an admin makes (`POST /v1/auth/invites`, `hgi_` tokens stored as SHA-256, 72 hours by default) since self-signup
   waits for SMTP. Accepting an invite or changing a password (`PUT /v1/me/password`) ends the account's
-  other sessions.
+  other sessions. A pending invite's id is taken: a new identity (or an org) never gets it while the invite
+  can still be used. An invite remembers whether its account existed when it was made (migration 33): one
+  made for a new account is refused at accept once the id has come to hold identities at another provider,
+  so the link never hands over that account; one made for an existing account is the admin's reset of it.
 - *LDAP* binds as the service account, searches for exactly one entry with the username escaped as an
   RFC 4515 filter value, binds as that entry,
   then checks groups.

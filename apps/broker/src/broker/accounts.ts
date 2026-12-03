@@ -279,7 +279,7 @@ export class Accounts {
    * static token's user, or an `auth.admins` id. An org cannot take it, and a new identity is given another.
    */
   async reserved(id: string): Promise<boolean> {
-    return this.#staticUsers.has(id) || this.#adminIds.has(id) || !!(await this.#store.getUser(id)) || !!(await this.#store.orgBySlug(id));
+    return this.#staticUsers.has(id) || this.#adminIds.has(id) || !!(await this.#store.getUser(id)) || !!(await this.#store.orgBySlug(id)) || (await this.#store.invitePending(id, this.#iso()));
   }
 
   /**
@@ -300,6 +300,8 @@ export class Accounts {
   /** Whether `candidate` cannot be a new user's id for `identity`. */
   async #taken(candidate: string, identity: VerifiedIdentity): Promise<boolean> {
     if (this.#staticUsers.has(candidate) || (await this.#store.getUser(candidate)) || (await this.#store.orgBySlug(candidate))) return true;
+    // An invite's id is spoken for until it is used or expires: whoever accepts it becomes that user.
+    if (await this.#store.invitePending(candidate, this.#iso())) return true;
     return identity.source === "oidc" && this.#adminIds.has(candidate);
   }
 
@@ -554,7 +556,8 @@ export class Accounts {
       if (this.#staticUsers.has(request.user) || (await this.#store.orgBySlug(request.user))) throw new HangarError("conflict", `${request.user} is taken; choose another id`, { path: "user" });
       const token = newSecret("hgi_");
       const expiresAt = this.#iso(request.expiresInHours * 3_600_000);
-      await this.#store.insertInvite(sha256Hex(token), { userId: request.user, name: request.name, email: request.email, admin: request.admin, createdBy: user.id, expiresAt, keepTokens: request.keepTokens });
+      const reset = !!(await this.#store.getUser(request.user));
+      await this.#store.insertInvite(sha256Hex(token), { userId: request.user, name: request.name, email: request.email, admin: request.admin, createdBy: user.id, expiresAt, keepTokens: request.keepTokens, reset });
       return { user: request.user, url: `${this.#config.publicUrl.replace(/\/$/, "")}/invite#${token}`, expiresAt };
     });
   }
@@ -572,6 +575,11 @@ export class Accounts {
       checkNewPassword(peeked.userId, request.password);
       // An org may have taken the id since the invite was made.
       if (await this.#store.orgBySlug(peeked.userId)) throw new HangarError("conflict", `${peeked.userId} has since been taken; ask for an invite with another id`);
+      // An invite for a new account never hands over one that someone signs in to elsewhere (an identity provider,
+      // the directory) and that came to hold the id since; an admin's invite made for that account is a reset of it.
+      if (!peeked.reset && (await this.#store.identityProvidersOf(peeked.userId)).some((id) => id !== provider.id)) {
+        throw new HangarError("conflict", `${peeked.userId} has since become an account that signs in elsewhere; ask an admin for a new invite (made now, it resets that account's password) or for one with another id`);
+      }
       const invite = await this.#store.takeInvite(sha256Hex(request.token), this.#iso());
       if (!invite) throw unknown();
       const existing = await this.#store.getUser(invite.userId);

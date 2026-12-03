@@ -231,6 +231,8 @@ export interface InviteRow {
   expiresAt: string;
   /** A reset of an existing account keeps its API tokens. */
   keepTokens?: boolean;
+  /** Made for an account that existed then: a reset of it. */
+  reset?: boolean;
 }
 
 export interface OidcFlowRow {
@@ -1181,22 +1183,32 @@ export class Store {
   }
 
   async insertInvite(tokenHash: string, invite: InviteRow): Promise<void> {
-    await this.db.query("insert into invites (token_hash, user_id, name, email, admin, created_by, expires_at, keep_tokens) values ($1, $2, $3, $4, $5, $6, $7, $8)", [
-      tokenHash, invite.userId, invite.name ?? null, invite.email ?? null, invite.admin, invite.createdBy, invite.expiresAt, invite.keepTokens ?? false,
+    await this.db.query("insert into invites (token_hash, user_id, name, email, admin, created_by, expires_at, keep_tokens, reset) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [
+      tokenHash, invite.userId, invite.name ?? null, invite.email ?? null, invite.admin, invite.createdBy, invite.expiresAt, invite.keepTokens ?? false, invite.reset ?? false,
     ]);
+  }
+
+  /** Whether an invite for `userId` is still valid: its id is spoken for until it is used or expires. */
+  async invitePending(userId: string, now: string): Promise<boolean> {
+    return !!(await this.#one("select 1 from invites where user_id = $1 and expires_at > $2 limit 1", [userId, now]));
+  }
+
+  /** The sign-in providers a user has identities at. */
+  async identityProvidersOf(userId: string): Promise<string[]> {
+    return (await this.db.query<{ provider_id: string }>("select distinct provider_id from identities where user_id = $1 order by provider_id", [userId])).rows.map((row) => row.provider_id);
   }
 
   /** The invite, if it is still valid, without using it. */
   async peekInvite(tokenHash: string, now: string): Promise<InviteRow | undefined> {
     const raw = await this.#one("select * from invites where token_hash = $1 and expires_at > $2", [tokenHash, now]);
-    return raw && { userId: String(raw.user_id), name: str(raw.name), email: str(raw.email), admin: raw.admin === true, createdBy: String(raw.created_by), expiresAt: iso(raw.expires_at) };
+    return raw && { userId: String(raw.user_id), name: str(raw.name), email: str(raw.email), admin: raw.admin === true, createdBy: String(raw.created_by), expiresAt: iso(raw.expires_at), reset: raw.reset === true };
   }
 
   /** The invite, deleted in the same statement: one use. */
   async takeInvite(tokenHash: string, now: string): Promise<InviteRow | undefined> {
     const raw = await this.#one("delete from invites where token_hash = $1 returning *", [tokenHash]);
     if (!raw || iso(raw.expires_at) <= now) return undefined;
-    return { userId: String(raw.user_id), name: str(raw.name), email: str(raw.email), admin: raw.admin === true, createdBy: String(raw.created_by), expiresAt: iso(raw.expires_at), keepTokens: raw.keep_tokens === true };
+    return { userId: String(raw.user_id), name: str(raw.name), email: str(raw.email), admin: raw.admin === true, createdBy: String(raw.created_by), expiresAt: iso(raw.expires_at), keepTokens: raw.keep_tokens === true, reset: raw.reset === true };
   }
 
   async insertOidcFlow(stateHash: string, flow: OidcFlowRow): Promise<void> {

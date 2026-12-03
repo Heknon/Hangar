@@ -466,6 +466,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `create table revocations (id bigserial primary key, env_id text not null, user_id text not null, scope text not null, at timestamptz not null default now())`,
     `create index revocations_at on revocations (at)`,
   ],
+  // 33: whether an invite was made for an account that already existed (a reset of it, by an admin's choice), so
+  // one made for a new account never hands over one that an identity has come to hold since.
+  [`alter table invites add column reset boolean not null default false`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

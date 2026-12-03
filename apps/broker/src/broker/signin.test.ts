@@ -229,6 +229,32 @@ describe("identities", () => {
     ]);
   });
 
+  it("never gives a new identity the id of a pending invite, nor an invite someone else's account (round 2, R6)", async () => {
+    const t = await setup({ password: true });
+    const root = t.as(TOKENS.root);
+    const accept = (invite: Invite) => t.as(undefined)<{ error?: { code: string; message: string } }>("POST", "/v1/auth/invites:accept", { token: new URL(invite.url).hash.slice(1), password: "correct horse battery" });
+    // Invited as ada, not yet accepted: the IdP's ada is someone else, and gets another id.
+    const forAda = (await root<Invite>("POST", "/v1/auth/invites", { user: "ada", name: "Ada Local" })).body;
+    const first = await browserSignIn(t);
+    expect(((await (await withCookie(t, first.session!.value)("GET", "/v1/me")).json()) as Me).id).toBe("ada-2");
+    expect((await accept(forAda)).status).toBe(200);
+    expect((await t.broker.store.db.query("select user_id from identities where provider_id = 'idp'")).rows).toEqual([{ user_id: "ada-2" }]);
+
+    // An invite for a new account, whose id an identity of another provider has since come to hold (made before
+    // this fix, say): accepting it would hand that person's account to whoever holds the link.
+    const forGrace = (await root<Invite>("POST", "/v1/auth/invites", { user: "grace" })).body;
+    await t.broker.store.upsertUser({ id: "grace", name: "Grace", email: undefined, admin: false, source: "oidc" }, false);
+    await t.broker.store.insertIdentity("idp", "g-2002", "grace");
+    const refused = await accept(forGrace);
+    expect([refused.status, refused.body.error?.code]).toEqual([409, "conflict"]);
+    expect(refused.body.error?.message).toContain("grace");
+    expect(await t.broker.store.passwordHash("grace")).toBeUndefined();
+    // An admin's invite for that account as it is now is a reset of it, by their choice: that is accepted.
+    const reset = (await root<Invite>("POST", "/v1/auth/invites", { user: "grace" })).body;
+    expect((await accept(reset)).status).toBe(200);
+    expect(await t.broker.store.passwordHash("grace")).toBeDefined();
+  });
+
   it("links a first sign-in to the user with the same verified email when the provider allows it", async () => {
     const t = await setup({ password: true, oidc: { linkByEmail: true }, person: { sub: "g-7", preferred_username: "lin", email: "Lin@Example.test", email_verified: true } });
     const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "lin", email: "lin@example.test" });
