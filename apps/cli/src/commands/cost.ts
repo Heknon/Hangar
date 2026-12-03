@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { BudgetStatus, CostMonth, CostReport, EnvironmentCostDetail, Me, type CostLine } from "@hangar/protocol";
-import { clientFor } from "../api.ts";
+import { BudgetRequest, BudgetStatus, CostMonth, CostReport, EnvironmentCostDetail, Me, type CostLine } from "@hangar/protocol";
+import { clientFor, environments } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
-import { confirmByName, hourlyLine, money, SOURCE } from "./common.ts";
+import { confirmByName, hourlyLine, money, NOT_PRICED, SOURCE } from "./common.ts";
 
 /** next.md sections 2 and 10: what environments cost (always an estimate), and monthly budgets. */
 
@@ -34,7 +34,9 @@ async function cost(argv: string[], ctx: Ctx): Promise<number> {
   if (ref !== undefined) {
     if (values.month || values.org || values.owner) throw new UsageError("--month, --org and --owner are for the report; an environment's ledger covers its whole life", costUsage);
     const detail = await client.json(EnvironmentCostDetail, "GET", `/v1/environments/${encodeURIComponent(ref)}/cost`);
-    ctx.out(values.json ? json(detail) : renderDetail(ref, detail));
+    // Never priced: that, rather than a table of $0.00.
+    if (!values.json && !detail.estimate && !detail.intervals.length) ctx.out(`${ref} is ${NOT_PRICED}\n`);
+    else ctx.out(values.json ? json(detail) : renderDetail(ref, detail));
     return 0;
   }
   const query = new URLSearchParams();
@@ -42,10 +44,25 @@ async function cost(argv: string[], ctx: Ctx): Promise<number> {
   if (values.org) query.set("org", values.org);
   if (values.owner) query.set("owner", values.owner);
   const report = await client.json(CostReport, "GET", `/v1/costs${query.size ? `?${query}` : ""}`);
-  if (values.json) ctx.out(json(report));
-  else if (!report.byEnvironment.length) ctx.err(`nothing cost anything in ${report.month} for ${report.owner}\n${renderBudget(report)}${next("hangar new <name>")}`);
-  else ctx.out(renderReport(report));
+  if (values.json) {
+    ctx.out(json(report));
+    return 0;
+  }
+  // Your own month: the environments nothing prices are named, not left out as if they cost nothing.
+  const unpriced = values.month || values.org || values.owner ? "" : await unpricedLines(ctx, report.owner);
+  const whose = values.org || values.owner ? ` for ${report.owner}` : "";
+  if (!report.byEnvironment.length) ctx.err(`no priced environments in ${report.month}${whose}\n${unpriced}${renderBudget(report)}${unpriced ? "" : next("hangar new <name>")}`);
+  else ctx.out(renderReport(report) + (unpriced ? `\n${unpriced}` : ""));
   return 0;
+}
+
+/** `not priced: lab (its provider does not price environments)`, for the owner's environments with no cost. */
+async function unpricedLines(ctx: Ctx, owner: string): Promise<string> {
+  const page = await environments(clientFor(ctx))
+    .list({ scope: "own" })
+    .catch(() => undefined);
+  const names = (page?.items ?? []).filter((env) => env.owner === owner && !env.cost && env.state !== "deleted").map((env) => env.name);
+  return names.length ? `not priced: ${names.join(", ")} (its provider does not price environments)\n` : "";
 }
 
 function renderDetail(ref: string, detail: EnvironmentCostDetail): string {
@@ -88,6 +105,8 @@ function renderReport(report: CostReport): string {
       ["accrued", money(report.accrued, c)],
       ["forecast", `${money(report.forecast, c)} by the end of the month at today's rates`],
       ["billed", report.billed ? `${money(report.billed.amount, c)} through ${report.billed.through} (${report.billed.sources.join(", ")})` : undefined],
+      ["billed by", report.billed?.forecast !== undefined ? `${money(report.billed.forecast, c)} by the end of the month at your rates` : undefined],
+      ...(report.otherCurrencies ?? []).map((other): [string, string] => [`in ${other.currency}`, `${money(other.accrued, other.currency)} more, not added in (priced before the currency changed)`]),
     ]) + renderBudget(report),
     "\n",
     table(
@@ -137,9 +156,16 @@ Running environments keep running unless the deployment's policy pauses them.
   <scope>                user (yours), user:<id>, org:<slug>, template:<name>
                          (an org's as its admin; another person's or a
                          template's as an operator admin)
-  --thresholds <n,...>   percentages that warn (default 50,80,100)
+  <amount>               a positive number like 50 (at most 1000000000)
+  --thresholds <n,...>   percentages that warn (default 50,80,100; '' for
+                         none)
   --hard-cap             refuse creates and resumes past 100%
+  --no-hard-cap          warn only
   --json                 print the API's budget
+  --                     ends the options: what follows is never one
+
+Changing a budget keeps what you do not give: raising the amount keeps its
+hard cap and thresholds.
 `;
 
 /** `user`, `user:<id>`, `org:<slug>` or `template:<name>`, as the API's `{kind}/{subject}`. */
@@ -152,18 +178,29 @@ async function budgetScope(ctx: Ctx, scope: string, usage: string): Promise<{ ki
 
 const budgetPath = (scope: { kind: string; subject: string }) => `/v1/budgets/${scope.kind}/${encodeURIComponent(scope.subject)}`;
 
+/** The most a budget can be: the API's limit, checked here so it is a usage error with the number. */
+const MAX_AMOUNT = BudgetRequest.shape.amount.maxValue ?? 1e9;
+
 async function budgetSet(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { thresholds: { type: "string" }, "hard-cap": { type: "boolean" }, json: { type: "boolean" } }, budgetSetUsage);
+  // A negative number reads as an option: say what it is instead of "unknown option -5".
+  const end = argv.indexOf("--");
+  const negative = argv.find((arg, i) => (end === -1 || i < end) && /^-\d/.test(arg));
+  if (negative) throw new UsageError(`${negative} is not an amount: give a positive number like 50`, budgetSetUsage);
+  const { values, positionals: rest } = parse(argv, { thresholds: { type: "string" }, "hard-cap": { type: "boolean" }, "no-hard-cap": { type: "boolean" }, json: { type: "boolean" } }, budgetSetUsage);
   const [scopeText, amountText] = positionals(rest, ["scope", "amount"], budgetSetUsage);
   const amount = Number(amountText!.replace(/^\$/, ""));
   if (!(amount > 0) || !Number.isFinite(amount)) throw new UsageError(`${amountText} is not an amount: give a positive number like 50`, budgetSetUsage);
+  if (amount > MAX_AMOUNT) throw new UsageError(`${amountText} is more than a budget can be (at most ${MAX_AMOUNT})`, budgetSetUsage);
+  if (values["hard-cap"] && values["no-hard-cap"]) throw new UsageError("--hard-cap and --no-hard-cap: give one", budgetSetUsage);
   let thresholds: number[] | undefined;
   if (values.thresholds !== undefined) {
-    thresholds = values.thresholds.split(",").map((each) => Number(each.trim().replace(/%$/, "")));
-    if (!thresholds.length || thresholds.some((n) => !Number.isInteger(n) || n < 1 || n > 1000)) throw new UsageError("--thresholds is a list of whole percentages like 50,80,100", budgetSetUsage);
+    thresholds = values.thresholds.trim() === "" ? [] : values.thresholds.split(",").map((each) => Number(each.trim().replace(/%$/, "")));
+    if (thresholds.length > 10 || thresholds.some((n) => !Number.isInteger(n) || n < 1 || n > 1000)) throw new UsageError("--thresholds is a list of whole percentages like 50,80,100 (at most 10), or '' for none", budgetSetUsage);
   }
+  const hardCap = values["hard-cap"] ? true : values["no-hard-cap"] ? false : undefined;
   const scope = await budgetScope(ctx, scopeText!, budgetSetUsage);
-  const budget = await clientFor(ctx).json(BudgetStatus, "PUT", budgetPath(scope), { body: { amount, ...(thresholds ? { thresholds } : {}), hardCap: values["hard-cap"] ?? false } });
+  // Only what was given: the broker keeps the rest as it was.
+  const budget = await clientFor(ctx).json(BudgetStatus, "PUT", budgetPath(scope), { body: { amount, ...(thresholds ? { thresholds } : {}), ...(hardCap !== undefined ? { hardCap } : {}) } });
   if (values.json) ctx.out(json(budget));
   else {
     const warns = budget.thresholds.length ? `warns at ${budget.thresholds.join(", ")}%` : "no warnings";

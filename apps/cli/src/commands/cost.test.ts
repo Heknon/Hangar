@@ -55,7 +55,7 @@ describe("hangar cost", () => {
 
     // Someone else's month: not found unless an operator admin (whether they have one is not said); bob has nothing yet.
     expect(await cli(["cost", "--owner", "alice"], as(TOKENS.bob))).toMatchObject({ code: 3, err: "error not_found: no cost report for alice\n" });
-    expect((await cli(["cost"], as(TOKENS.bob))).err).toMatch(/^nothing cost anything in \d{4}-\d\d for bob\nnext: hangar new <name>\n$/);
+    expect((await cli(["cost"], as(TOKENS.bob))).err).toMatch(/^no priced environments in \d{4}-\d\d\nnext: hangar new <name>\n$/);
     expect(await cli(["cost", "--month", "2026-13"], as(TOKENS.alice))).toMatchObject({ code: 2, err: expect.stringContaining("--month is a month like 2026-11") });
     expect(await cli(["cost", "priced", "--month", "2026-11"], as(TOKENS.alice))).toMatchObject({ code: 2 });
   });
@@ -84,7 +84,7 @@ describe("hangar budget", () => {
     expect(JSON.parse(capped.out)).toMatchObject({ hardCap: true, capped: true });
     const refused = await cli(["new", "another"], as(TOKENS.alice));
     expect(refused.code).not.toBe(0);
-    expect(refused.err).toContain("your monthly budget of USD 0.01 is used up");
+    expect(refused.err).toContain("your monthly budget of $0.01 is used up");
     expect(refused.err).toContain("hangar budget set user <amount>");
 
     expect(await cli(["budget", "remove", "user"], as(TOKENS.alice))).toMatchObject({ code: 2 });
@@ -97,3 +97,86 @@ describe("hangar budget", () => {
   });
 });
 
+
+/** Review round 1: a broker with a priced provider (local) and one nothing prices (rack). */
+describe("review round 1", () => {
+  let r: Awaited<ReturnType<typeof testBroker>>;
+  const on = (token: string) => ({ env: { HANGAR_URL: r.url, HANGAR_TOKEN: token } });
+  beforeAll(async () => {
+    r = await testBroker({
+      providers: {
+        local: inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } })),
+        rack: inProcessClient(memoryProvider({ readyAfterMs: 0 })),
+      },
+    });
+  });
+  afterAll(() => r.close());
+  const ageAll = () => r.broker.store.db.query("update cost_ledger set started_at = started_at - interval '1 hour', ended_at = ended_at - interval '1 hour'");
+
+  it("shows the rate before anything bills: spec per provider, new before it creates, resume after (S8)", async () => {
+    const spec = await cli(["spec", "--template", "default"], on(TOKENS.alice));
+    expect(spec.out).toMatch(/\nPROVIDER\s+RUNS IT\s+ESTIMATE\s+WHY NOT\n/);
+    expect(spec.out).toMatch(/\nlocal\s+yes\s+\$0\.\d{4}\/hr\s/);
+    expect(spec.out).toMatch(/\nrack\s+yes\s+not priced\s/);
+    expect(spec.out).toContain("estimates: sample prices as of 2026-11-01");
+    expect((await cli(["new", "--help"], on(TOKENS.alice))).out).toContain("hangar spec");
+    const made = await cli(["new", "early", "--provider", "local"], on(TOKENS.alice));
+    expect(made.code).toBe(0);
+    // Before the create, on stderr, ahead of the progress lines.
+    expect(made.err).toMatch(/^estimate: \$0\.\d{4}\/hr on local \(sample prices as of 2026-11-01\)\n/);
+    await ageAll();
+    expect((await cli(["pause", "early"], on(TOKENS.alice))).code).toBe(0);
+    await ageAll();
+    const resumed = await cli(["resume", "early"], on(TOKENS.alice));
+    expect(resumed.out).toMatch(/^early is running again, same files\ncost: \$0\.\d{4}\/hr \(estimate, sample prices as of 2026-11-01\) · so far \$0\.\d\d\n/);
+    const unpriced = await cli(["new", "bare", "--provider", "rack"], on(TOKENS.alice));
+    expect(unpriced.code).toBe(0);
+    expect(unpriced.err).not.toContain("estimate:");
+  });
+
+  it("prints so far after a pause, as next.md section 2 says (S10)", async () => {
+    expect((await cli(["new", "spender", "--provider", "local"], on(TOKENS.root))).code).toBe(0);
+    await ageAll();
+    const paused = await cli(["pause", "spender"], on(TOKENS.root));
+    expect(paused.out).toMatch(/^spender paused \(.+\) · .+ · \$0\.\d{4}\/hr\nso far \$0\.\d\d \(estimate\)\n/);
+  });
+
+  it("says an unpriced environment is not priced, rather than $0.00 (S9)", async () => {
+    await cli(["new", "unp", "--provider", "rack"], on(TOKENS.bob));
+    const detail = await cli(["cost", "unp"], on(TOKENS.bob));
+    expect(detail).toMatchObject({ code: 0, out: "unp is not priced (its provider does not price environments)\n" });
+    expect((await cli(["status", "unp"], on(TOKENS.bob))).out).toMatch(/\ncost\s+not priced \(its provider does not price environments\)\n/);
+    // Bob has nothing priced: the month says so, and names what is not priced.
+    const month = await cli(["cost"], on(TOKENS.bob));
+    expect(month.err).toMatch(/^no priced environments in \d{4}-\d\d\nnot priced: unp \(its provider does not price environments\)\n/);
+    await cli(["new", "pri", "--provider", "local"], on(TOKENS.bob));
+    await ageAll();
+    expect((await cli(["cost"], on(TOKENS.bob))).out).toMatch(/\nnot priced: unp \(its provider does not price environments\)\n$/);
+  });
+
+  it("raises a budget without dropping its hard cap, and drops it only when asked (S3)", async () => {
+    await cli(["budget", "set", "user", "5", "--hard-cap", "--thresholds", "90"], on(TOKENS.root));
+    const raised = JSON.parse((await cli(["budget", "set", "user", "6", "--json"], on(TOKENS.root))).out);
+    expect(raised).toMatchObject({ amount: 6, hardCap: true, thresholds: [90] });
+    const dropped = JSON.parse((await cli(["budget", "set", "user", "6", "--no-hard-cap", "--thresholds", "", "--json"], on(TOKENS.root))).out);
+    expect(dropped).toMatchObject({ hardCap: false, thresholds: [] });
+  });
+
+  it("refuses amounts that are not amounts before asking the broker, in words (nits)", async () => {
+    expect(await cli(["budget", "set", "user", "-5"], on(TOKENS.root))).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: -5 is not an amount: give a positive number like 50\n/) });
+    expect(await cli(["budget", "set", "user", "99999999999"], on(TOKENS.root))).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: 99999999999 is more than a budget can be \(at most 1000000000\)\n/) });
+    expect((await cli(["budget", "set", "--help"], on(TOKENS.root))).out).toContain("--no-hard-cap");
+  });
+
+  it("shows no budget for a past month (S7), and amounts in one format with no (at budget)", async () => {
+    // Nothing of hers runs, so the running limit does not refuse it first.
+    for (const name of ["early", "bare"]) expect((await cli(["pause", name], on(TOKENS.alice))).code).toBe(0);
+    await cli(["budget", "set", "user", "0.01", "--hard-cap"], on(TOKENS.alice));
+    expect((await cli(["cost"], on(TOKENS.alice))).out).toMatch(/\nbudget\s+\$0\.01 a month/);
+    const past = await cli(["cost", "--month", "2020-01"], on(TOKENS.alice));
+    expect(past.out + past.err).not.toContain("budget");
+    const refused = await cli(["new", "over", "--provider", "local"], on(TOKENS.alice));
+    expect(refused.err).toContain("your monthly budget of $0.01 is used up");
+    expect(refused.err).not.toContain("(at budget)");
+  });
+});

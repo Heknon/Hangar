@@ -154,11 +154,17 @@ export const madeLine = (env: ApiEnvironment) => [sizeLine(env), placementLine(e
 const SURVIVES = { memory: "memory and disk kept", disk: "disk kept", snapshot: "files kept in a snapshot" } as const;
 const BILLING = { none: "not billed", storage: "billed for storage", compute: "billed as if running" } as const;
 
-/** `$1.23` for US dollars, `EUR 1.23` otherwise. Hourly rates take 4 decimals: a small machine is a few cents an hour. */
+/** `$1.23`, `€1.23`: as the console writes amounts. Hourly rates take 4 decimals: a small machine is a few cents an hour. */
 export function money(amount: number, currency: string, digits = 2): string {
-  const text = amount.toFixed(digits);
-  return currency === "USD" ? `$${text}` : `${currency} ${text}`;
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount);
+  } catch {
+    return `${currency} ${amount.toFixed(digits)}`;
+  }
 }
+
+/** For an environment its provider (and no rate card) prices: said, rather than a made-up $0.00. */
+export const NOT_PRICED = "not priced (its provider does not price environments)";
 
 export const SOURCE: Record<PricingSource, string> = { live: "live prices", bundled: "bundled prices", ratecard: "rate card" };
 
@@ -219,7 +225,7 @@ export function renderEnvironment(env: ApiEnvironment, now = Date.now()): string
       ["owner", env.owner],
       ["provider", env.provider],
       ["size", sizeLine(env)],
-      ["cost", env.cost ? hourlyLine(env.cost) : undefined],
+      ["cost", env.cost ? hourlyLine(env.cost) : env.state === "deleted" ? undefined : NOT_PRICED],
       ["spent", env.cost ? soFarLine(env.cost) : undefined],
       ["runs on", placementLine(env)],
       ["template", env.template],
