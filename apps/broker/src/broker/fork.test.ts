@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import { GatewayFileConfig } from "../config.ts";
-import { Policy, type Environment, type ForkResponse, type ProviderView, type Snapshot, type VerbRequest } from "@hangar/protocol";
+import { HangarError, Policy, type Environment, type ForkResponse, type ProviderView, type Snapshot, type VerbRequest } from "@hangar/protocol";
 import { inProcessClient, type Provider } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { silentLogger } from "@hangar/telemetry";
@@ -37,11 +37,11 @@ afterEach(async () => {
   cleanup = [];
 });
 
-/** What the provider does next, per test: fail a create, report a disk snapshot's size, say it is still being taken, or what its status says. */
-const hooks = { failCreate: false, diskSize: undefined as number | undefined, diskPending: false, diskStatus: undefined as { state: "pending" | "ready" | "failed"; size?: number; reason?: string } | undefined };
+/** What the provider does next, per test: fail a create, a disk restore or a resume, report a disk snapshot's size, say it is still being taken, or what its status says. */
+const hooks = { failCreate: false, failRestore: false, failResume: false, diskSize: undefined as number | undefined, diskPending: false, diskStatus: undefined as { state: "pending" | "ready" | "failed"; size?: number; reason?: string } | undefined };
 
 async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-snapshot")[]; snapshots?: boolean }; named?: { max: number; maxBytes: string }; snapshots?: boolean; keep?: number } = {}) {
-  Object.assign(hooks, { failCreate: false, diskSize: undefined, diskPending: false, diskStatus: undefined });
+  Object.assign(hooks, { failCreate: false, failRestore: false, failResume: false, diskSize: undefined, diskPending: false, diskStatus: undefined });
   const dir = mkdtempSync(join(tmpdir(), "hangar-fork-"));
   const memory = memoryProvider({ readyAfterMs: 0, ...(options.disk ? { disk: options.disk } : {}) });
   const controls = new Map<string, { server: ControlServer; stop: () => void }>();
@@ -87,6 +87,8 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     description: provider.description,
     async call(verb: Parameters<typeof provider.call>[0], request: Parameters<typeof provider.call>[1]) {
       if (verb === "create" && hooks.failCreate) throw new Error("the provider is out of capacity");
+      if (verb === "snapshotRestore" && hooks.failRestore) throw new HangarError("backend_unavailable", "the volume snapshot is not ready");
+      if (verb === "resume" && hooks.failResume) throw new HangarError("backend_unavailable", "no node has room");
       if (verb === "snapshotStatus" && hooks.diskStatus) return hooks.diskStatus as never;
       let out = await provider.call(verb, request);
       if (verb === "snapshotCreate") out = { ...(out as object), ...(hooks.diskSize !== undefined ? { size: hooks.diskSize } : {}), ...(hooks.diskPending ? { state: "pending" } : {}) } as typeof out;
@@ -344,6 +346,29 @@ describe("named snapshots", () => {
     // Retention would take the automatic ones past the newest (keep 1); they wait for their store instead.
     await t.broker.reap();
     expect((await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items).toHaveLength(all);
+  });
+
+  it("disk restore that fails once the environment stopped starts it again, or records it stopped and says how to start it", async () => {
+    const t = await setup({ disk: { methods: ["volume-snapshot"], snapshots: true } });
+    const env = await t.create("app");
+    await t.alice("POST", "/v1/environments/app/snapshots", { name: "d", kind: "disk" });
+    // The provider cannot put the snapshot's disk in place: the disk is as it was, and it runs on it again.
+    hooks.failRestore = true;
+    const failed = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "d" });
+    expect([failed.status, failed.body.error?.message]).toEqual([503, "the volume snapshot is not ready; app is running again on the disk it had"]);
+    // (The refused restore never reaches the recorded provider.)
+    expect(t.verbs().slice(-2)).toEqual(["pause", "resume"]);
+    expect(t.memory.diskOf(env.envId).restored).toBeUndefined();
+    expect((await t.alice<Environment>("GET", "/v1/environments/app")).body.state).toBe("ready");
+    // Nor can it start it again: it is recorded stopped, as it is, and the error says how to start it.
+    hooks.failResume = true;
+    const stopped = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "d" });
+    expect([stopped.status, stopped.body.error?.message]).toEqual([503, "the volume snapshot is not ready; app is stopped on the disk it had: hangar resume app starts it"]);
+    const after = (await t.alice<Environment>("GET", "/v1/environments/app")).body;
+    expect([after.state, after.pause?.level]).toEqual(["paused", "stop"]);
+    Object.assign(hooks, { failRestore: false, failResume: false });
+    expect((await t.alice<Environment>("POST", "/v1/environments/app:resume", {})).status).toBe(202);
+    expect((await t.alice<Environment>("GET", "/v1/environments/app")).body.state).toBe("ready");
   });
 
   it("disk ones are the provider's: taken, restored, forked from and deleted through it", async () => {

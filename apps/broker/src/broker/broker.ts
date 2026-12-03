@@ -1950,11 +1950,14 @@ export class Broker {
       if (snapshot.kind === "disk") {
         if (row.pause?.archived) throw new HangarError("conflict", `${row.name} is archived and has no disk to restore onto; fork from the snapshot instead: hangar fork ${row.name} <new-name> --from ${request.snapshot}`);
         await client.call("pause", { envId: row.envId });
-        await client.call("snapshotRestore", { envId: row.envId, handle: snapshot.handle! });
-        const since = new Date(this.#now()).toISOString();
-        const { state } = await client.call("resume", await this.#startRequest(row));
-        await this.store.awaitReady(row.envId, "resume", since);
-        await this.#markRunning(row.envId, state, since);
+        let restored = false;
+        try {
+          await client.call("snapshotRestore", { envId: row.envId, handle: snapshot.handle! });
+          restored = true;
+          await this.#startAgain(row, client);
+        } catch (error) {
+          throw await this.#afterFailedDiskRestore(row, client, restored, error);
+        }
       } else {
         this.snapshots.mustBeEnabled();
         if (!row.pause?.archived) {
@@ -1973,6 +1976,42 @@ export class Broker {
       const now = (await this.store.getEnv(row.envId))!;
       return this.#toEnvironment(now, { state: now.state }, await this.#pauseLevels(now));
     }));
+  }
+
+  async #startAgain(row: EnvRow, client: ProviderClient): Promise<void> {
+    const since = new Date(this.#now()).toISOString();
+    const { state } = await client.call("resume", await this.#startRequest(row));
+    await this.store.awaitReady(row.envId, "resume", since);
+    await this.#markRunning(row.envId, state, since);
+  }
+
+  /**
+   * A disk restore failed after it stopped the environment. Its disk unchanged, it starts again on it; if that
+   * fails too, or the disk was already replaced, it is recorded as paused, as it is, and the error says how
+   * to start it, rather than it being left stopped while the broker thinks it runs.
+   */
+  async #afterFailedDiskRestore(row: EnvRow, client: ProviderClient, restored: boolean, error: unknown): Promise<HangarError> {
+    const failed = HangarError.wrap(error);
+    const disk = restored ? "the restored disk" : "the disk it had";
+    if (!restored) {
+      const started = await this.#startAgain(row, client).then(
+        () => true,
+        (again: unknown) => (this.logger.warn("An environment whose disk restore failed did not start again", { env_id: row.envId, error: again }), false),
+      );
+      if (started) return new HangarError(failed.code, `${failed.message}; ${row.name} is running again on ${disk}`, { retryable: true });
+    }
+    const status = await client.call("status", { envId: row.envId }).catch(() => undefined);
+    const state = status?.state ?? "paused";
+    const since = new Date(this.#now()).toISOString();
+    if (state === "paused" || state === "pausing") {
+      const own = choosePauseLevel((await this.#pauseLevels(row)).filter((l) => l.level !== "archive"), { policyDefault: this.policy.lifecycle.defaultPauseLevel });
+      if (own) {
+        const { default: _, ...level } = own;
+        await this.#markPaused(row.envId, { ...level, since }, undefined);
+      }
+    }
+    await this.store.setState(row.envId, state);
+    return new HangarError(failed.code, `${failed.message}; ${row.name} is stopped on ${disk}: hangar resume ${row.name} starts it`, { retryable: failed.retryable });
   }
 
   /** The environment comes back under its own envId on a fresh disk that restores `snapshot`, as an archive's resume does. */
