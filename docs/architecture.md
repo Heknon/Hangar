@@ -994,7 +994,9 @@ its user may do). `apps/broker/src/broker/scopes.ts` maps every route template a
 needs; a route missing there needs `admin`, so a new route is closed to narrow tokens until someone
 decides. Connect and `:run` need `envs:run`, so a token without it gets no gateway token and reaches no
 runtime or control channel. Limits (`template`, `provider`,
-`name` such as `ci-*`) bind creates to them and every other call to environments that match. A session,
+`name` such as `ci-*`) bind creates to them and every other call to environments that match. A `template`
+limit is the template's image and commands too: such a token's create may not carry a `spec`, nor a repo
+unless `useRepoConfig` is false (its devcontainer.json would choose them instead). A session,
 static token or OIDC bearer can do whatever its user can. The audit entry for each call records the token
 id that acted.
 

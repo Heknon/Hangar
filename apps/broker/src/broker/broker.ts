@@ -921,11 +921,14 @@ export class Broker {
    * A create by a token with limits: only from its template, on its provider, named with its prefix. What the
    * request leaves out the limits fill in; what it asks for otherwise is refused, saying which limit.
    */
-  #withinLimits<R extends { template?: string | undefined; provider?: string | undefined; name?: string | undefined }>(user: Principal, request: R): R {
+  #withinLimits<R extends { template?: string | undefined; provider?: string | undefined; name?: string | undefined; spec?: unknown; repo?: unknown; useRepoConfig?: boolean | undefined }>(user: Principal, request: R): R {
     const limits = user.limits;
     if (!limits) return request;
     const refuse = (what: string, path: string) => new HangarError("forbidden", `this token may only create environments ${what}`, { path });
     if (limits.template && request.template !== undefined && request.template !== limits.template) throw refuse(`from template ${limits.template}`, "template");
+    // The template decides the image and the commands: a spec, or a repo's own devcontainer.json, would choose them instead.
+    if (limits.template && request.spec !== undefined) throw refuse(`from template ${limits.template}, without a spec of their own`, "spec");
+    if (limits.template && request.repo !== undefined && request.useRepoConfig !== false) throw refuse(`from template ${limits.template}: a repo only with useRepoConfig false, so its devcontainer.json is not used`, "useRepoConfig");
     if (limits.provider && request.provider !== undefined && request.provider !== limits.provider) throw refuse(`on provider ${limits.provider}`, "provider");
     if (limits.name && request.name !== undefined && !request.name.startsWith(limits.name.slice(0, -1))) throw refuse(`named ${limits.name}`, "name");
     return { ...request, ...(limits.template ? { template: limits.template } : {}), ...(limits.provider ? { provider: limits.provider } : {}) };
