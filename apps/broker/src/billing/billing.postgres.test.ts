@@ -71,20 +71,25 @@ describe.skipIf(!dockerOk)("payment webhooks at once, on Postgres", () => {
     const t = await setup({ db: await freshDb("retries") });
     await acme(t);
     const sub = await t.subscribe();
-    t.advance(1000);
-    t.fake.deliver = false;
-    await t.fake.failPayment(sub.id);
-    const [failed, pastDue] = t.fake.events.slice(-2);
-    await Promise.all([t.fake.send(failed!), t.fake.send(pastDue!)]);
-    t.fake.deliver = true;
-    const first = (await t.view()).subscription?.graceUntil;
-    expect(first).toBe(new Date(t.now() + 7 * DAY).toISOString());
     const retry = (id: string) => ({ ...t.fake.events.findLast((e) => e.event_type === "transaction.payment_failed")!.data, id });
-    t.advance(3 * DAY);
-    await t.fake.emit("transaction.payment_failed", retry("txn_01retry1"));
-    expect((await t.view()).subscription?.graceUntil).toBe(first);
-    t.advance(3 * DAY);
-    await t.fake.emit("transaction.payment_failed", retry("txn_01retry2"));
+    // Five failures, each with its past_due at once (the race that lost grace), each retried a day later, then paid.
+    let first: string | undefined;
+    for (let round = 0; round < 5; round++) {
+      t.advance(1000);
+      t.fake.deliver = false;
+      await t.fake.failPayment(sub.id);
+      const [failed, pastDue] = t.fake.events.slice(-2);
+      await Promise.all([t.fake.send(failed!), t.fake.send(pastDue!)]);
+      t.fake.deliver = true;
+      first = (await t.view()).subscription?.graceUntil;
+      expect(first).toBe(new Date(t.now() + 7 * DAY).toISOString());
+      t.advance(DAY);
+      await t.fake.emit("transaction.payment_failed", retry(`txn_01retry${round}`));
+      expect((await t.view()).subscription?.graceUntil, `round ${round}`).toBe(first);
+      if (round < 4) await t.fake.recoverPayment(sub.id);
+    }
+    t.advance(2 * DAY);
+    await t.fake.emit("transaction.payment_failed", retry("txn_01retrylast"));
     expect((await t.view()).subscription?.graceUntil).toBe(first);
     // Once the notice is over too, it is the first failure's grace that has run out.
     t.advance(31 * DAY);
