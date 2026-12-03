@@ -397,6 +397,8 @@ describe("environments", () => {
       "saved before-migration of app: the repository's files and uncommitted work, and agent history, 1.2 MB\nnext: hangar snapshot restore app before-migration, to go back to it\nnext: hangar fork app <new-name> --from before-migration, to try something beside it\n",
     );
     expect(await cli(["snapshot", "save", "app", "Bad_Name"], { env })).toMatchObject({ code: 2, err: expect.stringContaining("Bad_Name is not a snapshot name") });
+    // A disk snapshot of a running environment is crash-consistent, and the help says so.
+    expect((await cli(["snapshot", "save", "--help"], { env })).out).toContain("taken as the disk is, like\npulling the plug");
     const disk = await cli(["snapshot", "save", "app", "whole", "--disk"], { env });
     expect(disk).toMatchObject({ code: 1, err: expect.stringContaining("app cannot take a disk snapshot: its provider does not take disk snapshots") });
     expect((await cli(["snapshot", "list", "app"], { env })).out).toMatch(/^NAME\s+KIND\s+TAKEN\s+SIZE\s+WHY\s+ID\nbefore-migration\s+light\s+0s ago\s+1\.2 MB\s+saved\s+snap-1\nnext: hangar snapshot restore app before-migration\n$/);

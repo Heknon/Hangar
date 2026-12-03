@@ -616,6 +616,11 @@ since nothing binds until a pod uses it. Missing `volumesnapshots` rights are a 
 test: light snapshots and forks need none. A disk restore (the environment paused, its pod gone) makes a new
 claim from the VolumeSnapshot under a new name (`<disk>-r<hex>`), points the inputs Secret's `hangar.dev/disk`
 at it, and only then deletes the old claim: a claim the cluster refuses leaves the old disk in place.
+A disk snapshot of a running environment is crash-consistent: the VolumeSnapshot is taken with the pod
+running, with no `sync` or filesystem freeze first, so it holds what was on the disk, as after a power cut,
+and not what programs still had in memory. Writes a program finished (fsync, a closed file the kernel has
+flushed) are there; a database recovers as it would after a crash. A snapshot of a paused environment (no
+pod) is clean. `hangar snapshot save --disk` says so.
 
 ## The environment contract
 

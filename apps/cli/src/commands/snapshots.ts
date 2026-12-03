@@ -54,6 +54,9 @@ Save a named snapshot of an environment, kept until you delete it. A light
 snapshot (the default) keeps the repository's files, uncommitted work
 included, and agent history; it works on every provider. --disk keeps the
 whole disk, where the provider can (hangar provider list says which can).
+A disk snapshot of a running environment is taken as the disk is, like
+pulling the plug: what programs had not written yet is not in it. Pause
+the environment first for a clean one.
 
   --disk   a snapshot of the whole disk
   --json   print the snapshot as JSON

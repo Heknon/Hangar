@@ -439,6 +439,8 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
     probe: ({ scope }) => probeDisks(disks, scope),
 
+    // Crash-consistent when the environment runs: the claim is snapshotted with the pod up, with no sync or
+    // filesystem freeze first (docs/architecture.md, Kubernetes disks).
     async snapshotCreate({ envId, snapshotId }) {
       const env = await mustFind(envId);
       const disk = ownDisk(env);
