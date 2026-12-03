@@ -372,7 +372,8 @@ export function createGateway(options: GatewayOptions): Gateway {
       recheck = setInterval(() => {
         redeemLink(route.envId, route.preview!, link.secret).then(
           (redeemed) => redeemed.expiresAt <= Date.now() && cut(),
-          // A broker that does not answer is not the link's fault; a refusal is.
+          // A broker that does not answer is not the link's fault; a refusal is. So this fails open: while the
+          // broker is unreachable an open connection stays, and it is cut on the first check after it answers.
           (error: unknown) => HangarError.wrap(error).code === "unauthorized" && cut(),
         );
       }, Math.max(linkCheckMs, 200));
