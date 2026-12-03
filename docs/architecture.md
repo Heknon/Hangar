@@ -1073,7 +1073,8 @@ share or role is left alone; when an owner leaves an org, the people their envir
 checked too, since under `sameOrg` those shares stop counting) and records it (`revocations`, migration 32: `all`, since
 no role that cannot connect may open previews; `connect`, for someone who could still open them, is kept in the
 protocol and the gateways honour it). Every gateway asks `GET /v1/internal/revocations?after=<cursor>` every 10 s, in pages of 1000 by the
-revocation's id (which only grows; many made at once share a time), asking again while pages come back full
+revocation's id (which only grows; many made at once share a time; brokers insert them one at a time, under a
+table lock, so ids commit in order and no smaller one can appear behind the cursor), asking again while pages come back full
 (`revocationCheckMs`; the operator's with the gateway secret, a registered one with its `hgw_` token and
 only for environments on its providers), cuts their open tunnels and responses opened with a token issued
 before the revocation, and refuses such tokens for the next 16 minutes. A gateway that starts asks for the

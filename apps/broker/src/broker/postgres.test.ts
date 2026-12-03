@@ -150,4 +150,68 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
       await Promise.all([db.close(), locker.close()]);
     }
   }, 30_000);
+
+  it("pages revocations without losing one that commits after a later id, from two brokers inserting at once (round 3, S2c)", async () => {
+    const admin = postgresDb(url, { max: 1 });
+    await admin.query("create database revocation_paging");
+    await admin.close();
+    const box = secretBox(randomBytes(32));
+    const dbUrl = url.replace(/\/hangar$/, "/revocation_paging");
+    const a = await Store.open(postgresDb(dbUrl, { max: 2 }), box);
+    const b = await Store.open(postgresDb(dbUrl, { max: 2 }), box);
+    const reader = await Store.open(postgresDb(dbUrl, { max: 2 }), box);
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    try {
+      // A gateway's reading, as gateway.ts does it: page after page while full.
+      let cursor = (await reader.revocationsAfter(undefined, undefined, 1000)).cursor;
+      const seen = new Set<string>();
+      const read = async () => {
+        for (let pages = 0; pages < 1000; pages++) {
+          const page = await reader.revocationsAfter(cursor, undefined, 1000);
+          for (const item of page.items) seen.add(`${item.envId} ${item.user}`);
+          const moved = page.cursor !== cursor;
+          cursor = page.cursor;
+          if (page.items.length < 1000 || !moved) break;
+        }
+      };
+
+      // Broker A's insert has its id and has not committed; broker B's, made after it, would commit first.
+      let commit: () => void = () => {};
+      const inFlight = a.db.transaction(async (tx) => {
+        await tx.query("insert into revocations (env_id, user_id, scope) values ('env-a', 'early', 'all')");
+        await new Promise<void>((resolve) => (commit = resolve));
+      });
+      await sleep(200);
+      const later = b.addRevocations([{ envId: "env-b", user: "late", scope: "all" }]);
+      await sleep(300);
+      await read();
+      commit();
+      await inFlight;
+      await later;
+      await read();
+      expect([...seen].sort()).toEqual(["env-a early", "env-b late"]);
+
+      // Both through addRevocations: a big one (an org share removed) and a small one meanwhile, read all along.
+      for (let round = 0; round < 3; round++) {
+        seen.clear();
+        let polling = true;
+        const poller = (async () => {
+          while (polling) {
+            await read();
+            await sleep(5);
+          }
+        })();
+        const big = a.addRevocations(Array.from({ length: 30_000 }, (_, i) => ({ envId: `env-big-${round}`, user: `u-${i}`, scope: "all" as const })));
+        await sleep(20 + round * 30);
+        await b.addRevocations([{ envId: `env-small-${round}`, user: "bob", scope: "all" }]);
+        await big;
+        polling = false;
+        await poller;
+        await read();
+        expect(seen.size).toBe(30_001);
+      }
+    } finally {
+      await Promise.all([a.close(), b.close(), reader.close()]);
+    }
+  }, 60_000);
 });

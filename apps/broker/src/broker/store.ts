@@ -903,11 +903,17 @@ export class Store {
    */
   async addRevocations(items: readonly Revocation[]): Promise<void> {
     if (!items.length) return;
-    await this.db.query("insert into revocations (env_id, user_id, scope) select * from unnest($1::text[], $2::text[], $3::text[])", [
-      items.map((item) => item.envId),
-      items.map((item) => item.user),
-      items.map((item) => item.scope),
-    ]);
+    // One insert at a time (across brokers too), so ids commit in the order they are taken: a gateway reads past
+    // an id only once every smaller one is visible (revocationsAfter's cursor). The lock conflicts with any other
+    // insert's (an older broker's, mid rolling upgrade), and not with reads.
+    await this.db.transaction(async (tx) => {
+      await tx.query("lock table revocations in share row exclusive mode");
+      await tx.query("insert into revocations (env_id, user_id, scope) select * from unnest($1::text[], $2::text[], $3::text[])", [
+        items.map((item) => item.envId),
+        items.map((item) => item.user),
+        items.map((item) => item.scope),
+      ]);
+    });
     await this.db.query("delete from revocations where at < now() - interval '1 day'");
   }
 
@@ -916,6 +922,8 @@ export class Store {
    * `after`, or with none, those of the last 16 minutes (all a held token lives); only those of environments on
    * `providers` (`owner/name`) when given. At most `limit`, oldest first. `cursor` is where the next page starts:
    * the last one given when the page is full, else the newest there is (so filtered-out rows are not read again).
+   * That is safe only because addRevocations inserts one at a time: an insert in flight holds ids above every
+   * committed one, so no id at or below `top` can still appear.
    */
   async revocationsAfter(after: number | undefined, providers: readonly string[] | undefined, limit: number): Promise<{ items: (Revocation & { at: string })[]; cursor: number }> {
     const top = Number((await this.db.query("select coalesce(max(id), 0) as top from revocations")).rows[0]?.top ?? 0);
