@@ -12,11 +12,15 @@ const USERS: Record<string, { password: string; name: string; email?: string; ad
 };
 
 /** A directory in a map; the real LDAP backend is tested in ldap.test.ts. */
-const fakeDirectory = (): PasswordBackend & { calls: number } => {
+const fakeDirectory = (): PasswordBackend & { calls: number; delayMs: number } => {
   const backend = {
     calls: 0,
+    delayMs: 0,
     async verify(username: string, password: string) {
       backend.calls++;
+      if (backend.delayMs) await Bun.sleep(backend.delayMs);
+      // As LDAP does: case, width and insignificant spaces do not tell two names apart.
+      username = username.normalize("NFKC").trim().toLowerCase();
       const user = USERS[username];
       if (!user || user.password !== password) throw new HangarError("unauthorized", INVALID_LOGIN);
       return { id: username, name: user.name, email: user.email, admin: user.admin ?? false };
@@ -203,18 +207,41 @@ describe("LoginLimiter", () => {
     let clock = Date.parse("2026-12-01T00:00:00Z");
     const t = await setup({ now: () => clock });
     const limiter = new LoginLimiter(t.broker.store, { max: 2, accountMax: 3, windowMs: 1000, now: () => clock });
-    await limiter.fail("carol", "10.0.0.1");
-    await limiter.fail("carol", "10.0.0.2");
-    expect(await limiter.retryAfter("carol", "10.0.0.3")).toBe(0);
-    await limiter.fail("Carol", "10.0.0.3");
-    expect(await limiter.retryAfter("carol", "10.0.0.4")).toBe(1);
-    expect(await limiter.retryAfter("dave", "10.0.0.4")).toBe(0);
+    // Each reserve counts a try before it is checked; 0 means it may go ahead.
+    expect(await limiter.reserve("carol", "10.0.0.1")).toBe(0);
+    expect(await limiter.reserve("carol", "10.0.0.2")).toBe(0);
+    expect(await limiter.reserve("Carol", "10.0.0.3")).toBe(0);
+    expect(await limiter.reserve("carol", "10.0.0.4")).toBe(1);
+    expect(await limiter.reserve("dave", "10.0.0.4")).toBe(0);
     clock += 1001;
-    expect(await limiter.retryAfter("carol", "10.0.0.4")).toBe(0);
-    await limiter.fail("carol", "10.0.0.1");
-    await limiter.fail("carol", "10.0.0.1");
-    expect(await limiter.retryAfter("carol", "10.0.0.1")).toBe(1);
-    await limiter.reset("carol", "10.0.0.1");
-    expect(await limiter.retryAfter("carol", "10.0.0.1")).toBe(0);
+    expect(await limiter.reserve("carol", "10.0.0.1")).toBe(0);
+    expect(await limiter.reserve("carol", "10.0.0.1")).toBe(0);
+    expect(await limiter.reserve("carol", "10.0.0.1")).toBe(1);
+    await limiter.succeeded("carol", "10.0.0.1");
+    expect(await limiter.reserve("carol", "10.0.0.1")).toBe(0);
+    // A try the directory could not answer is given back.
+    await limiter.release("carol", "10.0.0.1");
+    expect(await limiter.reserve("carol", "10.0.0.1")).toBe(0);
+    expect(await limiter.reserve("carol", "10.0.0.1")).toBe(0);
+    expect(await limiter.reserve("carol", "10.0.0.1")).toBe(1);
+  });
+
+  it("keeps one count for every spelling of a name the directory treats alike", async () => {
+    const t = await setup();
+    for (const variant of [" carol", "CAROL", "\uff43\uff41\uff52\uff4f\uff4c", "carol  ", "\u3000carol"]) {
+      expect((await t.anon("POST", "/v1/auth/login", { username: variant, password: "wrong" })).status, JSON.stringify(variant)).toBe(401);
+    }
+    const limited = await t.anon("POST", "/v1/auth/login", { username: "c a r o l".replaceAll(" ", ""), password: "carol-pass" });
+    expect([limited.status, limited.body.error?.code]).toEqual([429, "quota_exceeded"]);
+  });
+
+  it("counts a burst of tries before any is checked, so only the allowed number reach the directory", async () => {
+    const t = await setup();
+    // A directory that takes a moment to answer, as a real one does: every try in the burst is in flight at once.
+    t.directory.delayMs = 50;
+    const statuses = await Promise.all(Array.from({ length: 30 }, (_, i) => t.anon("POST", "/v1/auth/login", { username: "carol", password: `wrong-${i}` }).then((r) => r.status)));
+    expect(statuses.filter((status) => status === 401).length).toBe(5);
+    expect(statuses.filter((status) => status === 429).length).toBe(25);
+    expect(t.directory.calls).toBe(5);
   });
 });

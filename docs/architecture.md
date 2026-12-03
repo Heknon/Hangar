@@ -959,10 +959,13 @@ the ID token's email is verified and belongs to exactly one user.
   RFC 4515 filter value, binds as that entry,
   then checks groups.
 
-Every failed password sign-in returns the same error after the same minimum delay. Failures are counted
+Every failed password sign-in returns the same error after the same minimum delay. Tries are counted
 in Postgres (`login_failures`, keys hashed) per username and client address, and per username alone with a
 higher limit, so a guess spread over many addresses is slowed too; nothing locks an account for longer
-than the window, and a success clears both.
+than the window, and a success clears both. A try is counted, in one statement, before the password is
+checked, so a burst cannot all be checked before any is counted (one the directory could not answer is
+given back); and the username is keyed as a directory compares it (NFKC, trimmed, inner spaces collapsed,
+case folded), so `ALICE`, ` alice` and full-width `ａｌｉｃｅ` share alice's counters.
 
 **Sessions.** A session is an `hgs_` token stored as SHA-256 with its user and expiry
 (`auth.sessionTtlHours`, default 12, not extended by use). The CLI gets the token in the body of

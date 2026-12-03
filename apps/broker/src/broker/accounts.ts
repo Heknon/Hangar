@@ -47,6 +47,9 @@ const newSecret = (prefix: string) => `${prefix}${randomBytes(32).toString("base
  * slow one account's sign-in down for the window; it never locks the account for longer. Keys are hashed:
  * the table holds no usernames or addresses.
  */
+/** A sign-in name as a directory compares it: NFKC, trimmed, inner whitespace collapsed, case folded. */
+export const canonicalUsername = (username: string) => username.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+
 export class LoginLimiter {
   readonly #store: Store;
   readonly #max: number;
@@ -62,32 +65,37 @@ export class LoginLimiter {
     this.#now = options.now ?? Date.now;
   }
 
+  /**
+   * The counters' keys. The name as a directory compares it (LDAP folds case and width and ignores insignificant
+   * spaces): NFKC, trimmed, inner spaces collapsed, case folded, so no spelling of one account gets counters of
+   * its own.
+   */
   #keys(username: string, address: string): [string, string] {
-    const user = username.toLowerCase();
+    const user = canonicalUsername(username);
     return [sha256Hex(`login\0${user}\0${address}`), sha256Hex(`login\0${user}`)];
   }
 
-  /** Seconds until this username may try again from this address (0 when it is not blocked). */
-  async retryAfter(username: string, address: string): Promise<number> {
+  /**
+   * Counts a try before it is checked, atomically, so a burst cannot all be checked before any is counted.
+   * Returns 0 when it may go ahead, else the seconds until this name may try again from this address.
+   */
+  async reserve(username: string, address: string): Promise<number> {
     const [pair, account] = this.#keys(username, address);
+    const at = new Date(this.#now()).toISOString();
     const since = new Date(this.#now() - this.#windowMs).toISOString();
-    const counts = await this.#store.loginFailures([pair, account], since);
-    const blockedUntil = (key: string, max: number) => {
-      const entry = counts.get(key);
-      return entry && entry.count >= max ? Date.parse(entry.since) + this.#windowMs : 0;
-    };
-    const until = Math.max(blockedUntil(pair, this.#max), blockedUntil(account, this.#accountMax));
+    const counts = [await this.#store.loginAttempt(pair, at, since), await this.#store.loginAttempt(account, at, since)];
+    const blockedUntil = (entry: { count: number; since: string }, max: number) => (entry.count > max ? Date.parse(entry.since) + this.#windowMs : 0);
+    const until = Math.max(blockedUntil(counts[0]!, this.#max), blockedUntil(counts[1]!, this.#accountMax));
     return until ? Math.max(1, Math.ceil((until - this.#now()) / 1000)) : 0;
   }
 
-  async fail(username: string, address: string): Promise<void> {
-    const at = new Date(this.#now()).toISOString();
-    const since = new Date(this.#now() - this.#windowMs).toISOString();
-    for (const key of this.#keys(username, address)) await this.#store.loginFailed(key, at, since);
+  /** A try that was never checked (the directory did not answer) does not count. */
+  async release(username: string, address: string): Promise<void> {
+    await this.#store.releaseLoginAttempt(this.#keys(username, address));
   }
 
   /** A successful sign-in clears both counters. */
-  async reset(username: string, address: string): Promise<void> {
+  async succeeded(username: string, address: string): Promise<void> {
     await this.#store.clearLoginFailures(this.#keys(username, address));
   }
 
@@ -403,7 +411,7 @@ export class Accounts {
   async #passwordSignIn(input: { username: string; password: string; provider?: string | undefined }, clientAddress: string, remember: boolean, console: boolean): Promise<StartedSession> {
     const provider = this.#passwordProvider(input.provider);
     const { username, password } = input;
-    const retryAfterSeconds = await this.#limiter.retryAfter(username, clientAddress);
+    const retryAfterSeconds = await this.#limiter.reserve(username, clientAddress);
     if (retryAfterSeconds > 0) {
       // The HTTP layer turns retryAfterSeconds into a Retry-After header.
       throw Object.assign(new HangarError("quota_exceeded", `too many failed sign-ins; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
@@ -414,12 +422,12 @@ export class Accounts {
       identity = await provider.password!.verify(username, password);
     } catch (error) {
       const wrong = error instanceof HangarError && error.code === "unauthorized";
-      if (wrong) await this.#limiter.fail(username, clientAddress);
+      if (!wrong) await this.#limiter.release(username, clientAddress);
       const wait = this.#floorMs - (this.#now() - started);
       if (wait > 0) await sleep(wait);
       throw wrong ? new HangarError("unauthorized", INVALID_LOGIN, { retryable: false }) : error;
     }
-    await this.#limiter.reset(username, clientAddress);
+    await this.#limiter.succeeded(username, clientAddress);
     const source: UserSource = provider.kind === "password" ? "password" : "ldap";
     const user = await this.#userFor({ providerId: provider.id, source, subject: identity.id, preferredId: identity.id, name: identity.name, email: identity.email, emailVerified: false, admin: identity.admin, linkByEmail: false });
     return this.#start(user, remember, console);
