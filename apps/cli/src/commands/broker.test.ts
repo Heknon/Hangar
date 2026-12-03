@@ -552,6 +552,7 @@ describe("--json", () => {
     "port list": "commands/ports.test.ts runs it with --json",
     "port close": "commands/ports.test.ts runs it with --json",
     "port forward": "a session: --json is a usage error (commands/ports.test.ts)",
+    ...Object.fromEntries(["add", "list", "test", "deliveries", "redeliver", "rotate", "remove"].map((verb) => [`webhook ${verb}`, "commands/webhooks.test.ts runs it with --json against a real broker"])),
   };
 
   it("prints only JSON on stdout for every command, the API's object or a small result", async () => {

@@ -6,6 +6,7 @@ import { interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import { planned, type Command } from "../registry.ts";
 import { importUsage, mirrorUsage } from "../supply/usage.ts";
 import { confirmByName } from "./common.ts";
+import { webhookCommands, webhookGroups } from "./webhooks.ts";
 
 const Providers = z.union([z.array(ProviderView.loose()), z.object({ items: z.array(ProviderView.loose()) }).transform((v) => v.items)]);
 const providerPath = (name: string, suffix = "") => `/v1/providers/${encodeURIComponent(name)}${suffix}`;
@@ -137,6 +138,7 @@ async function airgapImport(argv: string[], ctx: Ctx): Promise<number> {
 export const adminGroups = {
   provider: "where environments run",
   airgap: "carry a release across an air gap",
+  ...webhookGroups,
 };
 
 export const adminCommands: Command[] = [
@@ -147,8 +149,5 @@ export const adminCommands: Command[] = [
   { path: ["provider", "test"], args: "-- <command...>", section: "Administration", summary: "run the conformance suite on a provider", usage: providerTestUsage, run: providerTest },
   { path: ["airgap", "mirror"], section: "Administration", summary: "fetch a release into one bundle file", usage: mirrorUsage, run: airgapMirror },
   { path: ["airgap", "import"], args: "<bundle.tar>", section: "Administration", summary: "verify a bundle and publish it inside", usage: importUsage, run: airgapImport },
-  planned(["webhook", "add"], "Administration", "5", "webhooks"),
-  planned(["webhook", "list"], "Administration", "5", "webhooks"),
-  planned(["webhook", "test"], "Administration", "5", "webhooks"),
-  planned(["webhook", "remove"], "Administration", "5", "webhooks"),
+  ...webhookCommands,
 ];
