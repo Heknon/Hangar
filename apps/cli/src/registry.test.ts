@@ -51,7 +51,7 @@ describe("the command tree", () => {
     const outside = (await cli(["help"])).out;
     const headings = outside.split("\n").filter((line) => SECTIONS.includes(line as never));
     expect(headings).toEqual(SECTIONS.filter((s) => headings.includes(s)));
-    expect(headings).toEqual(["Environments", "Work inside", "Snapshots", "Sharing", "Account", "Project", "Administration"]);
+    expect(headings).toEqual(["Environments", "Work inside", "Ports", "Snapshots", "Sharing", "Account", "Project", "Administration"]);
     expect(outside).not.toMatch(/Inside an environment|zone <verb>|environment boot/);
     for (const later of fullTree.commands.filter((c) => c.planned)) expect(outside).not.toMatch(new RegExp(`^  ${words(later.path)}\\b`, "m"));
 

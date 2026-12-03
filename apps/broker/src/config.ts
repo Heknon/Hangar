@@ -398,6 +398,8 @@ export type AuthConfig = BrokerConfig["auth"];
 /** The subset of a broker config the gateway needs, so a gateway-only file can stay small. */
 export const GatewayFileConfig = z.object({
   publicUrl: z.url(),
+  /** The gateway's own public address: a page there counts as the gateway's origin even behind a proxy that rewrites Host. */
+  gatewayUrl: z.url().optional(),
   gatewaySecret: z.string().min(16),
   gatewayHostSuffix: z.string().optional(),
   gateway: GatewaySection.default({ listen: { host: "0.0.0.0", port: 8081 }, idleTimeoutMinutes: 60, activityIntervalSeconds: 30 }),

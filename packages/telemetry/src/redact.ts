@@ -77,8 +77,8 @@ const TOKEN_PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,8192}?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g,
   // JWTs: gateway tokens, OIDC tokens, assertions.
   /\beyJ[A-Za-z0-9_-]{5,2048}\.[A-Za-z0-9_-]{5,4096}\.[A-Za-z0-9_-]{0,2048}/g,
-  // Hangar's own tokens: environment credentials, sessions, personal API tokens.
-  /\bhg[vsr]_[A-Za-z0-9_-]{6,256}/g,
+  // Hangar's own tokens: environment credentials, sessions, personal API tokens, preview share links.
+  /\bhg[vsrl]_[A-Za-z0-9_-]{6,256}/g,
   // Forges.
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,255}|github_pat_[A-Za-z0-9_]{20,255}|gl(?:pat|oas|rt|dt|ptt|cbt|imt|agent|ft)-[A-Za-z0-9_-]{16,255})/g,
   // Cloud: AWS access key ids, Google API keys and OAuth access tokens, DigitalOcean, Fly.io.
@@ -107,7 +107,7 @@ const HEADER = /\b(X-Api-Key|Api-Key|X-Auth-Token|X-Hangar-Token|X-Hangar-Assert
 /** `user:password@` in URLs. */
 const URL_USERINFO = /\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s:@'"]{1,256}):([^/\s@'"]{1,512})@/gi;
 /** Credential query parameters, whatever their value looks like (OAuth codes, signatures, tokens). */
-const QUERY = /([?&](?:code|state|token|access_token|refresh_token|id_token|client_secret|hangar_token|password|sig|signature|key|api_key|apikey|X-Amz-[A-Za-z-]{1,40})=)([^&\s#"'<>]{1,4096})/gi;
+const QUERY = /([?&](?:code|state|token|access_token|refresh_token|id_token|client_secret|hangar_token|hangar_link|password|sig|signature|key|api_key|apikey|X-Amz-[A-Za-z-]{1,40})=)([^&\s#"'<>]{1,4096})/gi;
 const SECRET_WORDS = "password|passwd|passphrase|pass|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|credentials?|signature|accountkey|sharedaccesskey|sharedaccesssignature|session[_-]?token";
 /** `password=x`, `"password": "x"`, `{\"password\":\"x\"}`, `aws_secret_access_key = x`, `PASS=x`: a value of 8 or more characters. */
 const KEY_VALUE = new RegExp(`((?<![A-Za-z0-9])[A-Za-z0-9_-]{0,40}?(?:${SECRET_WORDS})\\\\?["']?\\s{0,4}[=:]\\s{0,4}\\\\?["']?)([^\\s&;,"'})\\\\]{8,4096})`, "gi");
@@ -121,7 +121,7 @@ const FLAG = /(--?(?:password|passwd|pass|pwd|passphrase|token|secret|api-key|ap
  */
 export function redactSecrets(text: string, extra: readonly string[] = []): string {
   let out = text;
-  for (const pattern of TOKEN_PATTERNS) out = out.replace(pattern, (match) => (/^hg[vsr]_/.test(match) ? `${match.slice(0, 4)}${REDACTED}` : REDACTED));
+  for (const pattern of TOKEN_PATTERNS) out = out.replace(pattern, (match) => (/^hg[vsrl]_/.test(match) ? `${match.slice(0, 4)}${REDACTED}` : REDACTED));
   out = out.replace(AUTH_SCHEME, (match, scheme: string, space: string, value: string) => (looksLikeToken(value) ? `${scheme}${space}${REDACTED}` : match));
   out = out.replace(COOKIE, (_, name: string, sep: string) => `${name}${sep}${REDACTED}`);
   out = out.replace(HEADER, (_, name: string, sep: string) => `${name}${sep}${REDACTED}`);

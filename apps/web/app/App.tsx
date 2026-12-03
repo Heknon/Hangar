@@ -15,6 +15,7 @@ import { ProvidersPage } from "./pages/Providers.tsx";
 import { ProviderFormPage } from "./pages/ProviderForm.tsx";
 import { AccountPage } from "./pages/Account.tsx";
 import { ApprovalsPage } from "./pages/Approvals.tsx";
+import { OpenPage } from "./pages/Open.tsx";
 
 export function App() {
   return (
@@ -83,9 +84,10 @@ const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: "/account", label: "Account", icon: "account" },
 ];
 
-function routeFor(path: string): ReactNode {
+function routeFor(path: string, query: URLSearchParams = new URLSearchParams()): ReactNode {
   if (path === "/" || path === "/environments") return <EnvironmentsPage />;
   let m: Record<string, string> | undefined;
+  if ((m = match("/open/:envId/:runtime", path))) return <OpenPage key={`${m.envId}/${m.runtime}`} envId={m.envId!} runtime={m.runtime!} path={query.get("path")} />;
   if ((m = match("/environments/:envId", path))) return <EnvironmentsPage envId={m.envId!} />;
   if (path === "/templates") return <TemplatesPage />;
   if (path === "/templates/new") return <TemplateBuilder key="new" />;
@@ -111,7 +113,7 @@ function routeFor(path: string): ReactNode {
 }
 
 function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
-  const { path } = useLocation();
+  const { path, query } = useLocation();
   const [navOpen, setNavOpen] = useState(false);
   const [instance, setInstance] = useState<string>();
   useEffect(() => {
@@ -197,7 +199,7 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
       </aside>
       <div className="scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />
       <main id="main" className="main" tabIndex={-1}>
-        {routeFor(path)}
+        {routeFor(path, query)}
       </main>
     </div>
   );

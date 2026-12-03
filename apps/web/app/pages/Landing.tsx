@@ -73,8 +73,8 @@ function SignIn({ onSignedIn, instance }: { onSignedIn: SignedIn; instance?: str
   }, []);
   const browser = providers?.filter((p) => p.kind === "oidc") ?? [];
   const password = providers?.filter((p) => p.kind !== "oidc") ?? [];
-  // Back to where the person was going, never off this origin.
-  const returnTo = window.location.pathname.startsWith("/") && window.location.pathname !== "/invite" ? window.location.pathname : "/environments";
+  // Back to where the person was going, never off this origin: with its query, which /open's `path` is in.
+  const returnTo = window.location.pathname.startsWith("/") && window.location.pathname !== "/invite" ? window.location.pathname + window.location.search : "/environments";
 
   return (
     <section className="signin" aria-labelledby={`${formId}-title`}>

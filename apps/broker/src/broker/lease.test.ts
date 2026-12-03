@@ -23,7 +23,8 @@ afterEach(async () => {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function setup() {
+/** `leaseWaitMs`: these tests see a held lease refuse at once, but for the one about waiting. */
+async function setup(leaseWaitMs = 0) {
   let now = Date.parse("2026-11-01T10:00:00Z");
   const memory = memoryProvider({ readyAfterMs: 0, now: () => now });
   const provider = spyClient(inProcessClient(memory));
@@ -57,7 +58,7 @@ async function setup() {
     return { release, arrived };
   };
   const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" } });
-  const broker = await startBroker(testConfig(tempDir()), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now, leaseMs: LEASE_MS });
+  const broker = await startBroker(testConfig(tempDir()), { db: testDb(), providers: { local: provider }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => now, leaseMs: LEASE_MS, leaseWaitMs });
   running.push(broker);
   const alice = api(broker.url, TOKENS.alice);
   const create = async (body: Record<string, unknown> = {}) => (await alice<Environment>("POST", "/v1/environments", { template: "default", ...body })).body;
@@ -147,17 +148,40 @@ describe("the lifecycle lease", () => {
     expect(t.calls("resume", env.envId)).toHaveLength(1);
   });
 
-  it("waits a moment for a short holder (another broker's reaper or recovery) before answering a conflict", async () => {
-    const t = await setup();
+  it("lets a user's change wait out a short look by recovery instead of refusing it", async () => {
+    const t = await setup(3000);
     const env = await t.create();
-    // Background work on some broker looks at the environment, holding its lease for a moment.
-    expect(await t.broker.store.acquireLease(env.envId, "a-short-look", 60 * LEASE_MS, new Date(t.now()).toISOString())).toBeDefined();
-    setTimeout(() => void t.broker.store.releaseLease(env.envId, "a-short-look"), 400);
-    const started = Date.now();
-    const paused = await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
-    expect(paused.status).toBe(202);
-    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
-    expect(t.calls("pause", env.envId)).toHaveLength(1);
+    // Recovery looks at every running environment, under its lease, for as long as its provider's status takes.
+    const look = t.hold("status");
+    const recovering = t.broker.recover();
+    await look.arrived;
+    const deleting = t.alice<{ error?: { code: string } }>("DELETE", `/v1/environments/${env.envId}`);
+    await wait(150);
+    look.release();
+    expect(await recovering).toEqual([]);
+    expect((await deleting).status).toBe(200);
+  });
+
+  it("asks for the lease less and less often while it waits, so many waiters do not hammer the database", async () => {
+    const t = await setup(3000);
+    const env = await t.create();
+    const store = t.broker.store;
+    const acquire = store.acquireLease.bind(store);
+    let asked = 0;
+    store.acquireLease = (...args: Parameters<typeof acquire>) => (asked++, acquire(...args));
+    const look = t.hold("status");
+    const recovering = t.broker.recover();
+    await look.arrived;
+    asked = 0;
+    const deleting = t.alice("DELETE", `/v1/environments/${env.envId}`);
+    await wait(1500);
+    const meanwhile = asked;
+    look.release();
+    await recovering;
+    expect((await deleting).status).toBe(200);
+    // Every 50 ms would be 30 asks in 1.5 s; backing off 50, 100, then 200 ms is about 9.
+    expect(meanwhile).toBeGreaterThan(3);
+    expect(meanwhile).toBeLessThan(13);
   });
 
   it("makes every other lifecycle change wait while one runs, in each order", async () => {

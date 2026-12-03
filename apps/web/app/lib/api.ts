@@ -20,11 +20,14 @@ import {
   Environment,
   environmentsQueryString,
   ErrorResponse,
+  ExposedPort,
   ForgeView,
   HelloResponse,
   ImageView,
   Me,
   OAuthStartResponse,
+  PortList,
+  PreviewLink,
   ProviderTestResult,
   ProviderView,
   Resumable,
@@ -45,6 +48,7 @@ import {
   SpecCheckResponse,
   type SpecCheckRequest,
   type PauseLevel,
+  type PortVisibility,
 } from "@hangar/protocol";
 import { csrfToken } from "./session.ts";
 
@@ -279,7 +283,8 @@ export function createClient(options: ClientOptions = {}) {
       create: (request: CreateEnvironmentRequest) => call("POST", "/v1/environments", { body: request, schema: Environment }),
       pause: (envId: string, level?: PauseLevel) => call("POST", `/v1/environments/${seg(envId)}:pause`, { body: level ? { level } : {}, schema: Environment }),
       rename: (envId: string, name: string) => call("PATCH", `/v1/environments/${seg(envId)}`, { body: { name }, schema: Environment }),
-      connect: (envId: string) => call("POST", `/v1/environments/${seg(envId)}:connect`, { schema: ConnectResponse }),
+      /** Every runtime's endpoint, or with `runtime` that one's only (a preview is `p<port>`). */
+      connect: (envId: string, runtime?: string) => call("POST", `/v1/environments/${seg(envId)}:connect`, { ...(runtime ? { body: { runtime } } : {}), schema: ConnectResponse }),
       remove: (envId: string) => call("DELETE", `/v1/environments/${seg(envId)}`),
       resumable: () => call("GET", "/v1/environments:resumable", { schema: list(Resumable) }).then((r) => r.items),
       resume: (envId: string, snapshot?: string) => call("POST", `/v1/environments/${seg(envId)}:resume`, { body: snapshot ? { snapshot } : {}, schema: Environment }),
@@ -309,6 +314,15 @@ export function createClient(options: ClientOptions = {}) {
     },
     gateways: {
       list: () => call("GET", "/v1/gateways", { schema: list(GatewayView) }).then((r) => r.items),
+    },
+    ports: {
+      list: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/ports`, { schema: PortList }).then((r) => r.items),
+      /** Without a visibility, a port already exposed keeps its own (and its links); a new one is private. */
+      expose: (envId: string, port: number, visibility?: PortVisibility) =>
+        call("POST", `/v1/environments/${seg(envId)}/ports`, { body: { port, protocol: "http", ...(visibility ? { visibility } : {}) }, schema: ExposedPort }),
+      close: (envId: string, port: number) => call("DELETE", `/v1/environments/${seg(envId)}/ports/${port}`),
+      link: (envId: string, port: number, expiresIn: string) => call("POST", `/v1/environments/${seg(envId)}/ports/${port}/links`, { body: { expiresIn }, schema: PreviewLink }),
+      revokeLinks: (envId: string, port: number) => call("DELETE", `/v1/environments/${seg(envId)}/ports/${port}/links`, { schema: z.object({ revoked: z.number() }) }),
     },
     zones: {
       list: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/zones`, { schema: list(Zone) }).then((r) => r.items),

@@ -2853,6 +2853,82 @@ a.cell-main:hover {
   border-bottom: none;
 }
 
+/* Ports */
+
+.port-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.port-list > li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.port-list > li:last-child {
+  border-bottom: none;
+}
+.port-row {
+  display: grid;
+  /* Port, who may open it, actions: the columns line up from row to row. */
+  grid-template-columns: 54px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.port-number {
+  font-weight: 600;
+}
+.port-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.port-links {
+  margin: 4px 0 0 66px;
+}
+.port-share {
+  margin: 8px 0 0 66px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.port-share-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.port-share-actions {
+  display: flex;
+  gap: 6px;
+}
+.port-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.port-add-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.port-input {
+  width: 8em;
+}
+@media (max-width: 640px) {
+  .port-row {
+    grid-template-columns: 4em minmax(0, 1fr);
+  }
+  .port-actions {
+    grid-column: 1 / -1;
+  }
+  .port-links,
+  .port-share {
+    margin-left: 0;
+  }
+}
+
 /* Approvals */
 
 .approval-card {

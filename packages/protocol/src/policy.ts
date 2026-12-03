@@ -103,6 +103,10 @@ export const Policy = z.strictObject({
   instructions: z.string().optional(),
   /** PEM (or a path in policy.yaml) of a corporate CA environments trust, e.g. for a TLS-intercepting proxy. */
   ca: z.string().optional(),
+  /** Previews (next.md section 4): whether share links may be made, and the longest one may last (default 1h). */
+  ports: z
+    .strictObject({ links: z.boolean().default(true), linkMaxTtl: Duration.default("24h") })
+    .default({ links: true, linkMaxTtl: "24h" }),
   runtime: z
     .strictObject({ isolation: z.enum(["standard", "sandboxed"]).default("standard") })
     .default({ isolation: "standard" }),

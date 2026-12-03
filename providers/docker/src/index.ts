@@ -173,17 +173,6 @@ function checkRunArgs(value: unknown, allow: readonly string[]): string[] {
   });
 }
 
-function checkForwardPorts(value: unknown): number[] {
-  if (!Array.isArray(value)) throw new HangarError("invalid_spec", "forwardPorts must be an array", { path: "forwardPorts" });
-  return value.map((port: unknown, i) => {
-    const n = typeof port === "number" ? port : typeof port === "string" && /^\d+$/.test(port) ? Number(port) : NaN;
-    if (!Number.isInteger(n) || n < 1 || n > 65535) {
-      throw new HangarError("unsupported_field", `forwardPorts[${i}]: only plain port numbers are supported`, { path: `forwardPorts.${i}` });
-    }
-    return n;
-  });
-}
-
 function checkSecrets(spec: Spec, secrets: Record<string, string>): void {
   const missing = declaredSecrets(spec).filter((name) => !Object.hasOwn(secrets, name));
   if (missing.length) throw new HangarError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
@@ -230,7 +219,6 @@ export function checkSpec(spec: Spec, config: DockerConfig): void {
     if (spec[field] !== undefined) throw new HangarError("unsupported_field", `docker provider does not support ${field}`, { path: field });
   }
   if (spec.runArgs !== undefined) checkRunArgs(spec.runArgs, config.allowRunArgs);
-  if (spec.forwardPorts !== undefined) checkForwardPorts(spec.forwardPorts);
   if (spec.features && Object.keys(spec.features).length) {
     throw new HangarError("unsupported_field", "docker provider does not install devcontainer features; bake them into the image", { path: "features" });
   }
@@ -305,7 +293,8 @@ export function createArgs(input: {
   const env = Object.entries(spec.containerEnv ?? {}).filter(
     (entry): entry is [string, string] => entry[1] !== null && !new RegExp(SECRET_REF.source).test(entry[1]),
   );
-  const ports = [...input.published.map((p) => p.port), ...(spec.forwardPorts === undefined ? [] : checkForwardPorts(spec.forwardPorts))];
+  // forwardPorts are Hangar's (previews through the gateway): the broker never passes them, and nothing is published for them.
+  const ports = input.published.map((p) => p.port);
   const host = config.publishHost.includes(":") ? `[${config.publishHost}]` : config.publishHost;
   return [
     "create",
@@ -680,6 +669,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   const supportedFields = [
     ...REQUIRED_FIELDS,
     ...(config.buildRoot ? ["build"] : []),
+    // Met by Hangar on every provider, as previews; listed so the field reads as supported here too.
     "forwardPorts",
     ...(config.allowRunArgs.length ? ["runArgs"] : []),
   ];

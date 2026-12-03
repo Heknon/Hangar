@@ -45,6 +45,8 @@ describe("the environment contract against a provider's capabilities", () => {
     expect(unmet.find((u) => u.field === "customizations.hangar.arch")!.reason).toBe("the box provider runs amd64, not arm64");
     // Fields Hangar does not know are the provider's to take or refuse at create.
     expect(unmetFields({ ...spec(), $schema: "x" } as Spec, capabilities())).toEqual([]);
+    // forwardPorts is Hangar's own (previews through the gateway): met on every provider.
+    expect(unmetFields(spec({}, { forwardPorts: [3000] }), capabilities())).toEqual([]);
   });
 
   it("says plainly when a provider promises no architecture or region at all", () => {

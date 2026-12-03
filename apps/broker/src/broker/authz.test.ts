@@ -25,9 +25,9 @@ const STATIC: Record<string, string> = {
   grace: "grace-token-0123456789a",
 };
 
-type Action = "read" | "connect" | "control" | "pause" | "delete" | "share" | "rename";
+type Action = "read" | "preview" | "connect" | "control" | "ports" | "links" | "pause" | "delete" | "share" | "rename";
 const RANK: Record<AccessRole, number> = { viewer: 1, user: 2, admin: 3, owner: 4 };
-const NEEDS: Record<Action, AccessRole> = { read: "viewer", connect: "user", control: "user", pause: "admin", delete: "admin", share: "admin", rename: "owner" };
+const NEEDS: Record<Action, AccessRole> = { read: "viewer", preview: "viewer", connect: "user", control: "user", ports: "user", links: "admin", pause: "admin", delete: "admin", share: "admin", rename: "owner" };
 
 /** Each environment route: what it does to it, and the token scope it needs. */
 const ROUTES: { name: string; action: Action; scope: TokenScope; call: (ref: string) => [string, string, unknown?] }[] = [
@@ -40,6 +40,15 @@ const ROUTES: { name: string; action: Action; scope: TokenScope; call: (ref: str
   { name: "share", action: "share", scope: "admin", call: (ref) => ["POST", `/v1/environments/${ref}/shares`, { with: "grace", role: "viewer" }] },
   { name: "rename", action: "rename", scope: "admin", call: (ref) => ["PATCH", `/v1/environments/${ref}`, { name: `renamed-${Math.random().toString(36).slice(2, 8)}` }] },
   { name: "delete", action: "delete", scope: "envs:delete", call: (ref) => ["DELETE", `/v1/environments/${ref}`] },
+  // Ports (every environment here has port 3000 exposed to links by its maker): a private preview's token is a
+  // viewer's; exposing and closing a user's; anything to do with share links an admin's.
+  { name: "list ports", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/ports`] },
+  { name: "open a private preview", action: "preview", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:connect`, { runtime: "p3000" }] },
+  { name: "expose a port privately", action: "ports", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}/ports`, { port: 3001 }] },
+  { name: "expose a port to links", action: "links", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}/ports`, { port: 3002, visibility: "link" }] },
+  { name: "close a port", action: "ports", scope: "envs:run", call: (ref) => ["DELETE", `/v1/environments/${ref}/ports/3000`] },
+  { name: "make a share link", action: "links", scope: "admin", call: (ref) => ["POST", `/v1/environments/${ref}/ports/3000/links`, {}] },
+  { name: "revoke share links", action: "links", scope: "admin", call: (ref) => ["DELETE", `/v1/environments/${ref}/ports/3000/links`] },
 ];
 
 let broker: RunningBroker;
@@ -48,7 +57,7 @@ const as = (who: string) => api(broker.url, STATIC[who] ?? who);
 beforeAll(async () => {
   const dataDir = tempDir();
   const tokens = Object.fromEntries(Object.entries(STATIC).map(([user, token]) => [token, { user, ...(user === "root" ? { admin: true } : {}) }]));
-  broker = await startBroker(testConfig(dataDir, { auth: { tokens } }), {
+  broker = await startBroker(testConfig(dataDir, { auth: { tokens }, gatewayUrl: "https://gw.test", gatewayHostSuffix: "envs.test" }), {
     db: testDb(),
     providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
     policy: Policy.parse({ ...testPolicy({ running: 500, total: 500 }) }),
@@ -70,6 +79,7 @@ async function personal(): Promise<string> {
   for (const [user, role] of [["bob", "viewer"], ["carol", "user"], ["dave", "admin"]] as const) {
     expect((await as("alice")("POST", `/v1/environments/${env.envId}/shares`, { with: user, role })).status).toBe(200);
   }
+  await exposed(env.envId);
   return env.envId;
 }
 
@@ -77,7 +87,13 @@ async function personal(): Promise<string> {
 async function orgOwned(orgRole?: "viewer" | "user"): Promise<string> {
   const env = (await as("alice")<Environment>("POST", "/v1/environments", { template: "default", name: `o${made++}`, org: "acme" })).body;
   if (orgRole) expect((await as("alice")("POST", `/v1/environments/${env.envId}/shares`, { with: "org:acme", role: orgRole })).status).toBe(200);
+  await exposed(env.envId);
   return env.envId;
+}
+
+/** Port 3000 of the environment, exposed to share links by its maker. */
+async function exposed(envId: string) {
+  expect((await as("alice")("POST", `/v1/environments/${envId}/ports`, { port: 3000, visibility: "link" })).status).toBe(200);
 }
 
 const allowed = (role: AccessRole | undefined, action: Action) => !!role && RANK[role] >= RANK[NEEDS[action]];

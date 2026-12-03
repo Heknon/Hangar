@@ -50,6 +50,14 @@ const ROUTES: Record<string, TokenScope | "any"> = {
   "DELETE /v1/environments/{id}": "envs:delete",
   "DELETE /v1/snapshots/{id}": "snapshots:write",
 
+  // Ports: exposing and closing work in the environment (envs:run); a share link puts it in front of anyone
+  // with the link, so only a token that may do everything its user may (admin) makes or revokes one.
+  "GET /v1/environments/{id}/ports": "envs:read",
+  "POST /v1/environments/{id}/ports": "envs:run",
+  "DELETE /v1/environments/{id}/ports/{port}": "envs:run",
+  "POST /v1/environments/{id}/ports/{port}/links": "admin",
+  "DELETE /v1/environments/{id}/ports/{port}/links": "admin",
+
   "GET /v1/environments/{id}/zones": "envs:read",
   "DELETE /v1/environments/{id}/zones/{id}": "zones:request",
   "POST /v1/environments/{id}/zones/{id}:extend": "zones:request",

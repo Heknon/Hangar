@@ -38,6 +38,7 @@ import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
 import { ZonesSection } from "../components/Zones.tsx";
 import { SnapshotsSection } from "../components/Snapshots.tsx";
 import { SharingSection } from "../components/Sharing.tsx";
+import { PortsSection } from "../components/Ports.tsx";
 import { billingText, needsConfirm, PauseButton, PauseConfirmBody, pauseMenuActions, resumeText, survivesText } from "../components/Pause.tsx";
 import { capitalize, stateWords } from "../lib/pauseWords.ts";
 
@@ -823,6 +824,7 @@ function EnvironmentDrawer({
             const ceiling = (env.spec?.customizations as { hangar?: { zones?: ZoneCeiling } } | undefined)?.hangar?.zones;
             return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "paused" && env.state !== "pausing"} refresh={env.state} />;
           })()}
+          <PortsSection envId={env.envId} name={env.name} active={env.state === "ready"} />
           <SharingSection env={env} />
           <SnapshotsSection envId={env.envId} refresh={`${env.state}|${env.pause?.since ?? ""}`} />
           <section>

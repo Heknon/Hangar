@@ -462,6 +462,10 @@ describe("--json", () => {
     "share list": "commands/access.test.ts runs it with --json against a real broker",
     "share remove": "commands/access.test.ts runs it with --json against a real broker",
     ssh: "a session; ssh setup --json in commands/work.test.ts",
+    "port preview": "commands/ports.test.ts runs it with --json against a real broker and gateway",
+    "port list": "commands/ports.test.ts runs it with --json",
+    "port close": "commands/ports.test.ts runs it with --json",
+    "port forward": "a session: --json is a usage error (commands/ports.test.ts)",
   };
 
   it("prints only JSON on stdout for every command, the API's object or a small result", async () => {

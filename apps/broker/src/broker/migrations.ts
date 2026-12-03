@@ -283,9 +283,46 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 17: the version a rename is pushed into the running environment with: kept in the row so it only grows,
   // whatever any broker's clock says.
   [`alter table environments add column rename_version bigint not null default 0`],
-  // 18, 19: reserved for phase 2e (ports and previews).
-  [],
-  [],
+  // 18: an environment's exposed ports (next.md section 4), each previewed through the gateway at p<port>.
+  [
+    `create table env_ports (
+      env_id text not null references environments (env_id) on delete cascade,
+      port integer not null check (port between 1 and 65535),
+      protocol text not null default 'http' check (protocol in ('http')),
+      visibility text not null check (visibility in ('private', 'link')),
+      source text not null check (source in ('forwardPorts', 'user')),
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      primary key (env_id, port)
+    )`,
+    // Environments from before ports get their forwardPorts exposed privately, as create does now (what create
+    // would skip is skipped: another host's port, control's 7022, anything that is not a port number).
+    `insert into env_ports (env_id, port, protocol, visibility, source, created_by)
+     select distinct e.env_id, p.port, 'http', 'private', 'forwardPorts', e.owner
+     from environments e
+     cross join lateral (
+       select regexp_replace(f #>> '{}', '^(localhost|127[.]0[.]0[.]1):', '')::integer as port
+       from jsonb_array_elements(case when jsonb_typeof(e.spec -> 'forwardPorts') = 'array' then e.spec -> 'forwardPorts' else '[]'::jsonb end) f
+       where jsonb_typeof(f) in ('number', 'string') and (f #>> '{}') ~ '^((localhost|127[.]0[.]0[.]1):)?[0-9]{1,5}$'
+     ) p
+     where e.state <> 'deleted' and p.port between 1 and 65535 and p.port <> 7022
+     on conflict do nothing`,
+  ],
+  // 19: share links to a port's preview; only the secret's hash is kept, and a revoked link stays until it expires.
+  [
+    `create table env_port_links (
+      id text primary key,
+      env_id text not null,
+      port integer not null,
+      secret_hash text not null unique,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      expires_at timestamptz not null,
+      revoked_at timestamptz,
+      foreign key (env_id, port) references env_ports (env_id, port) on delete cascade
+    )`,
+    `create index env_port_links_env on env_port_links (env_id, port)`,
+  ],
   // 20: a generation every lifecycle change bumps, so a look at the provider that started before a change writes
   // nothing after it, even when the state has come back to what the look read (paused, then running again).
   [

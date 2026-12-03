@@ -3,17 +3,23 @@ import { HangarError, type AccessRole, type ShareRole } from "@hangar/protocol";
 /**
  * What each role may do with an environment (next.md section 17). A role includes everything below it.
  *
- * - viewer: see it (status, events, logs, snapshots, zones, cost) and open its previews;
- * - user: also connect to its runtimes and use its control runtime (shell, run, ssh, ports), as its Linux user;
- * - admin: also pause, resume, delete, its snapshots and zones, port links, and share it (up to user);
+ * - viewer: see it (status, events, logs, snapshots, zones, cost, its exposed ports) and open its private
+ *   previews: a preview token reaches one exposed port over HTTP, never a shell or a tcp channel of its own;
+ * - user: also connect to its runtimes and use its control runtime (shell, run, ssh, `port forward`), as its
+ *   Linux user, and expose and close ports privately;
+ * - admin: also pause, resume, delete, its snapshots and zones, port share links (making a port open to links,
+ *   making and revoking links), and share it (up to user);
  * - owner: also rename it, share at any role policy allows, and bring it back once deleted.
  */
-export type EnvAction = "read" | "connect" | "control" | "pause" | "delete" | "snapshots" | "zones" | "share" | "rename" | "restore";
+export type EnvAction = "read" | "preview" | "connect" | "control" | "ports" | "links" | "pause" | "delete" | "snapshots" | "zones" | "share" | "rename" | "restore";
 
 const NEEDS: Record<EnvAction, AccessRole> = {
   read: "viewer",
+  preview: "viewer",
   connect: "user",
   control: "user",
+  ports: "user",
+  links: "admin",
   pause: "admin",
   delete: "admin",
   snapshots: "admin",
@@ -28,8 +34,11 @@ const RANK: Record<AccessRole, number> = { viewer: 1, user: 2, admin: 3, owner: 
 /** What the action is called in a refusal. */
 const DOING: Record<EnvAction, string> = {
   read: "seeing it",
+  preview: "opening its previews",
   connect: "connecting to its runtimes",
   control: "running commands in it",
+  ports: "exposing and closing its ports",
+  links: "making share links to its previews",
   pause: "pausing and resuming it",
   delete: "deleting it",
   snapshots: "managing its snapshots",

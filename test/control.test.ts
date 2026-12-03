@@ -5,6 +5,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import WebSocket from "ws";
 import { Policy, type Environment, type VerbRequest } from "../packages/protocol/src/index.ts";
 import { inProcessClient, type ProviderClient } from "../packages/provider-kit/src/index.ts";
 import { dockerProvider } from "../providers/docker/src/index.ts";
@@ -17,11 +18,13 @@ import { startBroker, startGateway, type RunningBroker, type RunningGateway } fr
 import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../apps/broker/src/testkit.ts";
 
 /**
- * hangar run, shell and ssh on real providers, with the real bundle, as a person runs them: the CLI as its own
- * process (in a real PTY for shell), the broker and the gateway, and the environment's control runtime. Each
+ * hangar run, shell, ssh and port on real providers, with the real bundle, as a person runs them: the CLI as its
+ * own process (in a real PTY for shell), the broker and the gateway, and the environment's control runtime. Each
  * provider gets the same checks: exit codes, stdin, a non-root user, a shell's size, resize, Ctrl-C and job
  * control, a reconnect across a gateway restart that gets the missed output and the same shell, tcp bytes
- * both ways, real ssh through `hangar ssh setup`'s Host block, the busy signal, and a live rename.
+ * both ways, real ssh through `hangar ssh setup`'s Host block, port forward and a preview (HTTP and a
+ * WebSocket) to the echo runtime's port with their refusals and a closed port, the busy signal, and a live
+ * rename.
  *
  * docker and ssh (Docker over ssh hosts) run whenever Docker does. Kubernetes runs restricted (no root, uid 1000)
  * on a real cluster with a bundle image of this branch, both with an image that has a passwd entry for the uid
@@ -147,6 +150,17 @@ async function system(client: ProviderClient, spec: object, runtimes: string[]):
     return body.state === "ready" ? body : undefined;
   }, 300_000);
   return it;
+}
+
+/** A WebSocket's first answer to `message`. */
+function echoOver(url: string, headers: Record<string, string>, message: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url, { headers });
+    socket.on("open", () => socket.send(message));
+    socket.on("message", (data) => (socket.close(), resolve(String(data))));
+    socket.on("error", reject);
+    socket.on("unexpected-response", (_req, res) => reject(new Error(`no upgrade: ${res.statusCode}`)));
+  });
 }
 
 /** Any program, without blocking this process (the broker and the gateway in it answer what the program asks). */
@@ -305,6 +319,61 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
       else expect(direct.err).toContain("Executing proxy command");
     }, 120_000);
 
+    it("port: forward and a preview carry bytes both ways, HTTP and a WebSocket, and refuse what they should", async () => {
+      const alice = api(s.broker.url, TOKENS.alice);
+      // forward: the echo runtime on 8080, through a local listener.
+      const local = await freePort();
+      const forward = spawn(process.execPath, [CLI, "port", "forward", name(), "8080", "--local-port", String(local)], { env: s.cliEnv as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] });
+      let forwardErr = "";
+      forward.stderr!.on("data", (chunk) => (forwardErr += chunk));
+      await until("the forward's listener", () => /Forwarding localhost/.test(forwardErr), 30_000);
+      const body = Buffer.alloc(2_000_000);
+      for (let i = 0; i < body.length; i++) body[i] = (i * 7) % 256;
+      const posted = await fetch(`http://127.0.0.1:${local}/echo`, { method: "POST", body });
+      expect(Buffer.from(await posted.arrayBuffer()).equals(body)).toBe(true);
+      expect(await echoOver(`ws://127.0.0.1:${local}/`, {}, "over a forward")).toBe("over a forward");
+      const before = expected.activityMtime?.(s) ?? 0;
+      forward.kill("SIGINT");
+      expect(await new Promise((resolve) => forward.on("close", resolve))).toBe(0);
+      if (expected.activityMtime) expect(expected.activityMtime(s)!).toBeGreaterThanOrEqual(before);
+
+      // A preview through the gateway: the URL hangar port preview prints, a token as the console gets one.
+      const previewed = await hangar(s, ["port", "preview", name(), "8080", "--json"]);
+      expect(previewed.code, previewed.err).toBe(0);
+      const url = (JSON.parse(previewed.out) as { url: string }).url;
+      expect(url).toBe(`${s.gateway.url.replace("0.0.0.0", "127.0.0.1")}/e/${s.env.envId}/p8080/`);
+      const connected = await alice<{ endpoints: { token: string }[] }>("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8080" });
+      const token = connected.body.endpoints[0]!.token;
+      const seen = (await (await fetch(`${url}hangar-request?hangar_token=${token}`)).json()) as { headers: Record<string, string> };
+      expect(seen.headers).toMatchObject({ host: "localhost:8080", "x-hangar-user": "alice" });
+      const echoed = await fetch(url, { method: "POST", headers: { "x-hangar-token": token }, body });
+      expect(Buffer.from(await echoed.arrayBuffer()).equals(body)).toBe(true);
+      expect(await echoOver(url.replace(/^http/, "ws"), { "x-hangar-token": token }, "through a preview")).toBe("through a preview");
+
+      // Refusals: no token, someone else, the control runtime's token, and a port that is not exposed.
+      const none = await fetch(url);
+      expect([none.status, none.headers.get("x-hangar-gateway")]).toEqual([401, "token-rejected"]);
+      expect((await api(s.broker.url, TOKENS.bob)("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8080" })).status).toBe(404);
+      const control = (await alice<{ endpoints: { token: string }[] }>("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "control" })).body.endpoints[0]!.token;
+      expect((await fetch(url, { headers: { "x-hangar-token": control } })).status).toBe(401);
+      expect((await alice("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8081" })).status).toBe(404);
+      const own = await hangar(s, ["port", "preview", name(), "7022"]);
+      expect(own.code).toBe(1);
+      expect(own.err).toContain("port 7022 is the control runtime's own and cannot be exposed");
+
+      // A port with nothing listening: the preview says so, and so does a forward.
+      expect((await hangar(s, ["port", "preview", name(), "8099"])).code).toBe(0);
+      const closedToken = (await alice<{ endpoints: { token: string }[] }>("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8099" })).body.endpoints[0]!.token;
+      const closed = await fetch(`${s.gateway.url.replace("0.0.0.0", "127.0.0.1")}/e/${s.env.envId}/p8099/`, { headers: { "x-hangar-token": closedToken } });
+      expect([closed.status, closed.headers.get("x-hangar-gateway")]).toEqual([502, "port-unavailable"]);
+
+      // Closed: no more tokens for it.
+      expect((await hangar(s, ["port", "close", name(), "8080"])).code).toBe(0);
+      expect((await alice("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8080" })).status).toBe(404);
+      const listed = await hangar(s, ["port", "list", name(), "--json"]);
+      expect((JSON.parse(listed.out) as { items: { port: number }[] }).items.map((p) => p.port)).toEqual([8099]);
+    }, 120_000);
+
     it.skipIf(!expected.activityMtime)("a running command touches the busy signal", async () => {
       const before = expected.activityMtime!(s) ?? 0;
       await Bun.sleep(1100);
@@ -330,7 +399,7 @@ describe.skipIf(!dockerOk)("on docker", () => {
   const containerOf = (s: System) => `${prefix}-d-${s.env.envId}`;
   checks(
     "docker",
-    () => system(inProcessClient(dockerProvider({ namePrefix: `${prefix}-d`, bundleDir, networks: { e2e: "bridge" } }, { logger: silentLogger })), sshdSpec, ["sshd"]),
+    () => system(inProcessClient(dockerProvider({ namePrefix: `${prefix}-d`, bundleDir, networks: { e2e: "bridge" } }, { logger: silentLogger })), sshdSpec, ["sshd", "echo"]),
     {
       user: "dev",
       uid: "1000",
@@ -378,7 +447,7 @@ describe.skipIf(!dockerOk)("on ssh (Docker over an ssh host)", () => {
           ),
         ),
         sshdSpec,
-        ["sshd"],
+        ["sshd", "echo"],
       ),
     { user: "dev", uid: "1000", sshd: "runtime", direct: true },
   );
@@ -437,10 +506,10 @@ function kubernetesClient(): ProviderClient {
 }
 
 describe.skipIf(!kubeconfig || !process.env.HANGAR_TEST_SSHD_IMAGE)("on kubernetes, restricted", () => {
-  checks("kubernetes restricted, uid 1000 in the image's passwd", () => system(kubernetesClient(), sshdSpec, ["control"]), { user: "dev", uid: "1000", sshd: "user" });
+  checks("kubernetes restricted, uid 1000 in the image's passwd", () => system(kubernetesClient(), sshdSpec, ["control", "echo"]), { user: "dev", uid: "1000", sshd: "user" });
   checks(
     "kubernetes restricted, an assigned uid with no passwd entry",
-    () => system(kubernetesClient(), { image: PLAIN_IMAGE, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } }, ["control"]),
+    () => system(kubernetesClient(), { image: PLAIN_IMAGE, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } }, ["control", "echo"]),
     { user: "nameless", uid: "1000", sshd: "none" },
   );
 });

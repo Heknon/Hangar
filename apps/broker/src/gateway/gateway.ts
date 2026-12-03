@@ -1,18 +1,25 @@
 import { createHash } from "node:crypto";
-import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type ClientRequest, type IncomingHttpHeaders, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { randomUUID } from "node:crypto";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { TLSSocket } from "node:tls";
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { HangarError } from "@hangar/protocol";
+import { HangarError, PREVIEW_CONTROL_SCOPE, PREVIEW_LINK_PARAM, previewPort } from "@hangar/protocol";
 import { addContext, context, contextFromCarrier, createLogger, currentCarrier, SpanKind, withContext, withSpan, type Logger, type Span } from "@hangar/telemetry";
 import { ENV_ID } from "../broker/broker.ts";
 import { gatewayMetrics, type GatewayMetrics } from "../broker/metrics.ts";
 import { CHECK_AUDIENCE, CHECK_PATH, checkProof } from "../broker/gateways.ts";
+import { ChannelError, linkRedeemer, previewChannel, type ChannelStream } from "./preview.ts";
 
 export const TOKEN_COOKIE = "hangar_token";
 const TOKEN_PARAM = "hangar_token";
+/** A share link's secret, in the query of its URL and then in a cookie on the preview's own origin. */
+export const LINK_COOKIE = PREVIEW_LINK_PARAM;
+/** The gateway's own cookies: never passed to an app, and never set by one. */
+const OWN_COOKIES = [TOKEN_COOKIE, LINK_COOKIE];
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"];
 const CLIENT_STRIPPED = ["x-hangar-assertion", "x-hangar-user", "x-hangar-token"];
 
@@ -30,6 +37,12 @@ export interface GatewayOptions {
   registered?: { id: string; token: string };
   /** Route `<envId>--<runtime>.<hostSuffix>` hosts without path rewriting. */
   hostSuffix?: string | undefined;
+  /**
+   * The gateway's public address (the broker's gatewayUrl). A page there is the gateway's own origin for the
+   * cross-origin check even when a proxy in front rewrites the Host header. The client's X-Forwarded-Host is
+   * never trusted for that: a page could send any.
+   */
+  publicUrl?: string | undefined;
   idleTimeoutMs?: number;
   activityIntervalMs?: number;
   fetch?: typeof fetch;
@@ -37,6 +50,20 @@ export interface GatewayOptions {
   logger?: Logger;
   /** Defaults to a fresh set, pushed over OTLP when OTEL_EXPORTER_OTLP_ENDPOINT is set. */
   metrics?: GatewayMetrics;
+  /**
+   * How long a share link's answer from the broker is reused, and how often a link visitor's open WebSocket or
+   * response is checked again: revoking a link, making its port private or closing it takes about this long.
+   */
+  linkCheckMs?: number;
+  /** The longest a preview's WebSocket (or streamed response) may stay open, whoever opened it. Default 12 h. */
+  previewTunnelMaxMs?: number;
+  /** How long a runtime or a preview's app has to answer a WebSocket upgrade before the gateway gives up. Default 30 s. */
+  upgradeTimeoutMs?: number;
+  /**
+   * Requests and WebSockets share links' visitors may have open through this gateway to one environment, all links
+   * together, before it refuses more without asking the environment (whose own pools they would crowd). Default 16.
+   */
+  linkChannels?: number;
 }
 
 interface Route {
@@ -45,9 +72,20 @@ interface Route {
   /** Path and query after the route prefix. */
   rest: string;
   cookiePath: string;
+  /** For a preview (`p<port>`): the port inside the environment. */
+  preview?: number | undefined;
+  /** At `<envId>--<runtime>.<hostSuffix>`, an origin of its own; otherwise at a path of the gateway's origin. */
+  hostRouted: boolean;
+  /**
+   * Whether a browser may open it, with a token in the query or a cookie. Not at a path of the gateway's origin
+   * when runtimes have hostnames of their own: that origin is the public host, the same site as every runtime's
+   * hostname, and a page there (any environment's, opened with its owner's token) could change any of them with
+   * the visitor's cookie. A program sends its token in a header and is served there all the same.
+   */
+  browser: boolean;
 }
 
-type TokenSource = "authorization" | "header" | "query" | "cookie";
+type TokenSource = "authorization" | "header" | "query" | "cookie" | "link-query" | "link-cookie";
 
 interface Verified {
   token: string;
@@ -55,8 +93,10 @@ interface Verified {
   user: string;
   upstream: URL;
   expiresAt: number;
-  /** The request path with `hangar_token` removed. */
+  /** The request path with `hangar_token` (and `hangar_link`) removed. */
   rest: string;
+  /** A share link's secret and when the link expires, when that is what let the request in. */
+  link?: { secret: string; expiresAt: number } | undefined;
 }
 
 export interface Gateway {
@@ -73,48 +113,65 @@ function routeOf(req: IncomingMessage, hostSuffix: string | undefined): Route | 
     const label = host.slice(0, -(hostSuffix.length + 1));
     const parts = label.split("--");
     if (!label.includes(".") && parts.length === 2 && ENV_ID.test(parts[0]!) && parts[1]) {
-      return { envId: parts[0]!, runtime: parts[1], rest: url, cookiePath: "/" };
+      return { envId: parts[0]!, runtime: parts[1], rest: url, cookiePath: "/", preview: previewPort(parts[1]), hostRouted: true, browser: true };
     }
     return undefined;
   }
   const match = /^\/e\/([^/?]+)\/([^/?]+)(\/[^?]*)?(\?.*)?$/.exec(url);
   if (!match || !ENV_ID.test(match[1]!)) return undefined;
-  return { envId: match[1]!, runtime: match[2]!, rest: `${match[3] ?? "/"}${match[4] ?? ""}`, cookiePath: `/e/${match[1]}/${match[2]}/` };
+  // With host routing, a preview is served at its own hostname only, never on the gateway's shared origin.
+  if (hostSuffix && previewPort(match[2]!) !== undefined) return undefined;
+  const preview = previewPort(match[2]!);
+  return { envId: match[1]!, runtime: match[2]!, rest: `${match[3] ?? "/"}${match[4] ?? ""}`, cookiePath: `/e/${match[1]}/${match[2]}/`, preview, hostRouted: false, browser: !hostSuffix };
 }
 
-function readCookie(header: string | undefined, name: string): string | undefined {
+/**
+ * Every value of a cookie, in the order sent: a page on a sibling host can set a cookie of the same name for the
+ * whole domain (a preview's app, say), and it must not shadow the one the gateway set.
+ */
+function readCookies(header: string | undefined, name: string): string[] {
+  const out: string[] = [];
   for (const part of (header ?? "").split(";")) {
     const [key, ...value] = part.trim().split("=");
-    if (key === name) return value.join("=");
+    if (key === name && value.join("=")) out.push(value.join("="));
   }
-  return undefined;
+  return out;
 }
 
-function withoutCookie(header: string | undefined, name: string): string | undefined {
+function withoutCookies(header: string | undefined, names: readonly string[]): string | undefined {
   const kept = (header ?? "")
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => part && part.split("=")[0] !== name);
+    .filter((part) => part && !names.includes(part.split("=")[0]!));
   return kept.length ? kept.join("; ") : undefined;
 }
 
-/** Token candidates in precedence order, and the request path with `hangar_token` removed. */
-function findTokens(req: IncomingMessage, rest: string): { candidates: { token: string; source: TokenSource }[]; rest: string } {
-  const url = new URL(rest, "http://gateway");
+/** Token candidates in precedence order (a preview's share links last), and the request path without them. */
+function findTokens(req: IncomingMessage, route: Route): { candidates: { token: string; source: TokenSource }[]; rest: string } {
+  const url = new URL(route.rest, "http://gateway");
   const query = url.searchParams.get(TOKEN_PARAM);
   url.searchParams.delete(TOKEN_PARAM);
+  // Share links only open a preview on its own origin: at a path, its cookie would be the gateway origin's.
+  const links = route.preview !== undefined && route.hostRouted;
+  const link = links ? url.searchParams.get(PREVIEW_LINK_PARAM) : null;
+  if (route.preview !== undefined) url.searchParams.delete(PREVIEW_LINK_PARAM);
   const header = req.headers["x-hangar-token"];
   const found: [string | undefined, TokenSource][] = [
     [/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1], "authorization"],
     [typeof header === "string" ? header : undefined, "header"],
-    [query ?? undefined, "query"],
-    [readCookie(req.headers.cookie, TOKEN_COOKIE), "cookie"],
+    ...(route.browser ? [[query ?? undefined, "query"] as [string | undefined, TokenSource], ...readCookies(req.headers.cookie, TOKEN_COOKIE).map((token): [string, TokenSource] => [token, "cookie"])] : []),
+    ...(links
+      ? [[link ?? undefined, "link-query"] as [string | undefined, TokenSource], ...readCookies(req.headers.cookie, LINK_COOKIE).map((secret): [string, TokenSource] => [secret, "link-cookie"])]
+      : []),
   ];
   return {
     candidates: found.filter((c): c is [string, TokenSource] => !!c[0]).map(([token, source]) => ({ token, source })),
     rest: `${url.pathname}${url.search}`,
   };
 }
+
+const isLink = (source: TokenSource) => source === "link-query" || source === "link-cookie";
+const fromCookie = (source: TokenSource) => source === "cookie" || source === "link-cookie";
 
 function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, upgrade: boolean): IncomingHttpHeaders {
   const headers: IncomingHttpHeaders = { ...req.headers };
@@ -123,16 +180,63 @@ function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, 
   for (const name of CLIENT_STRIPPED) delete headers[name];
   if (!upgrade) for (const name of HOP_BY_HOP) delete headers[name];
   if (verified.source === "authorization") delete headers.authorization;
-  const cookie = withoutCookie(req.headers.cookie, TOKEN_COOKIE);
+  const cookie = withoutCookies(req.headers.cookie, OWN_COOKIES);
   if (cookie) headers.cookie = cookie;
   else delete headers.cookie;
   headers.host = target.host;
   headers["x-forwarded-host"] = req.headers.host;
   headers["x-forwarded-proto"] = forwardedProto(req);
   headers["x-forwarded-for"] = [req.headers["x-forwarded-for"], req.socket.remoteAddress].filter(Boolean).join(", ");
-  headers["x-hangar-assertion"] = verified.token;
-  headers["x-hangar-user"] = verified.user;
+  // A share link's visitor is nobody the environment knows: the app gets no identity for them.
+  if (!isLink(verified.source)) {
+    headers["x-hangar-assertion"] = verified.token;
+    headers["x-hangar-user"] = verified.user;
+  }
   return headers;
+}
+
+/**
+ * An app's response headers, as the client gets them: never the gateway's own verdict header (an app must not
+ * pass for the gateway). From a preview, also no gateway cookie, and every cookie host-only: an app on
+ * `<envId>--p3000.<suffix>` could otherwise set one for the whole suffix, over every other environment's.
+ */
+function downstreamHeaders(headers: IncomingHttpHeaders, preview: boolean): IncomingHttpHeaders {
+  const out: IncomingHttpHeaders = { ...headers };
+  delete out[GATEWAY_HEADER];
+  if (preview && out["set-cookie"]) out["set-cookie"] = previewCookies(out["set-cookie"]);
+  return out;
+}
+
+/** A preview app's Set-Cookie values: none of the gateway's names, and every one host-only. */
+const previewCookies = (cookies: string[]) =>
+  cookies
+    .filter((cookie) => !OWN_COOKIES.includes(cookie.split("=")[0]!.trim()))
+    .map((cookie) => cookie.split(";").filter((attribute, i) => i === 0 || !/^\s*domain\s*=/i.test(attribute)).join(";"));
+
+/** The same, for a status line and raw headers written to a socket (an upgrade's answer, taken or refused). */
+function rawDownstream(statusLine: string, raw: string[], preview: boolean): string {
+  const lines = [statusLine];
+  for (let i = 0; i < raw.length; i += 2) {
+    const name = raw[i]!.toLowerCase();
+    if (name === GATEWAY_HEADER) continue;
+    if (preview && name === "set-cookie") {
+      for (const cookie of previewCookies([raw[i + 1]!])) lines.push(`${raw[i]}: ${cookie}`);
+      continue;
+    }
+    lines.push(`${raw[i]}: ${raw[i + 1]}`);
+  }
+  return `${lines.join("\r\n")}\r\n\r\n`;
+}
+
+/** The host a request came for, and the host its Origin names (a browser's page), lower case without a port. */
+const hostOf = (value: string | undefined) => (value ?? "").replace(/:\d+$/, "").toLowerCase();
+function originHost(origin: string | undefined): string | undefined {
+  if (!origin) return undefined;
+  try {
+    return new URL(origin).hostname.toLowerCase();
+  } catch {
+    return "null";
+  }
 }
 
 function forwardedProto(req: IncomingMessage): string {
@@ -152,21 +256,38 @@ function targetUrl(upstream: URL, rest: string): URL {
 
 const send = (url: URL) => (url.protocol === "https:" ? httpsRequest : httpRequest);
 
+/** A request to a runtime at `target`, or over a preview's channel (`connection`: where it goes and how). */
+function request(target: URL, connection: RequestOptions | undefined, options: RequestOptions, answer?: (res: IncomingMessage) => void): ClientRequest {
+  return connection ? httpRequest({ ...connection, ...options }, answer) : send(target)(target, options, answer);
+}
+
 /**
  * Marks responses the gateway wrote itself, so clients can tell "renew the Hangar token" (401
  * `token-rejected`) and "wake the environment" (502 `upstream-unavailable`) from the app's own errors.
  */
 export const GATEWAY_HEADER = "x-hangar-gateway";
-export type GatewayVerdict = "token-rejected" | "upstream-unavailable";
+/** `port-unavailable`: a preview's port has nothing listening inside the environment (the app is not started). */
+export type GatewayVerdict = "token-rejected" | "upstream-unavailable" | "port-unavailable";
 
+/** A preview whose port has nothing listening: the environment is up, its app is not. */
+const PORT_CLOSED = Symbol("port closed");
 const verdictOf = (error: HangarError): GatewayVerdict | undefined =>
-  error.code === "unauthorized" ? "token-rejected" : error.code === "backend_unavailable" ? "upstream-unavailable" : undefined;
+  (error as { [PORT_CLOSED]?: boolean })[PORT_CLOSED] ? "port-unavailable" : error.code === "unauthorized" ? "token-rejected" : error.code === "backend_unavailable" ? "upstream-unavailable" : undefined;
+
+/** Whether a person's browser is asking for a page (a navigation), which gets a page back instead of JSON. */
+const wantsPage = (req: IncomingMessage) => (req.method === "GET" || req.method === "HEAD") && /text\/html/.test(String(req.headers.accept ?? ""));
+
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** A plain page for a preview's visitor: what happened and what to do. No scripts, no outside resources. */
+function previewPage(title: string, body: string): string {
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#1f2328;background:#fff}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}}h1{font-size:1.25rem}</style><h1>${escapeHtml(title)}</h1><p>${escapeHtml(body)}</p>`;
+}
 
 function gatewayHeaders(req: IncomingMessage, error: HangarError): { status: number; headers: Record<string, string> } {
   const verdict = verdictOf(error);
   const origin = req.headers.origin;
   return {
-    status: verdict === "upstream-unavailable" ? 502 : error.httpStatus,
+    status: verdict === "upstream-unavailable" || verdict === "port-unavailable" ? 502 : error.httpStatus,
     headers: {
       "content-type": "application/json",
       ...(verdict ? { [GATEWAY_HEADER]: verdict } : {}),
@@ -178,14 +299,28 @@ function gatewayHeaders(req: IncomingMessage, error: HangarError): { status: num
   };
 }
 
-function errorResponse(req: IncomingMessage, res: ServerResponse, error: HangarError): void {
+function errorResponse(req: IncomingMessage, res: ServerResponse, error: HangarError, page?: { title: string; body: string }): void {
   if (res.headersSent) {
     res.destroy();
     return;
   }
   const { status, headers } = gatewayHeaders(req, error);
+  if (page && wantsPage(req)) {
+    res.writeHead(status, { ...headers, "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" });
+    res.end(previewPage(page.title, page.body));
+    return;
+  }
   res.writeHead(status, headers);
   res.end(JSON.stringify({ error: error.toBody() }));
+}
+
+/** What a preview's visitor reads for each refusal. */
+function previewPageFor(error: HangarError, route: Route): { title: string; body: string } {
+  const verdict = verdictOf(error);
+  if (verdict === "port-unavailable") return { title: `Nothing is listening on port ${route.preview}`, body: `The environment is running, but no app answers on port ${route.preview} inside it yet. Start the app (listening on 127.0.0.1 or 0.0.0.0), then reload this page.` };
+  if (verdict === "token-rejected") return { title: "This preview needs access", body: `${error.message}. Open the preview again from Hangar (hangar port preview, or the environment's Ports in the console), or ask for a new share link.` };
+  if (verdict === "upstream-unavailable") return { title: "The environment is not answering", body: `${error.message}. If it is paused, resume it (hangar resume), then reload this page.` };
+  return { title: "This preview cannot be opened", body: error.message };
 }
 
 function socketError(req: IncomingMessage, socket: Duplex, error: HangarError): void {
@@ -205,6 +340,71 @@ export function createGateway(options: GatewayOptions): Gateway {
   const tunnels = new Set<Duplex>();
   const logger = options.logger ?? createLogger({ service: "hangar-gateway" });
   const metrics = options.metrics ?? gatewayMetrics();
+  const publicHost = options.publicUrl ? new URL(options.publicUrl).hostname.toLowerCase() : undefined;
+  const linkCheckMs = options.linkCheckMs ?? 30_000;
+  const previewTunnelMaxMs = options.previewTunnelMaxMs ?? 12 * 3600_000;
+  const upgradeTimeoutMs = options.upgradeTimeoutMs ?? 30_000;
+  const linkChannels = options.linkChannels ?? 16;
+  const linkChannelsHeld = new Map<string, number>();
+  /**
+   * A share link visitor's place among the environment's link channels through this gateway, taken before a channel
+   * is opened: what gives it back (once, whenever called), or the refusal. Anyone else needs none.
+   */
+  const linkPlace = (route: Route, verified: Verified): (() => void) | HangarError => {
+    if (!verified.link) return () => {};
+    const held = linkChannelsHeld.get(route.envId) ?? 0;
+    if (held >= linkChannels) return new HangarError("quota_exceeded", `share links' visitors already have ${linkChannels} requests open to this environment through this gateway; try again in a moment`);
+    linkChannelsHeld.set(route.envId, held + 1);
+    let given = false;
+    return () => {
+      if (given) return;
+      given = true;
+      const left = (linkChannelsHeld.get(route.envId) ?? 1) - 1;
+      if (left > 0) linkChannelsHeld.set(route.envId, left);
+      else linkChannelsHeld.delete(route.envId);
+    };
+  };
+  // Share links are redeemed with the gateway secret, which only the operator's gateways hold; a registered
+  // gateway (someone's own) opens previews with tokens only.
+  const redeemLink: ReturnType<typeof linkRedeemer> = options.gatewaySecret
+    ? linkRedeemer({ brokerUrl, gatewaySecret: options.gatewaySecret, fetch: fetchImpl, ...(options.linkCheckMs !== undefined ? { checkMs: options.linkCheckMs } : {}) })
+    : () => Promise.reject(new HangarError("forbidden", "share links open only through the operator's gateway; this one is registered to its owner, so open the preview signed in"));
+  /**
+   * Keeps a preview's open connection honest: `cut` once it has lived previewTunnelMaxMs, and for a share link's
+   * visitor once the link stops opening it (revoked, expired, its port private or closed), asked again every
+   * linkCheckMs. Returns what stops the watch.
+   */
+  const watchPreview = (route: Route, verified: Verified, cut: () => void): (() => void) => {
+    if (route.preview === undefined) return () => {};
+    const timers: ReturnType<typeof setTimeout>[] = [setTimeout(cut, previewTunnelMaxMs)];
+    const link = verified.link;
+    let recheck: ReturnType<typeof setInterval> | undefined;
+    if (link) {
+      timers.push(setTimeout(cut, Math.max(0, Math.min(link.expiresAt - Date.now(), 2 ** 31 - 1))));
+      recheck = setInterval(() => {
+        redeemLink(route.envId, route.preview!, link.secret).then(
+          (redeemed) => redeemed.expiresAt <= Date.now() && cut(),
+          // A broker that does not answer is not the link's fault; a refusal is. So this fails open: while the
+          // broker is unreachable an open connection stays, and it is cut on the first check after it answers.
+          (error: unknown) => HangarError.wrap(error).code === "unauthorized" && cut(),
+        );
+      }, Math.max(linkCheckMs, 200));
+    }
+    for (const timer of timers) timer.unref();
+    recheck?.unref();
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+      clearInterval(recheck);
+    };
+  };
+
+  /** Hosts of previews (`<envId>--p<port>.<suffix>`) and the envId each belongs to, for the cross-origin check. */
+  const previewOf = (host: string): string | undefined => {
+    const suffix = options.hostSuffix?.toLowerCase();
+    if (!suffix || !host.endsWith(`.${suffix}`)) return undefined;
+    const [envId, runtime, ...more] = host.slice(0, -(suffix.length + 1)).split("--");
+    return !more.length && envId && ENV_ID.test(envId) && runtime && previewPort(runtime) !== undefined ? envId : undefined;
+  };
 
   /** What happened to one request, for its span and metrics: `ok`, a verdict or an error code. */
   interface Call {
@@ -239,14 +439,18 @@ export function createGateway(options: GatewayOptions): Gateway {
     const span = call.span;
     call.outcome = verdict ?? error.code;
     span.setAttribute("error.type", verdict ?? error.code);
-    if (verdict === "upstream-unavailable") logger.warn("Gateway could not reach the environment's runtime; the client should start the environment and connect again", { runtime: route?.runtime, error });
-    else if (verdict === "token-rejected") logger.info("Gateway rejected a token; the client should connect again for a fresh one", { runtime: route?.runtime, error });
+    // A preview's runtime is its port, which is the environment's own business: logs say `preview`.
+    const runtime = route?.preview !== undefined ? "preview" : route?.runtime;
+    if (verdict === "upstream-unavailable") logger.warn("Gateway could not reach the environment's runtime; the client should start the environment and connect again", { runtime, error });
+    else if (verdict === "token-rejected") logger.info("Gateway rejected a token; the client should connect again for a fresh one", { runtime, error });
+    else if (verdict === "port-unavailable") logger.info("Gateway found nothing listening on a preview's port; the app inside should be started", { runtime });
   };
 
   /** Ids once a route is known and its token verified: logs and spans then say which environment, and whose (as a pseudonym). */
   const identify = (span: Span, route: Route, user?: string) => {
-    span.setAttribute("hangar.runtime", route.runtime);
-    addContext({ env_id: route.envId, ...(user ? { user_id: user } : {}) });
+    span.setAttribute("hangar.runtime", route.preview !== undefined ? "preview" : route.runtime);
+    // A share link's visitor has no user: the link's id is not anyone's.
+    addContext({ env_id: route.envId, ...(user && !user.startsWith("link:") ? { user_id: user } : {}) });
   };
 
   const verifyOne = async (token: string, route: Route) => {
@@ -255,6 +459,8 @@ export function createGateway(options: GatewayOptions): Gateway {
     if ((payload.gw ?? undefined) !== options.registered?.id) throw new Error(payload.gw ? "token is for another gateway" : "token is for the broker's gateway");
     if (payload.runtime !== route.runtime) throw new Error(`token is for runtime ${String(payload.runtime)}`);
     if (typeof payload.upstream !== "string" || typeof payload.sub !== "string") throw new Error("token lacks upstream or sub");
+    // A preview's upstream is the control runtime: only a token scoped to the preview's port is taken for one.
+    if (route.preview !== undefined && payload.control !== PREVIEW_CONTROL_SCOPE) throw new Error("token is not a preview's");
     const upstream = new URL(payload.upstream);
     if (!["ws:", "wss:", "http:", "https:"].includes(upstream.protocol)) throw new Error(`unsupported upstream ${upstream.protocol}`);
     return { user: payload.sub, upstream, expiresAt: (payload.exp ?? 0) * 1000 };
@@ -262,16 +468,26 @@ export function createGateway(options: GatewayOptions): Gateway {
 
   /**
    * The first candidate that verifies wins, so an app's own `Authorization` header does not shadow
-   * an `X-Hangar-Token`, query or cookie token; it is then passed upstream untouched.
+   * an `X-Hangar-Token`, query or cookie token; it is then passed upstream untouched. A preview's share link
+   * comes last: the gateway redeems it with the broker for a token the visitor never sees.
    */
   const verify = async (req: IncomingMessage, route: Route): Promise<Verified> => {
-    const { candidates, rest } = findTokens(req, route.rest);
-    if (!candidates.length) throw new HangarError("unauthorized", "missing token");
+    const { candidates, rest } = findTokens(req, route);
+    if (!candidates.length) {
+      if (!route.browser) throw new HangarError("unauthorized", `missing token: at a path of this gateway a runtime takes a token in a header only; a browser opens it at ${route.envId}--${route.runtime}.${options.hostSuffix}`);
+      throw new HangarError("unauthorized", "missing token");
+    }
     let firstError: unknown;
     for (const candidate of candidates) {
       try {
+        if (isLink(candidate.source)) {
+          const redeemed = await redeemLink(route.envId, route.preview!, candidate.token);
+          return { ...candidate, token: redeemed.token, rest, link: { secret: candidate.token, expiresAt: redeemed.expiresAt }, ...(await verifyOne(redeemed.token, route)) };
+        }
         return { ...candidate, rest, ...(await verifyOne(candidate.token, route)) };
       } catch (error) {
+        // An unreachable broker or a paused environment says so, ahead of a token that did not verify.
+        if (error instanceof HangarError && error.code === "backend_unavailable") throw error;
         firstError ??= error;
       }
     }
@@ -292,6 +508,85 @@ export function createGateway(options: GatewayOptions): Gateway {
       logger.warn("Refused a check that the broker did not sign for this gateway", { error });
       reply(401, { error: { code: "unauthorized", message: "not a check the broker signed for this gateway" } });
     }
+  };
+
+  /**
+   * A browser holds the gateway's cookie for every route it opened, and a page on another origin can make it
+   * send one: a form post, a fetch with credentials, a WebSocket (which CORS never covers). A request the cookie
+   * alone lets in is refused when it changes something (any method but GET, HEAD and OPTIONS, and every upgrade)
+   * and comes from a page on another origin. Previews of one environment may call each other (an app's
+   * front end on 3000 and its API on 8080); nothing else may call another route with its cookie.
+   */
+  const crossOrigin = (req: IncomingMessage, verified: Verified, upgrade: boolean): HangarError | undefined => {
+    if (!fromCookie(verified.source) || (!upgrade && SAFE_METHODS.has(req.method ?? "GET"))) return undefined;
+    const from = originHost(typeof req.headers.origin === "string" ? req.headers.origin : undefined);
+    if (from === undefined || sameSite(req, from)) return undefined;
+    return new HangarError("forbidden", "a page on another origin may not use this route's Hangar cookie; open it from its own address, or send a token");
+  };
+
+  /**
+   * Whether a page at `from` (an Origin's host) may use this request's cookie for a change: the host the browser
+   * sent the request to (which a page cannot choose), another preview of the same environment, or, when every
+   * route is at a path of the gateway's origin (no hostSuffix), its configured public host (a proxy in front may
+   * send another Host). With hostnames of their own, the public host is never a runtime's origin: a page there
+   * could be anyone's. Never the client's X-Forwarded-Host.
+   */
+  const sameSite = (req: IncomingMessage, from: string): boolean => {
+    const to = hostOf(req.headers.host);
+    if (from === to || (publicHost && !options.hostSuffix && from === publicHost)) return true;
+    const fromEnv = previewOf(from);
+    return !!fromEnv && fromEnv === previewOf(to);
+  };
+
+  /** How the gateway reaches the upstream: a socket to the runtime, or for a preview a tcp channel through the control runtime. */
+  const upstreamFor = (route: Route, verified: Verified) => {
+    if (route.preview === undefined) return { target: targetUrl(verified.upstream, verified.rest), connection: undefined, channel: () => undefined };
+    // The app sees `localhost:<port>` as its host, as a dev server expects; the address the visitor used is in X-Forwarded-Host.
+    const target = new URL(verified.rest, `http://localhost:${route.preview}`);
+    const port = route.preview;
+    const count = (direction: "to_client" | "to_environment", n: number) => (active.add(route.envId), metrics.bytes.add(n, { direction }));
+    let opened: ChannelStream | undefined;
+    const createConnection = () => (opened = previewChannel(verified.upstream, verified.token, port, count)) as unknown as Socket;
+    // Never a socket of the gateway's own, and never one reused for another request: the hostname cannot resolve
+    // (so only the channel can carry the request) and is new each time (so no pool keeps a channel for later).
+    // Bun's client ignores createConnection when `agent` is false, so the agent is left as it is.
+    const hostname = `${randomUUID()}.preview.hangar.invalid`;
+    return { target, connection: { protocol: "http:", hostname, port, path: `${target.pathname}${target.search}`, createConnection }, channel: () => opened };
+  };
+
+  /** A preview channel's failure as the gateway's answer: nothing listening, too busy, or the runtime not reached. */
+  const channelFailure = (cause: Error, channel: ChannelStream | undefined): HangarError => {
+    const error = channel?.failure ?? cause;
+    if (!(error instanceof ChannelError)) return new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
+    if (error.reason === "port-closed") return Object.assign(new HangarError("backend_unavailable", error.message), { [PORT_CLOSED]: true });
+    if (error.reason === "busy") return new HangarError("quota_exceeded", error.message);
+    return new HangarError("backend_unavailable", error.message);
+  };
+
+  /** The cookie that keeps a visitor in: the token (asked for in the query), or a share link's secret, on the route's own path. */
+  const sessionCookie = (req: IncomingMessage, route: Route, verified: Verified): string | undefined => {
+    const secure = forwardedProto(req) === "https" ? "; Secure" : "";
+    if (verified.source === "query") {
+      const maxAge = Math.max(0, Math.floor((verified.expiresAt - Date.now()) / 1000));
+      return `${TOKEN_COOKIE}=${verified.token}; Path=${route.cookiePath}; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
+    }
+    if (verified.source === "link-query" && verified.link) {
+      const maxAge = Math.max(0, Math.floor((verified.link.expiresAt - Date.now()) / 1000));
+      return `${LINK_COOKIE}=${verified.link.secret}; Path=${route.cookiePath}; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
+    }
+    return undefined;
+  };
+
+  /**
+   * A private preview opened in a browser without a token goes to the console, which mints one for whoever is
+   * signed in and sends them back; a preview URL is then a lasting address for everyone who may connect.
+   */
+  const consoleRedirect = (req: IncomingMessage, route: Route): string | undefined => {
+    if (route.preview === undefined || !wantsPage(req) || findTokens(req, route).candidates.length) return undefined;
+    const back = new URL(route.rest, "http://gateway");
+    const url = new URL(`/open/${route.envId}/${route.runtime}`, options.issuer);
+    url.searchParams.set("path", `${back.pathname}${back.search}`);
+    return url.toString();
   };
 
   const onRequest = (req: IncomingMessage, res: ServerResponse) => {
@@ -318,11 +613,16 @@ export function createGateway(options: GatewayOptions): Gateway {
       errorResponse(req, res, new HangarError("not_found", "no such route"));
       return;
     }
-    // Browsers send preflights without credentials, so the gateway answers them; the real request still needs a token.
+    // Browsers send preflights without credentials, so the gateway answers them; the real request still needs a
+    // token. Credentials only for a request the cross-origin check could let through with the cookie: a read
+    // from anywhere, a change from the route's own site. Anything else may still send a token of its own.
     if (req.method === "OPTIONS" && req.headers.origin && req.headers["access-control-request-method"]) {
+      const method = String(req.headers["access-control-request-method"]).toUpperCase();
+      const from = originHost(req.headers.origin);
+      const credentials = SAFE_METHODS.has(method) || (from !== undefined && sameSite(req, from));
       res.writeHead(204, {
         "access-control-allow-origin": req.headers.origin,
-        "access-control-allow-credentials": "true",
+        ...(credentials ? { "access-control-allow-credentials": "true" } : {}),
         "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
         "access-control-allow-headers": req.headers["access-control-request-headers"] ?? "",
         "access-control-max-age": "600",
@@ -332,38 +632,69 @@ export function createGateway(options: GatewayOptions): Gateway {
       return;
     }
     identify(span, route);
+    const page = (error: HangarError) => (route.preview !== undefined ? previewPageFor(error, route) : undefined);
     let verified: Verified;
     try {
       verified = await verify(req, route);
     } catch (error) {
+      const redirect = consoleRedirect(req, route);
+      if (redirect) {
+        call.outcome = "redirected";
+        res.writeHead(302, { location: redirect, "cache-control": "no-store" });
+        res.end();
+        return;
+      }
       refused(call, route, HangarError.wrap(error));
-      errorResponse(req, res, HangarError.wrap(error));
+      errorResponse(req, res, HangarError.wrap(error), page(HangarError.wrap(error)));
       return;
     }
     identify(span, route, verified.user);
+    const forbidden = crossOrigin(req, verified, false);
+    if (forbidden) {
+      call.outcome = forbidden.code;
+      errorResponse(req, res, forbidden);
+      return;
+    }
+    const place = linkPlace(route, verified);
+    if (place instanceof HangarError) {
+      refused(call, route, place);
+      errorResponse(req, res, place);
+      return;
+    }
+    res.once("close", place);
     active.add(route.envId);
-    const target = targetUrl(verified.upstream, verified.rest);
-    const upstreamReq = send(target)(target, { method: req.method, headers: upstreamHeaders(req, verified, target, false) }, (upstreamRes) => {
+    const { target, connection, channel } = upstreamFor(route, verified);
+    const preview = route.preview !== undefined;
+    const headers = upstreamHeaders(req, verified, target, false);
+    // One request per channel: the app closes the connection after answering.
+    if (preview) headers.connection = "close";
+    const upstreamReq = request(target, connection, { method: req.method, headers }, (upstreamRes) => {
       span.setAttribute("http.response.status_code", upstreamRes.statusCode ?? 502);
       answered();
-      const headers = { ...upstreamRes.headers };
-      if (verified.source === "query") {
-        const maxAge = Math.max(0, Math.floor((verified.expiresAt - Date.now()) / 1000));
-        const secure = forwardedProto(req) === "https" ? "; Secure" : "";
-        const cookie = `${TOKEN_COOKIE}=${verified.token}; Path=${route.cookiePath}; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
-        headers["set-cookie"] = [...(headers["set-cookie"] ?? []), cookie];
-      }
+      const headers = downstreamHeaders(upstreamRes.headers, preview);
+      const cookie = sessionCookie(req, route, verified);
+      if (cookie) headers["set-cookie"] = [...(headers["set-cookie"] ?? []), cookie];
       res.writeHead(upstreamRes.statusCode ?? 502, headers);
-      upstreamRes.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_client" }));
+      // A preview's bytes are counted by its channel, both ways.
+      if (!preview) upstreamRes.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_client" }));
       upstreamRes.pipe(res);
     });
     upstreamReq.on("error", (error) => {
-      const failure = new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
+      const failure = preview ? channelFailure(error, channel()) : new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
       refused(call, route, failure);
-      errorResponse(req, res, failure);
+      errorResponse(req, res, failure, page(failure));
       answered();
     });
-    req.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_environment" }));
+    if (!preview) req.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_environment" }));
+    // A client that goes away before the answer is done takes the upstream request with it: for a preview, its
+    // channel (one of the environment's few), which would otherwise stay open as long as the app keeps writing.
+    const unwatch = watchPreview(route, verified, () => (upstreamReq.destroy(), channel()?.destroy(), res.destroy()));
+    res.once("close", () => {
+      unwatch();
+      if (res.writableFinished) return;
+      upstreamReq.destroy();
+      channel()?.destroy();
+    });
     req.pipe(upstreamReq);
     await done;
   };
@@ -389,7 +720,9 @@ export function createGateway(options: GatewayOptions): Gateway {
           };
           const timer = setTimeout(() => settle("timeout"), UPGRADE_SPAN_MS);
           timer.unref();
-          socket.once("close", () => settle(call.outcome === "ok" ? "client-closed" : undefined));
+          const left = () => settle(call.outcome === "ok" ? "client-closed" : undefined);
+          socket.once("end", left);
+          socket.once("close", left);
           void upgrade(req, socket, head, call, () => settle());
         }),
     );
@@ -397,6 +730,19 @@ export function createGateway(options: GatewayOptions): Gateway {
   const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer, call: Call, settled: () => void) => {
     const span = call.span;
     socket.on("error", () => socket.destroy());
+    // A client gone before the runtime answers takes the attempt (and a preview's channel) with it. An upgrade's
+    // socket is half-open: a client that goes away only ends it, and it never closes by itself.
+    let tunnelled = false;
+    let gone = false;
+    let abandon = () => {};
+    const leave = () => {
+      if (tunnelled) return;
+      gone = true;
+      abandon();
+      socket.destroy();
+    };
+    socket.once("end", leave);
+    socket.once("close", leave);
     const route = routeOf(req, options.hostSuffix);
     if (!route) return ((call.outcome = "not_found"), socketError(req, socket, new HangarError("not_found", "no such route")), settled());
     identify(span, route);
@@ -408,25 +754,56 @@ export function createGateway(options: GatewayOptions): Gateway {
       return (socketError(req, socket, HangarError.wrap(error)), settled());
     }
     identify(span, route, verified.user);
+    if (gone) return ((call.outcome = "client-closed"), settled());
+    const forbidden = crossOrigin(req, verified, true);
+    if (forbidden) return ((call.outcome = forbidden.code), socketError(req, socket, forbidden), settled());
+    const place = linkPlace(route, verified);
+    if (place instanceof HangarError) return (refused(call, route, place), socketError(req, socket, place), settled());
+    // Given back when the attempt ends without a tunnel, and with the tunnel otherwise.
+    socket.once("close", place);
     active.add(route.envId);
-    const target = targetUrl(verified.upstream, verified.rest);
-    const upstreamReq = send(target)(target, { method: req.method, headers: upstreamHeaders(req, verified, target, true) });
+    const { target, connection, channel } = upstreamFor(route, verified);
+    const preview = route.preview !== undefined;
+    const upstreamReq = request(target, connection, { method: req.method, headers: upstreamHeaders(req, verified, target, true) });
+    abandon = () => {
+      place();
+      clearTimeout(waiting);
+      upstreamReq.destroy();
+      channel()?.destroy();
+    };
+    // An upstream that takes the upgrade and never answers it would hold the channel for as long as the client waits.
+    const waiting = setTimeout(() => {
+      const failure = new HangarError("backend_unavailable", `the ${preview ? "app" : "runtime"} did not answer the WebSocket upgrade within ${Math.round(upgradeTimeoutMs / 1000)} s`);
+      abandon();
+      refused(call, route, failure);
+      socketError(req, socket, failure);
+      settled();
+    }, upgradeTimeoutMs);
+    waiting.unref();
     upstreamReq.on("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
-      const lines = [`HTTP/1.1 101 ${upstreamRes.statusMessage ?? "Switching Protocols"}`];
-      for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) lines.push(`${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}`);
-      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+      clearTimeout(waiting);
+      tunnelled = true;
+      // Filtered as any answer of an app is: never the gateway's verdict, and from a preview no gateway cookie or Domain.
+      socket.write(rawDownstream(`HTTP/1.1 101 ${upstreamRes.statusMessage ?? "Switching Protocols"}`, upstreamRes.rawHeaders, preview));
       if (upstreamHead.length) socket.write(upstreamHead);
       if (head.length) upstreamSocket.write(head);
+      let unwatch = () => {};
       const close = () => {
+        unwatch();
+        place();
         socket.destroy();
         upstreamSocket.destroy();
       };
+      unwatch = watchPreview(route, verified, close);
       tunnels.add(socket);
       metrics.websockets.add(1);
       upstreamSocket.on("error", close).on("close", close);
       socket.on("close", () => (tunnels.delete(socket) && metrics.websockets.add(-1), close()));
-      socket.on("data", (chunk: Buffer) => (active.add(route.envId), metrics.bytes.add(chunk.length, { direction: "to_environment" })));
-      upstreamSocket.on("data", (chunk: Buffer) => (active.add(route.envId), metrics.bytes.add(chunk.length, { direction: "to_client" })));
+      // A preview's channel counts its own bytes (and its activity); a runtime's are counted here.
+      if (!preview) {
+        socket.on("data", (chunk: Buffer) => (active.add(route.envId), metrics.bytes.add(chunk.length, { direction: "to_environment" })));
+        upstreamSocket.on("data", (chunk: Buffer) => (active.add(route.envId), metrics.bytes.add(chunk.length, { direction: "to_client" })));
+      }
       (socket as Socket).setTimeout(idleTimeoutMs, close);
       upstreamSocket.pipe(socket);
       socket.pipe(upstreamSocket);
@@ -434,16 +811,19 @@ export function createGateway(options: GatewayOptions): Gateway {
       settled();
     });
     upstreamReq.on("response", (upstreamRes) => {
-      const lines = [`HTTP/1.1 ${upstreamRes.statusCode} ${upstreamRes.statusMessage ?? ""}`];
-      for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) lines.push(`${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}`);
-      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+      clearTimeout(waiting);
+      upstreamRes.once("close", place);
+      socket.write(rawDownstream(`HTTP/1.1 ${upstreamRes.statusCode} ${upstreamRes.statusMessage ?? ""}`, upstreamRes.rawHeaders, preview));
       upstreamRes.pipe(socket);
       span.setAttribute("http.response.status_code", upstreamRes.statusCode ?? 502);
       call.outcome = "not_upgraded";
       settled();
     });
     upstreamReq.on("error", (error) => {
-      const failure = new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
+      clearTimeout(waiting);
+      place();
+      if (gone) return settled();
+      const failure = preview ? channelFailure(error, channel()) : new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
       refused(call, route, failure);
       socketError(req, socket, failure);
       settled();
