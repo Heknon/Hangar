@@ -140,7 +140,11 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
 
     create: async (request) => {
       const key = `${request.owner}\0${request.requestId}`;
-      // An envId given back names its host: the environment comes back where its id says it lives.
+      // An envId given back names its host: the environment comes back where its id says it lives. One from another
+      // provider (a move here) names none, and every later verb routes by the host in the id.
+      if (request.envId !== undefined && !parseEnvId(request.envId)) {
+        throw new HangarError("unsupported", `an ssh provider's environment ids name their host (env-<host>-<id>), so it cannot take ${request.envId} from another provider; fork it here instead`, { retryable: false });
+      }
       const reuse = request.envId === undefined ? undefined : route(request.envId);
       const hosts = await survey(request.owner, request.requestId);
       const placed = reuse?.member ?? hosts.find((s) => s.existing)?.member ?? scheduled.get(key);

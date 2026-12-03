@@ -3,7 +3,8 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { resolveSpec } from "@hangar/core";
-import { cliClient, inProcessClient, runConformance, waitForState, type ProviderClient } from "@hangar/provider-kit";
+import { cliClient, inProcessClient, runConformance, runCrossProviderConformance, waitForState, type ProviderClient } from "@hangar/provider-kit";
+import { memoryProvider } from "../../memory/src/index.ts";
 import type { VerbResponse } from "@hangar/protocol";
 import { dockerProvider } from "./index.ts";
 import { silentLogger } from "@hangar/telemetry";
@@ -93,6 +94,34 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
     const crashed = await waitForState(client, crash.envId, ["failed"], { timeoutMs: 30_000 });
     expect(crashed.message).toMatch(/exited with code/);
     await client.call("delete", { envId: crash.envId });
+  });
+
+  it("passes cross-provider conformance: two docker providers on one bridge reach each other's direct address, and moves", async () => {
+    // Two providers on one daemon, as two Hangar providers would be: each its own prefix, the same bridge.
+    const a = inProcessClient(dockerProvider({ bundleDir, namePrefix: `${prefix}-a`, directNetwork: "e2e-bridge" }, { logger }));
+    const b = inProcessClient(dockerProvider({ bundleDir, namePrefix: `${prefix}-b`, directNetwork: "e2e-bridge" }, { logger }));
+    const results = await runCrossProviderConformance(a, b, {
+      spec,
+      runtimes,
+      timeoutMs: 60_000,
+      // From inside B, A's direct address (its bridge IP) answers: the echo runtime there, on the same address.
+      checkPair: async ({ a: sideA, b: sideB, shared }) => {
+        expect(shared).toEqual(["e2e-bridge"]);
+        const address = new URL(sideA.control.direct![0]!).hostname;
+        expect(docker("exec", `${prefix}-b-${sideB.envId}`, "wget", "-q", "-O", "-", `http://${address}:8080/`)).toBe("ok");
+      },
+    });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+  });
+
+  it("passes cross-provider conformance against the memory provider (no shared network: relayed)", async () => {
+    const results = await runCrossProviderConformance(inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { logger })), inProcessClient(memoryProvider({ readyAfterMs: 0 })), {
+      spec,
+      runtimes,
+      timeoutMs: 60_000,
+      checkPair: async ({ shared }) => expect(shared).toEqual([]),
+    });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
   });
 
   it("copies a bundle image into a shared volume once", async () => {

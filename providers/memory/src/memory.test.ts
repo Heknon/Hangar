@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, describe, expect, it } from "bun:test";
 import { resolveSpec } from "@hangar/core";
-import { cliClient, httpClient, inProcessClient, runConformance, runContractConformance, serveProvider, type ProviderClient } from "@hangar/provider-kit";
+import { cliClient, httpClient, inProcessClient, runConformance, runContractConformance, runCrossProviderConformance, serveProvider, type ProviderClient } from "@hangar/provider-kit";
 import { memoryProvider } from "./index.ts";
 
 const { spec } = resolveSpec({ defaults: { image: "alpine:3.20" } });
@@ -14,6 +14,37 @@ async function expectConformant(client: ProviderClient) {
   const results = await runConformance(client, { spec, runtimes, timeoutMs: 10_000 });
   expect(results.filter((r) => !r.ok)).toEqual([]);
 }
+
+describe("cross-provider conformance (next.md section 19)", () => {
+  const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/busybox" } });
+  const pair = (a: Parameters<typeof memoryProvider>[0], b: Parameters<typeof memoryProvider>[0]) => [inProcessClient(memoryProvider({ readyAfterMs: 0, ...a })), inProcessClient(memoryProvider({ readyAfterMs: 0, ...b }))] as const;
+
+  it("passes for two providers on one private network, which then share it", async () => {
+    let shared: string[] = [];
+    const [a, b] = pair({ directNetworks: ["lan-1"] }, { directNetworks: ["lan-1", "lan-2"] });
+    const results = await runCrossProviderConformance(a, b, { spec, checkPair: async (p) => void (shared = p.shared) });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+    expect(results.map((r) => r.name)).toContain("an envId deleted on one provider starts on the other (a move)");
+    expect(shared).toEqual(["lan-1"]);
+  });
+
+  it("passes for providers that share no network, and for one with none", async () => {
+    for (const [a, b] of [pair({ directNetworks: ["lan-1"] }, { directNetworks: ["lan-9"] }), pair({}, { directNetworks: ["lan-1"] })]) {
+      let shared: string[] | undefined;
+      expect((await runCrossProviderConformance(a, b, { spec, checkPair: async (p) => void (shared = p.shared) })).filter((r) => !r.ok)).toEqual([]);
+      expect(shared).toEqual([]);
+    }
+  });
+
+  it("fails a provider that names a private network and gives no direct address", async () => {
+    const base = memoryProvider({ readyAfterMs: 0 });
+    const lying = inProcessClient({ ...base, capabilities: async (request: Parameters<typeof base.capabilities>[0]) => ({ ...(await base.capabilities(request)), network: { direct: ["lan-1"] } }) });
+    const failed = (await runCrossProviderConformance(lying, inProcessClient(memoryProvider({ readyAfterMs: 0 })), { spec })).filter((r) => !r.ok);
+    expect(failed[0]).toMatchObject({ name: "a control endpoint has direct addresses only when its provider names a private network", error: expect.stringContaining("names lan-1 but gives") });
+    // Cleanup still runs.
+    expect(failed.map((r) => r.name)).not.toContain("deleting both leaves neither");
+  });
+});
 
 describe("memory provider conformance", () => {
   it("passes in-process", async () => {
