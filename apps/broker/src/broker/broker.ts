@@ -483,6 +483,8 @@ export class Broker {
       logger: this.logger,
       allowPrivate: config.webhooks.allowPrivate,
       timeoutMs: config.webhooks.timeoutSeconds * 1000,
+      maxPerOwner: config.webhooks.maxPerOwner,
+      testsPerMinute: config.webhooks.testsPerMinute,
       onAttempt: (result, reason) => this.metrics.webhookDeliveries.add(1, { result, reason }),
     });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });

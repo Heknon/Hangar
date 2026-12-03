@@ -16,6 +16,7 @@ import { addPersonal, addSecrets, type Logger } from "@hangar/telemetry";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { orgOwner, orgSlugOf, type Orgs } from "./orgs.ts";
+import { EnvRateLimiter } from "./forges.ts";
 import { allowList, checkedRequest, OutboundRefused } from "./outbound.ts";
 import type { Store, WebhookDeliveryRow, WebhookRow } from "./store.ts";
 
@@ -55,14 +56,47 @@ type Outcome ={ statusCode?: number; error?: "refused" | "no-answer" | "timeout"
  * payload or a secret goes into telemetry (the URL is personal data: the person chose it).
  */
 export class Webhooks {
-  readonly #o: { store: Store; audited: Audited; orgs: Orgs; now: () => number; logger: Logger; allowPrivate: ReturnType<typeof allowList>; timeoutMs: number; concurrency: number; onAttempt: (result: string, reason: string) => void };
+  readonly #o: {
+    store: Store;
+    audited: Audited;
+    orgs: Orgs;
+    now: () => number;
+    logger: Logger;
+    allowPrivate: ReturnType<typeof allowList>;
+    timeoutMs: number;
+    concurrency: number;
+    maxPerOwner: number;
+    onAttempt: (result: string, reason: string) => void;
+  };
   /** The webhooks this process is sending a delivery to now: one at a time each, so a webhook gets its events in order. */
   readonly #sending = new Set<string>();
   /** Taking due deliveries, one pass at a time here, so two passes never take two deliveries of one webhook. */
   #taking: Promise<unknown> = Promise.resolve();
+  /** Test deliveries per webhook per minute. */
+  readonly #tests: EnvRateLimiter;
 
-  constructor(options: { store: Store; audited: Audited; orgs: Orgs; now: () => number; logger: Logger; allowPrivate?: readonly string[]; timeoutMs?: number; concurrency?: number; onAttempt?: (result: string, reason: string) => void }) {
-    this.#o = { ...options, allowPrivate: allowList(options.allowPrivate ?? []), timeoutMs: options.timeoutMs ?? 10_000, concurrency: options.concurrency ?? DELIVERY_CONCURRENCY, onAttempt: options.onAttempt ?? (() => undefined) };
+  constructor(options: {
+    store: Store;
+    audited: Audited;
+    orgs: Orgs;
+    now: () => number;
+    logger: Logger;
+    allowPrivate?: readonly string[];
+    timeoutMs?: number;
+    concurrency?: number;
+    maxPerOwner?: number;
+    testsPerMinute?: number;
+    onAttempt?: (result: string, reason: string) => void;
+  }) {
+    this.#o = {
+      ...options,
+      allowPrivate: allowList(options.allowPrivate ?? []),
+      timeoutMs: options.timeoutMs ?? 10_000,
+      concurrency: options.concurrency ?? DELIVERY_CONCURRENCY,
+      maxPerOwner: options.maxPerOwner ?? 25,
+      onAttempt: options.onAttempt ?? (() => undefined),
+    };
+    this.#tests = new EnvRateLimiter(options.testsPerMinute ?? 6, 60_000, options.now);
   }
 
   async create(user: Principal, body: unknown): Promise<WebhookCreated> {
@@ -72,13 +106,26 @@ export class Webhooks {
     return this.#o.audited(user.id, "webhooks.create", async () => {
       if (request.org !== undefined) await this.#o.orgs.require(user, request.org, "admin");
       owner = request.org !== undefined ? orgOwner(request.org) : user.id;
+      const theirs = await this.#o.store.webhooksOf([owner]);
+      const who = request.org !== undefined ? `org ${request.org}` : "you";
+      if (theirs.length >= this.#o.maxPerOwner) {
+        throw new HangarError("quota_exceeded", `${who} already ${request.org !== undefined ? "has" : "have"} ${theirs.length} of ${this.#o.maxPerOwner} webhooks (broker.yaml webhooks.maxPerOwner); remove one, or add events to one that exists`);
+      }
+      this.#oneUrl(theirs, request.url);
       const secret = newSecret();
-      const row = await this.#o.store.insertWebhook(
-        { id: `wh-${randomBytes(6).toString("hex")}`, owner, url: request.url, events: unique(request.events), description: request.description, enabled: request.enabled, createdBy: user.id },
-        secret,
-      );
+      const row = await this.#o.store
+        .insertWebhook({ id: `wh-${randomBytes(6).toString("hex")}`, owner, url: request.url, events: unique(request.events), description: request.description, enabled: request.enabled, createdBy: user.id }, secret)
+        .catch((error: unknown) => {
+          throw duplicateUrl(error) ? new HangarError("conflict", "there is a webhook for this URL already; add events to it instead", { path: "url" }) : error;
+        });
       return { ...view(row), secret };
     }, () => owner);
+  }
+
+  /** Refuses `url` if one of `theirs` (other than `except`) has it: one webhook per URL, so an event is sent there once. */
+  #oneUrl(theirs: readonly WebhookRow[], url: string, except?: string): void {
+    const same = theirs.find((hook) => hook.id !== except && sameUrl(hook.url, url));
+    if (same) throw new HangarError("conflict", `webhook ${same.id} has this URL already; add events to it instead`, { path: "url" });
   }
 
   /** The caller's own webhooks and those of the orgs they administer. */
@@ -102,7 +149,10 @@ export class Webhooks {
     return this.#o.audited(user.id, `webhooks.update:${id}`, async () => {
       const row = await this.#manage(user, id);
       owner = row.owner;
-      const updated = await this.#o.store.updateWebhook(row.id, { ...change, ...(change.events ? { events: unique(change.events) } : {}) });
+      if (change.url) this.#oneUrl(await this.#o.store.webhooksOf([row.owner]), change.url, row.id);
+      const updated = await this.#o.store.updateWebhook(row.id, { ...change, ...(change.events ? { events: unique(change.events) } : {}) }).catch((error: unknown) => {
+        throw duplicateUrl(error) ? new HangarError("conflict", "there is a webhook for this URL already", { path: "url" }) : error;
+      });
       if (!updated) throw new HangarError("not_found", `no webhook ${id}`);
       return view(updated, (await this.#o.store.lastDeliveries([row.id])).get(row.id));
     }, () => owner);
@@ -132,6 +182,10 @@ export class Webhooks {
   /** Sends a `webhook.test` event now, whatever the filter (and even while paused), and answers with how it went. */
   async test(user: Principal, id: string): Promise<WebhookDelivery> {
     const row = await this.#manage(user, id);
+    const retryAfterSeconds = this.#tests.take(row.id);
+    if (retryAfterSeconds > 0) {
+      throw Object.assign(new HangarError("quota_exceeded", `too many test deliveries to ${row.id}; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
+    }
     const at = new Date(this.#o.now()).toISOString();
     const eventId = newEventId();
     const payload: WebhookPayload = { id: eventId, type: WEBHOOK_TEST_EVENT, createdAt: at, ...ownerFields(row.owner), data: { webhook: row.id, message: "A test delivery from Hangar" } };
@@ -327,6 +381,18 @@ const newSecret = () => {
 const newEventId = () => `evt-${randomBytes(8).toString("hex")}`;
 const newDeliveryId = () => `whd-${randomBytes(8).toString("hex")}`;
 const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
+
+/** The same URL however it is spelled (host case, a default port, an empty path). */
+function sameUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return a === b;
+  }
+}
+
+/** The database refusing a second webhook of one owner's at one URL (a create racing another). */
+const duplicateUrl = (error: unknown) => (error as { code?: string } | undefined)?.code === "23505" && /webhooks_owner_url/.test(String((error as Error).message ?? "") + String((error as { constraint?: string }).constraint ?? ""));
 
 /** A webhook URL as personal data: whole, and its host, path and query apart (each the person's choice). */
 function personal(url: string): string[] {

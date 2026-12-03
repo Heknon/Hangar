@@ -516,6 +516,7 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       paused_at timestamptz
     )`,
     `create index webhooks_owner on webhooks (owner)`,
+    `create unique index webhooks_owner_url on webhooks (owner, url)`,
     `create table webhook_deliveries (
       id text primary key,
       seq bigserial,

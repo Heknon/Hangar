@@ -5,6 +5,7 @@ import type { Webhook, WebhookCreated, WebhookDelivery } from "@hangar/protocol"
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { silentLogger } from "@hangar/telemetry";
+import { BrokerConfig } from "../config.ts";
 import { testBroker, TOKENS } from "../testkit.ts";
 import { Webhooks } from "./webhooks.ts";
 
@@ -150,9 +151,9 @@ describe("webhook deliveries", () => {
       await bob()("GET", "/v1/me");
       expect((await alice()("POST", "/v1/orgs", { slug: "s3org", name: "S3" })).status).toBe(201);
       expect((await alice()("POST", "/v1/orgs/s3org/members", { user: "bob", role: "admin" })).status).toBeLessThan(300);
-      const left = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: bobs.url, events: ["env.deleted"], org: "s3org" })).body;
-      const demoted = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: bobs.url, events: ["env.failed"], org: "s3org" })).body;
-      const alices = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: bobs.url, events: ["env.deleted"], org: "s3org" })).body;
+      const left = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: `${bobs.url}?left`, events: ["env.deleted"], org: "s3org" })).body;
+      const demoted = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: `${bobs.url}?demoted`, events: ["env.failed"], org: "s3org" })).body;
+      const alices = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: `${bobs.url}?alice`, events: ["env.deleted"], org: "s3org" })).body;
       // The org's admins see who made each.
       expect((await alice()<Webhook>("GET", `/v1/webhooks/${left.id}`)).body).toMatchObject({ createdBy: "bob", enabled: true });
       expect((await alice()<Webhook>("GET", `/v1/webhooks/${left.id}`)).body).not.toHaveProperty("paused");
@@ -185,6 +186,50 @@ describe("webhook deliveries", () => {
       expect(bobs.got).toHaveLength(3);
     } finally {
       await bobs.close();
+    }
+  });
+
+  it("are limited per owner: so many webhooks (broker.yaml), one per URL, and a few test deliveries a minute (S4)", async () => {
+    expect(BrokerConfig.shape.webhooks.parse(undefined)).toMatchObject({ maxPerOwner: 25, testsPerMinute: 6 });
+    const limited = await testBroker({
+      providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+      config: { webhooks: { allowPrivate: ["127.0.0.1/32"], maxPerOwner: 3, testsPerMinute: 2 } },
+    });
+    const victim = await receiver((_req, res) => res.writeHead(200).end());
+    try {
+      const bob = () => limited.as(TOKENS.bob);
+      const url = (n: number) => `${victim.url}?n=${n}`;
+      const made: WebhookCreated[] = [];
+      for (let n = 0; n < 3; n++) made.push((await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: url(n), events: ["env.deleted"] })).body);
+      const fourth = await bob()("POST", "/v1/webhooks", { url: url(3), events: ["env.deleted"] });
+      expect(fourth.status).toBe(429);
+      expect(fourth.body.error).toMatchObject({ code: "quota_exceeded" });
+      expect(fourth.body.error!.message).toContain("3 of 3 webhooks");
+
+      // One webhook per URL, however it is spelled: a new one, or one changed to another's URL.
+      await bob()("DELETE", `/v1/webhooks/${made[2]!.id}`);
+      const again = await bob()("POST", "/v1/webhooks", { url: url(0).replace("http://127.0.0.1:", "HTTP://127.0.0.1:"), events: ["env.ready"] });
+      expect([again.status, again.body.error?.code]).toEqual([409, "conflict"]);
+      expect((await bob()("PATCH", `/v1/webhooks/${made[1]!.id}`, { url: url(0) })).status).toBe(409);
+      expect((await bob()("PATCH", `/v1/webhooks/${made[1]!.id}`, { url: url(1) })).status).toBe(200);
+      // Another owner may use the same URL.
+      expect((await limited.as(TOKENS.alice)("POST", "/v1/webhooks", { url: url(0), events: ["env.deleted"] })).status).toBe(201);
+
+      // One event, one POST per webhook of bob's: two here, not one per copy of the URL.
+      await limited.broker.webhooks.emit("bob", "env.deleted", { environment: { envId: "env-s4" } });
+      await limited.broker.webhooks.deliverDue(100);
+      expect(victim.got).toHaveLength(2);
+
+      // Tests: two a minute per webhook, then 429 with when to try again.
+      for (let n = 0; n < 2; n++) expect((await bob()("POST", `/v1/webhooks/${made[0]!.id}:test`)).status).toBe(200);
+      const third = await fetch(`${limited.url}/v1/webhooks/${made[0]!.id}:test`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.bob}` } });
+      expect(third.status).toBe(429);
+      expect(((await third.json()) as { error: { code: string; retryable: boolean } }).error).toMatchObject({ code: "quota_exceeded", retryable: true });
+      expect(Number(third.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(victim.got).toHaveLength(4);
+    } finally {
+      await limited.close();
+      await victim.close();
     }
   });
 
