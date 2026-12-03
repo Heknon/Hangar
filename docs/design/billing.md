@@ -189,8 +189,14 @@ Common to every provider:
   - shared environments stay reachable by their owners only;
   - pending zone requests are rejected, and no new zones can be requested;
   - live zones run until their existing lifetime ends: they can shrink, not grow or be extended;
-  - an org's owners and admins can see, pause and delete the environments other members made, but
-    not use them (connect, shells, run, ports and previews, snapshots, fork): only their maker can;
+  - an org's owners and admins keep exactly what lowers cost or exposure on the environments other
+    members made: see them, pause them, close their ports, revoke their share links, delete their
+    snapshots, and delete them. They cannot use them (resume, connect, shells, run, open ports or
+    make links, take or restore snapshots, fork): only their maker can;
+  - share links and ports made through an org role stop working: a link whose maker is not the
+    environment's maker answers 401 at the gateway the moment Team is gone, and `billing-sync` then
+    closes, once per lapse, every port and link on the org's environments not made by their maker,
+    publishing the revocations to the gateways;
   - webhook endpoints beyond Personal's quota (2) pause, and are not deleted; Personal has webhooks
     too, so the first two keep delivering;
   - SSO keeps working for sign-in, because locking people out of their own data is never the
@@ -292,8 +298,8 @@ Decisions:
 - **Denials** are `plan_required`, HTTP 402, not retryable, with a message that names the org and
   who can subscribe, and a link to the org's billing page.
 - **Gated in phase 8:** sharing through an org (`shared_envs`: a lapsed org's shares reach their
-  owners only, and its owners' and admins' org role keeps only see, pause and delete on environments
-  others made), zone requests and approvals, and growing or extending a live zone. The other features in the table are gated by the
+  owners only, and its owners' and admins' org role keeps only the cost- and exposure-lowering
+  actions listed under Grace and downgrade on environments others made), zone requests and approvals, and growing or extending a live zone. The other features in the table are gated by the
   phases that build them, through the same `entitlements.check`.
 - **Routes:** `GET /v1/orgs/{id}/billing`, `POST …/billing:checkout`, `POST …/billing:portal`,
   `GET …/billing/invoices` and `GET …/billing/invoices/{id}` (a PDF link), for the org's owners and
@@ -313,17 +319,48 @@ Decisions:
   subscription's transactions at Paddle. Then:
   - a recorded binding (by subscription id) always wins;
   - a live subscription is never replaced by another; a second one is not recorded;
-  - an org has one open checkout at a time: a second request for the same period gets the same
-    link, and one for the other period cancels the open transaction at Paddle first;
+  - a subscription is bound only if at least one of its items is at a configured Team price;
+    otherwise it is a `price-mismatch` conflict;
+  - an org has one open checkout at a time, and it belongs to the admin who opened it: a second
+    request by that admin for the same period within `CHECKOUT_TTL_MS` (a day) gets the same link;
+    any other request (the other period, another admin, an older link) cancels the open transaction
+    at Paddle first. `billing-sync` cancels open checkouts older than a day, and an org's open
+    checkouts are canceled when the admin who opened them leaves the org or stops being an owner or
+    admin. A checkout is serialized per org by a row in `billing_checkout_locks` (stale after a
+    minute), not by holding the org row's lock across the call to Paddle;
   - an unknown status keeps the recorded one.
 
   Each case that does not fit (no Hangar checkout, custom data naming another org, a second
-  subscription, an org deleted since, an unknown status) is kept once in `billing_conflicts` for an
-  operator (`select * from billing_conflicts`), logged as a warning with its kind only, and the
-  webhook is answered 200 so Paddle does not retry it.
+  subscription, an org deleted since, a price that is not Team's, an unknown status) is kept once
+  per kind and subscription in `billing_conflicts` (a unique index), logged as a warning with its
+  kind only, and the webhook is answered 200 so Paddle does not retry it.
+- **Operator path for conflicts.** Operator admins (not org admins) list, bind and resolve them:
+
+  ```sh
+  hangar admin billing conflicts [--all] [--json]   # GET  /v1/billing/conflicts[?all=true]
+  hangar admin billing bind <subscription> <org>    # POST /v1/billing/subscriptions/{id}:bind {"org": "..."}
+  hangar admin billing resolve <conflict>           # POST /v1/billing/conflicts/{id}:resolve
+  ```
+
+  `bind` asks Paddle for the subscription first and binds it only if it is live, at a Team price,
+  not bound to another org, and the org has no live subscription of its own; it then applies its
+  state and marks the subscription's conflicts resolved. `resolve` marks one conflict resolved
+  (`resolved_at`, `resolved_by`) after the operator handled it by hand (a refund, a cancel in Paddle's
+  dashboard). Both are audited. The routes are 404 without a payment provider and 403 for anyone
+  but an operator admin. A transaction Hangar recorded is found from the subscription even when its
+  custom data names no org.
 - **Org deletion** is refused while a subscription is live; the owner cancels it first. An open
-  checkout is canceled at Paddle as the org is deleted (refused if it was paid meanwhile), and a
-  subscription that still arrives for a deleted org is a conflict and is canceled at Paddle at once.
+  checkout is canceled at Paddle as the org is deleted; if Paddle refuses because it was just paid
+  (`transaction_immutable`), the delete answers 409 "this org's checkout has just been paid" and the
+  owner cancels the subscription under Manage billing before deleting again. A subscription that
+  still arrives for a deleted org is a `deleted-org` conflict: it is canceled at Paddle at once and
+  its payments are refunded in full (a Paddle adjustment). The outcome is kept on the conflict
+  (`refund`): refunded, or refused by Paddle with its code, for the operator to finish by hand; while
+  nothing is recorded (nothing billed yet, or Paddle unreachable), `billing-sync` retries it for a week.
+- **Pay page** content security policy: Paddle.js from `cdn.paddle.com` (and the page's one nonced
+  script), Paddle's checkout frame, requests and images on `*.paddle.com`, and styles from
+  `cdn.paddle.com` and `sandbox-cdn.paddle.com` (Paddle.js injects its stylesheet from the CDN of
+  the environment it runs in).
 - **Turning payments on** (Paddle): create the two prices and the notification destination
   (`/v1/billing/paddle`, its secret in `PADDLE_WEBHOOK_SECRET`) and an API key (`PADDLE_API_KEY`);
   create a client-side token for `clientToken`; set Checkout settings' default payment link to this
@@ -345,4 +382,11 @@ API's 402 message carries the link), and the Stripe adapter.
 
 ## Open questions
 
-- Conflicts are in a table only: an operator page, or an alert on the warning, would surface them.
+- Conflicts have a CLI and routes but no console page or alert: an operator learns of them from the
+  warning in the logs or by listing them.
+- A Team price removed later from a bound subscription is not re-checked: the price check is made
+  only when a subscription is first bound.
+- The Team-loss cut scans every org with live environments on each `billing-sync` run; fine at
+  today's scale, an index on lapses would be needed for many orgs.
+- A port closed by a user (not by the Team-loss cut) drops its links by cascade without publishing
+  link revocations; gateways learn of it only through the port's own close (pre-existing, phase 6).
