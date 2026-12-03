@@ -15,7 +15,7 @@ import {
   type ZoneKindInfo,
   type VerbResponse,
 } from "@hangar/protocol";
-import { canApprove, decideExtend, decideZone, matchZoneRule, mayDecide, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@hangar/core";
+import { canApprove, parseSize, decideExtend, decideZone, matchZoneRule, mayDecide, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@hangar/core";
 import type { ProviderClient } from "@hangar/provider-kit";
 import type { Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
@@ -45,6 +45,8 @@ export interface ZonesOptions {
   zoneProviders?: Record<string, ProviderClient>;
   /** Whether an environment counts as in use: zones follow it. */
   envActive: (env: EnvRow) => boolean;
+  /** Throws `plan_required` unless the owner's plan has zones (cloud mode); absent, everyone may. */
+  entitled?: (owner: string, createdBy: string | undefined) => Promise<void>;
   /** A request that needed approval was decided (approved, denied) or expired, this long after it was made. */
   onDecided?: (seconds: number, decision: "approved" | "denied" | "expired") => void;
   audit: (actor: string, action: string, envId: string, result: string) => void;
@@ -304,6 +306,7 @@ export class Zones {
 
   /** An agent asks for a zone: granted at once within policy's limits, sent to an approver beyond them, or refused. */
   async request(env: EnvRow, body: unknown): Promise<Zone> {
+    await this.#o.entitled?.(env.owner, env.createdBy);
     const parsed = ZoneRequest.safeParse(body);
     if (!parsed.success) {
       const issue = parsed.error.issues[0]!;
@@ -350,6 +353,8 @@ export class Zones {
     if (!HOLDING.has(zone.state)) throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}`);
     const { size, reason } = parseOr(body, (b) => ({ size: ZoneSize.parse((b as { size?: unknown }).size), reason: String((b as { reason?: unknown }).reason ?? "") }));
     if (!reason) throw new HangarError("invalid_spec", "a resize needs a reason, for the approver", { path: "reason" });
+    // Growing a zone is using zones (a Team feature in cloud mode); shrinking one is always allowed.
+    if (grows(zone.size, size)) await this.#o.entitled?.(env.owner, env.createdBy);
     const decision = decideZone(this.#o.policy, await this.#context(env, zone.zoneId), { kind: zone.kind, target: zone.target, size });
     if (decision.decision === "deny") this.#deny(decision);
     if (decision.decision === "grant") {
@@ -370,6 +375,8 @@ export class Zones {
     const { by, reason } = parseOr(body, (b) => ({ by: String((b as { by?: unknown }).by ?? ""), reason: String((b as { reason?: unknown }).reason ?? "") }));
     if (!/^\d+(s|m|h|d)$/.test(by)) throw new HangarError("invalid_spec", "extend needs `by`, a duration like 4h", { path: "by" });
     if (!reason) throw new HangarError("invalid_spec", "an extension needs a reason, for the approver", { path: "reason" });
+    // More lifetime is using zones (a Team feature in cloud mode); running out the lifetime it has is not.
+    await this.#o.entitled?.(env.owner, env.createdBy);
     const until = new Date(Math.max(Date.parse(zone.expiresAt), this.#o.now()) + durationMs(by)).toISOString();
     const decision = decideExtend(this.#o.policy, zone.rule, zone.createdAt, until);
     if (decision.decision === "deny") this.#deny(decision);
@@ -503,6 +510,8 @@ export class Zones {
       throw new HangarError("not_found", `zone request ${requestId} not found`);
     }
     const note = typeof (body as { note?: unknown })?.note === "string" ? (body as { note: string }).note.slice(0, 500) : undefined;
+    // A pending request whose owner's Team has lapsed since is not approved: it can only be denied.
+    if (approve) await this.#o.entitled?.(request.owner, undefined);
     if (!(await this.#o.store.decideZoneRequest(requestId, approve ? "approved" : "denied", user.id, note, this.#iso))) {
       throw new HangarError("conflict", `zone request ${requestId} was already decided`);
     }
@@ -624,3 +633,11 @@ const BUILT_IN: Record<string, ZoneKindInfo> = {
   namespace: { description: "A Kubernetes namespace", apps: true, format: "Kubernetes manifests (YAML)", units: [], options: {} },
   compose: { description: "A compose project network", apps: true, format: "a compose file (YAML)", units: [], options: {} },
 };
+
+/** Whether `next` asks for more of anything than `current` has. */
+export function grows(current: ZoneSize | undefined, next: ZoneSize): boolean {
+  const more = (a: number | undefined, b: number | undefined) => b !== undefined && (a === undefined || b > a);
+  if (more(current?.cpus, next.cpus) || more(current?.pods, next.pods)) return true;
+  if (next.memory !== undefined && (current?.memory === undefined || parseSize(next.memory) > parseSize(current.memory))) return true;
+  return Object.entries(next.units ?? {}).some(([unit, n]) => more(current?.units?.[unit], n));
+}

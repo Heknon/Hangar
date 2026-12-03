@@ -17,6 +17,9 @@ import type { Db, Queryable } from "./broker/db.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
 import { startFakeIdp, type FakeIdp } from "./fake-idp.ts";
+import { inProcessClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { FakePaddle } from "./billing/paddle-fake.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
 
@@ -31,6 +34,10 @@ import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates,
  * batches after the calls that made them. Nothing may come out of logs, spans or metrics in any form
  * (as written, in another case, URL-encoded, JSON-escaped, or in part); no secret may come out of an
  * API response. Later phases add their paths here.
+ *
+ * Phase 7 adds cost: estimates (and a price list that fails repeating the spec), the ledger's routes, cost
+ * reports, budgets set, reached and capping a create, and an alert whose delivery fails repeating the budget:
+ * an amount tied to a person is personal data, as is whose budget it is.
  *
  * Phase 4 adds sign-in (an OIDC code flow and its replays and forgeries, the CLI's ID tokens, invites, local
  * passwords right and wrong, cookie sessions and CSRF), sharing, orgs with their members, retention and
@@ -142,8 +149,17 @@ const NAMES = {
   netMissing: "sedge-net-missing",
   moveEnv: "linden-move-env",
   moveFails: "hazel-move-fails",
+  /** Phase 7: an environment whose cost is read, one made while estimates fail, an image only a spec check names, and a budget's amount. */
+  costEnv: "saffron-costed-env",
+  costUnpriced: "nutmeg-unpriced-env",
+  costCapped: "clove-capped-env",
+  costImage: "cardamom-priced-image",
+  costEuro: "mace-euro-env",
+  budgetAmount: "0.4817",
 } as const;
 const generated: Record<string, string> = {};
+/** A template's budget too short for the scrubber (it leaves values under four characters alone). */
+const SHORT_BUDGET = 7;
 /** Ids the control runtime gave (a shell's session): never telemetry. Share links the broker made: secrets. */
 const controlIds: Record<string, string> = {};
 /** Previews are served at `<envId>--p<port>.<suffix>`; the gateway and the broker route both forms. */
@@ -168,6 +184,8 @@ const failSource = join(dir, "fail-source");
 const failProbe = join(dir, "fail-probe");
 const failConnect = join(dir, "fail-connect");
 const failDelete = join(dir, "fail-delete");
+const failEstimate = join(dir, "fail-estimate");
+const euroEstimate = join(dir, "euro-estimate");
 const controlUrl = join(dir, "control-url");
 /** The gateway's port, known before the broker starts: the broker dials it for `:run`. */
 let gatewayPort = 0;
@@ -343,6 +361,8 @@ function start(db: Db) {
             LEAK_FAIL_SOURCE: failSource,
             LEAK_FAIL_PROBE: failProbe,
             LEAK_FAIL_CONNECT: failConnect,
+            LEAK_FAIL_ESTIMATE: failEstimate,
+            LEAK_EURO_ESTIMATE: euroEstimate,
             LEAK_CONTROL_URL: controlUrl,
             OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
           },
@@ -375,6 +395,10 @@ function start(db: Db) {
       failureFloorMs: 0,
       now: () => Date.now() + skew,
       logger: brokerLogger,
+      // A webhook receiver that refuses the alert, repeating it (whose budget, how much) in its answer.
+      budgetNotifier: async (alert) => {
+        throw new Error(`https://hooks.example.org/${alert.budget.subject} answered 400 to ${JSON.stringify(alert)}`);
+      },
       env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
       repoReader: {
         async read({ url }) {
@@ -496,6 +520,46 @@ async function phaseFourB(): Promise<void> {
   await call("move-settle-view", "GET", path(NAMES.moveFails));
   await call("move-settle", "POST", path(NAMES.moveFails, ":pause"), {});
   await call("move-settle-after", "GET", path(NAMES.moveFails));
+}
+
+/** Phase 7's paths: estimates, the ledger, cost reports and budgets, on the restarted broker. */
+async function phaseSeven(): Promise<void> {
+  const path = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
+  const cron = { authorization: `Bearer ${CRON_SECRET}` };
+  const made = await call("cost-create", "POST", "/v1/environments", { template: "default", name: NAMES.costEnv, labels: { task: NAMES.label } });
+  await call("cost-env", "GET", path(NAMES.costEnv, "/cost"));
+  await call("cost-get", "GET", path(NAMES.costEnv));
+  await call("cost-pause", "POST", path(NAMES.costEnv, ":pause"), {});
+  await call("cost-resume", "POST", path(NAMES.costEnv, ":resume"), {});
+  await call("cost-report", "GET", "/v1/costs");
+  await call("cost-report-month", "GET", `/v1/costs?month=${encodeURIComponent(`${email}-11`)}`);
+  await call("cost-spec-check", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:1` }, provider: "leaky" });
+  // The price list fails, repeating the spec (its image, its repo): a spec check and a create go on without a price.
+  writeFileSync(failEstimate, "");
+  await call("cost-spec-check-fails", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:2`, customizations: { hangar: { repo: { url: repoUrl } } } }, provider: "leaky" });
+  await call("cost-create-unpriced", "POST", "/v1/environments", { template: "default", name: NAMES.costUnpriced, labels: { task: NAMES.label } });
+  rmSync(failEstimate);
+  // A price list in another currency than policy's: not priced, and why; warned once.
+  writeFileSync(euroEstimate, "");
+  await call("cost-spec-check-euro", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:3`, customizations: { hangar: { repo: { url: repoUrl } } } }, provider: "leaky" });
+  await call("cost-create-euro", "POST", "/v1/environments", { template: "default", name: NAMES.costEuro, labels: { task: NAMES.label } });
+  rmSync(euroEstimate);
+  // A budget with a hard cap, spent past it: the job warns (its delivery fails, repeating the alert), and a create is refused.
+  await call("budget-set", "PUT", `/v1/budgets/user/${encodeURIComponent(username)}`, { amount: Number(NAMES.budgetAmount), thresholds: [1, 100], hardCap: true });
+  await call("budget-set-short", "PUT", "/v1/budgets/template/default", { amount: SHORT_BUDGET, thresholds: [1] }, ADMIN);
+  await call("budget-set-other", "PUT", `/v1/budgets/user/${encodeURIComponent(LOCAL_USER)}`, { amount: Number(NAMES.budgetAmount) });
+  await broker.broker.store.db.query(
+    "update cost_ledger set compute_rate = 1000, started_at = greatest(date_trunc('month', now() at time zone 'UTC') at time zone 'UTC', now() - interval '1 minute') where env_id = $1 and ended_at is null",
+    [made.envId],
+  );
+  await call("budget-tick", "POST", "/internal/tick/budgets", undefined, cron);
+  await call("budget-capped-create", "POST", "/v1/environments", { template: "default", name: NAMES.costCapped });
+  await call("budget-capped-resume", "POST", path(NAMES.costEnv, ":resume"), {});
+  await call("budget-list", "GET", "/v1/budgets");
+  await call("budget-report", "GET", "/v1/costs");
+  await call("budget-delete", "DELETE", `/v1/budgets/user/${encodeURIComponent(username)}`);
+  await call("budget-delete-short", "DELETE", "/v1/budgets/template/default", undefined, ADMIN);
+  await call("cost-tick-refresh", "POST", "/internal/tick/cost-refresh", undefined, cron);
 }
 
 /** Phase 4's paths, on the restarted broker. */
@@ -880,6 +944,7 @@ beforeAll(async () => {
   await call("after-restart-template", "GET", `/v1/templates/${username}`);
   await phaseFour();
   await phaseFourB();
+  await phaseSeven();
 
   // A user's own cluster: a 5xx whose message names its namespace and service account.
   await call("user-cluster", "POST", "/v1/providers", { name: "own-cluster", kind: "kubernetes", apiServer: kubeUrl, namespace: environmentName, auth: { method: "token", token: kube.token } });
@@ -888,6 +953,10 @@ beforeAll(async () => {
   // naming the provider, while background passes look at the environment with no request in flight.
   await call("user-provider", "POST", "/v1/providers", { name: NAMES.userProvider, kind: "kubernetes", apiServer: kubeUrl, namespace: SPARE_NS, auth: { method: "token", token: kube.token } });
   await call("user-provider-create", "POST", "/v1/environments", { template: "default", provider: NAMES.userProvider });
+  // Its config changes: what nothing priced on it is asked again, by the cost-refresh job with no request in flight.
+  await call("user-provider-update", "PUT", `/v1/providers/${NAMES.userProvider}`, { kind: "kubernetes", apiServer: kubeUrl, namespace: SPARE_NS, description: "spare" });
+  await broker.broker.store.db.query("update jobs set last_started_at = null where name = 'cost-refresh'");
+  await call("user-provider-reprice", "POST", "/internal/tick/cost-refresh", undefined, { authorization: `Bearer ${CRON_SECRET}` });
   breakSpare = true;
   await broker.broker.recover();
   await broker.broker.reap();
@@ -1114,6 +1183,32 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/** What each phase 7 call answers. */
+const PHASE7_STATUS: Record<string, number> = {
+  "cost-create": 202,
+  "cost-env": 200,
+  "cost-get": 200,
+  "cost-pause": 202,
+  "cost-resume": 202,
+  "cost-report": 200,
+  "cost-report-month": 400,
+  "cost-spec-check": 200,
+  "cost-spec-check-fails": 200,
+  "cost-create-unpriced": 202,
+  "cost-spec-check-euro": 200,
+  "cost-create-euro": 202,
+  "budget-set": 200,
+  "budget-set-short": 200,
+  "budget-set-other": 403,
+  "budget-tick": 200,
+  "budget-capped-create": 429,
+  "budget-list": 200,
+  "budget-report": 200,
+  "budget-delete": 200,
+  "budget-delete-short": 200,
+  "cost-tick-refresh": 200,
+};
+
 /** What each phase 4 call answers, so a clean result covers both the refusals and the paths that work. */
 const PHASE4B_STATUS: Record<string, number> = {
   "net-create": 201,
@@ -1247,6 +1342,8 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["rename-former"]).toMatch(/^200/);
     expect(responses["user-provider"]).toMatch(/^201/);
     expect(responses["user-provider-create"]).toMatch(/^202/);
+    expect(responses["user-provider-update"]).toMatch(/^200/);
+    expect(responses["user-provider-reprice"]).toMatch(/^200 .*"ran":true/);
     expect(brokerLogger.text()).toMatch(/the cluster behind \[name\] is down/);
     expect(brokerLogger.text()).toMatch(/provider \[name\]\/\[name\] no longer exists/);
     expect(responses["resume-deleted-fails"]).toMatch(/^503/);
@@ -1325,6 +1422,29 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).toContain("A move left unfinished was rolled back to its source");
     expect(responses["move-settle-after"]).toContain('"provider":"leaky"');
     expect(responses["net-status"]).toContain(ipv4);
+    // Phase 7: priced from the bundled sheet; a failing price list leaves the environment unpriced; the cap refused.
+    for (const [name, status] of Object.entries(PHASE7_STATUS)) expect(responses[name], name).toMatch(new RegExp(`^${status} `));
+    expect(responses["cost-create"]).toContain('"pricingSource":"bundled"');
+    expect(responses["cost-spec-check"]).toContain('"estimate":{');
+    expect(responses["cost-spec-check-fails"]).not.toContain('"estimate":{');
+    expect(responses["cost-create-unpriced"]).not.toContain('"cost":{');
+    expect(responses["cost-spec-check-euro"]).toContain('"unpriced":"priced in EUR; policy is USD"');
+    expect(responses["cost-create-euro"]).toContain('"unpriced":"priced in EUR; policy is USD"');
+    // Said once, with which kind of source and the shared provider's name: nothing of the spec or the request.
+    const warned = brokerLogger.lines.filter((line) => line.includes("prices in another currency than policy's")).map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(warned).toHaveLength(1);
+    expect(Object.keys(warned[0]!).sort()).toEqual(["level", "msg", "provider", "request_id", "service", "source", "span_id", "time", "trace_id", "user_id", "version"]);
+    expect(warned[0]).toMatchObject({ level: "warn", provider: "leaky", source: "bundled" });
+    expect(readFileSync(providerLog, "utf8")).toContain("Estimate failed");
+    expect(brokerLogger.text()).toContain("A pricing source could not price an environment");
+    expect(brokerLogger.text()).toContain("A budget passed a threshold");
+    // The amounts are the person's, in their answers: not in telemetry (below), where the alert's failure is logged.
+    expect(responses["budget-capped-create"]).toContain(`$${Number(NAMES.budgetAmount).toFixed(2)} is used up`);
+    // A short amount (under the scrubber's four characters) is cut from the alert's failed delivery all the same.
+    expect(responses["budget-set-short"]).toMatch(/^200 /);
+    expect(brokerLogger.text()).not.toMatch(new RegExp(`amount\\W+${SHORT_BUDGET}\\b`));
+    expect(responses["budget-list"]).toContain(NAMES.budgetAmount);
+    expect(brokerLogger.text()).toContain("A budget alert could not be delivered");
     expect(heads["oidc-callback"]?.location).toBe(`/environments/${environmentName}`);
     expect(heads["oidc-replayed"]?.location).toStartWith("/?signin_error=");
     expect(heads["oidc-tampered-callback"]?.location).toStartWith("/?signin_error=");
@@ -1426,5 +1546,265 @@ describe("leak test: secrets and personal data", () => {
     expect([...seen].filter((id) => ![...users].some((user) => pseudonym(user) === id))).toEqual([]);
     expect(new Set(requests.map((line) => line.client_ip)).size).toBe(1);
     expect(requests[0]!.client_ip).toMatch(/^[0-9a-f]{16}$/);
+  });
+});
+
+/**
+ * Phase 8: billing, in cloud mode with payments on, against the fake of Paddle's API. The buyer is the leak test's
+ * person (their email, name, cardholder name and address), and Paddle's ids name them too: the billing routes, a
+ * checkout paid, webhooks (one forged), the seat sync and the reconcile, and Paddle errors whose detail repeats the
+ * buyer and whose message names their ids. None of it may reach a log, span or metric.
+ */
+describe("leak test: billing (cloud mode, Paddle)", () => {
+  const billingLogger = capturingLogger("hangar-broker");
+  const billingResponses: Record<string, string> = {};
+  const WEBHOOK_SECRET = "pdl_ntfset_leak0webhook0secret0abc";
+  const ADDRESS = { first_line: "12 Quillfeather Lane", city: "Brambleford", postal_code: "QX9 7ZZ", country_code: "GB" };
+  const BILLING_ORG = `${username}-books`;
+  const BROKEN_TXN = "txn_01leakbroken0applying";
+  const buyer = { email, name: displayName, cardholder: displayName, address: ADDRESS };
+  let cloud: RunningBroker;
+  let paddle: FakePaddle;
+  let metrics = "";
+  const as = (token: string) => async (name: string, method: string, path: string, body?: unknown) => {
+    const response = await fetch(`${cloud.url}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, "user-agent": userAgent, "x-forwarded-for": `${ipv4}, ${ipv6}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await response.text();
+    billingResponses[name] = `${response.status} ${text}`;
+    return { status: response.status, body: (text ? JSON.parse(text) : {}) as Record<string, unknown> };
+  };
+  // The broker's and Paddle's clock, moved on by the test: billing-sync's interval, and an org's notice running out.
+  let clock = Date.now();
+  const pause = async () => {
+    clock += 1100;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const billingDb = testDb();
+  const LAB_ORG = `${username}-lab`;
+  const ATTIC_ORG = `${username}-attic`;
+  const SHELF_ORG = `${username}-shelf`;
+
+  beforeAll(async () => {
+    clock = Date.now();
+    paddle = new FakePaddle({ apiKey: LEAK_SECRETS.paddleKey, webhookSecret: WEBHOOK_SECRET, prices: { pri_01leakmonth: { interval: "month", unitCents: 500 }, pri_01leakyear: { interval: "year", unitCents: 4800 } }, now: () => clock });
+    await paddle.listen();
+    const config = testConfig(join(dir, "billing-data"), {
+      mode: "cloud",
+      auth: { tokens: { [TOKEN]: { user: username, name: displayName }, [TOKENS.bob]: { user: "bob" }, [TOKENS.root]: { user: "root", admin: true } } },
+      telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 } } },
+      billing: { payments: { provider: "paddle", paddle: { apiUrl: paddle.url, prices: { month: "pri_01leakmonth", year: "pri_01leakyear" }, allowPrivate: ["127.0.0.1/32"] } }, seatSyncDelaySeconds: 0, syncSeconds: 1 },
+    });
+    const env = { PADDLE_API_KEY: LEAK_SECRETS.paddleKey, PADDLE_WEBHOOK_SECRET: WEBHOOK_SECRET, CRON_SECRET };
+    // Paddle as configured, but one event fails while it is applied, its error repeating the whole body: the Paddle
+    // ids and the buyer's name, email, address and card that the adapter marked personal when it verified it.
+    const real = (await import("./billing/index.ts")).configuredProvider(config, env, () => clock)!;
+    const paymentProvider = {
+      ...real,
+      async verifyWebhook(headers: Record<string, string | string[] | undefined>, body: Uint8Array) {
+        const event = await real.verifyWebhook(headers, body);
+        if (!Buffer.from(body).toString("utf8").includes(BROKEN_TXN)) return event;
+        return Object.defineProperty({ ...event }, "subscriptionRef", {
+          enumerable: true,
+          get: () => {
+            throw new Error(`could not apply ${Buffer.from(body).toString("utf8")}`);
+          },
+        });
+      },
+    };
+    cloud = await startBroker(config, { db: billingDb, providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, now: () => clock, policy, templates, reaper: false, logger: billingLogger, env, paymentProvider });
+    paddle.options.webhookUrl = `${cloud.url}/v1/billing/paddle`;
+    const ada = as(TOKEN);
+    const bob = as(TOKENS.bob);
+    const tick = (name: string) => as(CRON_SECRET)(name, "POST", "/internal/tick/billing-sync");
+    await bob("bob-me", "GET", "/v1/me");
+    await ada("org", "POST", "/v1/orgs", { slug: BILLING_ORG, name: `${displayName}'s books` });
+    await ada("billing-view-notice", "GET", `/v1/orgs/${BILLING_ORG}/billing`);
+    // A checkout Paddle refuses, its detail repeating the buyer; then one paid.
+    paddle.failures.push({ match: /^POST \/transactions$/, status: 400, error: { type: "request_error", code: "bad_request", detail: `${displayName} <${email}> at ${ADDRESS.first_line}` } });
+    await ada("checkout-refused", "POST", `/v1/orgs/${BILLING_ORG}/billing:checkout`, { interval: "month" });
+    const checkout = await ada("checkout", "POST", `/v1/orgs/${BILLING_ORG}/billing:checkout`, { interval: "year" });
+    const sub = await paddle.completeCheckout(checkout.body.url as string, buyer);
+    await ada("billing-view", "GET", `/v1/orgs/${BILLING_ORG}/billing`);
+    await ada("portal", "POST", `/v1/orgs/${BILLING_ORG}/billing:portal`);
+    // The portal fails at Paddle: the error names the customer and subscription, its detail the buyer.
+    paddle.failures.push({ match: /^POST \/customers\/.+\/portal-sessions$/, status: 500, error: { type: "api_error", code: "internal_error", detail: `portal for ${email} (${sub.customer_id})` } });
+    await ada("portal-fails", "POST", `/v1/orgs/${BILLING_ORG}/billing:portal`);
+    const invoices = await ada("invoices", "GET", `/v1/orgs/${BILLING_ORG}/billing/invoices`);
+    const invoiceId = ((invoices.body.items as { id: string }[] | undefined) ?? [])[0]?.id ?? "txn_01none";
+    await ada("invoice", "GET", `/v1/orgs/${BILLING_ORG}/billing/invoices/${invoiceId}`);
+    paddle.failures.push({ match: /^GET \/transactions\/[^/]+$/, status: 503, error: { type: "api_error", code: "service_unavailable", detail: `invoice of ${displayName}` } });
+    await ada("invoice-fails", "GET", `/v1/orgs/${BILLING_ORG}/billing/invoices/${invoiceId}`);
+    // Seats: bob joins, and Paddle refuses the change once (naming the buyer), then takes it.
+    await ada("member", "POST", `/v1/orgs/${BILLING_ORG}/members`, { user: "bob" });
+    paddle.failures.push({ match: /^PATCH \/subscriptions\//, status: 500, error: { type: "api_error", code: "internal_error", detail: `cannot bill ${email} at ${ADDRESS.postal_code}` } });
+    await tick("tick-seats-fail");
+    await pause();
+    await tick("tick-seats");
+    // Paddle's own events about the person, a payment failing and recovering, and one forged.
+    await paddle.updateCustomer(sub.customer_id, { email: `new.${email}`, name: `${displayName} Byron` });
+    clock += 1000;
+    await paddle.failPayment(sub.id, buyer);
+    clock += 1000;
+    await paddle.recoverPayment(sub.id, buyer);
+    const forged = { ...paddle.events.at(-1)!, event_id: "evt_01forgedleak" };
+    billingResponses["webhook-forged"] = JSON.stringify(await paddle.send(forged, { secret: "not-the-secret" }));
+    billingResponses["webhook-replayed"] = JSON.stringify(await paddle.send(paddle.events.at(-1)!));
+    // A payment event that fails while it is applied, with the customer and address included (Paddle's `include`).
+    const failed = paddle.events.findLast((e) => e.event_type === "transaction.payment_failed")!.data;
+    const broken = await paddle.emit("transaction.payment_failed", {
+      ...failed,
+      id: BROKEN_TXN,
+      customer: { id: sub.customer_id, name: displayName, email, status: "active" },
+      address: { id: failed.address_id, ...ADDRESS },
+    });
+    billingResponses["webhook-broken"] = String(paddle.deliveries.find((d) => d.eventId === broken.event_id)?.status);
+    // A webhook lost, found by the reconcile, whose listing Paddle fails once.
+    paddle.deliver = false;
+    clock += 1000;
+    await paddle.cancel(sub.id, { scheduled: true });
+    paddle.deliver = true;
+    paddle.failures.push({ match: /^GET \/subscriptions$/, status: 500, error: { type: "api_error", code: "internal_error", detail: `list for ${email}` } });
+    await pause();
+    await tick("tick-reconcile-fails");
+    await pause();
+    await tick("tick-reconcile");
+    await ada("org-delete-refused", "DELETE", `/v1/orgs/${BILLING_ORG}`);
+    const root = as(TOKENS.root);
+    const orgIdOf = async (slug: string) => (await billingDb.query("select id from orgs where slug = $1", [slug])).rows[0]!.id as string;
+
+    // The operator's path: a subscription support made in Paddle's dashboard, listed, bound (Paddle failing once,
+    // naming the buyer), and its conflict resolved.
+    await ada("org-shelf", "POST", "/v1/orgs", { slug: SHELF_ORG, name: `${displayName}'s shelf` });
+    const outside = await fetch(`${paddle.url}/transactions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${LEAK_SECRETS.paddleKey}`, "paddle-version": "1", "content-type": "application/json" },
+      body: JSON.stringify({ items: [{ price_id: "pri_01leakyear", quantity: 1 }], custom_data: { hangar_org: "org_01leaknosuchorg" } }),
+    });
+    const dashboard = await paddle.completeCheckout(((await outside.json()) as { data: { checkout: { url: string } } }).data.checkout.url, buyer);
+    const listed = await root("conflicts", "GET", "/v1/billing/conflicts");
+    paddle.failures.push({ match: /^GET \/subscriptions\/[^/]+$/, status: 500, error: { type: "api_error", code: "internal_error", detail: `subscription of ${email} (${dashboard.id})` } });
+    await root("bind-fails", "POST", `/v1/billing/subscriptions/${dashboard.id}:bind`, { org: SHELF_ORG });
+    await root("bind", "POST", `/v1/billing/subscriptions/${dashboard.id}:bind`, { org: SHELF_ORG });
+    await root("resolve", "POST", `/v1/billing/conflicts/${((listed.body.items as { id: string }[] | undefined) ?? [])[0]?.id ?? "1"}:resolve`, {});
+
+    // A deleted org's purchase (two payments, its webhooks late): canceled, one refund refused and one meeting an
+    // outage, both errors naming the buyer; then billing-sync's retry refunds them.
+    await ada("org-attic", "POST", "/v1/orgs", { slug: ATTIC_ORG, name: `${displayName}'s attic` });
+    const attic = await ada("attic-checkout", "POST", `/v1/orgs/${ATTIC_ORG}/billing:checkout`, { interval: "month" });
+    paddle.deliver = false;
+    const atticSub = await paddle.completeCheckout(attic.body.url as string, buyer);
+    clock += 1000;
+    await paddle.recoverPayment(atticSub.id, buyer);
+    await billingDb.query("update orgs set deleted_at = now() where slug = $1", [ATTIC_ORG]);
+    paddle.deliver = true;
+    paddle.failures.push({ match: /^POST \/adjustments$/, status: 400, error: { type: "request_error", code: "adjustment_transaction_not_refundable", detail: `card of ${displayName} at ${ADDRESS.first_line}` } });
+    paddle.failures.push({ match: /^POST \/adjustments$/, status: 503, error: { type: "api_error", code: "service_unavailable", detail: `refund for ${email}` } });
+    await pause();
+    await tick("tick-refund");
+    await pause();
+    await tick("tick-refund-retry");
+
+    // Round 4: the shelf is deleted with its bound subscription live, and billing-sync's sweep meets Paddle failing on
+    // it (the error naming the buyer and the subscription), then cancels and refunds it. Paddle then approves one
+    // refund and rejects the others, by adjustment.updated.
+    await billingDb.query("update orgs set deleted_at = now() where slug = $1", [SHELF_ORG]);
+    paddle.failures.push({ match: /^GET \/subscriptions\/[^/]+$/, status: 500, error: { type: "api_error", code: "internal_error", detail: `subscription of ${email} (${dashboard.id})` } });
+    paddle.failures.push({ match: /^GET \/subscriptions$/, status: 503, error: { type: "api_error", code: "service_unavailable", detail: `list for ${email}` } });
+    await pause();
+    await tick("tick-sweep-fails");
+    await pause();
+    await tick("tick-sweep");
+    await paddle.settled();
+    for (const [i, adjustment] of paddle.adjustments.entries()) await paddle.settleRefund(adjustment.id, i === 0 ? "approved" : "rejected");
+    await root("conflicts-refunds", "GET", "/v1/billing/conflicts?all=true");
+
+    // A checkout of an admin made a member while another broker holds the org's checkout lock: billing-sync closes
+    // it, Paddle failing once.
+    await ada("org-lab", "POST", "/v1/orgs", { slug: LAB_ORG, name: `${displayName}'s lab` });
+    await ada("lab-bob", "POST", `/v1/orgs/${LAB_ORG}/members`, { user: "bob", role: "admin" });
+    await bob("lab-checkout", "POST", `/v1/orgs/${LAB_ORG}/billing:checkout`, { interval: "month" });
+    await billingDb.query("insert into billing_checkout_locks (org_id, at, holder) values ($1, $2, 'another broker')", [await orgIdOf(LAB_ORG), new Date(clock).toISOString()]);
+    await ada("lab-bob-member", "POST", `/v1/orgs/${LAB_ORG}/members`, { user: "bob", role: "member" });
+    await billingDb.query("delete from billing_checkout_locks");
+    paddle.failures.push({ match: /^GET \/transactions\/[^/]+$/, status: 500, error: { type: "api_error", code: "internal_error", detail: `checkout of ${email}` } });
+    await pause();
+    await tick("tick-stale-fails");
+    await pause();
+    await tick("tick-stale");
+
+    // The lab loses Team (its notice ends with no subscription): billing-sync closes the port its admin opened on an
+    // environment of ada's.
+    await ada("lab-bob-admin", "POST", `/v1/orgs/${LAB_ORG}/members`, { user: "bob", role: "admin" });
+    const labEnv = await ada("lab-env", "POST", "/v1/environments", { template: "default", name: "labapp", org: LAB_ORG });
+    await bob("lab-port", "POST", `/v1/environments/${labEnv.body.envId as string}/ports`, { port: 3000 });
+    clock += 31 * 86_400_000;
+    await tick("tick-lapse");
+    await ada("lab-ports", "GET", `/v1/environments/${labEnv.body.envId as string}/ports`);
+    metrics = await (await fetch(`${cloud.metricsUrl}/metrics`)).text();
+  });
+
+  afterAll(async () => {
+    await cloud?.close();
+    await paddle?.close();
+  });
+
+  it("exercised every billing path", () => {
+    expect(billingResponses["checkout-refused"]).toMatch(/^503 .*bad_request/);
+    expect(billingResponses.checkout).toMatch(/^200 .*checkout\.paddle\.test/);
+    expect(billingResponses["billing-view"]).toMatch(/^200 .*"status":"active"/);
+    expect(billingResponses.portal).toMatch(/^200 .*customer-portal/);
+    expect(billingResponses["portal-fails"]).toMatch(/^503 .*internal_error/);
+    expect(billingResponses.invoices).toMatch(/^200 .*"txn_/);
+    expect(billingResponses.invoice).toMatch(/^200 .*invoices/);
+    expect(billingResponses["invoice-fails"]).toMatch(/^503 /);
+    expect(billingResponses["tick-seats-fail"]).toMatch(/"failed":1/);
+    expect(billingResponses["tick-seats"]).toMatch(/"seats":1/);
+    expect(billingResponses["tick-reconcile-fails"]).toMatch(/"failed":1/);
+    expect(billingResponses["tick-reconcile"]).toMatch(/"reconciled":[1-9]/);
+    expect(JSON.parse(billingResponses["webhook-forged"]!).status).toBe(401);
+    expect(JSON.parse(billingResponses["webhook-replayed"]!).body).toContain('"duplicate":true');
+    expect(billingResponses["webhook-broken"]).toBe("500");
+    expect(billingLogger.text()).toContain("A payment webhook could not be applied");
+    expect(billingResponses["org-delete-refused"]).toMatch(/^409 /);
+    expect(paddle.deliveries.filter((d) => d.status === 200).length).toBeGreaterThanOrEqual(8);
+    expect(billingLogger.text()).toContain("Payment webhook received");
+    expect(billingLogger.text()).toContain("A subscription's seats could not be updated");
+    expect(billingLogger.text()).toContain("The billing reconcile could not list subscriptions");
+    // Round 3: the operator's path, a deleted org's refund, a stale checkout and a lapse, each with Paddle failing.
+    expect(billingResponses.conflicts).toMatch(/^200 .*"kind":"unbound"/);
+    expect(billingResponses["bind-fails"]).toMatch(/^503 .*internal_error/);
+    expect(billingResponses.bind).toMatch(/^200 .*"status":"active"/);
+    expect(billingResponses.resolve).toMatch(/^200 .*"resolvedBy":"root"/);
+    expect(billingResponses["tick-refund"]).toMatch(/"reconciled":[1-9]/);
+    expect(billingResponses["tick-refund-retry"]).toMatch(/"refunds":1/);
+    expect(billingLogger.text()).toContain("A deleted org's purchase could not be refunded yet");
+    // Round 4: the sweep's failure, logged for its row; refunds approved and rejected.
+    expect(billingResponses["tick-sweep-fails"]).toMatch(/"failed":2/);
+    expect(billingResponses["tick-sweep-fails"]).not.toMatch(/"deletedOrgs"/);
+    expect(billingLogger.text()).toContain("A deleted org's subscription could not be canceled yet");
+    expect(billingResponses["tick-sweep"]).toMatch(/"deletedOrgs":1/);
+    expect(paddle.adjustments.map((a) => a.status)).toEqual(["approved", "rejected", "rejected"]);
+    expect(billingResponses["conflicts-refunds"]).toMatch(/refunded in full: 1 payment .*refund rejected by the provider: 1 payment/);
+    expect(billingResponses["conflicts-refunds"]).toMatch(/refund rejected by the provider: 1 payment \(txn_[a-z0-9]+\); refund it by hand/);
+    expect(billingResponses["lab-bob-member"]).toMatch(/^200 /);
+    expect(billingLogger.text()).toContain("A checkout of someone who is no longer an org's admin could not be closed yet");
+    expect(billingResponses["tick-stale-fails"]).toMatch(/"failed":1/);
+    expect(billingResponses["tick-stale"]).toMatch(/"checkoutsClosed":1/);
+    expect(billingResponses["lab-port"]).toMatch(/^200 /);
+    expect(billingResponses["tick-lapse"]).toMatch(/"teamLost":1/);
+    expect(billingResponses["lab-ports"]).toMatch(/^200 \{"items":\[\]\}/);
+  });
+
+  it("lets no buyer's data, Paddle id or payment secret out of any log, span or metric", async () => {
+    const personal: Record<string, string> = { BILLING_ORG, LAB_ORG, ATTIC_ORG, SHELF_ORG, WEBHOOK_SECRET, BROKEN_TXN, newEmail: `new.${email}`, street: ADDRESS.first_line, city: ADDRESS.city, postal: ADDRESS.postal_code };
+    for (const each of [...paddle.customers.keys(), ...paddle.subscriptions.keys(), ...paddle.transactions.keys(), ...paddle.adjustments.map((a) => a.id)]) personal[each] = each;
+    for (const event of paddle.events) if (typeof event.data.address_id === "string") personal[event.data.address_id] = event.data.address_id;
+    const telemetry = { "billing broker logs": billingLogger.text(), "billing broker spans": await tracing.text(), "billing broker metrics": metrics };
+    expect(leakReport(telemetry, billingResponses, personal)).toEqual({});
+    // Nor the card: its last four digits, as Paddle sends them.
+    for (const [name, text] of Object.entries(telemetry)) expect(text, name).not.toContain('"4242"');
   });
 });

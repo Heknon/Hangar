@@ -54,7 +54,10 @@ const DOING: Record<EnvAction, string> = {
   restore: "bringing it back",
 };
 
-export const atLeast = (role: AccessRole | undefined, needed: AccessRole): boolean => !!role && RANK[role] >= RANK[needed];
+/** How an action is named in a refusal ("pausing and resuming it"). */
+export const doing = (action: EnvAction): string => DOING[action];
+
+export const atLeast =(role: AccessRole | undefined, needed: AccessRole): boolean => !!role && RANK[role] >= RANK[needed];
 
 export const highest = (roles: readonly (AccessRole | undefined)[]): AccessRole | undefined =>
   roles.reduce<AccessRole | undefined>((best, role) => (role && (!best || RANK[role] > RANK[best]) ? role : best), undefined);

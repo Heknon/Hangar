@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Estimate, EstimateCapabilities, ProviderPricingSource } from "./cost.ts";
 import { DiskSource, ForkCapabilities, ProbeResult, ProbeScope, SnapshotCapabilities } from "./fork.ts";
 import { PauseDescriptor, PauseLevel, PauseState } from "./pause.ts";
 import { Placement, PlacementCapabilities } from "./placement.ts";
@@ -26,6 +27,11 @@ export const ErrorCode = z.enum([
    * request, and checks the scope again.
    */
   "unsupported",
+  /**
+   * The action is part of a plan the caller's org is not on (cloud mode only, billing.md). Not retryable: the
+   * message names the feature and where an owner or admin subscribes.
+   */
+  "plan_required",
   "internal",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
@@ -387,6 +393,8 @@ export const Verbs = {
        * dry run included (envIdAdoptable).
        */
       envIds: EnvIdForms.optional(),
+      /** It prices specs itself (the `estimate` verb), from these sources (absent: the broker's rate card, if any, prices it). */
+      estimate: EstimateCapabilities.optional(),
     }),
   },
   create: {
@@ -455,6 +463,14 @@ export const Verbs = {
     /** Check each advertised capability for real in `scope` (empty: the provider's default scope). */
     request: Req({ scope: ProbeScope.default({}) }),
     response: ProbeResult,
+  },
+  estimate: {
+    /**
+     * What `spec` would cost here: compute, disk, and each pause level. `sources` are the ones to try, in the
+     * broker's order; the provider answers with the first that works and says which (`pricingSource`).
+     */
+    request: Req({ spec: Spec, sources: z.array(ProviderPricingSource).min(1).default(["live", "bundled"]) }),
+    response: Estimate,
   },
   snapshotCreate: {
     /** A disk snapshot of the environment's data disk, named after `snapshotId` (the broker's id for it). */
@@ -544,7 +560,10 @@ export type ZoneVerb = (typeof ZONE_VERBS)[number];
  */
 export const SNAPSHOT_VERBS = ["probe", "snapshotCreate", "snapshotStatus", "snapshotDelete", "snapshotRestore"] as const;
 export type SnapshotVerb = (typeof SNAPSHOT_VERBS)[number];
-export type OptionalVerb = ZoneVerb | SnapshotVerb;
+/** The optional pricing verb: a provider that advertises `capabilities.estimate` implements it. */
+export const COST_VERBS = ["estimate"] as const;
+export type CostVerb = (typeof COST_VERBS)[number];
+export type OptionalVerb = ZoneVerb | SnapshotVerb | CostVerb;
 
 export type Verb = keyof typeof Verbs;
 export const VERBS = Object.keys(Verbs) as Verb[];

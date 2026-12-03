@@ -42,6 +42,7 @@ import { ForkPanel } from "../components/Fork.tsx";
 import { MovePanel } from "../components/Move.tsx";
 import { SharingSection } from "../components/Sharing.tsx";
 import { PortsSection } from "../components/Ports.tsx";
+import { BudgetBanner, CostSection } from "../components/Cost.tsx";
 import { billingText, needsConfirm, PauseButton, PauseConfirmBody, pauseMenuActions, resumeText, survivesText } from "../components/Pause.tsx";
 import { capitalize, stateWords } from "../lib/pauseWords.ts";
 
@@ -108,6 +109,7 @@ export function EnvironmentsPage({ envId }: { envId?: string }) {
         ]}
         onChange={(view) => navigate(view === "deleted" ? "/environments?view=deleted" : "/environments")}
       />
+      {!deletedView && <BudgetBanner />}
       {deletedView ? <DeletedEnvironments /> : <LiveEnvironments envId={envId} />}
     </div>
   );
@@ -893,6 +895,7 @@ function EnvironmentDrawer({
             const ceiling = (env.spec?.customizations as { hangar?: { zones?: ZoneCeiling } } | undefined)?.hangar?.zones;
             return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "paused" && env.state !== "pausing"} refresh={env.state} />;
           })()}
+          <CostSection env={env} />
           <PortsSection envId={env.envId} name={env.name} active={env.state === "ready"} access={env.access} />
           <SharingSection env={env} />
           <SnapshotsSection
@@ -1032,7 +1035,7 @@ export function PausedCallout({ env, pause, now }: { env: Environment; pause: No
       <p className="small">
         {archiving
           ? `Taking a snapshot. The disk is deleted once it is saved.${waited >= 3 ? ` ${waited < 90 ? `${waited} s` : `${Math.round(waited / 60)} min`} so far.` : ""}`
-          : `${capitalize(stateWords(env.state, env.phase, pause))}${when}: ${kept}${billingText(pause)}. Resuming takes ${resumeText(pause)}.`}
+          : `${capitalize(stateWords(env.state, env.phase, pause))}${when}: ${kept}${billingText(pause, env.cost?.currency)}. Resuming takes ${resumeText(pause)}.`}
       </p>
       {pause.notes.map((note) => (
         <p key={note.text} className={note.severity === "warning" ? "small text-warn" : "small muted"}>

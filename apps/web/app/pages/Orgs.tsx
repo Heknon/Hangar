@@ -129,6 +129,9 @@ function OrgDetail({ slug }: { slug: string }) {
   const now = useNow(60_000);
   const me = loadSession()?.user.id;
   const canManage = org.data?.role === "owner" || org.data?.role === "admin";
+  // Billing exists only on the hosted service (cloud mode), for an org's owners and admins.
+  const instance = useResource(() => api.wellKnown(), []);
+  const billing = canManage && instance.data?.mode === "cloud";
 
   const remove = async (user: string) => {
     const leaving = user === me;
@@ -164,7 +167,11 @@ function OrgDetail({ slug }: { slug: string }) {
   const members = org.data.members ?? [];
   return (
     <div className="page">
-      <PageHeader title={org.data.name} description={<>Short name <span className="mono">{org.data.slug}</span>; you are {ROLE_TEXT[org.data.role].toLowerCase()} here.</>} />
+      <PageHeader
+        title={org.data.name}
+        description={<>Short name <span className="mono">{org.data.slug}</span>; you are {ROLE_TEXT[org.data.role].toLowerCase()} here.</>}
+        actions={billing && <Button onClick={() => navigate(`/orgs/${encodeURIComponent(slug)}/billing`)}>Billing</Button>}
+      />
       <section className="settings-section stack-sm" aria-labelledby="members-title">
         <header className="card-head">
           <div>

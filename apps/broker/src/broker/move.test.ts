@@ -350,6 +350,27 @@ describe("a move's old copy", () => {
   });
 });
 
+describe("a moved environment's cost (phase 7 with 4b)", () => {
+  it("is its new provider's from the move on: priced there, and the ledger's open interval names it", async () => {
+    const a = memory();
+    const c = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } })));
+    const t = await testBroker({ providers: { a, c }, policy: policy() });
+    try {
+      const alice = t.as(TOKENS.alice);
+      const env = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "priced-there", provider: "a" })).body.envId;
+      expect((await t.broker.store.getEnv(env))!.cost).toBeUndefined();
+      await upload(t.url, tokenOf(a));
+      await alice("POST", `/v1/environments/${env}:pause`, {});
+      expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "c" })).status).toBe(200);
+      expect((await t.broker.store.getEnv(env))!.cost).toMatchObject({ currency: "USD", source: "bundled" });
+      const open = await t.broker.store.db.query<{ provider: string; state: string }>("select provider, state from cost_ledger where env_id = $1 and ended_at is null", [env]);
+      expect(open.rows).toEqual([{ provider: "c", state: "ready" }]);
+    } finally {
+      await t.close();
+    }
+  });
+});
+
 describe("a broker that dies mid-move", () => {
   /** Two brokers on one database: the first hangs in the move, the second's clock is past the first's lease. */
   async function twoBrokers(hangOn: "create" | "status") {

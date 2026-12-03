@@ -7,6 +7,7 @@ import { cx, ToastProvider, useToast } from "./components/ui.tsx";
 import { InvitePage, Landing } from "./pages/Landing.tsx";
 import { OrgsPage } from "./pages/Orgs.tsx";
 import { NetworksPage } from "./pages/Networks.tsx";
+import { BillingPage } from "./pages/Billing.tsx";
 import { EnvironmentsPage } from "./pages/Environments.tsx";
 import { TemplatesPage } from "./pages/Templates.tsx";
 import { TemplateBuilder } from "./pages/TemplateBuilder.tsx";
@@ -17,6 +18,7 @@ import { ProviderFormPage } from "./pages/ProviderForm.tsx";
 import { AccountPage } from "./pages/Account.tsx";
 import { ApprovalsPage } from "./pages/Approvals.tsx";
 import { OpenPage } from "./pages/Open.tsx";
+import { CostsPage } from "./pages/Costs.tsx";
 
 export function App() {
   return (
@@ -77,6 +79,7 @@ function Root() {
 
 const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: "/environments", label: "Environments", icon: "environments" },
+  { href: "/costs", label: "Costs", icon: "costs" },
   { href: "/templates", label: "Templates", icon: "templates" },
   { href: "/catalog", label: "Catalog", icon: "catalog" },
   { href: "/images", label: "Images", icon: "images" },
@@ -91,6 +94,7 @@ function routeFor(path: string, query: URLSearchParams = new URLSearchParams()):
   let m: Record<string, string> | undefined;
   if ((m = match("/open/:envId/:runtime", path))) return <OpenPage key={`${m.envId}/${m.runtime}`} envId={m.envId!} runtime={m.runtime!} path={query.get("path")} />;
   if ((m = match("/environments/:envId", path))) return <EnvironmentsPage envId={m.envId!} />;
+  if (path === "/costs") return <CostsPage />;
   if (path === "/templates") return <TemplatesPage />;
   if (path === "/templates/new") return <TemplateBuilder key="new" />;
   if ((m = match("/templates/:name", path))) return <TemplateBuilder key={m.name} name={m.name!} />;
@@ -105,6 +109,7 @@ function routeFor(path: string, query: URLSearchParams = new URLSearchParams()):
   if ((m = match("/networks/:ref", path))) return <NetworksPage key={m.ref} network={m.ref!} />;
   if (path === "/orgs") return <OrgsPage />;
   if ((m = match("/orgs/:slug", path))) return <OrgsPage key={m.slug} slug={m.slug!} />;
+  if ((m = match("/orgs/:slug/billing", path))) return <BillingPage key={m.slug} slug={m.slug!} />;
   if (path === "/approvals") return <ApprovalsPage />;
   return (
     <div className="page">

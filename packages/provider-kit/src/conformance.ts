@@ -78,6 +78,15 @@ export async function runConformance(client: ProviderClient, options: Conformanc
   await step("capabilities describes its pause levels", async () => {
     if (!capabilities.pause.length) throw new Error("capabilities.pause is empty: every provider has at least one pause level");
   });
+  if (capabilities.estimate) {
+    await step("estimate prices the spec and each pause level", async () => {
+      const estimate = await client.call("estimate", { spec: options.spec, sources: capabilities.estimate!.sources });
+      if (!capabilities.estimate!.sources.includes(estimate.pricingSource as "live" | "bundled")) throw new Error(`priced from ${estimate.pricingSource}, which it does not advertise`);
+      if (!(estimate.costHourly > 0)) throw new Error(`costHourly ${estimate.costHourly}`);
+      const missing = capabilities.pause.find((d) => !estimate.levels.some((l) => l.level === d.level));
+      if (missing) throw new Error(`no price for pause level ${missing.level}`);
+    });
+  }
   await step("status of an unknown env is not_found", () => expectError("not_found", () => client.call("status", { envId: "env-does-not-exist" })));
   await step("refuses unsupported fields", async () => {
     const field = ["dockerComposeFile", "runArgs", "mounts", "forwardPorts"].find((f) => !capabilities.supportedFields.includes(f));

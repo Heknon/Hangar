@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EnvironmentCost, Estimate } from "./cost.ts";
 import { ForkPlan, SnapshotKind } from "./fork.ts";
 import { Note, PauseDescriptor, PauseLevel } from "./pause.ts";
 import { Placement, UnmetField } from "./placement.ts";
@@ -19,6 +20,8 @@ export const WellKnown = z.object({
   }),
   /** `cloud` for the hosted service, `self-hosted` otherwise. */
   mode: z.enum(["self-hosted", "cloud"]).optional(),
+  /** Cloud mode only: `none` while the hosted service is a free beta, else the payment provider. */
+  billing: z.object({ payments: z.enum(["none", "paddle"]) }).optional(),
 });
 export type WellKnown = z.infer<typeof WellKnown>;
 
@@ -134,6 +137,10 @@ export const Environment = Status.extend({
   access: z.enum(["owner", "admin", "user", "viewer"]).optional(),
   /** The org that owns it, when an org does (`owner` is then the org's slug). */
   org: z.string().optional(),
+  /** What it costs now and has cost so far (an estimate), when its provider or a rate card prices it. */
+  cost: EnvironmentCost.optional(),
+  /** Why nothing prices it, when nothing does: `its provider does not price environments`, `priced in USD; policy is EUR`. */
+  unpriced: z.string().optional(),
 });
 export type Environment = z.infer<typeof Environment>;
 
@@ -153,6 +160,12 @@ export const SpecCheckProvider = z.object({
   placement: Placement.optional(),
   /** The provider could not be asked (its backend is down): neither a yes nor a no. */
   error: z.string().optional(),
+  /** What it would cost there, when the provider or a rate card prices it. */
+  estimate: Estimate.optional(),
+  /** Why it would not be priced there, when it runs it but nothing prices it. */
+  unpriced: z.string().optional(),
+  /** The provider a create that names none would use. */
+  default: z.boolean().optional(),
 });
 export type SpecCheckProvider = z.infer<typeof SpecCheckProvider>;
 
