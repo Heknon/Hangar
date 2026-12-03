@@ -385,3 +385,34 @@ describe("a new password and API tokens", () => {
     expect(await works(survivor)).toBe(true);
   });
 });
+
+describe("login CSRF", () => {
+  it("signs in only from the console's own origin, with a JSON body", async () => {
+    const t = await setup({ password: true });
+    const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "mal" });
+    const token = new URL(invite.body.url).hash.slice(1);
+    const post = (path: string, body: string, headers: Record<string, string>) => fetch(`${t.url}${path}`, { method: "POST", headers, body });
+    const json = { "content-type": "application/json" };
+
+    // Another site's page posts the invite (or a sign-in) to set its session in the victim's browser.
+    const crossAccept = await post("/v1/auth/invites:accept", JSON.stringify({ token, password: "correct horse battery" }), { ...json, origin: "https://evil.example" });
+    expect([crossAccept.status, cookieOf(crossAccept, SESSION)]).toEqual([403, undefined]);
+    const accepted = await post("/v1/auth/invites:accept", JSON.stringify({ token, password: "correct horse battery" }), { ...json, origin: "https://hangar.test" });
+    expect(accepted.status).toBe(200);
+
+    const signIn = JSON.stringify({ provider: "password", username: "mal", password: "correct horse battery" });
+    // A form can send text/plain without a preflight: never taken as JSON.
+    const form = await post("/v1/auth/session", signIn, { "content-type": "text/plain" });
+    expect([form.status, cookieOf(form, SESSION)]).toEqual([400, undefined]);
+    for (const headers of [{ origin: "https://evil.example" }, { origin: "null" }, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }] as Record<string, string>[]) {
+      const refused = await post("/v1/auth/session", signIn, { ...json, ...headers });
+      expect([refused.status, cookieOf(refused, SESSION)], JSON.stringify(headers)).toEqual([403, undefined]);
+    }
+    for (const headers of [{ origin: "https://hangar.test", "sec-fetch-site": "same-origin" }, {}] as Record<string, string>[]) {
+      expect((await post("/v1/auth/session", signIn, { ...json, ...headers })).status, JSON.stringify(headers)).toBe(200);
+    }
+    // Any JSON route wants JSON, not a form's body.
+    const plain = await fetch(`${t.url}/v1/me/tokens`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.root}`, "content-type": "text/plain" }, body: JSON.stringify({ name: "x" }) });
+    expect([plain.status, ((await plain.json()) as { error: { code: string } }).error.code]).toEqual([400, "unsupported_protocol"]);
+  });
+});

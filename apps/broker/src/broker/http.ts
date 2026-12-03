@@ -30,9 +30,18 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
   res.end(JSON.stringify(body));
 }
 
+/**
+ * A JSON request body. Only with Content-Type application/json (or `+json`): a cross-site form can send
+ * text/plain, form-urlencoded or multipart without a CORS preflight, never JSON, so a body a form could have
+ * sent is never taken for one (login CSRF).
+ */
 async function readJson(req: IncomingMessage): Promise<unknown> {
   const raw = await text(req);
   if (!raw.trim()) return {};
+  const type = (req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+  if (type !== "application/json" && !/^application\/[\w.-]+\+json$/.test(type)) {
+    throw new HangarError("unsupported_protocol", "send the request body as JSON, with Content-Type: application/json");
+  }
   let body: unknown;
   try {
     body = JSON.parse(raw);
@@ -246,6 +255,27 @@ function sessionCookie(broker: Broker, session: { token: string; expiresAt: stri
   return `${name}=${session.token}; Path=/${maxAge}; HttpOnly; SameSite=Lax${secure}`;
 }
 
+/**
+ * A request that sets the console's session cookie without one (sign-in, accepting an invite) comes from the
+ * console's own pages: another site's page must not sign the visitor's browser in as someone else (login CSRF).
+ * A browser says where a request comes from by Origin, and by Sec-Fetch-Site; a script that sends neither is not
+ * a browser, and has no one's cookies to set. Origins `corsOrigins` lists (not `*`) count as the console's too
+ * (a development server in front of the broker).
+ */
+function sameOriginOnly(req: IncomingMessage, broker: Broker): void {
+  const refuse = () => {
+    throw new HangarError("forbidden", "sign in from this Hangar's own console page; a request from another site cannot sign anyone in");
+  };
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    const allowed = new Set([new URL(broker.config.publicUrl).origin, ...broker.config.corsOrigins.filter((each) => each !== "*")]);
+    if (!allowed.has(origin)) refuse();
+    return;
+  }
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin" && site !== "none") refuse();
+}
+
 /** The answer to a console sign-in: the session (never its token) and the cookie that carries it. */
 function sendSession(res: ServerResponse, broker: Broker, started: StartedSession): void {
   addSecrets([started.token]);
@@ -376,11 +406,13 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
     if (method === "GET" && path === "/v1/auth/providers") return sendJson(res, 200, { items: broker.accounts.providers() });
     if (method === "POST" && path === "/v1/auth/session") {
+      sameOriginOnly(req, broker);
       const body = await readJson(req);
       addSecrets([(body as { password?: unknown } | null)?.password as string | undefined]);
       return sendSession(res, broker, await broker.accounts.consoleLogin(body, clientAddress(req, broker.config.trustedProxyHops)));
     }
     if (method === "POST" && path === "/v1/auth/invites:accept") {
+      sameOriginOnly(req, broker);
       const body = (await readJson(req)) as { password?: unknown; token?: unknown } | null;
       addSecrets([body?.password as string | undefined, body?.token as string | undefined]);
       return sendSession(res, broker, await broker.accounts.acceptInvite(body));

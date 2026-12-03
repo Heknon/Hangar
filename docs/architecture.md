@@ -981,7 +981,11 @@ passes either session cookie to an app, nor lets an app set one (HTTP and upgrad
 token, an HMAC of the session token, so every replica computes the same one. A request authenticated by
 the cookie that changes anything must carry it in `X-Hangar-CSRF`; one without is refused before its
 route runs. Bearer requests need no CSRF token, which is why `corsOrigins: ["*"]` stays safe: CORS never
-allows credentials. `DELETE /v1/auth/session` ends it.
+allows credentials. `DELETE /v1/auth/session` ends it. Login CSRF (another site signing the visitor's
+browser in as someone else) is refused twice over: every JSON route takes a body only with Content-Type
+`application/json`, which a cross-site form cannot send without a preflight, and the routes that set the
+cookie without one (`POST /v1/auth/session`, `POST /v1/auth/invites:accept`) refuse an Origin other than
+`publicUrl`'s (or one `corsOrigins` lists by name), and a `Sec-Fetch-Site` other than `same-origin`.
 
 **API tokens** are `hgr_` (random 32 bytes, stored as SHA-256) with a required expiry (at most
 `tokens.maxExpiry` in policy), scopes and optional limits. Scopes: `envs:read`, `envs:create`, `envs:run`,

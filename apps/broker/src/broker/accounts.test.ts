@@ -84,7 +84,7 @@ describe("sign-in and sessions", () => {
 
     for (let i = 0; i < 4; i++) await t.anon("POST", "/v1/auth/login", { username: "carol", password: "nope" });
     const calls = t.directory.calls;
-    const limited = await fetch(`${t.url}/v1/auth/login`, { method: "POST", body: JSON.stringify({ username: "carol", password: "carol-pass" }) });
+    const limited = await fetch(`${t.url}/v1/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "carol", password: "carol-pass" }) });
     const limitedBody = (await limited.json()) as { error: { code: string; retryable: boolean } };
     expect([limited.status, limitedBody.error.code, limitedBody.error.retryable]).toEqual([429, "quota_exceeded", true]);
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(800);
