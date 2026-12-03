@@ -72,6 +72,8 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
   const region = cloudRegion(input.cloud, hangar.region, input.region);
   const { size, notes } = sizeOf(input.spec, input.defaults);
   const failures: string[] = [];
+  let noFit: unknown;
+  let noFits = 0;
   for (const source of input.sources) {
     let sheet: PriceSheet | undefined;
     if (source === "live") {
@@ -89,7 +91,16 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
         continue;
       }
     }
-    const sku = pickSku(input.cloud, size, hangar.arch, sheet);
+    let sku: Sku;
+    try {
+      sku = pickSku(input.cloud, size, hangar.arch, sheet);
+    } catch (error) {
+      // This source sells no size that fits (a live sheet that lists fewer): the next source may.
+      noFit ??= error;
+      noFits++;
+      failures.push(error instanceof Error ? error.message : String(error));
+      continue;
+    }
     const price = sheet.compute[sku.name]!;
     const spot = hangar.capacity === "spot" || hangar.capacity === "spot-with-fallback";
     const computeHourly = spot && price.spot !== undefined ? price.spot : price.onDemand;
@@ -114,6 +125,8 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
       notes: [...notes, ...extra],
     };
   }
+  // No source sells a size that fits: that, rather than an outage.
+  if (noFit && noFits === failures.length) throw noFit;
   throw new HangarError("backend_unavailable", `no pricing source could price this: ${failures.join("; ") || "none was tried"}`, { retryable: true });
 }
 

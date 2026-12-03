@@ -61,6 +61,15 @@ describe("live prices", () => {
     await expect(cloudEstimate({ cloud: "aws", spec: spec(), region: "us-east-1", sources: ["live"], live, levels: [] })).rejects.toThrow(/live prices could not be read \(getaddrinfo ENOTFOUND/);
   });
 
+  it("fall back to the next source when one sells no size that fits", async () => {
+    // A live sheet that lists only a small size: the bundled sheet prices it instead of the estimate failing.
+    const small = { ...bundledSheet("aws", "us-east-1")!, compute: { "t3.micro": { onDemand: 0.0104 } } };
+    const fallback = await cloudEstimate({ cloud: "aws", spec: spec(), region: "us-east-1", sources: ["live", "bundled"], live: fakeLivePricing([small]), levels: [] });
+    expect(fallback).toMatchObject({ pricingSource: "bundled", size: { sku: "t3.xlarge" } });
+    // When no source has one, it says so, as before.
+    await expect(cloudEstimate({ cloud: "aws", spec: spec({ hostRequirements: { cpus: 512, memory: "16gb" } }), region: "us-east-1", sources: ["live", "bundled"], live: fakeLivePricing([small]), levels: [] })).rejects.toMatchObject({ code: "unsupported_field" });
+  });
+
   it("read a sheet over HTTP, and give up within the timeout when nothing answers", async () => {
     const server = await startPriceServer([{ ...bundledSheet("aws", "eu-west-1")!, asOf: "2026-12-02T00:00:00Z" }]);
     try {
