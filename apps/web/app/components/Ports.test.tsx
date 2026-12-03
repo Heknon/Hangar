@@ -30,11 +30,11 @@ const settle = async () => {
   for (let i = 0; i < 3; i++) await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
 };
 
-async function render(active = true) {
+async function render(active = true, access?: "viewer" | "user" | "admin" | "owner") {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(<ToastProvider><PortsSection envId="env-1" name="my-app" active={active} /></ToastProvider>));
+  await act(async () => root.render(<ToastProvider><PortsSection envId="env-1" name="my-app" active={active} access={access} /></ToastProvider>));
   await settle();
   return { host, done: () => (act(() => root.unmount()), host.remove()) };
 }
@@ -83,6 +83,21 @@ describe("the Ports section", () => {
     try {
       expect(host.querySelectorAll("a")).toHaveLength(0);
       expect(host.textContent).toContain("resume it to open its previews");
+    } finally {
+      done();
+    }
+  });
+
+  it("shows a viewer the ports but nothing to open, expose or share: previews need the user role (round 2, N2)", async () => {
+    listed = [port(3000)];
+    const { host, done } = await render(true, "viewer");
+    try {
+      expect(host.textContent).toContain("3000");
+      expect(host.querySelectorAll("a")).toHaveLength(0);
+      expect([...host.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Open")).toBe(false);
+      expect(host.querySelector("button[aria-label='More for port 3000']")).toBeNull();
+      expect(host.querySelector("form")).toBeNull();
+      expect(host.textContent).toContain("You have viewer access");
     } finally {
       done();
     }

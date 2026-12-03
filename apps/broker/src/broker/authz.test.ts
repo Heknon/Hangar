@@ -33,7 +33,8 @@ type Action = "read" | "preview" | "connect" | "control" | "ports" | "links" | "
 const RANK: Record<AccessRole, number> = { viewer: 1, user: 2, admin: 3, owner: 4 };
 const NEEDS: Record<Action, AccessRole> = {
   read: "viewer",
-  preview: "viewer",
+  // A preview reaches what the environment serves, as the people who can run it do (round 2, N2).
+  preview: "user",
   connect: "user",
   control: "user",
   ports: "user",

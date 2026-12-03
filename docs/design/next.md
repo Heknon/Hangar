@@ -925,14 +925,18 @@ bundle ships that compiled binary instead of a Node runtime plus scripts.
 
 | Role | Can |
 | --- | --- |
-| `viewer` | open its private previews and see status, logs, cost and its exposed ports |
-| `user` | everything a viewer can, plus `shell`, `run`, `ssh`, `port forward`, exposing and closing ports privately, and connect to its runtimes (T3 Code, code-server) |
+| `viewer` | see status, logs, cost and its exposed ports (no previews, no runtime) |
+| `user` | everything a viewer can, plus open its private previews, `shell`, `run`, `ssh`, `port forward`, exposing and closing ports privately, and connect to its runtimes (T3 Code, code-server) |
 | `admin` | everything a user can, plus pause, resume, fork, snapshots, port share links (opening a port to links, making and revoking them), re-sharing (up to `user`), delete |
 
-**Ports and roles (decided when ports landed).** A viewer may open a *private* preview: `:connect
-{runtime: "p<port>"}` gives a token whose scope is `port`, which the control runtime lets open a tcp
-channel to that one exposed port and nothing else, and the gateway speaks only HTTP over it. It is no
-shell and no channel of the viewer's choosing. A viewer may not expose, close or forward a port:
+**Ports and roles (decided when ports landed, changed in phase 4 review).** A private preview,
+`:connect {runtime: "p<port>"}`, gives a token whose scope is `port`, which the control runtime lets open
+a tcp channel to that one exposed port and nothing else, and the gateway speaks only HTTP over it. It
+needs the user role, like connecting to a runtime, and an API token needs `envs:run` for it, like every
+`:connect` (a read-only token gets 403 by design). It was the viewer's at first, as no shell and no
+channel of the viewer's choosing; but what a port serves is the environment's to decide, and it can be
+a shell (code-server, a dev server's console, an app that runs what it is sent) running as its Linux
+user. So a viewer sees the exposed ports and opens none. A viewer may not expose, close or forward a port either:
 `hangar port forward` is a tcp channel into the environment through the control runtime (`:connect
 {runtime: "control"}`, the user role). Share links put a preview in front of anyone holding one, so
 making a port `link`-visible, and making or revoking its links, are the admin role's, and a scoped API
@@ -948,8 +952,8 @@ token needs `admin` for the links routes (exposing and closing need `envs:run`).
   the account: code-server's terminal is a shell, T3 Code and the agents run commands, and all of them
   run as the environment's Linux user, the same uid as the control runtime (the end-to-end suite checks
   code-server's uid). Separating them would need a second Linux user per person and per runtime, which
-  no provider's contract offers today. So `viewer` is the share that keeps the account: previews,
-  status, events, logs and cost, no runtime and no control channel. `user` and `admin` say what they
+  no provider's contract offers today. So `viewer` is the share that keeps the account: status,
+  events, logs, cost and the list of its ports, no preview, no runtime and no control channel. `user` and `admin` say what they
   give away in the share's notes, every time.
 - Inside the environment, the forge credential agent serves each person's *own* forge token to the
   shells they open. The control runtime tags each shell and command with the gateway's verified user. So

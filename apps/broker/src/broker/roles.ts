@@ -3,10 +3,11 @@ import { HangarError, type AccessRole, type ShareRole } from "@hangar/protocol";
 /**
  * What each role may do with an environment (next.md section 17). A role includes everything below it.
  *
- * - viewer: see it (status, events, logs, snapshots, zones, cost, its exposed ports) and open its private
- *   previews: a preview token reaches one exposed port over HTTP, never a shell or a tcp channel of its own;
- * - user: also connect to its runtimes and use its control runtime (shell, run, ssh, `port forward`), as its
- *   Linux user, and expose and close ports privately;
+ * - viewer: see it (status, events, logs, snapshots, zones, cost, its exposed ports), and nothing it serves:
+ *   no runtime, no control channel and no preview (a preview is what the environment serves, and what it
+ *   serves can be a shell: code-server, a dev server's console, an app that runs what it is sent);
+ * - user: also connect to its runtimes, open its private previews, and use its control runtime (shell, run,
+ *   ssh, `port forward`), as its Linux user, and expose and close ports privately;
  * - admin: also pause, resume, delete, its snapshots and zones, port share links (making a port open to links,
  *   making and revoking links), and share it (up to user);
  * - owner: also rename it, share at any role policy allows, and bring it back once deleted.
@@ -15,7 +16,7 @@ export type EnvAction = "read" | "preview" | "connect" | "control" | "ports" | "
 
 const NEEDS: Record<EnvAction, AccessRole> = {
   read: "viewer",
-  preview: "viewer",
+  preview: "user",
   connect: "user",
   control: "user",
   ports: "user",
@@ -66,7 +67,7 @@ export function requireRole(role: AccessRole, action: EnvAction, env: string): v
 
 /** What a share lets people do, said when sharing (shown verbatim by clients). */
 export function shareNote(who: string, role: ShareRole, env: string, linuxUser: string | undefined): string {
-  if (role === "viewer") return `${who} can see ${env} (status, logs, cost) and open its previews; nothing runs in it as them.`;
+  if (role === "viewer") return `${who} can see ${env} (status, logs, cost and its exposed ports), but not open its previews; nothing runs in it as them.`;
   const as = linuxUser ? `its Linux user (${linuxUser})` : "its Linux user";
   return `${who} can run commands in ${env} as ${as}, the same account as its owner: they can read every file and secret there, and read, write into and stop the owner's shells. Share as viewer to let them look without that.`;
 }

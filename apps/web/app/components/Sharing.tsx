@@ -5,7 +5,7 @@ import { useResource } from "../lib/hooks.ts";
 import { Badge, Button, Callout, Field, Loading, Select, TextInput, useConfirm, useToast } from "./ui.tsx";
 
 const ROLES: { value: ShareRole; label: string; can: string }[] = [
-  { value: "viewer", label: "Viewer", can: "status, previews and events" },
+  { value: "viewer", label: "Viewer", can: "status, events and its ports, not their previews" },
   { value: "user", label: "User", can: "also shell, run, ssh, ports and runtimes" },
   { value: "admin", label: "Admin", can: "also pause, resume, snapshots, sharing and delete" },
 ];

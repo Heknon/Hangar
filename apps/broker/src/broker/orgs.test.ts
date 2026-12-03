@@ -94,7 +94,7 @@ describe("orgs", () => {
     expect((await t.carol<{ items: Environment[] }>("GET", "/v1/environments")).body.items.map((e) => e.name)).toEqual(["app"]);
     expect((await t.bob("GET", env("acme/app"))).status).toBe(404);
     const shared = await t.alice<ShareList>("POST", env("acme/app", "/shares"), { with: "org:acme", role: "viewer" });
-    expect(shared.body.notes).toEqual(["Every member of acme can see acme/app (status, logs, cost) and open its previews; nothing runs in it as them."]);
+    expect(shared.body.notes).toEqual(["Every member of acme can see acme/app (status, logs, cost and its exposed ports), but not open its previews; nothing runs in it as them."]);
     expect((await t.bob<Environment>("GET", env("acme/app"))).body.access).toBe("viewer");
     expect((await t.bob<{ items: Environment[] }>("GET", "/v1/environments?scope=shared")).body.items.map((e) => e.name)).toEqual(["app"]);
     // Sharing into an org you are not in reads as no such org.

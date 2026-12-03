@@ -32,7 +32,7 @@ describe("revocations for the gateways (G1)", () => {
     const t = await setup();
     const app = await t.create("app");
     for (const who of ["bob", "carol"]) await t.alice("POST", env(app.envId, "/shares"), { with: who, role: "user" });
-    // Made a viewer, bob may still open its previews; unshared, carol may open nothing.
+    // Made a viewer, bob may open nothing either: a viewer opens no previews (round 2, N2); unshared, nor may carol.
     await t.alice("POST", env(app.envId, "/shares"), { with: "bob", role: "viewer" });
     await t.alice("DELETE", env(app.envId, "/shares/carol"));
     // Anyone given access, or keeping it, is in none.
@@ -41,7 +41,7 @@ describe("revocations for the gateways (G1)", () => {
     const asGateway = api(t.url, GATEWAY_SECRET);
     const { items } = (await asGateway<Revocations>("GET", "/v1/internal/revocations")).body;
     expect(items.map(({ envId, user, scope }) => ({ envId, user, scope }))).toEqual([
-      { envId: app.envId, user: "bob", scope: "connect" },
+      { envId: app.envId, user: "bob", scope: "all" },
       { envId: app.envId, user: "carol", scope: "all" },
     ]);
     // Asked again from where the answer left off: nothing new.
@@ -75,7 +75,7 @@ describe("sharing with roles", () => {
     const asViewer = await t.alice<ShareList>("POST", env("app", "/shares"), { with: "bob", role: "viewer" });
     expect(asViewer.status).toBe(200);
     expect(asViewer.body.items).toEqual([{ with: "bob", kind: "user", role: "viewer", grantedBy: "alice", createdAt: expect.any(String) }]);
-    expect(asViewer.body.notes).toEqual(["bob can see alice/app (status, logs, cost) and open its previews; nothing runs in it as them."]);
+    expect(asViewer.body.notes).toEqual(["bob can see alice/app (status, logs, cost and its exposed ports), but not open its previews; nothing runs in it as them."]);
     // A viewer sees it, as alice/app, with its role; connects to nothing and changes nothing.
     expect((await t.bob<Environment>("GET", env("alice/app"))).body).toMatchObject({ envId: app.envId, access: "viewer" });
     expect((await t.bob<ShareList>("GET", env("alice/app", "/shares"))).body.items).toHaveLength(1);

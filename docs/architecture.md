@@ -524,7 +524,7 @@ channel for another request. The app sees `Host: localhost:<port>`, as dev serve
 address in `X-Forwarded-Host`. Previews carry WebSocket upgrades (Vite's HMR, say) like any request.
 
 **Who gets in.** `private` (the default): the gateway's normal token and cookie, so whoever may connect to the
-environment; the broker mints the token from `:connect` with `{ runtime: "p3000" }` for an exposed port of a
+environment (the user role up, and `envs:run` for an API token: a viewer sees its ports and opens none); the broker mints the token from `:connect` with `{ runtime: "p3000" }` for an exposed port of a
 running environment. A browser that opens a private preview's URL without a token is sent to the console's
 `/open/<envId>/p<port>?path=…`, which mints one for whoever is signed in and goes back, so the URL is a lasting
 address (it never sends anyone to an address outside the runtime's). The app gets `X-Hangar-User` and the
@@ -1049,8 +1049,9 @@ is used, so neither may outlive the access that let it in. When a share is remov
 or someone leaves an org, changes role in it, or the org is deleted, the broker works out who can no longer
 connect to which environment (their role is computed again, so anyone who keeps access through another
 share or role is left alone; when an owner leaves an org, the people their environments are shared with are
-checked too, since under `sameOrg` those shares stop counting) and records it (`revocations`, migration 32: `connect` when they may still
-open its previews, `all` when not). Every gateway asks `GET /v1/internal/revocations?after=<cursor>` every 10 s, in pages of 1000 by the
+checked too, since under `sameOrg` those shares stop counting) and records it (`revocations`, migration 32: `all`, since
+no role that cannot connect may open previews; `connect`, for someone who could still open them, is kept in the
+protocol and the gateways honour it). Every gateway asks `GET /v1/internal/revocations?after=<cursor>` every 10 s, in pages of 1000 by the
 revocation's id (which only grows; many made at once share a time), asking again while pages come back full
 (`revocationCheckMs`; the operator's with the gateway secret, a registered one with its `hgw_` token and
 only for environments on its providers), cuts their open tunnels and responses opened with a token issued

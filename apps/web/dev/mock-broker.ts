@@ -61,7 +61,7 @@ const shares = new Map<string, ShareRow[]>([
   ["env-p1a7f0", [{ with: "alice", kind: "user", role: "admin", grantedBy: "admin", createdAt: "2026-12-02T09:00:00Z" }]],
 ]);
 const SHARE_NOTES: Record<string, string[]> = {
-  viewer: ["A viewer sees its status, events and previews, and opens nothing else."],
+  viewer: ["A viewer sees its status, events and ports, and opens nothing: no preview, no runtime."],
   user: ["A user can run commands as the environment's Linux user, so they can read your secrets on its disk and your shells there."],
   admin: ["An admin can also pause, resume, snapshot, share (up to user) and delete it.", "An admin can run commands as the environment's Linux user, so they can read your secrets on its disk and your shells there."],
 };

@@ -2112,7 +2112,8 @@ export class Broker {
   }
 
   /**
-   * Of `users`, those who may no longer connect to each of `envIds` (or not even open its previews): every gateway
+   * Of `users`, those who may no longer connect to each of `envIds` (`connect` if they still may open its previews,
+   * which no role allows today: `all`): every gateway
    * cuts their open tunnels and refuses the tokens they hold within its next check (GET /v1/internal/revocations).
    * A token lives 15 minutes, a tunnel as long as it is used; neither outlives the access that let it in.
    */
@@ -2967,7 +2968,7 @@ const VERB_ACTIONS: Record<string, EnvAction> = {
   pause: "pause",
   delete: "delete",
   connect: "connect",
-  // A private preview's token: HTTP to one exposed port, so a viewer may have it (roles.ts).
+  // A private preview's token: HTTP to one exposed port, for the user role up (roles.ts).
   preview: "preview",
   run: "control",
   share: "read",

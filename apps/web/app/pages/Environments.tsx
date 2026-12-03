@@ -824,7 +824,7 @@ function EnvironmentDrawer({
             const ceiling = (env.spec?.customizations as { hangar?: { zones?: ZoneCeiling } } | undefined)?.hangar?.zones;
             return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "paused" && env.state !== "pausing"} refresh={env.state} />;
           })()}
-          <PortsSection envId={env.envId} name={env.name} active={env.state === "ready"} />
+          <PortsSection envId={env.envId} name={env.name} active={env.state === "ready"} access={env.access} />
           <SharingSection env={env} />
           <SnapshotsSection envId={env.envId} refresh={`${env.state}|${env.pause?.since ?? ""}`} />
           <section>
