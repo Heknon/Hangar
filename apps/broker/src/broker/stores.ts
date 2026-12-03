@@ -116,9 +116,11 @@ export class SnapshotStores {
     const names = [options.bucket, options.endpoint, new URL(options.endpoint).host, ...(options.prefix ? [options.prefix] : []), ...(row ? [row.owner, row.name] : [])];
     addPersonal(names);
     addSecrets([credentials.accessKeyId, credentials.secretAccessKey, credentials.sessionToken]);
-    const store = s3Store({ ...options, fetch: this.#fetch, now: this.#o.now });
-    // Each call adds them to its caller's scope too: the error it throws is logged after it returns.
-    const scoped: SnapshotStore = {
+    const raw = s3Store({ ...options, fetch: this.#fetch, now: this.#o.now });
+    const store = this.#o.wrap ? this.#o.wrap(raw) : raw;
+    // Each call adds them to its caller's scope too, outside the span's own (the wrap): the error it throws is
+    // logged after it returns, and with it whatever the caller then fails on (its row, naming the store).
+    return {
       kind: store.kind,
       put: (key, body) => (this.#scope(names, credentials), store.put(key, body)),
       get: (key) => (this.#scope(names, credentials), store.get(key)),
@@ -126,7 +128,6 @@ export class SnapshotStores {
       prepare: () => store.prepare(),
       check: (ms) => store.check(ms),
     };
-    return this.#o.wrap ? this.#o.wrap(scoped) : scoped;
   }
 
   #scope(names: string[], credentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string | undefined }): void {

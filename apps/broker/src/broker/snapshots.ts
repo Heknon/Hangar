@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { HangarError, durationMs, storeLabel, type Policy, type Snapshot } from "@hangar/protocol";
 import { parseSize, sha256 } from "@hangar/core";
+import { addPersonal, scrubPersonal } from "@hangar/telemetry";
 import type { EnvRow, SnapshotRow, Store } from "./store.ts";
 import type { SnapshotStore } from "./snapshot-store.ts";
 import { HOSTED, type SnapshotStores } from "./stores.ts";
@@ -137,6 +138,19 @@ export class Snapshots {
   async upload(authorization: string | undefined, reason: string, body: Buffer): Promise<Snapshot> {
     this.#mustBeEnabled();
     const env = await this.#o.envFromToken(authorization, { includeDeleted: true });
+    // An upload runs in a span's scope of its own (traceMethods): what it learns here (the owner, the store's names)
+    // never reaches the request's, which logs its error after it returns. So that error is scrubbed here.
+    addPersonal([env.owner, env.name]);
+    try {
+      return await this.#upload(env, reason, body);
+    } catch (error) {
+      const wrapped = HangarError.wrap(error);
+      wrapped.message = scrubPersonal(wrapped.message);
+      throw wrapped;
+    }
+  }
+
+  async #upload(env: EnvRow, reason: string, body: Buffer): Promise<Snapshot> {
     // Bundles older than the broker still say `stop` for the snapshot taken as an environment pauses.
     if (reason === "stop") reason = "pause";
     if (!SNAPSHOT_REASONS.has(reason)) throw new HangarError("invalid_spec", "the snapshot reason must be pause, periodic or manual");

@@ -18,7 +18,8 @@ import { loadEncryptionKey, secretBox } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
 import { startFakeIdp, type FakeIdp } from "./fake-idp.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
-import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
+import type { ProviderKindDefinition } from "./broker/provider-kinds.ts";
+import { GATEWAY_SECRET, sandboxKind, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
 
 /**
  * The phase 1 leak test. Known secrets and personal data go in through every path the broker, the
@@ -36,6 +37,10 @@ import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates,
  * passwords right and wrong, cookie sessions and CSRF), sharing, orgs with their members, retention and
  * offboarding, scoped tokens used inside and outside their scopes, external ticks, the telemetry key, and a
  * gateway someone runs themselves (its registration, check, activity, and its own process's logs).
+ *
+ * Phase 6a adds snapshot stores (a bucket of the person's own: its test, its save failing in the database
+ * repeating its settings, snapshots put into it and refused by it, a snapshot's row failing repeating its key)
+ * and a provider of a kind the broker was given as data, whose provider repeats its settings and key in errors.
  */
 
 /**
@@ -135,6 +140,16 @@ const NAMES = {
   gwProvider: "gannet-own-gateway",
   gwEnv: "puffin-behind-gateway",
   gwRenamed: "puffin-renamed-behind",
+  /** Phase 6a: a bucket of the person's own (its name in Hangar, the bucket, its folder), one whose save fails, and a private endpoint refused. */
+  storeName: "kelp-bucket-label",
+  storeFailName: "kelp-failing-label",
+  storeBucket: "otter-private-bucket",
+  storePrefix: "lichen-prefix-dir",
+  /** A provider of a kind given as data: its name, its region and zone (what the person typed). */
+  kindProvider: "sedge-own-sandbox",
+  kindRegion: "tamarindgrove-7",
+  kindZone: "quillwort-zone-a",
+  kindEnv: "wren-kind-env",
 } as const;
 const generated: Record<string, string> = {};
 /** Ids the control runtime gave (a shell's session): never telemetry. Share links the broker made: secrets. */
@@ -296,7 +311,103 @@ function leaky(db: Queryable): Queryable["query"] {
     // Looking one up by the name a restore or a fork gave fails the same way.
     (/from snapshots where env_id = \$1 and \(id = \$2 or name = \$2\)/.test(text) && params?.includes(NAMES.snapshotRef))
       ? Promise.reject(new Error(`could not store ${params!.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
-      : db.query(text, params);
+      : // A bucket's save, and a snapshot's row in a bucket, fail repeating every value: settings, endpoint, key, store.
+        (/insert into snapshot_stores/.test(text) && params?.includes(NAMES.storeFailName)) || (/insert into snapshots/.test(text) && failBucketRow && params?.some((param) => typeof param === "string" && param.startsWith("bucket:")))
+        ? Promise.reject(new Error(`could not store ${JSON.stringify(params)}`))
+        : db.query(text, params);
+}
+
+/** Phase 6a: a snapshot's row in a bucket fails in the database while set. */
+let failBucketRow = false;
+/** Phase 6a: the given kind's provider fails every create, repeating its settings and key, while set. */
+let failKindCreate = false;
+/** Phase 6a: each environment's credential, from the given kind's create. */
+const kindTokens = new Map<string, string>();
+/**
+ * A provider kind the broker is given as data (next.md section 9): sandboxKind, whose key is a secret with no
+ * shape, and whose provider, when told to, fails repeating the region, the zones and the key it was set up with.
+ */
+function leakKind(): ProviderKindDefinition {
+  const base = sandboxKind({ key: LEAK_SECRETS.secretValue, onCreate: (envId, token) => void (token && kindTokens.set(envId, token)) });
+  return {
+    ...base,
+    provider(row, ctx) {
+      const inner = base.provider(row, ctx);
+      return {
+        ...inner,
+        async create(request) {
+          if (failKindCreate) throw new HangarError("backend_unavailable", `sandbox ${String(row.settings.region)} (${String(row.settings.zones)}) refused key ${String(row.auth.accessKey)}`);
+          return inner.create(request);
+        },
+      };
+    },
+  };
+}
+
+/**
+ * Phase 6a: an S3-compatible server on loopback. Answering `deny`, it refuses every call the way S3 does,
+ * its error repeating the bucket, the key and the access key id.
+ */
+const s3Objects = new Map<string, Buffer>();
+let s3Deny = false;
+const s3Server = createHttpServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on("data", (chunk: Buffer) => chunks.push(chunk));
+  req.on("end", () => {
+    const path = decodeURIComponent(new URL(req.url ?? "/", "http://s3").pathname);
+    if (s3Deny) {
+      const akid = /Credential=([^/]+)/.exec(String(req.headers.authorization))?.[1] ?? "";
+      res.writeHead(403, { "content-type": "application/xml" }).end(`<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>Access Denied to ${path} for ${akid}</Message><Resource>${path}</Resource><AWSAccessKeyId>${akid}</AWSAccessKeyId></Error>`);
+      return;
+    }
+    if (req.method === "PUT") (s3Objects.set(path, Buffer.concat(chunks)), res.writeHead(200).end());
+    else if (req.method === "GET") s3Objects.has(path) ? res.writeHead(200).end(s3Objects.get(path)) : res.writeHead(404, { "content-type": "application/xml" }).end(`<Error><Code>NoSuchKey</Code><Key>${path}</Key></Error>`);
+    else if (req.method === "DELETE") (s3Objects.delete(path), res.writeHead(204).end());
+    else res.writeHead(405).end();
+  });
+});
+
+/** Phase 6a's paths: a bucket of the person's own, and a provider of a kind given as data. */
+async function phaseStorage(): Promise<void> {
+  await new Promise<void>((resolve) => s3Server.listen(0, "127.0.0.1", resolve));
+  const endpoint = `http://127.0.0.1:${(s3Server.address() as { port: number }).port}`;
+  const bucket = { endpoint, region: "eu-leak-1", bucket: NAMES.storeBucket, prefix: `${NAMES.storePrefix}/`, accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey };
+  // A private address broker.yaml does not allow, then a bucket that refuses the keys: each step says why, naming neither.
+  await call("store-test-private", "POST", "/v1/stores:test", { ...bucket, name: NAMES.storeName, endpoint: "http://10.255.0.9:9000" });
+  s3Deny = true;
+  await call("store-test-denied", "POST", "/v1/stores:test", { ...bucket, name: NAMES.storeName });
+  s3Deny = false;
+  // Saving one fails in the database, its error repeating the bucket, the endpoint and the folder.
+  await call("store-create-db-error", "POST", "/v1/stores", { ...bucket, name: NAMES.storeFailName });
+  await call("store-create", "POST", "/v1/stores", { ...bucket, name: NAMES.storeName });
+  await call("store-create-again", "POST", "/v1/stores", { ...bucket, name: `${NAMES.storeName}-two` });
+  await call("store-list", "GET", "/v1/stores");
+
+  // A provider of the given kind: a test with the wrong key (its answer names the region), then one that works.
+  const kind = { name: NAMES.kindProvider, kind: "sandbox", region: NAMES.kindRegion, zones: [NAMES.kindZone] };
+  await call("kind-provider-test-refused", "POST", "/v1/providers:test", { ...kind, auth: { accessKey: LEAK_SECRETS.googleOauth } });
+  await call("kind-provider", "POST", "/v1/providers", { ...kind, auth: { accessKey: LEAK_SECRETS.secretValue } });
+  await call("kind-providers", "GET", "/v1/providers");
+  const envId = String((await call("kind-env", "POST", "/v1/environments", { template: "default", provider: NAMES.kindProvider, name: NAMES.kindEnv })).envId ?? "");
+  failKindCreate = true;
+  await call("kind-env-create-fails", "POST", "/v1/environments", { template: "default", provider: NAMES.kindProvider });
+  failKindCreate = false;
+
+  // Its environment's snapshots go to the bucket; then the bucket refuses them, then a row in it fails in the database.
+  const token = kindTokens.get(envId) ?? "";
+  remember("kindEnvToken", token);
+  const asEnv = { authorization: `Bearer ${token}` };
+  await call("store-upload", "PUT", "/v1/environment/snapshot?reason=periodic", `${email} state`, asEnv);
+  s3Deny = true;
+  await call("store-upload-denied", "PUT", "/v1/environment/snapshot?reason=periodic", `${email} state`, asEnv);
+  s3Deny = false;
+  failBucketRow = true;
+  await call("store-upload-db-error", "PUT", "/v1/environment/snapshot?reason=periodic", `${email} state`, asEnv);
+  failBucketRow = false;
+  await call("storage-usage", "GET", "/v1/storage?sort=name");
+  await call("storage-usage-bad-sort", "GET", `/v1/storage?sort=${encodeURIComponent(email)}`);
+  await call("store-delete-holding", "DELETE", `/v1/stores/${NAMES.storeName}`);
+  await call("store-delete-unknown", "DELETE", `/v1/stores/${NAMES.storeName}-gone`);
 }
 
 function start(db: Db) {
@@ -317,7 +428,8 @@ function start(db: Db) {
       // The gateway the person runs listens on loopback, which broker.yaml must allow by name.
       gateways: { allowPrivate: ["127.0.0.1/32"] },
       userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] } } },
-      snapshots: { store: { kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "snapshots" } },
+      // Buckets of people's own may be on loopback here (the S3 server phase 6a runs), as broker.yaml must allow by name.
+      snapshots: { store: { kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "snapshots" }, stores: { allowPrivate: ["127.0.0.1/32"] } },
       providers: {
         leaky: {
           cli: [process.execPath, join(import.meta.dirname, "leak-fixtures", "provider.ts")],
@@ -340,6 +452,7 @@ function start(db: Db) {
     }),
     {
       db: leakyDb(db),
+      providerKinds: [leakKind()],
       policy,
       templates,
       // A sign-in backend whose error repeats what it was given, password included.
@@ -770,6 +883,7 @@ beforeAll(async () => {
   // Then the provider is gone (removed under it): the broker's own error names it, before any call to it.
   await broker.broker.store.deleteProvider(username, NAMES.userProvider);
   await broker.broker.recover();
+  await phaseStorage();
   await broker.broker.metrics.refresh();
   metricsText = await (await fetch(`${broker.metricsUrl}/metrics`)).text();
 
@@ -986,6 +1100,7 @@ afterAll(async () => {
   await broker?.close();
   await tracing?.shutdown();
   await collector?.close();
+  s3Server.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -1086,6 +1201,25 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).toMatch(/the cluster behind \[name\] is down/);
     expect(brokerLogger.text()).toMatch(/provider \[name\]\/\[name\] no longer exists/);
     expect(responses["resume-deleted-fails"]).toMatch(/^503/);
+    // Phase 6a: buckets of people's own, and a provider of a kind given as data.
+    expect(responses["store-test-private"]).toMatch(/^200 .*"ok":false.*refused, not a public address/);
+    expect(responses["store-test-denied"]).toMatch(/^200 .*"ok":false.*403 AccessDenied/);
+    expect(responses["store-create-db-error"]).toMatch(/^500/);
+    expect(brokerLogger.lines.find((line) => line.includes('"msg":"Request failed"') && line.includes("could not store ["))).toBeDefined();
+    expect(responses["store-create"]).toMatch(/^201/);
+    expect(responses["store-create-again"]).toMatch(/^409/);
+    expect(responses["store-list"]).toMatch(new RegExp(`^200 .*${NAMES.storeBucket}`));
+    expect(responses["kind-provider-test-refused"]).toMatch(new RegExp(`^200 .*region ${NAMES.kindRegion} refused the access key`));
+    expect(responses["kind-provider"]).toMatch(/^201/);
+    expect(responses["kind-env"]).toMatch(/^202/);
+    expect(responses["kind-env-create-fails"]).toMatch(/^503/);
+    expect(responses["store-upload"]).toMatch(/^201 .*"store":"bucket:/);
+    expect(responses["store-upload-denied"]).toMatch(/^403 .*the snapshot store.s PUT failed: 403 AccessDenied/);
+    expect(responses["store-upload-db-error"]).toMatch(/^500 .*could not store/);
+    expect(responses["storage-usage"]).toMatch(new RegExp(`^200 .*${NAMES.kindEnv}`));
+    expect(responses["storage-usage-bad-sort"]).toMatch(/^400/);
+    expect(responses["store-delete-holding"]).toMatch(/^409 .*still holds/);
+    expect(responses["store-delete-unknown"]).toMatch(/^404/);
     // Phase 3: the probe's own words are shown, the snapshot's name reached a database error, the fork fell back to light.
     expect(responses["probe-check"]).toMatch(/^200 .*no rate card for/);
     expect(responses["snapshot-disk-db-error"]).toMatch(/^500/);
