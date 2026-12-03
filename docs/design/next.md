@@ -1251,8 +1251,9 @@ Found in review, not blocking, each owned by the phase named:
   claim, and with a `WaitForFirstConsumer` class that claim never binds, so it reports the clone
   unavailable with that reason (granting get and list on storageclasses gives the real answer). Run in
   the provider test, that minute is part of Test connection.
-- Phase 3, at its merge: the broker's `probe_results` and the named-snapshot columns are migration 18 on
-  this branch; migrations are numbered by position, so it is renumbered to follow 2e's and 4's when merged.
+- Phase 3: a fork takes no `org` field (create does), so `org` on a fork is dropped and the fork lands in its
+  source's org. Rejecting unknown fields, or taking `org` as create does, would be clearer. A fork copy's
+  "confirmed" means its archive was served, not that the fork booted from it.
 - Phase 3, for account deletion (section 17, not built): named snapshots kept with `--keep-snapshots` stay
   until their owner deletes them and count toward the quota meanwhile; deleting an account must delete them
   (archives and provider disk snapshots) with the deleted environments' rows they keep. A list of a user's
@@ -1306,6 +1307,15 @@ Found in review, not blocking, each owned by the phase named:
   (`userProviders.gateway`), not one per registered gateway, so a registered gateway's pods must match it; the cost ledger has a retention
   setting but no ledger yet (phase 7). Port exposure and preview share links (phase 2e) are gated by
   sharing roles once 2e is merged.
+- From the wave 5 reviews (2e, 3, 4), not blocking:
+  - The docker provider and testkit removed containers with `docker rm -f` and no `-v`, which left
+    anonymous volumes behind (testkit fixed in fbeec71). Check the docker provider does the same.
+  - A registered gateway's `hostSuffix` is not checked against the console's domain.
+  - `guardProcess` keeps the broker up on a stray error by logging it, so errors are only seen in the logs.
+  - Invites need `reset: true` to reset an existing user's password (R6b), which is a breaking API change.
+  - A private preview tunnel's access is not rechecked while it is open (the 12 h cap ends it).
+  - The control e2e runs without a `hostSuffix`.
+  - The `linkChannels` cap (16) is per gateway process, not per deployment.
 
 ## Open questions
 
