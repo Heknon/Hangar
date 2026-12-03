@@ -539,6 +539,23 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table environments add column move jsonb`,
     `create index environments_moving on environments (env_id) where move is not null`,
   ],
+  // Phase 4b, review round 1: a port is published to one network, not to every network its environment is in. What
+  // was published before goes to every network the environment is in now (what its peers could reach until then).
+  [
+    `create table network_ports_by_network (
+      network_id text not null references networks (id) on delete cascade,
+      env_id text not null,
+      port integer not null,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      primary key (network_id, env_id, port)
+    )`,
+    `insert into network_ports_by_network (network_id, env_id, port, created_by, created_at)
+       select m.network_id, p.env_id, p.port, p.created_by, p.created_at from network_ports p join network_members m on m.env_id = p.env_id`,
+    `drop table network_ports`,
+    `alter table network_ports_by_network rename to network_ports`,
+    `create index network_ports_env on network_ports (env_id)`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

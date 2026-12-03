@@ -19,6 +19,7 @@ import {
   CreateNetworkRequest,
   AddNetworkMemberRequest,
   PublishNetworkPortRequest,
+  type NetworkPortList,
   EnvironmentNetworkJoin,
   EnvironmentPathReport,
   IdentityTokenRequest,
@@ -1805,7 +1806,7 @@ export class Broker {
   async #networkView(network: NetworkRow, withPairs: boolean): Promise<Network> {
     const members = await this.networks.members(network.id);
     const ids = members.map((m) => m.envId);
-    const [rows, ports, keys] = await Promise.all([Promise.all(ids.map((id) => this.store.getEnv(id))), this.networks.portsOf(ids), this.networks.keys(ids)]);
+    const [rows, ports, keys] = await Promise.all([Promise.all(ids.map((id) => this.store.getEnv(id))), this.networks.portsIn([network.id]), this.networks.keys(ids)]);
     const slug = orgSlugOf(network.owner);
     const shown = members.flatMap((m, i) => {
       const env = rows[i];
@@ -1817,7 +1818,7 @@ export class Broker {
         name: env.name,
         ref: env.owner === network.owner ? env.name : `${owner}/${env.name}`,
         host: peerHost(env.name, network.name),
-        ports: ports.get(m.envId) ?? [],
+        ports: ports.get(`${network.id} ${m.envId}`) ?? [],
         provider: env.provider,
         joined: !!key,
         ...(key ? { names: key.names } : {}),
@@ -1970,27 +1971,53 @@ export class Broker {
     }
   }
 
-  /** GET /v1/environments/{id}/network-ports */
-  async listNetworkPorts(user: Principal, ref: string): Promise<{ items: number[] }> {
-    return this.#verb(user, "network.ports", ref, async (row) => ({ items: await this.networks.ports(row.envId) }));
+  /** What `row` publishes, per network it is in. */
+  async #portList(row: EnvRow): Promise<NetworkPortList> {
+    const [networks, byNetwork] = await Promise.all([this.networks.of(row.envId), this.networks.portsByNetwork(row.envId)]);
+    const items = [...new Set([...byNetwork.values()].flat())].sort((a, b) => a - b);
+    return { items, networks: networks.map((n) => ({ id: n.id, name: n.name, ...(orgSlugOf(n.owner) ? { org: orgSlugOf(n.owner)! } : {}), ports: byNetwork.get(n.id) ?? [] })) };
   }
 
-  /** POST /v1/environments/{id}/network-ports: its networks' other members may reach this port (admin role). */
-  async publishNetworkPort(user: Principal, ref: string, body: unknown): Promise<{ items: number[] }> {
-    const { port } = parseOrThrow(PublishNetworkPortRequest, body, "port");
+  /** One of `row`'s networks by name, `owner/name` or id; left out, its only one. */
+  async #portNetwork(row: EnvRow, ref: string | undefined): Promise<NetworkRow> {
+    const networks = await this.networks.of(row.envId);
+    if (ref === undefined) {
+      if (networks.length === 1) return networks[0]!;
+      if (!networks.length) throw new HangarError("conflict", `${row.name} is in no network; add it to one first: hangar network add <network> ${row.name}`, { retryable: false });
+      throw new HangarError("invalid_spec", `${row.name} is in networks ${networks.map((n) => n.name).join(", ")}: say which one the port is for (--network)`, { path: "network" });
+    }
+    addEnvironmentNames([ref]);
+    const found = networks.filter((n) => n.id === ref || n.name === ref || `${orgSlugOf(n.owner) ?? n.owner}/${n.name}` === ref);
+    if (found.length === 1) return found[0]!;
+    if (found.length > 1) throw new HangarError("invalid_spec", `${row.name} is in more than one network named ${ref}; give it as <owner>/${ref}`, { path: "network" });
+    throw new HangarError("not_found", `${row.name} is not in a network ${ref}`, { path: "network" });
+  }
+
+  /** GET /v1/environments/{id}/network-ports */
+  async listNetworkPorts(user: Principal, ref: string): Promise<NetworkPortList> {
+    return this.#verb(user, "network.ports", ref, (row) => this.#portList(row));
+  }
+
+  /**
+   * POST /v1/environments/{id}/network-ports: the other members of one of its networks may reach this port (admin
+   * role); members of its other networks may not.
+   */
+  async publishNetworkPort(user: Principal, ref: string, body: unknown): Promise<NetworkPortList> {
+    const { port, network } = parseOrThrow(PublishNetworkPortRequest, body, "port");
     return this.#verb(user, "network.publish", ref, async (row) => {
       if (row.state === "deleted") throw new HangarError("conflict", `${ref} is deleted`);
       if (port === CONTROL_PORT) throw new HangarError("invalid_spec", `port ${CONTROL_PORT} is the control runtime's own`, { path: "port" });
-      await this.networks.publish(row.envId, port, user.id);
-      return { items: await this.networks.ports(row.envId) };
+      await this.networks.publish((await this.#portNetwork(row, network)).id, row.envId, port, user.id);
+      return this.#portList(row);
     });
   }
 
-  /** DELETE /v1/environments/{id}/network-ports/{port} */
-  async unpublishNetworkPort(user: Principal, ref: string, port: number): Promise<{ items: number[] }> {
+  /** DELETE /v1/environments/{id}/network-ports/{port}[?network=]: from that network, or from every one. */
+  async unpublishNetworkPort(user: Principal, ref: string, port: number, network?: string): Promise<NetworkPortList> {
     return this.#verb(user, "network.publish", ref, async (row) => {
-      if (!(await this.networks.unpublish(row.envId, port))) throw new HangarError("not_found", `port ${port} of ${ref} is not published to its networks`);
-      return { items: await this.networks.ports(row.envId) };
+      const from = network === undefined ? undefined : await this.#portNetwork(row, network);
+      if (!(await this.networks.unpublish(row.envId, port, from?.id))) throw new HangarError("not_found", `port ${port} of ${ref} is not published to ${from ? `network ${from.name}` : "its networks"}`);
+      return this.#portList(row);
     });
   }
 
@@ -2023,7 +2050,7 @@ export class Broker {
     const ids = [...new Set(members.map((m) => m.envId))];
     const [rows, ports, keys, addresses] = await Promise.all([
       Promise.all(ids.map((id) => this.store.getEnv(id))),
-      this.networks.portsOf(ids),
+      this.networks.portsIn(networks.map((n) => n.id)),
       this.networks.keys(ids),
       this.networks.addresses(row.envId, members.map((m) => ({ peer: m.envId, network: m.networkId }))),
     ]);
@@ -2040,13 +2067,15 @@ export class Broker {
         network: network.name,
         host: peerHost(peer.name, network.name),
         address: addresses.get(`${m.envId} ${m.networkId}`)!,
-        ports: ports.get(m.envId) ?? [],
+        ports: ports.get(`${m.networkId} ${m.envId}`) ?? [],
+        allowed: ports.get(`${m.networkId} ${row.envId}`) ?? [],
         ...(key ? { key: key.key } : {}),
         ...routes.get(m.envId),
         direct: routes.get(m.envId)?.direct ?? [],
       }];
     });
-    return { envId: row.envId, networks: networks.map((n) => n.name), published: await this.networks.ports(row.envId), peers, refreshSeconds: NETWORK_REFRESH_SECONDS };
+    const published = [...new Set(networks.flatMap((n) => ports.get(`${n.id} ${row.envId}`) ?? []))].sort((a, b) => a - b);
+    return { envId: row.envId, networks: networks.map((n) => n.name), published, peers, refreshSeconds: NETWORK_REFRESH_SECONDS };
   }
 
   /** POST /v1/environment/network/paths: how the environment reached each peer it dialed, kept for `network status`. */

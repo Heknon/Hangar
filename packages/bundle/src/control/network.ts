@@ -114,6 +114,9 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
   };
 
   const peerOf = (envId: string) => state?.peers.find((peer) => peer.envId === envId && peer.key);
+  // A port published to one network is open to that network's members only: each peer entry (one per network the
+  // pair shares) says which of ours it may reach (a broker from before says `published` for all).
+  const reaches = (envId: string, port: number) => !!state?.peers.some((peer) => peer.envId === envId && peer.key && (peer.allowed ?? state!.published).includes(port));
 
   const directory: PeerDirectory = {
     keys: () => keys,
@@ -123,10 +126,10 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
       return key ? Buffer.from(key, "base64url") : undefined;
     },
     async allows(envId, port) {
-      if (!peerOf(envId) || !state?.published.includes(port)) await refresh().catch(() => undefined);
-      return !!peerOf(envId) && !!state?.published.includes(port);
+      if (!reaches(envId, port)) await refresh().catch(() => undefined);
+      return reaches(envId, port);
     },
-    permits: (envId, port) => !!peerOf(envId) && !!state?.published.includes(port),
+    permits: reaches,
     onChange: (listener) => void changeListeners.push(listener),
   };
 

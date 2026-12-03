@@ -39,9 +39,17 @@ describe("hangar network", () => {
     const added = await cli(["network", "add", "staging", "api"], alice());
     expect(added).toMatchObject({ code: 0, out: "api is in network staging as api.staging.hangar\nnext: hangar network expose api <port>, so its peers can reach a port\nnext: hangar network status staging\n" });
     expect(JSON.parse((await cli(["network", "add", "staging", "db", "--json"], alice())).out).members.map((m: { name: string }) => m.name).sort()).toEqual(["api", "db"]);
-    expect(await cli(["network", "expose", "db", "5432"], alice())).toMatchObject({ code: 0, out: "db exposes port 5432 to its network peers; exposed: 5432\n" });
-    expect(JSON.parse((await cli(["network", "expose", "db", "6379", "--json"], alice())).out)).toEqual({ env: "db", ports: [5432, 6379] });
-    expect(JSON.parse((await cli(["network", "unexpose", "db", "6379", "--json"], alice())).out)).toEqual({ env: "db", ports: [5432] });
+    expect(await cli(["network", "expose", "db", "5432"], alice())).toMatchObject({ code: 0, out: "db exposes port 5432 to network staging; exposed: staging: 5432\n" });
+    expect(JSON.parse((await cli(["network", "expose", "db", "6379", "--json"], alice())).out)).toMatchObject({ env: "db", ports: [5432, 6379], networks: [{ name: "staging", ports: [5432, 6379] }] });
+    expect(JSON.parse((await cli(["network", "unexpose", "db", "6379", "--json"], alice())).out)).toMatchObject({ env: "db", ports: [5432] });
+    // In a second network, a port says which network it is for; the first network's members do not get it.
+    expect((await cli(["network", "create", "ops"], alice())).code).toBe(0);
+    expect((await cli(["network", "add", "ops", "db"], alice())).code).toBe(0);
+    const which = await cli(["network", "expose", "db", "9100"], alice());
+    expect([which.code, which.err]).toEqual([1, expect.stringContaining("db is in networks ops, staging: say which one the port is for (--network)")]);
+    expect(await cli(["network", "expose", "db", "9100", "--network", "ops"], alice())).toMatchObject({ code: 0, out: "db exposes port 9100 to network ops; exposed: ops: 9100; staging: 5432\n" });
+    expect(await cli(["network", "unexpose", "db", "9100", "--network", "ops"], alice())).toMatchObject({ code: 0, out: "db no longer exposes port 9100 to network ops; exposed: staging: 5432\n" });
+    expect((await cli(["network", "delete", "ops", "-y"], alice())).code).toBe(0);
     expect((await cli(["network", "expose", "db", "99999"], alice())).code).toBe(2);
     // Someone without the admin role on them may not.
     expect((await cli(["network", "expose", "alice/db", "80"], as(TOKENS.bob))).code).not.toBe(0);

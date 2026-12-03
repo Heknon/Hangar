@@ -88,6 +88,8 @@ const keysSeen = new Map<string, string>();
 /** Which peers get direct routes. */
 let direct = true;
 let published: Record<string, number[]> = {};
+/** Per answering environment: which of its ports its peer may reach (`allowed`, per network); absent, `published`. */
+const allowedFor: Record<string, number[] | undefined> = {};
 const members = [A, B];
 
 async function networkFor(envId: string): Promise<EnvironmentNetwork> {
@@ -104,6 +106,7 @@ async function networkFor(envId: string): Promise<EnvironmentNetwork> {
       host: `${other}.staging.hangar`,
       address: `127.77.${envId === A ? 1 : 2}.${++index}`,
       ports: published[other] ?? [],
+      ...(allowedFor[envId] ? { allowed: allowedFor[envId] } : {}),
       ...(keysSeen.has(other) ? { key: keysSeen.get(other)! } : {}),
       relay: { url: `${gateway.url}/e/${other}/control/`, token, expiresAt },
       direct: direct ? [{ url: controlUrl, token, expiresAt }] : [],
@@ -465,4 +468,29 @@ describe("what a peer channel holds to", () => {
     receiver.attach({ send: (frame) => void sender.receive(frame) });
     expect(sender.unackedBytes).toBe(0);
   });
+});
+
+describe("ports published per network (review S4)", () => {
+  it("are refused to a peer whose shared network they were not published to, by the answering side", async () => {
+    await until("the peer known again", () => sides.get(A)!.agent.peers()[0]?.ports.includes(echoPort) ?? false);
+    const peer = sides.get(A)!.agent.peers()[0]!;
+    // B published echoPort to another network: what A shares with it says A may reach none of B's ports.
+    allowedFor[B] = [];
+    try {
+      await sides.get(B)!.agent.refresh();
+      const socket = await dial(peer.address, echoPort);
+      const answer = await roundTrip(socket, "not-for-this-network").catch(() => "");
+      expect(answer).not.toContain("not-for-this-network");
+      socket.destroy();
+      // Published to the network they share, it is reached.
+      allowedFor[B] = [echoPort];
+      await sides.get(B)!.agent.refresh();
+      const again = await dial(peer.address, echoPort);
+      expect(await roundTrip(again, "for-this-network")).toContain("for-this-network");
+      again.destroy();
+    } finally {
+      delete allowedFor[B];
+      await sides.get(B)!.agent.refresh();
+    }
+  }, 30_000);
 });

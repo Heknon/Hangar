@@ -27,9 +27,22 @@ export type CreateNetworkRequest = z.input<typeof CreateNetworkRequest>;
 export const AddNetworkMemberRequest = z.object({ env: z.string().min(1) });
 export type AddNetworkMemberRequest = z.infer<typeof AddNetworkMemberRequest>;
 
-/** POST /v1/environments/{id}/network-ports: let members of the environment's networks reach this port. */
-export const PublishNetworkPortRequest = z.object({ port: PortNumber });
+/**
+ * POST /v1/environments/{id}/network-ports: let the other members of one of the environment's networks reach this
+ * port. `network` is that network's name, `owner/name` or id; it may be left out when the environment is in one
+ * network only. A port published to one network is not reachable from another.
+ */
+export const PublishNetworkPortRequest = z.object({ port: PortNumber, network: z.string().min(1).max(200).optional() });
 export type PublishNetworkPortRequest = z.infer<typeof PublishNetworkPortRequest>;
+
+/** GET /v1/environments/{id}/network-ports (and the answer to POST and DELETE): what it publishes, per network. */
+export const NetworkPortList = z.object({
+  /** Every port it publishes to some network. */
+  items: z.array(z.number().int()),
+  /** Each network it is in, with the ports published to it. */
+  networks: z.array(z.object({ id: z.string(), name: z.string(), org: z.string().optional(), ports: z.array(z.number().int()) })).default([]),
+});
+export type NetworkPortList = z.infer<typeof NetworkPortList>;
 
 /** How a pair of members reach each other: over a private network they share, or through the gateway. */
 export const NetworkPath = z.enum(["direct", "relay"]);
@@ -50,7 +63,7 @@ export const NetworkMember = z.object({
   ref: z.string(),
   /** Its name inside the other members. */
   host: z.string(),
-  /** Its ports the other members may reach. */
+  /** Its ports the other members of this network may reach. */
   ports: z.array(z.number().int()),
   /** Its provider's name; shown so people can see why a pair is relayed. */
   provider: z.string(),
@@ -105,7 +118,13 @@ export const EnvironmentPeer = z.object({
   host: z.string(),
   /** Its loopback address inside this environment (`127.77.x.y`), so ports keep their real numbers. */
   address: z.string(),
+  /** Its ports this environment may reach: those it published to this network. */
   ports: z.array(z.number().int()),
+  /**
+   * This environment's own ports the peer may reach: those published to this network. Absent from a broker before
+   * ports were published per network, when `published` is what every peer may reach.
+   */
+  allowed: z.array(z.number().int()).optional(),
   /** Its control runtime's Noise static public key (X25519, base64url); absent until it has registered one. */
   key: z.string().optional(),
   relay: PeerRoute.optional(),
@@ -119,7 +138,7 @@ export const EnvironmentNetwork = z.object({
   envId: z.string(),
   /** The networks it is in, by name. */
   networks: z.array(z.string()),
-  /** Its own ports its peers may reach. */
+  /** Its own ports some peer may reach (each peer's `allowed` says which). */
   published: z.array(z.number().int()),
   peers: z.array(EnvironmentPeer),
   /** Ask again within this many seconds (tokens last 15 minutes; membership changes show up at the next ask). */

@@ -230,7 +230,7 @@ function NetworkDetail({ reference }: { reference: string }) {
                 </div>
                 <div className="net-member-ports">
                   <span className="muted small">Exposed</span>
-                  <MemberPorts member={m} onChanged={network.reload} />
+                  <MemberPorts member={m} network={n.id} onChanged={network.reload} />
                 </div>
                 <Button size="sm" variant="ghost" className="net-member-out" onClick={() => removeMember(m)} aria-label={`Take ${m.ref} out`}>
                   Take out
@@ -284,8 +284,8 @@ function Pairs({ network, pairs, now }: { network: Network; pairs: NetworkPair[]
   );
 }
 
-/** A member's exposed ports, each removable, and one more to add. */
-function MemberPorts({ member, onChanged }: { member: NetworkMember; onChanged: () => void }) {
+/** A member's ports exposed to this network (not to its other networks), each removable, and one more to add. */
+function MemberPorts({ member, network, onChanged }: { member: NetworkMember; network: string; onChanged: () => void }) {
   const id = useId();
   const [adding, setAdding] = useState(false);
   const [port, setPort] = useState("");
@@ -308,7 +308,7 @@ function MemberPorts({ member, onChanged }: { member: NetworkMember; onChanged: 
       {member.ports.map((p) => (
         <span key={p} className="label-chip net-port">
           <span className="mono">{p}</span>
-          <button type="button" className="chip-x" aria-label={`Stop exposing ${p} on ${member.ref}`} disabled={busy} onClick={() => void change(() => api.environments.unexposeFromNetworks(member.envId, p))}>
+          <button type="button" className="chip-x" aria-label={`Stop exposing ${p} on ${member.ref}`} disabled={busy} onClick={() => void change(() => api.environments.unexposeFromNetworks(member.envId, p, network))}>
             ×
           </button>
         </span>
@@ -318,7 +318,7 @@ function MemberPorts({ member, onChanged }: { member: NetworkMember; onChanged: 
           className="net-port-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (valid) void change(async () => (await api.environments.exposeToNetworks(member.envId, Number(port)), setPort(""), setAdding(false)));
+            if (valid) void change(async () => (await api.environments.exposeToNetworks(member.envId, Number(port), network), setPort(""), setAdding(false)));
           }}
         >
           <label className="sr-only" htmlFor={`${id}-p`}>

@@ -21,7 +21,7 @@ const staging = (): Network => ({
 });
 const get = mock(async (_ref: string): Promise<Network> => staging());
 const addMember = mock(async (_ref: string, _env: string): Promise<Network> => staging());
-const expose = mock(async (_envId: string, _port: number) => ({ items: [] as number[] }));
+const expose = mock(async (_envId: string, _port: number, _network?: string) => [] as number[]);
 const move = mock(async (envId: string, provider: string, options: { dryRun?: boolean } = {}): Promise<MoveResult> => ({
   envId,
   name: "api",
@@ -96,7 +96,8 @@ describe("a network's page", () => {
     await act(async () => byLabel("Expose a port on api").click());
     await type(host.querySelector<HTMLInputElement>("#" + CSS.escape(host.querySelector("label[for$='-p']")!.getAttribute("for")!))!, "8080");
     await submit(host.querySelector<HTMLFormElement>(".net-port-form")!);
-    expect(expose).toHaveBeenCalledWith("env-a", 8080);
+    // To this network only: the member's other networks do not get it.
+    expect(expose).toHaveBeenCalledWith("env-a", 8080, "net-1");
     expect(get).toHaveBeenCalledTimes(2);
   });
 

@@ -94,9 +94,10 @@ const networks = new Map<string, NetworkRow>([
   ],
   ["perf-lab", { id: "net-0c3b44e19a7d2f55", name: "perf-lab", owner: "alice", createdAt: "2026-11-20T09:30:00Z", members: [], pairs: [] }],
 ]);
+/** Ports exposed to one network, by `${networkId} ${envId}`: the environment's other networks do not get them. */
 const networkPorts = new Map<string, number[]>([
-  ["env-4a77e1", [5432]],
-  ["env-c2e810", [6379, 9092]],
+  ["net-5a1e0c7b2d9f4e01 env-4a77e1", [5432]],
+  ["net-5a1e0c7b2d9f4e01 env-c2e810", [6379, 9092]],
 ]);
 const RETENTION_BOUNDS = { deletedDays: { min: 1, max: 90, default: 30 }, costLedgerDays: { default: 400 }, auditDays: { min: 30, default: 365 } } as const;
 const retentionView = (settings: Record<string, number>) => ({
@@ -844,7 +845,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     members: n.members.flatMap((m) => {
       const e = environments.find((x) => x.envId === m.envId);
       if (!e) return [];
-      return [{ envId: e.envId, name: e.name, ref: e.owner === n.owner ? e.name : `${e.owner}/${e.name}`, host: `${e.name}.${n.name}.hangar`, ports: networkPorts.get(e.envId) ?? [], provider: e.provider, joined: m.joined, ...(m.names ? { names: m.names } : {}), addedAt: m.addedAt }];
+      return [{ envId: e.envId, name: e.name, ref: e.owner === n.owner ? e.name : `${e.owner}/${e.name}`, host: `${e.name}.${n.name}.hangar`, ports: networkPorts.get(`${n.id} ${e.envId}`) ?? [], provider: e.provider, joined: m.joined, ...(m.names ? { names: m.names } : {}), addedAt: m.addedAt }];
     }),
     ...(withPairs ? { pairs: n.pairs } : {}),
   });
@@ -884,10 +885,23 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   const netPortMatch = /^\/v1\/environments\/([^/:]+)\/network-ports(?:\/([0-9]{1,5}))?$/.exec(path);
   if (netPortMatch) {
     const envId = decodeURIComponent(netPortMatch[1]!);
-    const list = networkPorts.get(envId) ?? [];
-    if (method === "POST") networkPorts.set(envId, [...new Set([...list, Number(((await body(req)) as { port?: number }).port)])].sort((a, b) => a - b));
-    if (method === "DELETE") networkPorts.set(envId, list.filter((p) => p !== Number(netPortMatch[2])));
-    return send(res, 200, { items: networkPorts.get(envId) ?? [] });
+    const within = [...networks.values()].filter((n) => n.members.some((m) => m.envId === envId));
+    const pick = (given: string | null | undefined) => within.filter((n) => (given ? n.id === given || n.name === given : true));
+    if (method === "POST") {
+      const { port, network } = (await body(req)) as { port?: number; network?: string };
+      const targets = pick(network);
+      if (targets.length !== 1) return send(res, 400, { error: { code: "invalid_spec", message: targets.length ? "say which network the port is for" : "not in that network" } });
+      const key = `${targets[0]!.id} ${envId}`;
+      networkPorts.set(key, [...new Set([...(networkPorts.get(key) ?? []), Number(port)])].sort((a, b) => a - b));
+    }
+    if (method === "DELETE") {
+      for (const n of pick(url.searchParams.get("network"))) {
+        const key = `${n.id} ${envId}`;
+        networkPorts.set(key, (networkPorts.get(key) ?? []).filter((p) => p !== Number(netPortMatch[2])));
+      }
+    }
+    const per = within.map((n) => ({ id: n.id, name: n.name, ...(n.org ? { org: n.org } : {}), ports: networkPorts.get(`${n.id} ${envId}`) ?? [] }));
+    return send(res, 200, { items: [...new Set(per.flatMap((n) => n.ports))].sort((a, b) => a - b), networks: per });
   }
   const moveMatch = /^\/v1\/environments\/([^/:]+):move$/.exec(path);
   if (moveMatch && method === "POST") {

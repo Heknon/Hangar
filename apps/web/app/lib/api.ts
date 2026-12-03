@@ -319,8 +319,11 @@ export function createClient(options: ClientOptions = {}) {
         }),
       /** The ports its network peers may reach. */
       networkPorts: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/network-ports`, { schema: PortItems }).then((r) => r.items),
-      exposeToNetworks: (envId: string, port: number) => call("POST", `/v1/environments/${seg(envId)}/network-ports`, { body: { port }, schema: PortItems }).then((r) => r.items),
-      unexposeFromNetworks: (envId: string, port: number) => call("DELETE", `/v1/environments/${seg(envId)}/network-ports/${port}`, { schema: PortItems }).then((r) => r.items),
+      /** A port is exposed to one network: the members of the environment's other networks cannot reach it. */
+      exposeToNetworks: (envId: string, port: number, network?: string) =>
+        call("POST", `/v1/environments/${seg(envId)}/network-ports`, { body: { port, ...(network !== undefined ? { network } : {}) }, schema: PortItems }).then((r) => r.items),
+      unexposeFromNetworks: (envId: string, port: number, network?: string) =>
+        call("DELETE", `/v1/environments/${seg(envId)}/network-ports/${port}${network !== undefined ? `?network=${encodeURIComponent(network)}` : ""}`, { schema: PortItems }).then((r) => r.items),
     },
     networks: {
       list: () => call("GET", "/v1/networks", { schema: NetworkList }).then((r) => r.items),

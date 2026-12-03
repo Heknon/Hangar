@@ -4,7 +4,7 @@ import type { Db } from "./db.ts";
 
 /**
  * Environment networks' records (next.md section 19; docs/architecture.md, "Environment networks"): networks, their
- * members (by envId, so a move keeps them), the ports each environment publishes to its networks, each member's
+ * members (by envId, so a move keeps them), the ports each environment publishes to each network, each member's
  * control runtime key, the loopback address each environment gives each peer, and each pair's last path. Who may do
  * what is the broker's (Broker.*Network*); these methods take what it has already allowed.
  */
@@ -110,6 +110,7 @@ export class Networks {
   async remove(networkId: string, envId: string): Promise<boolean> {
     const { rows } = await this.#db.query<Raw>("delete from network_members where network_id = $1 and env_id = $2 returning env_id", [networkId, envId]);
     await this.#db.query("delete from network_addresses where network_id = $1 and (env_id = $2 or peer_env_id = $2)", [networkId, envId]);
+    await this.#db.query("delete from network_ports where network_id = $1 and env_id = $2", [networkId, envId]);
     return rows.length > 0;
   }
 
@@ -123,25 +124,39 @@ export class Networks {
     return rows.map((row) => String(row.network_id));
   }
 
-  async ports(envId: string): Promise<number[]> {
-    const { rows } = await this.#db.query<Raw>("select port from network_ports where env_id = $1 order by port", [envId]);
-    return rows.map((row) => Number(row.port));
-  }
-
-  async portsOf(envIds: readonly string[]): Promise<Map<string, number[]>> {
+  /** The ports published in these networks, keyed `<networkId> <envId>`. */
+  async portsIn(networkIds: readonly string[]): Promise<Map<string, number[]>> {
     const out = new Map<string, number[]>();
-    if (!envIds.length) return out;
-    const { rows } = await this.#db.query<Raw>("select env_id, port from network_ports where env_id = any($1::text[]) order by port", [[...envIds]]);
-    for (const row of rows) out.set(String(row.env_id), [...(out.get(String(row.env_id)) ?? []), Number(row.port)]);
+    if (!networkIds.length) return out;
+    const { rows } = await this.#db.query<Raw>("select network_id, env_id, port from network_ports where network_id = any($1::text[]) order by port", [[...networkIds]]);
+    for (const row of rows) {
+      const key = `${String(row.network_id)} ${String(row.env_id)}`;
+      out.set(key, [...(out.get(key) ?? []), Number(row.port)]);
+    }
     return out;
   }
 
-  async publish(envId: string, port: number, by: string): Promise<void> {
-    await this.#db.query("insert into network_ports (env_id, port, created_by, created_at) values ($1, $2, $3, $4) on conflict do nothing", [envId, port, by, new Date(this.#now()).toISOString()]);
+  /** The ports `envId` publishes, by network id. */
+  async portsByNetwork(envId: string): Promise<Map<string, number[]>> {
+    const { rows } = await this.#db.query<Raw>("select network_id, port from network_ports where env_id = $1 order by port", [envId]);
+    const out = new Map<string, number[]>();
+    for (const row of rows) out.set(String(row.network_id), [...(out.get(String(row.network_id)) ?? []), Number(row.port)]);
+    return out;
   }
 
-  async unpublish(envId: string, port: number): Promise<boolean> {
-    const { rows } = await this.#db.query<Raw>("delete from network_ports where env_id = $1 and port = $2 returning port", [envId, port]);
+  /** Lets the other members of `networkId` (only) reach `port` on `envId`. */
+  async publish(networkId: string, envId: string, port: number, by: string): Promise<void> {
+    await this.#db.query(
+      "insert into network_ports (network_id, env_id, port, created_by, created_at) values ($1, $2, $3, $4, $5) on conflict do nothing",
+      [networkId, envId, port, by, new Date(this.#now()).toISOString()],
+    );
+  }
+
+  /** Stops publishing `port` to `networkId`, or to every network; whether it was published there. */
+  async unpublish(envId: string, port: number, networkId?: string): Promise<boolean> {
+    const { rows } = networkId
+      ? await this.#db.query<Raw>("delete from network_ports where env_id = $1 and port = $2 and network_id = $3 returning port", [envId, port, networkId])
+      : await this.#db.query<Raw>("delete from network_ports where env_id = $1 and port = $2 returning port", [envId, port]);
     return rows.length > 0;
   }
 

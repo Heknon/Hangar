@@ -889,7 +889,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         const envId = decodeSegment(networkPort[1]!);
         if (networkPort[2] === undefined && method === "GET") return sendJson(res, 200, await broker.listNetworkPorts(user, envId));
         if (networkPort[2] === undefined && method === "POST") return sendJson(res, 200, await broker.publishNetworkPort(user, envId, await readJson(req)));
-        if (networkPort[2] !== undefined && method === "DELETE") return sendJson(res, 200, await broker.unpublishNetworkPort(user, envId, Number(networkPort[2])));
+        if (networkPort[2] !== undefined && method === "DELETE") return sendJson(res, 200, await broker.unpublishNetworkPort(user, envId, Number(networkPort[2]), requestUrl(req).searchParams.get("network") ?? undefined));
       }
       if (path === "/v1/networks" && method === "GET") return sendJson(res, 200, await broker.listNetworks(user));
       if (path === "/v1/networks" && method === "POST") return sendJson(res, 201, await broker.createNetwork(user, await readJson(req)));

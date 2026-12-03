@@ -7,6 +7,7 @@ import {
   type IdentityTokenResponse,
   type MoveResult,
   type Network,
+  type NetworkPortList,
   type NetworkList,
   type OpenIdConfiguration,
 } from "@hangar/protocol";
@@ -153,6 +154,40 @@ describe("networks", () => {
     expect([renamed.status, renamed.body.error.message]).toEqual([409, expect.stringContaining("already has a member named dup-db")]);
     const view = EnvironmentNetwork.parse((await env(web.credential)("GET", "/v1/environment/network")).body);
     expect(view.peers.map((p) => p.host)).toEqual(["dup-db.dup.hangar"]);
+  });
+
+  it("publish a port to one network: members of its other networks cannot reach it (review S4)", async () => {
+    await alice()("POST", "/v1/networks", { name: "n-one" });
+    await alice()("POST", "/v1/orgs", { slug: "portorg", name: "Ports" });
+    await alice()("POST", "/v1/orgs/portorg/members", { user: "bob", role: "member" });
+    await alice()("POST", "/v1/networks", { name: "n-two", org: "portorg" });
+    const r = await create("a", "pp-r");
+    const a1 = await create("a", "pp-a1");
+    const b1 = await create("a", "pp-b1", TOKENS.bob, { org: "portorg" });
+    for (const [network, member] of [["n-one", "pp-r"], ["n-one", "pp-a1"], ["portorg%2Fn-two", "pp-r"], ["portorg%2Fn-two", "portorg/pp-b1"]]) {
+      expect((await alice()("POST", `/v1/networks/${network}/members`, { env: member })).status).toBe(200);
+    }
+    // In two networks, a port says which one it is for.
+    const which = await alice()<{ error: { message: string } }>("POST", `/v1/environments/${r.envId}/network-ports`, { port: 5432 });
+    expect([which.status, which.body.error.message]).toEqual([400, "pp-r is in networks n-one, n-two: say which one the port is for (--network)"]);
+    const published = await alice()<NetworkPortList>("POST", `/v1/environments/${r.envId}/network-ports`, { port: 5432, network: "n-one" });
+    expect(published.body).toEqual({ items: [5432], networks: [{ id: expect.any(String), name: "n-one", ports: [5432] }, { id: expect.any(String), name: "n-two", org: "portorg", ports: [] }] });
+    // Bob's org environment shares only n-two with it: it sees no port of r's; alice's a1, in n-one, does.
+    const fromB = EnvironmentNetwork.parse((await env(b1.credential)("GET", "/v1/environment/network")).body);
+    expect(fromB.peers.map((p) => [p.host, p.ports])).toEqual([["pp-r.n-two.hangar", []]]);
+    const fromA = EnvironmentNetwork.parse((await env(a1.credential)("GET", "/v1/environment/network")).body);
+    expect(fromA.peers.map((p) => [p.host, p.ports])).toEqual([["pp-r.n-one.hangar", [5432]]]);
+    // r's own runtime is told which of its ports each peer may reach.
+    const own = EnvironmentNetwork.parse((await env(r.credential)("GET", "/v1/environment/network")).body);
+    expect(own.published).toEqual([5432]);
+    expect(Object.fromEntries(own.peers.map((p) => [p.host, p.allowed]))).toEqual({ "pp-a1.n-one.hangar": [5432], "pp-b1.n-two.hangar": [] });
+    expect((await alice()<Network>("GET", "/v1/networks/portorg%2Fn-two")).body.members.find((m) => m.envId === r.envId)!.ports).toEqual([]);
+    // Taken out of n-one, its ports there go too; unpublishing names the network, or takes it from all.
+    await alice()("POST", `/v1/environments/${r.envId}/network-ports`, { port: 8080, network: "portorg/n-two" });
+    expect((await alice()<NetworkPortList>("DELETE", `/v1/environments/${r.envId}/network-ports/8080?network=n-one`)).status).toBe(404);
+    expect((await alice()<NetworkPortList>("DELETE", `/v1/environments/${r.envId}/network-ports/8080?network=portorg%2Fn-two`)).body.items).toEqual([5432]);
+    expect((await alice()("DELETE", `/v1/networks/n-one/members/pp-r`)).status).toBe(200);
+    expect((await alice()<NetworkPortList>("GET", `/v1/environments/${r.envId}/network-ports`)).body.items).toEqual([]);
   });
 
   it("policy can keep networks to one org, and to one provider", async () => {

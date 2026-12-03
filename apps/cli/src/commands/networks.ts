@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MoveResult, Network, NetworkList, type NetworkMember, type NetworkPair } from "@hangar/protocol";
+import { MoveResult, Network, NetworkList, NetworkPortList, type NetworkMember, type NetworkPair } from "@hangar/protocol";
 import { clientFor, environments } from "../api.ts";
 import { parse, parseSeconds, positionals } from "../args.ts";
 import { age, fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -12,8 +12,8 @@ import { confirmByName, describe, envArg, waitFor, workNext } from "./common.ts"
  */
 
 const networkPath = (ref: string, suffix = "") => `/v1/networks/${encodeURIComponent(ref)}${suffix}`;
-const portsPath = (env: string, port?: number) => `/v1/environments/${encodeURIComponent(env)}/network-ports${port === undefined ? "" : `/${port}`}`;
-const PortItems = z.object({ items: z.array(z.number().int()) });
+const portsPath = (env: string, port?: number, network?: string) =>
+  `/v1/environments/${encodeURIComponent(env)}/network-ports${port === undefined ? "" : `/${port}`}${network === undefined ? "" : `?network=${encodeURIComponent(network)}`}`;
 
 const createUsage = `usage: hangar network create <name> [--org <slug>] [--json]
 
@@ -100,17 +100,19 @@ async function networkRemove(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const exposeUsage = `usage: hangar network expose [<env>] <port> [--json]
+const exposeUsage = `usage: hangar network expose [<env>] <port> [--network <network>] [--json]
 
-Let the members of the environment's networks reach <port> on it, by its
-name. Nothing is made public: only members can reach it, and only exposed
-ports.
+Let the other members of one of the environment's networks reach <port> on
+it, by its name. Members of its other networks cannot: a port is exposed to
+one network at a time. --network may be left out when the environment is in
+one network only. Nothing is made public: only members can reach it, and
+only exposed ports.
 `;
 
-const unexposeUsage = `usage: hangar network unexpose [<env>] <port> [--json]
+const unexposeUsage = `usage: hangar network unexpose [<env>] <port> [--network <network>] [--json]
 
-Stop letting the environment's network peers reach <port>. New connections
-are refused; open ones end when they close.
+Stop letting the members of <network> (without --network: of every network)
+reach <port>. New connections are refused, and open ones are cut.
 `;
 
 function envAndPort(rest: readonly string[], usage: string): { env: string | undefined; port: number } {
@@ -122,13 +124,19 @@ function envAndPort(rest: readonly string[], usage: string): { env: string | und
 }
 
 const exposeCommand = (verb: "expose" | "unexpose", usage: string) => async (argv: string[], ctx: Ctx): Promise<number> => {
-  const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, usage);
+  const { values, positionals: rest } = parse(argv, { json: { type: "boolean" }, network: { type: "string" } }, usage);
   const { env: given, port } = envAndPort(rest, usage);
   const api = environments(clientFor(ctx));
   const env = await envArg(ctx, given ?? ctx.env.HANGAR_ENV_ID, usage, api);
-  const ports = verb === "expose" ? await api.client.json(PortItems, "POST", portsPath(env), { body: { port } }) : await api.client.json(PortItems, "DELETE", portsPath(env, port));
-  if (values.json) ctx.out(json({ env, ports: ports.items }));
-  else ctx.out(`${env} ${verb === "expose" ? "exposes" : "no longer exposes"} port ${port} to its network peers; exposed: ${ports.items.length ? ports.items.join(", ") : "none"}\n`);
+  const network = values.network;
+  const ports =
+    verb === "expose"
+      ? await api.client.json(NetworkPortList, "POST", portsPath(env), { body: { port, ...(network !== undefined ? { network } : {}) } })
+      : await api.client.json(NetworkPortList, "DELETE", portsPath(env, port, network));
+  if (values.json) return ctx.out(json({ env, ports: ports.items, networks: ports.networks })), 0;
+  const where = network ?? (ports.networks.length === 1 ? ports.networks[0]!.name : undefined);
+  const exposed = ports.networks.filter((n) => n.ports.length).map((n) => `${n.org ? `${n.org}/` : ""}${n.name}: ${n.ports.join(", ")}`);
+  ctx.out(`${env} ${verb === "expose" ? "exposes" : "no longer exposes"} port ${port} to ${where ? `network ${where}` : "its networks"}; exposed: ${exposed.length ? exposed.join("; ") : "none"}\n`);
   return 0;
 };
 
