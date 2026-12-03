@@ -158,13 +158,21 @@ describe("snapshots", () => {
 
   it("restoreFrom that is gone answers 410 with why; one an environment is still to restore cannot be deleted", async () => {
     const t = await setup({ readyAfterMs: 60_000 });
-    await t.alice<Environment>("POST", "/v1/environments", { template: "default" });
+    const source = (await t.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
     const snap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("x"))).json() as { id: string };
     const booting = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id })).body;
     const token = creates(t).at(-1)!.hangar!.token;
     // Still to be restored by an environment that is starting: refused, naming it.
     const refused = await t.alice("DELETE", `/v1/snapshots/${snap.id}`);
     expect([refused.status, (refused.body as { error?: { message?: string } }).error?.message]).toEqual([409, expect.stringContaining(booting.name)]);
+    // Someone the source is shared with as admin may delete its snapshots, but the environment restoring it is
+    // alice's own, which they cannot see: they are told an environment is, not which (review r4, N2).
+    await t.bob("GET", "/v1/me");
+    expect((await t.alice("POST", `/v1/environments/${source.envId}/shares`, { with: "bob", role: "admin" })).status).toBe(200);
+    const unseen = await t.bob("DELETE", `/v1/snapshots/${snap.id}`);
+    const message = (unseen.body as { error?: { message?: string } }).error?.message ?? "";
+    expect([unseen.status, message]).toEqual([409, `an environment is starting and has not restored snapshot ${snap.id} yet; delete it once that environment is ready`]);
+    expect(message).not.toContain(booting.name);
     // Once it has been served, it can go; the environment asking again is told it will never come.
     expect((await t.env(token)("GET", "/v1/environment/snapshot")).status).toBe(200);
     expect((await t.alice("DELETE", `/v1/snapshots/${snap.id}`)).status).toBe(200);

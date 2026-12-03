@@ -2292,7 +2292,17 @@ export class Broker {
     const snapshot = await this.#snapshotFor(user, id);
     // An environment starting from it has not restored it yet: deleting it now would leave it to start empty.
     const restoring = await this.store.restoringFrom(id);
-    if (restoring) throw new HangarError("conflict", `${restoring} is starting and has not restored snapshot ${id} yet; delete it once ${restoring} is ready`, { retryable: true });
+    if (restoring) {
+      // Named only to someone who can see it: a sharee may manage the snapshots of an environment whose owner
+      // is restoring one into an environment of their own.
+      const seen = withinLimits(user.limits, restoring) && !!(await this.#roleFor(user, restoring));
+      const which = seen ? restoring.name : undefined;
+      throw new HangarError(
+        "conflict",
+        which ? `${which} is starting and has not restored snapshot ${id} yet; delete it once ${which} is ready` : `an environment is starting and has not restored snapshot ${id} yet; delete it once that environment is ready`,
+        { retryable: true },
+      );
+    }
     await this.#audited(user.id, `snapshots.delete:${id}`, () => this.snapshots.remove(snapshot));
   }
 
