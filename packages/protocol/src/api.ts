@@ -167,7 +167,7 @@ export const Snapshot = z.object({
   createdAt: z.string(),
   /** Bytes: the compressed archive of a light snapshot; what the provider reports for a disk one (0 when it does not say). */
   size: z.number().int(),
-  /** `pause` (taken as it paused), `periodic`, or `manual` (a named one). */
+  /** `pause` (taken as it paused), `periodic`, `manual` (a named one), or `fork` (the copy a light fork starts from). */
   reason: z.string(),
   /** A named snapshot's name: kept until deleted, never pruned. Automatic ones have none. */
   name: z.string().optional(),
