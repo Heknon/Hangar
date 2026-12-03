@@ -6,6 +6,7 @@ import { Icon, Logo, type IconName } from "./components/icons.tsx";
 import { cx, ToastProvider, useToast } from "./components/ui.tsx";
 import { InvitePage, Landing } from "./pages/Landing.tsx";
 import { OrgsPage } from "./pages/Orgs.tsx";
+import { BillingPage } from "./pages/Billing.tsx";
 import { EnvironmentsPage } from "./pages/Environments.tsx";
 import { TemplatesPage } from "./pages/Templates.tsx";
 import { TemplateBuilder } from "./pages/TemplateBuilder.tsx";
@@ -101,6 +102,7 @@ function routeFor(path: string, query: URLSearchParams = new URLSearchParams()):
   if (path === "/account") return <AccountPage />;
   if (path === "/orgs") return <OrgsPage />;
   if ((m = match("/orgs/:slug", path))) return <OrgsPage key={m.slug} slug={m.slug!} />;
+  if ((m = match("/orgs/:slug/billing", path))) return <BillingPage key={m.slug} slug={m.slug!} />;
   if (path === "/approvals") return <ApprovalsPage />;
   return (
     <div className="page">

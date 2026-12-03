@@ -3524,3 +3524,20 @@ a.cell-main:hover {
 .role-select {
   max-width: 160px;
 }
+
+/* Billing (cloud mode): the plan's facts, the period and its total, and the actions. */
+.billing-actions .segmented {
+  align-self: flex-start;
+}
+.billing-total {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.billing-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.billing-actions p.muted {
+  margin: 0;
+}
