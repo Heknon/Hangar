@@ -2051,7 +2051,13 @@ export class Broker {
   /** Before `users`' membership of org `slug` changes: the environments they reach through it, checked once it has. */
   async #orgChanging(slug: string, users: string[]): Promise<() => Promise<void>> {
     const envIds = await this.store.envsReachedThrough(slug, users);
-    return () => this.#revokeLost(envIds, users);
+    // Where shares stay within orgs, an owner who leaves one voids what they shared with its members: those people
+    // lose access to the owner's environments, not the owner.
+    const sharedByThem = await this.store.usersSharedWithEnvsOf(users);
+    return async () => {
+      await this.#revokeLost(envIds, users);
+      for (const [envId, people] of sharedByThem) await this.#revokeLost([envId], people);
+    };
   }
 
   /**

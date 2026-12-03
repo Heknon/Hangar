@@ -938,6 +938,18 @@ export class Store {
     return rows.map((r) => String(r.env_id));
   }
 
+  /** For each live environment `owners` own, the people it is shared with directly. */
+  async usersSharedWithEnvsOf(owners: readonly string[]): Promise<Map<string, string[]>> {
+    const { rows } = await this.db.query(
+      `select s.env_id, s.subject from shares s join environments e on e.env_id = s.env_id
+        where s.kind = 'user' and e.owner = any($1::text[]) and e.state <> 'deleted' order by s.env_id, s.subject`,
+      [[...owners]],
+    );
+    const shared = new Map<string, string[]>();
+    for (const r of rows) shared.set(String(r.env_id), [...(shared.get(String(r.env_id)) ?? []), String(r.subject)]);
+    return shared;
+  }
+
   /** `owner/name` of the user providers attached to gateway `id`. */
   async providersOnGateway(id: string): Promise<string[]> {
     return (await this.db.query("select owner, name from providers where settings->>'gateway' = $1 order by owner, name", [id])).rows.map((r) => `${String(r.owner)}/${String(r.name)}`);

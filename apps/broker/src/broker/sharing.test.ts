@@ -51,6 +51,18 @@ describe("revocations for the gateways (G1)", () => {
     const gw = (await t.alice<{ token: string }>("POST", "/v1/gateways", { url: "https://gw.example.test" })).body;
     expect((await api(t.url, gw.token)<Revocations>("GET", "/v1/internal/revocations")).body.items).toEqual([]);
   });
+  it("cut those an owner shared with when the owner leaves the org their shares count through (round 2, S1)", async () => {
+    const t = await setup({ sharing: { enabled: true, maxRole: "admin", sameOrg: true } });
+    expect((await t.carol("POST", "/v1/orgs", { slug: "acme", name: "Acme" })).status).toBe(201);
+    for (const user of ["alice", "bob"]) expect((await t.carol("POST", "/v1/orgs/acme/members", { user })).status).toBe(200);
+    const app = await t.create("app");
+    expect((await t.alice("POST", env(app.envId, "/shares"), { with: "bob", role: "user" })).status).toBe(200);
+    expect((await t.carol("DELETE", "/v1/orgs/acme/members/alice")).status).toBe(200);
+    // Not in an org together any more, bob's share gives him nothing: the gateways cut him.
+    expect((await t.bob("GET", env(app.envId))).status).toBe(404);
+    const { items } = (await api(t.url, GATEWAY_SECRET)<{ items: { envId: string; user: string; scope: string }[] }>("GET", "/v1/internal/revocations")).body;
+    expect(items.filter((item) => item.envId === app.envId).map(({ user, scope }) => ({ user, scope }))).toEqual([{ user: "bob", scope: "all" }]);
+  });
 });
 
 describe("sharing with roles", () => {
