@@ -213,13 +213,13 @@ export function SnapshotsSection({
               {/* A named one is always by hand: what it holds says more. An automatic one: when it was taken. */}
               <span className="muted small">{s.kind === "disk" ? "whole disk" : s.name ? "workspace" : (REASON[s.reason] ?? s.reason)}</span>
               <span className="muted small num">{s.kind === "disk" && s.size === 0 ? "" : bytes(s.size)}</span>
-              <span>{s.pending ? <Badge tone="progress">saving</Badge> : s === newest ? <Badge tone="accent">newest</Badge> : null}</span>
+              <span>{s.pending ? <Badge tone="progress">saving</Badge> : s.failed ? <Badge tone="bad" title={`The provider could not finish it: ${s.failed}. Delete it.`}>failed</Badge> : s === newest ? <Badge tone="accent">newest</Badge> : null}</span>
               <OverflowMenu
                 label={`Actions for snapshot ${s.name ?? relativeTime(s.createdAt, now)}`}
                 trigger={restoring === s.id ? { label: "Restoring", busy: true } : undefined}
                 actions={[
-                  { label: "Restore", onSelect: () => void restore(s), disabled: restoring !== undefined },
-                  ...(onFork ? [{ label: "Fork from it", onSelect: () => onFork(s.name ?? s.id) }] : []),
+                  { label: "Restore", onSelect: () => void restore(s), disabled: restoring !== undefined || !!s.failed },
+                  ...(onFork && !s.failed ? [{ label: "Fork from it", onSelect: () => onFork(s.name ?? s.id) }] : []),
                   { label: "Delete", onSelect: () => void remove(s), danger: true },
                 ]}
               />

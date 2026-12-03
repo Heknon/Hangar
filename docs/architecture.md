@@ -736,8 +736,11 @@ broker opens the control runtime with a token scoped to `control: "snapshot"`, t
 request file in `<run>/control/snapshots`, and init (the only process that can stop nothing yet read every
 state path) takes the archive, uploads it with the environment's credential and answers with its id
 (`.request`, `.taking`, `.done`). It works on every provider. **Disk** is the whole data disk, kept by the
-provider (`snapshotCreate`, `snapshotDelete`, `snapshotRestore`); the broker keeps only its row, with the
-provider's `handle` and no archive, and `pending` while the provider is still taking it.
+provider (`snapshotCreate`, `snapshotStatus`, `snapshotDelete`, `snapshotRestore`); the broker keeps only its
+row, with the provider's `handle` and no archive, and `pending` while the provider is still taking it. The
+reaper asks `snapshotStatus` about pending ones each pass: ready (with its size) clears `pending`, failed
+records the provider's reason in `failed`, and one still pending an hour after it was saved is failed. A
+failed snapshot is not restored or forked from; the CLI and console say why and point at delete.
 
 **Named.** `POST /v1/environments/{id}/snapshots` `{name, kind}` saves one; names follow the environment-name
 rules and are unique per environment. Named snapshots are never pruned, are not counted in `keep`, and
@@ -772,7 +775,7 @@ probes on a provider's save or change (forgetting the old results first), on a s
 on `POST /v1/providers/{name}:check`, daily from the reaper (or sooner when a result is stale), and in the
 background after drift. Clients word capabilities only through `capabilityLabel` in the protocol.
 
-**The `unsupported` safety net.** Every verb that is optional (`probe` and the three snapshot verbs) answers
+**The `unsupported` safety net.** Every verb that is optional (`probe` and the four snapshot verbs) answers
 `unsupported` (HTTP 501, not retryable) when the provider has no handler for it, and a provider answers it
 too when a capability it advertised turns out not to work at the call (RBAC revoked after the probe, a
 class removed). A fork that meets `unsupported` marks that method unavailable for the scope, counts

@@ -278,6 +278,8 @@ const READINESS_CACHE_MS = 5000;
 const READINESS_TIMEOUT_MS = 1000;
 /** How often a missing snapshot-store probe is written again, at most. */
 const PROBE_RETRY_MS = 30_000;
+/** A disk snapshot still pending this long after it was saved is failed: the provider is not finishing it. */
+const PENDING_SNAPSHOT_MS = 60 * 60 * 1000;
 /** A create or start not seen ready within this long records nothing: it was not waiting, someone was away. */
 const READY_WAIT_MAX_MS = 60 * 60 * 1000;
 /** How often the gauges that count rows in Postgres are refreshed. */
@@ -1847,6 +1849,7 @@ export class Broker {
   async #snapshotOf(row: EnvRow, ref: string): Promise<SnapshotRow> {
     const found = await this.store.findSnapshot(row.envId, ref);
     if (!found) throw new HangarError("not_found", `${row.name} has no snapshot ${ref}; hangar snapshot list ${row.name} shows its snapshots`, { path: "snapshot" });
+    if (found.failed) throw new HangarError("conflict", `snapshot ${ref} of ${row.name} failed (${found.failed}), so there is nothing to restore or fork from; delete it: hangar snapshot delete ${row.name} ${ref}`, { path: "snapshot" });
     return found;
   }
 
@@ -2263,6 +2266,7 @@ export class Broker {
     }
     acted.push(...(await this.#escalate(now)));
     await this.#probeDue().catch((error: unknown) => this.logger.warn("Reaper could not probe providers again; the next pass tries again", { error }));
+    await this.#settleDiskSnapshots().catch((error: unknown) => this.logger.warn("Reaper could not check disk snapshots being taken; the next pass tries again", { error }));
     const releasedZones = await this.zones.tick((id) => this.store.getEnv(id)).catch((error: unknown) => (this.logger.warn("Reaper could not check zones; the next pass tries again", { error }), []));
     if (releasedZones.length) this.metrics.reaperActions.add(releasedZones.length, { action: "release_zone" });
     if (releasedZones.length) this.logger.debug("Reaper released zones", { zone_ids: releasedZones });
@@ -2272,6 +2276,28 @@ export class Broker {
       if (pruned.length) this.logger.debug("Reaper pruned snapshots", { snapshot_ids: pruned });
     }
     return acted;
+  }
+
+  /**
+   * Disk snapshots their provider answered `pending` for: asked where they stand (`snapshotStatus`), marked
+   * ready with their size or failed with the provider's reason, and failed once pending longer than
+   * PENDING_SNAPSHOT_MS. A provider that cannot say (no `snapshotStatus`, or it does not answer) leaves them
+   * pending until then.
+   */
+  async #settleDiskSnapshots(): Promise<void> {
+    for (const snapshot of await this.store.pendingSnapshots()) {
+      const env = await this.store.getEnv(snapshot.envId);
+      const answer = env
+        ? await (await this.providers.forKey(probeKey(env))).call("snapshotStatus", { handle: snapshot.handle! }).catch((error: unknown) =>
+            error instanceof HangarError && error.code === "not_found" ? { state: "failed" as const, reason: "the provider no longer has it" } : undefined,
+          )
+        : undefined;
+      if (answer?.state === "ready") await this.store.setSnapshotReady(snapshot.id, answer.size);
+      else if (answer?.state === "failed") await this.store.setSnapshotFailed(snapshot.id, redactSecrets(answer.reason ?? "the provider could not take it"));
+      else if (this.#now() - Date.parse(snapshot.createdAt) > PENDING_SNAPSHOT_MS) {
+        await this.store.setSnapshotFailed(snapshot.id, `the provider did not finish it within ${PENDING_SNAPSHOT_MS / 3_600_000} hour`);
+      }
+    }
   }
 
   /** Forgets environments deleted longer ago than `retention.deletedDays`; the audit log keeps their history. Returns how many. */

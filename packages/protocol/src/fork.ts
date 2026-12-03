@@ -23,7 +23,7 @@ export type ForkMethod = z.infer<typeof ForkMethod>;
 export const Fidelity = z.enum(["disk", "workspace"]);
 export type Fidelity = z.infer<typeof Fidelity>;
 
-/** `capabilities.snapshots`: whether the provider takes disk snapshots (`snapshotCreate`, `snapshotDelete`, `snapshotRestore`). */
+/** `capabilities.snapshots`: whether the provider takes disk snapshots (`snapshotCreate`, `snapshotStatus`, `snapshotDelete`, `snapshotRestore`). */
 export const SnapshotCapabilities = z.object({ disk: z.boolean().default(false) });
 /** `capabilities.fork`: the disk methods the provider has for `create` with a `source`, best first. */
 export const ForkCapabilities = z.object({ methods: z.array(DiskMethod).default([]) });

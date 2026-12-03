@@ -201,6 +201,19 @@ describe("kubernetes disk copies", () => {
     expect(fake.objects.has(`${VS}/${taken.handle}`)).toBe(false);
   });
 
+  it("says where a disk snapshot stands: pending, ready with its size, failed and why, or gone", async () => {
+    csiCluster();
+    const client = provider();
+    const put = (name: string, status?: Record<string, unknown>) => fake.put(`${VS}/${name}`, { apiVersion: "snapshot.storage.k8s.io/v1", kind: "VolumeSnapshot", metadata: { name, namespace: NS }, ...(status ? { status } : {}) } as KubeObject);
+    put("hangar-disk-pending", { readyToUse: false });
+    put("hangar-disk-ready", { readyToUse: true, restoreSize: "3Gi" });
+    put("hangar-disk-failed", { readyToUse: false, error: { message: "Failed to create snapshot: out of space" } });
+    expect(await client.call("snapshotStatus", { handle: "hangar-disk-pending" })).toEqual({ state: "pending" });
+    expect(await client.call("snapshotStatus", { handle: "hangar-disk-ready" })).toEqual({ state: "ready", size: 3 * 2 ** 30 });
+    expect(await client.call("snapshotStatus", { handle: "hangar-disk-failed" })).toEqual({ state: "failed", reason: "Failed to create snapshot: out of space" });
+    await expect(client.call("snapshotStatus", { handle: "hangar-disk-gone" })).rejects.toMatchObject({ code: "not_found" });
+  });
+
   it("keeps the old disk when the restored one cannot be made, so nothing is lost", async () => {
     csiCluster();
     const client = provider();

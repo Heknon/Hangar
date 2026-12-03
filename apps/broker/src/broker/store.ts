@@ -76,6 +76,8 @@ export interface SnapshotRow {
   handle?: string | undefined;
   /** A disk snapshot the provider is still taking. */
   pending?: boolean | undefined;
+  /** A disk snapshot the provider could not finish, and why. */
+  failed?: string | undefined;
 }
 
 export interface ZoneRow {
@@ -366,6 +368,7 @@ const snapshotFrom = (r: Raw): SnapshotRow => ({
   ...(r.store ? { store: String(r.store) } : {}),
   ...(r.handle ? { handle: String(r.handle) } : {}),
   ...(r.pending === true ? { pending: true } : {}),
+  ...(r.failed ? { failed: String(r.failed) } : {}),
 });
 
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true });
@@ -1238,6 +1241,17 @@ export class Store {
 
   async setSnapshotReady(id: string, size: number | undefined): Promise<void> {
     await this.db.query("update snapshots set pending = false, size = coalesce($2, size) where id = $1", [id, size ?? null]);
+  }
+
+  /** A disk snapshot its provider could not finish: no longer pending, and why. */
+  async setSnapshotFailed(id: string, reason: string): Promise<void> {
+    await this.db.query("update snapshots set pending = false, failed = $2 where id = $1", [id, reason]);
+  }
+
+  /** Disk snapshots their provider is still taking, oldest first (the reaper settles them). */
+  async pendingSnapshots(limit = 100): Promise<SnapshotRow[]> {
+    const { rows } = await this.db.query("select * from snapshots where pending order by created_at limit $1", [limit]);
+    return rows.map(snapshotFrom);
   }
 
   /** One of an environment's snapshots, by its id or its name. */

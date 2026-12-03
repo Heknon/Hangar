@@ -174,6 +174,10 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
           save(store);
           return { handle, state: "ready" as const, size: 4096 };
         },
+        snapshotStatus: ({ handle }: { handle: string }) => {
+          if (!load().diskSnapshots?.[handle]) throw new HangarError("not_found", `disk snapshot ${handle} not found`);
+          return { state: "ready" as const, size: 4096 };
+        },
         snapshotDelete: ({ handle }: { handle: string }) => {
           const store = load();
           delete store.diskSnapshots?.[handle];

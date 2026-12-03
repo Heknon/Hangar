@@ -284,10 +284,12 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // whatever any broker's clock says.
   [`alter table environments add column rename_version bigint not null default 0`],
   // 18 (phase 3): named snapshots, kept until deleted and never pruned; disk snapshots the provider holds
-  // (`handle`, no archive); the store each snapshot is in; and what each provider's probe found per scope.
+  // (`handle`, no archive), `pending` while the provider takes one and `failed` (why) if it could not; the store
+  // each snapshot is in; and what each provider's probe found per scope.
   [
     `alter table snapshots add column name text, add column kind text not null default 'light' check (kind in ('light', 'disk')),
-      add column store text, add column handle text, add column pending boolean not null default false`,
+      add column store text, add column handle text, add column pending boolean not null default false, add column failed text`,
+    `create index snapshots_pending on snapshots (created_at) where pending`,
     `create unique index snapshots_env_name on snapshots (env_id, name) where name is not null`,
     `create index snapshots_owner_named on snapshots (owner) where name is not null`,
     `create table probe_results (

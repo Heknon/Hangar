@@ -396,6 +396,11 @@ export const Verbs = {
     request: Req({ envId: z.string(), snapshotId: z.string().regex(/^snap-[A-Za-z0-9]{6,32}$/) }),
     response: z.object({ handle: z.string(), state: z.enum(["pending", "ready"]), size: z.number().int().nonnegative().optional() }),
   },
+  snapshotStatus: {
+    /** Where a disk snapshot `snapshotCreate` answered `pending` for stands: still being taken, ready (with its size), or failed and why. */
+    request: Req({ handle: z.string() }),
+    response: z.object({ state: z.enum(["pending", "ready", "failed"]), size: z.number().int().nonnegative().optional(), reason: z.string().max(500).optional() }),
+  },
   snapshotDelete: {
     request: Req({ handle: z.string() }),
     response: z.object({ state: z.literal("deleted") }),
@@ -468,7 +473,7 @@ export type ZoneVerb = (typeof ZONE_VERBS)[number];
  * Optional verbs for disk snapshots and fork: a provider that advertises `capabilities.snapshots` or
  * `capabilities.fork` implements `probe`, and the snapshot verbs with `snapshots.disk`.
  */
-export const SNAPSHOT_VERBS = ["probe", "snapshotCreate", "snapshotDelete", "snapshotRestore"] as const;
+export const SNAPSHOT_VERBS = ["probe", "snapshotCreate", "snapshotStatus", "snapshotDelete", "snapshotRestore"] as const;
 export type SnapshotVerb = (typeof SNAPSHOT_VERBS)[number];
 export type OptionalVerb = ZoneVerb | SnapshotVerb;
 

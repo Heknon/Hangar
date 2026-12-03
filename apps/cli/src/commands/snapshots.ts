@@ -39,9 +39,11 @@ async function snapshotList(argv: string[], ctx: Ctx): Promise<number> {
   if (values.json) ctx.out(json({ items }));
   else if (!items.length) ctx.err(`${ref} has no snapshots\n${next(`hangar snapshot save ${ref} <name>`)}`);
   else {
-    const rows = items.map((s) => [s.name ?? "-", s.kind ?? "light", `${age(s.createdAt)} ago`, s.kind === "disk" && !s.size ? "-" : size(s.size), WHY[s.reason] ?? s.reason, s.id]);
-    const named = items.find((s) => s.name);
-    ctx.out(table(["name", "kind", "taken", "size", "why", "id"], rows) + next(named ? `hangar snapshot restore ${ref} ${named.name}` : `hangar snapshot save ${ref} <name>`));
+    const kind = (s: (typeof items)[number]) => `${s.kind ?? "light"}${s.pending ? " (saving)" : s.failed ? " (failed)" : ""}`;
+    const rows = items.map((s) => [s.name ?? "-", kind(s), `${age(s.createdAt)} ago`, s.kind === "disk" && !s.size ? "-" : size(s.size), WHY[s.reason] ?? s.reason, s.id]);
+    const failed = items.filter((s) => s.failed).map((s) => `${s.name ?? s.id} failed: ${s.failed}; delete it: hangar snapshot delete ${ref} ${s.name ?? s.id}\n`);
+    const named = items.find((s) => s.name && !s.failed);
+    ctx.out(table(["name", "kind", "taken", "size", "why", "id"], rows) + failed.join("") + next(named ? `hangar snapshot restore ${ref} ${named.name}` : `hangar snapshot save ${ref} <name>`));
   }
   return 0;
 }

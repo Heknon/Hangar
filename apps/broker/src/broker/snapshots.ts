@@ -31,6 +31,7 @@ export const snapshotView = (row: SnapshotRow): Snapshot => ({
   kind: row.kind ?? "light",
   ...(row.kind === "disk" ? { store: "provider" } : row.store ? { store: row.store } : {}),
   ...(row.pending ? { pending: true } : {}),
+  ...(row.failed ? { failed: row.failed } : {}),
 });
 
 /** A new snapshot id: never shaped like a name (names cannot start with `snap-`). */

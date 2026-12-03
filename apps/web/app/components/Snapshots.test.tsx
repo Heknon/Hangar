@@ -69,10 +69,11 @@ afterEach(async () => {
 
 describe("snapshots in the drawer", () => {
   it("names named ones, marks disk and pending ones, and calls the newest automatic one newest", async () => {
-    list.mockImplementation(async () => [snap({ id: "snap-named1", name: "before-upgrade", reason: "manual", createdAt: at(1) }), snap({ id: "snap-disk01", name: "whole", kind: "disk", size: 0, pending: true, createdAt: at(2) }), snap({ id: "snap-auto01" })]);
+    list.mockImplementation(async () => [snap({ id: "snap-named1", name: "before-upgrade", reason: "manual", createdAt: at(1) }), snap({ id: "snap-disk01", name: "whole", kind: "disk", size: 0, pending: true, createdAt: at(2) }), snap({ id: "snap-disk02", name: "broken", kind: "disk", size: 0, failed: "the CSI driver ran out of space", createdAt: at(3) }), snap({ id: "snap-auto01" })]);
     await render(<SnapshotsSection envId="env-1" envName="my-app" />);
     const rows = [...host.querySelectorAll(".snapshot-list li")].map(text);
-    expect(rows).toEqual(["before-upgrade 1 minute ago workspace 2 KB", "whole 2 minutes ago whole disk saving", "5 minutes ago on pause 2 KB newest"]);
+    expect(rows).toEqual(["before-upgrade 1 minute ago workspace 2 KB", "whole 2 minutes ago whole disk saving", "broken 3 minutes ago whole disk failed", "5 minutes ago on pause 2 KB newest"]);
+    expect(host.querySelector(".snapshot-list li:nth-child(3) .badge")?.getAttribute("title")).toBe("The provider could not finish it: the CSI driver ran out of space. Delete it.");
   });
 
   it("saves a named snapshot in place, says what is wrong with a name as it is typed, and shows the broker's refusal next to it", async () => {

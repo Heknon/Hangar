@@ -175,8 +175,13 @@ export const Snapshot = z.object({
   kind: SnapshotKind.optional(),
   /** Where it is kept: the snapshot store (`filesystem`, `s3`), or `provider` for a disk snapshot. */
   store: z.string().optional(),
-  /** A disk snapshot the provider was still taking when it was saved; a restore or a fork from it waits for it. */
+  /**
+   * A disk snapshot the provider is still taking; a restore or a fork from it waits for it. The reaper asks
+   * the provider (`snapshotStatus`) until it is ready or failed, and fails it after an hour.
+   */
   pending: z.boolean().optional(),
+  /** A disk snapshot the provider could not finish, and why: it is not restored or forked from; delete it. */
+  failed: z.string().optional(),
 });
 export type Snapshot = z.infer<typeof Snapshot>;
 

@@ -37,11 +37,11 @@ afterEach(async () => {
   cleanup = [];
 });
 
-/** What the provider does next, per test: fail a create, report a disk snapshot's size, or say it is still being taken. */
-const hooks = { failCreate: false, diskSize: undefined as number | undefined, diskPending: false };
+/** What the provider does next, per test: fail a create, report a disk snapshot's size, say it is still being taken, or what its status says. */
+const hooks = { failCreate: false, diskSize: undefined as number | undefined, diskPending: false, diskStatus: undefined as { state: "pending" | "ready" | "failed"; size?: number; reason?: string } | undefined };
 
 async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-snapshot")[]; snapshots?: boolean }; named?: { max: number; maxBytes: string }; snapshots?: boolean; keep?: number } = {}) {
-  Object.assign(hooks, { failCreate: false, diskSize: undefined, diskPending: false });
+  Object.assign(hooks, { failCreate: false, diskSize: undefined, diskPending: false, diskStatus: undefined });
   const dir = mkdtempSync(join(tmpdir(), "hangar-fork-"));
   const memory = memoryProvider({ readyAfterMs: 0, ...(options.disk ? { disk: options.disk } : {}) });
   const controls = new Map<string, { server: ControlServer; stop: () => void }>();
@@ -87,6 +87,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     description: provider.description,
     async call(verb: Parameters<typeof provider.call>[0], request: Parameters<typeof provider.call>[1]) {
       if (verb === "create" && hooks.failCreate) throw new Error("the provider is out of capacity");
+      if (verb === "snapshotStatus" && hooks.diskStatus) return hooks.diskStatus as never;
       let out = await provider.call(verb, request);
       if (verb === "snapshotCreate") out = { ...(out as object), ...(hooks.diskSize !== undefined ? { size: hooks.diskSize } : {}), ...(hooks.diskPending ? { state: "pending" } : {}) } as typeof out;
       if (verb === "create") {
@@ -211,6 +212,37 @@ describe("named snapshots", () => {
     expect(saved.id).toMatch(/^snap-/);
     const missing = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "nope" });
     expect([missing.status, missing.body.error?.message]).toEqual([404, "app has no snapshot nope; hangar snapshot list app shows its snapshots"]);
+  });
+
+  it("disk ones the provider was still taking are settled by the reaper: ready, failed, or failed for taking too long", async () => {
+    const t = await setup({ disk: { methods: ["volume-snapshot"], snapshots: true } });
+    await t.create("app");
+    hooks.diskPending = true;
+    for (const name of ["soon", "broken", "slow"]) expect((await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name, kind: "disk" })).body.pending).toBe(true);
+    hooks.diskPending = false;
+    const listed = async () => Object.fromEntries((await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items.map((s) => [s.name, { pending: s.pending, failed: s.failed, size: s.size }]));
+
+    // Still being taken: nothing changes.
+    hooks.diskStatus = { state: "pending" };
+    await t.broker.reap();
+    expect(await listed()).toMatchObject({ soon: { pending: true }, broken: { pending: true }, slow: { pending: true } });
+    // One finishes, with its size; one fails, in the provider's words.
+    const statuses: Record<string, typeof hooks.diskStatus> = { soon: { state: "ready", size: 8192 }, broken: { state: "failed", reason: "the CSI driver ran out of space" }, slow: { state: "pending" } };
+    const names = Object.fromEntries((await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items.map((s) => [`mem-${s.id}`, s.name!]));
+    hooks.diskStatus = undefined;
+    const real = t.provider.call.bind(t.provider);
+    t.provider.call = (async (verb: string, request: { handle?: string }) => (verb === "snapshotStatus" ? statuses[names[request.handle!]!] : real(verb as never, request as never))) as typeof t.provider.call;
+    await t.broker.reap();
+    expect(await listed()).toMatchObject({ soon: { size: 8192 }, broken: { failed: "the CSI driver ran out of space" }, slow: { pending: true } });
+    expect((await listed()).soon!.pending).toBeUndefined();
+    // Past an hour still pending, it is failed, and says why.
+    t.advance(2 * 60 * 60 * 1000);
+    await t.broker.reap();
+    expect((await listed()).slow!.failed).toContain("did not finish");
+    // A failed one is not restored or forked from.
+    const refused = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "broken" });
+    expect([refused.status, refused.body.error?.code]).toEqual([409, "conflict"]);
+    expect(refused.body.error?.message).toContain("hangar snapshot delete app broken");
   });
 
   it("restore whose new create fails keeps the environment, archived on the snapshot, for a retry or a resume", async () => {

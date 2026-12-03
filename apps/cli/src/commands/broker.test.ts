@@ -400,6 +400,14 @@ describe("environments", () => {
     const disk = await cli(["snapshot", "save", "app", "whole", "--disk"], { env });
     expect(disk).toMatchObject({ code: 1, err: expect.stringContaining("app cannot take a disk snapshot: its provider does not take disk snapshots") });
     expect((await cli(["snapshot", "list", "app"], { env })).out).toMatch(/^NAME\s+KIND\s+TAKEN\s+SIZE\s+WHY\s+ID\nbefore-migration\s+light\s+0s ago\s+1\.2 MB\s+saved\s+snap-1\nnext: hangar snapshot restore app before-migration\n$/);
+    // Disk ones the provider is still taking, or could not finish, say so, and why.
+    const envId = [...broker.envs.values()].find((e) => e.name === "app")!.envId;
+    const disk1 = { envId, owner: "alice", createdAt: new Date().toISOString(), size: 0, reason: "manual", kind: "disk" };
+    broker.snapshots.set(envId, [{ ...disk1, id: "snap-d2", name: "broken", failed: "the CSI driver ran out of space" }, { ...disk1, id: "snap-d1", name: "taking", pending: true }, ...broker.snapshots.get(envId)!] as never);
+    const listed = (await cli(["snapshot", "list", "app"], { env })).out;
+    expect(listed).toMatch(/\nbroken\s+disk \(failed\)\s+0s ago\s+-\s+saved\s+snap-d2\ntaking\s+disk \(saving\)\s+0s ago/);
+    expect(listed).toContain("broken failed: the CSI driver ran out of space; delete it: hangar snapshot delete app broken\n");
+    broker.snapshots.set(envId, broker.snapshots.get(envId)!.slice(2));
 
     const restore = await cli(["snapshot", "restore", "app", "before-migration"], { env, answers: ["app"] });
     expect(restore.err).toMatch(/^This puts app back to before-migration, taken 0s ago:\n  - it comes back with the repository's files and uncommitted work, and agent history as they were then\n  - its disk now is deleted, with everything not in the snapshot\nType app to confirm: app\n/);

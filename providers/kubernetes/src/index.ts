@@ -454,6 +454,16 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { handle: name, state: ready.ready ? ("ready" as const) : ("pending" as const), ...(size !== undefined ? { size } : {}) };
     },
 
+    async snapshotStatus({ handle }) {
+      const vs = await kube.request<KubeObject | undefined>("GET", `${volumeSnapshots(ns)}/${handle}`, undefined, { allow404: true });
+      if (!vs) throw new HangarError("not_found", `disk snapshot ${handle} not found`);
+      const state = vs.status as { readyToUse?: boolean; restoreSize?: string; error?: { message?: string } } | undefined;
+      if (state?.readyToUse) return { state: "ready" as const, ...(state.restoreSize ? { size: Math.round(quantityBytes(state.restoreSize)) } : {}) };
+      // The snapshot controller retries some errors itself, but one it reports is what the user sees.
+      if (state?.error?.message) return { state: "failed" as const, reason: state.error.message.slice(0, 500) };
+      return { state: "pending" as const };
+    },
+
     async snapshotDelete({ handle }) {
       await kube.request("DELETE", `${volumeSnapshots(ns)}/${handle}`, undefined, { allow404: true });
       return { state: "deleted" as const };
