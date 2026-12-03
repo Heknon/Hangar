@@ -208,7 +208,15 @@ function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
       hint: "Prefer a kubeconfig for a service account: personal ones expire, and the broker cannot run sign-in plugins (exec, auth-provider).",
       placeholder: "apiVersion: v1\nkind: Config\nclusters: …",
     },
-    { key: "auth.context", label: "Context", type: "text", code: true, when: { key: "auth.method", in: ["kubeconfig"] }, hint: "Leave empty for the kubeconfig's current context." },
+    {
+      key: "auth.context",
+      label: "Context",
+      type: "text",
+      code: true,
+      when: { key: "auth.method", in: ["kubeconfig"] },
+      hint: "Leave empty for the kubeconfig's current context. Kept when you paste a rotated kubeconfig.",
+      choicesFrom: { key: "auth.kubeconfig", read: "kubeconfigContexts" },
+    },
     {
       key: "apiServer",
       label: "API server",
@@ -256,6 +264,8 @@ function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
 function kubeSetup(cli: "kubectl" | "oc"): NonNullable<ProviderKindView["setup"]> {
   const account = `apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: hangar\n  namespace: {{namespace}}\n---\n`;
   const binding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: hangar\n  namespace: {{namespace}}\nsubjects:\n  - kind: ServiceAccount\n    name: hangar\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: hangar\n`;
+  const reads = "hangar-{{namespace}}-reads";
+  const clusterBinding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: ${reads}\nsubjects:\n  - kind: ServiceAccount\n    name: hangar\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: ${reads}\n`;
   return {
     title: "Create a service account",
     defaults: { namespace: "hangar-envs" },
@@ -271,8 +281,8 @@ function kubeSetup(cli: "kubectl" | "oc"): NonNullable<ProviderKindView["setup"]
         copy: "Copy commands",
       },
       {
-        text: "Optional, by a cluster admin: these cluster-wide reads let the test tell why a disk cannot be copied, without a test copy. Bind the ClusterRole to the service account.",
-        code: clusterRoleYaml("hangar-{{namespace}}-reads"),
+        text: "Optional, by a cluster admin: these cluster-wide reads let the test tell why a disk cannot be copied, without a test copy. The ClusterRole, and its binding to the service account:",
+        code: `${clusterRoleYaml(reads)}${clusterBinding}`,
         copy: "Copy YAML",
       },
     ],
