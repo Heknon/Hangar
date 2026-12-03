@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 // The acceptance tests run against a real broker (sdks/terraform/acceptance.test.ts starts one, with the
@@ -93,6 +94,26 @@ func importThenPlan(name, config string, changes bool) resource.TestStep {
 const header = `provider "hangar" {}
 `
 
+// cliImport is adopting `name` with the `terraform import` command, as before import blocks: forgotten from the
+// state (a removed block, so Hangar keeps it), imported into `config` by its id and kept, and then nothing planned.
+func cliImport(name, config string) []resource.TestStep {
+	var id string
+	forget := header + fmt.Sprintf(`
+removed {
+  from = %s
+  lifecycle {
+    destroy = false
+  }
+}
+`, name)
+	return []resource.TestStep{
+		{Config: config, Check: resource.TestCheckResourceAttrWith(name, "id", func(value string) error { id = value; return nil })},
+		{Config: forget},
+		{Config: config, ResourceName: name, ImportState: true, ImportStatePersist: true, ImportStateIdFunc: func(*terraform.State) (string, error) { return id, nil }},
+		{Config: config, PlanOnly: true},
+	}
+}
+
 func regexpOf(pattern string) *regexp.Regexp { return regexp.MustCompile(pattern) }
 
 func TestAccTemplate(t *testing.T) {
@@ -160,6 +181,10 @@ resource "hangar_provider" "p" {
 		},
 		func(id string) { api(t, client.OpDeleteProvider, []string{id}, nil) },
 	)
+	// Imported with the import command into the config whose token is write-only (review round 2).
+	steps = append(steps, cliImport("hangar_provider.p", config("lab cluster"))...)
+	// An empty ID (what the reviewer's import was given) is refused, saying what to give.
+	steps = append(steps, resource.TestStep{Config: config("lab cluster"), ResourceName: "hangar_provider.p", ImportState: true, ImportStateIdFunc: func(*terraform.State) (string, error) { return "", nil }, ExpectError: regexpOf(`Missing import ID`)})
 	steps = append(steps, resource.TestStep{Config: config("the lab's cluster"), Check: resource.ComposeAggregateTestCheckFunc(
 		resource.TestCheckResourceAttr("hangar_provider.p", "description", "the lab's cluster"),
 		resource.TestCheckNoResourceAttr("hangar_provider.p", "token_wo"),

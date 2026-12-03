@@ -137,8 +137,9 @@ func (r *webhookResource) Delete(ctx context.Context, req resource.DeleteRequest
 }
 
 func (r *webhookResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("secret"), types.StringNull())...)
+	if importID(ctx, req, resp) {
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("secret"), types.StringNull())...)
+	}
 }
 
 // ---- hangar_gateway --------------------------------------------------------------------------------------
@@ -256,7 +257,9 @@ func (r *gatewayResource) Delete(ctx context.Context, req resource.DeleteRequest
 }
 
 func (r *gatewayResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+	if !importID(ctx, req, resp) {
+		return
+	}
 	for _, attribute := range []string{"token", "command"} {
 		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attribute), types.StringNull())...)
 	}

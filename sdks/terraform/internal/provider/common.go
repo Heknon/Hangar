@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -91,6 +92,17 @@ func setOf(ctx context.Context, values []string, diags *diag.Diagnostics) types.
 }
 
 // twoPart splits an import ID like "org/user" into its parts; format says what it looks like.
+// importID takes the import ID as the resource's id, refusing an empty one: given none, the framework leaves the
+// imported state null, and Read failed converting it ("Value Conversion Error") instead of saying what to give.
+func importID(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) bool {
+	if strings.TrimSpace(req.ID) == "" {
+		resp.Diagnostics.AddError("Missing import ID", "Give the ID of what to import, as in: terraform import <address> <id>.")
+		return false
+	}
+	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+	return !resp.Diagnostics.HasError()
+}
+
 func twoPart(id, format string, diags *diag.Diagnostics) (string, string, bool) {
 	first, second, ok := strings.Cut(id, "/")
 	if !ok || first == "" || second == "" || strings.Contains(second, "/") {

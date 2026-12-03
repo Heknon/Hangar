@@ -269,5 +269,5 @@ func (r *providerResource) Delete(ctx context.Context, req resource.DeleteReques
 }
 
 func (r *providerResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+	importID(ctx, req, resp)
 }
