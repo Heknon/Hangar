@@ -107,12 +107,39 @@ describe("the Billing page", () => {
     expect(text(button("Manage billing") ?? null)).toBe("Manage billing");
   });
 
-  it("calls a lapsed subscription Team, read-only, with no renewal date", async () => {
-    current = view({ plan: "personal", status: "lapsed", subscription: { interval: "month", currentPeriodEnd: "2027-01-03T12:00:00Z", cancelAtPeriodEnd: false } });
+  it("shows a lapsed subscription on the plan in force, Personal, read-only, with no renewal date", async () => {
+    current = view({ plan: "personal", status: "lapsed", paymentFailed: true, quotas: { hostedStorageBytes: 1024 ** 3, webhookEndpoints: 2 }, subscription: { interval: "month", currentPeriodEnd: "2027-01-03T12:00:00Z", cancelAtPeriodEnd: false } });
     await render();
-    expect(facts().slice(0, 2)).toEqual(["Plan: Team", "Status: Read-only"]);
+    expect(facts().slice(0, 2)).toEqual(["Plan: Personal", "Status: Read-only"]);
+    expect(facts()).toContain("Webhooks: 2 endpoints");
     expect(facts().some((line) => line.startsWith("Renews"))).toBe(false);
     expect(text(host.querySelector(".callout"))).toContain("Team features are read-only");
+  });
+
+  it("calls a paused subscription Paused, on Personal, with Manage billing to resume it", async () => {
+    current = view({ plan: "personal", status: "paused", subscription: { interval: "month", cancelAtPeriodEnd: false } });
+    await render();
+    expect(facts().slice(0, 2)).toEqual(["Plan: Personal", "Status: Paused"]);
+    expect(text(host.querySelector(".callout"))).toContain("The subscription is paused");
+    expect(button("Manage billing")).toBeDefined();
+  });
+
+  it("says a payment failed during the notice, with Manage billing, and never offers to subscribe an org that has", async () => {
+    current = view({ status: "notice", paymentFailed: true, requiredFrom: "2027-03-03T09:00:00Z", subscription: { interval: "year", currentPeriodEnd: "2028-02-01T09:00:00Z", cancelAtPeriodEnd: false } });
+    await render();
+    expect(facts().slice(0, 2)).toEqual(["Plan: Team", "Status: Notice period"]);
+    expect(text(host.querySelector(".callout"))).toBe("The last payment did not go through Everything keeps working until March 3, 2027, when Team needs a paid subscription. Update the card under Manage billing; Paddle retries the payment.");
+    expect(button("Manage billing")).toBeDefined();
+    expect(button("Subscribe")).toBeUndefined();
+    expect(text(host)).not.toContain("Subscribe");
+  });
+
+  it("asks an org without a subscription to subscribe during the notice", async () => {
+    current = view({ status: "notice", requiredFrom: "2027-03-03T09:00:00Z", actions: { checkout: true, portal: false } });
+    await render();
+    expect(text(host.querySelector(".callout"))).toContain("Team needs a subscription from March 3, 2027");
+    expect(text(host.querySelector(".callout"))).toContain("Subscribe before that day");
+    expect(button("Subscribe")).toBeDefined();
   });
 
   it("shows the broker's error with a retry when the plan cannot be read, and an empty list before the first invoice", async () => {

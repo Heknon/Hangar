@@ -37,7 +37,8 @@ export async function billingConfig(config: BrokerConfig, port: number): Promise
 
 /**
  * acme (active, yearly, two invoices), studio (never subscribed), labs (a failed payment, in grace), oldco (grace
- * over: read-only), gone (canceled), bigco (Enterprise). With `notice` or `beta`, acme alone.
+ * over: read-only), gone (canceled), pausedco (paused), bigco (Enterprise). With `beta`, acme alone; with
+ * `notice`, acme and labs (subscribed, its payment failed).
  */
 export async function seedBilling(b: Broker, fake: FakePaddle | undefined): Promise<void> {
   if (!which) return;
@@ -53,19 +54,32 @@ export async function seedBilling(b: Broker, fake: FakePaddle | undefined): Prom
     for (const user of members) await b.orgs.putMember(alice, slug, { user: user === "bob" ? bob : user, role: user === "bob" ? "admin" : "member" });
   };
   await org("acme", "Acme", ["bob", "carol", "dave"]);
-  if (which !== "paddle" || !fake || !b.billing) return;
-  // Once the rest of dev-real is seeded: this deployment saw payments on 40 days ago, so the notice is over.
-  await b.store.db.query("update billing_switches set first_seen_at = now() - interval '40 days'");
+  if (!fake || !b.billing) return;
+  const subscribe = async (slug: string, interval: "month" | "year") => {
+    const { url } = await b.billing!.checkout(alice, slug, { interval });
+    const sub = await fake.completeCheckout(url, { email: "billing@example.test", name: "Alice", cardholder: "Alice", address: { first_line: "1 Example Street", city: "Exampleton", postal_code: "00000", country_code: "US" } });
+    await fake.settled();
+    return sub;
+  };
+  if (which === "notice") {
+    // labs subscribed, and its card failed: Team stays on through the notice, and the page says to fix the card.
+    await org("labs", "Labs", ["carol"]);
+    const labs = await subscribe("labs", "month");
+    await fake.failPayment(labs.id);
+    // Its grace ran out a day ago; the notice has not.
+    await b.store.db.query("update subscriptions set grace_until = now() - interval '1 day' where subscription_ref = $1", [labs.id]);
+    return;
+  }
+  // Once the rest of dev-real is seeded: this deployment saw payments on 40 days ago, so the notice is over (and
+  // the day announced to owners goes with it: a real deployment never moves it earlier).
+  await b.store.db.query("update billing_switches set first_seen_at = now() - interval '40 days', announced_required_from = null");
   await (b.billing as unknown as { init(): Promise<void> }).init();
   await org("studio", "North Studio", ["erin"]);
   await org("labs", "Labs", ["carol"]);
   await org("oldco", "Old Co", []);
   await org("gone", "Gone Inc", ["dave"]);
   await org("bigco", "Big Co", ["bob", "carol", "dave", "erin"]);
-  const subscribe = async (slug: string, interval: "month" | "year") => {
-    const { url } = await b.billing!.checkout(alice, slug, { interval });
-    return fake.completeCheckout(url, { email: "billing@example.test", name: "Alice", cardholder: "Alice", address: { first_line: "1 Example Street", city: "Exampleton", postal_code: "00000", country_code: "US" } });
-  };
+  await org("pausedco", "Paused Co", ["erin"]);
   const acme = await subscribe("acme", "year");
   await fake.recoverPayment(acme.id);
   const labs = await subscribe("labs", "month");
@@ -76,4 +90,5 @@ export async function seedBilling(b: Broker, fake: FakePaddle | undefined): Prom
   await b.store.db.query("update subscriptions set grace_until = now() - interval '1 day' where subscription_ref = $1", [oldco.id]);
   const gone = await subscribe("gone", "month");
   await fake.cancel(gone.id);
+  await fake.pause((await subscribe("pausedco", "month")).id);
 }

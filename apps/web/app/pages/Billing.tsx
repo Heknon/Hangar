@@ -44,6 +44,7 @@ const STATUS: Record<BillingStatus, { word: string; tone: "ok" | "warn" | "bad" 
   grace: { word: "Payment failed", tone: "warn" },
   lapsed: { word: "Read-only", tone: "bad" },
   canceled: { word: "Canceled", tone: "muted" },
+  paused: { word: "Paused", tone: "muted" },
   none: { word: "Not subscribed", tone: "muted" },
   enterprise: { word: "Enterprise agreement", tone: "ok" },
 };
@@ -71,8 +72,8 @@ function PlanSection({ view }: { view: BillingView }) {
   const { price, seats, subscription } = view;
   const month = money(cents(price.monthly), price.currency);
   const yearly = money(cents(price.yearlyPerMonth), price.currency);
-  // A lapsed subscription is still Team on Paddle's side; what the org gets meanwhile is in Status.
-  const planName = view.plan === "team" || view.status === "lapsed" ? "Team" : view.plan === "enterprise" ? "Enterprise" : "Personal";
+  // The plan in force: a lapsed, paused or canceled subscription leaves the org on Personal until it is paid again.
+  const planName = view.plan === "team" ? "Team" : view.plan === "enterprise" ? "Enterprise" : "Personal";
   return (
     <section className="settings-section stack-sm" aria-labelledby="plan-title">
       <header className="card-head">
@@ -127,9 +128,20 @@ function StatusNote({ view }: { view: BillingView }): ReactNode {
         </Callout>
       );
     case "notice":
+      // Subscribed, with a payment that failed: the card is what to fix, not a subscription to start.
+      if (view.paymentFailed)
+        return (
+          <Callout tone="warn" title="The last payment did not go through">
+            <p>Everything keeps working until {until}, when Team needs a paid subscription. Update the card under Manage billing; Paddle retries the payment.</p>
+          </Callout>
+        );
       return (
         <Callout tone="warn" title={`Team needs a subscription from ${until}`}>
-          <p>Until then everything keeps working. Subscribe before that day to keep sharing, zones and the other Team features; otherwise they become read-only.</p>
+          <p>
+            {view.actions.checkout
+              ? "Until then everything keeps working. Subscribe before that day to keep sharing, zones and the other Team features; otherwise they become read-only."
+              : "Until then everything keeps working. From that day, sharing, zones and the other Team features need the subscription to be active again; see Manage billing."}
+          </p>
         </Callout>
       );
     case "grace":
@@ -142,6 +154,12 @@ function StatusNote({ view }: { view: BillingView }): ReactNode {
       return (
         <Callout tone="bad" title="Team features are read-only">
           <p>The payment's grace period has ended. Environments shared through the org reach their owners only, and new shares and zones are refused. Update the card under Manage billing and everything comes back as it was.</p>
+        </Callout>
+      );
+    case "paused":
+      return (
+        <Callout tone="info" title="The subscription is paused">
+          <p>Team features are read-only while it is paused, and the org is on Personal. Nothing was deleted: resume it under Manage billing and they come back as they were.</p>
         </Callout>
       );
     case "canceled":
