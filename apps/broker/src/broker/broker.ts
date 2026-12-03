@@ -1930,7 +1930,13 @@ export class Broker {
             if (!(error instanceof HangarError && error.code === "not_found")) throw error;
           });
         }
-        await this.#recreateOnFreshDisk(row, client, snapshot.id, `restore:${snapshot.id}:${this.#now()}`);
+        try {
+          await this.#recreateOnFreshDisk(row, client, snapshot.id, `restore:${snapshot.id}:${this.#now()}`);
+        } catch (error) {
+          await this.#keepArchived(row, client, snapshot.id, error);
+          const failed = HangarError.wrap(error);
+          throw new HangarError(failed.code, `${failed.message}; ${row.name} is kept, paused at archive on the snapshot it was restoring: hangar resume ${row.name} brings it back, or restore again`, { retryable: true });
+        }
       }
       const now = (await this.store.getEnv(row.envId))!;
       return this.#toEnvironment(now, { state: now.state }, await this.#pauseLevels(now));
@@ -1965,6 +1971,25 @@ export class Broker {
     }
     await this.store.awaitReady(row.envId, "resume", since);
     await this.#markRunning(row.envId, created.state, since);
+  }
+
+  /**
+   * A light restore deleted the environment's disk and could not make it again: unless its provider has it
+   * after all, it is kept as an archive of the snapshot it was restoring, so a resume (or another restore)
+   * creates it again rather than it falling to deleted with nothing on its provider.
+   */
+  async #keepArchived(row: EnvRow, client: ProviderClient, snapshot: string, cause: unknown): Promise<void> {
+    const there = await client.call("status", { envId: row.envId }).then(
+      () => true,
+      (error: unknown) => !(error instanceof HangarError && error.code === "not_found"),
+    );
+    if (there) return;
+    const since = new Date(this.#now()).toISOString();
+    const why = { severity: "warning" as const, text: "Restoring a snapshot did not finish: its disk was deleted and a new one could not be made. Resuming tries again." };
+    await this.store.setEnvToken(row.envId, undefined);
+    await this.#markPaused(row.envId, { ...ARCHIVE, notes: [...ARCHIVE.notes, why], since, archived: { snapshot } }, undefined);
+    await this.store.setState(row.envId, "paused");
+    this.logger.warn("A light restore could not create the environment again; it is kept archived on the snapshot", { env_id: row.envId, error: cause });
   }
 
   async #markRunning(envId: string, state: State, since: string): Promise<void> {

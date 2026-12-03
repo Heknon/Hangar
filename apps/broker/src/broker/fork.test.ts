@@ -37,7 +37,11 @@ afterEach(async () => {
   cleanup = [];
 });
 
-async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-snapshot")[]; snapshots?: boolean }; named?: { max: number; maxBytes: string }; snapshots?: boolean } = {}) {
+/** What the provider does next, per test: fail a create, report a disk snapshot's size, or say it is still being taken. */
+const hooks = { failCreate: false, diskSize: undefined as number | undefined, diskPending: false };
+
+async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-snapshot")[]; snapshots?: boolean }; named?: { max: number; maxBytes: string }; snapshots?: boolean; keep?: number } = {}) {
+  Object.assign(hooks, { failCreate: false, diskSize: undefined, diskPending: false });
   const dir = mkdtempSync(join(tmpdir(), "hangar-fork-"));
   const memory = memoryProvider({ readyAfterMs: 0, ...(options.disk ? { disk: options.disk } : {}) });
   const controls = new Map<string, { server: ControlServer; stop: () => void }>();
@@ -82,7 +86,9 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
   const recording = {
     description: provider.description,
     async call(verb: Parameters<typeof provider.call>[0], request: Parameters<typeof provider.call>[1]) {
-      const out = await provider.call(verb, request);
+      if (verb === "create" && hooks.failCreate) throw new Error("the provider is out of capacity");
+      let out = await provider.call(verb, request);
+      if (verb === "snapshotCreate") out = { ...(out as object), ...(hooks.diskSize !== undefined ? { size: hooks.diskSize } : {}), ...(hooks.diskPending ? { state: "pending" } : {}) } as typeof out;
       if (verb === "create") {
         const create = request as VerbRequest<"create">;
         if (create.hangar) tokens.set((out as { envId: string }).envId, create.hangar.token);
@@ -95,7 +101,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
   let offset = 0;
   const policy = Policy.parse({
     ...testPolicy({ running: 20, total: 40 }),
-    snapshots: { enabled: options.snapshots ?? true, retention: "7d", keep: 2, maxSize: "1mb", ...(options.named ? { named: options.named } : {}) },
+    snapshots: { enabled: options.snapshots ?? true, retention: "7d", keep: options.keep ?? 2, maxSize: "1mb", ...(options.named ? { named: options.named } : {}) },
   });
   const dataDir = tempDir();
   broker = await startBroker(testConfig(dataDir, { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
@@ -205,6 +211,35 @@ describe("named snapshots", () => {
     expect(saved.id).toMatch(/^snap-/);
     const missing = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "nope" });
     expect([missing.status, missing.body.error?.message]).toEqual([404, "app has no snapshot nope; hangar snapshot list app shows its snapshots"]);
+  });
+
+  it("restore whose new create fails keeps the environment, archived on the snapshot, for a retry or a resume", async () => {
+    const t = await setup();
+    const env = await t.create("app");
+    expect((await t.alice("POST", "/v1/environments/app/snapshots", { name: "good" })).status).toBe(201);
+    hooks.failCreate = true;
+    const failed = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "good" });
+    expect(failed.status).toBe(500);
+    expect(failed.body.error?.message).toContain("hangar resume app");
+    hooks.failCreate = false;
+    // Never deleted: paused at archive, holding the snapshot it was restoring, so nothing is lost.
+    const after = await t.alice<Environment>("GET", "/v1/environments/app");
+    expect([after.status, after.body.state, after.body.envId]).toEqual([200, "paused", env.envId]);
+    const row = (await t.broker.store.getEnv(env.envId))!;
+    expect(row.pause).toMatchObject({ level: "archive", archived: { snapshot: expect.stringMatching(/^snap-/) } });
+    // A retry restores it.
+    const again = await t.alice<Environment>("POST", "/v1/environments/app:restore", { snapshot: "good" });
+    expect(again.status).toBe(202);
+    expect((await t.broker.store.getEnv(env.envId))!.pause).toBeUndefined();
+    expect(await t.restoreFor(env.envId)).toBe(`archive of ${env.envId} #1`);
+
+    // Or a resume does, with the snapshot it was restoring.
+    hooks.failCreate = true;
+    expect((await t.alice("POST", "/v1/environments/app:restore", { snapshot: "good" })).status).toBe(500);
+    hooks.failCreate = false;
+    const resumed = await t.alice<Environment>("POST", "/v1/environments/app:resume", {});
+    expect([resumed.status, resumed.body.envId]).toEqual([202, env.envId]);
+    expect(await t.restoreFor(env.envId)).toBe(`archive of ${env.envId} #1`);
   });
 
   it("go with their environment unless kept; automatic ones stay for resume either way", async () => {
