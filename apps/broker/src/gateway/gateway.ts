@@ -87,6 +87,9 @@ interface Revocation {
 /** How long a revocation is remembered: as long as a token the broker issued before it lives (15 minutes), and a minute more. */
 const HELD_TOKEN_MS = 16 * 60_000;
 
+/** How many revocations the broker gives per answer: a full page means there may be more. */
+const REVOCATION_PAGE = 1000;
+
 /** An open tunnel or response: whose, through which token, and what cuts it. */
 interface Live {
   envId: string;
@@ -406,7 +409,8 @@ export function createGateway(options: GatewayOptions): Gateway {
     }
     if (cut) logger.info("Cut the connections of someone whose access to the environment was taken away", { env_id: item.envId, count: cut });
   };
-  let since: string | undefined;
+  /** Where the next page of revocations starts; none until the first answer, which covers the last 16 minutes. */
+  let cursor: string | undefined;
   let checking = false;
   let checkFailing = false;
   const revocationToken = options.registered?.token ?? options.gatewaySecret;
@@ -414,14 +418,19 @@ export function createGateway(options: GatewayOptions): Gateway {
     if (checking || !revocationToken) return;
     checking = true;
     try {
-      const response = await fetchImpl(`${brokerUrl}/v1/internal/revocations${since ? `?since=${encodeURIComponent(since)}` : ""}`, {
-        headers: { authorization: `Bearer ${revocationToken}` },
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok) throw new Error(`broker returned ${response.status}`);
-      const { items } = (await response.json()) as { items: Revocation[] };
-      for (const item of items) revoke(item);
-      since = items.at(-1)?.at ?? since;
+      // Page after page while they come back full: many revoked at once (an org share removed) are all read now.
+      for (let pages = 0; pages < 100; pages++) {
+        const response = await fetchImpl(`${brokerUrl}/v1/internal/revocations${cursor ? `?after=${encodeURIComponent(cursor)}` : ""}`, {
+          headers: { authorization: `Bearer ${revocationToken}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) throw new Error(`broker returned ${response.status}`);
+        const page = (await response.json()) as { items: Revocation[]; cursor: string };
+        for (const item of page.items) revoke(item);
+        const moved = page.cursor !== cursor;
+        cursor = page.cursor;
+        if (page.items.length < REVOCATION_PAGE || !moved) break;
+      }
       checkFailing = false;
     } catch (error) {
       // Fails open, as a share link's check does: while the broker does not answer, open tunnels stay.

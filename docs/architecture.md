@@ -1040,8 +1040,10 @@ made it) see it, and resume or recreate it, as its owner's again.
 is used, so neither may outlive the access that let it in. When a share is removed or lowered to `viewer`,
 or someone leaves an org, changes role in it, or the org is deleted, the broker works out who can no longer
 connect to which environment (their role is computed again, so anyone who keeps access through another
-share or role is left alone) and records it (`revocations`, migration 32: `connect` when they may still
-open its previews, `all` when not). Every gateway asks `GET /v1/internal/revocations?since=` every 10 s
+share or role is left alone; when an owner leaves an org, the people their environments are shared with are
+checked too, since under `sameOrg` those shares stop counting) and records it (`revocations`, migration 32: `connect` when they may still
+open its previews, `all` when not). Every gateway asks `GET /v1/internal/revocations?after=<cursor>` every 10 s, in pages of 1000 by the
+revocation's id (which only grows; many made at once share a time), asking again while pages come back full
 (`revocationCheckMs`; the operator's with the gateway secret, a registered one with its `hgw_` token and
 only for environments on its providers), cuts their open tunnels and responses opened with a token issued
 before the revocation, and refuses such tokens for the next 16 minutes. A gateway that starts asks for the

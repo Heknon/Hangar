@@ -44,8 +44,10 @@ describe("revocations for the gateways (G1)", () => {
       { envId: app.envId, user: "bob", scope: "connect" },
       { envId: app.envId, user: "carol", scope: "all" },
     ]);
-    expect((await asGateway<Revocations>("GET", `/v1/internal/revocations?since=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`)).body.items).toEqual([]);
-    expect((await asGateway("GET", "/v1/internal/revocations?since=yesterday")).status).toBe(400);
+    // Asked again from where the answer left off: nothing new.
+    const { cursor } = (await asGateway<Revocations & { cursor: string }>("GET", "/v1/internal/revocations")).body;
+    expect((await asGateway<Revocations>("GET", `/v1/internal/revocations?after=${cursor}`)).body.items).toEqual([]);
+    expect((await asGateway("GET", "/v1/internal/revocations?after=yesterday")).status).toBe(400);
     expect((await t.bob("GET", "/v1/internal/revocations")).status).toBe(401);
     // Someone's own gateway learns nothing of environments that do not go through it.
     const gw = (await t.alice<{ token: string }>("POST", "/v1/gateways", { url: "https://gw.example.test" })).body;

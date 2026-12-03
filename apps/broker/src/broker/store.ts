@@ -910,18 +910,23 @@ export class Store {
   }
 
   /**
-   * Revocations after `since` (less 30 seconds, for inserts that committed late), and none older than a token
-   * lives; only those of environments on `providers` (`owner/name`) when given. Oldest first, at most 1000.
+   * One page of revocations, by their id (which only grows, where many made at once share one `at`): those after
+   * `after`, or with none, those of the last 16 minutes (all a held token lives); only those of environments on
+   * `providers` (`owner/name`) when given. At most `limit`, oldest first. `cursor` is where the next page starts:
+   * the last one given when the page is full, else the newest there is (so filtered-out rows are not read again).
    */
-  async revocationsSince(since: string | undefined, providers?: readonly string[]): Promise<(Revocation & { at: string })[]> {
-    const onProviders = providers ? "join environments e on e.env_id = r.env_id and e.provider_scope = 'user' and e.provider_owner || '/' || e.provider = any($2::text[])" : "";
+  async revocationsAfter(after: number | undefined, providers: readonly string[] | undefined, limit: number): Promise<{ items: (Revocation & { at: string })[]; cursor: number }> {
+    const top = Number((await this.db.query("select coalesce(max(id), 0) as top from revocations")).rows[0]?.top ?? 0);
+    const params: unknown[] = [top, limit];
+    const p = (value: unknown) => (params.push(value), `$${params.length}`);
+    const from = after === undefined ? "r.at > now() - interval '16 minutes'" : `r.id > ${p(after)}`;
+    const onProviders = providers ? `join environments e on e.env_id = r.env_id and e.provider_scope = 'user' and e.provider_owner || '/' || e.provider = any(${p([...providers])}::text[])` : "";
     const { rows } = await this.db.query(
-      `select r.env_id, r.user_id, r.scope, r.at from revocations r ${onProviders}
-        where r.at > greatest(coalesce($1::timestamptz - interval '30 seconds', '-infinity'::timestamptz), now() - interval '16 minutes')
-        order by r.at, r.id limit 1000`,
-      providers ? [since ?? null, [...providers]] : [since ?? null],
+      `select r.id, r.env_id, r.user_id, r.scope, r.at from revocations r ${onProviders} where ${from} and r.id <= $1 order by r.id limit $2`,
+      params,
     );
-    return rows.map((r) => ({ envId: String(r.env_id), user: String(r.user_id), scope: r.scope as Revocation["scope"], at: iso(r.at) }));
+    const items = rows.map((r) => ({ envId: String(r.env_id), user: String(r.user_id), scope: r.scope as Revocation["scope"], at: iso(r.at) }));
+    return { items, cursor: rows.length === limit ? Number(rows.at(-1)!.id) : top };
   }
 
   /**

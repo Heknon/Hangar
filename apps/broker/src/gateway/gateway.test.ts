@@ -436,6 +436,17 @@ describe("taking someone's access away (G1)", () => {
     aliceSocket.close();
   });
 
+  it("reaches the last of more than a page of revocations made at once (round 2, S2)", async () => {
+    const env = await broker.broker.create(principal("oona"), {});
+    const token = await tokenFor(env.envId, "zzz");
+    const socket = await tunnel(env.envId, token);
+    // 1003 people lose access in one statement (an org share removed): one `at` for all of them, zzz last.
+    const lost = [...Array.from({ length: 1002 }, (_, i) => `m-${String(i).padStart(4, "0")}`), "zzz"];
+    await broker.broker.store.addRevocations(lost.map((user) => ({ envId: env.envId, user, scope: "all" as const })));
+    expect(await cut(socket)).toBe(true);
+    expect(await opens(env.envId, token)).toBe(401);
+  });
+
   it("does so when they leave the org it is shared through, and for nobody who keeps access", async () => {
     const alice = principal("olaf");
     await signedIn("bob");

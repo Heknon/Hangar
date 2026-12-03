@@ -112,6 +112,8 @@ import { loadTemplates, type SharedTemplate } from "./templates.ts";
 import { Jobs } from "./jobs.ts";
 
 const TOKEN_TTL_MS = 15 * 60_000;
+/** Revocations per answer of GET /v1/internal/revocations. */
+const REVOCATION_PAGE = 1000;
 /** A share link's visitors get a token this short-lived, so a revoked link stops working soon after (the gateway asks again). */
 const LINK_TOKEN_TTL_MS = 5 * 60_000;
 /** Asking the environments a list left out: how long a list waits for all of them, how many at once, and how long a failed one is not asked again. */
@@ -2080,13 +2082,16 @@ export class Broker {
   }
 
   /**
-   * GET /v1/internal/revocations: who lost access to which environment since `since` (at most the last
-   * 16 minutes, all a held token lives), for the gateways; a registered one learns only of its providers'.
+   * GET /v1/internal/revocations?after=<cursor>: who lost access to which environment, a page of at most
+   * REVOCATION_PAGE at a time, for the gateways; without a cursor, those of the last 16 minutes (all a held token
+   * lives). A gateway asks again from `cursor` while pages come back full. A registered one learns only of its
+   * providers'.
    */
-  async revocations(since: string | undefined, gatewayId?: string): Promise<{ items: (Revocation & { at: string })[] }> {
-    if (since !== undefined && Number.isNaN(Date.parse(since))) throw new HangarError("invalid_spec", "since must be a timestamp", { path: "since" });
+  async revocations(after: string | undefined, gatewayId?: string): Promise<{ items: (Revocation & { at: string })[]; cursor: string }> {
+    if (after !== undefined && !/^[0-9]{1,18}$/.test(after)) throw new HangarError("invalid_spec", "after must be the cursor an earlier answer gave", { path: "after" });
     const providers = gatewayId === undefined ? undefined : await this.store.providersOnGateway(gatewayId);
-    return { items: await this.store.revocationsSince(since === undefined ? undefined : new Date(since).toISOString(), providers) };
+    const page = await this.store.revocationsAfter(after === undefined ? undefined : Number(after), providers, REVOCATION_PAGE);
+    return { items: page.items, cursor: String(page.cursor) };
   }
 
   /** `alice` or `org:acme`: someone who has signed in at least once, so a typo never shares with nobody. */

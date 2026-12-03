@@ -480,7 +480,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/v1/internal/revocations") {
       const registered = /^Bearer\s+hgw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
       if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
-      return sendJson(res, 200, await broker.revocations(url.searchParams.get("since") ?? undefined, registered?.id));
+      return sendJson(res, 200, await broker.revocations(url.searchParams.get("after") ?? undefined, registered?.id));
     }
     // A registered gateway starting up: who it is and whose keys to trust.
     if (method === "GET" && path === "/v1/gateway/self") return sendJson(res, 200, await broker.gateways.self(req.headers.authorization));
