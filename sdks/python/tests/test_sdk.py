@@ -120,6 +120,16 @@ class Signatures(unittest.TestCase):
             with self.assertRaisesRegex(WebhookVerificationError, why):
                 verify_webhook("whsec_k", bad[0], bad[1], now=bad[2])
 
+    def test_two_signatures_after_a_rotation(self) -> None:
+        body = json.dumps({"id": "evt-2", "type": "env.ready", "createdAt": "2026-12-01T00:00:00Z", "owner": "alice", "data": {}})
+        now = 1_800_000_000
+        new, old = sign_webhook("whsec_new", body, now), sign_webhook("whsec_old", body, now)
+        both = f"{new},{old.split(',')[1]}"
+        for secret in ("whsec_new", "whsec_old"):
+            self.assertEqual(verify_webhook(secret, both, body, now=now)["id"], "evt-2")
+        with self.assertRaisesRegex(WebhookVerificationError, "does not match"):
+            verify_webhook("whsec_other", both, body, now=now)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1128,6 +1128,7 @@ Webhook = TypedDict("Webhook", {
     "org": NotRequired[str],
     "owner": Required[str],
     "paused": NotRequired[dict[str, Any]],
+    "previousSecretExpiresAt": NotRequired[str],
     "url": Required[str],
 }, total=False)
 
@@ -1142,6 +1143,7 @@ WebhookCreated = TypedDict("WebhookCreated", {
     "org": NotRequired[str],
     "owner": Required[str],
     "paused": NotRequired[dict[str, Any]],
+    "previousSecretExpiresAt": NotRequired[str],
     "secret": Required[str],
     "url": Required[str],
 }, total=False)

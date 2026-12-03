@@ -102,5 +102,9 @@ describe("@hangar/sdk", () => {
     expect(() => verifyWebhook({ secret: "whsec_k", signature, body: `${body} `, now })).toThrow("does not match");
     expect(() => verifyWebhook({ secret: "whsec_k", signature: "v1=abc", body, now })).toThrow("malformed");
     expect(() => verifyWebhook({ secret: "whsec_k", signature: undefined, body, now })).toThrow("no signature");
+    // After a rotation the broker signs with both secrets, new then old: either one verifies.
+    const both = `${signWebhook("whsec_new", body, now)},${signWebhook("whsec_old", body, now).split(",")[1]}`;
+    for (const secret of ["whsec_new", "whsec_old"]) expect(verifyWebhook({ secret, signature: both, body, now }).id).toBe("evt-1");
+    expect(() => verifyWebhook({ secret: "whsec_other", signature: both, body, now })).toThrow("does not match");
   });
 });

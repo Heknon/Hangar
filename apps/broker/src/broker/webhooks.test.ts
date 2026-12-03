@@ -44,15 +44,18 @@ async function receiver(): Promise<Receiver> {
   };
 }
 
-/** What a receiver does with a delivery: the signature checked against the secret, within five minutes. */
+/** What a receiver does with a delivery: the signature checked against the secret (any v1=), within five minutes. */
 function verify(secret: string, header: string | undefined, body: string, nowSeconds: number): boolean {
-  const parts = Object.fromEntries((header ?? "").split(",").map((part) => part.split("=", 2) as [string, string]));
-  const t = Number(parts.t);
-  if (!Number.isInteger(t) || Math.abs(nowSeconds - t) > 300 || !parts.v1) return false;
+  const parts = (header ?? "").split(",").map((part) => part.split("=", 2) as [string, string]);
+  const t = Number(parts.find(([key]) => key === "t")?.[1]);
+  const given = parts.filter(([key]) => key === "v1").map(([, value]) => Buffer.from(value));
+  if (!Number.isInteger(t) || Math.abs(nowSeconds - t) > 300 || !given.length) return false;
   const expected = Buffer.from(createHmac("sha256", secret).update(`${t}.${body}`).digest("hex"));
-  const given = Buffer.from(parts.v1);
-  return expected.length === given.length && timingSafeEqual(expected, given);
+  return given.some((each) => expected.length === each.length && timingSafeEqual(expected, each));
 }
+
+/** How many v1= a signature header has. */
+const signatures = (header: unknown) => String(header).split(",").filter((part) => part.startsWith("v1=")).length;
 
 let clock = Date.parse("2026-12-01T10:00:00Z");
 let broker: Awaited<ReturnType<typeof testBroker>>;
@@ -208,6 +211,72 @@ describe("webhooks", () => {
     await alice()("DELETE", `/v1/webhooks/${made.id}`);
   });
 
+  it("after a rotation, sign with the new secret and the old one for a day, then the new one only", async () => {
+    hooks.got.length = 0;
+    hooks.status = 200;
+    const made = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: `${hooks.url}&rotate`, events: ["env.ready"] })).body;
+    const rotated = (await alice()<WebhookCreated>("POST", `/v1/webhooks/${made.id}:rotate`)).body;
+    expect(rotated.previousSecretExpiresAt).toBe(new Date(clock + 24 * 3600_000).toISOString());
+    await alice()("POST", `/v1/webhooks/${made.id}:test`);
+    const during = hooks.got.at(-1)!;
+    const now = () => Math.floor(clock / 1000);
+    expect(signatures(during.headers["x-hangar-signature"])).toBe(2);
+    // New first, then old: a receiver holding either accepts it.
+    expect(String(during.headers["x-hangar-signature"]).split(",")[1]).toBe(webhookSignature(rotated.secret, now(), during.body).split(",")[1]);
+    for (const secret of [rotated.secret, made.secret]) expect(verify(secret, during.headers["x-hangar-signature"] as string, during.body, now())).toBe(true);
+    // A rotation during the overlap keeps only the secret it replaced: the first one stops.
+    clock += 24 * 3600_000 + 1000;
+    expect((await alice()<Webhook>("GET", `/v1/webhooks/${made.id}`)).body).not.toHaveProperty("previousSecretExpiresAt");
+    await alice()("POST", `/v1/webhooks/${made.id}:test`);
+    const after = hooks.got.at(-1)!;
+    expect(signatures(after.headers["x-hangar-signature"])).toBe(1);
+    expect(verify(rotated.secret, after.headers["x-hangar-signature"] as string, after.body, now())).toBe(true);
+    expect(verify(made.secret, after.headers["x-hangar-signature"] as string, after.body, now())).toBe(false);
+    await alice()("DELETE", `/v1/webhooks/${made.id}`);
+  });
+
+  it("pause themselves after three events in a row fail every attempt, saying so, until enabled again", async () => {
+    const failing = await receiver();
+    failing.status = 503;
+    try {
+      const made = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: failing.url, events: ["zone.released"] })).body;
+      /** One event, all its attempts: a day and a bit of retries. */
+      const event = async () => {
+        await broker.broker.webhooks.emit("alice", "zone.released", { n: failing.got.length });
+        for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+          await broker.broker.webhooks.deliverDue(100);
+          clock += 7 * 3600_000;
+        }
+      };
+      const hook = async () => (await alice()<Webhook>("GET", `/v1/webhooks/${made.id}`)).body;
+      await event();
+      await event();
+      // One delivered in between starts the count over.
+      failing.status = 200;
+      await event();
+      failing.status = 503;
+      await event();
+      await event();
+      expect(await hook()).toMatchObject({ enabled: true });
+      expect(failing.got.length).toBe(4 * MAX_ATTEMPTS + 1);
+      await event();
+      const paused = await hook();
+      expect(paused).toMatchObject({ enabled: false, paused: { reason: "failing" } });
+      expect(paused.paused!.message).toContain(`3 events in a row could not be delivered, each tried ${MAX_ATTEMPTS} times`);
+      // Paused: no more deliveries, for new events or old.
+      const sent = failing.got.length;
+      await event();
+      expect(failing.got.length).toBe(sent);
+      // Enabled again: the pause and the count are gone.
+      failing.status = 200;
+      expect((await alice()<Webhook>("PATCH", `/v1/webhooks/${made.id}`, { enabled: true })).body).not.toHaveProperty("paused");
+      expect((await broker.broker.store.getWebhook(made.id))!.failedInARow).toBe(0);
+      await alice()("DELETE", `/v1/webhooks/${made.id}`);
+    } finally {
+      await failing.close();
+    }
+  });
+
   it("send a test delivery whatever the filter, and say what came of it", async () => {
     hooks.got.length = 0;
     const made = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: hooks.url, events: ["zone.approved"], enabled: false })).body;
@@ -311,6 +380,8 @@ describe("webhook signatures", () => {
     const body = '{"id":"evt-1","type":"env.ready"}';
     const expected = createHmac("sha256", "whsec_test").update(`1764583200.${body}`).digest("hex");
     expect(webhookSignature("whsec_test", 1764583200, body)).toBe(`t=1764583200,v1=${expected}`);
+    const old = createHmac("sha256", "whsec_old").update(`1764583200.${body}`).digest("hex");
+    expect(webhookSignature(["whsec_test", "whsec_old"], 1764583200, body)).toBe(`t=1764583200,v1=${expected},v1=${old}`);
   });
 });
 

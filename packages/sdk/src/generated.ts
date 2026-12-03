@@ -1506,6 +1506,7 @@ export type Webhook = {
     message: string;
     reason: WebhookPauseReason;
   };
+  previousSecretExpiresAt?: string;
   url: string;
 };
 
@@ -1528,6 +1529,7 @@ export type WebhookCreated = {
     message: string;
     reason: WebhookPauseReason;
   };
+  previousSecretExpiresAt?: string;
   secret: string;
   url: string;
 };

@@ -93,6 +93,8 @@ export const Webhook = z.object({
   createdBy: z.string().optional(),
   /** Set when Hangar paused it, and why; enabling it again clears it. */
   paused: z.object({ reason: WebhookPauseReason, at: z.string(), message: z.string() }).optional(),
+  /** After a rotation: until when deliveries are signed with the old secret too (a second `v1=`), for receivers to switch. */
+  previousSecretExpiresAt: z.string().optional(),
   createdAt: z.string(),
   /** The newest delivery's outcome, if there was one. */
   lastDelivery: z.object({ at: z.string(), state: WebhookDeliveryState, statusCode: z.number().int().optional() }).optional(),

@@ -53,6 +53,22 @@ function eventSummary(events: string[], shown = 3): string {
   return events.length <= shown ? events.join(", ") : `${events.slice(0, shown).join(", ")} +${events.length - shown}`;
 }
 
+/**
+ * The console's notice when Hangar paused webhooks itself (their deliveries kept failing, or the admin who made an
+ * org's left): no email is sent, so this page says so, and each row says why.
+ */
+export function PausedNotice({ hooks }: { hooks: Webhook[] }) {
+  const paused = hooks.filter((hook) => hook.paused);
+  if (!paused.length) return null;
+  const failing = paused.filter((hook) => hook.paused!.reason === "failing").length;
+  return (
+    <Callout tone="warn" title={paused.length === 1 ? "Hangar paused a webhook" : `Hangar paused ${paused.length} webhooks`}>
+      {failing ? `${failing === paused.length ? "Its" : "Some"} deliveries kept failing. ` : ""}
+      Nothing is sent to {paused.length === 1 ? "it" : "them"} until enabled again; why is under each below.
+    </Callout>
+  );
+}
+
 export interface WebhookRowActions {
   onTest: (hook: Webhook) => void;
   onDeliveries: (hook: Webhook) => void;
@@ -100,6 +116,7 @@ export function WebhookTable({ hooks, now, testing, ...actions }: { hooks: Webho
                   )}
                 </div>
                 {hook.paused && <div className="cell-sub webhook-paused">{hook.paused.message}</div>}
+                {hook.previousSecretExpiresAt && <div className="cell-sub">The old secret signs too until {absoluteTime(hook.previousSecretExpiresAt)}.</div>}
                 <div className="show-sm cell-sub">
                   {eventSummary(hook.events, 2)}
                   {" · "}
@@ -125,7 +142,7 @@ export function WebhookTable({ hooks, now, testing, ...actions }: { hooks: Webho
                     label={`More for ${hook.id}`}
                     actions={[
                       { label: "Deliveries", hint: "The last 30 days, with redelivery", onSelect: () => actions.onDeliveries(hook) },
-                      { label: "Rotate secret", hint: "Signs with a new secret from now on", onSelect: () => actions.onRotate(hook) },
+                      { label: "Rotate secret", hint: "A new secret; the old one signs too for a while", onSelect: () => actions.onRotate(hook) },
                       hook.enabled
                         ? { label: "Pause", hint: "No deliveries until resumed", onSelect: () => actions.onToggle(hook) }
                         : { label: "Resume", onSelect: () => actions.onToggle(hook) },
@@ -338,7 +355,7 @@ export function WebhooksPage() {
   const [creating, setCreating] = useState(false);
   const [testing, setTesting] = useState<string>();
   const [viewing, setViewing] = useState<Webhook>();
-  const [rotated, setRotated] = useState<string>();
+  const [rotated, setRotated] = useState<{ secret: string; until?: string | undefined }>();
 
   const replace = (hook: Webhook) => list.set((all = []) => all.map((each) => (each.id === hook.id ? hook : each)));
   const delivered = (hook: Webhook, delivery: WebhookDelivery) =>
@@ -360,11 +377,11 @@ export function WebhooksPage() {
     },
     onDeliveries: setViewing,
     onRotate: async (hook) => {
-      if (!(await confirm("Rotate the signing secret?", <p>Deliveries from now on are signed with a new secret. Give it to your receiver, or it refuses them.</p>, "Rotate", "primary"))) return;
+      if (!(await confirm("Rotate the signing secret?", <p>Deliveries are signed with a new secret, and for a while with the old one too, so your receiver can switch to the new one without refusing any. Then the old one stops.</p>, "Rotate", "primary"))) return;
       try {
         const { secret, ...view } = await api.webhooks.rotate(hook.id);
         replace(view);
-        setRotated(secret);
+        setRotated({ secret, until: view.previousSecretExpiresAt });
       } catch (error) {
         toast.error(error);
       }
@@ -406,7 +423,10 @@ export function WebhooksPage() {
           <p>Pick the events, give Hangar a URL, and keep the secret it shows you to check each delivery's signature.</p>
         </Empty>
       ) : (
-        <WebhookTable hooks={list.data} now={now} testing={testing} {...actions} />
+        <>
+          <PausedNotice hooks={list.data} />
+          <WebhookTable hooks={list.data} now={now} testing={testing} {...actions} />
+        </>
       )}
       {list.data && list.data.length > 0 && (
         <p className="muted small">
@@ -419,14 +439,14 @@ export function WebhooksPage() {
         open={!!rotated}
         onClose={() => setRotated(undefined)}
         title="Copy the new secret now"
-        description="Deliveries are signed with it from now on."
+        description={rotated?.until ? `Deliveries are signed with it from now on, and with the old one too until ${absoluteTime(rotated.until)}: give it to your receiver before then.` : "Deliveries are signed with it from now on."}
         footer={
           <Button variant="primary" onClick={() => setRotated(undefined)}>
             Done
           </Button>
         }
       >
-        {rotated && <SecretShown secret={rotated} />}
+        {rotated && <SecretShown secret={rotated.secret} />}
       </Dialog>
       {confirmDialog}
     </div>

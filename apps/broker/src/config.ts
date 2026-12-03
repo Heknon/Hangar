@@ -357,7 +357,9 @@ export const BrokerConfig = z.strictObject({
    * Webhooks (`POST /v1/webhooks`): deliveries go only to public addresses (after DNS resolution, at the address
    * checked), unless one is in `allowPrivate` (CIDRs, as for gateways). Each attempt is over `timeoutSeconds` after
    * it starts. A user or an org has at most `maxPerOwner` webhooks (one per URL), and each webhook takes at most
-   * `testsPerMinute` test deliveries (POST /v1/webhooks/{id}:test).
+   * `testsPerMinute` test deliveries (POST /v1/webhooks/{id}:test). After a rotation, deliveries are signed with the
+   * old secret too for `rotationOverlapHours` (0: the old one stops at once). A webhook is paused, saying why, once
+   * `disableAfterFailedEvents` events in a row failed every attempt (0: never).
    */
   webhooks: z
     .strictObject({
@@ -365,8 +367,10 @@ export const BrokerConfig = z.strictObject({
       timeoutSeconds: z.number().positive().max(60).default(10),
       maxPerOwner: z.number().int().positive().max(1000).default(25),
       testsPerMinute: z.number().int().positive().max(600).default(6),
+      rotationOverlapHours: z.number().min(0).max(720).default(24),
+      disableAfterFailedEvents: z.number().int().min(0).max(1000).default(3),
     })
-    .default({ allowPrivate: [], timeoutSeconds: 10, maxPerOwner: 25, testsPerMinute: 6 }),
+    .default({ allowPrivate: [], timeoutSeconds: 10, maxPerOwner: 25, testsPerMinute: 6, rotationOverlapHours: 24, disableAfterFailedEvents: 3 }),
   userProviders: UserProviders.default({
     enabled: false,
     bundleImage: "ghcr.io/heknon/hangar-bundle:0.1.0",

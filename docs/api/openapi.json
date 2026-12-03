@@ -5661,6 +5661,9 @@
             ],
             "type": "object"
           },
+          "previousSecretExpiresAt": {
+            "type": "string"
+          },
           "url": {
             "type": "string"
           }
@@ -5742,6 +5745,9 @@
               "message"
             ],
             "type": "object"
+          },
+          "previousSecretExpiresAt": {
+            "type": "string"
           },
           "secret": {
             "type": "string"

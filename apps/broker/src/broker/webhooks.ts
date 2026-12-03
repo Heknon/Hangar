@@ -25,11 +25,13 @@ export const WEBHOOK_SECRET_PREFIX = "whsec_";
 
 /**
  * The signature header's value for `body` sent at `timestamp` (unix seconds): `t=<timestamp>,v1=<hex HMAC-SHA256 of
- * "<timestamp>.<body>" keyed by the secret>`. Receivers recompute it, compare in constant time, and refuse a
- * timestamp older than WEBHOOK_TOLERANCE_SECONDS (a replayed delivery).
+ * "<timestamp>.<body>" keyed by the secret>`, one `v1=` per secret (the new one first, after a rotation, then the
+ * one it replaced while it still signs). Receivers recompute it, accept a match with any `v1=` in constant time,
+ * and refuse a timestamp older than WEBHOOK_TOLERANCE_SECONDS (a replayed delivery).
  */
-export function webhookSignature(secret: string, timestamp: number, body: string): string {
-  return `t=${timestamp},v1=${createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex")}`;
+export function webhookSignature(secrets: string | readonly string[], timestamp: number, body: string): string {
+  const signatures = (typeof secrets === "string" ? [secrets] : secrets).map((secret) => `v1=${createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex")}`);
+  return [`t=${timestamp}`, ...signatures].join(",");
 }
 
 /**
@@ -66,6 +68,8 @@ export class Webhooks {
     timeoutMs: number;
     concurrency: number;
     maxPerOwner: number;
+    rotationOverlapMs: number;
+    disableAfterFailedEvents: number;
     onAttempt: (result: string, reason: string) => void;
   };
   /** The webhooks this process is sending a delivery to now: one at a time each, so a webhook gets its events in order. */
@@ -86,6 +90,10 @@ export class Webhooks {
     concurrency?: number;
     maxPerOwner?: number;
     testsPerMinute?: number;
+    /** How long a rotated-out secret still signs, beside the new one (default 24 h). */
+    rotationOverlapMs?: number;
+    /** Pause a webhook once this many events in a row failed every attempt (default 3; 0: never). */
+    disableAfterFailedEvents?: number;
     onAttempt?: (result: string, reason: string) => void;
   }) {
     this.#o = {
@@ -94,6 +102,8 @@ export class Webhooks {
       timeoutMs: options.timeoutMs ?? 10_000,
       concurrency: options.concurrency ?? DELIVERY_CONCURRENCY,
       maxPerOwner: options.maxPerOwner ?? 25,
+      rotationOverlapMs: options.rotationOverlapMs ?? 24 * 3600_000,
+      disableAfterFailedEvents: options.disableAfterFailedEvents ?? 3,
       onAttempt: options.onAttempt ?? (() => undefined),
     };
     this.#tests = new EnvRateLimiter(options.testsPerMinute ?? 6, 60_000, options.now);
@@ -118,7 +128,7 @@ export class Webhooks {
         .catch((error: unknown) => {
           throw duplicateUrl(error) ? new HangarError("conflict", "there is a webhook for this URL already; add events to it instead", { path: "url" }) : error;
         });
-      return { ...view(row), secret };
+      return { ...this.#view(row), secret };
     }, () => owner);
   }
 
@@ -134,12 +144,12 @@ export class Webhooks {
     const rows = await this.#o.store.webhooksOf([user.id, ...admin]);
     const last = await this.#o.store.lastDeliveries(rows.map((row) => row.id));
     rows.forEach((row) => addPersonal(personal(row.url)));
-    return rows.map((row) => view(row, last.get(row.id)));
+    return rows.map((row) => this.#view(row, last.get(row.id)));
   }
 
   async get(user: Principal, id: string): Promise<Webhook> {
     const row = await this.#manage(user, id);
-    return view(row, (await this.#o.store.lastDeliveries([row.id])).get(row.id));
+    return this.#view(row, (await this.#o.store.lastDeliveries([row.id])).get(row.id));
   }
 
   async update(user: Principal, id: string, body: unknown): Promise<Webhook> {
@@ -154,7 +164,7 @@ export class Webhooks {
         throw duplicateUrl(error) ? new HangarError("conflict", "there is a webhook for this URL already", { path: "url" }) : error;
       });
       if (!updated) throw new HangarError("not_found", `no webhook ${id}`);
-      return view(updated, (await this.#o.store.lastDeliveries([row.id])).get(row.id));
+      return this.#view(updated, (await this.#o.store.lastDeliveries([row.id])).get(row.id));
     }, () => owner);
   }
 
@@ -167,15 +177,19 @@ export class Webhooks {
     }, () => owner);
   }
 
-  /** A new signing secret, shown once; the old one stops signing at once. */
+  /**
+   * A new signing secret, shown once. The old one keeps signing beside it (a second `v1=`) for the overlap
+   * (`webhooks.rotationOverlapHours`), so a receiver switches without refusing a delivery; then it stops.
+   */
   async rotate(user: Principal, id: string): Promise<WebhookCreated> {
     let owner: string | undefined;
     return this.#o.audited(user.id, `webhooks.rotate:${id}`, async () => {
       const row = await this.#manage(user, id);
       owner = row.owner;
       const secret = newSecret();
-      await this.#o.store.setWebhookSecret(row.id, secret);
-      return { ...view(row, (await this.#o.store.lastDeliveries([row.id])).get(row.id)), secret };
+      const overlap = this.#o.rotationOverlapMs;
+      const rotated = (await this.#o.store.setWebhookSecret(row.id, secret, overlap > 0 ? new Date(this.#o.now() + overlap).toISOString() : undefined)) ?? row;
+      return { ...this.#view(rotated, (await this.#o.store.lastDeliveries([row.id])).get(row.id)), secret };
     }, () => owner);
   }
 
@@ -307,12 +321,12 @@ export class Webhooks {
    */
   async #attempt(row: WebhookDeliveryRow, asked = false): Promise<"delivered" | "retrying" | "failed" | "paused"> {
     const hook = await this.#o.store.getWebhook(row.webhookId);
-    const secret = hook && (await this.#o.store.webhookSecret(hook.id));
-    if (!hook || secret === undefined) return "failed";
+    const secrets = hook && (await this.#o.store.webhookSecrets(hook.id, new Date(this.#o.now()).toISOString()));
+    if (!hook || !secrets) return "failed";
     if (!hook.enabled && !asked) return "paused";
-    addSecrets([secret]);
+    addSecrets(secrets);
     addPersonal(personal(hook.url));
-    const outcome = await this.#post(hook, secret, row);
+    const outcome = await this.#post(hook, secrets, row);
     const attempts = row.attempts + 1;
     const ok = outcome.statusCode !== undefined && outcome.statusCode >= 200 && outcome.statusCode < 300;
     const result = ok ? "delivered" : attempts >= MAX_ATTEMPTS || row.type === WEBHOOK_TEST_EVENT ? "failed" : "retrying";
@@ -327,10 +341,29 @@ export class Webhooks {
     });
     this.#o.onAttempt(result, ok ? "ok" : (outcome.error ?? "status"));
     if (!ok) this.#o.logger.info("A webhook delivery failed", { attempt: attempts, reason: outcome.error ?? "status", ...(outcome.statusCode ? { status: outcome.statusCode } : {}), result });
+    if (row.type !== WEBHOOK_TEST_EVENT && (result === "delivered" || (result === "failed" && !asked))) await this.#counted(hook, result === "failed");
     return result;
   }
 
-  async #post(hook: WebhookRow, secret: string, row: WebhookDeliveryRow): Promise<Outcome> {
+  /**
+   * An event's delivery to `hook` is over: delivered, or failed every attempt. After `disableAfterFailedEvents`
+   * failures in a row the webhook is paused, saying why, so Hangar stops sending to a receiver that is gone; it
+   * shows on the console's webhooks page, and enabling it again starts the count over.
+   */
+  async #counted(hook: WebhookRow, failed: boolean): Promise<void> {
+    const inARow = await this.#o.store.countWebhookOutcome(hook.id, failed);
+    const limit = this.#o.disableAfterFailedEvents;
+    if (!failed || limit === 0 || inARow < limit) return;
+    if (await this.#o.store.pauseWebhook(hook.id, "failing", new Date(this.#o.now()).toISOString())) {
+      this.#o.logger.warn("A webhook was paused: its deliveries kept failing", { failed_in_a_row: inARow });
+    }
+  }
+
+  #view(row: WebhookRow, last?: WebhookDeliveryRow): Webhook {
+    return view(row, last, this.#o.now());
+  }
+
+  async #post(hook: WebhookRow, secrets: readonly string[], row: WebhookDeliveryRow): Promise<Outcome> {
     const started = performance.now();
     const timestamp = Math.floor(this.#o.now() / 1000);
     try {
@@ -342,7 +375,7 @@ export class Webhooks {
           "x-hangar-event": row.type,
           "x-hangar-delivery": row.id,
           "x-hangar-webhook": hook.id,
-          "x-hangar-signature": webhookSignature(secret, timestamp, row.payload),
+          "x-hangar-signature": webhookSignature(secrets, timestamp, row.payload),
           "content-length": String(Buffer.byteLength(row.payload)),
         },
         body: row.payload,
@@ -423,10 +456,11 @@ function ownerFields(owner: string): { owner: string; org?: string } {
 const PAUSE_MESSAGES: Record<WebhookPauseReason, (row: WebhookRow) => string> = {
   maker_left: (row) => `Paused because ${row.createdBy}, who made it, left the org: its URL is theirs. An admin can enable it again after checking where it sends the org's events.`,
   maker_not_admin: (row) => `Paused because ${row.createdBy}, who made it, is no longer an admin of the org: its URL is theirs. An admin can enable it again after checking where it sends the org's events.`,
-  failing: () => `Paused because its deliveries kept failing. Check the receiver, then enable it again (or send a test).`,
+  failing: (row) =>
+    `Paused because ${row.failedInARow} events in a row could not be delivered, each tried ${MAX_ATTEMPTS} times over a day. Check the receiver (send a test), then enable it again; nothing was sent while it was paused.`,
 };
 
-function view(row: WebhookRow, last?: WebhookDeliveryRow): Webhook {
+function view(row: WebhookRow, last: WebhookDeliveryRow | undefined, now: number): Webhook {
   return {
     id: row.id,
     ...ownerFields(row.owner),
@@ -436,6 +470,7 @@ function view(row: WebhookRow, last?: WebhookDeliveryRow): Webhook {
     enabled: row.enabled,
     createdBy: row.createdBy,
     ...(row.paused ? { paused: { reason: row.paused.reason as WebhookPauseReason, at: row.paused.at, message: PAUSE_MESSAGES[row.paused.reason as WebhookPauseReason](row) } } : {}),
+    ...(row.previousSecretUntil && Date.parse(row.previousSecretUntil) > now ? { previousSecretExpiresAt: row.previousSecretUntil } : {}),
     createdAt: row.createdAt,
     ...(last ? { lastDelivery: { at: last.lastAt ?? last.createdAt, state: last.state, ...(last.statusCode !== undefined ? { statusCode: last.statusCode } : {}) } } : {}),
   };

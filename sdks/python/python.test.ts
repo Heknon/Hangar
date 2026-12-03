@@ -25,7 +25,7 @@ describe.skipIf(!python)("the Python SDK", () => {
     });
     const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     expect(code, err).toBe(0);
-    expect(err).toContain("Ran 14 tests");
+    expect(err).toContain("Ran 15 tests");
     expect(err).not.toContain("skipped");
   }, 60_000);
 });

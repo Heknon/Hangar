@@ -100,18 +100,18 @@ async function start(argv: string[], secret: string, port: number): Promise<{ ou
   return { output: () => out, child };
 }
 
-/** Waits for the receiver to print `line` (its output comes through a pipe, a moment after its answer). */
-async function printed(running: { output: () => string }, line: string): Promise<void> {
+/** Waits for the receiver to print `line` (its output comes through a pipe, a moment after its answer), `times` times. */
+async function printed(running: { output: () => string }, line: string, times = 1): Promise<void> {
   const deadline = Date.now() + 10_000;
-  while (!running.output().includes(line)) {
-    if (Date.now() > deadline) expect(running.output()).toContain(line);
+  while (running.output().split(line).length - 1 < times) {
+    if (Date.now() > deadline) expect(running.output().split(line).length - 1, running.output()).toBeGreaterThanOrEqual(times);
     await Bun.sleep(20);
   }
 }
 
 describe("the webhook verification examples", () => {
   for (const receiver of RECEIVERS) {
-    it.skipIf(!receiver.argv)(`${receiver.name}: accepts the broker's deliveries, and refuses a wrong secret, a replay and a malformed signature`, async () => {
+    it.skipIf(!receiver.argv)(`${receiver.name}: accepts the broker's deliveries (through a rotation), and refuses a wrong secret, a replay and a malformed signature`, async () => {
       const alice = broker.as(TOKENS.alice);
       const port = await freePort();
       const url = `http://127.0.0.1:${port}/hangar`;
@@ -132,13 +132,24 @@ describe("the webhook verification examples", () => {
   });
 });
 
-/** What each receiver is put through: a delivery, one after the secret rotated, a replay, a malformed signature. */
+/**
+ * What each receiver is put through: a delivery; one after the secret rotated (the old one still signs, beside the
+ * new); one after a second rotation (the receiver's secret no longer signs); a replay; a malformed signature; and a
+ * header with two v1= of which only the second is the receiver's.
+ */
 async function exercise(alice: ReturnType<typeof broker.as>, hook: WebhookCreated, url: string, running: { output: () => string }): Promise<void> {
   const accepted = await alice<WebhookDelivery>("POST", `/v1/webhooks/${hook.id}:test`);
   expect(accepted.body, running.output()).toMatchObject({ state: "delivered", statusCode: 204 });
   await printed(running, "event webhook.test evt-");
 
-  // The secret rotated, the receiver still holding the old one: refused, and the broker logs why.
+  // Rotated, the receiver still holding the old secret: still accepted, as the old one signs too for a day.
+  const rotated = await alice<WebhookCreated>("POST", `/v1/webhooks/${hook.id}:rotate`);
+  expect(rotated.body.previousSecretExpiresAt).toBeString();
+  const overlapping = await alice<WebhookDelivery>("POST", `/v1/webhooks/${hook.id}:test`);
+  expect(overlapping.body, running.output()).toMatchObject({ state: "delivered", statusCode: 204 });
+  await printed(running, "event webhook.test evt-", 2);
+
+  // Rotated again: the receiver's secret is two rotations old and signs nothing. Refused, and the broker logs why.
   await alice("POST", `/v1/webhooks/${hook.id}:rotate`);
   const refused = await alice<WebhookDelivery>("POST", `/v1/webhooks/${hook.id}:test`);
   expect(refused.body).toMatchObject({ statusCode: 401, error: "status" });
@@ -154,7 +165,8 @@ async function exercise(alice: ReturnType<typeof broker.as>, hook: WebhookCreate
   expect(malformed.status).toBe(401);
   await printed(running, "refused: malformed signature");
   // The same body signed now, with the secret the receiver holds, is accepted: only its age was wrong.
-  const fresh = await fetch(url, { method: "POST", headers: { "x-hangar-signature": webhookSignature(hook.secret, Math.floor(Date.now() / 1000), body) }, body });
+  // Signed now with a secret the receiver does not hold and the one it does, as during a rotation: accepted.
+  const fresh = await fetch(url, { method: "POST", headers: { "x-hangar-signature": webhookSignature([rotated.body.secret, hook.secret], Math.floor(Date.now() / 1000), body) }, body });
   expect(fresh.status).toBe(204);
   await printed(running, "event env.ready evt-replayed");
 }

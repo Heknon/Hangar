@@ -485,6 +485,8 @@ export class Broker {
       timeoutMs: config.webhooks.timeoutSeconds * 1000,
       maxPerOwner: config.webhooks.maxPerOwner,
       testsPerMinute: config.webhooks.testsPerMinute,
+      rotationOverlapMs: config.webhooks.rotationOverlapHours * 3_600_000,
+      disableAfterFailedEvents: config.webhooks.disableAfterFailedEvents,
       onAttempt: (result, reason) => this.metrics.webhookDeliveries.add(1, { result, reason }),
     });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });

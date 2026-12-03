@@ -826,7 +826,11 @@ never from the broker's keys.
   `env.ready`, `env.paused` (with the level), `env.resumed`, `env.archived`, `env.failed`, `env.deleted`,
   `env.snapshot`, `env.forked`, `env.moved`, `network.path_changed`, `zone.requested`, `zone.approved`,
   `zone.released`, `budget.warning`, `budget.exceeded`, `storage.warning`. Payloads never contain
-  secrets. `examples/webhooks` has receivers in TypeScript, Python and Go that check the signature.
+  secrets. `examples/webhooks` has receivers in TypeScript, Python and Go that check the signature and
+  say to drop a repeated event id. After a rotation the old secret signs too (a second `v1=`) for
+  `webhooks.rotationOverlapHours` (24 h). A webhook whose last 3 events (`webhooks.disableAfterFailedEvents`)
+  failed every attempt is paused, saying why on the console's Webhooks page; so is an org's whose maker
+  left the org or is no longer an admin. At most 25 per owner (`webhooks.maxPerOwner`), one per URL.
 - **Managed from** `hangar webhook` (section 2), the console's Webhooks page, the SDKs and
   `hangar_webhook` (section 18).
 

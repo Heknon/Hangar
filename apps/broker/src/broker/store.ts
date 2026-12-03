@@ -322,6 +322,10 @@ export interface WebhookRow {
   createdAt: string;
   /** Why Hangar paused it, and when (cleared when someone enables or pauses it themselves). */
   paused?: { reason: string; at: string } | undefined;
+  /** Until when the secret a rotation replaced still signs deliveries, beside the new one. */
+  previousSecretUntil?: string | undefined;
+  /** Events in a row whose delivery failed every attempt (0 after one is delivered, or when it is enabled again). */
+  failedInARow: number;
 }
 
 const webhookFrom = (r: Record<string, unknown>): WebhookRow => ({
@@ -334,6 +338,8 @@ const webhookFrom = (r: Record<string, unknown>): WebhookRow => ({
   createdBy: String(r.created_by),
   createdAt: iso(r.created_at),
   ...(r.paused_reason ? { paused: { reason: String(r.paused_reason), at: iso(r.paused_at) } } : {}),
+  ...(r.previous_until ? { previousSecretUntil: iso(r.previous_until) } : {}),
+  failedInARow: Number(r.failed_in_a_row ?? 0),
 });
 
 export interface WebhookDeliveryRow {
@@ -998,7 +1004,7 @@ export class Store {
   // Webhooks
 
   /** A webhook, its secret encrypted with the broker's key: delivering needs it back, so it is not hashed. */
-  async insertWebhook(row: Omit<WebhookRow, "createdAt" | "paused">, secret: string): Promise<WebhookRow> {
+  async insertWebhook(row: Omit<WebhookRow, "createdAt" | "paused" | "previousSecretUntil" | "failedInARow">, secret: string): Promise<WebhookRow> {
     const raw = await this.#one("insert into webhooks (id, owner, url, events, description, enabled, secret, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8) returning *", [
       row.id,
       row.owner,
@@ -1030,7 +1036,8 @@ export class Store {
     const raw = await this.#one(
       `update webhooks set url = coalesce($2, url), events = coalesce($3::jsonb, events), description = case when $4::boolean then $5 else description end,
          enabled = coalesce($6, enabled),
-         paused_reason = case when $6::boolean is null then paused_reason end, paused_at = case when $6::boolean is null then paused_at end
+         paused_reason = case when $6::boolean is null then paused_reason end, paused_at = case when $6::boolean is null then paused_at end,
+         failed_in_a_row = case when $6::boolean is null then failed_in_a_row else 0 end
        where id = $1 returning *`,
       [id, change.url ?? null, change.events ? jsonb(change.events) : null, "description" in change, change.description ?? null, change.enabled ?? null],
     );
@@ -1043,6 +1050,17 @@ export class Store {
     return rows.map((r) => String(r.id));
   }
 
+  /** Pauses webhook `id` if it is enabled, saying why; whether it did. */
+  async pauseWebhook(id: string, reason: string, at: string): Promise<boolean> {
+    return (await this.db.query("update webhooks set enabled = false, paused_reason = $2, paused_at = $3 where id = $1 and enabled returning id", [id, reason, at])).rows.length > 0;
+  }
+
+  /** Counts an event's delivery to webhook `id` as failed (every attempt) or delivered; the failures in a row now. */
+  async countWebhookOutcome(id: string, failed: boolean): Promise<number> {
+    const raw = await this.#one("update webhooks set failed_in_a_row = case when $2 then failed_in_a_row + 1 else 0 end where id = $1 returning failed_in_a_row", [id, failed]);
+    return Number(raw?.failed_in_a_row ?? 0);
+  }
+
   async deleteWebhook(id: string): Promise<boolean> {
     return (await this.db.query("delete from webhooks where id = $1 returning id", [id])).rows.length > 0;
   }
@@ -1052,8 +1070,19 @@ export class Store {
     return raw && this.#box.decrypt(String(raw.secret));
   }
 
-  async setWebhookSecret(id: string, secret: string): Promise<void> {
-    await this.db.query("update webhooks set secret = $2 where id = $1", [id, this.#box.encrypt(secret)]);
+  /** The secrets that sign webhook `id`'s deliveries at `at`: its own, then the one it replaced while that still signs. */
+  async webhookSecrets(id: string, at: string): Promise<string[] | undefined> {
+    const raw = await this.#one("select secret, previous_secret, previous_until > $2::timestamptz as previous_signs from webhooks where id = $1", [id, at]);
+    if (!raw) return undefined;
+    return [this.#box.decrypt(String(raw.secret)), ...(raw.previous_secret && raw.previous_signs ? [this.#box.decrypt(String(raw.previous_secret))] : [])];
+  }
+
+  /** A new secret for webhook `id`; the one it replaces keeps signing beside it until `previousUntil`, if given. */
+  async setWebhookSecret(id: string, secret: string, previousUntil?: string): Promise<WebhookRow | undefined> {
+    const raw = previousUntil
+      ? await this.#one("update webhooks set previous_secret = secret, previous_until = $3, secret = $2 where id = $1 returning *", [id, this.#box.encrypt(secret), previousUntil])
+      : await this.#one("update webhooks set previous_secret = null, previous_until = null, secret = $2 where id = $1 returning *", [id, this.#box.encrypt(secret)]);
+    return raw && webhookFrom(raw);
   }
 
   async insertDeliveries(rows: readonly Pick<WebhookDeliveryRow, "id" | "webhookId" | "eventId" | "type" | "payload">[], at: string): Promise<void> {

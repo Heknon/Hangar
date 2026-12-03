@@ -499,8 +499,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table snapshots add column checked_at timestamptz`,
     `create index snapshots_failed_recheck on snapshots (created_at) where failed is not null and handle is not null`,
   ],
-  // 37 (phase 5): webhooks, per user or org, with their signing secret encrypted; and each event sent to each, with
-  // its retries and outcome (the delivery log its managers read).
+  // 37 (phase 5): webhooks, per user or org, with their signing secret encrypted (and the one it replaced, which
+  // signs too until previous_until), how many events in a row failed; and each event sent to each, with its
+  // retries and outcome (the delivery log its managers read).
   [
     `create table webhooks (
       id text primary key,
@@ -513,7 +514,10 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       created_by text not null,
       created_at timestamptz not null default now(),
       paused_reason text,
-      paused_at timestamptz
+      paused_at timestamptz,
+      previous_secret text,
+      previous_until timestamptz,
+      failed_in_a_row integer not null default 0
     )`,
     `create index webhooks_owner on webhooks (owner)`,
     `create unique index webhooks_owner_url on webhooks (owner, url)`,

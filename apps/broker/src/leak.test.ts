@@ -16,6 +16,7 @@ import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
 import type { Db, Queryable } from "./broker/db.ts";
 import { loadEncryptionKey, secretBox } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
+import { MAX_ATTEMPTS } from "./broker/webhooks.ts";
 import { startFakeIdp, type FakeIdp } from "./fake-idp.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
@@ -324,8 +325,8 @@ function start(db: Db) {
       telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
       // The gateway the person runs listens on loopback, which broker.yaml must allow by name.
       gateways: { allowPrivate: ["127.0.0.1/32"] },
-      // The person's webhook receiver listens on loopback too.
-      webhooks: { allowPrivate: ["127.0.0.1/32"] },
+      // The person's webhook receiver listens on loopback too; one event failing every attempt pauses a webhook.
+      webhooks: { allowPrivate: ["127.0.0.1/32"], disableAfterFailedEvents: 1 },
       userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] } } },
       snapshots: { store: { kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "snapshots" } },
       providers: {
@@ -630,7 +631,20 @@ async function phaseFive(): Promise<void> {
   await call("webhook-redeliver-again", "POST", `/v1/webhooks/${id}/deliveries/${waiting?.id ?? "none"}:redeliver`);
   remember("webhookSecretRotated", (await call("webhook-rotate", "POST", `/v1/webhooks/${id}:rotate`)).secret);
   await call("webhook-update", "PATCH", `/v1/webhooks/${id}`, { url: `${base}/${NAMES.webhookPath}/moved?team=${NAMES.webhookQuery}`, description: email });
+  // Signed with the new secret and the rotated one, both secrets of the request.
   await call("webhook-test-moved", "POST", `/v1/webhooks/${id}:test`);
+  // An event its receiver fails every attempt at, a day and more of retries: Hangar pauses it, saying why.
+  answer = 500;
+  await broker.broker.webhooks.emit(String(hook.owner), "env.ready", { environment: { name: NAMES.webhookEnv } });
+  for (let i = 0; i <= MAX_ATTEMPTS; i++) {
+    skew += 7 * 3600_000;
+    await tick();
+  }
+  skew = 0;
+  const paused = await call("webhook-get-paused", "GET", `/v1/webhooks/${id}`);
+  if ((paused.paused as { reason?: string } | undefined)?.reason !== "failing") throw new Error(`the failing webhook was not paused: ${JSON.stringify(paused)}`);
+  answer = 200;
+  await call("webhook-enable", "PATCH", `/v1/webhooks/${id}`, { enabled: true });
   await call("webhook-delete", "DELETE", `/v1/webhooks/${id}`);
   await call("webhook-delete-refused", "DELETE", `/v1/webhooks/${String(refused.id)}`);
   await call("webhook-gone", "GET", `/v1/webhooks/${id}`);
@@ -656,6 +670,8 @@ const PHASE5_STATUS: Record<string, number> = {
   "webhook-rotate": 200,
   "webhook-update": 200,
   "webhook-test-moved": 200,
+  "webhook-get-paused": 200,
+  "webhook-enable": 200,
   "webhook-delete": 200,
   "webhook-delete-refused": 200,
   "webhook-gone": 404,

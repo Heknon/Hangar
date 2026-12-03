@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, mock } from "bun:test";
 import { WEBHOOK_EVENTS, type Webhook, type WebhookDelivery } from "@hangar/protocol";
 import { createClient } from "../lib/api.ts";
-import { DeliveryList, EVENT_GROUPS, WebhookTable, deliveryOutcome } from "./Webhooks.tsx";
+import { DeliveryList, EVENT_GROUPS, PausedNotice, WebhookTable, deliveryOutcome } from "./Webhooks.tsx";
 
 const NOW = Date.parse("2026-11-01T10:00:00Z");
 const noop = () => {};
@@ -49,6 +49,22 @@ describe("webhooks page", () => {
     // A webhook someone paused themselves, or a personal one, says neither.
     expect(row(renderToStaticMarkup(<WebhookTable hooks={hooks} now={NOW} {...actions} />), "wh-ops")).not.toContain("webhook-paused");
     expect(row(html, "wh-ci")).not.toContain("by ");
+  });
+
+  it("says on the page, with no email, when Hangar paused webhooks whose deliveries kept failing", () => {
+    const failing: Webhook = { ...hooks[0]!, id: "wh-gone", enabled: false, paused: { reason: "failing", at: "2026-11-01T08:00:00Z", message: "Paused because 3 events in a row could not be delivered." } };
+    expect(renderToStaticMarkup(<PausedNotice hooks={hooks} />)).toBe("");
+    const notice = renderToStaticMarkup(<PausedNotice hooks={[failing, hooks[1]!]} />);
+    expect(notice).toContain("Hangar paused a webhook");
+    expect(notice).toContain("Its deliveries kept failing.");
+    expect(notice).toContain("callout-warn");
+    expect(row(renderToStaticMarkup(<WebhookTable hooks={[failing]} now={NOW} {...actions} />), "wh-gone")).toContain("3 events in a row could not be delivered");
+  });
+
+  it("says until when the old secret signs too after a rotation", () => {
+    const rotated: Webhook = { ...hooks[0]!, previousSecretExpiresAt: "2026-11-02T10:00:00Z" };
+    expect(row(renderToStaticMarkup(<WebhookTable hooks={[rotated]} now={NOW} {...actions} />), "wh-ci")).toContain("The old secret signs too until");
+    expect(row(renderToStaticMarkup(<WebhookTable hooks={hooks} now={NOW} {...actions} />), "wh-ci")).not.toContain("old secret");
   });
 
   it("says what each delivery came to and offers to send the ones that did not arrive again", () => {

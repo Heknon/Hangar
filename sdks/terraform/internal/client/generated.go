@@ -611,32 +611,34 @@ type TokenLimits struct {
 type TokenScope = string
 
 type Webhook struct {
-	CreatedAt    string               `json:"createdAt"`
-	CreatedBy    *string              `json:"createdBy,omitempty"`
-	Description  *string              `json:"description,omitempty"`
-	Enabled      bool                 `json:"enabled"`
-	Events       []WebhookEventType   `json:"events"`
-	ID           string               `json:"id"`
-	LastDelivery *WebhookLastDelivery `json:"lastDelivery,omitempty"`
-	Org          *string              `json:"org,omitempty"`
-	Owner        string               `json:"owner"`
-	Paused       *WebhookPaused       `json:"paused,omitempty"`
-	URL          string               `json:"url"`
+	CreatedAt               string               `json:"createdAt"`
+	CreatedBy               *string              `json:"createdBy,omitempty"`
+	Description             *string              `json:"description,omitempty"`
+	Enabled                 bool                 `json:"enabled"`
+	Events                  []WebhookEventType   `json:"events"`
+	ID                      string               `json:"id"`
+	LastDelivery            *WebhookLastDelivery `json:"lastDelivery,omitempty"`
+	Org                     *string              `json:"org,omitempty"`
+	Owner                   string               `json:"owner"`
+	Paused                  *WebhookPaused       `json:"paused,omitempty"`
+	PreviousSecretExpiresAt *string              `json:"previousSecretExpiresAt,omitempty"`
+	URL                     string               `json:"url"`
 }
 
 type WebhookCreated struct {
-	CreatedAt    string                      `json:"createdAt"`
-	CreatedBy    *string                     `json:"createdBy,omitempty"`
-	Description  *string                     `json:"description,omitempty"`
-	Enabled      bool                        `json:"enabled"`
-	Events       []WebhookEventType          `json:"events"`
-	ID           string                      `json:"id"`
-	LastDelivery *WebhookCreatedLastDelivery `json:"lastDelivery,omitempty"`
-	Org          *string                     `json:"org,omitempty"`
-	Owner        string                      `json:"owner"`
-	Paused       *WebhookCreatedPaused       `json:"paused,omitempty"`
-	Secret       string                      `json:"secret"`
-	URL          string                      `json:"url"`
+	CreatedAt               string                      `json:"createdAt"`
+	CreatedBy               *string                     `json:"createdBy,omitempty"`
+	Description             *string                     `json:"description,omitempty"`
+	Enabled                 bool                        `json:"enabled"`
+	Events                  []WebhookEventType          `json:"events"`
+	ID                      string                      `json:"id"`
+	LastDelivery            *WebhookCreatedLastDelivery `json:"lastDelivery,omitempty"`
+	Org                     *string                     `json:"org,omitempty"`
+	Owner                   string                      `json:"owner"`
+	Paused                  *WebhookCreatedPaused       `json:"paused,omitempty"`
+	PreviousSecretExpiresAt *string                     `json:"previousSecretExpiresAt,omitempty"`
+	Secret                  string                      `json:"secret"`
+	URL                     string                      `json:"url"`
 }
 
 type WebhookCreatedLastDelivery struct {
