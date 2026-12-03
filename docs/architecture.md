@@ -1591,12 +1591,20 @@ parameters (escaped) and maps a refusal to `*client.Error` with the broker's cod
 itself back on refresh, and a 404 removes it from the state, so a change or deletion made elsewhere
 shows in the plan. What cannot change in place (a token, a gateway, an org's slug, a template's name)
 is replaced. Secrets the broker shows once are kept in the state from create and are null after an
-import; credentials given to `hangar_provider` are never read back.
+import. Everything else is read back, so importing a resource into the configuration that made it plans
+nothing: a token's `expires_in_days` comes from its expiry, a gateway's `org` from its owner. Optional
+strings refuse `""` (leave them out), since the API keeps no empty values and `""` would read back as null.
+`hangar_provider`'s credential is never read back. On Terraform 1.11 and later give it write-only
+(`token_wo`, `kubeconfig_wo`, `client_certificate_wo` with `client_key_wo`): it is sent on create and again
+when `credentials_wo_version` changes, never stored, and an import plans nothing. The sensitive form
+(`token`, `kubeconfig`, `client_certificate`) works on any Terraform; it is kept in the state, and an
+imported provider plans one update that sends it.
 
 The acceptance tests (`internal/provider/provider_test.go`, terraform-plugin-testing) take each resource
-through create, import (with the state compared), a change made through the API that the next plan must
-show, an apply that puts it right, a deletion made through the API that the next plan must make again,
-and an update in place where there is one. `sdks/terraform/acceptance.test.ts` starts the broker they run
+through create, import (with the state compared), an import into the same configuration with an import
+block (the plan must be the import alone), a change made through the API that the next plan must show, an
+apply that puts it right, a deletion made through the API that the next plan must make again, and an
+update in place where there is one. `sdks/terraform/acceptance.test.ts` starts the broker they run
 against (memory provider, a fake Kubernetes API for `hangar_provider` and its probe, a local webhook
 receiver) when `HANGAR_TF_ACC=1` and a Terraform binary are given.
 

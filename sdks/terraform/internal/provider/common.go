@@ -6,9 +6,11 @@ import (
 	"strings"
 
 	"github.com/hangar/terraform-provider-hangar/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -51,6 +53,10 @@ func stringOrNull(value *string) types.String {
 	}
 	return types.StringValue(*value)
 }
+
+// notEmpty is on every optional string: leave it out rather than set it to "". The API keeps no empty values, so
+// "" would read back as null and Terraform would report the provider changed what was planned.
+var notEmpty = []validator.String{stringvalidator.LengthAtLeast(1)}
 
 // optional is a Terraform string as an optional API field: nil when null, unknown or empty.
 func optional(value types.String) *string {

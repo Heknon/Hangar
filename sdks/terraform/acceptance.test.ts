@@ -45,6 +45,7 @@ function goEnv(): Record<string, string> {
     GOCACHE: process.env.GOCACHE ?? join(scratch, "cache"),
     GOMODCACHE: process.env.GOMODCACHE ?? join(scratch, "mod"),
     GOPATH: process.env.GOPATH ?? join(scratch, "path"),
+    GOTMPDIR: process.env.GOTMPDIR ?? scratch,
     GOTOOLCHAIN: "local",
     GOFLAGS: "-modcacherw",
   };
@@ -120,7 +121,7 @@ describe("the hangar/hangar Terraform provider", () => {
       expect(code, out.slice(-6000)).toBe(0);
       if (only) return;
       // Every acceptance test ran: none skipped for want of a variable.
-      for (const test of ["Template", "Provider", "Token", "Share", "OrgAndMember", "Webhook", "Gateway", "TemplateDataSource"]) expect(out).toContain(`--- PASS: TestAcc${test} `);
+      for (const test of ["Template", "Provider", "ProviderSensitiveToken", "Token", "Share", "OrgAndMember", "Webhook", "Gateway", "GatewayOrg", "EmptyStrings", "TemplateDataSource"]) expect(out).toContain(`--- PASS: TestAcc${test} `);
       expect(out).not.toContain("--- SKIP");
     },
     1_200_000,

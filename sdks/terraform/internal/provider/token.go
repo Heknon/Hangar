@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"math"
+	"time"
 
 	"github.com/hangar/terraform-provider-hangar/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
@@ -45,14 +47,24 @@ func (r *tokenResource) Metadata(_ context.Context, req resource.MetadataRequest
 func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	limit := func(description string) schema.StringAttribute {
-		return schema.StringAttribute{Optional: true, Description: description, PlanModifiers: replace}
+		return schema.StringAttribute{Optional: true, Description: description, PlanModifiers: replace, Validators: notEmpty}
 	}
 	resp.Schema = schema.Schema{
 		Description: "An API token of yours. Any change makes a new token. Import it by id; the token itself is shown only when it is made, so an imported one has none.",
 		Attributes: map[string]schema.Attribute{
-			"id":              schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-			"name":            schema.StringAttribute{Required: true, Description: "Where it is used, so you know what to revoke.", PlanModifiers: replace},
-			"expires_in_days": schema.Int64Attribute{Optional: true, Description: "Days it lives; the broker's policy sets the most.", PlanModifiers: []planmodifier.Int64{int64planmodifier.RequiresReplace()}},
+			"id":   schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"name": schema.StringAttribute{Required: true, Description: "Where it is used, so you know what to revoke.", PlanModifiers: replace},
+			"expires_in_days": schema.Int64Attribute{
+				Optional: true, Computed: true,
+				Description: "Days it lives; the broker's policy sets the most (and a default, when unset). Read back from the token, so an imported one has it too.",
+				PlanModifiers: []planmodifier.Int64{
+					int64planmodifier.UseStateForUnknown(),
+					// A different lifetime is a new token; a token whose lifetime was not known yet (null) is not replaced for it.
+					int64planmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.Int64Request, resp *int64planmodifier.RequiresReplaceIfFuncResponse) {
+						resp.RequiresReplace = !req.StateValue.IsNull() && !req.PlanValue.IsUnknown()
+					}, "A different lifetime makes a new token.", "A different lifetime makes a new token."),
+				},
+			},
 			"scopes": schema.SetAttribute{
 				ElementType: types.StringType, Optional: true, Computed: true,
 				Description:   "What it may do; everything you can (admin) when unset.",
@@ -72,7 +84,7 @@ func (r *tokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 	var plan tokenModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	request := client.CreateApiTokenRequest{Name: plan.Name.ValueString(), Scopes: stringsOf(ctx, plan.Scopes, &resp.Diagnostics)}
-	if !plan.ExpiresInDays.IsNull() {
+	if !plan.ExpiresInDays.IsNull() && !plan.ExpiresInDays.IsUnknown() {
 		days := plan.ExpiresInDays.ValueInt64()
 		request.ExpiresInDays = &days
 	}
@@ -88,7 +100,7 @@ func (r *tokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 	plan.Token = types.StringValue(made.Token)
-	plan.readView(ctx, client.ApiToken{ID: made.ID, Name: made.Name, Scopes: made.Scopes, Limits: made.Limits, ExpiresAt: made.ExpiresAt}, &resp.Diagnostics)
+	plan.readView(ctx, client.ApiToken{ID: made.ID, Name: made.Name, Scopes: made.Scopes, Limits: made.Limits, ExpiresAt: made.ExpiresAt, CreatedAt: made.CreatedAt}, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
@@ -97,6 +109,14 @@ func (m *tokenModel) readView(ctx context.Context, view client.ApiToken, diags *
 	m.Name = types.StringValue(view.Name)
 	m.Scopes = setOf(ctx, view.Scopes, diags)
 	m.ExpiresAt = stringOrNull(view.ExpiresAt)
+	m.ExpiresInDays = types.Int64Null()
+	if view.ExpiresAt != nil {
+		created, errCreated := time.Parse(time.RFC3339, view.CreatedAt)
+		expires, errExpires := time.Parse(time.RFC3339, *view.ExpiresAt)
+		if errCreated == nil && errExpires == nil {
+			m.ExpiresInDays = types.Int64Value(int64(math.Round(expires.Sub(created).Hours() / 24)))
+		}
+	}
 	m.LimitTemplate, m.LimitNamePrefix, m.LimitProvider = types.StringNull(), types.StringNull(), types.StringNull()
 	if view.Limits != nil {
 		m.LimitTemplate = stringOrNull(view.Limits.Template)

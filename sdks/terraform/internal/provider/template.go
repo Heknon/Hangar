@@ -41,7 +41,7 @@ func (r *templateResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"id":          schema.StringAttribute{Computed: true, Description: "The template's name.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 			"name":        schema.StringAttribute{Required: true, Description: "Its name; changing it makes a new template.", PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
 			"source":      schema.StringAttribute{Required: true, Description: "The template's YAML."},
-			"description": schema.StringAttribute{Optional: true},
+			"description": schema.StringAttribute{Optional: true, Validators: notEmpty},
 			"tags":        schema.SetAttribute{ElementType: types.StringType, Optional: true, Computed: true, Description: "Tags people find it by in the catalog."},
 			"visibility": schema.StringAttribute{
 				Optional: true, Computed: true, Default: stringdefault.StaticString("private"),

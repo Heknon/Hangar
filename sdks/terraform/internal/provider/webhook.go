@@ -47,8 +47,8 @@ func (r *webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				ElementType: types.StringType, Required: true, Description: "The event types it gets, like env.ready.",
 				Validators: []validator.Set{setvalidator.SizeAtLeast(1)},
 			},
-			"description": schema.StringAttribute{Optional: true, Description: "Where it goes, what reads it."},
-			"org":         schema.StringAttribute{Optional: true, Description: "Make it the org's (it gets the org's events; its admins manage it); changing it makes a new webhook.", PlanModifiers: replaceString},
+			"description": schema.StringAttribute{Optional: true, Description: "Where it goes, what reads it.", Validators: notEmpty},
+			"org":         schema.StringAttribute{Optional: true, Description: "Make it the org's (it gets the org's events; its admins manage it); changing it makes a new webhook.", PlanModifiers: replaceString, Validators: notEmpty},
 			"enabled":     schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(true), Description: "A paused webhook gets no deliveries."},
 			"owner":       schema.StringAttribute{Computed: true, PlanModifiers: keepString},
 			"secret":      schema.StringAttribute{Computed: true, Sensitive: true, Description: "The signing secret receivers check X-Hangar-Signature with. Null after an import.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
@@ -169,8 +169,8 @@ func (r *gatewayResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 		Attributes: map[string]schema.Attribute{
 			"id":          schema.StringAttribute{Computed: true, PlanModifiers: keepString},
 			"url":         schema.StringAttribute{Required: true, Description: "Where the broker reaches the gateway.", PlanModifiers: replaceString},
-			"host_suffix": schema.StringAttribute{Optional: true, Description: "The wildcard domain previews get names under.", PlanModifiers: replaceString},
-			"org":         schema.StringAttribute{Optional: true, Description: "Register it for this org.", PlanModifiers: replaceString},
+			"host_suffix": schema.StringAttribute{Optional: true, Description: "The wildcard domain previews get names under.", PlanModifiers: replaceString, Validators: notEmpty},
+			"org":         schema.StringAttribute{Optional: true, Description: "Register it for this org.", PlanModifiers: replaceString, Validators: notEmpty},
 			"owner":       schema.StringAttribute{Computed: true, PlanModifiers: keepString},
 			"token":       schema.StringAttribute{Computed: true, Sensitive: true, Description: "HANGAR_GATEWAY_TOKEN for the gateway. Null after an import.", PlanModifiers: keepString},
 			"command":     schema.StringAttribute{Computed: true, Description: "How to start the gateway.", PlanModifiers: keepString},
@@ -219,7 +219,17 @@ func (r *gatewayResource) Read(ctx context.Context, req resource.ReadRequest, re
 	for _, gateway := range list.Items {
 		if gateway.ID == state.ID.ValueString() {
 			state.read(gateway)
-			for _, unknown := range []*types.String{&state.Token, &state.Command, &state.Org} {
+			// The owner is an org's slug or the user's id (one namespace): an org's when it is not the caller.
+			var me client.Me
+			if err := r.client.Do(ctx, client.OpMe, nil, nil, &me); err != nil {
+				failed(&resp.Diagnostics, "read who you are", err)
+				return
+			}
+			state.Org = types.StringNull()
+			if gateway.Owner != me.ID {
+				state.Org = types.StringValue(gateway.Owner)
+			}
+			for _, unknown := range []*types.String{&state.Token, &state.Command} {
 				if unknown.IsUnknown() {
 					*unknown = types.StringNull()
 				}
@@ -247,7 +257,7 @@ func (r *gatewayResource) Delete(ctx context.Context, req resource.DeleteRequest
 
 func (r *gatewayResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
-	for _, attribute := range []string{"token", "command", "org"} {
+	for _, attribute := range []string{"token", "command"} {
 		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attribute), types.StringNull())...)
 	}
 }

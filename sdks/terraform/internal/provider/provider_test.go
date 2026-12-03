@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 )
 
 // The acceptance tests run against a real broker (sdks/terraform/acceptance.test.ts starts one, with the
@@ -59,9 +60,10 @@ func api(t *testing.T, op string, params []string, body any) {
 // suffix keeps names apart between runs against the same broker.
 var suffix = fmt.Sprintf("%x", time.Now().UnixNano()%0xfffff)
 
-// lifecycle is the steps every resource goes through: create (config), import, drift then put right (drift
-// changes something through the API), and deleted behind Terraform's back (remove, when it can be made
-// again), each plan checked.
+// lifecycle is the steps every resource goes through: create (config), import (the state it reads matches),
+// import into the same config with an import block (the plan must be the import alone, no change), drift then
+// put right (drift changes something through the API), and deleted behind Terraform's back (remove, when it can
+// be made again), each plan checked.
 func lifecycle(_ *testing.T, name, config string, check resource.TestCheckFunc, ignore []string, drift, remove func(id string)) []resource.TestStep {
 	var id string
 	// Each apply notes the id, which a resource made again has new.
@@ -69,6 +71,7 @@ func lifecycle(_ *testing.T, name, config string, check resource.TestCheckFunc, 
 	steps := []resource.TestStep{
 		{Config: config, Check: applied},
 		{ResourceName: name, ImportState: true, ImportStateVerify: true, ImportStateVerifyIgnore: ignore},
+		importThenPlan(name, config, false),
 		{PreConfig: func() { drift(id) }, Config: config, PlanOnly: true, ExpectNonEmptyPlan: true},
 		{Config: config, Check: applied},
 	}
@@ -79,6 +82,12 @@ func lifecycle(_ *testing.T, name, config string, check resource.TestCheckFunc, 
 		resource.TestStep{PreConfig: func() { remove(id) }, Config: config, PlanOnly: true, ExpectNonEmptyPlan: true},
 		resource.TestStep{Config: config, Check: applied},
 	)
+}
+
+// importThenPlan imports `name` into `config` as someone adopting it would (an import block, in a copy of the
+// state without it) and checks the plan: the import alone (no update, no replacement), unless `changes`.
+func importThenPlan(name, config string, changes bool) resource.TestStep {
+	return resource.TestStep{Config: config, ResourceName: name, ImportState: true, ImportStateKind: resource.ImportBlockWithID, ExpectNonEmptyPlan: changes}
 }
 
 const header = `provider "hangar" {}
@@ -124,19 +133,22 @@ resource "hangar_template" "t" {
 func TestAccProvider(t *testing.T) {
 	env := need(t, "HANGAR_TEST_KUBE_SERVER", "HANGAR_TEST_KUBE_TOKEN")
 	name := "tf-" + suffix
-	config := func(description string) string {
+	// The token write-only: never in the state, so an import into this config plans nothing.
+	configAt := func(description, version string) string {
 		return header + fmt.Sprintf(`
 resource "hangar_provider" "p" {
   name                     = %q
   kind                     = "kubernetes"
   api_server               = %q
   namespace                = "team-a"
-  token                    = %q
+  token_wo                 = %q
   insecure_skip_tls_verify = true
   description              = %q
+  %s
 }
-`, name, env["HANGAR_TEST_KUBE_SERVER"], env["HANGAR_TEST_KUBE_TOKEN"], description)
+`, name, env["HANGAR_TEST_KUBE_SERVER"], env["HANGAR_TEST_KUBE_TOKEN"], description, version)
 	}
+	config := func(description string) string { return configAt(description, "") }
 	check := resource.ComposeAggregateTestCheckFunc(
 		resource.TestCheckResourceAttr("hangar_provider.p", "id", name),
 		resource.TestCheckResourceAttr("hangar_provider.p", "auth_method", "token"),
@@ -148,7 +160,17 @@ resource "hangar_provider" "p" {
 		},
 		func(id string) { api(t, client.OpDeleteProvider, []string{id}, nil) },
 	)
-	steps = append(steps, resource.TestStep{Config: config("the lab's cluster"), Check: resource.TestCheckResourceAttr("hangar_provider.p", "description", "the lab's cluster")})
+	steps = append(steps, resource.TestStep{Config: config("the lab's cluster"), Check: resource.ComposeAggregateTestCheckFunc(
+		resource.TestCheckResourceAttr("hangar_provider.p", "description", "the lab's cluster"),
+		resource.TestCheckNoResourceAttr("hangar_provider.p", "token_wo"),
+		resource.TestCheckNoResourceAttr("hangar_provider.p", "token"),
+	)})
+	// A new version sends the write-only token again: an update in place.
+	steps = append(steps, resource.TestStep{
+		Config:           configAt("the lab's cluster", "credentials_wo_version = 2"),
+		ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("hangar_provider.p", plancheck.ResourceActionUpdate)}},
+		Check:            resource.TestCheckResourceAttr("hangar_provider.p", "credentials_wo_version", "2"),
+	})
 	// What it can do, probed now through the broker.
 	probe := config("the lab's cluster") + `
 data "hangar_provider_probe" "p" {
@@ -168,6 +190,30 @@ data "hangar_provider_probe" "p" {
 	resource.Test(t, resource.TestCase{ProtoV6ProviderFactories: factories, Steps: steps})
 }
 
+// The sensitive token, for Terraform before 1.11: kept in the state, and since Hangar never returns it, an imported
+// provider plans an update that sends it (as the docs say); applied, the next plan is empty.
+func TestAccProviderSensitiveToken(t *testing.T) {
+	env := need(t, "HANGAR_TEST_KUBE_SERVER", "HANGAR_TEST_KUBE_TOKEN")
+	config := header + fmt.Sprintf(`
+resource "hangar_provider" "p" {
+  name                     = "tf-s-%s"
+  kind                     = "kubernetes"
+  api_server               = %q
+  namespace                = "team-a"
+  token                    = %q
+  insecure_skip_tls_verify = true
+}
+`, suffix, env["HANGAR_TEST_KUBE_SERVER"], env["HANGAR_TEST_KUBE_TOKEN"])
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{Config: config, Check: resource.TestCheckResourceAttr("hangar_provider.p", "auth_method", "token")},
+			importThenPlan("hangar_provider.p", config, true),
+			{Config: config, PlanOnly: true},
+		},
+	})
+}
+
 func TestAccToken(t *testing.T) {
 	need(t)
 	config := header + fmt.Sprintf(`
@@ -183,13 +229,18 @@ resource "hangar_token" "ci" {
 		resource.TestCheckResourceAttr("hangar_token.ci", "scopes.#", "2"),
 		resource.TestCheckResourceAttr("hangar_token.ci", "limit_template", "ci"),
 		resource.TestCheckResourceAttrSet("hangar_token.ci", "expires_at"),
+		resource.TestCheckResourceAttr("hangar_token.ci", "expires_in_days", "30"),
 	)
 	// A token cannot be changed, only revoked: drift is a revoked one, which the plan makes again.
 	revoke := func(id string) { api(t, client.OpDeleteToken, []string{id}, nil) }
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: factories,
-		Steps:                    lifecycle(t, "hangar_token.ci", config, check, []string{"token", "expires_in_days"}, revoke, revoke),
+	steps := lifecycle(t, "hangar_token.ci", config, check, []string{"token"}, revoke, revoke)
+	// A different lifetime is a new token.
+	steps = append(steps, resource.TestStep{
+		Config:           strings.Replace(config, "expires_in_days = 30", "expires_in_days = 7", 1),
+		ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("hangar_token.ci", plancheck.ResourceActionReplace)}},
+		Check:            resource.TestCheckResourceAttr("hangar_token.ci", "expires_in_days", "7"),
 	})
+	resource.Test(t, resource.TestCase{ProtoV6ProviderFactories: factories, Steps: steps})
 }
 
 func TestAccShare(t *testing.T) {
@@ -326,6 +377,101 @@ resource "hangar_gateway" "g" {
 		ProtoV6ProviderFactories: factories,
 		Steps:                    lifecycle(t, "hangar_gateway.g", config, check, []string{"token", "command"}, remove, remove),
 	})
+}
+
+// An org's gateway: its org is read back, so an import into the config plans no replacement.
+func TestAccGatewayOrg(t *testing.T) {
+	need(t)
+	slug := "tfg-" + suffix
+	config := header + fmt.Sprintf(`
+resource "hangar_org" "o" {
+  slug = %q
+  name = "Gateways"
+}
+
+resource "hangar_gateway" "g" {
+  url = "http://gw-org-%s.example.test:8081"
+  org = hangar_org.o.slug
+}
+`, slug, suffix)
+	check := resource.ComposeAggregateTestCheckFunc(
+		resource.TestCheckResourceAttr("hangar_gateway.g", "org", slug),
+		resource.TestCheckResourceAttr("hangar_gateway.g", "owner", slug),
+	)
+	remove := func(id string) { api(t, client.OpDeleteGateway, []string{id}, nil) }
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps:                    lifecycle(t, "hangar_gateway.g", config, check, []string{"token", "command"}, remove, remove),
+	})
+}
+
+// An optional string set to "" is refused when planning (leave it out instead), for every resource that has one:
+// the API keeps no empty values, so it would read back as null.
+func TestAccEmptyStrings(t *testing.T) {
+	env := need(t, "HANGAR_TEST_WEBHOOK_URL", "HANGAR_TEST_KUBE_SERVER")
+	cases := map[string]string{
+		"template description": `resource "hangar_template" "x" {
+  name        = "empty"
+  source      = "{}"
+  description = ""
+}`,
+		"token limit_template": `resource "hangar_token" "x" {
+  name           = "empty"
+  limit_template = ""
+}`,
+		"token limit_name": `resource "hangar_token" "x" {
+  name       = "empty"
+  limit_name = ""
+}`,
+		"token limit_provider": `resource "hangar_token" "x" {
+  name           = "empty"
+  limit_provider = ""
+}`,
+		"webhook description": fmt.Sprintf(`resource "hangar_webhook" "x" {
+  url         = %q
+  events      = ["env.ready"]
+  description = ""
+}`, env["HANGAR_TEST_WEBHOOK_URL"]),
+		"webhook org": fmt.Sprintf(`resource "hangar_webhook" "x" {
+  url    = %q
+  events = ["env.ready"]
+  org    = ""
+}`, env["HANGAR_TEST_WEBHOOK_URL"]),
+		"gateway host_suffix": `resource "hangar_gateway" "x" {
+  url         = "http://gw.example.test"
+  host_suffix = ""
+}`,
+		"gateway org": `resource "hangar_gateway" "x" {
+  url = "http://gw.example.test"
+  org = ""
+}`,
+	}
+	for _, attribute := range []string{"api_server", "ca_certificate", "description", "bundle_image", "storage_class", "runtime_class_name", "gateway", "kubeconfig_context"} {
+		cases["provider "+attribute] = fmt.Sprintf(`resource "hangar_provider" "x" {
+  name      = "empty"
+  kind      = "kubernetes"
+  namespace = "team-a"
+  token     = "t"
+  %s = ""
+}`, attribute)
+	}
+	for _, attribute := range []string{"token", "token_wo"} {
+		cases["provider "+attribute] = fmt.Sprintf(`resource "hangar_provider" "x" {
+  name       = "empty"
+  kind       = "kubernetes"
+  api_server = %q
+  namespace  = "team-a"
+  %s = ""
+}`, env["HANGAR_TEST_KUBE_SERVER"], attribute)
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps:                    []resource.TestStep{{Config: header + body, PlanOnly: true, ExpectError: regexpOf(`(?s)string length must be at least 1`)}},
+			})
+		})
+	}
 }
 
 func TestAccTemplateDataSource(t *testing.T) {
