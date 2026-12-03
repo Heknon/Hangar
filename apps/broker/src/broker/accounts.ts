@@ -18,7 +18,7 @@ import {
   type TokenScope,
 } from "@hangar/protocol";
 import { parseDuration, parseOrThrow } from "@hangar/core";
-import type { BrokerConfig } from "../config.ts";
+import { USER_ID, type BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import { bearer, chainAuthenticator, staticTokenVerifier, type Authenticator, type Principal, type Verifier } from "./auth.ts";
 import { INVALID_LOGIN, ldapBackend, type PasswordBackend } from "./ldap.ts";
@@ -179,7 +179,6 @@ export const sessionCookieName = (publicUrl: string) => (publicUrl.startsWith("h
 export const OIDC_COOKIE = "hangar_oidc";
 export const OIDC_CALLBACK_PATH = "/v1/auth/oidc/callback";
 const FLOW_TTL_MS = 10 * 60_000;
-const USER_ID = /^[a-z0-9][a-z0-9._@+-]{0,62}$/;
 
 /**
  * A console path to go back to after signing in: same origin only, never `//host` or a scheme. No control

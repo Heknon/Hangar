@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { HangarError, type ApiToken, type LoginResponse, type Me } from "@hangar/protocol";
-import { readAudit, testBroker, TOKENS } from "../testkit.ts";
+import { readAudit, tempDir, testBroker, testConfig, TOKENS } from "../testkit.ts";
 import type { IncomingMessage } from "node:http";
 import { LoginLimiter } from "./accounts.ts";
 import { clientAddress } from "./http.ts";
@@ -125,6 +125,15 @@ describe("sign-in and sessions", () => {
     const off = await plain.as(undefined)("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
     expect([off.status, off.body.error?.code]).toEqual([404, "not_found"]);
     expect((await plain.as(undefined)<{ auth: { password: boolean } }>("GET", "/.well-known/hangar")).body.auth.password).toBe(false);
+  });
+});
+
+describe("static tokens", () => {
+  it("name their user by an id like any other: lowercase, so no second spelling of a taken one (round 2, N-b)", () => {
+    for (const user of ["Alice", "ACME", "alice bob", "-alice", "a".repeat(64)]) {
+      expect(() => testConfig(tempDir(), { auth: { tokens: { [TOKENS.alice]: { user } } } })).toThrow(/user id/);
+    }
+    for (const user of ["alice", "ci-bot", "a.b@example.org"]) expect(testConfig(tempDir(), { auth: { tokens: { [TOKENS.alice]: { user } } } }).auth.tokens?.[TOKENS.alice]?.user).toBe(user);
   });
 });
 

@@ -8,9 +8,12 @@ import { KubernetesConfig } from "@hangar/provider-kubernetes";
 
 const Listen = z.strictObject({ host: z.string().default("0.0.0.0"), port: z.number().int().min(0).default(8080) });
 
+/** A user id: lowercase, so each has one spelling (ids are compared as they are written). */
+export const USER_ID = /^[a-z0-9][a-z0-9._@+-]{0,62}$/;
+
 const StaticTokens = z.record(
   z.string().min(16),
-  z.strictObject({ user: z.string().min(1), name: z.string().optional(), admin: z.boolean().default(false) }),
+  z.strictObject({ user: z.string().regex(USER_ID, "a user id: lowercase letters, digits and . _ @ + -, starting with a letter or digit, at most 63"), name: z.string().optional(), admin: z.boolean().default(false) }),
 );
 /** A sign-in provider's id: what users pick and identities are keyed by. */
 const ProviderId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/, "lowercase letters, digits and dashes, at most 31");

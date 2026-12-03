@@ -954,7 +954,8 @@ the load balancer.
 
 **Sign-in providers.** `auth.providers` lists them, in the order the sign-in page shows them
 (`GET /v1/auth/providers` answers id, kind and label, nothing else): `oidc`, `ldap` and `password`.
-Static tokens (`auth.tokens`: CI, a bootstrap admin) stay beside them. A user is their id, whichever
+Static tokens (`auth.tokens`: CI, a bootstrap admin) stay beside them; each names its user by a lowercase
+id, as every user id is, so none is a second spelling of another. A user is their id, whichever
 method produced it, and owns environments, providers and templates by that id. Identities are keyed by
 `(providerId, subject)`; a new identity becomes a new user unless its provider sets `linkByEmail` and
 the ID token's email is verified and belongs to exactly one user.
