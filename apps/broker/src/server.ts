@@ -65,14 +65,16 @@ export function sharedCookieHost(publicUrl: string, gatewayUrl: string | undefin
 export async function startBroker(config: BrokerConfig, options: StartBrokerOptions = {}): Promise<RunningBroker> {
   const { eventPollMs, reaper, ...brokerOptions } = options;
   const logger = brokerOptions.logger ?? createLogger({ service: "hangar-broker" });
-  const broker = await createBroker({ ...brokerOptions, logger, config });
+  // Cookies ignore ports: an environment's app at the gateway would be sent the console's session cookie, and could
+  // act as whoever opened it. A refusal, not a warning, which is easy to miss in a log.
   const shared = sharedCookieHost(config.publicUrl, config.gatewayUrl);
-  if (shared) {
-    logger.warn(
-      "The gateway shares a host name with the console (publicUrl), and cookies ignore ports: an environment's app could be sent the console's session cookie. Give the gateway its own host name (gatewayUrl), as examples/local does with localhost against 127.0.0.1",
-      { host: shared },
+  if (shared && !config.allowSharedHost) {
+    throw new Error(
+      `the gateway (gatewayUrl) and the console (publicUrl) share the host name ${shared}, and cookies ignore ports: an environment's app could be sent the console's session cookie. Give the gateway its own host name, as examples/local does with localhost against 127.0.0.1, or set allowSharedHost: true if nobody signs in to the console`,
     );
   }
+  const broker = await createBroker({ ...brokerOptions, logger, config });
+  if (shared) logger.warn("The gateway shares a host name with the console (publicUrl), allowed by allowSharedHost: an environment's app could be sent the console's session cookie", { host: shared });
   const uiDir = config.ui.dir ?? defaultUiDir();
   const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir) : undefined };
   const server = createBrokerServer(broker, httpOptions);

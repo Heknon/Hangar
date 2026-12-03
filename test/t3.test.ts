@@ -102,6 +102,8 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
         instanceName: "t3-e2e",
         publicUrl: brokerUrl,
         gatewayUrl: `ws://127.0.0.1:${gatewayPort}`,
+        // Both on 127.0.0.1: the suite's sign-ins are its own.
+        allowSharedHost: true,
         // T3 Code fetches the assertion keys from inside the environment.
         listen: { host: "0.0.0.0", port: brokerPort },
         environmentBrokerUrl: `http://${bridgeGateway}:${brokerPort}`,

@@ -78,6 +78,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
         instanceName: "trace",
         publicUrl: brokerUrl,
         gatewayUrl: "ws://127.0.0.1:1",
+        allowSharedHost: true,
         listen: { host: "127.0.0.1", port },
         dataDir: join(dir, "data"),
         database: { url: databaseUrl },

@@ -144,7 +144,11 @@ const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
 
 function cookie(req: IncomingMessage, name: string): string | undefined {
-  return cookies(req, name)[0];
+  const found = cookies(req, name);
+  // Two of one name: one was set by someone else (another path, or a sibling host), and which is this browser's own
+  // cannot be told, so neither is taken.
+  if (found.length > 1) throw new HangarError("unauthorized", `this browser sent more than one ${name} cookie, so which is its own cannot be told; clear this site's cookies and sign in again`);
+  return found[0];
 }
 
 /** Every cookie named `name` the request carries, in order: a browser sends one per path and domain it was set for. */

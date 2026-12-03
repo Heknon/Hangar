@@ -253,6 +253,12 @@ export const BrokerConfig = z.strictObject({
   instanceName: z.string().min(1),
   publicUrl: z.url(),
   gatewayUrl: z.url(),
+  /**
+   * Start though gatewayUrl and publicUrl share a host name. Cookies ignore ports, so an environment's app served
+   * there could be sent the console's session cookie: only for a broker whose console nobody signs in to (the CLI's
+   * single-user `hangar server`, tests), or where the operator has decided that risk is theirs.
+   */
+  allowSharedHost: z.boolean().default(false),
   /** When set, connect returns `<scheme>://<envId>--<runtime>.<suffix>[:port]/` instead of the path form. */
   gatewayHostSuffix: z.string().optional(),
   /**

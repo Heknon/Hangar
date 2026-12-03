@@ -1003,8 +1003,15 @@ the console's session cookie: `__Host-hangar_session` (Secure, Path=/, host-only
 SameSite=Lax, persistent only with "keep me signed in". A console session (`hgc_`) works only as that
 cookie: as a bearer token it is refused, so a copy of it cannot mint API tokens from a script (the CLI's
 sessions, `hgs_`, are bearer tokens). Cookies ignore ports, so **the gateway must be on another host name
-than the console**: the broker warns at startup when `gatewayUrl` and `publicUrl` share one, and
-examples/local puts the gateway on `localhost` against the console's `127.0.0.1`. The gateway also never
+than the console**: the broker refuses to start when `gatewayUrl` and `publicUrl` share one, unless
+`allowSharedHost: true` says nobody signs in to that console (the CLI's single-user `hangar server`, whose
+console has no sign-in, and the end-to-end suites set it). A warning was easy to miss, and what it warned of
+is an environment's app (any repository's code) being sent the console's session cookie and acting as
+whoever opened it. examples/local puts the gateway on `localhost` against the console's `127.0.0.1`. A
+request that carries two cookies of one name (session, the OIDC flow's or a forge connection's) is
+refused: a browser sends one per path and domain it was set for, so the second was set by someone else
+(another path, a sibling host), and which is the browser's own cannot be told. (The CSRF token is a
+header, never a cookie.) The gateway also never
 passes either session cookie to an app, nor lets an app set one (HTTP and upgrade answers alike). `GET /v1/auth/session` answers the user, the expiry and the session's CSRF
 token, an HMAC of the session token, so every replica computes the same one. A request authenticated by
 the cookie that changes anything must carry it in `X-Hangar-CSRF`; one without is refused before its

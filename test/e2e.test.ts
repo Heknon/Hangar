@@ -120,6 +120,8 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
         instanceName: "e2e",
         publicUrl: brokerUrl,
         gatewayUrl: `ws://127.0.0.1:${gatewayPort}`,
+        // Both on 127.0.0.1: the suite's sign-ins are its own.
+        allowSharedHost: true,
         // Several brokers share one key for secrets at rest, and trust the proxy's X-Forwarded-For.
         ...(BROKERS > 1 ? { encryptionKey: "ZTJlLXNoYXJlZC1lbmNyeXB0aW9uLWtleS0wMTIzNDU=", trustedProxyHops: 1 } : {}),
         ...(EXTERNAL_TICKS ? { background: { mode: "external" } } : {}),

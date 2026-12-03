@@ -287,6 +287,9 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
       instanceName: "Hangar on this machine",
       publicUrl,
       gatewayUrl: `ws://127.0.0.1:${port + 1}`,
+      // One host name for both: nobody signs in to this console (its static token is the CLI's), so no session
+      // cookie exists for an environment's app to be sent.
+      allowSharedHost: true,
       listen: { host: "127.0.0.1", port },
       // Environments reach the broker on Docker's bridge, for their forge tokens.
       ...(bridge ? { alsoListen: [{ host: bridge }], environmentBrokerUrl: `http://${bridge}:${port}` } : {}),

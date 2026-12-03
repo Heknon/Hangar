@@ -368,6 +368,36 @@ describe("the console's cookie and the gateway's host", () => {
     expect(sharedCookieHost(field("publicUrl"), field("gatewayUrl"))).toBeUndefined();
   });
 
+  it("stops the broker from starting when shared, unless allowSharedHost says the operator knows (round 2, N-a)", async () => {
+    const shared = { publicUrl: "http://127.0.0.1:8080", gatewayUrl: "ws://127.0.0.1:8081" };
+    const refused = await testBroker({ config: shared }).then(
+      (t) => (closers.push(t.close), "started"),
+      (error: Error) => error.message,
+    );
+    expect(refused).toContain("127.0.0.1");
+    expect(refused).toContain("allowSharedHost");
+    const allowed = await testBroker({ config: { ...shared, allowSharedHost: true } });
+    closers.push(allowed.close);
+    expect((await fetch(`${allowed.url}/healthz`)).status).toBe(200);
+  });
+
+  it("is one per request: two session or flow cookies are refused, not one picked (round 2, N-a)", async () => {
+    const t = await setup({ password: true });
+    const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "carol" });
+    const ok = await fetch(`${t.url}/v1/auth/invites:accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: new URL(invite.body.url).hash.slice(1), password: "correct horse battery" }) });
+    const session = cookieOf(ok, SESSION)!.value;
+    expect((await fetch(`${t.url}/v1/me`, { headers: { cookie: `${SESSION}=${session}` } })).status).toBe(200);
+    for (const cookie of [`${SESSION}=${session}; ${SESSION}=hgc_someone-elses`, `${SESSION}=hgc_someone-elses; ${SESSION}=${session}`]) {
+      const twice = await fetch(`${t.url}/v1/me`, { headers: { cookie } });
+      const body = (await twice.json()) as { error: { code: string; message: string } };
+      expect([twice.status, body.error.code]).toEqual([401, "unauthorized"]);
+      expect(body.error.message).toContain("more than one");
+    }
+    // The forge connection's flow cookie, likewise.
+    const forge = await fetch(`${t.url}/v1/oauth/callback?state=x&code=y`, { redirect: "manual", headers: { cookie: "hangar_oauth=a; hangar_oauth=b" } });
+    expect(forge.status).toBe(401);
+  });
+
   it("is hangar_session, host-only and not Secure, on a plain-http publicUrl", async () => {
     const t = await testBroker({ config: { publicUrl: "http://127.0.0.1:8080", auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Hangar account" }] } } });
     closers.push(t.close);
