@@ -406,6 +406,18 @@ async function phaseFour(): Promise<void> {
   await call("invite-short-password", "POST", "/v1/auth/invites:accept", { token: inviteToken, password: "short" }, anon);
   await call("invite-accept", "POST", "/v1/auth/invites:accept", { token: inviteToken, password: LEAK_SECRETS.secretValue }, anon);
   await call("invite-replayed", "POST", "/v1/auth/invites:accept", { token: inviteToken, password: LEAK_SECRETS.secretValue }, anon);
+  // Round 3: an invite for the account that signs in with the IdP is refused, naming where (R6b), then made as a
+  // reset; a body past the limit and an overlong password are refused before anything holds them (D1); a forge
+  // callback with two flow cookies connects nothing (F1).
+  const oidcUser = String((oidcView.user as { id?: string } | undefined)?.id ?? username);
+  await call("invite-elsewhere", "POST", "/v1/auth/invites", { user: oidcUser, name: displayName, email }, root);
+  remember("inviteReset", new URL(String((await call("invite-reset", "POST", "/v1/auth/invites", { user: oidcUser, reset: true }, root)).url ?? "https://x/#")).hash.slice(1));
+  await call("login-huge", "POST", "/v1/auth/login", { username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((2 * 1024 * 1024) / LEAK_SECRETS.secretValue.length)) }, anon);
+  await call("session-long-password", "POST", "/v1/auth/session", { provider: "password", username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((64 * 1024) / LEAK_SECRETS.secretValue.length)) }, anon);
+  await call("forge-two-flows", "GET", `/v1/oauth/callback?state=${LEAK_SECRETS.session}&code=${encodeURIComponent(email)}`, undefined, { authorization: "", cookie: `__Host-hangar_oauth=${LEAK_SECRETS.secretValue}; __Host-hangar_oauth=${LEAK_SECRETS.session}` });
+  for (const [name, status] of [["invite-elsewhere", "409"], ["invite-reset", "201"], ["login-huge", "413"], ["session-long-password", "400"], ["forge-two-flows", "302"]] as const) {
+    if (!responses[name]?.startsWith(`${status} `)) throw new Error(`${name} answered ${responses[name]?.slice(0, 600)}`);
+  }
   remember("inviteSession", cookieOf("invite-accept", "__Host-hangar_session"));
   users.add(LOCAL_USER);
   await call("password-wrong", "POST", "/v1/auth/session", { provider: "password", username: LOCAL_USER, password: `${LEAK_SECRETS.secretValue}-wrong` }, anon);
