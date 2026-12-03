@@ -403,10 +403,11 @@ export class Costs {
     const params: unknown[] = [owner, `${month}-01`];
     const from = "($2::date::timestamp at time zone 'UTC')";
     const to = `least(now(), (($2::date + interval '1 month')::timestamp at time zone 'UTC'))`;
-    const { rows } = await this.#db.query<{ env_id: string; provider: string; template: string | null; created_by: string; name: string | null; state: string | null; label: string | null; accrued: number; hourly: number; source: string; currency: string; current: boolean }>(
+    type Row = { env_id: string; provider: string; template: string | null; created_by: string; name: string | null; state: string | null; label: string | null; accrued: number; hourly: number; source: string | null; currency: string; billedOnly?: boolean };
+    const { rows } = await this.#db.query<Row>(
       `select l.env_id, max(l.provider) as provider, max(l.template) as template, max(l.created_by) as created_by, max(e.name) as name, max(e.state) as state, max(e.cost->>'label') as label,
          sum(${HOURS(from, to)} * ${RATE}) as accrued, sum(case when l.ended_at is null then ${RATE} else 0 end) as hourly,
-         max(l.source) as source, max(l.currency) as currency, bool_or(now() < (($2::date + interval '1 month')::timestamp at time zone 'UTC')) as current
+         max(l.source) as source, max(l.currency) as currency
        from cost_ledger l left join environments e on e.env_id = l.env_id
        where l.owner = $1 and l.started_at < (($2::date + interval '1 month')::timestamp at time zone 'UTC') and coalesce(l.ended_at, now()) > ${from}
        group by l.env_id`,
@@ -418,6 +419,17 @@ export class Costs {
     );
     const leftHours = Number(clock[0]?.left_hours ?? 0);
     const currency = this.#policy().cost.currency;
+    // What a cloud billed for an environment with no prices in the ledger (nothing priced it): its own line,
+    // with what was billed and nothing estimated.
+    if (this.billedSources.length) {
+      const { rows: billedOnly } = await this.#db.query<Pick<Row, "env_id" | "provider" | "template" | "created_by" | "name" | "state">>(
+        `select e.env_id, e.provider, e.template, e.created_by, e.name, e.state from environments e
+         where e.owner = $1 and not (e.env_id = any($3::text[]))
+           and exists (select 1 from billed_costs b where b.env_id = e.env_id and b.day >= $2::date and b.day < ($2::date + interval '1 month'))`,
+        [owner, `${month}-01`, rows.map((row) => row.env_id)],
+      );
+      for (const each of billedOnly) rows.push({ ...each, label: null, accrued: 0, hourly: 0, source: null, currency, billedOnly: true });
+    }
     const within = rows.filter((row) => withinLimits(user.limits, { template: row.template ?? undefined, provider: row.provider, name: row.name ?? row.env_id }));
     // Amounts in another currency are never added to the report's: totalled per currency, apart.
     const visible = within.filter((row) => row.currency === currency);
@@ -438,6 +450,7 @@ export class Costs {
     }
     const current = month === new Date().toISOString().slice(0, 7);
     const lines: CostEnvironmentLine[] = visible
+      .filter((row) => !row.billedOnly || billed.byEnv.has(row.env_id))
       .map((row) => {
         const accrued = Number(row.accrued);
         const hourly = Number(row.hourly);
@@ -454,7 +467,7 @@ export class Costs {
           accrued: round(accrued),
           forecast: round(accrued + hourly * leftHours),
           ...(amount !== undefined ? { billed: round(amount, 4) } : {}),
-          pricingSource: row.source as PricingSource,
+          ...(row.source ? { pricingSource: row.source as PricingSource } : {}),
           ...(row.label ? { label: row.label } : {}),
           currency: row.currency,
         };

@@ -867,4 +867,27 @@ describe("follow-up", () => {
     await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1_000_000, hardCap: false });
     expect((await t.as(limited)("POST", "/v1/environments", { template: "default", name: "ci-z" })).status).toBe(202);
   });
+
+  it("shows what a cloud billed for an environment nothing prices (3)", async () => {
+    const ids: string[] = [];
+    const day = laggingDay();
+    const ce = await fakeBilledDays(() => [[day, ids[0]!, 7]]);
+    try {
+      const t = await setup({ ...ce.options, pricing: false });
+      const env = await t.create("alice");
+      expect(env.unpriced).toBe("its provider does not price environments");
+      ids.push(env.envId);
+      await t.broker.broker.jobs.tick("cost-sync");
+      const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
+      expect(report.billed).toMatchObject({ amount: 7, through: day });
+      expect(report.byEnvironment).toHaveLength(1);
+      expect(report.byEnvironment[0]).toMatchObject({ envId: env.envId, accrued: 0, hourly: 0, billed: 7 });
+      expect(report.byEnvironment[0]!.pricingSource).toBeUndefined();
+      expect(report.byProvider).toEqual([{ key: "local", accrued: 0, forecast: 0, billed: 7 }]);
+      // A month it was not billed in shows nothing of it.
+      expect((await t.as("alice")<CostReport>("GET", `/v1/costs?month=${lastMonth()}`)).body.byEnvironment).toEqual([]);
+    } finally {
+      ce.close();
+    }
+  });
 });
