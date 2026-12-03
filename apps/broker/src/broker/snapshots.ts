@@ -290,7 +290,7 @@ export class Snapshots {
    * The archive an environment restores from, as it is read: a restore holds a chunk of it at a time, not the
    * archive (review 6a N9). Undefined when the environment has nothing to restore.
    */
-  async restoreFor(authorization: string | undefined): Promise<ArchiveStream | undefined> {
+  async restoreFor(authorization: string | undefined): Promise<(ArchiveStream & { served(): Promise<void> }) | undefined> {
     const env = await this.#o.envFromToken(authorization, {});
     if (!env.restoreFrom) return undefined;
     // Whose it is was checked when restoreFrom was set (a create's restoreFrom, a resume, a restore, a fork): only
@@ -300,10 +300,13 @@ export class Snapshots {
     const archive = await this.#stream(row).catch((error: unknown) => {
       throw error instanceof HangarError && error.code === "not_found" ? new RestoreGone(error.message) : error;
     });
-    // Served: a fork's starting copy may go once it has one of its own.
-    if (env.restoredFrom !== row.id) await this.#o.store.setRestoredFrom(env.envId, row.id);
-    this.#o.audit(`env:${env.envId}`, `snapshots.restore:${row.id}`, env.envId, "ok");
-    return archive;
+    // Called once the whole archive has gone out (review 6a r3 S1): only then may a fork's starting copy go, once it
+    // has one of its own. A restore cut off partway leaves it, for the environment to ask again.
+    const served = async () => {
+      if (env.restoredFrom !== row.id) await this.#o.store.setRestoredFrom(env.envId, row.id);
+      this.#o.audit(`env:${env.envId}`, `snapshots.restore:${row.id}`, env.envId, "ok");
+    };
+    return { ...archive, served };
   }
 
   list(envId: string): Promise<SnapshotRow[]> {

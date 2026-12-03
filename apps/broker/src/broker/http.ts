@@ -572,7 +572,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         res.writeHead(200, { "content-type": "application/gzip", ...(archive.size === undefined ? {} : { "content-length": String(archive.size) }), "cache-control": "no-store" });
         // As it is read (review 6a N9): the broker holds the streams' buffers, not the archive. A store that fails
         // partway cuts the answer short, which the environment's restore sees as a broken archive.
-        return void pipeline(archive.body, res, (error) => (error ? res.destroy() : undefined));
+        return void pipeline(archive.body, res, (error) => (error ? res.destroy() : void archive.served().catch(() => undefined)));
       }
     }
     const appRoute = APP_ROUTE.exec(path);

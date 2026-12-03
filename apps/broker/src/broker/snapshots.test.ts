@@ -215,6 +215,37 @@ describe("snapshots", () => {
     expect(tail).toBe("-and-tail");
   });
 
+  it("a restore cut off partway is not counted as served: the snapshot stays the one to restore (review 6a r3 S1)", async () => {
+    const disk = filesystemStore(tempDir());
+    let cut = true;
+    const store: SnapshotStore = {
+      ...disk,
+      async open(key) {
+        const whole = await disk.get(key);
+        if (!whole) return undefined;
+        async function* parts() {
+          yield whole!.subarray(0, 4);
+          if (cut) throw new Error("the bucket's connection was reset");
+          yield whole!.subarray(4);
+        }
+        return { body: Readable.from(parts()), size: whole.length };
+      },
+    };
+    const t = await setup({ snapshotStore: store });
+    await t.alice<Environment>("POST", "/v1/environments", { template: "default" });
+    const snap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("head-and-tail"))).json() as { id: string };
+    const restoring = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id })).body;
+    const restore = () => fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${creates(t).at(-1)!.hangar!.token}` } }).then((r) => r.text()).catch((e: Error) => `cut off: ${e.message}`);
+    expect(await restore()).toStartWith("cut off");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await t.broker.store.getEnv(restoring.envId))!.restoredFrom).toBeUndefined();
+    // Asked again, it goes whole, and only now is it served.
+    cut = false;
+    expect(await restore()).toBe("head-and-tail");
+    for (let i = 0; i < 50 && !(await t.broker.store.getEnv(restoring.envId))!.restoredFrom; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((await t.broker.store.getEnv(restoring.envId))!.restoredFrom).toBe(snap.id);
+  });
+
   it("restoreFrom: only the owner's snapshots, and only when policy enables them", async () => {
     const t = await setup();
     const env = (await t.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;

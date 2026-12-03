@@ -944,8 +944,10 @@ environment's owner, or an admin of its org for an org's environment, may forget
 streamed and capped (64 KiB by default, an archive's GET at the policy's `snapshots.maxSize`), and one whose
 `content-length` is over the cap is refused before its body is read. A restore (`GET /v1/environment/snapshot`)
 streams the archive from its store to the environment (`SnapshotStore.open`) at the pace the environment reads
-it, so each restore holds only the streams' buffers, not the archive; an upload and a hosted save's copy still
-hold one whole archive (up to `snapshots.maxSize`) each while they run. Bucket names, endpoints, prefixes and keys
+it, so each restore holds only the streams' buffers, not the archive. Its bucket GET has no limit on its whole
+length, only on 60 s without a byte; and the restore counts as served (a fork's starting copy may then go, and it is
+audited) only once the whole archive has gone out, so one cut off partway is asked for again. An upload and a hosted
+save's copy still hold one whole archive (up to `snapshots.maxSize`) each while they run. Bucket names, endpoints, prefixes and keys
 are registered as personal or secret before any span or log can see them, and an upload's error is scrubbed of
 the owner's and environment's names.
 
