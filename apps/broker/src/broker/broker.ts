@@ -407,6 +407,9 @@ const LEASE_WAIT_MS = 3000;
 const ARCHIVE_DELETE_GIVE_UP_MS = 15 * 60_000;
 
 /** The Hangar API as a service: HTTP handlers, the CLI and MCP tools all call these methods. */
+/** Why a pair is relayed, for a network's members who are not its admins: the runtime's words name private addresses. */
+const GENERIC_PATH_REASON = "the direct connection did not work, so the relay carries it; the network's admins see why";
+
 export class Broker {
   readonly config: BrokerConfig;
   readonly store: Store;
@@ -1795,15 +1798,24 @@ export class Broker {
     const row =
       (/^net-[0-9a-f]{16}$/.test(ref) ? await this.networks.get(ref) : undefined) ??
       (slash === -1 ? await this.networks.byName(user.id, ref) : await this.networks.byName(orgOwner(ref.slice(0, slash)), ref.slice(slash + 1)));
-    const slug = row && orgSlugOf(row.owner);
-    const role = !row ? undefined : user.admin ? "owner" : slug ? (await this.orgs.memberships(user.id)).get(slug) : row.owner === user.id ? "owner" : undefined;
+    const role = row && (await this.#networkRole(user, row));
     if (!row || !role) throw new HangarError("not_found", `no network ${ref}`);
     addEnvironmentNames([row.name]);
-    if (manage && role === "member") throw new HangarError("forbidden", `changing network ${row.name} needs the admin role in ${slug}, and you are a member`);
+    if (manage && role === "member") throw new HangarError("forbidden", `changing network ${row.name} needs the admin role in ${orgSlugOf(row.owner)}, and you are a member`);
     return row;
   }
 
-  async #networkView(network: NetworkRow, withPairs: boolean): Promise<Network> {
+  /** The caller's role on a network: its owner's (a person's own, or any platform admin), or their role in its org. */
+  async #networkRole(user: Principal, row: NetworkRow): Promise<"owner" | "admin" | "member" | undefined> {
+    const slug = orgSlugOf(row.owner);
+    return user.admin ? "owner" : slug ? (await this.orgs.memberships(user.id)).get(slug) : row.owner === user.id ? "owner" : undefined;
+  }
+
+  /**
+   * `admin`: the caller may change the network, and so sees why each pair is relayed in the runtime's own words,
+   * which name the providers' private addresses. Its other members see that it is relayed, not where it tried.
+   */
+  async #networkView(network: NetworkRow, withPairs: boolean, admin = false): Promise<Network> {
     const members = await this.networks.members(network.id);
     const ids = members.map((m) => m.envId);
     const [rows, ports, keys] = await Promise.all([Promise.all(ids.map((id) => this.store.getEnv(id))), this.networks.portsIn([network.id]), this.networks.keys(ids)]);
@@ -1833,7 +1845,7 @@ export class Broker {
       ...(slug ? { org: slug } : {}),
       createdAt: network.createdAt,
       members: shown,
-      ...(withPairs ? { pairs: await this.networks.pairs(shown.map((m) => m.envId)) } : {}),
+      ...(withPairs ? { pairs: (await this.networks.pairs(shown.map((m) => m.envId))).map((pair) => (admin || !pair.reason ? pair : { ...pair, reason: GENERIC_PATH_REASON })) } : {}),
     };
   }
 
@@ -1847,9 +1859,10 @@ export class Broker {
     return { items: await Promise.all(rows.map((row) => this.#networkView(row, false))) };
   }
 
-  /** GET /v1/networks/{id}: with each pair's path. */
+  /** GET /v1/networks/{id}: with each pair's path (why one is relayed, in full, for those who may change it). */
   async getNetwork(user: Principal, ref: string): Promise<Network> {
-    return this.#networkView(await this.#network(user, ref, false), true);
+    const row = await this.#network(user, ref, false);
+    return this.#networkView(row, true, (await this.#networkRole(user, row)) !== "member");
   }
 
   /** POST /v1/networks: the caller's, or with `org`, that org's (its admin role). */

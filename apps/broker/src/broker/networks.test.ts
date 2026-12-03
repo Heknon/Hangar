@@ -190,6 +190,24 @@ describe("networks", () => {
     expect((await alice()<NetworkPortList>("GET", `/v1/environments/${r.envId}/network-ports`)).body.items).toEqual([]);
   });
 
+  it("why a pair is relayed, which names private addresses, is for the network's admins; members see that it is (review)", async () => {
+    await alice()("POST", "/v1/orgs", { slug: "pathorg", name: "Paths" });
+    await alice()("POST", "/v1/orgs/pathorg/members", { user: "bob", role: "member" });
+    await alice()("POST", "/v1/networks", { name: "routes", org: "pathorg" });
+    const from = await create("a", "rt-from", TOKENS.alice, { org: "pathorg" });
+    const to = await create("b", "rt-to", TOKENS.alice, { org: "pathorg" });
+    for (const member of ["pathorg/rt-from", "pathorg/rt-to"]) expect((await alice()("POST", "/v1/networks/pathorg%2Froutes/members", { env: member })).status).toBe(200);
+    const raw = "direct ws://10.42.0.17:7022/ timed out after 2s";
+    expect((await env(from.credential)("POST", "/v1/environment/network/paths", { items: [{ envId: to.envId, path: "relay", latencyMs: 40, reason: raw }] })).status).toBe(200);
+    // alice owns the org: the runtime's words.
+    expect((await alice()<Network>("GET", "/v1/networks/pathorg%2Froutes")).body.pairs).toEqual([{ from: from.envId, to: to.envId, path: "relay", latencyMs: 40, reason: raw, at: expect.any(String) }]);
+    // bob is a member: that it is relayed, and no address.
+    const asBob = await as(TOKENS.bob)<Network>("GET", "/v1/networks/pathorg%2Froutes");
+    expect(asBob.status).toBe(200);
+    expect(asBob.body.pairs).toEqual([{ from: from.envId, to: to.envId, path: "relay", latencyMs: 40, reason: "the direct connection did not work, so the relay carries it; the network's admins see why", at: expect.any(String) }]);
+    expect(JSON.stringify(asBob.body)).not.toContain("10.42.0.17");
+  });
+
   it("policy can keep networks to one org, and to one provider", async () => {
     const strict = await testBroker({ providers: { a: inProcessClient(memoryProvider({ readyAfterMs: 0 })), c: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, policy: policy({ networks: { sameOrg: true, crossProvider: false } }) });
     try {
