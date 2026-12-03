@@ -213,6 +213,14 @@ describe("review round 2", () => {
     expect(named.err).toMatch(/^estimate: \$0\.\d{4}\/hr on local \(sample prices as of 2026-11-01\)\n/);
   });
 
+  it("estimates the provider a token with limits creates on (follow-up, L1b)", async () => {
+    const res = await fetch(`${r.url}/v1/me/tokens`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.bob}`, "content-type": "application/json" }, body: JSON.stringify({ name: "ci", scopes: ["envs:read", "envs:create"], expiresIn: "1d", limits: { provider: "local" } }) });
+    const { token } = (await res.json()) as { token: string };
+    const made = await cli(["new", "limited"], on(token));
+    expect(made.out).toContain("limited is ready on local");
+    expect(made.err).toMatch(/^estimate: \$0\.\d{4}\/hr on local \(sample prices as of 2026-11-01\)\n/);
+  });
+
   it("prints no estimate for a create the broker refuses (nits)", async () => {
     expect((await cli(["new", "spent", "--provider", "local"], on(TOKENS.root))).code).toBe(0);
     await r.broker.store.db.query("update cost_ledger set started_at = started_at - interval '2 hours' where ended_at is null");

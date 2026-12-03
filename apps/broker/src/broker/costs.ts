@@ -20,9 +20,9 @@ import {
   type PricingSource,
   type ResolvedSpec,
 } from "@hangar/protocol";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { globAny, parseOrThrow, specHash } from "@hangar/core";
-import { HOURS_PER_MONTH, rateCardEstimate } from "@hangar/pricing";
+import { BUNDLED_AS_OF, HOURS_PER_MONTH, rateCardEstimate } from "@hangar/pricing";
 import type { ProviderClient } from "@hangar/provider-kit";
 import { addPersonal, withContext, type Logger } from "@hangar/telemetry";
 import type { Audited } from "./audit.ts";
@@ -42,6 +42,20 @@ export interface BudgetAlert {
 
 export type BudgetNotifier = (alert: BudgetAlert) => Promise<void>;
 
+/**
+ * A digest of broker.yaml's providers as far as they decide prices: which providers, run how and where, and
+ * the names of their credentials, never the values (a token, an `env` value).
+ */
+export function providerSettingsDigest(providers: Record<string, unknown>): string {
+  const shape = Object.keys(providers)
+    .sort()
+    .map((name) => {
+      const each = providers[name] as { cli?: string[]; env?: Record<string, string>; inheritEnv?: boolean; http?: string; token?: string };
+      return each.http !== undefined ? [name, { http: each.http, token: each.token !== undefined }] : [name, { cli: each.cli, env: Object.keys(each.env ?? {}).sort(), inheritEnv: each.inheritEnv }];
+    });
+  return createHash("sha256").update(JSON.stringify(shape)).digest("hex");
+}
+
 export interface CostsOptions {
   db: Db;
   policy: () => Policy;
@@ -56,6 +70,8 @@ export interface CostsOptions {
   onAlert?: (kind: string, level: "warning" | "exceeded") => void;
   onEstimate?: (source: PricingSource | "none") => void;
   onSync?: (kind: string, result: string) => void;
+  /** What else decides what providers price, the same for every broker of a deployment: `providerSettingsDigest` of broker.yaml's providers. */
+  pricingSettings?: string;
 }
 
 /** The rate of an interval, per hour: compute, plus storage per GB-hour times the GB it kept. */
@@ -84,8 +100,8 @@ function nextMonth(month: string): string {
 /** Why an environment has no prices when its provider has no source for it and no rate card covers it. */
 export const NO_SOURCE = "its provider does not price environments";
 
-/** What billing sources charged, in one currency. */
-type Billed = { total: number; byEnv: Map<string, number>; through: string; sources: string[] };
+/** What billing sources charged, in one currency: in all, per environment, and through which day (in all, and per environment). */
+type Billed = { total: number; byEnv: Map<string, number>; through: string; throughByEnv: Map<string, string>; sources: string[] };
 
 /** An estimate, or why there is none: `unpriced` when asking again would answer the same (until the pricing settings change). */
 export type Priced = { estimate: Estimate; unpriced?: undefined } | { estimate?: undefined; unpriced?: Unpriced | undefined };
@@ -151,8 +167,6 @@ export class Costs {
   readonly #logger: Logger;
   readonly #audited: Audited;
   readonly #options: CostsOptions;
-  /** This process: providers' own prices can change only with a restart (their config), so an environment nothing priced is asked again after one. */
-  readonly #boot = randomUUID();
   /** What was warned about under the policy in force: each source in another currency once, not per environment. */
   #warned: { policy?: Policy; keys: Set<string> } = { keys: new Set() };
 
@@ -179,12 +193,19 @@ export class Costs {
   }
 
   /**
-   * The pricing settings an environment's "not priced" was decided under: policy's cost section, and this
-   * process (a provider's own prices change only with its config, so with a restart). Not asked again until
-   * they change.
+   * The pricing settings an environment's "not priced" was decided under, on a provider: policy's cost section
+   * (with its `repriceEpoch`), broker.yaml's providers, the bundled price sheet, and what the provider says of
+   * itself (its version, and which sources it prices from). Every broker of a deployment computes the same, so
+   * none asks again what another decided; an environment is asked again once any of them changes, or its own
+   * provider's config does (a user's provider: `Store.forgetUnpriced`). Hangar's version is not in it: it is
+   * not a build id (the same in every build), so an upgrade that changes prices otherwise needs the epoch.
    */
-  get pricingKey(): string {
-    return createHash("sha256").update(`${JSON.stringify(this.#policy().cost)}\0${this.#boot}`).digest("hex").slice(0, 24);
+  pricingKey(capabilities: Pick<Capabilities, "provider" | "estimate">): string {
+    const provider = { provider: capabilities.provider, estimate: capabilities.estimate ?? null };
+    return createHash("sha256")
+      .update(`${JSON.stringify(this.#policy().cost)}\0${this.#options.pricingSettings ?? ""}\0${BUNDLED_AS_OF}\0${JSON.stringify(provider)}`)
+      .digest("hex")
+      .slice(0, 24);
   }
 
   /** As `estimate`, with why there is none: a source in another currency (`priced in USD; policy is EUR`), or none at all. */
@@ -240,7 +261,7 @@ export class Costs {
       }
     }
     this.#options.onEstimate?.("none");
-    return failed ? {} : { unpriced: { reason: reason ?? NO_SOURCE, key: this.pricingKey } };
+    return failed ? {} : { unpriced: { reason: reason ?? NO_SOURCE, key: this.pricingKey(capabilities) } };
   }
 
   /** Whether `key` is new under the policy in force: a warning is said once per policy, not per environment. */
@@ -374,11 +395,12 @@ export class Costs {
     );
     const kinds = new Map(this.billedSources.map((source) => [source.provider, source.kind]));
     for (const each of rows) {
-      const billed = found.get(each.currency) ?? { total: 0, byEnv: new Map<string, number>(), through: "", sources: [] };
+      const billed = found.get(each.currency) ?? { total: 0, byEnv: new Map<string, number>(), through: "", throughByEnv: new Map<string, string>(), sources: [] };
       billed.total += Number(each.amount);
       billed.byEnv.set(each.env_id, (billed.byEnv.get(each.env_id) ?? 0) + Number(each.amount));
       const through = iso(each.through).slice(0, 10);
       if (through > billed.through) billed.through = through;
+      if (through > (billed.throughByEnv.get(each.env_id) ?? "")) billed.throughByEnv.set(each.env_id, through);
       const kind = kinds.get(each.provider) ?? each.provider;
       if (!billed.sources.includes(kind)) billed.sources.push(kind);
       found.set(each.currency, billed);
@@ -399,13 +421,16 @@ export class Costs {
     const params: unknown[] = [owner, `${month}-01`];
     const from = "($2::date::timestamp at time zone 'UTC')";
     const to = `least(now(), (($2::date + interval '1 month')::timestamp at time zone 'UTC'))`;
-    const { rows } = await this.#db.query<{ env_id: string; provider: string; template: string | null; created_by: string; name: string | null; state: string | null; label: string | null; accrued: number; hourly: number; source: string; currency: string; current: boolean }>(
+    type Row = { env_id: string; provider: string; template: string | null; created_by: string; name: string | null; state: string | null; label: string | null; accrued: number; hourly: number; source: string | null; currency: string; billedOnly?: boolean };
+    // One row per environment and currency: an environment priced in two currencies this month (policy changed
+    // currency) has its amounts in each kept apart, as its budget counts only the budget's own.
+    const { rows } = await this.#db.query<Row>(
       `select l.env_id, max(l.provider) as provider, max(l.template) as template, max(l.created_by) as created_by, max(e.name) as name, max(e.state) as state, max(e.cost->>'label') as label,
          sum(${HOURS(from, to)} * ${RATE}) as accrued, sum(case when l.ended_at is null then ${RATE} else 0 end) as hourly,
-         max(l.source) as source, max(l.currency) as currency, bool_or(now() < (($2::date + interval '1 month')::timestamp at time zone 'UTC')) as current
+         max(l.source) as source, l.currency
        from cost_ledger l left join environments e on e.env_id = l.env_id
        where l.owner = $1 and l.started_at < (($2::date + interval '1 month')::timestamp at time zone 'UTC') and coalesce(l.ended_at, now()) > ${from}
-       group by l.env_id`,
+       group by l.env_id, l.currency`,
       params,
     );
     const { rows: clock } = await this.#db.query<{ left_hours: number }>(
@@ -414,6 +439,17 @@ export class Costs {
     );
     const leftHours = Number(clock[0]?.left_hours ?? 0);
     const currency = this.#policy().cost.currency;
+    // What a cloud billed for an environment with no prices in the ledger in the report's currency (nothing
+    // priced it, or only in another): its own line, with what was billed and nothing estimated.
+    if (this.billedSources.length) {
+      const { rows: billedOnly } = await this.#db.query<Pick<Row, "env_id" | "provider" | "template" | "created_by" | "name" | "state">>(
+        `select e.env_id, e.provider, e.template, e.created_by, e.name, e.state from environments e
+         where e.owner = $1 and not (e.env_id = any($3::text[]))
+           and exists (select 1 from billed_costs b where b.env_id = e.env_id and b.day >= $2::date and b.day < ($2::date + interval '1 month'))`,
+        [owner, `${month}-01`, rows.filter((row) => row.currency === currency).map((row) => row.env_id)],
+      );
+      for (const each of billedOnly) rows.push({ ...each, label: null, accrued: 0, hourly: 0, source: null, currency, billedOnly: true });
+    }
     const within = rows.filter((row) => withinLimits(user.limits, { template: row.template ?? undefined, provider: row.provider, name: row.name ?? row.env_id }));
     // Amounts in another currency are never added to the report's: totalled per currency, apart.
     const visible = within.filter((row) => row.currency === currency);
@@ -426,7 +462,7 @@ export class Costs {
     }
     // What was billed in the month, its own days only; in the report's currency, and in others apart.
     const billedAll = await this.#billedFor(within.map((row) => row.env_id), `${month}-01`, nextMonth(month));
-    const billed = billedAll.get(currency) ?? { total: 0, byEnv: new Map<string, number>(), through: "", sources: [] };
+    const billed = billedAll.get(currency) ?? { total: 0, byEnv: new Map<string, number>(), through: "", throughByEnv: new Map<string, string>(), sources: [] };
     for (const [other, amount] of billedAll) {
       if (other === currency) continue;
       const sum = others.get(other) ?? { currency: other, accrued: 0, forecast: 0 };
@@ -434,6 +470,7 @@ export class Costs {
     }
     const current = month === new Date().toISOString().slice(0, 7);
     const lines: CostEnvironmentLine[] = visible
+      .filter((row) => !row.billedOnly || billed.byEnv.has(row.env_id))
       .map((row) => {
         const accrued = Number(row.accrued);
         const hourly = Number(row.hourly);
@@ -450,7 +487,7 @@ export class Costs {
           accrued: round(accrued),
           forecast: round(accrued + hourly * leftHours),
           ...(amount !== undefined ? { billed: round(amount, 4) } : {}),
-          pricingSource: row.source as PricingSource,
+          ...(row.source ? { pricingSource: row.source as PricingSource } : {}),
           ...(row.label ? { label: row.label } : {}),
           currency: row.currency,
         };
@@ -473,11 +510,11 @@ export class Costs {
     const budgetKind: BudgetKind = slug !== undefined ? "org" : "user";
     // A budget is this month's: a past month's report shows none rather than this month's standing.
     const budget = current && !user.limits ? await this.#budgetRow(budgetKind, slug ?? owner) : undefined;
-    // What was billed for these environments, then the ledger's amounts from the day after the last billed one to
-    // now, then their rate to the month's end: theirs alone, and only of what a cloud bills (a rate card's
-    // environments are never on a cloud's bill). Cost Explorer's own forecast is the whole account's: its filter
-    // takes no tags.
-    const billedForecast = billed.total && current ? billed.total + (await this.#notBilledYet(lines, billed.through, nextMonth(month), currency)) : undefined;
+    // What was billed for these environments, then each one's ledger amounts from the day after its last billed
+    // one to now, then their rate from now to the month's end: theirs alone, and only of what a cloud bills (a
+    // rate card's environments are never on a cloud's bill). Cost Explorer's own forecast is the whole account's:
+    // its filter takes no tags.
+    const billedForecast = billed.total && current ? billed.total + (await this.#notBilledYet(lines, billed, month, currency)) : undefined;
     personalAmounts(accrued, forecast, ...(billedForecast !== undefined ? [billedForecast] : []));
     return {
       owner,
@@ -496,17 +533,24 @@ export class Costs {
     };
   }
 
-  /** The ledger's amounts after the day `through` until now, and the current rate from then to `end`, of the lines a billing source covers. */
-  async #notBilledYet(lines: CostEnvironmentLine[], through: string, end: string, currency: string): Promise<number> {
+  /**
+   * Of the lines a billing source covers, what was not billed yet in `month` (the current one): each one's ledger
+   * amounts from the day after its own last billed day (the month's start, if none) to now, and the current rate
+   * from now to the month's end. A day billed in part (Cost Explorer's today) is billed up to about now.
+   */
+  async #notBilledYet(lines: CostEnvironmentLine[], billed: Billed, month: string, currency: string): Promise<number> {
     const billable = new Set(this.billedSources.map((source) => source.provider));
     const covered = lines.filter((line) => billable.has(line.provider));
     if (!covered.length) return 0;
-    const after = new Date(Date.parse(`${through}T00:00:00Z`) + 86_400_000).toISOString();
+    const after = (envId: string) => {
+      const through = billed.throughByEnv.get(envId);
+      return through ? new Date(Date.parse(`${through}T00:00:00Z`) + 86_400_000).toISOString() : `${month}-01T00:00:00Z`;
+    };
     const { rows } = await this.#db.query<{ since: number; rest_hours: number }>(
-      `select coalesce(sum(${HOURS("$2::timestamptz", "now()")} * ${RATE}), 0) as since,
-         greatest(0, extract(epoch from (($3::date::timestamp at time zone 'UTC') - greatest(now(), $2::timestamptz)))::double precision) / 3600 as rest_hours
-       from cost_ledger where env_id = any($1::text[]) and currency = $4`,
-      [covered.map((line) => line.envId), after, end, currency],
+      `select coalesce(sum(${HOURS("a.after", "now()")} * ${RATE}), 0) as since,
+         greatest(0, extract(epoch from (($3::date::timestamp at time zone 'UTC') - now()))::double precision) / 3600 as rest_hours
+       from cost_ledger l join unnest($1::text[], $2::timestamptz[]) as a(id, after) on a.id = l.env_id where l.currency = $4`,
+      [covered.map((line) => line.envId), covered.map((line) => after(line.envId)), nextMonth(month), currency],
     );
     const hourly = covered.reduce((sum, line) => sum + line.hourly, 0);
     return Number(rows[0]?.since ?? 0) + hourly * Number(rows[0]?.rest_hours ?? 0);
@@ -604,6 +648,10 @@ export class Costs {
   /**
    * A hard cap refuses new creates and starts in its scope once the month's spend reached it: the owner's own
    * budget (a person's, or an org's) and the template's. Running environments go on (unless policy pauses them).
+   * A budget set before policy changed currency stays in its old one (amounts are never converted) and refuses
+   * until it is set again, which moves it to policy's; this month's spend in another currency than the
+   * budget's cannot be counted against it, and refuses until next month or until its cap is dropped (pausing
+   * does not help: that spend stays this month's).
    */
   async refuseOverCap(user: Principal, scope: { owner: string; template?: string | undefined }): Promise<void> {
     const slug = scope.owner.startsWith("org:") ? scope.owner.slice(4) : undefined;
@@ -611,28 +659,44 @@ export class Costs {
       "select * from budgets where hard_cap and ((kind = $1 and subject = $2) or (kind = 'template' and subject = $3))",
       [slug !== undefined ? "org" : "user", slug ?? scope.owner, scope.template ?? null],
     );
+    const currency = this.#policy().cost.currency;
     for (const row of rows) {
       const status = await this.#status(budgetFrom(row));
-      // Spend this month in another currency (priced before policy changed currency) cannot be counted against
-      // it, so whether it is reached cannot be said: a hard cap refuses rather than let it through, and says why.
-      const foreign = status.capped ? undefined : await this.#foreignCurrency(status);
-      if (!status.capped && !foreign) continue;
+      const stale = !status.capped && status.currency !== currency;
+      const foreign = status.capped || stale ? undefined : await this.#foreignCurrency(status);
+      // Left in an old currency with this month's spend in it: set again, it could not count that spend either.
+      const old = stale ? await this.#foreignCurrency({ ...status, currency }) : undefined;
+      if (!status.capped && !stale && !foreign) continue;
       const own = status.kind === "user" && status.subject === user.id;
       const which = status.kind === "user" ? (own ? "your" : `${status.subject}'s`) : status.kind === "org" ? `org ${status.subject}'s` : `template ${status.subject}'s`;
       const scopeArg = status.kind === "user" ? (own ? "user" : `user:${status.subject}`) : `${status.kind}:${status.subject}`;
       // Its amounts only to whoever may read the budget (as GET /v1/budgets lists it); anyone else learns that
-      // it is reached, and who can raise it: its owner (signed in, if this is their token with limits), an org
-      // admin, or an operator admin.
+      // it refuses, and who can do what unlocks it: its owner (signed in, if this is their token with limits),
+      // an org admin, or an operator admin.
       if (!(await this.#mayRead(user, status.kind, status.subject))) {
-        const who =
+        const who = (act: string, command: string, after = "") =>
           status.kind === "org"
-            ? "an org admin can raise it, or pause environments to stop spending"
+            ? `an org admin can ${act}${after ? `, or ${after}` : ""}`
             : status.kind === "template"
-              ? "an operator admin can raise it"
+              ? `an operator admin can ${act}${after ? `, or ${after}` : ""}`
               : own
-                ? "you can raise it (hangar budget set user <amount>) signed in, or with a token without limits; or pause environments and wait for next month"
-                : `${status.subject} can raise it (or an operator admin)`;
-        throw new HangarError("quota_exceeded", foreign ? `${which} monthly budget cannot be checked this month (part of its spend is in another currency): ${who.replace("raise it", "drop its hard cap")}` : `${which} monthly budget is used up: ${who}`);
+                ? `you can ${act} (${command}) signed in, or with a token without limits${after ? `; or ${after}` : ""}`
+                : `${status.subject} can ${act} (or an operator admin)${after ? `, or ${after}` : ""}`;
+        if (stale && !old) throw new HangarError("quota_exceeded", `${which} monthly budget is in another currency than policy's: ${who("set it again", "hangar budget set user <amount>")}`);
+        if (foreign || old) {
+          throw new HangarError("quota_exceeded", `${which} monthly budget cannot be checked this month (part of its spend is in another currency): ${who("drop its hard cap", "hangar budget set user <amount> --no-hard-cap", "wait for next month")}`);
+        }
+        const next = status.kind === "org" ? "pause environments to stop spending" : own ? "pause environments and wait for next month" : "";
+        throw new HangarError("quota_exceeded", `${which} monthly budget is used up: ${who("raise it", "hangar budget set user <amount>", status.kind === "template" ? "" : next)}`);
+      }
+      if (stale && old) {
+        throw new HangarError(
+          "quota_exceeded",
+          `${which} monthly budget is in ${status.currency}, but policy prices in ${currency} now, and this month's spend in its scope includes ${old}, which a budget in ${currency} cannot count: drop the hard cap (hangar budget set ${scopeArg} <amount> --no-hard-cap), or wait for next month and set it again`,
+        );
+      }
+      if (stale) {
+        throw new HangarError("quota_exceeded", `${which} monthly budget is in ${status.currency}, but policy prices in ${currency} now: set it again to move it to ${currency} (hangar budget set ${scopeArg} <amount>)`);
       }
       if (foreign) {
         throw new HangarError(
@@ -673,12 +737,14 @@ export class Costs {
         // Whose budget it is, and who last set it (an org's or a template's is set by someone else).
         addPersonal([status.subject, status.updatedBy], { idShaped: true });
         for (const threshold of status.reached) {
-          // Once per threshold a month; again only when the budget was raised above the amount it warned at.
+          // Once per threshold a month, with what was spent then (budget_alerts.amount); again only once the
+          // budget was raised so far that the threshold lies above that, and spend passed it again. Lowering the
+          // budget and raising it back, in any order with the checks, says nothing twice.
           const { rows: fresh } = await this.#db.query(
             `insert into budget_alerts (kind, subject, month, threshold, amount) values ($1, $2, $3, $4, $5)
-             on conflict (kind, subject, month, threshold) do update set amount = excluded.amount, at = now() where budget_alerts.amount < excluded.amount
+             on conflict (kind, subject, month, threshold) do update set amount = excluded.amount, at = now() where budget_alerts.amount < $6
              returning threshold`,
-            [status.kind, status.subject, status.month, threshold, status.amount],
+            [status.kind, status.subject, status.month, threshold, status.spent, (threshold / 100) * status.amount],
           );
           if (!fresh.length) continue;
           alerts++;
@@ -706,18 +772,30 @@ export class Costs {
   }
 
   /**
-   * Environments to price again: those not priced yet (unless nothing priced them under the same pricing
-   * settings), those on live prices (refreshed daily), and those priced in another currency than policy's
-   * (policy changed currency: their prices are no longer policy's).
+   * Environments to price again, a page of `limit` after `after`: those not priced yet (unless nothing priced
+   * them under the pricing settings their provider has now: `keyOf`, undefined when it cannot say, as when the
+   * provider is down), those on live prices (refreshed daily), and those priced in another currency than
+   * policy's (policy changed currency: their prices are no longer policy's). `next` is where the next page starts.
    */
-  async toReprice(limit: number, after: string | undefined): Promise<string[]> {
-    const { rows } = await this.#db.query<{ env_id: string }>(
-      `select env_id from environments where state <> 'deleted'
-         and ((cost is null and (unpriced is null or unpriced->>'key' <> $3)) or cost->>'source' = 'live' or cost->>'currency' <> $4)
+  async toReprice(limit: number, after: string | undefined, keyOf: (provider: { scope: string; owner: string; name: string }) => Promise<string | undefined>): Promise<{ due: string[]; next?: string | undefined }> {
+    const { rows } = await this.#db.query<{ env_id: string; provider_scope: string; provider_owner: string; provider: string; key: string | null; priced: boolean }>(
+      `select env_id, provider_scope, provider_owner, provider, unpriced->>'key' as key, cost is not null as priced from environments where state <> 'deleted'
+         and (cost is null or cost->>'source' = 'live' or cost->>'currency' <> $3)
          and env_id > $1 order by env_id limit $2`,
-      [after ?? "", limit, this.pricingKey, this.#policy().cost.currency],
+      [after ?? "", limit, this.#policy().cost.currency],
     );
-    return rows.map((row) => row.env_id);
+    const keys = new Map<string, Promise<string | undefined>>();
+    const due: string[] = [];
+    for (const row of rows) {
+      if (!row.priced && row.key) {
+        const id = `${row.provider_scope}:${row.provider_owner}:${row.provider}`;
+        if (!keys.has(id)) keys.set(id, keyOf({ scope: row.provider_scope, owner: row.provider_owner, name: row.provider }).catch(() => undefined));
+        const now = await keys.get(id)!;
+        if (now === undefined || now === row.key) continue;
+      }
+      due.push(row.env_id);
+    }
+    return { due, next: rows.length === limit ? rows.at(-1)!.env_id : undefined };
   }
 
   /** The `cost-sync` job: what each billing source charged, from the first of last month to today. */
