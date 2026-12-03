@@ -18,6 +18,12 @@ export interface Db extends Queryable {
    * most two backends, for at most the statement timeout, and never the API's pool.
    */
   probe?<R extends Row = Row>(text: string, timeoutMs: number): Promise<{ rows: R[] }>;
+  /**
+   * Runs `fn` holding a Postgres advisory lock named `key`, on a connection of its own, so brokers sharing the database
+   * run such work one at a time (`fn`'s own queries use the pool). Absent for an in-process database (PGlite): one
+   * process has it, and serialises in memory.
+   */
+  lock?<T>(key: string, fn: () => Promise<T>): Promise<T>;
 }
 
 /** `db.probe` when the database has one, else the query raced against the timeout. */
@@ -62,6 +68,19 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
       } catch (error) {
         await client.query("rollback").catch(() => undefined);
         throw error;
+      } finally {
+        client.release();
+      }
+    },
+    async lock(key, fn) {
+      const client = await pool.connect();
+      try {
+        await client.query("select pg_advisory_lock(hashtext($1))", [key]);
+        try {
+          return await fn();
+        } finally {
+          await client.query("select pg_advisory_unlock(hashtext($1))", [key]);
+        }
       } finally {
         client.release();
       }
@@ -130,6 +149,7 @@ export function tracedDb(db: Db): Db {
     transaction: (fn) => withSpan("db transaction", { kind: SpanKind.CLIENT, attributes: { "db.system.name": "postgresql" } }, () => db.transaction((tx) => fn(traced(tx)))),
     close: () => db.close(),
     ...(db.probe ? { probe: db.probe.bind(db) } : {}),
+    ...(db.lock ? { lock: db.lock.bind(db) } : {}),
   };
 }
 

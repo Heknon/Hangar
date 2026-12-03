@@ -1240,6 +1240,25 @@ export class Store {
   // Users, sessions and API tokens
 
   /** HMAC with the deployment's key (CSRF tokens). */
+  /** Runs `fn` while no other broker on this database runs one with the same `key` (Db.lock); in-process, as it is. */
+  async exclusive<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    return this.db.lock ? this.db.lock(`hangar.${key}`, fn) : fn();
+  }
+
+  /** `value` encrypted with the broker's key, URL-safe: what the caller may hold without reading (a page cursor). */
+  seal(value: string): string {
+    return Buffer.from(this.#box.encrypt(value), "base64").toString("base64url");
+  }
+
+  /** What seal() sealed; undefined for anything else. */
+  unseal(sealed: string): string | undefined {
+    try {
+      return this.#box.decrypt(Buffer.from(sealed, "base64url").toString("base64"));
+    } catch {
+      return undefined;
+    }
+  }
+
   mac(value: string): string {
     return this.#box.mac(value);
   }

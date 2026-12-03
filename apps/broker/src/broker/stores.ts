@@ -222,10 +222,15 @@ export class SnapshotStores {
 
   readonly #saving = new Map<string, Promise<unknown>>();
 
-  /** Runs `fn` after any other save of `owner`'s on this broker: saves against one quota go one at a time. */
+  /**
+   * Runs `fn` after any other save of `owner`'s: saves against one quota go one at a time, on this broker (in memory,
+   * so they do not each hold a database connection while they wait) and across brokers on one database (an advisory
+   * lock on the owner).
+   */
   async exclusive<T>(owner: string, fn: () => Promise<T>): Promise<T> {
     const before = this.#saving.get(owner) ?? Promise.resolve();
-    const run = before.then(fn, fn);
+    const locked = () => this.#o.store.exclusive(`hosted-saves:${owner}`, fn);
+    const run = before.then(locked, locked);
     const settled = run.catch(() => undefined);
     this.#saving.set(owner, settled);
     try {
