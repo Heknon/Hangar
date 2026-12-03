@@ -75,6 +75,8 @@ export async function seedBilling(b: Broker, fake: FakePaddle | undefined): Prom
   await b.store.db.query("update billing_switches set first_seen_at = now() - interval '40 days', announced_required_from = null");
   await (b.billing as unknown as { init(): Promise<void> }).init();
   await org("studio", "North Studio", ["erin"]);
+  // bob is a plain member here: the Billing page is not his to see.
+  await b.orgs.putMember(alice, "studio", { user: bob, role: "member" });
   await org("labs", "Labs", ["carol"]);
   await org("oldco", "Old Co", []);
   await org("gone", "Gone Inc", ["dave"]);
