@@ -12,10 +12,12 @@ import {
   CONTROL_RUNTIME,
   CONTROL_SIGNALS,
   ControlOpen,
+  PEER_CONTROL_SCOPE,
   PREVIEW_CONTROL_SCOPE,
   previewPort,
   type ControlContext,
   type ControlExit,
+  type ControlPeer,
   type ControlMessage,
   type ControlRun,
   type ControlShell,
@@ -23,6 +25,8 @@ import {
 } from "@hangar/protocol";
 import { CONTROL_CLOSE, decodeFrame, decodeResize, encodeFrame } from "@hangar/core";
 import { requestSnapshot } from "../snapshot-requests.ts";
+import { Responder } from "./noise.ts";
+import { helloFrame, parseFrame, peerPrologue, PeerStream, resumeFrame, type PeerAnswer, type PeerDirectory } from "./peer.ts";
 import { Ring } from "./ring.ts";
 
 /**
@@ -61,6 +65,11 @@ export interface ControlLimits {
   highWaterBytes: number;
   /** How long a connection may take to send its open message. */
   openTimeoutMs: number;
+  /** Peer channels (environment networks) open at once, and per peer environment. */
+  peers: number;
+  peersPerEnv: number;
+  /** How long a peer channel whose socket ended waits for the dialing side to reattach (a relay reconnect). */
+  peerReattachMs: number;
 }
 
 /** The caller a share link's visitor comes as (the broker's preview token for a link has sub `link:<id>`). */
@@ -80,6 +89,9 @@ export const DEFAULT_LIMITS: ControlLimits = {
   shellInputBytes: 64 << 20,
   highWaterBytes: 1 << 20,
   openTimeoutMs: 10_000,
+  peers: 256,
+  peersPerEnv: 128,
+  peerReattachMs: 3 * 60_000,
 };
 
 /**
@@ -88,11 +100,11 @@ export const DEFAULT_LIMITS: ControlLimits = {
  */
 export interface Caller {
   sub: string;
-  scope?: "run" | "context" | "snapshot" | "port" | undefined;
+  scope?: "run" | "context" | "snapshot" | "port" | "peer" | undefined;
   /** For `port`: the one port it may reach. */
   port?: number | undefined;
 }
-const SCOPES: readonly string[] = ["run", "context", "snapshot"];
+const SCOPES: readonly string[] = ["run", "context", "snapshot", PEER_CONTROL_SCOPE];
 export type Verifier = (token: string) => Promise<Caller>;
 
 /**
@@ -124,6 +136,8 @@ export function assertionVerifier(options: { issuer: string; audience: string; j
     if (payload.control !== undefined && !SCOPES.includes(String(payload.control)) && !preview) throw new Error("the token has a scope this runtime does not know");
     if (preview) return { sub: payload.sub, scope: "port", port };
     const scope = payload.control as Caller["scope"];
+    // A peer's token comes from another environment (`env:<envId>`), and a person's never may open a peer channel.
+    if ((scope === PEER_CONTROL_SCOPE) !== payload.sub.startsWith("env:")) throw new Error("a peer channel's token names an environment, and only such a token opens one");
     return { sub: payload.sub, scope };
   };
 }
@@ -146,6 +160,8 @@ export interface ControlOptions {
   stateDir?: string | undefined;
   /** How long a snapshot the broker asks for may take before the answer is a failure. */
   snapshotTimeoutMs?: number;
+  /** Environment networks: this runtime's key and who may reach which port (network.ts keeps it current). Without it, peer channels are refused. */
+  peers?: PeerDirectory | undefined;
   limits?: Partial<ControlLimits>;
   activityIntervalMs?: number;
   /** The runtime's log (its own lines only; never what users run or see). */
@@ -160,7 +176,7 @@ interface SocketData {
 type Ws = ServerWebSocket<SocketData>;
 
 interface Session {
-  kind: "run" | "shell" | "tcp" | "context" | "snapshot";
+  kind: "run" | "shell" | "tcp" | "context" | "snapshot" | "peer";
   /** The user who opened it (the assertion's sub). */
   owner: string;
   frame(ws: Ws, channel: string, payload: Uint8Array): void;
@@ -631,6 +647,201 @@ export function startControl(options: ControlOptions) {
     return session;
   };
 
+  // ---- peer: another environment of a network, end to end encrypted, resumable across sockets ----
+  const peerSessions = new Map<string, PeerSession>();
+
+  class PeerSession implements Session {
+    readonly kind = "peer";
+    readonly owner: string;
+    readonly envId: string;
+    readonly id: string;
+    attached: Ws | undefined;
+    stream: PeerStream | undefined;
+    socket: Socket | undefined;
+    responder: Responder | undefined;
+    handshaking = false;
+    expiry: ReturnType<typeof setTimeout> | undefined;
+    pressured = false;
+    lastBytes = Date.now();
+    ended = false;
+
+    constructor(owner: string, id: string) {
+      this.owner = owner;
+      this.envId = owner.slice("env:".length);
+      this.id = id;
+    }
+
+    link(ws: Ws) {
+      return { send: (frame: Uint8Array) => void ws.send(encodeFrame("stdout", frame)) };
+    }
+
+    /** The first message of the handshake: who it says it is must be the key the broker has for that environment. */
+    async hello(ws: Ws, message: Uint8Array) {
+      if (this.handshaking || this.stream) return;
+      this.handshaking = true;
+      const directory = options.peers!;
+      const key = await directory.keyOf(this.envId);
+      if (this.attached !== ws) return;
+      if (!key) return this.refuse(ws, "forbidden", "that environment is not in a network with this one, or has not joined it yet");
+      const responder = new Responder({ s: directory.keys(), rs: key, prologue: peerPrologue(this.id) });
+      let port: number;
+      try {
+        port = Number((JSON.parse(responder.read(message).toString("utf8")) as { port?: unknown }).port);
+      } catch {
+        return this.refuse(ws, "forbidden", "the peer handshake failed: the key is not the one that environment registered");
+      }
+      const answer = (body: PeerAnswer) => {
+        const { message: out, transport } = responder.write(Buffer.from(JSON.stringify(body)));
+        ws.send(encodeFrame("stdout", helloFrame(out)));
+        return transport;
+      };
+      const allowed = Number.isInteger(port) && port !== server.port && (await directory.allows(this.envId, port));
+      if (this.attached !== ws) return;
+      if (!allowed) {
+        answer({ error: `port ${port} is not published to a network you share (hangar network expose)` });
+        return this.end(ws);
+      }
+      const socket: Socket = connect({ host: "127.0.0.1", port });
+      this.socket = socket;
+      socket.pause();
+      socket.on("connect", () => {
+        if (this.attached !== ws) return void socket.destroy();
+        const transport = answer({ ok: true });
+        this.stream = new PeerStream(transport, {
+          data: (bytes) => {
+            this.lastBytes = lastBytes = Date.now();
+            socket.write(bytes);
+            if (socket.writableLength > limits.stdinBufferBytes) this.stream?.reset(`port ${port} does not read what is sent`), socket.destroy();
+          },
+          end: () => socket.end(),
+          reset: () => socket.destroy(),
+          pressure: (paused) => {
+            this.pressured = paused;
+            if (paused) socket.pause();
+            else socket.resume();
+          },
+          finished: () => this.finish(),
+        });
+        clearTimeout(this.expiry);
+        this.stream.attach(this.link(ws), 0);
+        socket.resume();
+      });
+      socket.on("data", (chunk: Buffer) => {
+        this.lastBytes = lastBytes = Date.now();
+        this.stream?.write(chunk);
+        if (this.attached && this.attached.getBufferedAmount() > limits.highWaterBytes) socket.pause();
+      });
+      socket.on("end", () => this.stream?.end());
+      socket.on("error", (error: NodeJS.ErrnoException) => {
+        if (!this.stream && this.attached === ws) {
+          answer({ error: error.code === "ECONNREFUSED" ? `nothing listens on port ${port} in that environment` : `cannot reach port ${port} there: ${error.code ?? error.message}` });
+          this.end(ws);
+          return;
+        }
+        this.stream?.reset(error.code ?? "connection failed");
+      });
+      socket.on("close", () => {
+        this.ended = true;
+        if (!this.stream) return;
+        // Its end (or reset) is in the stream; the session goes once the other side has it, or its window passes.
+        if (!this.attached) this.expire(limits.peerReattachMs);
+      });
+    }
+
+    frame(ws: Ws, channel: string, payload: Uint8Array) {
+      if (channel !== "stdin" || this.attached !== ws) return;
+      const parsed = parseFrame(payload);
+      if (parsed?.kind === "hello") return void this.hello(ws, parsed.message).catch(() => this.refuse(ws, "internal", "the peer handshake failed"));
+      if (!this.stream) return;
+      // A frame that cannot be this stream's (changed on the way, or out of order): this socket is dropped and the dialing side reattaches.
+      if (!this.stream.receive(payload)) ws.close(CONTROL_CLOSE.refused, "a peer frame failed to verify");
+    }
+
+    /** A reattach: the stream continues on `ws` from what the other side has. */
+    resume(ws: Ws, received: number) {
+      const previous = this.attached;
+      if (previous && previous !== ws) {
+        previous.data.session = undefined;
+        previous.close(CONTROL_CLOSE.replaced, "reattached elsewhere");
+      }
+      clearTimeout(this.expiry);
+      this.attached = ws;
+      message(ws, { type: "opened", session: this.id, reattachSeconds: Math.round(limits.peerReattachMs / 1000) });
+      ws.send(encodeFrame("stdout", resumeFrame(this.stream!.received)));
+      this.stream!.attach(this.link(ws), received);
+    }
+
+    drain(ws: Ws) {
+      if (this.attached === ws && !this.pressured) this.socket?.resume();
+    }
+
+    closed(ws: Ws) {
+      if (this.attached !== ws) return;
+      this.attached = undefined;
+      this.stream?.detach();
+      // Before the handshake finished there is nothing to come back to.
+      this.expire(this.stream ? limits.peerReattachMs : 0);
+    }
+
+    refuse(ws: Ws, code: string, text: string) {
+      refuse(ws, code, text, CONTROL_CLOSE.refused);
+      this.stop();
+    }
+
+    end(ws: Ws) {
+      ws.close(1000);
+      this.stop();
+    }
+
+    finish() {
+      // Both halves ended and are acknowledged: the dialing side closes the socket once it has the last acknowledgement.
+      const ws = this.attached;
+      setTimeout(() => {
+        ws?.close(1000);
+        this.stop();
+      }, 500).unref?.();
+    }
+
+    expire(ms: number) {
+      clearTimeout(this.expiry);
+      this.expiry = setTimeout(() => this.stop(), ms);
+      this.expiry.unref?.();
+    }
+
+    busy() {
+      return !this.ended && Date.now() - this.lastBytes < 60_000;
+    }
+
+    stop() {
+      clearTimeout(this.expiry);
+      this.stream?.close();
+      this.socket?.destroy();
+      peerSessions.delete(this.id);
+      live.delete(this);
+    }
+  }
+
+  const peer = (ws: Ws, open: ControlPeer): Session | undefined => {
+    if (!options.peers) return void refuse(ws, "unsupported", "this environment's control runtime is not in a network", CONTROL_CLOSE.refused);
+    const existing = peerSessions.get(open.session);
+    if (open.received !== undefined) {
+      // Someone else's session id is no session at all.
+      if (!existing?.stream || existing.owner !== ws.data.caller.sub) return void refuse(ws, "not_found", "that peer connection is gone (it ended, or nobody reattached in time)");
+      existing.resume(ws, open.received);
+      return existing;
+    }
+    if (existing) return void refuse(ws, "conflict", "a peer connection with that id is open already", CONTROL_CLOSE.refused);
+    if (count("peer") >= limits.peers) return void refuse(ws, "quota_exceeded", `this environment already has ${limits.peers} peer connections open`, CONTROL_CLOSE.limit);
+    if (count("peer", ws.data.caller.sub) >= limits.peersPerEnv) return void refuse(ws, "quota_exceeded", `that environment already has ${limits.peersPerEnv} connections open to this one`, CONTROL_CLOSE.limit);
+    const session = new PeerSession(ws.data.caller.sub, open.session);
+    session.attached = ws;
+    peerSessions.set(open.session, session);
+    message(ws, { type: "opened", session: open.session, reattachSeconds: Math.round(limits.peerReattachMs / 1000) });
+    // The handshake must come within the open timeout too.
+    session.expire(limits.openTimeoutMs);
+    return session;
+  };
+
   const context = (ws: Ws, open: ControlContext): undefined => {
     if (ws.data.caller.scope !== "context") return void refuse(ws, "forbidden", "only the broker sets the environment's name", CONTROL_CLOSE.refused);
     if (options.stateDir) {
@@ -684,7 +895,10 @@ export function startControl(options: ControlOptions) {
     if (scope === "snapshot" && open.type !== "snapshot") return refuse(ws, "forbidden", "this token may only ask for a snapshot", CONTROL_CLOSE.refused);
     // A preview's token: a tcp channel to its own port, nothing else.
     if (scope === "port" && (open.type !== "tcp" || open.port !== ws.data.caller.port)) return refuse(ws, "forbidden", "this token may only reach its preview's port", CONTROL_CLOSE.refused);
-    const session = open.type === "run" ? run(ws, open) : open.type === "shell" ? shell(ws, open) : open.type === "tcp" ? tcp(ws, open) : open.type === "context" ? context(ws, open) : snapshot(ws);
+    // Another environment of a network: a peer channel and nothing else; and only it opens one.
+    if ((scope === PEER_CONTROL_SCOPE) !== (open.type === "peer")) return refuse(ws, "forbidden", scope === PEER_CONTROL_SCOPE ? "this token may only open a peer channel" : "only another environment of a network opens a peer channel", CONTROL_CLOSE.refused);
+    const session =
+      open.type === "run" ? run(ws, open) : open.type === "shell" ? shell(ws, open) : open.type === "tcp" ? tcp(ws, open) : open.type === "context" ? context(ws, open) : open.type === "peer" ? peer(ws, open) : snapshot(ws);
     if (!session) return;
     ws.data.session = session;
     // A shell that ended while away gives its exit at once and is gone already: it is not live again.

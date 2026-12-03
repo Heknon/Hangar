@@ -1,6 +1,8 @@
 import { CONTROL_PORT } from "@hangar/protocol";
 import type { JWK } from "jose";
 import { bundlePaths } from "../paths.ts";
+import { readFileSync } from "node:fs";
+import { startNetworkAgent, type BrokerAccess } from "./network.ts";
 import { assertionVerifier, startControl } from "./server.ts";
 import { loginShell, onPath } from "./shell.ts";
 
@@ -33,6 +35,24 @@ const setsid = onPath("setsid");
 const shell = loginShell();
 if (!setsid) log("hangar: setsid is not in this image, so shells have no job control (Ctrl-C reaches the shell, not its job)");
 
+const paths = bundlePaths(env);
+// Environment networks and the identity token, with the environment's own broker credential (rewritten each start).
+const network = issuer && envId
+  ? startNetworkAgent({
+      access: () => {
+        try {
+          return JSON.parse(readFileSync(env.HANGAR_ACCESS_FILE ?? paths.access, "utf8")) as BrokerAccess;
+        } catch {
+          return undefined;
+        }
+      },
+      stateDir: paths.network,
+      systemHosts: "/etc/hosts",
+      identityDir: paths.identity,
+      log,
+    })
+  : undefined;
+
 const server = startControl({
   port: Number(env.PORT ?? CONTROL_PORT),
   hostname: env.HOST ?? "0.0.0.0",
@@ -42,11 +62,12 @@ const server = startControl({
   shell,
   setsid,
   activityFile: env.HANGAR_ACTIVITY_FILE,
-  stateDir: `${bundlePaths(env).run}/control`,
+  stateDir: `${paths.run}/control`,
+  peers: network?.directory,
   log,
 });
 log(`hangar: control listening on port ${server.port}; shells start ${shell}`);
 
-const stop = () => void server.stop().finally(() => process.exit(0));
+const stop = () => void Promise.all([server.stop(), network?.stop()]).finally(() => process.exit(0));
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);
