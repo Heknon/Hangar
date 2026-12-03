@@ -369,8 +369,8 @@ for (const backend of [pglite, postgres]) {
         }
       });
 
-      it("O7 the old copy's provider is no longer configured: the copy is abandoned (audited), and it moves again (review round 3, S2)", async () => {
-        const { c, d, broker, alice, env, dataDir, restart, advance } = await pending();
+      it("O7 the old copy's provider is no longer configured: after policy.moves.abandonAfter the copy is abandoned (audited), and it moves again (review rounds 3 and 4, S2/N1)", async () => {
+        const { a, c, d, broker, alice, env, dataDir, restart, advance } = await pending();
         // A second environment on c, as if moved there from a the same way, then deleted: its leftover record goes too.
         const other = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "gonetoo", provider: "c" })).body.envId;
         await broker.broker.store.setMove(other, { ...(await broker.broker.store.getEnv(env))!.move! });
@@ -379,27 +379,79 @@ for (const backend of [pglite, postgres]) {
         try {
           advance(2 * 3_600_000);
           await later.broker.recover();
+          // Missing for the first time: kept, and it says by when.
+          const kept = (await later.broker.store.getEnv(env))!.move!;
+          expect([kept.phase, kept.missingSince, kept.error]).toEqual(["source_delete", "2026-12-01T12:00:00.000Z", "its provider is not configured; if it is not by 2026-12-02T12:00:00.000Z, Hangar gives the copy up"]);
+          expect((await later.broker.store.getEnv(other))!.move?.missingSince).toBe("2026-12-01T12:00:00.000Z");
+          expect((await api(later.url, TOKENS.alice)("POST", `/v1/environments/${env}:move`, { provider: "d" })).status).toBe(409);
+          expect(readAudit(dataDir).filter((e) => e.action === "move.abandon")).toEqual([]);
+          // Still missing a day on: given up.
+          advance(24 * 3_600_000);
+          await later.broker.recover();
           expect((await later.broker.store.getEnv(other))!.move).toBeUndefined();
+          expect((await later.broker.store.getEnv(env))!.move).toBeUndefined();
           const moved = await api(later.url, TOKENS.alice)("POST", `/v1/environments/${env}:move`, { provider: "d" });
           expect(moved.status).toBe(200);
           expect((await later.broker.store.getEnv(env))!.move).toBeUndefined();
           const abandoned = readAudit(dataDir).filter((e) => e.action === "move.abandon");
           expect(abandoned.map((e) => [e.envId, e.result]).sort()).toEqual([[env, "provider a"], [other, "provider a"]].sort());
+          // Abandoned, not deleted: it is still on a, for the operator.
+          expect(await where(a.inner, env)).toBe("paused");
         } finally {
           void closing(broker);
           await closing(later);
         }
       });
 
-      it("O8 the same for a user's own provider that was removed (review round 3, S2)", async () => {
-        const { broker, alice, env } = await pending();
+      it("O8 the same for a user's own provider that was removed: its owner is told (review rounds 3 and 4, S2/N1/N3)", async () => {
+        const { broker, alice, env, dataDir, advance } = await pending();
         try {
           const record = (await broker.broker.store.getEnv(env))!.move!;
           await broker.broker.store.setMove(env, { ...record, source: { scope: "user", owner: "alice", name: "gone-cluster" }, retryAt: undefined });
+          const refused = await alice<{ error: { message: string } }>("POST", `/v1/environments/${env}:move`, { provider: "d" });
+          expect([refused.status, refused.body.error.message]).toEqual([409, expect.stringContaining("(its provider is not configured; if it is not by 2026-12-02T10:00:00.000Z, Hangar gives the copy up)")]);
+          advance(24 * 3_600_000);
+          await broker.broker.recover();
+          // Hangar cannot delete it, and nobody else can see it: the environment tells its owner.
+          expect((await broker.broker.store.getEnv(env))!.move?.phase).toBe("abandoned");
+          const view = await alice<{ problem?: { message: string; retryable: boolean } }>("GET", `/v1/environments/${env}`);
+          expect(view.body.problem).toMatchObject({ retryable: false, message: "A move left a copy of it on your provider gone-cluster, which is no longer set up in Hangar, so Hangar cannot delete it; if that copy still runs, delete it there" });
+          expect(readAudit(dataDir).filter((e) => e.action === "move.abandon").map((e) => e.result)).toEqual(["user provider gone-cluster"]);
+          // Recovery leaves it be; a move goes, and the problem with it.
+          await broker.broker.recover();
+          expect((await broker.broker.store.getEnv(env))!.move?.phase).toBe("abandoned");
           expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "d" })).status).toBe(200);
           expect((await broker.broker.store.getEnv(env))!.move).toBeUndefined();
+          expect((await alice<{ problem?: unknown }>("GET", `/v1/environments/${env}`)).body.problem).toBeUndefined();
         } finally {
           await closing(broker);
+        }
+      });
+
+      it("AB1 a restart without the old copy's provider (a config typo) only notes it missing; with it back, the copy is deleted, not abandoned (review round 4, N1)", async () => {
+        const { a, c, d, broker, env, failing, dataDir, restart, advance } = await pending();
+        const typo = await restart({ c: c.spy, d: d.spy });
+        let fixed: Awaited<ReturnType<typeof restart>> | undefined;
+        try {
+          advance(3_600_000);
+          await typo.broker.recover();
+          const first = (await typo.broker.store.getEnv(env))!.move!;
+          expect([first.phase, first.missingSince]).toEqual(["source_delete", "2026-12-01T11:00:00.000Z"]);
+          // Pass after pass, missing since the first.
+          advance(3_600_000);
+          await typo.broker.recover();
+          expect((await typo.broker.store.getEnv(env))!.move?.missingSince).toBe("2026-12-01T11:00:00.000Z");
+          expect(await where(a.inner, env)).toBe("paused");
+          failing.on = false;
+          fixed = await restart({ a: a.spy, c: c.spy, d: d.spy });
+          advance(3_600_000);
+          await fixed.broker.recover();
+          expect([(await fixed.broker.store.getEnv(env))!.move, await where(a.inner, env), await where(c.inner, env)]).toEqual([undefined, "gone (not_found)", "paused"]);
+          expect(readAudit(dataDir).filter((e) => e.action === "move.abandon")).toEqual([]);
+        } finally {
+          void closing(broker);
+          void closing(typo);
+          if (fixed) await closing(fixed);
         }
       });
     });
@@ -478,6 +530,118 @@ for (const backend of [pglite, postgres]) {
           expect((await broker.broker.snapshots.list(env)).map((s) => s.reason)).toEqual(["manual"]);
         } finally {
           await closing(broker);
+        }
+      });
+    });
+
+    describe(`a broker killed mid-rollback, on ${backend.name}`, () => {
+      const mint = (url: string, credential: string) => fetch(`${url}/v1/environment/identity-token`, { method: "POST", headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" }, body: JSON.stringify({ audience: "sts.amazonaws.com" }) }).then((r) => r.status);
+      type Ctl = Hook & { status?: string | undefined };
+      /** Like `hooked`, and c's status says `ctl.status` while it is set. */
+      function forced(name: string, ctl: Ctl) {
+        const { inner, spy } = hooked(name, ctl);
+        const call = spy.call.bind(spy);
+        const client = spyClient({
+          description: inner.description,
+          call: (async (verb: string, request: unknown) => {
+            if (verb === "status" && name === "c" && ctl.status && ctl.on !== `${name}.status`) return { ...(await inner.call("status", request as never)), state: ctl.status, message: ctl.status === "failed" ? "boom" : undefined };
+            return call(verb as never, request as never);
+          }) as ProviderClient["call"],
+        });
+        return { inner, spy: client };
+      }
+      /** alice's environment on a, paused with a snapshot; a move to c that fails as `ctl` says. Then a second broker, 5 minutes on. */
+      async function rollingBack(ctl: Ctl, extraOptions: Record<string, unknown> = {}) {
+        const a = forced("a", ctl);
+        const c = forced("c", ctl);
+        const { make, extra, shared } = await backend.fresh();
+        const dataDir = tempDir();
+        const options = { db: make(), providers: { a: a.spy, c: c.spy }, policy: policy(), templates: testTemplates(), reaper: false, failureFloorMs: 0, logger: silentLogger, ...extraOptions };
+        const first = await startBroker(testConfig(dataDir, extra), options);
+        const alice = api(first.url, TOKENS.alice);
+        const env = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "halfway", provider: "a" })).body.envId;
+        await upload(first.url, latestToken(a.spy), "manual", "the-real-work");
+        await alice("POST", `/v1/environments/${env}:pause`, {});
+        const clock = Date.now() + 5 * 60_000;
+        const next = () => startBroker(testConfig(dataDir, extra), { ...options, db: shared ? options.db : make(), now: () => clock });
+        return { a, c, first, alice, env, dataDir, next };
+      }
+      const until = async (done: () => boolean) => {
+        for (let i = 0; i < 750 && !done(); i++) await Bun.sleep(20);
+        expect(done()).toBe(true);
+      };
+
+      it("K1 killed while the target's delete hangs, the target ready by then: rolled back (never forward), the target deleted (review round 4, S1)", async () => {
+        const ctl: Ctl = { on: "c.delete", hits: 0, status: "starting" };
+        const s = await rollingBack(ctl, { moveTimeoutMs: 1500 });
+        void s.alice("POST", `/v1/environments/${s.env}:move`, { provider: "c" }).catch(() => undefined);
+        await until(() => ctl.hits > 0);
+        const targetToken = latestToken(s.c.spy);
+        const mid = (await s.first.broker.store.getEnv(s.env))!;
+        expect([mid.provider, mid.move?.phase, mid.move?.targetLeft]).toEqual(["c", "rolling_back", true]);
+        expect(await mint(s.first.url, targetToken)).toBe(401);
+        // The broker dies; the slow target finishes starting.
+        ctl.on = undefined;
+        ctl.status = undefined;
+        expect(await where(s.c.inner, s.env)).toBe("ready");
+        const second = await s.next();
+        try {
+          await second.broker.recover();
+          const row = (await second.broker.store.getEnv(s.env))!;
+          expect([row.provider, row.state, row.move, await where(s.a.inner, s.env), await where(s.c.inner, s.env)]).toEqual(["a", "paused", undefined, "paused", "gone (not_found)"]);
+          expect(readAudit(s.dataDir).filter((e) => e.action === "move.settle").map((e) => e.result)).toEqual(["rollback"]);
+          // The source is usable: resumed, it gets a credential that works.
+          expect((await api(second.url, TOKENS.alice)("POST", `/v1/environments/${s.env}:resume`, {})).status).toBe(202);
+          expect(await mint(second.url, latestToken(s.a.spy))).toBe(200);
+          expect(await mint(second.url, targetToken)).toBe(401);
+        } finally {
+          void closing(s.first);
+          await closing(second);
+        }
+      });
+
+      it("K2 killed after the row is back on the source, the target's delete having failed: the copy is recorded and deleted (review round 4, S2)", async () => {
+        const ctl: Ctl = { on: undefined, hits: 0, fail: "c.delete", status: "failed" };
+        const s = await rollingBack(ctl);
+        const store = s.first.broker.store as unknown as { setRestoreFrom(envId: string, id: string | undefined): Promise<void> };
+        const setRestoreFrom = store.setRestoreFrom.bind(store);
+        let hung = false;
+        store.setRestoreFrom = (envId, id) => {
+          if (id !== undefined) return setRestoreFrom(envId, id);
+          hung = true;
+          return new Promise(() => {});
+        };
+        void s.alice("POST", `/v1/environments/${s.env}:move`, { provider: "c" }).catch(() => undefined);
+        await until(() => hung);
+        const mid = (await s.first.broker.store.getEnv(s.env))!;
+        expect([mid.provider, mid.move?.phase, mid.move?.targetLeft, mid.move?.error]).toEqual(["a", "rolling_back", true, "target refused"]);
+        ctl.fail = undefined;
+        ctl.status = undefined;
+        const second = await s.next();
+        try {
+          await second.broker.recover();
+          const recorded = (await second.broker.store.getEnv(s.env))!;
+          expect([recorded.provider, recorded.move?.phase]).toEqual(["a", "target_delete"]);
+          await second.broker.recover();
+          expect([(await second.broker.store.getEnv(s.env))!.move, await where(s.a.inner, s.env), await where(s.c.inner, s.env)]).toEqual([undefined, "paused", "gone (not_found)"]);
+        } finally {
+          void closing(s.first);
+          await closing(second);
+        }
+      });
+
+      it("BD a target delete that hangs is given up after moveDeleteTimeoutMs: the move fails, the copy is recorded (review round 4, S1)", async () => {
+        const ctl: Ctl = { on: "c.delete", hits: 0, status: "failed" };
+        const s = await rollingBack(ctl, { moveDeleteTimeoutMs: 500 });
+        try {
+          const started = Date.now();
+          const moved = await s.alice<{ error: { message: string } }>("POST", `/v1/environments/${s.env}:move`, { provider: "c" });
+          expect([moved.status, moved.body.error.message]).toEqual([503, "halfway did not start on c: boom; it stays where it was"]);
+          expect(Date.now() - started).toBeLessThan(15_000);
+          const row = (await s.first.broker.store.getEnv(s.env))!;
+          expect([row.provider, row.move?.phase, row.move?.error]).toEqual(["a", "target_delete", "its provider did not delete it within 0.5 s"]);
+        } finally {
+          await closing(s.first);
         }
       });
     });

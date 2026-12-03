@@ -482,8 +482,14 @@ async function phaseFourB(): Promise<void> {
   const record = { phase: "creating" as const, since: new Date().toISOString(), target: { scope: "shared" as const, owner: "", name: "leakyb" }, spec: row.spec, specHash: row.specHash, state: row.state, running: false };
   await store.setMove(failing, { ...record, source: { scope: "shared", owner: "", name: `${username}-gone` } });
   await broker.broker.recover();
-  // An old copy on that provider, which is not configured any more: abandoned, so the environment moves again.
+  // An old copy on that provider, which is not configured any more: noted missing, then (missing for longer than
+  // policy.moves.abandonAfter) abandoned, so the environment moves again; one on a user's own provider tells them.
   await store.setMove(failing, { ...record, phase: "source_delete", source: { scope: "shared", owner: "", name: `${username}-gone` } });
+  await broker.broker.recover();
+  const longAgo = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  await store.setMove(failing, { ...record, phase: "source_delete", missingSince: longAgo, source: { scope: "shared", owner: "", name: `${username}-gone` } });
+  await broker.broker.recover();
+  await store.setMove(failing, { ...record, phase: "target_delete", targetLeft: true, missingSince: longAgo, source: { scope: "shared", owner: "", name: "leaky" }, target: { scope: "user", owner: username, name: `${username}-cloud` } });
   await broker.broker.recover();
   await store.setProvider(failing, { scope: "shared", owner: "", name: "leakyb" }, row.spec, row.specHash);
   await store.setMove(failing, { ...record, source: { scope: "shared", owner: "", name: "leaky" } });

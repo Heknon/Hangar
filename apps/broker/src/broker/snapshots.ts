@@ -118,9 +118,10 @@ export class Snapshots {
     this.#mustBeEnabled();
     const env = await this.#o.envFromToken(authorization, { includeDeleted: true });
     // While it moves onto another provider, only the target holds the credential, and the move may yet be rolled
-    // back: what the target wrote then must never become the environment's snapshot (a pause's, or the newest).
+    // back: what the target wrote then must never become the environment's snapshot (a pause's, or the newest). So
+    // too while it is rolled back, before its credential is revoked.
     const move = env.move;
-    if (move?.phase === "creating" && env.providerScope === move.target.scope && env.providerOwner === move.target.owner && env.provider === move.target.name) {
+    if ((move?.phase === "creating" || move?.phase === "rolling_back") &&env.providerScope === move.target.scope && env.providerOwner === move.target.owner && env.provider === move.target.name) {
       throw new HangarError("conflict", "this environment is still moving onto another provider; it takes snapshots again once the move is done", { retryable: true });
     }
     // Bundles older than the broker still say `stop` for the snapshot taken as an environment pauses.

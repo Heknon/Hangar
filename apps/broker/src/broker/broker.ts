@@ -23,6 +23,7 @@ import {
   EnvironmentNetworkJoin,
   EnvironmentPathReport,
   IdentityTokenRequest,
+  durationMs,
   envIdAdoptable,
   envIdFormsText,
   identitySubject,
@@ -246,6 +247,8 @@ export interface BrokerOptions {
   leaseWaitMs?: number;
   /** How long a move waits for its target to be ready before it is undone (default 10 min). */
   moveTimeoutMs?: number;
+  /** How long one delete of a copy a move left behind may take before it counts as failed (default 2 min). */
+  moveDeleteTimeoutMs?: number;
   /** For `env:` secrets and the LDAP service password. */
   env?: NodeJS.ProcessEnv;
   /** Replaces the LDAP provider's directory (tests). */
@@ -414,6 +417,8 @@ const GENERIC_PATH_REASON = "the direct connection did not work, so the relay ca
 
 /** Move phases that only have a copy left behind to delete: the environment itself is settled. */
 const COPY_LEFT: ReadonlySet<MoveRecord["phase"]> = new Set(["source_delete", "target_delete"]);
+/** Move phases in which the environment is where its row says, not on its way anywhere. */
+const SETTLED: ReadonlySet<MoveRecord["phase"]> = new Set(["source_delete", "target_delete", "abandoned"]);
 
 export class Broker {
   readonly config: BrokerConfig;
@@ -448,6 +453,7 @@ export class Broker {
   readonly #leaseMs: number;
   readonly #leaseWaitMs: number;
   readonly #moveTimeoutMs: number;
+  readonly #moveDeleteTimeoutMs: number;
   readonly #env: NodeJS.ProcessEnv;
   readonly logger: Logger;
   /** Environments a list left out whose status then failed, and until when not to ask again. */
@@ -485,6 +491,7 @@ export class Broker {
     this.#leaseMs = options.leaseMs ?? LEASE_MS;
     this.#leaseWaitMs = options.leaseWaitMs ?? LEASE_WAIT_MS;
     this.#moveTimeoutMs = options.moveTimeoutMs ?? 600_000;
+    this.#moveDeleteTimeoutMs = options.moveDeleteTimeoutMs ?? 120_000;
     this.#env = options.env ?? process.env;
     const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, store, onDrop: () => this.metrics.auditDropped.add(1), ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#audit = sinks.log;
@@ -3466,21 +3473,26 @@ export class Broker {
   }
 
   /**
-   * A move that did not happen: the target goes (only while the row points at it: before that it was never made,
-   * and after a rollback put the row back, the source is the row's), the row points at the source again, and a
-   * source that ran is resumed, the record saying so first (`resuming_source`), so a broker that dies meanwhile
-   * leaves a record that resumes the source and deletes nothing.
+   * A move that did not happen. The record says `rolling_back` first, before anything else changes, and says
+   * whether the target's copy may be there (`targetLeft`): a broker that dies from then on leaves a record whoever
+   * holds the lease next can only roll back (never forward, whatever the target says by then) and that still
+   * knows of the target's copy. Then the target's credential is revoked and its copy deleted (only while the row
+   * points at it: before that it was never made), within moveDeleteTimeoutMs; the row points at the source again;
+   * and a source that ran is resumed, the record saying so first (`resuming_source`). A target copy that would
+   * not go ends as `target_delete`, which recovery retries.
    */
   async #rollBackMove(row: EnvRow, record: MoveRecord, sourceClient: ProviderClient, targetClient: ProviderClient | undefined): Promise<void> {
     const current = (await this.store.getEnv(row.envId)) ?? row;
-    let left: MoveRecord = record;
     const onTarget = this.#onTarget(current, record);
+    let left: MoveRecord = { ...record, phase: "rolling_back", ...(onTarget ? { targetLeft: true } : {}) };
+    await this.store.setMove(row.envId, left);
     if (onTarget) {
       // The target's copy holds the environment credential its create was given: revoked at once, whatever
       // happens to the copy, so it can no longer upload a snapshot or mint an identity token.
       await this.store.setEnvToken(row.envId, undefined);
-      const deleted = await (targetClient ? targetClient.call("delete", { envId: row.envId }).then(() => undefined, (error: unknown) => (error instanceof HangarError && error.code === "not_found" ? undefined : error)) : Promise.resolve(new Error(`provider ${record.target.name} is not reachable`)));
-      if (deleted) left = this.#failedDelete({ ...record, targetLeft: true }, deleted, true);
+      const failure = targetClient ? await this.#boundedDelete(targetClient, row.envId) : new HangarError("backend_unavailable", "the move's target is not reachable");
+      left = failure ? this.#failedDelete(left, failure, true) : { ...left, targetLeft: undefined, error: undefined };
+      await this.store.setMove(row.envId, left);
       await this.store.setProvider(row.envId, record.source, record.spec, record.specHash);
       await this.store.setRestoreFrom(row.envId, undefined);
     }
@@ -3496,6 +3508,23 @@ export class Broker {
     // A target copy that would not go stays recorded, and recovery deletes it.
     await this.store.setMove(row.envId, left.targetLeft ? { ...left, phase: "target_delete" } : undefined);
     if (left.targetLeft) this.logger.warn("A move was rolled back, but the copy it started on its target was not deleted; recovery tries again", { env_id: row.envId, error: left.error });
+  }
+
+  /** Deletes `envId` on `client` within moveDeleteTimeoutMs: undefined once it is gone, else why not. */
+  async #boundedDelete(client: ProviderClient, envId: string): Promise<unknown> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<HangarError>((resolve) => {
+      timer = setTimeout(() => resolve(new HangarError("backend_unavailable", `its provider did not delete it within ${this.#moveDeleteTimeoutMs / 1000} s`, { retryable: true })), this.#moveDeleteTimeoutMs);
+    });
+    const deleted = client.call("delete", { envId }).then(
+      () => undefined,
+      (error: unknown) => (error instanceof HangarError && error.code === "not_found" ? undefined : error),
+    );
+    try {
+      return await Promise.race([deleted, late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Where the copy a move left behind is: the old copy (`source_delete`), or a rolled-back target's (`target_delete`). */
@@ -3565,20 +3594,31 @@ export class Broker {
   async #deleteOldCopy(row: EnvRow, record: MoveRecord, counted: boolean): Promise<boolean> {
     const where = this.#leftOn(record);
     if (!(await this.providers.configured(where))) {
-      await this.store.setMove(row.envId, undefined);
-      this.logger.warn("A copy a move left behind was abandoned: its provider is no longer configured", { env_id: row.envId });
-      this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "move.abandon", envId: row.envId, specHash: row.specHash, result: where.scope === "user" ? `user provider ${where.name}` : `provider ${where.name}` });
-      return true;
+      // Missing by mistake (a config typo, a restart without it) is put right by bringing it back: only one missing
+      // for policy.moves.abandonAfter is given up.
+      const missingSince = record.missingSince ?? new Date(this.#now()).toISOString();
+      const abandonAt = Date.parse(missingSince) + durationMs(this.policy.moves.abandonAfter);
+      if (this.#now() >= abandonAt) {
+        // A copy on a user's own provider: they are told, as only they can delete it. Otherwise the operator is (audit).
+        const tell = where.scope === "user" && row.state !== "deleted";
+        await this.store.setMove(row.envId, tell ? { phase: "abandoned", since: new Date(this.#now()).toISOString(), source: record.source, target: record.target, spec: record.spec, specHash: record.specHash, state: record.state, running: false, ...(record.phase === "target_delete" ? { targetLeft: true } : {}) } : undefined);
+        this.logger.warn("A copy a move left behind was abandoned: its provider is no longer configured", { env_id: row.envId });
+        this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "move.abandon", envId: row.envId, specHash: row.specHash, result: where.scope === "user" ? `user provider ${where.name}` : `provider ${where.name}` });
+        return true;
+      }
+      const failed = this.#failedDelete({ ...record, missingSince }, new HangarError("backend_unavailable", `its provider is not configured; if it is not by ${new Date(abandonAt).toISOString()}, Hangar gives the copy up`), counted);
+      await this.store.setMove(row.envId, failed);
+      this.logger.warn("A moved environment's old copy was not deleted; recovery tries again", { env_id: row.envId, attempt: failed.attempts ?? 0 });
+      return false;
     }
     try {
       const client = await this.providers.forEnv({ ...row, providerScope: where.scope, providerOwner: where.owner, provider: where.name });
-      await client.call("delete", { envId: row.envId }).catch((error: unknown) => {
-        if (!(error instanceof HangarError && error.code === "not_found")) throw error;
-      });
+      const failure = await this.#boundedDelete(client, row.envId);
+      if (failure) throw failure;
       await this.store.setMove(row.envId, undefined);
       return true;
     } catch (error) {
-      const failed = this.#failedDelete(record, error, counted);
+      const failed = this.#failedDelete({ ...record, missingSince: undefined }, error, counted);
       await this.store.setMove(row.envId, failed);
       this.logger.warn("A moved environment's old copy was not deleted; recovery tries again", { env_id: row.envId, attempt: failed.attempts ?? 0, error });
       return false;
@@ -3592,6 +3632,8 @@ export class Broker {
    */
   async #settleMove(row: EnvRow): Promise<EnvRow> {
     const record = row.move!;
+    // A copy given up on a user's own provider: nothing to settle, it only tells the owner.
+    if (record.phase === "abandoned") return row;
     if (record.phase === "source_delete" || record.phase === "target_delete") {
       if (!record.retryAt || Date.parse(record.retryAt) <= this.#now()) await this.#deleteOldCopy(row, record, true);
     } else {
@@ -4254,7 +4296,7 @@ export class Broker {
    * it gone before the record says archived: gone is then the archive in progress, never a deletion.
    */
   #archiving<S extends { state: State }>(row: EnvRow, status: S | undefined): S | { state: State } | undefined {
-    if (status?.state === "deleted" && row.move && !COPY_LEFT.has(row.move.phase)) return { state: row.state === "deleted" ? "paused" : row.state };
+    if (status?.state === "deleted" && row.move && !SETTLED.has(row.move.phase)) return { state: row.state === "deleted" ? "paused" : row.state };
     return row.pause?.archive && status?.state === "deleted" ? { state: "paused" } : status;
   }
 
@@ -4285,7 +4327,15 @@ export class Broker {
     const lastActiveAt = (ACTIVE.has(status.state) ? latest(row.lastActiveAt, status.lastActiveAt) : undefined) ?? row.lastActiveAt;
     const { recovery, gaveUp } = status.state === "deleted" ? {} : this.#recoveryView(row);
     // Moved, but its old copy is still to delete: recovery retries, and the environment says so meanwhile.
-    const leftBehind: Problem | undefined = row.move && COPY_LEFT.has(row.move.phase) && row.move.error
+    const leftBehind: Problem | undefined = row.move?.phase === "abandoned"
+      ? {
+          code: "backend_unavailable",
+          message: `A move left a copy of it on your provider ${row.move.targetLeft ? row.move.target.name : row.move.source.name}, which is no longer set up in Hangar, so Hangar cannot delete it; if that copy still runs, delete it there`,
+          retryable: false,
+          phase: "move",
+          since: row.move.since,
+        }
+      : row.move && COPY_LEFT.has(row.move.phase) && row.move.error
       ? {
           code: "backend_unavailable",
           message: row.move.phase === "source_delete"
@@ -4300,7 +4350,7 @@ export class Broker {
     const problem = gaveUp ?? leftBehind ?? status.problem ?? recovery?.lastProblem;
     // An archive waiting for its snapshot is still pausing, whatever the provider says.
     const archiving = !!row.pause?.archive && (status.state === "paused" || status.state === "pausing");
-    const moving = !!row.move && !COPY_LEFT.has(row.move.phase);
+    const moving = !!row.move && !SETTLED.has(row.move.phase);
     const state = gaveUp ? "failed" : archiving ? "pausing" : status.state;
     const { step: _, archive: __, archived: ___, ...pause } = row.pause ?? ({} as PauseRecord);
     return {

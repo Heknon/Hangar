@@ -72,13 +72,15 @@ export interface MoveProvider {
  * A move (next.md section 19), written before the row changes and at each step, so whoever holds the lease next
  * (another broker, after this one died) finishes it: `pausing` and `creating` roll back to the source unless the
  * row points at the target and the target is ready (then forward); `resuming_source` (a rollback whose row is back
- * on the source) resumes the source; `source_delete` deletes the old copy, and `target_delete` the copy a rolled-back
- * move left on its target, each retried by recovery until it goes (or dropped, and audited as abandoned, once its
- * provider is no longer configured). The target is always the record's, never the row's provider: a broker can die
- * before the row moves, or after a rollback moved it back.
+ * on the source) resumes the source; `rolling_back` (written before a rollback revokes the target's credential or
+ * moves the row back) only ever finishes the rollback; `source_delete` deletes the old copy, and `target_delete` the
+ * copy a rolled-back move left on its target, each retried by recovery until it goes (or given up, and audited as
+ * abandoned, once its provider has been missing for policy.moves.abandonAfter); `abandoned` (a user's own provider's
+ * copy given up) only tells the owner. The target is always the record's, never the row's provider: a broker can
+ * die before the row moves, or after a rollback moved it back.
  */
 export interface MoveRecord {
-  phase: "pausing" | "creating" | "resuming_source" | "source_delete" | "target_delete";
+  phase: "pausing" | "creating" | "rolling_back" | "resuming_source" | "source_delete" | "target_delete" | "abandoned";
   since: string;
   source: MoveProvider;
   target: MoveProvider;
@@ -92,6 +94,8 @@ export interface MoveRecord {
   snapshot?: string | undefined;
   /** A rollback could not delete the target's copy: it is deleted (`target_delete`) once the rollback is done. */
   targetLeft?: boolean | undefined;
+  /** Since when the provider of a copy left behind has not been configured (it is given up after a while). */
+  missingSince?: string | undefined;
   /** The last failure deleting the old copy (or the target's), and when it is tried again. */
   error?: string | undefined;
   attempts?: number | undefined;
@@ -1139,7 +1143,7 @@ export class Store {
 
   /** Environments with a move record: a move whose broker died, or a moved one's source still to delete. */
   async moving(): Promise<EnvRow[]> {
-    return (await this.db.query("select * from environments where move is not null order by env_id")).rows.map(envFrom);
+    return (await this.db.query("select * from environments where move is not null and move->>'phase' <> 'abandoned' order by env_id")).rows.map(envFrom);
   }
 
   /** The level an environment paused at, and when the reaper next looks at it; undefined clears both (a resume). */
