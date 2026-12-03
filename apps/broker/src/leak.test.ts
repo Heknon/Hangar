@@ -364,7 +364,7 @@ async function phaseFour(): Promise<void> {
     remember(`${name}Code`, back.searchParams.get("code"));
     await call(`${name}-callback`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `hangar_oidc=${flow}` });
     if (replay) await call(`${name}-replayed`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `hangar_oidc=${flow}` });
-    return cookieOf(`${name}-callback`, "hangar_session");
+    return cookieOf(`${name}-callback`, "__Host-hangar_session");
   };
   const oidcSession = await oidc("oidc", true);
   remember("oidcSession", oidcSession);
@@ -373,7 +373,7 @@ async function phaseFour(): Promise<void> {
   idp.tamper = { claims: { aud: `${username}-other-client` } };
   await oidc("oidc-tampered");
   idp.tamper = {};
-  const asOidc = { authorization: "", cookie: `hangar_session=${oidcSession}` };
+  const asOidc = { authorization: "", cookie: `__Host-hangar_session=${oidcSession}` };
   const oidcView = await call("oidc-session-view", "GET", "/v1/auth/session", undefined, asOidc);
   remember("oidcCsrf", oidcView.csrf);
   users.add(String((oidcView.user as { id?: string } | undefined)?.id ?? username));
@@ -400,16 +400,16 @@ async function phaseFour(): Promise<void> {
   await call("invite-short-password", "POST", "/v1/auth/invites:accept", { token: inviteToken, password: "short" }, anon);
   await call("invite-accept", "POST", "/v1/auth/invites:accept", { token: inviteToken, password: LEAK_SECRETS.secretValue }, anon);
   await call("invite-replayed", "POST", "/v1/auth/invites:accept", { token: inviteToken, password: LEAK_SECRETS.secretValue }, anon);
-  remember("inviteSession", cookieOf("invite-accept", "hangar_session"));
+  remember("inviteSession", cookieOf("invite-accept", "__Host-hangar_session"));
   users.add(LOCAL_USER);
   await call("password-wrong", "POST", "/v1/auth/session", { provider: "password", username: LOCAL_USER, password: `${LEAK_SECRETS.secretValue}-wrong` }, anon);
   await call("password-unknown-user", "POST", "/v1/auth/session", { provider: "password", username: email, password: LEAK_SECRETS.secretValue }, anon);
   await call("password-right", "POST", "/v1/auth/session", { provider: "password", username: LOCAL_USER, password: LEAK_SECRETS.secretValue, remember: true }, anon);
-  const localSession = cookieOf("password-right", "hangar_session");
+  const localSession = cookieOf("password-right", "__Host-hangar_session");
   remember("localSession", localSession);
-  const localView = await call("password-session-view", "GET", "/v1/auth/session", undefined, { authorization: "", cookie: `hangar_session=${localSession}` });
+  const localView = await call("password-session-view", "GET", "/v1/auth/session", undefined, { authorization: "", cookie: `__Host-hangar_session=${localSession}` });
   remember("localCsrf", localView.csrf);
-  const asLocal = { authorization: "", cookie: `hangar_session=${localSession}`, "x-hangar-csrf": minted.localCsrf ?? "" };
+  const asLocal = { authorization: "", cookie: `__Host-hangar_session=${localSession}`, "x-hangar-csrf": minted.localCsrf ?? "" };
 
   // Sharing: with the local account, with someone unknown (named by their email), with an org; listed, used, removed.
   const shared = String((await call("create-share-env", "POST", "/v1/environments", { template: "default", name: NAMES.shareEnv, labels: { task: NAMES.label } })).envId);

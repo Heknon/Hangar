@@ -7,7 +7,7 @@ import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSe
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
-import { OIDC_CALLBACK_PATH, OIDC_COOKIE, SESSION_COOKIE, SESSION_PREFIX, type StartedSession } from "./accounts.ts";
+import { CONSOLE_SESSION_PREFIX, OIDC_CALLBACK_PATH, OIDC_COOKIE, sessionCookieName, type StartedSession } from "./accounts.ts";
 import type { StaticHandler } from "./static.ts";
 import { statusClass } from "./metrics.ts";
 import { runUpgrade, streamRun } from "./run.ts";
@@ -234,12 +234,16 @@ type WithCode = ServerResponse & { [ERROR_CODE]?: string };
 /** Methods that change nothing: a cookie-authenticated request needs no CSRF token for them. */
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-/** The console's session cookie: HttpOnly, SameSite=Lax, Secure on https, and persistent only when asked to be. */
+/**
+ * The console's session cookie: host-only, Path=/, HttpOnly, SameSite=Lax, and persistent only when asked to be. On
+ * https it is `__Host-hangar_session` and Secure (accounts.ts, SESSION_COOKIES).
+ */
 function sessionCookie(broker: Broker, session: { token: string; expiresAt: string; remember: boolean } | undefined): string {
+  const name = sessionCookieName(broker.config.publicUrl);
   const secure = broker.config.publicUrl.startsWith("https:") ? "; Secure" : "";
-  if (!session) return `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure}`;
+  if (!session) return `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure}`;
   const maxAge = session.remember ? `; Max-Age=${Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000))}` : "";
-  return `${SESSION_COOKIE}=${session.token}; Path=/${maxAge}; HttpOnly; SameSite=Lax${secure}`;
+  return `${name}=${session.token}; Path=/${maxAge}; HttpOnly; SameSite=Lax${secure}`;
 }
 
 /** The answer to a console sign-in: the session (never its token) and the cookie that carries it. */
@@ -405,13 +409,14 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       return void res.end();
     }
 
-    // The console's session cookie stands in for a bearer token, only when there is none and only for an `hgs_` session.
-    const fromCookie = req.headers.authorization ? undefined : cookie(req, SESSION_COOKIE);
-    const cookieSession = fromCookie?.startsWith(SESSION_PREFIX) ? fromCookie : undefined;
+    // The console's session cookie stands in for a bearer token, only when there is none and only for an `hgc_`
+    // console session; a console session is never taken as a bearer token (accounts.ts, CONSOLE_SESSION_PREFIX).
+    const fromCookie = req.headers.authorization ? undefined : cookie(req, sessionCookieName(broker.config.publicUrl));
+    const cookieSession = fromCookie?.startsWith(CONSOLE_SESSION_PREFIX) ? fromCookie : undefined;
     const authorization = req.headers.authorization ?? (cookieSession ? `Bearer ${cookieSession}` : undefined);
     // The caller's own token is a secret of this request: redacted from everything it causes, its own error response included.
     addSecrets([/^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1]]);
-    const user: Principal = await broker.accounts.authenticate(authorization);
+    const user: Principal = cookieSession ? await broker.accounts.cookieSession(cookieSession) : await broker.accounts.authenticate(authorization);
     // A cookie is sent by the browser whoever made the request: anything that changes state needs the session's CSRF token too.
     if (cookieSession && !SAFE_METHODS.has(method)) {
       const header = req.headers["x-hangar-csrf"];

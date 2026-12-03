@@ -51,10 +51,28 @@ const urlOf = (server: Server, host: string) => {
   return `http://${host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host}:${port}`;
 };
 
+/** The host name publicUrl and gatewayUrl share, if they do: cookies are per host name, whatever the port. */
+export function sharedCookieHost(publicUrl: string, gatewayUrl: string | undefined): string | undefined {
+  if (!gatewayUrl) return undefined;
+  try {
+    const host = new URL(publicUrl).hostname.toLowerCase();
+    return new URL(gatewayUrl).hostname.toLowerCase() === host ? host : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function startBroker(config: BrokerConfig, options: StartBrokerOptions = {}): Promise<RunningBroker> {
   const { eventPollMs, reaper, ...brokerOptions } = options;
   const logger = brokerOptions.logger ?? createLogger({ service: "hangar-broker" });
   const broker = await createBroker({ ...brokerOptions, logger, config });
+  const shared = sharedCookieHost(config.publicUrl, config.gatewayUrl);
+  if (shared) {
+    logger.warn(
+      "The gateway shares a host name with the console (publicUrl), and cookies ignore ports: an environment's app could be sent the console's session cookie. Give the gateway its own host name (gatewayUrl), as examples/local does with localhost against 127.0.0.1",
+      { host: shared },
+    );
+  }
   const uiDir = config.ui.dir ?? defaultUiDir();
   const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir) : undefined };
   const server = createBrokerServer(broker, httpOptions);

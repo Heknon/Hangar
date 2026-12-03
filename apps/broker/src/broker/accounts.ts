@@ -28,7 +28,13 @@ import { narrower } from "./scopes.ts";
 import { sha256Hex } from "./secretbox.ts";
 import type { ApiTokenRow, Store, UserSource } from "./store.ts";
 
+/** A CLI session (`POST /v1/auth/login`): a bearer token. */
 export const SESSION_PREFIX = "hgs_";
+/**
+ * A console session: only ever the console's cookie. Presented as a bearer token it is refused, so a copy of the
+ * cookie (an app it leaked to, a log) cannot be used from a script to mint tokens.
+ */
+export const CONSOLE_SESSION_PREFIX = "hgc_";
 export const API_TOKEN_PREFIX = "hgr_";
 const TOUCH_EVERY_MS = 60_000;
 
@@ -153,8 +159,15 @@ export interface FinishedSignIn extends StartedSession {
   returnTo: string;
 }
 
-/** The console's session cookie (HttpOnly) and the OIDC flow's browser cookie. */
-export const SESSION_COOKIE = "hangar_session";
+/**
+ * The console's session cookie. On https it is `__Host-hangar_session`: Secure, Path=/ and host-only by its prefix,
+ * so no other host (an environment's preview under a shared parent domain) can set or shadow it. Plain http (a
+ * laptop's `http://127.0.0.1`) cannot have a Secure cookie, so there it is `hangar_session`, host-only too; cookies
+ * ignore ports, so the gateway must then be on another host name (examples/local: `localhost` against
+ * `127.0.0.1`), and the broker warns at startup when it is not. The gateway strips both names either way.
+ */
+export const SESSION_COOKIES = ["__Host-hangar_session", "hangar_session"] as const;
+export const sessionCookieName = (publicUrl: string) => (publicUrl.startsWith("https:") ? SESSION_COOKIES[0] : SESSION_COOKIES[1]);
 export const OIDC_COOKIE = "hangar_oidc";
 export const OIDC_CALLBACK_PATH = "/v1/auth/oidc/callback";
 const FLOW_TTL_MS = 10 * 60_000;
@@ -199,7 +212,7 @@ export class Accounts {
       if (ldap) ldap.password = options.passwordBackend;
       else this.#providers.unshift({ id: "ldap", kind: "ldap", label: "Directory (LDAP)", password: options.passwordBackend });
     }
-    const verifiers: Verifier[] = [(token) => this.#session(token), (token) => this.#apiToken(token)];
+    const verifiers: Verifier[] = [(token) => this.#session(token, false), (token) => this.#apiToken(token)];
     if (auth.tokens) {
       const verifyStatic = staticTokenVerifier(auth.tokens);
       // A static token's user gets a row the first time it is seen, so it can be shared with and added to orgs.
@@ -236,8 +249,17 @@ export class Accounts {
     return new Date(this.#now() + offsetMs).toISOString();
   }
 
-  async #session(token: string): Promise<Principal | undefined> {
-    if (!token.startsWith(SESSION_PREFIX)) return undefined;
+  /** The console's cookie: a console session, and nothing else. */
+  async cookieSession(token: string): Promise<Principal> {
+    const principal = await this.#session(token, true);
+    if (!principal) throw new HangarError("unauthorized", "the session cookie is not a console session; sign in again");
+    return principal;
+  }
+
+  async #session(token: string, fromCookie: boolean): Promise<Principal | undefined> {
+    const console = token.startsWith(CONSOLE_SESSION_PREFIX);
+    if (!console && !(token.startsWith(SESSION_PREFIX) && !fromCookie)) return undefined;
+    if (console && !fromCookie) throw new HangarError("unauthorized", "a console session works only as the console's cookie; for scripts, make an API token (hangar token create)");
     const user = await this.#store.sessionUser(sha256Hex(token), this.#iso());
     if (!user) throw new HangarError("unauthorized", "the session has expired or was signed out; sign in again");
     return { id: user.id, name: user.name, email: user.email, admin: user.admin, via: "session", sessionExpiresAt: user.sessionExpiresAt };
@@ -318,7 +340,7 @@ export class Accounts {
   }
 
   /** A username and password, checked by `provider` (or the first that takes passwords), rate-limited, then a session. */
-  async #passwordSignIn(input: { username: string; password: string; provider?: string | undefined }, clientAddress: string, remember: boolean): Promise<StartedSession> {
+  async #passwordSignIn(input: { username: string; password: string; provider?: string | undefined }, clientAddress: string, remember: boolean, console: boolean): Promise<StartedSession> {
     const provider = this.#passwordProvider(input.provider);
     const { username, password } = input;
     const retryAfterSeconds = await this.#limiter.retryAfter(username, clientAddress);
@@ -340,11 +362,11 @@ export class Accounts {
     await this.#limiter.reset(username, clientAddress);
     const source: UserSource = provider.kind === "password" ? "password" : "ldap";
     const user = await this.#userFor({ providerId: provider.id, source, subject: identity.id, preferredId: identity.id, name: identity.name, email: identity.email, emailVerified: false, admin: identity.admin, linkByEmail: false });
-    return this.#start(user, remember);
+    return this.#start(user, remember, console);
   }
 
-  async #start(user: Principal, remember: boolean): Promise<StartedSession> {
-    const token = newSecret(SESSION_PREFIX);
+  async #start(user: Principal, remember: boolean, console = true): Promise<StartedSession> {
+    const token = newSecret(console ? CONSOLE_SESSION_PREFIX : SESSION_PREFIX);
     const expiresAt = this.#iso(this.#config.auth.sessionTtlHours * 3_600_000);
     await this.#store.createSession(sha256Hex(token), user.id, expiresAt);
     return { token, expiresAt, user: this.me({ ...user, via: "session" }), remember };
@@ -357,7 +379,7 @@ export class Accounts {
     return this.#audited(attempted || "(none)", "auth.login", async () => {
       if (!this.passwordLogin) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
       const request = parseOrThrow(LoginRequest, body, "login");
-      const { token, expiresAt, user } = await this.#passwordSignIn(request, clientAddress, false);
+      const { token, expiresAt, user } = await this.#passwordSignIn(request, clientAddress, false, false);
       return { token, expiresAt, user };
     });
   }
@@ -369,7 +391,7 @@ export class Accounts {
     return this.#audited(attempted || "(none)", "auth.login", async () => {
       if (!this.passwordLogin) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
       const request = parseOrThrow(SessionRequest, body, "session");
-      return this.#passwordSignIn(request, clientAddress, request.remember);
+      return this.#passwordSignIn(request, clientAddress, request.remember, true);
     });
   }
 
@@ -495,7 +517,7 @@ export class Accounts {
   async logout(user: Principal, authorization: string | undefined): Promise<void> {
     await this.#audited(user.id, "auth.logout", async () => {
       const token = bearer(authorization);
-      if (token.startsWith(SESSION_PREFIX)) await this.#store.deleteSession(sha256Hex(token));
+      if (token.startsWith(SESSION_PREFIX) || token.startsWith(CONSOLE_SESSION_PREFIX)) await this.#store.deleteSession(sha256Hex(token));
     });
   }
 

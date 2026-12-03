@@ -91,7 +91,7 @@ describe.skipIf(!dockerOk)("OIDC against a real Dex", () => {
       expect(callback).toBeDefined();
       const done = await fetch(`${t.url}${callback!.pathname}${callback!.search}`, { redirect: "manual", headers: { cookie: flowCookie } });
       expect([done.status, done.headers.get("location")]).toEqual([302, "/environments"]);
-      const session = done.headers.getSetCookie().find((c) => c.startsWith("hangar_session="))!.split(";")[0]!;
+      const session = done.headers.getSetCookie().find((c) => c.startsWith("__Host-hangar_session="))!.split(";")[0]!;
       const view = (await (await fetch(`${t.url}/v1/auth/session`, { headers: { cookie: session } })).json()) as ConsoleSession;
       expect(view.user).toMatchObject({ id: "grace", email: "grace@example.test", via: "session" });
 

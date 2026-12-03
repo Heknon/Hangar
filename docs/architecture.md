@@ -967,8 +967,14 @@ than the window, and a success clears both.
 **Sessions.** A session is an `hgs_` token stored as SHA-256 with its user and expiry
 (`auth.sessionTtlHours`, default 12, not extended by use). The CLI gets the token in the body of
 `POST /v1/auth/login`. The console never sees it: `POST /v1/auth/session` (and the OIDC callback) set it as
-the `hangar_session` cookie, HttpOnly, SameSite=Lax, Secure when `publicUrl` is https, persistent only
-with "keep me signed in". `GET /v1/auth/session` answers the user, the expiry and the session's CSRF
+the console's session cookie: `__Host-hangar_session` (Secure, Path=/, host-only by its prefix) when
+`publicUrl` is https, `hangar_session` (host-only, not Secure) on a plain-http laptop; HttpOnly,
+SameSite=Lax, persistent only with "keep me signed in". A console session (`hgc_`) works only as that
+cookie: as a bearer token it is refused, so a copy of it cannot mint API tokens from a script (the CLI's
+sessions, `hgs_`, are bearer tokens). Cookies ignore ports, so **the gateway must be on another host name
+than the console**: the broker warns at startup when `gatewayUrl` and `publicUrl` share one, and
+examples/local puts the gateway on `localhost` against the console's `127.0.0.1`. The gateway also never
+passes either session cookie to an app, nor lets an app set one (HTTP and upgrade answers alike). `GET /v1/auth/session` answers the user, the expiry and the session's CSRF
 token, an HMAC of the session token, so every replica computes the same one. A request authenticated by
 the cookie that changes anything must carry it in `X-Hangar-CSRF`; one without is refused before its
 route runs. Bearer requests need no CSRF token, which is why `corsOrigins: ["*"]` stays safe: CORS never

@@ -1,5 +1,5 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect as netConnect, type AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { decodeJwt, generateKeyPair, SignJWT } from "jose";
 import { WebSocket, WebSocketServer } from "ws";
@@ -53,10 +53,15 @@ const restartable = {
 
 beforeAll(async () => {
   upstream = createServer((req, res) => {
-    res.writeHead(200, { "content-type": "application/json", "set-cookie": "app=1; Path=/" });
+    // An app that tries to plant the console's session cookie (or overwrite the gateway's) on the client.
+    const planted = req.url?.includes("plant") ? ["hangar_session=planted; Path=/", "__Host-hangar_session=planted; Path=/; Secure", "hangar_token=planted; Path=/"] : [];
+    res.writeHead(200, { "content-type": "application/json", "set-cookie": ["app=1; Path=/", ...planted] });
     res.end(JSON.stringify({ method: req.method, url: req.url, headers: req.headers }));
   });
   const wss = new WebSocketServer({ server: upstream });
+  wss.on("headers", (headers, req) => {
+    if (req.url?.includes("plant")) headers.push("Set-Cookie: __Host-hangar_session=planted; Path=/; Secure", "Set-Cookie: app=1; Path=/");
+  });
   wss.on("connection", (socket, req) => {
     lastUpgrade = { ...req.headers, url: req.url };
     socket.send("hello from upstream");
@@ -111,6 +116,24 @@ function wsOpen(url: string, headers: Record<string, string> = {}): Promise<{ so
     socket.once("message", (data) => resolve({ socket, first: String(data) }));
     socket.once("unexpected-response", (_req, res) => reject(new Error(`HTTP ${res.statusCode}`)));
     socket.once("error", reject);
+  });
+}
+
+/** An upgrade's raw answer: status line and headers as the gateway wrote them. */
+function rawUpgrade(url: string, headers: Record<string, string>): Promise<string> {
+  const target = new URL(url);
+  return new Promise((resolve, reject) => {
+    const socket = netConnect(Number(target.port), target.hostname, () => {
+      const lines = [`GET ${target.pathname} HTTP/1.1`, `Host: ${target.host}`, "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`)];
+      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+    });
+    let data = "";
+    socket.on("data", (chunk) => {
+      data += chunk.toString("latin1");
+      const end = data.indexOf("\r\n\r\n");
+      if (end >= 0) (socket.destroy(), resolve(data.slice(0, end)));
+    });
+    socket.on("error", reject);
   });
 }
 
@@ -173,6 +196,22 @@ describe("gateway", () => {
     expect(second.status).toBe(200);
     expect(second.echo!.headers.cookie).toBe("app=1");
     expect(second.echo!.headers["x-hangar-user"]).toBe("alice");
+  });
+
+  it("never passes the console's session cookie to an app, nor lets an app set it, over HTTP or an upgrade", async () => {
+    const token = await mint();
+    const cookie = "hangar_session=hgc_victim; __Host-hangar_session=hgc_victim; __Host-app=3; app=1";
+    const { status, echo, headers } = await get("/e/env-abc/echo/plant", { authorization: `Bearer ${token}`, cookie });
+    expect(status).toBe(200);
+    expect(echo!.headers.cookie).toBe("__Host-app=3; app=1");
+    expect(headers["set-cookie"]).toEqual(["app=1; Path=/"]);
+
+    const { socket } = await wsOpen(`${gateway.url.replace("http", "ws")}/e/env-abc/echo/plant`, { "x-hangar-token": token, cookie });
+    expect(lastUpgrade.cookie).toBe("__Host-app=3; app=1");
+    socket.close();
+    const raw = await rawUpgrade(`${gateway.url}/e/env-abc/echo/plant`, { "x-hangar-token": token });
+    expect(raw).toContain("Set-Cookie: app=1; Path=/");
+    expect(raw).not.toContain("hangar_session");
   });
 
   it("accepts X-Hangar-Token and passes the app's Authorization header through", async () => {

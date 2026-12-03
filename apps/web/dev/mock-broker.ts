@@ -688,7 +688,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   }
   if (method === "GET" && path === "/v1/auth/providers") return send(res, 200, { items: SIGN_IN });
   const startSession = (username: string, remember: boolean) => {
-    const token = `hgs_${randomBytes(24).toString("base64url")}`;
+    const token = `hgc_${randomBytes(24).toString("base64url")}`;
     const csrf = randomBytes(32).toString("base64url");
     const expiresAt = Date.now() + 12 * 3600e3;
     sessions.set(token, { user: username, expiresAt, csrf });

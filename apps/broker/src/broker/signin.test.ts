@@ -3,6 +3,8 @@ import type { ConsoleSession, Invite, Me } from "@hangar/protocol";
 import { startFakeIdp, type FakeIdp } from "../fake-idp.ts";
 import { readAudit, testBroker, TOKENS } from "../testkit.ts";
 
+/** On an https publicUrl the console's cookie is host-only and Secure, by its `__Host-` prefix. */
+const SESSION = "__Host-hangar_session";
 const CLIENT = { id: "hangar-console", secret: "console-secret-0123456789" };
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -46,13 +48,13 @@ async function browserSignIn(t: Awaited<ReturnType<typeof setup>>, options: { re
   const headers: Record<string, string> = options.dropFlowCookie ? {} : { cookie: `hangar_oidc=${flow.value}` };
   const done = await fetch(callback, { redirect: "manual", headers });
   if (options.replay) await fetch(callback, { redirect: "manual", headers }).then((r) => Object.assign(done, { replayed: r }));
-  return { done, authorize, callback, headers, session: cookieOf(done, "hangar_session") };
+  return { done, authorize, callback, headers, session: cookieOf(done, SESSION) };
 }
 
 const withCookie = (t: { url: string }, session: string, csrf?: string) => (method: string, path: string, body?: unknown) =>
   fetch(`${t.url}${path}`, {
     method,
-    headers: { cookie: `hangar_session=${session}`, ...(csrf ? { "x-hangar-csrf": csrf } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    headers: { cookie: `${SESSION}=${session}`, ...(csrf ? { "x-hangar-csrf": csrf } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 
@@ -77,7 +79,9 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     expect(t.idp.tokenRequests[0]!.get("code_verifier")).toMatch(/^[\w-]{43}$/);
 
     expect([done.status, done.headers.get("location")]).toEqual([302, "/environments"]);
-    expect(session!.value).toMatch(/^hgs_/);
+    expect(session!.value).toMatch(/^hgc_/);
+    expect(session!.header).toMatch(/; Path=\/(;|$)/);
+    expect(session!.header).not.toMatch(/Domain=/i);
     expect(session!.header).toMatch(/HttpOnly/);
     expect(session!.header).toMatch(/SameSite=Lax/);
     expect(session!.header).toMatch(/Secure/);
@@ -100,9 +104,13 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     expect(made.status).toBe(201);
     // Reads need no CSRF token.
     expect((await asCookie("GET", "/v1/environments")).status).toBe(200);
+    // A console session is the console's cookie and nothing else: copied into a bearer token, it is refused.
+    const bearer = await fetch(`${t.url}/v1/me/tokens`, { method: "POST", headers: { authorization: `Bearer ${session!.value}`, "content-type": "application/json" }, body: JSON.stringify({ name: "stolen" }) });
+    expect(bearer.status).toBe(401);
+    expect((await fetch(`${t.url}/v1/me`, { headers: { authorization: `Bearer ${session!.value}` } })).status).toBe(401);
 
     const out = await withCookie(t, session!.value, view.csrf)("DELETE", "/v1/auth/session");
-    expect(cookieOf(out, "hangar_session")!.header).toContain("Max-Age=0");
+    expect(cookieOf(out, SESSION)!.header).toContain("Max-Age=0");
     expect((await asCookie("GET", "/v1/me")).status).toBe(401);
     expect(readAudit(t.dataDir).filter((e) => e.action.startsWith("auth.")).map((e) => `${e.user}:${e.action}:${e.result}`)).toEqual(["oidc:idp:auth.oidc:ok", "ada:auth.logout:ok"]);
   });
@@ -113,7 +121,7 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     expect(replayed.done.status).toBe(302);
     const second = (replayed.done as Response & { replayed: Response }).replayed;
     expect(decodeURIComponent(second.headers.get("location")!)).toMatch(/^\/\?signin_error=the sign-in did not complete: it is unknown, already used or expired/);
-    expect(cookieOf(second, "hangar_session")).toBeUndefined();
+    expect(cookieOf(second, SESSION)).toBeUndefined();
 
     const elsewhere = await browserSignIn(t, { dropFlowCookie: true });
     expect(decodeURIComponent(elsewhere.done.headers.get("location")!)).toContain("it was started in another browser");
@@ -153,7 +161,7 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
       const back = new URL(atIdp.headers.get("location")!);
       const done = await fetch(`${t.url}${back.pathname}${back.search}`, { redirect: "manual", headers: { cookie: `hangar_oidc=${cookieOf(start, "hangar_oidc")!.value}` } });
       expect(decodeURIComponent(done.headers.get("location") ?? "")).toMatch(message);
-      expect(cookieOf(done, "hangar_session")).toBeUndefined();
+      expect(cookieOf(done, SESSION)).toBeUndefined();
     });
   }
 
@@ -161,7 +169,7 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     const t = await setup();
     t.idp.tamper = { claims: { exp: Math.floor(Date.now() / 1000) - 30 } };
     const { session } = await browserSignIn(t);
-    expect(session?.value).toMatch(/^hgs_/);
+    expect(session?.value).toMatch(/^hgc_/);
   });
 
   it("only lets in verified addresses at allowed domains", async () => {
@@ -171,7 +179,7 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     t.idp.person = { sub: "g-2", preferred_username: "cy", email: "cy@corp.example", email_verified: false };
     expect(decodeURIComponent((await browserSignIn(t)).done.headers.get("location")!)).toContain("only lets in verified addresses");
     t.idp.person = { ...t.idp.person, email_verified: true };
-    expect((await browserSignIn(t)).session?.value).toMatch(/^hgs_/);
+    expect((await browserSignIn(t)).session?.value).toMatch(/^hgc_/);
   });
 });
 
@@ -247,7 +255,7 @@ describe("local accounts", () => {
     const stale = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "dan", expiresInHours: 1 });
     await t.broker.store.db.query("update invites set expires_at = now() - interval '1 minute'");
     expect((await anon("POST", "/v1/auth/invites:accept", { token: new URL(stale.body.url).hash.slice(1), password: "correct horse battery" })).status).toBe(401);
-    expect(cookieOf(ok, "hangar_session")!.value).toMatch(/^hgs_/);
+    expect(cookieOf(ok, SESSION)!.value).toMatch(/^hgc_/);
 
     const hash = (await t.broker.store.db.query<{ hash: string }>("select hash from passwords where user_id = 'carol'")).rows[0]!.hash;
     expect(hash).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
@@ -259,13 +267,13 @@ describe("local accounts", () => {
     expect([wrong.status, await wrong.json()]).toEqual([nobody.status, await nobody.json()]);
     const signed = await signIn("correct horse battery", true);
     expect(signed.status).toBe(200);
-    const cookie = cookieOf(signed, "hangar_session")!;
+    const cookie = cookieOf(signed, SESSION)!;
     expect(cookie.header).toMatch(/Max-Age=4\d{4}/);
     const session = (await signed.json()) as ConsoleSession;
     expect(session.user).toMatchObject({ id: "carol", name: "Carol C" });
 
     // A password change ends the other sessions, not this one.
-    const other = cookieOf(await signIn("correct horse battery"), "hangar_session")!.value;
+    const other = cookieOf(await signIn("correct horse battery"), SESSION)!.value;
     const change = await withCookie(t, cookie.value, session.csrf)("PUT", "/v1/me/password", { current: "correct horse battery", password: "a whole new passphrase" });
     expect(change.status).toBe(200);
     expect((await withCookie(t, other)("GET", "/v1/me")).status).toBe(401);
@@ -276,5 +284,28 @@ describe("local accounts", () => {
     expect((await anon("POST", "/v1/auth/login", { provider: "idp", username: "carol", password: "a whole new passphrase" })).status).toBe(400);
     // No password ever reaches the audit trail.
     expect(JSON.stringify(readAudit(t.dataDir))).not.toMatch(/horse|passphrase/);
+  });
+});
+
+describe("the console's cookie and the gateway's host", () => {
+  it("warns when the gateway shares the console's host name, whatever the ports, and examples/local does not", async () => {
+    const { sharedCookieHost } = await import("../server.ts");
+    expect(sharedCookieHost("http://127.0.0.1:8080", "ws://127.0.0.1:8081")).toBe("127.0.0.1");
+    expect(sharedCookieHost("https://Hangar.example.com", "wss://hangar.example.com:8443")).toBe("hangar.example.com");
+    expect(sharedCookieHost("https://hangar.example.com", "wss://gw.example.com")).toBeUndefined();
+    const local = await Bun.file(new URL("../../../../examples/local/broker.yaml", import.meta.url)).text();
+    const field = (name: string) => new RegExp(`^${name}:\\s*(\\S+)`, "m").exec(local)![1]!;
+    expect(sharedCookieHost(field("publicUrl"), field("gatewayUrl"))).toBeUndefined();
+  });
+
+  it("is hangar_session, host-only and not Secure, on a plain-http publicUrl", async () => {
+    const t = await testBroker({ config: { publicUrl: "http://127.0.0.1:8080", auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Hangar account" }] } } });
+    closers.push(t.close);
+    const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "carol" });
+    const ok = await fetch(`${t.url}/v1/auth/invites:accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: new URL(invite.body.url).hash.slice(1), password: "correct horse battery" }) });
+    const cookie = cookieOf(ok, "hangar_session")!;
+    expect(cookie.value).toMatch(/^hgc_/);
+    expect(cookie.header).not.toMatch(/Secure|Domain/i);
+    expect((await fetch(`${t.url}/v1/me`, { headers: { cookie: `hangar_session=${cookie.value}` } })).status).toBe(200);
   });
 });

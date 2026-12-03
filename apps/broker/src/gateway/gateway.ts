@@ -11,14 +11,19 @@ import { addContext, context, contextFromCarrier, createLogger, currentCarrier, 
 import { ENV_ID } from "../broker/broker.ts";
 import { gatewayMetrics, type GatewayMetrics } from "../broker/metrics.ts";
 import { CHECK_AUDIENCE, CHECK_PATH, checkProof } from "../broker/gateways.ts";
+import { SESSION_COOKIES } from "../broker/accounts.ts";
 import { ChannelError, linkRedeemer, previewChannel, type ChannelStream } from "./preview.ts";
 
 export const TOKEN_COOKIE = "hangar_token";
 const TOKEN_PARAM = "hangar_token";
 /** A share link's secret, in the query of its URL and then in a cookie on the preview's own origin. */
 export const LINK_COOKIE = PREVIEW_LINK_PARAM;
-/** The gateway's own cookies: never passed to an app, and never set by one. */
-const OWN_COOKIES = [TOKEN_COOKIE, LINK_COOKIE];
+/**
+ * Cookies never passed to an app, and never set by one: the gateway's own, and the console's session cookie
+ * (should the gateway share a host name with the console, which it must not: accounts.ts, SESSION_COOKIES).
+ */
+const OWN_COOKIES: readonly string[] = [TOKEN_COOKIE, LINK_COOKIE, ...SESSION_COOKIES];
+const ownCookie = (name: string) => OWN_COOKIES.includes(name) || name.startsWith("__Host-hangar_") || name.startsWith("__Secure-hangar_");
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"];
 const CLIENT_STRIPPED = ["x-hangar-assertion", "x-hangar-user", "x-hangar-token"];
@@ -138,11 +143,11 @@ function readCookies(header: string | undefined, name: string): string[] {
   return out;
 }
 
-function withoutCookies(header: string | undefined, names: readonly string[]): string | undefined {
+function withoutCookies(header: string | undefined, drop: (name: string) => boolean): string | undefined {
   const kept = (header ?? "")
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => part && !names.includes(part.split("=")[0]!));
+    .filter((part) => part && !drop(part.split("=")[0]!));
   return kept.length ? kept.join("; ") : undefined;
 }
 
@@ -180,7 +185,7 @@ function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, 
   for (const name of CLIENT_STRIPPED) delete headers[name];
   if (!upgrade) for (const name of HOP_BY_HOP) delete headers[name];
   if (verified.source === "authorization") delete headers.authorization;
-  const cookie = withoutCookies(req.headers.cookie, OWN_COOKIES);
+  const cookie = withoutCookies(req.headers.cookie, ownCookie);
   if (cookie) headers.cookie = cookie;
   else delete headers.cookie;
   headers.host = target.host;
@@ -203,15 +208,15 @@ function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, 
 function downstreamHeaders(headers: IncomingHttpHeaders, preview: boolean): IncomingHttpHeaders {
   const out: IncomingHttpHeaders = { ...headers };
   delete out[GATEWAY_HEADER];
-  if (preview && out["set-cookie"]) out["set-cookie"] = previewCookies(out["set-cookie"]);
+  if (out["set-cookie"]) out["set-cookie"] = appCookies(out["set-cookie"], preview);
   return out;
 }
 
-/** A preview app's Set-Cookie values: none of the gateway's names, and every one host-only. */
-const previewCookies = (cookies: string[]) =>
+/** An app's Set-Cookie values: none of the gateway's or the console's names, and from a preview, every one host-only. */
+const appCookies = (cookies: string[], preview: boolean) =>
   cookies
-    .filter((cookie) => !OWN_COOKIES.includes(cookie.split("=")[0]!.trim()))
-    .map((cookie) => cookie.split(";").filter((attribute, i) => i === 0 || !/^\s*domain\s*=/i.test(attribute)).join(";"));
+    .filter((cookie) => !ownCookie(cookie.split("=")[0]!.trim()))
+    .map((cookie) => (preview ? cookie.split(";").filter((attribute, i) => i === 0 || !/^\s*domain\s*=/i.test(attribute)).join(";") : cookie));
 
 /** The same, for a status line and raw headers written to a socket (an upgrade's answer, taken or refused). */
 function rawDownstream(statusLine: string, raw: string[], preview: boolean): string {
@@ -219,8 +224,8 @@ function rawDownstream(statusLine: string, raw: string[], preview: boolean): str
   for (let i = 0; i < raw.length; i += 2) {
     const name = raw[i]!.toLowerCase();
     if (name === GATEWAY_HEADER) continue;
-    if (preview && name === "set-cookie") {
-      for (const cookie of previewCookies([raw[i + 1]!])) lines.push(`${raw[i]}: ${cookie}`);
+    if (name === "set-cookie") {
+      for (const cookie of appCookies([raw[i + 1]!], preview)) lines.push(`${raw[i]}: ${cookie}`);
       continue;
     }
     lines.push(`${raw[i]}: ${raw[i + 1]}`);
