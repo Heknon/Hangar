@@ -16,6 +16,7 @@ import { startBroker } from "../../broker/src/server.ts";
 import { filesystemStore } from "../../broker/src/broker/snapshot-store.ts";
 import { tempDir, testConfig, testDb, testPolicy } from "../../broker/src/testkit.ts";
 import { silentLogger } from "../../../packages/telemetry/src/index.ts";
+import { linkIdentities } from "./link-identities.ts";
 
 const port = Number(process.env.BROKER_PORT ?? 8788);
 const tokens = new Map<string, string>();
@@ -201,7 +202,8 @@ await b.saveSnapshot(alice, perf.envId, { name: "before-cache", kind: "disk" });
 await b.create(alice, { requestId: "seed-small", name: "payments-spike", template: "default", provider: "eu-small", runtimes: ["t3-server"] } as never);
 
 // Signing in with a password is the same user the seed made (not a new alice-2): the directory's identity is linked.
-for (const user of ["alice", "bob", "root"]) await b.store.insertIdentity("ldap", user, user).catch(() => undefined);
+// It stops here, with the reason, if one cannot be linked.
+await linkIdentities(b.store, "ldap", ["alice", "bob", "root"].map((id) => ({ id, name: id[0]!.toUpperCase() + id.slice(1), email: `${id}@example.test`, admin: id === "root" })));
 
 process.env.HANGAR_BROKER_URL = `http://127.0.0.1:${port}`;
 const vite = await createServer({ configFile: new URL("../vite.config.ts", import.meta.url).pathname, server: { port: Number(process.env.PORT ?? 5173), host: "127.0.0.1" } });
