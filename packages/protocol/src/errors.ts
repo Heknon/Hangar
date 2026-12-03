@@ -14,6 +14,7 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   conflict: 409,
   unauthorized: 401,
   forbidden: 403,
+  unsupported: 501,
   internal: 500,
 };
 

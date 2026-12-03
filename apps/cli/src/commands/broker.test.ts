@@ -31,7 +31,7 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
   const tokens = new Set(options.tokens ?? ["good-token"]);
   const envs = new Map<string, Environment>();
   const deleted = new Map<string, Environment>();
-  const snapshots = new Map<string, { id: string; envId: string; owner: string; createdAt: string; size: number; reason: string }[]>();
+  const snapshots = new Map<string, { id: string; envId: string; owner: string; createdAt: string; size: number; reason: string; name?: string; kind?: string }[]>();
   const pending = new Map<string, Partial<Environment>[]>();
   const apiTokens: { id: string; name: string; createdAt: string; expiresAt?: string }[] = [];
   let overrides: unknown = {};
@@ -135,6 +135,16 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
     if (req.path === "/v1/providers") return sendJson(res, 200, { items: [{ name: "docker", kind: "operator", scope: "shared", environments: 1 }, own] });
     if (req.path === "/v1/providers/mine:test") return sendJson(res, 200, { ok: true, testedAt: "2026-01-01T00:00:00Z", checks: [{ name: "reach", ok: true, message: "reached the API server" }] });
     if (req.path === "/v1/providers/mine") return sendJson(res, 200, req.method === "DELETE" ? {} : own);
+    if (req.path === "/v1/providers/docker") return sendJson(res, 200, { name: "docker", kind: "operator", scope: "shared", environments: 1 });
+    if (req.path === "/v1/providers/docker:check") {
+      const reason = "no VolumeSnapshot API on this cluster: the external-snapshotter CRDs (snapshot.storage.k8s.io) are not installed";
+      return sendJson(res, 200, { probe: { checkedAt: "2026-01-01T00:00:00Z", scope: { namespace: "hangar" }, results: { "fork.volume-clone": { available: true }, "fork.volume-snapshot": { available: false, reason } } } });
+    }
+    const snapshotRoute = /^\/v1\/snapshots\/([^/]+)$/.exec(req.path);
+    if (snapshotRoute && req.method === "DELETE") {
+      for (const [envId, list] of snapshots) snapshots.set(envId, list.filter((s) => s.id !== snapshotRoute[1]));
+      return sendJson(res, 200, {});
+    }
     if (req.path === "/v1/environments" && req.method === "POST") {
       const body = req.body as { name?: string; template?: string; labels: Record<string, string>; runtimes: (string | { name: string })[]; spec?: { image?: string; hostRequirements?: Record<string, unknown> }; provider?: string };
       if (body.spec?.image === "evil:1") return sendError(res, 403, "policy_denied", "image evil:1 is not allowed by policy", "image");
@@ -172,7 +182,30 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
     const [, , action, sub] = match as unknown as [string, string, string | undefined, string | undefined];
     const envId = env.envId;
     if (sub === "/events") return sse(req, res, envId);
+    if (sub === "/snapshots" && req.method === "POST") {
+      const body = req.body as { name: string; kind: string };
+      if (body.kind === "disk") return sendError(res, 501, "unsupported", `${env.name} cannot take a disk snapshot: its provider does not take disk snapshots. A light snapshot keeps the workspace and agent history: hangar snapshot save ${env.name} ${body.name}`, "kind");
+      const saved = { id: `snap-${(snapshots.get(envId)?.length ?? 0) + 1}`, envId, owner: "alice", createdAt: new Date().toISOString(), size: 1_200_000, reason: "manual", name: body.name, kind: "light", store: "filesystem" };
+      snapshots.set(envId, [saved, ...(snapshots.get(envId) ?? [])]);
+      return sendJson(res, 201, saved);
+    }
     if (sub === "/snapshots") return sendJson(res, 200, { items: snapshots.get(envId) ?? [] });
+    if (action === "fork") {
+      const body = req.body as { name: string; dryRun?: boolean; snapshot?: string; personal?: boolean };
+      const org = body.personal ? undefined : env.org;
+      const plan = { name: body.name, method: "light", fidelity: "workspace", skipped: [{ method: "volume-clone", reason: "storage class local-path uses provisioner rancher.io/local-path, which is not a CSI driver; cloning a disk needs one" }], notes: ["A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep."], ...(org ? { org } : {}) };
+      if (body.dryRun) return sendJson(res, 200, plan);
+      const forked = environment(`env-${++counter}`, { name: body.name, template: env.template, pauseLevels: [PARK] });
+      envs.set(forked.envId, forked);
+      pending.set(forked.envId, script(forked));
+      return sendJson(res, 202, { ...plan, envId: forked.envId, environment: forked });
+    }
+    if (action === "restore") {
+      const next = { ...env, state: "pending", phase: undefined } as Environment;
+      envs.set(envId, next);
+      pending.set(envId, script(next));
+      return sendJson(res, 202, next);
+    }
     if (gone) {
       const back = environment(`env-${++counter}`, { name: gone.name, template: gone.template, pauseLevels: [PARK] });
       deleted.delete(gone.envId);
@@ -360,11 +393,64 @@ describe("environments", () => {
     expect(broker.requests.find((r) => r.method === "PATCH")?.body).toEqual({ name: "my-api" });
   }, 20_000);
 
+  it("saves, restores and deletes named snapshots, forks, and says ahead when a fork is less than the disk", async () => {
+    const { broker, env } = await loggedIn();
+    await cli(["new", "app"], { env });
+    const saved = await cli(["snapshot", "save", "app", "before-migration"], { env });
+    expect(saved).toMatchObject({ code: 0, err: "saving light snapshot before-migration of app…\n" });
+    expect(saved.out).toBe(
+      "saved before-migration of app: the repository's files and uncommitted work, and agent history, 1.2 MB\nnext: hangar snapshot restore app before-migration, to go back to it\nnext: hangar fork app <new-name> --from before-migration, to try something beside it\n",
+    );
+    expect(await cli(["snapshot", "save", "app", "Bad_Name"], { env })).toMatchObject({ code: 2, err: expect.stringContaining("Bad_Name is not a snapshot name") });
+    // A disk snapshot of a running environment is crash-consistent, and the help says so.
+    expect((await cli(["snapshot", "save", "--help"], { env })).out).toContain("taken as the disk is, like\npulling the plug");
+    const disk = await cli(["snapshot", "save", "app", "whole", "--disk"], { env });
+    expect(disk).toMatchObject({ code: 1, err: expect.stringContaining("app cannot take a disk snapshot: its provider does not take disk snapshots") });
+    expect((await cli(["snapshot", "list", "app"], { env })).out).toMatch(/^NAME\s+KIND\s+TAKEN\s+SIZE\s+WHY\s+ID\nbefore-migration\s+light\s+0s ago\s+1\.2 MB\s+saved\s+snap-1\nnext: hangar snapshot restore app before-migration\n$/);
+    // Disk ones the provider is still taking, or could not finish, say so, and why.
+    const envId = [...broker.envs.values()].find((e) => e.name === "app")!.envId;
+    const disk1 = { envId, owner: "alice", createdAt: new Date().toISOString(), size: 0, reason: "manual", kind: "disk" };
+    broker.snapshots.set(envId, [{ ...disk1, id: "snap-d2", name: "broken", failed: "the CSI driver ran out of space" }, { ...disk1, id: "snap-d1", name: "taking", pending: true }, ...broker.snapshots.get(envId)!] as never);
+    const listed = (await cli(["snapshot", "list", "app"], { env })).out;
+    expect(listed).toMatch(/\nbroken\s+disk \(failed\)\s+0s ago\s+-\s+saved\s+snap-d2\ntaking\s+disk \(saving\)\s+0s ago/);
+    expect(listed).toContain("broken failed: the CSI driver ran out of space; delete it: hangar snapshot delete app broken\n");
+    broker.snapshots.set(envId, broker.snapshots.get(envId)!.slice(2));
+
+    const restore = await cli(["snapshot", "restore", "app", "before-migration"], { env, answers: ["app"] });
+    expect(restore.err).toMatch(/^This puts app back to before-migration, taken 0s ago:\n  - it comes back with the repository's files and uncommitted work, and agent history as they were then\n  - its disk now is deleted, with everything not in the snapshot\nType app to confirm: app\n/);
+    expect(restore.out).toBe("app is back to before-migration\nnext: hangar shell app\n");
+    expect(broker.requests.find((r) => r.path.endsWith(":restore"))?.body).toEqual({ snapshot: "snap-1" });
+
+    const fork = await cli(["fork", "app", "app-try"], { env });
+    expect(fork.err).toMatch(/^fork copies the repository's files and uncommitted work, and agent history \(fork from a light snapshot\)\n  not fork by cloning the disk: storage class local-path uses provisioner rancher.io\/local-path, which is not a CSI driver; cloning a disk needs one\n  A light fork has/);
+    expect(fork.out).toBe("app-try is ready, forked from app with its files and agent history\nnext: hangar shell app-try\n");
+    expect(fork.err).not.toContain("will be org");
+    // An org's: the fork will be the org's, and it says so first; --personal asks for it to be yours.
+    broker.envs.set(envId, { ...broker.envs.get(envId)!, org: "acme" });
+    const orgFork = await cli(["fork", "app", "app-org"], { env });
+    expect(orgFork.err).toStartWith("the fork will be org acme's, as app is (--personal makes it yours, with acme's admin role)\n");
+    const mine = await cli(["fork", "app", "app-mine", "--personal"], { env });
+    expect(mine.err).not.toContain("will be org");
+    expect(broker.requests.filter((r) => r.path.endsWith(":fork")).at(-1)?.body).toEqual({ name: "app-mine", personal: true });
+    broker.envs.set(envId, { ...broker.envs.get(envId)!, org: undefined } as never);
+
+    const gone = await cli(["delete", "app"], { env, answers: ["app"] });
+    expect(gone.err).toContain("  - its 1 named snapshot (before-migration); --keep-snapshots keeps them\nIt has no snapshot left, so it cannot be brought back.\n");
+    await cli(["new", "kept"], { env });
+    await cli(["snapshot", "save", "kept", "keep-me"], { env });
+    expect((await cli(["delete", "kept", "--keep-snapshots"], { env, answers: ["kept"] })).err).toContain("  - but not its 1 named snapshot (--keep-snapshots)\nIt keeps 1 snapshot");
+    expect(broker.requests.filter((r) => r.method === "DELETE").at(-1)?.query.get("keepSnapshots")).toBe("1");
+
+    // A provider's probe, in the generic words for each capability and the provider's own reasons.
+    const check = await cli(["provider", "check", "docker"], { env });
+    expect(check.out).toMatch(/^CAPABILITY\s+RESULT\s+WHY\nFork by cloning the disk\s+works\s*\nFork from a disk snapshot\s+not here\s+no VolumeSnapshot API on this cluster: the external-snapshotter CRDs \(snapshot\.storage\.k8s\.io\) are not installed\ndocker passed\n$/);
+  });
+
   it("deletes only after the name is typed, or with --yes, and resume brings it back from a snapshot", async () => {
     const { broker, env } = await loggedIn();
     await cli(["new", "my-app"], { env });
     broker.snapshots.set("env-1", [{ id: "snap-1", envId: "env-1", owner: "alice", createdAt: new Date().toISOString(), size: 2_500_000, reason: "stop" }]);
-    expect((await cli(["snapshot", "list", "my-app"], { env })).out).toMatch(/^ID\s+TAKEN\s+SIZE\s+WHY\nsnap-1\s+0s ago\s+2\.5 MB\s+stop\n/);
+    expect((await cli(["snapshot", "list", "my-app"], { env })).out).toMatch(/^NAME\s+KIND\s+TAKEN\s+SIZE\s+WHY\s+ID\n-\s+light\s+0s ago\s+2\.5 MB\s+stop\s+snap-1\n/);
     expect(JSON.parse((await cli(["snapshot", "list", "my-app", "--json"], { env })).out)).toEqual({ items: [expect.objectContaining({ id: "snap-1" })] });
 
     const noTerminal = await cli(["delete", "my-app"], { env });
@@ -484,7 +570,11 @@ describe("--json", () => {
       ["resume", ["resume", "json-app"]],
       ["open", ["open", "json-app"]],
       ["rename", ["rename", "json-app", "json-api"]],
+      ["snapshot save", ["snapshot", "save", "json-api", "before"]],
       ["snapshot list", ["snapshot", "list", "json-api"]],
+      ["snapshot restore", ["snapshot", "restore", "json-api", "before", "--yes"]],
+      ["fork", ["fork", "json-api", "json-fork"]],
+      ["snapshot delete", ["snapshot", "delete", "json-api", "before", "--yes"]],
       ["delete", ["delete", "json-api", "--yes"]],
       ["whoami", ["whoami"]],
       ["instance list", ["instance", "list"]],
@@ -576,8 +666,8 @@ describe("--json", () => {
     await cli(["new", "one"], { env });
     expect(await cli(["status", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringMatching(/^\{"error":\{"code":"usage","message":"missing <env>/) });
     expect(await cli(["delete", "one", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
-    const planned = await cli(["fork", "one", "two", "--json"], { env });
-    expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar fork is not available yet (phase 3: forking an environment)", retryable: false } }]);
+    const planned = await cli(["move", "one", "--provider", "two", "--json"], { env });
+    expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar move is not available yet (phase 4b: moving an environment to another provider)", retryable: false } }]);
   });
 });
 

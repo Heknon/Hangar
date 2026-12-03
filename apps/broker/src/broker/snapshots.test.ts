@@ -19,9 +19,9 @@ afterEach(async () => {
   running = [];
 });
 
-async function setup(options: { enabled?: boolean; repoReader?: RepoReader; templates?: Map<string, Template> } = {}) {
+async function setup(options: { enabled?: boolean; repoReader?: RepoReader; templates?: Map<string, Template>; readyAfterMs?: number } = {}) {
   const dataDir = tempDir();
-  const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0 })));
+  const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: options.readyAfterMs ?? 0 })));
   let now = Date.parse("2026-11-01T10:00:00Z");
   const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: options.enabled ?? true, retention: "7d", keep: 3, maxSize: "1mb" } });
   const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: options.templates ?? testTemplates(), eventPollMs: 20, reaper: false, now: () => now, ...(options.repoReader ? { repoReader: options.repoReader } : {}) });
@@ -90,6 +90,8 @@ describe("snapshots", () => {
     expect(resumed.body).toMatchObject({ template: "default", runtimes: [{ name: "control" }, { name: "echo" }], provider: "local" });
     expect(resumed.body.envId).not.toBe(created.envId);
     const second = creates(t).at(-1)!;
+    // Told a snapshot is coming, as a fork is: its restore step waits for the snapshot rather than starting empty.
+    expect(second.hangar!.restore).toBe(true);
     const restored = await t.env(second.hangar!.token)("GET", "/v1/environment/snapshot");
     expect([restored.status, restored.buffer.toString()]).toEqual([200, "archive-final"]);
     expect((await t.alice<Items<{ resumedAs?: string; resumedAsName?: string }>>("GET", "/v1/environments:resumable")).body.items[0]).toMatchObject({ resumedAs: resumed.body.envId, resumedAsName: resumed.body.name });
@@ -154,6 +156,30 @@ describe("snapshots", () => {
     expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items).toEqual([]);
   });
 
+  it("restoreFrom that is gone answers 410 with why; one an environment is still to restore cannot be deleted", async () => {
+    const t = await setup({ readyAfterMs: 60_000 });
+    const source = (await t.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
+    const snap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("x"))).json() as { id: string };
+    const booting = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id })).body;
+    const token = creates(t).at(-1)!.hangar!.token;
+    // Still to be restored by an environment that is starting: refused, naming it.
+    const refused = await t.alice("DELETE", `/v1/snapshots/${snap.id}`);
+    expect([refused.status, (refused.body as { error?: { message?: string } }).error?.message]).toEqual([409, expect.stringContaining(booting.name)]);
+    // Someone the source is shared with as admin may delete its snapshots, but the environment restoring it is
+    // alice's own, which they cannot see: they are told an environment is, not which (review r4, N2).
+    await t.bob("GET", "/v1/me");
+    expect((await t.alice("POST", `/v1/environments/${source.envId}/shares`, { with: "bob", role: "admin" })).status).toBe(200);
+    const unseen = await t.bob("DELETE", `/v1/snapshots/${snap.id}`);
+    const message = (unseen.body as { error?: { message?: string } }).error?.message ?? "";
+    expect([unseen.status, message]).toEqual([409, `an environment is starting and has not restored snapshot ${snap.id} yet; delete it once that environment is ready`]);
+    expect(message).not.toContain(booting.name);
+    // Once it has been served, it can go; the environment asking again is told it will never come.
+    expect((await t.env(token)("GET", "/v1/environment/snapshot")).status).toBe(200);
+    expect((await t.alice("DELETE", `/v1/snapshots/${snap.id}`)).status).toBe(200);
+    const gone = await t.env(token)("GET", "/v1/environment/snapshot");
+    expect([gone.status, (gone.json().error as { message?: string }).message]).toEqual([410, `the snapshot to restore (${snap.id}) was deleted`]);
+  });
+
   it("restoreFrom: only the owner's snapshots, and only when policy enables them", async () => {
     const t = await setup();
     const env = (await t.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
@@ -164,6 +190,8 @@ describe("snapshots", () => {
     const fork = await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id });
     expect(fork.status).toBe(202);
     const forkToken = creates(t).at(-1)!.hangar!.token;
+    // Told a snapshot is coming, so its restore step waits for it; a plain create is not.
+    expect([creates(t).at(-1)!.hangar!.restore, creates(t).at(-2)!.hangar!.restore]).toEqual([true, undefined]);
     expect((await t.env(forkToken)("GET", "/v1/environment/snapshot")).buffer.toString()).toBe("x");
     // Deleting a snapshot is the owner's.
     expect((await t.bob("DELETE", `/v1/snapshots/${snap.id}`)).status).toBe(404);
@@ -201,6 +229,8 @@ describe("snapshots", () => {
     await t.alice("DELETE", `/v1/environments/${ciEnv.envId}`);
     expect((await ci<Items<{ environment: Environment }>>("GET", "/v1/environments:resumable")).body.items.map((r) => r.environment.envId)).toEqual([ciEnv.envId]);
     expect((await ci("POST", "/v1/environments", { template: "default", name: "ci-3", restoreFrom: ciSnap.id })).status).toBe(202);
+    // Once ci-3 has restored it (until then a delete is refused, so it does not start empty).
+    expect((await t.env(creates(t).at(-1)!.hangar!.token)("GET", "/v1/environment/snapshot")).buffer.toString()).toBe("ci");
     expect((await ci("DELETE", `/v1/snapshots/${ciSnap.id}`)).status).toBe(200);
   });
 

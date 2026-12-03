@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
-import { CONTROL_RUNTIME, EnvironmentName, type Endpoint, type Environment, type PauseDescriptor, type Resumable, type State, type ZoneCeiling } from "@hangar/protocol";
+import { CONTROL_RUNTIME, EnvironmentName, type Endpoint, type Environment, type PauseDescriptor, type Resumable, type Snapshot, type State, type ZoneCeiling } from "@hangar/protocol";
 import { api, describeError, isApiError, type EnvironmentDetail } from "../lib/api.ts";
 import { applyEvent, filtersFrom, hasFilters, listQuery, STATE_FILTERS, type EnvFilters, type EnvPage, type StateFilter } from "../lib/envlist.ts";
 import { watchEnvironment, watchEnvironments } from "../lib/sse.ts";
@@ -13,6 +13,7 @@ import { JsonEditor } from "../components/JsonEditor.tsx";
 import {
   Button,
   Callout,
+  Checkbox,
   CodeBlock,
   CopyButton,
   copyText,
@@ -37,6 +38,7 @@ import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "../compon
 import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
 import { ZonesSection } from "../components/Zones.tsx";
 import { SnapshotsSection } from "../components/Snapshots.tsx";
+import { ForkPanel } from "../components/Fork.tsx";
 import { SharingSection } from "../components/Sharing.tsx";
 import { PortsSection } from "../components/Ports.tsx";
 import { billingText, needsConfirm, PauseButton, PauseConfirmBody, pauseMenuActions, resumeText, survivesText } from "../components/Pause.tsx";
@@ -157,15 +159,18 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
       const level = action.pause;
       if (!(await confirm(`${level.label} ${env.name}?`, <PauseConfirmBody level={level} env={env} />, level.label, "primary"))) return;
     }
+    // Its named snapshots, so the confirm can offer to keep them (none, or unreadable: nothing to offer).
+    const keep = { value: false };
     if (action === "delete") {
-      const ok = await confirm(`Delete ${env.name}?`, <DeleteConfirmBody env={env} />);
+      const named = (await api.environments.snapshots(env.envId).catch((): Snapshot[] => [])).filter((s) => s.name);
+      const ok = await confirm(`Delete ${env.name}?`, <DeleteConfirmBody env={env} named={named} keep={keep} />);
       if (!ok) return;
     }
     const label = typeof action === "object" ? "pause" : action;
     setBusy((b) => ({ ...b, [env.envId]: label }));
     try {
       if (action === "delete") {
-        await api.environments.remove(env.envId);
+        await api.environments.remove(env.envId, { keepSnapshots: keep.value });
         replace(env, { ...env, state: "pausing", phase: "deleting" });
         toast.ok(`Deleting ${env.name}`);
         if (envId === env.envId) navigate("/environments");
@@ -293,7 +298,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
                       {relativeTime(env.lastActiveAt, now)}
                     </td>
                     <td className="row-actions">
-                      <RowActions env={env} busy={busy[env.envId]} onAction={(a) => act(env, a)} onConnect={() => onConnect(env.envId)} onOpen={() => navigate(`/environments/${encodeURIComponent(env.envId)}${search}`)} toast={toast} />
+                      <RowActions env={env} busy={busy[env.envId]} onAction={(a) => act(env, a)} onConnect={() => onConnect(env.envId)} onOpen={() => navigate(`/environments/${encodeURIComponent(env.envId)}${search}`)} onFork={() => navigate(`/environments/${encodeURIComponent(env.envId)}?${new URLSearchParams([...query, ["fork", "1"]])}`)} toast={toast} />
                     </td>
                   </tr>
                 ))}
@@ -432,21 +437,44 @@ const canPause = (env: Environment) => env.state === "ready" || env.state === "b
 
 /** The row's one primary action inline (Connect, Resume or Retry); the rest in the overflow menu. */
 /** What deleting removes, by how the environment is now: an archived one has no disk left, only its snapshot. */
-export function DeleteConfirmBody({ env }: { env: Environment }) {
+/** Named snapshots go with the environment unless kept: kept ones stay, to fork from, until deleted. */
+function KeepSnapshots({ named, keep }: { named: Snapshot[]; keep: { value: boolean } }) {
+  const [checked, setChecked] = useState(keep.value);
+  const names = named.map((s) => s.name).join(", ");
+  return (
+    <div className="keep-snapshots">
+      <Checkbox
+        label={`Keep its named snapshot${named.length === 1 ? "" : "s"} (${names})`}
+        hint="Kept ones stay until you delete them, and Recently deleted can resume it from one. Otherwise they are deleted with it."
+        checked={checked}
+        onChange={(value) => ((keep.value = value), setChecked(value))}
+      />
+    </div>
+  );
+}
+
+export function DeleteConfirmBody({ env, named = [], keep }: { env: Environment; named?: Snapshot[]; keep?: { value: boolean } }) {
+  const choice = named.length > 0 && keep ? <KeepSnapshots named={named} keep={keep} /> : null;
   const zones = env.zones?.live ? `, with its ${env.zones.live} zone${env.zones.live === 1 ? "" : "s"} and everything deployed in them` : "";
   if (env.state === "paused" && env.pause?.level === "archive") {
     return (
-      <p>
-        The environment is removed{zones}. It has no disk any more: what it had is in the snapshot it was archived with, which stays. Under Recently deleted you can resume
-        it from that snapshot, or recreate it from the same spec.
-      </p>
+      <>
+        <p>
+          The environment is removed{zones}. It has no disk any more: what it had is in the snapshot it was archived with, which stays. Under Recently deleted you can resume
+          it from that snapshot, or recreate it from the same spec.
+        </p>
+        {choice}
+      </>
     );
   }
   return (
-    <p>
-      The environment and its disk are removed{zones}. Anything not pushed from <code>{"/workspace"}</code> is lost unless snapshots are on. It stays under Recently deleted,
-      where you can recreate it from the same spec, or resume it from its newest snapshot.
-    </p>
+    <>
+      <p>
+        The environment and its disk are removed{zones}. Anything not pushed from <code>{"/workspace"}</code> is lost unless snapshots are on. It stays under Recently deleted,
+        where you can recreate it from the same spec, or resume it from its newest snapshot.
+      </p>
+      {choice}
+    </>
   );
 }
 
@@ -456,6 +484,7 @@ function RowActions({
   onAction,
   onConnect,
   onOpen,
+  onFork,
   toast,
 }: {
   env: Environment;
@@ -463,6 +492,7 @@ function RowActions({
   onAction: (a: EnvAction) => void;
   onConnect: () => void;
   onOpen: () => void;
+  onFork: () => void;
   toast: ReturnType<typeof useToast>;
 }) {
   const menu: MenuAction[] = [
@@ -470,6 +500,7 @@ function RowActions({
     ...(canResume(env) ? [{ label: env.state === "failed" ? "Retry" : "Resume", onSelect: () => onAction("resume"), disabled: !!busy }] : []),
     { label: "Copy ID", hint: env.envId, onSelect: () => void copyText(env.envId).then((ok) => ok && toast.ok(`Copied ${env.envId}`)) },
     { label: "Open details", onSelect: onOpen },
+    ...(env.state !== "deleted" ? [{ label: "Fork", hint: "A copy, as a new environment", onSelect: onFork }] : []),
     { label: "Delete", onSelect: () => onAction("delete"), danger: true, disabled: env.state === "pausing" || !!busy },
   ];
   const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
@@ -492,14 +523,15 @@ function RowActions({
 }
 
 /** The drawer's actions, spelled out. */
-function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy: string | undefined; onAction: (a: EnvAction) => void; onConnect: () => void }) {
+function EnvActions({ env, busy, onAction, onConnect, onFork, quiet }: { env: Environment; busy: string | undefined; onAction: (a: EnvAction) => void; onConnect: () => void; onFork: () => void; quiet?: boolean }) {
   // A Pause replaced by Resume (or the other way) keeps the keyboard on the control that replaced it.
   const focus = useKeepFocus(`${env.state}|${busy ?? ""}`);
   const alwaysOn = useAlwaysOn();
   return (
     <div className="actions" {...focus}>
       {canConnect(env, alwaysOn) && (
-        <Button size="sm" variant="primary" onClick={onConnect}>
+        // One primary action at a time: while a form below has its own (Fork), Connect steps back.
+        <Button size="sm" variant={quiet ? "secondary" : "primary"} onClick={onConnect}>
           Connect
         </Button>
       )}
@@ -509,6 +541,11 @@ function EnvActions({ env, busy, onAction, onConnect }: { env: Environment; busy
         </Button>
       )}
       {canPause(env) && <PauseButton env={env} busy={busy === "pause"} onPause={(level) => onAction({ pause: level })} />}
+      {env.state !== "deleted" && (
+        <Button size="sm" onClick={onFork}>
+          Fork
+        </Button>
+      )}
       <Button size="sm" variant="ghost" icon="trash" busy={busy === "delete"} disabled={env.state === "pausing"} onClick={() => onAction("delete")}>
         Delete
       </Button>
@@ -738,6 +775,18 @@ function EnvironmentDrawer({
   const specText = useMemo(() => (spec ? JSON.stringify(spec, null, 2) : ""), [spec]);
   const deadlines = env ? lifecycleDeadlines(env, now) : {};
   const alwaysOn = useAlwaysOn();
+  // Fork, in place under the actions: from how it is now, or from one of its snapshots (`from`).
+  const [forking, setForking] = useState<{ from?: string } | undefined>();
+  const { query } = useLocation();
+  // The list's row menu opens the drawer with ?fork=1: open the panel, and take it out of the URL.
+  // Another environment closes the panel, unless the URL asks for it.
+  useEffect(() => setForking(query.get("fork") === "1" ? {} : undefined), [envId]);
+  useEffect(() => {
+    if (envId && query.get("fork") === "1") {
+      setForking({});
+      setQuery({ fork: undefined });
+    }
+  }, [envId, query]);
 
   return (
     <Dialog
@@ -757,8 +806,18 @@ function EnvironmentDrawer({
           <div className="drawer-status" aria-live="polite">
             <StateBadge state={env.state} phase={env.phase} pause={env.pause} />
             <HealthBadges env={env} />
-            <EnvActions env={env} busy={busy} onAction={onAction} onConnect={onConnect} />
+            <EnvActions env={env} busy={busy} onAction={onAction} onConnect={onConnect} onFork={() => setForking({})} quiet={!!forking} />
           </div>
+          {forking && (
+            <ForkPanel
+              key={forking.from ?? ""}
+              envId={env.envId}
+              envName={env.name}
+              snapshot={forking.from}
+              onClose={() => setForking(undefined)}
+              onForked={(id) => navigate(`/environments/${encodeURIComponent(id)}`)}
+            />
+          )}
           <RecoveryBanner env={env} />
           {env.state === "failed" && !env.recovery?.gaveUp && <FailureCallout env={env} />}
           {env.state === "ready" && env.phase === "degraded" && !env.recovery && (
@@ -826,7 +885,13 @@ function EnvironmentDrawer({
           })()}
           <PortsSection envId={env.envId} name={env.name} active={env.state === "ready"} access={env.access} />
           <SharingSection env={env} />
-          <SnapshotsSection envId={env.envId} refresh={`${env.state}|${env.pause?.since ?? ""}`} />
+          <SnapshotsSection
+            envId={env.envId}
+            envName={env.name}
+            refresh={`${env.state}|${env.pause?.since ?? ""}`}
+            onFork={(from) => setForking({ from })}
+            onRestored={detail.reload}
+          />
           <section>
             <h3 className="section-title">Resolved spec</h3>
             {specText ? (

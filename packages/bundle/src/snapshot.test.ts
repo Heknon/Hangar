@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { applySnapshot, statePaths, takeSnapshot, unpackForInspection, writeTar } from "./snapshot.ts";
+import { applySnapshot, downloadSnapshot, statePaths, takeSnapshot, unpackForInspection, writeTar } from "./snapshot.ts";
 
 const dirs: string[] = [];
 const temp = (name: string) => {
@@ -24,6 +24,48 @@ describe("state paths", () => {
         runtimes: [{ state: ["~/.t3"] }, { state: [] }],
       }),
     ).toEqual(["~/.t3", "~/.claude", "~/.claude.json", "~/.cache/tool"]);
+  });
+});
+
+describe("download", () => {
+  const answers = (...statuses: number[]) => {
+    const asked: number[] = [];
+    const fetchImpl = (async () => {
+      const status = statuses[Math.min(asked.length, statuses.length - 1)]!;
+      asked.push(status);
+      return new Response(status === 200 ? "archive" : status === 204 ? null : "no", { status });
+    }) as unknown as typeof fetch;
+    return { asked, fetchImpl };
+  };
+  const access = { url: "http://broker.test", token: "t" };
+
+  it("waits for a snapshot it was told to expect, through a credential or snapshot not recorded yet", async () => {
+    const early = answers(401, 204, 404, 200);
+    expect((await downloadSnapshot({ ...access, restore: true }, early.fetchImpl, { pollMs: 1 }))?.toString()).toBe("archive");
+    expect(early.asked).toEqual([401, 204, 404, 200]);
+    // For a bounded time, then it says so rather than start empty unawares.
+    const never = answers(401);
+    await expect(downloadSnapshot({ ...access, restore: true }, never.fetchImpl, { pollMs: 1, waitMs: 20 })).rejects.toThrow("the snapshot to restore was not there within 0 s (last answer 401)");
+  });
+
+  it("stops at once, in the broker's words, when the broker says the snapshot will never come", async () => {
+    const asked: number[] = [];
+    const gone = (async () => {
+      asked.push(410);
+      return Response.json({ error: { code: "not_found", message: "the snapshot to restore (snap-x) was deleted" } }, { status: 410 });
+    }) as unknown as typeof fetch;
+    await expect(downloadSnapshot({ ...access, restore: true }, gone, { pollMs: 1, waitMs: 60_000 })).rejects.toThrow(/^the snapshot to restore \(snap-x\) was deleted$/);
+    expect(asked).toEqual([410]);
+    // Other refusals keep the broker's message too, not its JSON.
+    const refused = (async () => Response.json({ error: { code: "conflict", message: "snapshot snap-y is in the s3 store" } }, { status: 409 })) as unknown as typeof fetch;
+    await expect(downloadSnapshot(access, refused)).rejects.toThrow("downloading the snapshot failed: 409 snapshot snap-y is in the s3 store");
+  });
+
+  it("without one to expect, takes no snapshot as none, at once", async () => {
+    const none = answers(204);
+    expect(await downloadSnapshot(access, none.fetchImpl)).toBeUndefined();
+    expect(none.asked).toEqual([204]);
+    await expect(downloadSnapshot(access, answers(401).fetchImpl)).rejects.toThrow("downloading the snapshot failed: 401");
   });
 });
 

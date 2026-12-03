@@ -1,7 +1,7 @@
 import { X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
 import { parse as parseYaml } from "yaml";
-import { HangarError, ProviderInput, ProviderUpdate, type Capabilities, type ClusterAuth, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
+import { HangarError, ProviderInput, ProviderUpdate, type Capabilities, type ClusterAuth, type ProbeResult, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
 import { addEnvironmentNames, addPersonal, addSecrets, withContext } from "@hangar/telemetry";
@@ -12,6 +12,15 @@ import type { Principal } from "./auth.ts";
 import { testCluster } from "./provider-test.ts";
 import type { EnvRow, ProviderRow, ProviderScope, ProviderSettingsRow, Store } from "./store.ts";
 import { assertLeaseHeld } from "./lease.ts";
+import type { ProbeKey } from "./probes.ts";
+
+/** What the provider list needs of probing (next.md section 6): stored results to show, and a probe to run on save and test. */
+export interface ProviderProbes {
+  list(key: ProbeKey): Promise<ProbeResult[]>;
+  /** Probes and stores the result; without a key (a definition not saved yet), probes and stores nothing. */
+  run(key: ProbeKey | undefined, client: ProviderClient): Promise<ProbeResult | undefined>;
+  forget(key: ProbeKey): Promise<void>;
+}
 
 export interface ResolvedProvider {
   scope: ProviderScope;
@@ -40,6 +49,7 @@ export interface ProvidersOptions {
   /** Builds the API client for a cluster; tests substitute one. */
   kubeClient?: (auth: KubeAuth) => KubeClient;
   onCall?: OnProviderCall;
+  probes?: ProviderProbes;
   /** Refuses a gateway the user may not attach (not theirs, nor an org's they are in). */
   attachGateway?: (user: Principal, id: string) => Promise<void>;
 }
@@ -137,6 +147,7 @@ export class Providers {
   readonly #now: () => number;
   readonly #kubeClient: (auth: KubeAuth) => KubeClient;
   readonly #onCall: OnProviderCall | undefined;
+  readonly #probes: ProviderProbes | undefined;
   readonly #attachGateway: (user: Principal, id: string) => Promise<void>;
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
@@ -145,6 +156,7 @@ export class Providers {
 
   constructor(options: ProvidersOptions) {
     this.#onCall = options.onCall;
+    this.#probes = options.probes;
     this.shared = Object.fromEntries(Object.entries(options.shared).map(([name, client]) => [name, labelledClient(client, name, options.onCall)]));
     this.#store = options.store;
     this.#config = options.config;
@@ -198,7 +210,35 @@ export class Providers {
     }
     const own = this.#enabled ? await this.#store.getProvider(row.providerOwner, row.provider) : undefined;
     if (!own) throw new HangarError("backend_unavailable", `provider ${row.providerOwner}/${row.provider} no longer exists`);
+    // Its stored probe results may name its namespace and identity, before any call to it adds them.
+    addPersonal(kubeIdentity(own));
     return this.#guarded(this.#instance(own));
+  }
+
+  /** A provider by its key (a stored probe's, a snapshot's environment's), whoever is asking. */
+  async forKey(key: ProbeKey): Promise<ProviderClient> {
+    if (key.providerScope === "shared") {
+      const client = this.shared[key.provider];
+      if (!client) throw new HangarError("backend_unavailable", `provider ${key.provider} is no longer configured`);
+      return this.#guarded(client);
+    }
+    addPersonal([key.providerOwner]);
+    addPersonal([key.provider], { idShaped: true });
+    const own = this.#enabled ? await this.#store.getProvider(key.providerOwner, key.provider) : undefined;
+    if (!own) throw new HangarError("backend_unavailable", `provider ${key.providerOwner}/${key.provider} no longer exists`);
+    addPersonal(kubeIdentity(own));
+    return this.#guarded(this.#instance(own));
+  }
+
+  /** Probes a provider in the background (on save, or after its config changed); a failure is stored as its result. */
+  #probeSoon(key: ProbeKey, client: ProviderClient): void {
+    void this.#probes?.run(key, client).catch(() => undefined);
+  }
+
+  /** The probe results stored for a provider, for its view. */
+  async #withProbes(view: ProviderListItem, key: ProbeKey): Promise<ProviderListItem> {
+    const found = await this.#probes?.list(key).catch(() => undefined);
+    return found?.length ? { ...view, probes: found.map(({ checkedAt, scope, results }) => ({ checkedAt, scope, results })) } : view;
   }
 
   /** Per client, one that first checks the calling work still holds its lifecycle lease (one per client, so caches keyed by client hold). */
@@ -238,8 +278,8 @@ export class Providers {
     const counts = await this.#store.envCountsByProvider(user.id);
     const own = this.#enabled ? await this.#store.listProviders(user.id) : [];
     return Promise.all([
-      ...own.map((row) => this.#placed(this.#view(row, counts.get(`user/${row.owner}/${row.name}`) ?? 0), `user/${row.owner}/${row.name}`, () => this.#instance(row))),
-      ...Object.keys(this.shared).map((name) => this.#placed(this.#sharedView(name, counts.get(`shared//${name}`) ?? 0), `shared//${name}`, () => this.shared[name]!)),
+      ...own.map(async (row) => this.#withProbes(await this.#placed(this.#view(row, counts.get(`user/${row.owner}/${row.name}`) ?? 0), `user/${row.owner}/${row.name}`, () => this.#instance(row)), userKey(row))),
+      ...Object.keys(this.shared).map(async (name) => this.#withProbes(await this.#placed(this.#sharedView(name, counts.get(`shared//${name}`) ?? 0), `shared//${name}`, () => this.shared[name]!), sharedKey(name))),
     ]);
   }
 
@@ -278,9 +318,23 @@ export class Providers {
   async get(user: Principal, name: string): Promise<ProviderListItem> {
     const counts = await this.#store.envCountsByProvider(user.id);
     const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
-    if (own) return this.#view(own, counts.get(`user/${own.owner}/${name}`) ?? 0);
-    if (this.shared[name]) return this.#sharedView(name, counts.get(`shared//${name}`) ?? 0);
+    if (own) return this.#withProbes(this.#view(own, counts.get(`user/${own.owner}/${name}`) ?? 0), userKey(own));
+    if (this.shared[name]) return this.#withProbes(this.#sharedView(name, counts.get(`shared//${name}`) ?? 0), sharedKey(name));
     throw new HangarError("not_found", `provider ${name} not found`);
+  }
+
+  /**
+   * POST /v1/providers/{name}:check: probe a provider again now (`hangar provider check`, the console's
+   * Re-check), and store what it found. A user's own provider is its owner's to check; a shared one, whose
+   * probe makes test objects on the operator's cluster, an admin's.
+   */
+  async check(user: Principal, name: string): Promise<ProbeResult | undefined> {
+    const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
+    if (own) return this.#probes?.run(userKey(own), this.#instance(own));
+    const shared = this.shared[name];
+    if (!shared) throw new HangarError("not_found", `provider ${name} not found`);
+    if (!user.admin) throw new HangarError("forbidden", `only an admin can check shared provider ${name}; it is checked on its own once a day`);
+    return this.#probes?.run(sharedKey(name), shared);
   }
 
   async create(user: Principal, body: unknown): Promise<ProviderListItem> {
@@ -290,6 +344,8 @@ export class Providers {
       const definition = this.#definition(input, input.auth);
       if (input.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.insertProvider({ owner: user.id, name: input.name, description: input.description, ...definition });
+      // Probed on save, so its page shows what works before anyone forks on it.
+      this.#probeSoon(userKey(row), this.#instance(row));
       return this.#view(row, 0);
     });
   }
@@ -303,6 +359,9 @@ export class Providers {
       if (input.gateway && input.gateway !== current.settings.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.updateProvider({ owner: user.id, name, description: input.description, ...definition });
       if (!row) throw new HangarError("not_found", `provider ${name} not found`);
+      // Its config or credentials changed: what was found before no longer holds.
+      await this.#probes?.forget(userKey(row));
+      this.#probeSoon(userKey(row), this.#instance(row));
       return this.#view(row, await this.#store.liveEnvsOnUserProvider(user.id, name));
     });
   }
@@ -313,6 +372,7 @@ export class Providers {
       const live = await this.#store.liveEnvsOnUserProvider(user.id, name);
       if (live > 0) throw new HangarError("conflict", `provider ${name} still has ${live} environment${live === 1 ? "" : "s"}; delete them first`, { retryable: false });
       await this.#store.deleteProvider(user.id, name);
+      await this.#probes?.forget({ providerScope: "user", providerOwner: user.id, provider: name });
       this.#instances.delete(`${user.id}\0${name}`);
     });
   }
@@ -328,9 +388,10 @@ export class Providers {
       const edits = body !== null && typeof body === "object" && Object.keys(body).length > 0;
       if (edits) {
         const input = parseOrThrow(ProviderUpdate, body, "provider");
-        return this.#test(this.#definition(input, input.auth ?? row.auth));
+        const definition = this.#definition(input, input.auth ?? row.auth);
+        return this.#withProbe(await this.#test(definition), undefined, () => this.#instance({ ...row, ...definition, updatedAt: `unsaved:${Date.now()}` }));
       }
-      const result = await this.#test(row);
+      const result = await this.#withProbe(await this.#test(row), userKey(row), () => this.#instance(row));
       await this.#store.setProviderTest(user.id, name, result);
       return result;
     });
@@ -340,7 +401,16 @@ export class Providers {
   async testInput(user: Principal, body: unknown): Promise<ProviderTestResult> {
     this.#requireEnabled();
     const input = parseOrThrow(ProviderInput, body, "provider");
-    return this.#test(this.#definition(input, input.auth));
+    const definition = this.#definition(input, input.auth);
+    const unsaved: ProviderRow = { owner: user.id, name: input.name, ...definition, createdAt: "", updatedAt: `unsaved:${Date.now()}` } as ProviderRow;
+    return this.#withProbe(await this.#test(definition), undefined, () => this.#instance(unsaved, { cache: false }));
+  }
+
+  /** A passing connection test, with what the probe finds: the wizard's capability table, before anyone commits. */
+  async #withProbe(result: ProviderTestResult, key: ProbeKey | undefined, client: () => ProviderClient): Promise<ProviderTestResult> {
+    if (!result.ok || !this.#probes) return result;
+    const probe = await this.#probes.run(key, client()).catch(() => undefined);
+    return probe ? { ...result, probe } : result;
   }
 
   #requireEnabled(): void {
@@ -411,9 +481,9 @@ export class Providers {
     });
   }
 
-  #instance(row: ProviderRow): ProviderClient {
+  #instance(row: ProviderRow, options: { cache?: boolean } = {}): ProviderClient {
     const key = `${row.owner}\0${row.name}`;
-    const cached = this.#instances.get(key);
+    const cached = options.cache === false ? undefined : this.#instances.get(key);
     if (cached?.updatedAt === row.updatedAt) return cached.client;
     const { settings } = row;
     const up = this.#config.userProviders;
@@ -433,7 +503,7 @@ export class Providers {
       client: this.#kubeClient(this.#auth(row)),
     });
     const client = scopedClient(labelledClient(inProcessClient(provider), `user:${row.kind}`, this.#onCall), row);
-    this.#instances.set(key, { updatedAt: row.updatedAt, client });
+    if (options.cache !== false) this.#instances.set(key, { updatedAt: row.updatedAt, client });
     return client;
   }
 
@@ -456,6 +526,9 @@ export class Providers {
     return { name, kind: "operator", scope: "shared", insecureSkipTlsVerify: false, imagePullSecrets: [], environments };
   }
 }
+
+const userKey = (row: Pick<ProviderRow, "owner" | "name">): ProbeKey => ({ providerScope: "user", providerOwner: row.owner, provider: row.name });
+const sharedKey = (name: string): ProbeKey => ({ providerScope: "shared", providerOwner: "", provider: name });
 
 /** An IP-literal broker URL needs no operator CIDR: environments may always reach it. */
 export function ipEgress(url: string): { cidr: string; ports: number[] }[] {

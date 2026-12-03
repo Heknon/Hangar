@@ -5,6 +5,8 @@ import {
   ConnectRequest,
   CONTROL_RUNTIME,
   CreateEnvironmentRequest,
+  EnvironmentName,
+  ForkRequest,
   HangarError,
   HelloRequest,
   ListEnvironmentsQuery,
@@ -14,11 +16,19 @@ import {
   previewPort,
   RedeemPreviewLinkRequest,
   RenameEnvironmentRequest,
+  RestoreSnapshotRequest,
+  SaveSnapshotRequest,
   parseRuntimeRef,
   SpecCheckRequest,
   SpecPreviewRequest,
   type ConnectResponse,
+  type DiskSource,
   type Endpoint,
+  type ForkMethod,
+  type ForkResponse,
+  type ProbeResult,
+  type ProbeScope,
+  type Snapshot,
   type ExposedPort,
   type PreviewLink,
   type RedeemPreviewLinkResponse,
@@ -67,6 +77,7 @@ import {
   loadPolicy,
   parseDuration,
   parseOrThrow,
+  parseSize,
   parseSpecText,
   permissivePolicy,
   resolveSecrets,
@@ -78,6 +89,7 @@ import {
 } from "@hangar/core";
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
+import { WebSocket as WsWebSocket } from "ws";
 import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import { DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
 import { Accounts } from "./accounts.ts";
@@ -94,7 +106,8 @@ import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
-import { ACTIVE_STATES, settled, Store, type EnvRow, type Offboarding, type PauseRecord, type RecoveryRecord, type Revocation, type ShareRow } from "./store.ts";
+import { failedProbe, forkCapability, PROBE_MAX_AGE_MS, ProbeStore, probes, scopeKey, usableMethods, withoutSecrets, type ProbeKey } from "./probes.ts";
+import { ACTIVE_STATES, NamedQuotaFull, settled, Store, type EnvRow, type Offboarding, type PauseRecord, type RecoveryRecord, type Revocation, type ShareRow, type SnapshotRow } from "./store.ts";
 import { allows, highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
 import { forRole } from "./viewer-spec.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
@@ -102,10 +115,9 @@ import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
 import { Retention } from "./retention.ts";
 import { GATEWAY_UNREACHABLE, Gateways } from "./gateways.ts";
 import { OutboundRefused, pinnedLookup, resolveAllowed } from "./outbound.ts";
-import { WebSocket as WsWebSocket } from "ws";
 import type { GatewayRow } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
-import { SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
+import { newSnapshotId, SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
 import { checkForwardPorts, notExposed, Ports } from "./ports.ts";
 import { freeName } from "./names.ts";
@@ -113,6 +125,10 @@ import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 import { Jobs } from "./jobs.ts";
 
+/** What a light fork brings over, and what it does not: said with every light fork. */
+const LIGHT_FORK_NOTE = "A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.";
+const probeKey = (row: Pick<EnvRow, "providerScope" | "providerOwner" | "provider">): ProbeKey => ({ providerScope: row.providerScope, providerOwner: row.providerOwner, provider: row.provider });
+const formatBytes = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`);
 const TOKEN_TTL_MS = 15 * 60_000;
 /** Revocations per answer of GET /v1/internal/revocations. */
 const REVOCATION_PAGE = 1000;
@@ -304,6 +320,13 @@ const READINESS_CACHE_MS = 5000;
 const READINESS_TIMEOUT_MS = 1000;
 /** How often a missing snapshot-store probe is written again, at most. */
 const PROBE_RETRY_MS = 30_000;
+/** A disk snapshot still pending this long after it was saved is failed: the provider is not finishing it. */
+const PENDING_SNAPSHOT_MS = 60 * 60 * 1000;
+/** A failed disk snapshot is asked about again for this long after it was taken: a passing error may clear. */
+const FAILED_SNAPSHOT_RECHECK_MS = 24 * 60 * 60 * 1000;
+/** ...at most this often each, and at most FAILED_SNAPSHOT_RECHECKS of them in a reaper pass. */
+const FAILED_SNAPSHOT_RECHECK_EVERY_MS = 60 * 60 * 1000;
+const FAILED_SNAPSHOT_RECHECKS = 20;
 /** A create or start not seen ready within this long records nothing: it was not waiting, someone was away. */
 const READY_WAIT_MAX_MS = 60 * 60 * 1000;
 /** How often the gauges that count rows in Postgres are refreshed. */
@@ -431,7 +454,19 @@ export class Broker {
       ...(options.failureFloorMs === undefined ? {} : { failureFloorMs: options.failureFloorMs }),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
-    this.providers = new Providers({ ...common, onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }), shared: options.providers ?? providerClients(config.providers), attachGateway: (user, id) => this.gateways.attachable(user, id), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
+    this.probes = new ProbeStore(store.db);
+    this.providers = new Providers({
+      ...common,
+      onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }),
+      shared: options.providers ?? providerClients(config.providers),
+      attachGateway: (user, id) => this.gateways.attachable(user, id),
+      ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}),
+      probes: {
+        list: (key) => this.probes.list(key),
+        run: (key, client) => (key ? this.probe(key, client) : this.#probeUnsaved(client)),
+        forget: (key) => this.probes.forget(key),
+      },
+    });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
     this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), onJoin: (slug, member) => this.#onboard(slug, member), onChange: (slug, users) => this.#orgChanging(slug, users), reserved: (id) => this.accounts.reserved(id) });
@@ -448,6 +483,13 @@ export class Broker {
       now: this.#now,
       envFromToken: (authorization, opts) => this.#envFromToken(authorization, opts),
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
+      deleteDisk: async (snapshot) => {
+        const env = await this.store.getEnv(snapshot.envId);
+        if (!env) throw new HangarError("internal", `the environment of disk snapshot ${snapshot.id} is gone, so its provider is unknown`);
+        await (await this.providers.forKey(probeKey(env))).call("snapshotDelete", { handle: snapshot.handle! }).catch((error: unknown) => {
+          if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+        });
+      },
       deletedRule: () => this.retention.rule("deletedDays"),
     });
     this.ports = new Ports({ db: store.db, policy: this.policy, now: this.#now, gatewayUrl: (envId, runtime) => this.#servedAt(envId, runtime), hostRouting: !!config.gatewayHostSuffix });
@@ -678,15 +720,27 @@ export class Broker {
   async create(user: Principal, body: unknown): Promise<Environment> {
     const request = this.#withinLimits(user, parseOrThrow(CreateEnvironmentRequest, body, "request"));
     const requestId = request.requestId ?? randomUUID();
-    // In an org: the caller must be one of its members; anyone else is told there is no such org.
-    const owner = request.org === undefined ? user.id : await this.#orgOwnerFor(user, request.org);
+    if (request.personal && request.org !== undefined) throw new HangarError("invalid_spec", "personal and org each say whose it is: give one", { path: "personal" });
+    // Restoring a snapshot: one the caller may manage (`snapshots` on its environment), and the new environment
+    // lands where that one's data may go (#landing): an org's stays in the org unless its admin takes it out.
+    let restoreFrom: string | undefined;
+    let owner: string;
+    if (request.restoreFrom !== undefined) {
+      if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
+      const snapshot = await this.#snapshotFor(user, request.restoreFrom, { path: "restoreFrom" });
+      restoreFrom = snapshot.id;
+      owner = await this.#landing(user, (await this.store.getEnv(snapshot.envId))!, request, "restore");
+    } else {
+      // In an org: the caller must be one of its members; anyone else is told there is no such org.
+      owner = request.org === undefined ? user.id : await this.#orgOwnerFor(user, request.org);
+    }
     const existing = await this.store.findByRequest(owner, requestId);
     if (existing) return this.#view(existing);
 
     let specHashForAudit: string | null = null;
     return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
       if (request.name !== undefined && (await this.store.nameTaken(owner, request.name))) {
-        throw new HangarError("conflict", owner === user.id ? `you already have an environment named ${request.name}` : `${request.org} already has an environment named ${request.name}`, { path: "name" });
+        throw new HangarError("conflict", owner === user.id ? `you already have an environment named ${request.name}` : `${orgSlugOf(owner)} already has an environment named ${request.name}`, { path: "name" });
       }
       const name = request.name ?? (await this.#freeName(owner, user.limits?.name?.slice(0, -1)));
       const generatedName = request.name === undefined;
@@ -700,17 +754,8 @@ export class Broker {
       // forwardPorts are Hangar's to meet (previews), so Hangar says what it cannot preview.
       checkForwardPorts(spec.forwardPorts);
 
-      let restoreFrom: string | undefined;
-      if (request.restoreFrom !== undefined) {
-        if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
-        const snapshot = await this.#snapshotFor(user, request.restoreFrom, { path: "restoreFrom" });
-        restoreFrom = snapshot.id;
-      }
-
-      const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId, owner });
+      const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId, owner, ...(restoreFrom ? { restoreFrom } : {}) });
       if (request.repo && request.useRepoConfig === false) await this.store.setUseRepoConfig(row.envId, false);
-      // Before the environment reaches its restore step, which asks for this.
-      if (restoreFrom) await this.store.setRestoreFrom(row.envId, restoreFrom);
       await this.templates.countUse(layers);
       return { result: this.#toEnvironment(row, { state: row.state }, await this.#pauseLevels(row)), envId: row.envId };
     });
@@ -840,7 +885,7 @@ export class Broker {
   /** Quotas, secrets, the provider's create, the row and its forwarded ports: what creating and recreating share once policy has passed. */
   async #provision(
     user: Principal,
-    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string; owner?: string },
+    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string; owner?: string; source?: DiskSource; restore?: SnapshotRow; restoreFrom?: string },
   ): Promise<EnvRow> {
     const { provider, spec, runtimes, labels, requestId } = input;
     // An org's environment is the org's (`org:<slug>`): its names, its quota; the member who made it is kept.
@@ -861,6 +906,9 @@ export class Broker {
     const hash = specHash(spec);
     const { secrets, git } = await this.#secrets(user.id, spec);
     const access = this.#envAccess();
+    // Starting from a snapshot: its restore step waits for the credential and the snapshot recorded below, which
+    // can only be once the provider has said its envId, rather than start empty if it asks first.
+    if (access && (input.restore || input.restoreFrom)) access.hangar = { ...access.hangar, restore: true };
     // Create-to-ready counts from before the provider's create, which can take most of it.
     const since = new Date(this.#now()).toISOString();
     const created = await provider.client.call("create", {
@@ -876,6 +924,7 @@ export class Broker {
       ...(access ? { hangar: access.hangar } : {}),
       ...this.#telemetry(),
       context: this.#context(input.name),
+      ...(input.source ? { source: input.source } : {}),
     });
     if (!PROVIDER_ENV_ID.test(created.envId)) {
       await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
@@ -916,6 +965,21 @@ export class Broker {
       // Someone took the name while the provider created this: it goes again rather than linger unrecorded.
       await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
       throw new HangarError("conflict", `you already have an environment named ${input.name}`, { path: "name" });
+    }
+    // The snapshot to restore, before its credential works: a restore step that asks has its answer.
+    if (input.restoreFrom) await this.store.setRestoreFrom(created.envId, input.restoreFrom);
+    if (input.restore) {
+      // Its own copy, likewise.
+      try {
+        // The fork's own, owned as the fork is (by the forker, whoever owns the source).
+        const copy = await this.snapshots.copyTo(input.restore, created.envId, owner);
+        await this.store.setRestoreFrom(created.envId, copy.id);
+      } catch (error) {
+        // It never came to be: deleted on its provider and forgotten, not listed as a deleted environment.
+        await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
+        await this.store.forgetEnv(created.envId);
+        throw error;
+      }
     }
     if (access) await this.store.setEnvToken(created.envId, access.hash);
     // devcontainer.json's forwardPorts: exposed privately, previewed through the gateway on every provider. Here,
@@ -1503,11 +1567,22 @@ export class Broker {
     return acted;
   }
 
-  async delete(user: Principal, ref: string, keepDisk = false): Promise<Environment> {
+  /**
+   * DELETE /v1/environments/{id}. Its named snapshots go with it unless `keepSnapshots`; automatic ones stay for
+   * the retention period either way, so the environment can be resumed meanwhile.
+   */
+  async delete(user: Principal, ref: string, keepDisk = false, keepSnapshots = false): Promise<Environment> {
     return this.#verb(user, "delete", ref, (found) => this.#leased(found.envId, async (row) => {
       const envId = row.envId;
       // Zones go with their environment, before it: nothing of theirs outlives it.
       await this.zones.releaseAll(row, user.id, "its environment was deleted");
+      // Disk snapshots are the provider's: they go while the provider still knows the environment.
+      if (!keepSnapshots) {
+        const kept: string[] = [];
+        for (const snapshot of (await this.snapshots.list(envId)).filter((s) => s.name)) if (!(await this.snapshots.removeWithEnv(snapshot))) kept.push(snapshot.id);
+        // In another kind of store than this broker's now: kept, not lost, rather than the delete failing.
+        if (kept.length) this.logger.warn("Named snapshots in another kind of snapshot store are kept with their deleted environment; delete them once that store is configured again", { env_id: envId, snapshot_ids: kept });
+      }
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
       await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
       // Its previews and share links go with it.
@@ -1679,11 +1754,11 @@ export class Broker {
   }
 
   /**
-   * The control runtime's gateway URL and a token for it, scoped to `scope` (`run`, or `context` for the broker's own
-   * rename push). A registered gateway's name is its user's to point anywhere: it is resolved and checked here, as
+   * The control runtime's gateway URL and a token for it, scoped to `scope` (`run`, `context` for the broker's own
+   * rename push, or `snapshot` for a named snapshot it asks the environment to take). A registered gateway's name is its user's to point anywhere: it is resolved and checked here, as
    * when the gateway is checked, and `pinned` is the address every dial must use.
    */
-  async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context"): Promise<ControlAccess> {
+  async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context" | "snapshot"): Promise<ControlAccess> {
     const gateway = await this.#gatewayFor(row);
     const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
     const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
@@ -1941,10 +2016,16 @@ export class Broker {
     return row;
   }
 
-  /** GET /v1/environments/{id}/snapshots: newest first. Deleted environments too: that is what resume is for. */
+  /**
+   * GET /v1/environments/{id}/snapshots: newest first. Deleted environments too, by id, or by name while no live
+   * one has it (its kept named snapshots, and what resume would restore): by name, those of every deleted
+   * environment of that name, each with its envId, so none is hidden behind the newest.
+   */
   async listSnapshots(user: Principal, envId: string) {
-    const row = await this.#access(user, envId, { includeDeleted: true });
-    return (await this.snapshots.list(row.envId)).map(snapshotView);
+    const row = await this.#access(user, envId, { includeDeleted: true, resume: true });
+    if (row.state !== "deleted" || envId === row.envId) return (await this.snapshots.list(row.envId)).map(snapshotView);
+    const all = (await Promise.all((await this.store.deletedEnvsByName(row.owner, row.name)).map((env) => this.snapshots.list(env.envId)))).flat();
+    return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).map(snapshotView);
   }
 
   /**
@@ -2209,6 +2290,19 @@ export class Broker {
 
   async deleteSnapshot(user: Principal, id: string): Promise<void> {
     const snapshot = await this.#snapshotFor(user, id);
+    // An environment starting from it has not restored it yet: deleting it now would leave it to start empty.
+    const restoring = await this.store.restoringFrom(id);
+    if (restoring) {
+      // Named only to someone who can see it: a sharee may manage the snapshots of an environment whose owner
+      // is restoring one into an environment of their own.
+      const seen = withinLimits(user.limits, restoring) && !!(await this.#roleFor(user, restoring));
+      const which = seen ? restoring.name : undefined;
+      throw new HangarError(
+        "conflict",
+        which ? `${which} is starting and has not restored snapshot ${id} yet; delete it once ${which} is ready` : `an environment is starting and has not restored snapshot ${id} yet; delete it once that environment is ready`,
+        { retryable: true },
+      );
+    }
     await this.#audited(user.id, `snapshots.delete:${id}`, () => this.snapshots.remove(snapshot));
   }
 
@@ -2252,13 +2346,464 @@ export class Broker {
       specHashForAudit = specHash(spec);
       const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
       if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
-      const created = await this.#provision(user, { name: name ?? (await this.#freeName(owner)), generatedName: !name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId, owner });
+      const created = await this.#provision(user, { name: name ?? (await this.#freeName(owner)), generatedName: !name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId, owner, restoreFrom: chosen.id });
       // As the deleted one was made: without the repo's own config when it was made without.
       if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
-      // Before the environment reaches its restore step, which asks for this.
-      await this.store.setRestoreFrom(created.envId, chosen.id);
       return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
     });
+  }
+
+  // ---- Named snapshots, fork and probes (next.md section 6) ----
+
+  /** Probe results, per provider and scope. */
+  readonly probes: ProbeStore;
+  /** Re-probes started in the background (after an `unsupported`), so tests and shutdown can wait for them. */
+  readonly #probing = new Set<Promise<unknown>>();
+
+  /** Probes running now, per provider and scope: a caller while one runs shares its result. */
+  readonly #probesRunning = new Map<string, Promise<ProbeResult | undefined>>();
+
+  /** Resolves once every background re-probe started so far has finished. */
+  async probesSettled(): Promise<void> {
+    while (this.#probing.size) await Promise.allSettled([...this.#probing]);
+  }
+
+  /**
+   * Checks what works for a provider in `scope`, and stores it: the provider's own probe for what it
+   * advertises (a probe that cannot run marks each of those unavailable, with why). Nothing is stored for a
+   * provider that advertises nothing to check: light snapshots and light fork are the broker's, always there.
+   */
+  probe(key: ProbeKey, client: ProviderClient, scope: ProbeScope = {}): Promise<ProbeResult | undefined> {
+    // At most one at a time per provider and scope (a probe can make test disks): the rest share it.
+    const id = `${key.providerScope}\0${key.providerOwner}\0${key.provider}\0${scopeKey(scope)}`;
+    const running = this.#probesRunning.get(id);
+    if (running) return running;
+    const started = this.#probeNow(key, client, scope).finally(() => this.#probesRunning.delete(id));
+    this.#probesRunning.set(id, started);
+    return started;
+  }
+
+  async #probeNow(key: ProbeKey, client: ProviderClient, scope: ProbeScope): Promise<ProbeResult | undefined> {
+    const capabilities = await this.providers.capabilities(client);
+    if (!probes(capabilities)) return undefined;
+    let result: ProbeResult;
+    try {
+      result = await client.call("probe", { scope });
+    } catch (error) {
+      this.logger.warn("A provider's probe could not run; what it advertises counts as unavailable until it can", { error });
+      result = failedProbe(capabilities, scope, error, this.#now());
+    }
+    await this.probes.put(key, scope, result);
+    return withoutSecrets(result);
+  }
+
+  /** A provider definition not saved yet (the wizard's test): probed, and nothing stored. */
+  async #probeUnsaved(client: ProviderClient): Promise<ProbeResult | undefined> {
+    const capabilities = await client.call("capabilities", {});
+    if (!probes(capabilities)) return undefined;
+    return withoutSecrets(await client.call("probe", { scope: {} }).catch((error: unknown) => failedProbe(capabilities, {}, error, this.#now())));
+  }
+
+  /** The stored result for an environment's provider and scope; the first use of a scope probes it now. */
+  async #probeFor(row: EnvRow, client: ProviderClient): Promise<ProbeResult | undefined> {
+    const key = probeKey(row);
+    return (await this.probes.get(key)) ?? (await this.probe(key, client));
+  }
+
+  /**
+   * The provider answered `unsupported` for a capability its probe said worked (RBAC revoked since, a class
+   * deleted): it is marked unavailable now, counted, and the scope probed again in the background.
+   */
+  async #drifted(row: EnvRow, client: ProviderClient, capability: string, error: HangarError): Promise<void> {
+    const key = probeKey(row);
+    this.metrics.capabilityDrift.add(1, { provider: row.providerScope === "shared" ? row.provider : "user", kind: capability });
+    this.logger.warn("A provider could not use a capability its probe said worked; falling back and probing again", { env_id: row.envId, kind: capability, error });
+    await this.probes.markUnavailable(key, {}, capability, error.message);
+    const again = this.probe(key, client).catch((cause: unknown) => this.logger.warn("Probing a provider again failed; the reaper tries later", { error: cause }));
+    this.#probing.add(again);
+    void again.finally(() => this.#probing.delete(again));
+  }
+
+  /** The reaper's share: scopes contradicted since their probe, or not checked for a day. */
+  async #probeDue(): Promise<void> {
+    for (const due of await this.probes.due(new Date(this.#now() - PROBE_MAX_AGE_MS).toISOString())) {
+      try {
+        const client = await this.providers.forKey(due);
+        await this.probe(due, client, due.scope);
+      } catch (error) {
+        this.logger.warn("The reaper could not probe a provider again; the next pass tries again", { error });
+      }
+    }
+  }
+
+  /**
+   * Asks a running environment for a light snapshot now, through its control runtime, and returns the stored
+   * snapshot's id. The environment takes and uploads it like any other.
+   */
+  async #takeLight(row: EnvRow): Promise<string> {
+    this.snapshots.mustBeEnabled();
+    const access = await this.#controlAccess(row, "system", "snapshot");
+    const answer = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
+      let stdout = "";
+      let stderr = "";
+      const decoder = new TextDecoder();
+      openControl({
+        url: access.url,
+        token: access.token,
+        open: { type: "snapshot" },
+        WebSocket: WsWebSocket as unknown as typeof WebSocket,
+        handlers: {
+          stdout: (data) => (stdout += decoder.decode(data)),
+          stderr: (data) => (stderr += decoder.decode(data)),
+          exit: (exit) => resolve({ code: exit.code, stdout, stderr }),
+          error: (error) => reject(new HangarError("backend_unavailable", `the environment's control runtime did not take the snapshot: ${error.message}`)),
+        },
+      });
+    });
+    const id = answer.code === 0 ? (JSON.parse(answer.stdout || "{}") as { id?: unknown }).id : undefined;
+    if (typeof id !== "string") throw new HangarError("backend_unavailable", `the environment could not take a snapshot: ${answer.stderr.trim() || `it exited ${answer.code}`}`);
+    return id;
+  }
+
+  /** A snapshot of `row` by id or name, or not_found naming the environment. */
+  async #snapshotOf(row: EnvRow, ref: string): Promise<SnapshotRow> {
+    const found = await this.store.findSnapshot(row.envId, ref);
+    if (!found) throw new HangarError("not_found", `${row.name} has no snapshot ${ref}; hangar snapshot list ${row.name} shows its snapshots`, { path: "snapshot" });
+    if (found.failed) throw new HangarError("conflict", `snapshot ${ref} of ${row.name} failed (${found.failed}), so there is nothing to restore or fork from; delete it: hangar snapshot delete ${row.name} ${ref}`, { path: "snapshot" });
+    return found;
+  }
+
+  /**
+   * POST /v1/environments/{id}/snapshots: a named snapshot, kept until deleted. A light one of a running
+   * environment is taken now; of a paused one, its newest snapshot is kept under the name. A disk one is the
+   * provider's, where its probe found disk snapshots available.
+   */
+  async saveSnapshot(user: Principal, ref: string, body: unknown): Promise<Snapshot> {
+    const request = parseOrThrow(SaveSnapshotRequest, body, "snapshot");
+    // The name is the user's choice: it stays out of this request's telemetry.
+    addPersonal([request.name]);
+    return this.#verb(user, "snapshot.save", ref, (found) => this.#leased(found.envId, async (row) => {
+      const existing = (await this.snapshots.list(row.envId)).find((s) => s.name === request.name);
+      if (existing) throw new HangarError("conflict", `${row.name} already has a snapshot named ${request.name}; pick another name, or delete it first: hangar snapshot delete ${row.name} ${request.name}`, { path: "name" });
+      const quota = this.policy.snapshots.named;
+      // A named snapshot is the environment's owner's (a person's, or an org's), whoever saves it: it counts toward
+      // the owner's quota, and goes with the environment unless kept, as its other snapshots do.
+      const whose = row.owner === user.id ? "you have" : `${orgSlugOf(row.owner) ? `org ${orgSlugOf(row.owner)}` : "its owner"} has`;
+      const full = (count: number) => new HangarError("quota_exceeded", `${whose} ${count} named snapshots, the most policy allows (snapshots.named.max); delete one first: hangar snapshot list ${row.name}`);
+      // Checked before anything is taken, and again, under a lock on the owner, as the name is given.
+      const used = await this.store.namedSnapshotUsage(row.owner);
+      if (used.count >= quota.max) throw full(used.count);
+      let saved: SnapshotRow;
+      try {
+        saved = request.kind === "disk" ? await this.#saveDisk(row, request.name, quota.max) : await this.#saveLight(row, request.name, quota.max);
+      } catch (error) {
+        if (error instanceof NamedQuotaFull) throw full(error.count);
+        throw error;
+      }
+      // A light snapshot's size is known only once it is in: over the byte quota, it goes again. The quota is for
+      // archives in the broker's store; a disk snapshot is the provider's and counts toward `max` only.
+      const after = await this.store.namedSnapshotUsage(row.owner);
+      if (saved.kind !== "disk" && after.bytes > parseSize(quota.maxBytes)) {
+        await this.snapshots.remove(saved).catch(() => undefined);
+        throw new HangarError("quota_exceeded", `named snapshots would take ${formatBytes(after.bytes)}, over the ${quota.maxBytes} policy allows (snapshots.named.maxBytes); free ${formatBytes(after.bytes - parseSize(quota.maxBytes))} by deleting one: hangar snapshot list ${row.name}`);
+      }
+      return snapshotView(saved);
+    }));
+  }
+
+  async #saveLight(row: EnvRow, name: string, namedMax: number): Promise<SnapshotRow> {
+    this.snapshots.mustBeEnabled();
+    const running = ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived;
+    if (running) {
+      const id = await this.#takeLight(row);
+      // Over the quota after all, the snapshot just taken stays as an automatic one.
+      if (!(await this.store.nameSnapshot(id, name, { owner: row.owner, max: namedMax }))) throw new HangarError("conflict", `${row.name} already has a snapshot named ${name}`, { path: "name" });
+      return (await this.snapshots.get(id))!;
+    }
+    // Paused (or archived): what it had when it paused is its newest snapshot.
+    const newest = (await this.snapshots.list(row.envId)).find((s) => (s.kind ?? "light") === "light");
+    if (!newest) throw new HangarError("conflict", `${row.name} is ${row.state} and has no snapshot to keep under a name; resume it first: hangar resume ${row.name}`);
+    return this.snapshots.copyAs(newest, name, namedMax);
+  }
+
+  async #saveDisk(row: EnvRow, name: string, namedMax: number): Promise<SnapshotRow> {
+    if (row.pause?.archived) throw new HangarError("conflict", `${row.name} is archived and has no disk; a light snapshot keeps what it has: hangar snapshot save ${row.name} ${name}`, { path: "kind" });
+    const client = await this.providers.forEnv(row);
+    const capabilities = await this.providers.capabilities(client);
+    const check = capabilities.snapshots?.disk ? (await this.#probeFor(row, client))?.results["snapshots.disk"] : undefined;
+    if (!check?.available) {
+      const why = !capabilities.snapshots?.disk ? "its provider does not take disk snapshots" : (check?.reason ?? "its provider's probe did not find disk snapshots available");
+      throw new HangarError("unsupported", `${row.name} cannot take a disk snapshot: ${why}. A light snapshot keeps the workspace and agent history: hangar snapshot save ${row.name} ${name}`, { path: "kind" });
+    }
+    const id = newSnapshotId();
+    let taken;
+    try {
+      taken = await client.call("snapshotCreate", { envId: row.envId, snapshotId: id });
+    } catch (error) {
+      if (!(error instanceof HangarError && error.code === "unsupported")) throw error;
+      await this.#drifted(row, client, "snapshots.disk", error);
+      throw new HangarError("unsupported", `${row.name} cannot take a disk snapshot after all: ${error.message}. A light snapshot keeps the workspace and agent history: hangar snapshot save ${row.name} ${name}`, { path: "kind" });
+    }
+    const record = { id, envId: row.envId, owner: row.owner, size: taken.size ?? 0, reason: "manual", createdAt: new Date(this.#now()).toISOString(), name, handle: taken.handle, ...(taken.state === "pending" ? { pending: true } : {}) };
+    try {
+      return await this.snapshots.recordDisk(record, namedMax);
+    } catch (error) {
+      // Not recorded (over the quota after all, or a name taken meanwhile): the provider's snapshot goes again.
+      await client.call("snapshotDelete", { handle: taken.handle }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /**
+   * POST /v1/environments/{id}:restore: the environment goes back to one of its snapshots. A light one: its
+   * disk is deleted and it starts again on a fresh disk that restores the snapshot (bootstrap's restore step).
+   * A disk one: it stops, its provider puts the snapshot's disk in place, and it starts again.
+   */
+  async restoreSnapshot(user: Principal, ref: string, body: unknown): Promise<Environment> {
+    const request = parseOrThrow(RestoreSnapshotRequest, body, "restore");
+    addPersonal([request.snapshot]);
+    return this.#verb(user, "snapshot.restore", ref, (found) => this.#leased(found.envId, async (row) => {
+      const snapshot = await this.#snapshotOf(row, request.snapshot);
+      const client = await this.providers.forEnv(row);
+      if (snapshot.kind === "disk") {
+        if (row.pause?.archived) throw new HangarError("conflict", `${row.name} is archived and has no disk to restore onto; fork from the snapshot instead: hangar fork ${row.name} <new-name> --from ${request.snapshot}`);
+        await client.call("pause", { envId: row.envId });
+        let restored = false;
+        try {
+          await client.call("snapshotRestore", { envId: row.envId, handle: snapshot.handle! });
+          restored = true;
+          await this.#startAgain(row, client);
+        } catch (error) {
+          throw await this.#afterFailedDiskRestore(row, client, restored, error);
+        }
+      } else {
+        this.snapshots.mustBeEnabled();
+        if (!row.pause?.archived) {
+          await client.call("delete", { envId: row.envId }).catch((error: unknown) => {
+            if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+          });
+        }
+        try {
+          await this.#recreateOnFreshDisk(row, client, snapshot.id, `restore:${snapshot.id}:${this.#now()}`);
+        } catch (error) {
+          await this.#keepArchived(row, client, snapshot.id, error);
+          const failed = HangarError.wrap(error);
+          throw new HangarError(failed.code, `${failed.message}; ${row.name} is kept, paused at archive on the snapshot it was restoring: hangar resume ${row.name} brings it back, or restore again`, { retryable: true });
+        }
+      }
+      const now = (await this.store.getEnv(row.envId))!;
+      return this.#toEnvironment(now, { state: now.state }, await this.#pauseLevels(now));
+    }));
+  }
+
+  async #startAgain(row: EnvRow, client: ProviderClient): Promise<void> {
+    const since = new Date(this.#now()).toISOString();
+    const { state } = await client.call("resume", await this.#startRequest(row));
+    await this.store.awaitReady(row.envId, "resume", since);
+    await this.#markRunning(row.envId, state, since);
+  }
+
+  /**
+   * A disk restore failed after it stopped the environment. Its disk unchanged, it starts again on it; if that
+   * fails too, or the disk was already replaced, it is recorded as paused, as it is, and the error says how
+   * to start it, rather than it being left stopped while the broker thinks it runs. One that was paused before
+   * and kept its disk stays paused.
+   */
+  async #afterFailedDiskRestore(row: EnvRow, client: ProviderClient, restored: boolean, error: unknown): Promise<HangarError> {
+    const failed = HangarError.wrap(error);
+    const disk = restored ? "the restored disk" : "the disk it had";
+    // One that was paused before the restore stays paused, as it was, on the disk it had.
+    if (!restored && row.state === "paused") return new HangarError(failed.code, `${failed.message}; ${row.name} is still paused on ${disk}`, { retryable: failed.retryable });
+    if (!restored) {
+      const started = await this.#startAgain(row, client).then(
+        () => true,
+        (again: unknown) => (this.logger.warn("An environment whose disk restore failed did not start again", { env_id: row.envId, error: again }), false),
+      );
+      if (started) return new HangarError(failed.code, `${failed.message}; ${row.name} is running again on ${disk}`, { retryable: true });
+    }
+    const status = await client.call("status", { envId: row.envId }).catch(() => undefined);
+    const state = status?.state ?? "paused";
+    const since = new Date(this.#now()).toISOString();
+    if (state === "paused" || state === "pausing") {
+      const own = choosePauseLevel((await this.#pauseLevels(row)).filter((l) => l.level !== "archive"), { policyDefault: this.policy.lifecycle.defaultPauseLevel });
+      if (own) {
+        const { default: _, ...level } = own;
+        await this.#markPaused(row.envId, { ...level, since }, undefined);
+      }
+    }
+    await this.store.setState(row.envId, state);
+    return new HangarError(failed.code, `${failed.message}; ${row.name} is stopped on ${disk}: hangar resume ${row.name} starts it`, { retryable: failed.retryable });
+  }
+
+  /** The environment comes back under its own envId on a fresh disk that restores `snapshot`, as an archive's resume does. */
+  async #recreateOnFreshDisk(row: EnvRow, client: ProviderClient, snapshot: string, tag: string): Promise<void> {
+    const { secrets, git } = await this.#secrets(row.owner, row.spec);
+    const access = this.#envAccess();
+    await this.store.setRestoreFrom(row.envId, snapshot);
+    if (access) await this.store.setEnvToken(row.envId, access.hash);
+    const since = new Date(this.#now()).toISOString();
+    const created = await client.call("create", {
+      requestId: sha256(`${row.owner}\0${tag}:${row.envId}`).slice(0, 32),
+      envId: row.envId,
+      owner: row.owner,
+      spec: row.spec,
+      specHash: row.specHash,
+      labels: row.labels,
+      runtimes: withControl(row.runtimes),
+      secrets,
+      assertion: this.#assertion(),
+      ...(git ? { git } : {}),
+      ...(access ? { hangar: access.hangar } : {}),
+      ...this.#telemetry(),
+      context: this.#context(row.name),
+    });
+    if (created.envId !== row.envId) {
+      await client.call("delete", { envId: created.envId }).catch(() => undefined);
+      throw new HangarError("internal", `provider ${row.provider} did not keep envId ${row.envId} when restoring it`);
+    }
+    await this.store.awaitReady(row.envId, "resume", since);
+    await this.#markRunning(row.envId, created.state, since);
+  }
+
+  /**
+   * A light restore deleted the environment's disk and could not make it again: unless its provider has it
+   * after all, it is kept as an archive of the snapshot it was restoring, so a resume (or another restore)
+   * creates it again rather than it falling to deleted with nothing on its provider.
+   */
+  async #keepArchived(row: EnvRow, client: ProviderClient, snapshot: string, cause: unknown): Promise<void> {
+    // Only a status that finds it keeps it as it is. Not found, or no answer at all, and it is archived: never left
+    // to fall to deleted with nothing kept.
+    const there = await client.call("status", { envId: row.envId }).then(
+      () => true,
+      () => false,
+    );
+    if (there) return;
+    const since = new Date(this.#now()).toISOString();
+    const why = { severity: "warning" as const, text: "Restoring a snapshot did not finish: its disk was deleted and a new one could not be made. Resuming tries again." };
+    await this.store.setEnvToken(row.envId, undefined);
+    await this.#markPaused(row.envId, { ...ARCHIVE, notes: [...ARCHIVE.notes, why], since, archived: { snapshot } }, undefined);
+    await this.store.setState(row.envId, "paused");
+    this.logger.warn("A light restore could not create the environment again; it is kept archived on the snapshot", { env_id: row.envId, error: cause });
+  }
+
+  async #markRunning(envId: string, state: State, since: string): Promise<void> {
+    await this.store.setState(envId, state);
+    await this.store.setDesired(envId, "running");
+    await this.store.setRecovery(envId, undefined);
+    await this.store.setPause(envId, undefined, undefined);
+    await this.store.touch([envId], since);
+  }
+
+  /**
+   * The methods a fork of `row` would try, best first, and what it passed over and why: the provider's disk
+   * methods its stored probe found available (a disk snapshot `from` uses volume-snapshot only), then light.
+   */
+  async #forkPlan(row: EnvRow, client: ProviderClient, from: SnapshotRow | undefined) {
+    const capabilities = await this.providers.capabilities(client);
+    const probe = capabilities.fork?.methods.length ? await this.#probeFor(row, client) : undefined;
+    let { usable, skipped } = usableMethods(capabilities, probe);
+    const notes: string[] = [];
+    if (from?.kind === "disk") {
+      usable = usable.filter((method) => method === "volume-snapshot");
+      skipped = skipped.filter((s) => s.method === "volume-snapshot");
+      if (!usable.length) throw new HangarError("unsupported", `${row.name} cannot be forked from disk snapshot ${from.name ?? from.id}: ${skipped[0]?.reason ?? "its provider does not fork from disk snapshots"}`, { path: "snapshot" });
+      return { methods: usable as ForkMethod[], skipped, notes };
+    }
+    if (from || row.pause?.archived) {
+      // From a light snapshot, or an archived environment, whose disk is gone: light is what there is.
+      return { methods: ["light"] as ForkMethod[], skipped: [], notes };
+    }
+    if (!this.snapshots.enabled && !usable.length) {
+      throw new HangarError("policy_denied", `${row.name} cannot be forked: its provider cannot copy its disk here${skipped[0] ? ` (${skipped[0].reason})` : ""}, and a light fork needs snapshots, which policy turns off (snapshots.enabled)`);
+    }
+    const methods: ForkMethod[] = [...usable, ...(this.snapshots.enabled ? (["light"] as const) : [])];
+    return { methods, skipped, notes };
+  }
+
+  /**
+   * POST /v1/environments/{id}:fork: a new environment with the source's files and its agents' stored
+   * history, its own envId, disk, credentials and secrets (re-resolved for the caller); zones are not copied.
+   * The broker picks the best method its stored probe results allow, light last, so a request never tries a
+   * method known not to work. A provider that answers `unsupported` anyway (a check gone stale) gets the next
+   * method in the same request, and its scope is probed again.
+   */
+  async fork(user: Principal, ref: string, body: unknown): Promise<ForkResponse> {
+    const request = parseOrThrow(ForkRequest, body, "fork");
+    const name = parseOrThrow(EnvironmentName, request.name, "name");
+    addPersonal([name, ...(request.snapshot ? [request.snapshot] : [])]);
+    addEnvironmentNames([name]);
+    return this.#verb(user, "fork", ref, async (row) => {
+      // A fork made by the caller, within their token's limits as a create is. It is the forker's own when the
+      // source is a person's; when it is an org's, the org's, unless its admin takes it out (#landing).
+      if (!withinLimits(user.limits, { template: row.template, provider: row.provider, name })) {
+        throw new HangarError("forbidden", `this token's limits do not allow an environment named ${name} from template ${row.template ?? "none"} on provider ${row.provider}`, { path: "name" });
+      }
+      const owner = await this.#landing(user, row, request, "fork");
+      const org = orgSlugOf(owner);
+      if (await this.store.nameTaken(owner, name)) throw new HangarError("conflict", org ? `${org} already has an environment named ${name}` : `you already have an environment named ${name}`, { path: "name" });
+      const client = await this.providers.forEnv(row);
+      const from = request.snapshot ? await this.#snapshotOf(row, request.snapshot) : undefined;
+      const plan = await this.#forkPlan(row, client, from);
+      const skipped: { method: ForkMethod; reason: string }[] = [...plan.skipped];
+      const describe = (method: ForkMethod) => ({
+        name,
+        method,
+        fidelity: method === "light" ? ("workspace" as const) : ("disk" as const),
+        skipped,
+        notes: method === "light" ? [...plan.notes, LIGHT_FORK_NOTE] : plan.notes,
+        ...(org ? { org } : {}),
+      });
+      if (request.dryRun) return describe(plan.methods[0]!);
+
+      const provider = await this.providers.resolve(user, row.provider);
+      if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
+      const runtimes = this.#rowRuntimes(row);
+      const spec = withSpanSync("check policy", {}, () => checkPolicy(withoutRepoCredentials(unstamp(row.spec, this.policy)), this.policy, { user: user.id, runtimes }));
+      const base = { name, provider, spec, runtimes, labels: row.labels, template: row.template };
+      for (const method of plan.methods) {
+        const started = performance.now();
+        try {
+          let created: EnvRow;
+          if (method === "light") {
+            const restore = from ?? (await this.#lightSource(row));
+            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, restore, owner });
+          } else {
+            const source = from?.kind === "disk" ? { method, handle: from.handle! } : { method, envId: row.envId };
+            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, source, owner });
+          }
+          if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
+          this.metrics.forks.add(1, { method, result: "ok" });
+          this.metrics.forkDuration.record((performance.now() - started) / 1000, { method });
+          const environment = this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created));
+          return { ...describe(method), envId: created.envId, environment };
+        } catch (error) {
+          if (method !== "light" && error instanceof HangarError && error.code === "unsupported") {
+            this.metrics.forks.add(1, { method, result: "unsupported" });
+            await this.#drifted(row, client, forkCapability(method), error);
+            // The provider's own words, without any credential it repeated: they go back to the caller.
+            skipped.push({ method, reason: redactSecrets(error.message) });
+            continue;
+          }
+          this.metrics.forks.add(1, { method, result: HangarError.wrap(error).code });
+          throw error;
+        }
+      }
+      throw new HangarError("unsupported", `${row.name} cannot be forked: ${skipped.map((s) => `${s.method}: ${s.reason}`).join("; ")}`);
+    });
+  }
+
+  /** The light snapshot a fork starts from: one taken now if the source runs, else its newest. */
+  async #lightSource(row: EnvRow): Promise<SnapshotRow> {
+    this.snapshots.mustBeEnabled();
+    if (ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived) {
+      const id = await this.#takeLight(row);
+      const taken = await this.snapshots.get(id);
+      if (!taken) throw new HangarError("conflict", `the snapshot ${row.name} just took is gone already; fork again`, { retryable: true });
+      return taken;
+    }
+    const newest = (await this.snapshots.list(row.envId)).find((s) => (s.kind ?? "light") === "light");
+    if (!newest) throw new HangarError("conflict", `${row.name} is ${row.state} and has no snapshot to fork from; resume it so one can be taken: hangar resume ${row.name}`);
+    return newest;
   }
 
   /** /v1/environment/zones…: an environment's agent manages its own zones with the environment credential. */
@@ -2403,6 +2948,8 @@ export class Broker {
       }
     }
     acted.push(...(await this.#escalate(now)));
+    await this.#probeDue().catch((error: unknown) => this.logger.warn("Reaper could not probe providers again; the next pass tries again", { error }));
+    await this.#settleDiskSnapshots().catch((error: unknown) => this.logger.warn("Reaper could not check disk snapshots being taken; the next pass tries again", { error }));
     const releasedZones = await this.zones.tick((id) => this.store.getEnv(id)).catch((error: unknown) => (this.logger.warn("Reaper could not check zones; the next pass tries again", { error }), []));
     if (releasedZones.length) this.metrics.reaperActions.add(releasedZones.length, { action: "release_zone" });
     if (releasedZones.length) this.logger.debug("Reaper released zones", { zone_ids: releasedZones });
@@ -2412,6 +2959,40 @@ export class Broker {
       if (pruned.length) this.logger.debug("Reaper pruned snapshots", { snapshot_ids: pruned });
     }
     return acted;
+  }
+
+  /**
+   * Disk snapshots their provider answered `pending` for: asked where they stand (`snapshotStatus`), marked
+   * ready with their size or failed with the provider's reason, and failed once pending longer than
+   * PENDING_SNAPSHOT_MS without an answer. Failed ones are asked again for FAILED_SNAPSHOT_RECHECK_MS after
+   * they were taken, and become ready if the provider then says so: after the pending ones, in a batch of their
+   * own (FAILED_SNAPSHOT_RECHECKS), each at most every FAILED_SNAPSHOT_RECHECK_EVERY_MS. A provider without `snapshotStatus` cannot
+   * say: its snapshot is unknown, not failed, and once PENDING_SNAPSHOT_MS has passed it is taken as finished
+   * (its restore then tells).
+   */
+  async #settleDiskSnapshots(): Promise<void> {
+    const now = new Date(this.#now()).toISOString();
+    const failedSince = new Date(this.#now() - FAILED_SNAPSHOT_RECHECK_MS).toISOString();
+    const checkedBefore = new Date(this.#now() - FAILED_SNAPSHOT_RECHECK_EVERY_MS + 1).toISOString();
+    const pending = await this.store.pendingSnapshots();
+    const failed = await this.store.failedSnapshotsToRecheck(failedSince, checkedBefore, FAILED_SNAPSHOT_RECHECKS);
+    for (const snapshot of [...pending, ...failed]) {
+      const env = await this.store.getEnv(snapshot.envId);
+      let cannotSay = false;
+      const answer = env
+        ? await (await this.providers.forKey(probeKey(env))).call("snapshotStatus", { handle: snapshot.handle! }).catch((error: unknown) => {
+            if (error instanceof HangarError && error.code === "not_found") return { state: "failed" as const, reason: "the provider no longer has it" };
+            if (error instanceof HangarError && error.code === "unsupported") cannotSay = true;
+            return undefined;
+          })
+        : undefined;
+      const overdue = this.#now() - Date.parse(snapshot.createdAt) > PENDING_SNAPSHOT_MS;
+      if (answer?.state === "ready") await this.store.setSnapshotReady(snapshot.id, answer.size);
+      else if (answer?.state === "failed") await this.store.setSnapshotFailed(snapshot.id, redactSecrets(answer.reason ?? "the provider could not take it"), now);
+      else if (!snapshot.pending) await this.store.setSnapshotFailed(snapshot.id, snapshot.failed!, now);
+      else if (cannotSay && overdue) await this.store.setSnapshotReady(snapshot.id, undefined);
+      else if (overdue) await this.store.setSnapshotFailed(snapshot.id, `the provider did not finish it within ${PENDING_SNAPSHOT_MS / 3_600_000} hour`, now);
+    }
   }
 
   /**
@@ -2759,6 +3340,29 @@ export class Broker {
     return highest([...viaOrgs, ...direct]);
   }
 
+  /**
+   * Whose a copy of `source`'s data is: a fork of it, or a create restoring one of its snapshots. An org's data
+   * stays in the org: the copy of an org's environment is that org's, made by a member of it. Making it the
+   * caller's own (`personal`), or another org's (`org`), takes it out of the org, which needs that org's admin
+   * role or its owner's (or an operator admin). A person's environment's copy is the caller's (or `org`'s).
+   */
+  async #landing(user: Principal, source: EnvRow, wanted: { org?: string | undefined; personal?: boolean | undefined }, what: "fork" | "restore"): Promise<string> {
+    if (wanted.personal && wanted.org !== undefined) throw new HangarError("invalid_spec", "personal and org each say whose it is: give one", { path: "personal" });
+    const asked = wanted.personal ? user.id : wanted.org !== undefined ? await this.#orgOwnerFor(user, wanted.org) : undefined;
+    const slug = orgSlugOf(source.owner);
+    if (!slug) return asked ?? user.id;
+    const role = user.admin ? "owner" : (await this.orgs.memberships(user.id)).get(slug);
+    const copy = what === "fork" ? "a fork of it" : "an environment restored from its snapshot";
+    if ((asked ?? source.owner) === source.owner) {
+      if (role) return source.owner;
+      // Shared with someone outside the org: the copy would be the org's, which is not theirs to make.
+      throw new HangarError("forbidden", `${source.name} is org ${slug}'s, and so is ${copy}, which only ${slug}'s members can make; ask one of them`);
+    }
+    if (role === "owner" || role === "admin") return asked!;
+    const how = what === "fork" ? "fork it without personal (hangar fork, no --personal)" : "create it without personal or org";
+    throw new HangarError("forbidden", `${source.name} is org ${slug}'s, and ${copy} stays in ${slug}: making it ${wanted.personal ? "your own" : `${wanted.org}'s`} needs ${slug}'s admin role. To keep it in ${slug}, ${how}; or ask an admin of ${slug}`, { path: wanted.personal ? "personal" : "org" });
+  }
+
   /** `org:<slug>` for a create in an org the caller is in; not found for any other, whether or not it exists. */
   async #orgOwnerFor(user: Principal, slug: string): Promise<string> {
     if (!(await this.orgs.memberships(user.id)).has(slug)) throw new HangarError("not_found", `no org ${slug}`, { path: "org" });
@@ -2999,6 +3603,11 @@ const VERB_ACTIONS: Record<string, EnvAction> = {
   // Share links put a preview in front of anyone with the link: the admin role, as port links are in section 17.
   "ports.link": "links",
   "ports.revoke": "links",
+  // Named snapshots (phase 3): saving and restoring one is managing its snapshots, the admin role, as deleting one
+  // is (#snapshotFor). A fork takes a snapshot of it (or copies its disk) for an environment of the forker's own.
+  "snapshot.save": "snapshots",
+  "snapshot.restore": "snapshots",
+  fork: "snapshots",
 };
 
 function runtimeRef(runtime: RuntimeRequest): string {

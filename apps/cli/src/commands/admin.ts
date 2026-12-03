@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parseRuntimeRef, ProviderTestResult, ProviderView } from "@hangar/protocol";
+import { capabilityLabel, parseRuntimeRef, ProbeResult, ProviderTestResult, ProviderView } from "@hangar/protocol";
 import { clientFor } from "../api.ts";
 import { parse, parseSeconds, positionals, splitDashDash } from "../args.ts";
 import { interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -35,17 +35,30 @@ async function providerList(argv: string[], ctx: Ctx): Promise<number> {
 
 const providerCheckUsage = `usage: hangar provider check <name> [--json]
 
-Check one of your own providers again: Hangar reaches it, signs in and
-checks what it may do there. Exits 1 when a check fails.
+Check a provider again. For one of your own: Hangar reaches it, signs in and
+checks what it may do there; exits 1 when a check fails. For any provider:
+what works there for disk snapshots and fork, and why anything does not.
 `;
+
+/** What a probe found, one row per capability, with the provider's reason when it does not work. */
+const probeRows = (probe: ProbeResult) =>
+  Object.entries(probe.results).map(([name, check]) => [capabilityLabel(name), check.available ? "works" : "not here", check.available ? (typeof check.untried === "string" ? check.untried : "") : (check.reason ?? "")]);
 
 async function providerCheck(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, providerCheckUsage);
   const [name] = positionals(rest, ["name"], providerCheckUsage);
-  const result = await clientFor(ctx).json(ProviderTestResult.loose(), "POST", providerPath(name!, ":test"), { body: {} });
+  const client = clientFor(ctx);
+  const provider = await client.json(ProviderView.loose(), "GET", providerPath(name!));
+  // A user's own cluster: the connection test, which probes too. The instance's: the probe alone.
+  const result =
+    provider.scope === "user"
+      ? await client.json(ProviderTestResult.loose(), "POST", providerPath(name!, ":test"), { body: {} })
+      : { ok: true, checks: [], probe: (await client.json(z.object({ probe: ProbeResult.nullable() }), "POST", providerPath(name!, ":check"), { body: {} })).probe ?? undefined };
   if (values.json) ctx.out(json(result));
   else {
-    ctx.out(table(["check", "result", "message"], result.checks.map((c) => [c.name, c.ok ? "ok" : c.warning ? "warning" : "FAILED", c.message])));
+    if (result.checks.length) ctx.out(table(["check", "result", "message"], result.checks.map((c) => [c.name, c.ok ? "ok" : c.warning ? "warning" : "FAILED", c.message])));
+    if (result.probe) ctx.out(`${result.checks.length ? "\n" : ""}${table(["capability", "result", "why"], probeRows(result.probe))}`);
+    else if (!result.checks.length) ctx.out(`${name} has nothing more to check: light snapshots and light fork work on every provider\n`);
     ctx.out(result.ok ? `${name} passed\n` : `${name} failed a check\n${next("fix what the failed check names, then hangar provider check " + name)}`);
   }
   return result.ok ? 0 : 1;

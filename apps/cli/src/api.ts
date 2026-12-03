@@ -5,10 +5,12 @@ import {
   Environment,
   EnvironmentPage,
   environmentsQueryString,
+  ForkResponse,
   HangarError,
   Resumable,
   Snapshot,
   type PauseLevel,
+  type SnapshotKind,
   type RuntimeRequest,
   type Spec,
 } from "@hangar/protocol";
@@ -94,7 +96,15 @@ export function environments(client: BrokerClient) {
     pause: (ref: string, level?: PauseLevel) => client.json(One, "POST", envPath(ref, ":pause"), { body: level ? { level } : {} }) as Promise<ApiEnvironment>,
     resume: (ref: string) => client.json(One, "POST", envPath(ref, ":resume"), { body: {} }) as Promise<ApiEnvironment>,
     rename: (ref: string, name: string) => client.json(One, "PATCH", envPath(ref), { body: { name } }) as Promise<ApiEnvironment>,
-    delete: (ref: string, keepDisk: boolean) => client.json(One, "DELETE", envPath(ref), { query: { keepDisk: keepDisk ? "1" : undefined } }) as Promise<ApiEnvironment>,
+    delete: (ref: string, options: { keepDisk?: boolean | undefined; keepSnapshots?: boolean | undefined } = {}) =>
+      client.json(One, "DELETE", envPath(ref), { query: { keepDisk: options.keepDisk ? "1" : undefined, keepSnapshots: options.keepSnapshots ? "1" : undefined } }) as Promise<ApiEnvironment>,
+    saveSnapshot: (ref: string, name: string, kind: SnapshotKind) => client.json(Snapshot, "POST", envPath(ref, "/snapshots"), { body: { name, kind } }),
+    restore: (ref: string, snapshot: string) => client.json(One, "POST", envPath(ref, ":restore"), { body: { snapshot } }) as Promise<ApiEnvironment>,
+    deleteSnapshot: (id: string) => client.json(z.unknown(), "DELETE", `/v1/snapshots/${encodeURIComponent(id)}`),
+    fork: (ref: string, name: string, options: { snapshot?: string | undefined; dryRun?: boolean; personal?: boolean | undefined } = {}) =>
+      client.json(ForkResponse.extend({ environment: ApiEnvironment.optional() }), "POST", envPath(ref, ":fork"), {
+        body: { name, ...(options.snapshot ? { snapshot: options.snapshot } : {}), ...(options.dryRun ? { dryRun: true } : {}), ...(options.personal ? { personal: true } : {}) },
+      }),
     connect: (ref: string) => client.json(ConnectResponse, "POST", envPath(ref, ":connect")),
     /** Feed status changes to `done` until it returns true (it may throw to abort). */
     async follow(ref: string, done: (env: ApiEnvironment) => boolean, timeoutMs: number): Promise<ApiEnvironment> {

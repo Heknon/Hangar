@@ -83,7 +83,15 @@ export const ControlContext = z.object({
 });
 export type ControlContext = z.infer<typeof ControlContext>;
 
-export const ControlOpen = z.discriminatedUnion("type", [ControlRun, ControlShell, ControlTcp, ControlContext]);
+/**
+ * The broker asking a running environment for a light snapshot now (a named one, or one a fork starts from).
+ * The control runtime hands it to the bundle's init, which takes and uploads it, and answers with its id on
+ * stdout (`{"id":"snap-…"}`), then exit 0; a failure is exit 1 with the reason on stderr.
+ */
+export const ControlSnapshot = z.object({ type: z.literal("snapshot") });
+export type ControlSnapshot = z.infer<typeof ControlSnapshot>;
+
+export const ControlOpen = z.discriminatedUnion("type", [ControlRun, ControlShell, ControlTcp, ControlContext, ControlSnapshot]);
 export type ControlOpen = z.infer<typeof ControlOpen>;
 export type ControlOpenInput = z.input<typeof ControlOpen>;
 

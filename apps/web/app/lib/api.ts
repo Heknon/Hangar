@@ -19,6 +19,7 @@ import {
   CreateApiTokenResponse,
   Environment,
   environmentsQueryString,
+  ForkResponse,
   ErrorResponse,
   ExposedPort,
   ForgeView,
@@ -28,6 +29,7 @@ import {
   OAuthStartResponse,
   PortList,
   PreviewLink,
+  ProbeResult,
   ProviderTestResult,
   ProviderView,
   Resumable,
@@ -49,6 +51,7 @@ import {
   type SpecCheckRequest,
   type PauseLevel,
   type PortVisibility,
+  type SnapshotKind,
 } from "@hangar/protocol";
 import { csrfToken } from "./session.ts";
 
@@ -285,10 +288,24 @@ export function createClient(options: ClientOptions = {}) {
       rename: (envId: string, name: string) => call("PATCH", `/v1/environments/${seg(envId)}`, { body: { name }, schema: Environment }),
       /** Every runtime's endpoint, or with `runtime` that one's only (a preview is `p<port>`). */
       connect: (envId: string, runtime?: string) => call("POST", `/v1/environments/${seg(envId)}:connect`, { ...(runtime ? { body: { runtime } } : {}), schema: ConnectResponse }),
-      remove: (envId: string) => call("DELETE", `/v1/environments/${seg(envId)}`),
+      /** `keepSnapshots` keeps its named snapshots, to fork from later; otherwise they go with it. */
+      remove: (envId: string, options: { keepSnapshots?: boolean } = {}) => call("DELETE", `/v1/environments/${seg(envId)}${options.keepSnapshots ? "?keepSnapshots=1" : ""}`),
       resumable: () => call("GET", "/v1/environments:resumable", { schema: list(Resumable) }).then((r) => r.items),
       resume: (envId: string, snapshot?: string) => call("POST", `/v1/environments/${seg(envId)}:resume`, { body: snapshot ? { snapshot } : {}, schema: Environment }),
       snapshots: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/snapshots`, { schema: list(Snapshot) }).then((r) => r.items),
+      /** A named snapshot, kept until it is deleted. */
+      saveSnapshot: (envId: string, name: string, kind: SnapshotKind = "light") => call("POST", `/v1/environments/${seg(envId)}/snapshots`, { body: { name, kind }, schema: Snapshot }),
+      /** Back to one of its snapshots, by name or id. */
+      restore: (envId: string, snapshot: string) => call("POST", `/v1/environments/${seg(envId)}:restore`, { body: { snapshot }, schema: Environment }),
+      /**
+       * A new environment from this one (or from one of its snapshots). `dryRun` only says how it would be copied
+       * and whose it would be; `personal` makes a fork of an org's environment the caller's (the org's admins only).
+       */
+      fork: (envId: string, name: string, options: { snapshot?: string | undefined; dryRun?: boolean; personal?: boolean } = {}) =>
+        call("POST", `/v1/environments/${seg(envId)}:fork`, {
+          body: { name, ...(options.snapshot ? { snapshot: options.snapshot } : {}), ...(options.dryRun ? { dryRun: true } : {}), ...(options.personal ? { personal: true } : {}) },
+          schema: ForkResponse,
+        }),
     },
     snapshots: {
       remove: (id: string) => call("DELETE", `/v1/snapshots/${seg(id)}`),
@@ -371,6 +388,8 @@ export function createClient(options: ClientOptions = {}) {
       update: (name: string, input: ProviderUpdate) => call("PUT", `/v1/providers/${seg(name)}`, { body: input, schema: ProviderView }),
       remove: (name: string) => call("DELETE", `/v1/providers/${seg(name)}`),
       testSaved: (name: string) => call("POST", `/v1/providers/${seg(name)}:test`, { schema: ProviderTestResult }),
+      /** Probe again: what works for disk snapshots and fork, checked for real. */
+      check: (name: string) => call("POST", `/v1/providers/${seg(name)}:check`, { schema: z.object({ probe: ProbeResult.nullable() }) }).then((r) => r.probe ?? undefined),
       /** Test an unsaved form. Needs `auth`: stored credentials are write-only, so edits without a new one use testSaved. */
       testDraft: (input: ProviderInput) =>
         call("POST", "/v1/providers:test", { body: input, schema: ProviderTestResult }),

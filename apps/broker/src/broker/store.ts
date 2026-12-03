@@ -45,6 +45,8 @@ export interface EnvRow {
   readyWait?: ReadyWait | undefined;
   /** The snapshot this environment restores on its fresh disk, when it was created from one. */
   restoreFrom?: string | undefined;
+  /** The snapshot its restore step was last served (GET /v1/environment/snapshot answered with it). */
+  restoredFrom?: string | undefined;
   /** While paused (or pausing): the level it went to and the broker's bookkeeping for it. */
   pause?: PauseRecord | undefined;
   deletedAt?: string | undefined;
@@ -75,14 +77,39 @@ export function settled(off: Offboarding): Offboarding {
   return rest;
 }
 
+/** A named snapshot refused because its owner already has the most named snapshots policy allows. */
+export class NamedQuotaFull extends Error {
+  readonly count: number;
+  constructor(count: number) {
+    super(`the owner already has ${count} named snapshots`);
+    this.count = count;
+  }
+}
+
 export interface SnapshotRow {
   id: string;
   envId: string;
   owner: string;
+  /** The archive's key in its store; empty for a disk snapshot, which the provider holds. */
   key: string;
   size: number;
   reason: string;
   createdAt: string;
+  /** A named snapshot's name: kept until deleted, never pruned. */
+  name?: string | undefined;
+  /** Absent: light. */
+  kind?: "light" | "disk" | undefined;
+  /**
+   * The snapshot store's kind when it was stored (`filesystem`, `s3`): after a config change to another kind, its
+   * archive is refused by name, and never deleted or pruned, rather than looked for in the wrong store.
+   */
+  store?: string | undefined;
+  /** A disk snapshot's provider handle. */
+  handle?: string | undefined;
+  /** A disk snapshot the provider is still taking. */
+  pending?: boolean | undefined;
+  /** A disk snapshot the provider could not finish, and why. */
+  failed?: string | undefined;
 }
 
 export interface ZoneRow {
@@ -414,6 +441,7 @@ const envFrom = (r: Raw): EnvRow => ({
   recovery: (r.recovery ?? undefined) as RecoveryRecord | undefined,
   readyWait: (r.ready_wait ?? undefined) as ReadyWait | undefined,
   restoreFrom: str(r.restore_from),
+  restoredFrom: str(r.restored_from),
   pause: (r.pause ?? undefined) as PauseRecord | undefined,
   deletedAt: isoOpt(r.deleted_at),
   deletedBy: str(r.deleted_by),
@@ -471,6 +499,12 @@ const snapshotFrom = (r: Raw): SnapshotRow => ({
   size: Number(r.size),
   reason: String(r.reason),
   createdAt: iso(r.created_at),
+  ...(r.name ? { name: String(r.name) } : {}),
+  ...(r.kind === "disk" ? { kind: "disk" as const } : {}),
+  ...(r.store ? { store: String(r.store) } : {}),
+  ...(r.handle ? { handle: String(r.handle) } : {}),
+  ...(r.pending === true ? { pending: true } : {}),
+  ...(r.failed ? { failed: String(r.failed) } : {}),
 });
 
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true, emailVerified: r.email_verified === true });
@@ -644,6 +678,12 @@ export class Store {
   async deletedEnvByName(owner: string, name: string): Promise<EnvRow | undefined> {
     const raw = await this.#one("select * from environments where owner = $1 and name = $2 and state = 'deleted' order by deleted_at desc nulls last, env_id desc limit 1", [owner, name]);
     return raw && envFrom(raw);
+  }
+
+  /** Every deleted environment of the owner's by that name, newest first. */
+  async deletedEnvsByName(owner: string, name: string): Promise<EnvRow[]> {
+    const { rows } = await this.db.query("select * from environments where owner = $1 and name = $2 and state = 'deleted' order by deleted_at desc nulls last, env_id desc", [owner, name]);
+    return rows.map(envFrom);
   }
 
   /** Whether the owner has a live environment with this name. */
@@ -828,6 +868,14 @@ export class Store {
   async liveEnvsOf(owner: string): Promise<EnvRow[]> {
     const { rows } = await this.db.query("select * from environments where owner = $1 and state <> 'deleted' order by created_at", [owner]);
     return rows.map(envFrom);
+  }
+
+  /**
+   * Forgets an environment that never came to be (a fork whose snapshot copy failed): its row goes, so it is
+   * never listed as recently deleted. Never one with snapshots.
+   */
+  async forgetEnv(envId: string): Promise<void> {
+    await this.db.query("delete from environments e where env_id = $1 and not exists (select 1 from snapshots s where s.env_id = e.env_id)", [envId]);
   }
 
   /** Removes the rows of environments deleted longer ago than their owner keeps them, except those with snapshots left to resume from. */
@@ -1772,8 +1820,31 @@ export class Store {
     await this.#updateEnv(envId, "update environments set restore_from = $2 where env_id = $1", [envId, snapshotId ?? null]);
   }
 
-  async insertSnapshot(row: SnapshotRow): Promise<void> {
-    await this.db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at) values ($1, $2, $3, $4, $5, $6, $7)", [
+  /** An environment still starting that is to restore `snapshotId` and has not been served it yet. */
+  async restoringFrom(snapshotId: string): Promise<EnvRow | undefined> {
+    const raw = await this.#one(
+      "select env_id from environments where restore_from = $1 and restored_from is distinct from $1 and state in ('pending', 'provisioning', 'bootstrapping') limit 1",
+      [snapshotId],
+    );
+    return raw ? this.getEnv(String(raw.env_id)) : undefined;
+  }
+
+  async setRestoredFrom(envId: string, snapshotId: string): Promise<void> {
+    await this.#updateEnv(envId, "update environments set restored_from = $2 where env_id = $1", [envId, snapshotId]);
+  }
+
+  /**
+   * Inserts a snapshot. With `namedMax`, a named one goes in only while its owner has fewer named snapshots,
+   * counted under a lock on the owner, so saves at the same moment never pass the quota together: it throws
+   * NamedQuotaFull otherwise.
+   */
+  async insertSnapshot(row: SnapshotRow, namedMax?: number): Promise<void> {
+    if (namedMax !== undefined && row.name) return this.#withinNamedQuota(row.owner, namedMax, (tx) => this.#insertSnapshot(tx, row));
+    await this.#insertSnapshot(this.db, row);
+  }
+
+  async #insertSnapshot(db: Pick<Db, "query">, row: SnapshotRow): Promise<void> {
+    await db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name, kind, store, handle, pending) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", [
       row.id,
       row.envId,
       row.owner,
@@ -1781,7 +1852,79 @@ export class Store {
       row.size,
       row.reason,
       row.createdAt,
+      row.name ?? null,
+      row.kind ?? "light",
+      row.store ?? null,
+      row.handle ?? null,
+      row.pending ?? false,
     ]);
+  }
+
+  /**
+   * Names a snapshot. False when the environment already has a snapshot of that name (the unique index), so
+   * two saves racing for one name cannot both win. With `quota`, as insertSnapshot's `namedMax`.
+   */
+  async nameSnapshot(id: string, name: string, quota?: { owner: string; max: number }): Promise<boolean> {
+    const name_ = async (db: Pick<Db, "query">) => {
+      const { rows } = await db.query("update snapshots set name = $2 where id = $1 returning id", [id, name]);
+      return rows.length > 0;
+    };
+    try {
+      return quota ? await this.#withinNamedQuota(quota.owner, quota.max, name_) : await name_(this.db);
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") return false;
+      throw error;
+    }
+  }
+
+  /** `fn` in a transaction holding the owner's named-snapshot lock, while they have fewer than `max`. */
+  async #withinNamedQuota<T>(owner: string, max: number, fn: (tx: Pick<Db, "query">) => Promise<T>): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`hangar.named-snapshots:${owner}`]);
+      const { rows } = await tx.query<{ n: unknown }>("select count(*) as n from snapshots where owner = $1 and name is not null", [owner]);
+      const count = Number(rows[0]?.n ?? 0);
+      if (count >= max) throw new NamedQuotaFull(count);
+      return fn(tx as Pick<Db, "query">);
+    });
+  }
+
+  async setSnapshotReady(id: string, size: number | undefined): Promise<void> {
+    await this.db.query("update snapshots set pending = false, failed = null, size = coalesce($2, size) where id = $1", [id, size ?? null]);
+  }
+
+  /** A disk snapshot its provider could not finish: no longer pending, and why; `checkedAt`, when it was asked. */
+  async setSnapshotFailed(id: string, reason: string, checkedAt?: string): Promise<void> {
+    await this.db.query("update snapshots set pending = false, failed = $2, checked_at = $3 where id = $1", [id, reason, checkedAt ?? null]);
+  }
+
+  /** Disk snapshots their provider is still taking, oldest first: the reaper settles them. */
+  async pendingSnapshots(limit = 100): Promise<SnapshotRow[]> {
+    const { rows } = await this.db.query("select * from snapshots where pending order by created_at limit $1", [limit]);
+    return rows.map(snapshotFrom);
+  }
+
+  /**
+   * Failed disk snapshots taken since `failedSince` and not asked about since `checkedBefore`, the ones never
+   * asked again first: the reaper asks again, in case the failure was passing.
+   */
+  async failedSnapshotsToRecheck(failedSince: string, checkedBefore: string, limit = 20): Promise<SnapshotRow[]> {
+    const { rows } = await this.db.query(
+      "select * from snapshots where failed is not null and handle is not null and created_at >= $1 and (checked_at is null or checked_at < $2) order by checked_at nulls first, created_at limit $3",
+      [failedSince, checkedBefore, limit],
+    );
+    return rows.map(snapshotFrom);
+  }
+
+  /** One of an environment's snapshots, by its id or its name. */
+  async findSnapshot(envId: string, ref: string): Promise<SnapshotRow | undefined> {
+    const raw = await this.#one("select * from snapshots where env_id = $1 and (id = $2 or name = $2) order by created_at desc limit 1", [envId, ref]);
+    return raw && snapshotFrom(raw);
+  }
+
+  /** A user's named snapshots: how many, and the bytes of their archives (disk ones are the provider's), for the quota. */
+  async namedSnapshotUsage(owner: string): Promise<{ count: number; bytes: number }> {
+    const { rows } = await this.db.query("select count(*) as n, coalesce(sum(size) filter (where kind = 'light'), 0) as bytes from snapshots where owner = $1 and name is not null", [owner]);
+    return { count: Number(rows[0]?.n ?? 0), bytes: Number(rows[0]?.bytes ?? 0) };
   }
 
   async getSnapshot(id: string): Promise<SnapshotRow | undefined> {
@@ -1803,18 +1946,15 @@ export class Store {
    * Snapshots to delete: beyond each environment's newest `keep`, and every snapshot older than `before` of
    * an environment that no longer exists (resuming a deleted environment is possible until then).
    */
-  /**
-   * Snapshots past `keep` per environment, and those of environments gone or deleted from before `before`.
-   * With `deleted`, a deleted environment's snapshots instead last as long as its owner keeps what they delete.
-   */
   async expiredSnapshots(before: string, keep: number, deleted?: { now: string; rule: RetentionRule }): Promise<SnapshotRow[]> {
+    // Named snapshots are never pruned, and do not count toward `keep`.
     const params: unknown[] = [before, keep];
     const p = (value: unknown) => (params.push(value), `$${params.length}`);
     const ofDeleted = deleted
       ? `(e.env_id is null and ranked.created_at < $1) or (e.state = 'deleted' and e.deleted_at < ${p(deleted.now)}::timestamptz - ${keptFor(p, "e.owner", "deletedDays", deleted.rule)})`
       : `(ranked.created_at < $1 and (e.env_id is null or e.state = 'deleted'))`;
     const { rows } = await this.db.query(
-      `select ranked.* from (select *, row_number() over (partition by env_id order by created_at desc, id desc) as n from snapshots) ranked
+      `select ranked.* from (select *, row_number() over (partition by env_id order by created_at desc, id desc) as n from snapshots where name is null) ranked
        left join environments e on e.env_id = ranked.env_id
        where ranked.n > $2 or ${ofDeleted}`,
       params,

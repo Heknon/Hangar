@@ -13,7 +13,7 @@ import { forgetSecrets, pseudonym, setTelemetryKey } from "@hangar/telemetry";
 import { capturingLogger, LEAK_PERSONAL, LEAK_SECRETS, leakReport, memoryTracing, otlpCollector, type MemoryTracing } from "@hangar/telemetry/testing";
 import type { KubeObject } from "@hangar/provider-kubernetes";
 import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
-import type { Db } from "./broker/db.ts";
+import type { Db, Queryable } from "./broker/db.ts";
 import { loadEncryptionKey, secretBox } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
 import { startFakeIdp, type FakeIdp } from "./fake-idp.ts";
@@ -52,6 +52,8 @@ const SIGNING_KEY = {
 };
 
 const TOKEN = LEAK_SECRETS.bearer;
+/** The same user as an admin, for what only admins may do (checking a shared provider); it contains TOKEN, so it is checked for too. */
+const ADMIN = { authorization: `Bearer ${TOKEN}-admin` };
 const { email, displayName, username, ldapDn, ipv4, ipv6, repoUrl, environmentName, homePath, userAgent } = LEAK_PERSONAL;
 const everything = [...Object.values(LEAK_SECRETS), ...Object.values(LEAK_PERSONAL)].join(" | ");
 /**
@@ -114,10 +116,19 @@ const NAMES = {
   portRegistry: "myregbox",
   singleImage: "private-orchid-app",
   digest: "c".repeat(64),
+  /** Phase 3: a snapshot's name (the user's word), and a fork's source and its new name. */
+  snapshotName: "plover-snapshot-label",
+  /** A snapshot named only in a restore's or a fork's `snapshot` field, whose lookup fails repeating it. */
+  snapshotRef: "sandpiper-restore-ref",
+  forkSource: "puffin-fork-origin",
+  forkName: "gannet-fork-copy",
   /** Phase 4: an environment shared with someone, environments made in an org, and names a scoped token may and may not use. */
   shareEnv: "lilac-shared-env",
   orgEnv: "fennel-org-env",
   orgTaken: "sorrel-taken-env",
+  /** An org's data stays in the org: a fork of its environment, and a snapshot of it restored into a new one. */
+  orgFork: "yarrow-org-fork",
+  orgSnapshot: "teasel-org-snapshot",
   tokenEnv: "ci-thistle-env",
   tokenRefused: "tansy-refused-name",
   /** Round 2: an environment behind the person's own gateway, which the broker dials at the address it checked. */
@@ -146,6 +157,8 @@ const statusFailed = join(dir, "status-failed");
 const failStart = join(dir, "fail-start");
 const failCreate = join(dir, "fail-create");
 const failPause = join(dir, "fail-pause");
+const failSource = join(dir, "fail-source");
+const failProbe = join(dir, "fail-probe");
 const controlUrl = join(dir, "control-url");
 /** The gateway's port, known before the broker starts: the broker dials it for `:run`. */
 let gatewayPort = 0;
@@ -268,16 +281,22 @@ let skew = 0;
 
 /** A database whose error for one credential repeats the row's values, as Postgres's details do. */
 function leakyDb(db: Db): Db {
-  return {
-    ...db,
-    query: (text, params) =>
-      (/insert into credentials/.test(text) && params?.includes(environmentName)) ||
-      // A rename, and looking up someone else's owner/name, fail the same way: the error repeats the new name, the owner and the name apart.
-      (/update environments set former_names/.test(text) && params?.includes(NAMES.renameDb)) ||
-      (/where owner = \$1 and name = \$2/.test(text) && (params?.includes(NAMES.otherName) || params?.includes(NAMES.shortPath)))
-        ? Promise.reject(new Error(`could not store ${params!.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
-        : db.query(text, params),
-  };
+  // Inside a transaction too: a named snapshot goes in under its owner's quota lock.
+  return { ...db, query: leaky(db), transaction: (fn) => db.transaction((tx) => fn({ query: leaky(tx) })) };
+}
+
+function leaky(db: Queryable): Queryable["query"] {
+  return (text, params) =>
+    (/insert into credentials/.test(text) && params?.includes(environmentName)) ||
+    // A rename, and looking up someone else's owner/name, fail the same way: the error repeats the new name, the owner and the name apart.
+    (/update environments set former_names/.test(text) && params?.includes(NAMES.renameDb)) ||
+    (/where owner = \$1 and name = \$2/.test(text) && (params?.includes(NAMES.otherName) || params?.includes(NAMES.shortPath))) ||
+    // A named snapshot whose insert fails, the error repeating the row (its name).
+    (/insert into snapshots/.test(text) && params?.includes(NAMES.snapshotName)) ||
+    // Looking one up by the name a restore or a fork gave fails the same way.
+    (/from snapshots where env_id = \$1 and \(id = \$2 or name = \$2\)/.test(text) && params?.includes(NAMES.snapshotRef))
+      ? Promise.reject(new Error(`could not store ${params!.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
+      : db.query(text, params);
 }
 
 function start(db: Db) {
@@ -288,7 +307,7 @@ function start(db: Db) {
       gatewayHostSuffix: PREVIEW_SUFFIX,
       gatewayInternalUrl: `http://127.0.0.1:${gatewayPort}`,
       auth: {
-        tokens: { [TOKEN]: { user: username, name: displayName }, [TOKENS.root]: { user: "root", admin: true } },
+        tokens: { [TOKEN]: { user: username, name: displayName }, [`${TOKEN}-admin`]: { user: username, name: displayName, admin: true }, [TOKENS.root]: { user: "root", admin: true } },
         providers: [
           { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: "hangar-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "hangar-cli" },
           { kind: "password", label: "Hangar account" },
@@ -311,6 +330,8 @@ function start(db: Db) {
             LEAK_FAIL_START: failStart,
             LEAK_FAIL_CREATE: failCreate,
             LEAK_FAIL_PAUSE: failPause,
+            LEAK_FAIL_SOURCE: failSource,
+            LEAK_FAIL_PROBE: failProbe,
             LEAK_CONTROL_URL: controlUrl,
             OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
           },
@@ -449,8 +470,14 @@ async function phaseFour(): Promise<void> {
   await call("org-view", "GET", `/v1/orgs/${ORG}`);
   await call("org-hidden", "GET", `/v1/orgs/${environmentName}`, undefined, asLocal);
   await call("share-org", "POST", path(shared, "/shares"), { with: `org:${ORG}`, role: "viewer" });
-  await call("org-env", "POST", "/v1/environments", { template: "default", name: NAMES.orgEnv, org: ORG, labels: { task: NAMES.label } }, asLocal);
+  const orgEnv = String((await call("org-env", "POST", "/v1/environments", { template: "default", name: NAMES.orgEnv, org: ORG, labels: { task: NAMES.label } }, asLocal)).envId);
   await call("org-env-taken", "POST", "/v1/environments", { template: "default", name: NAMES.orgTaken, org: ORG }, asLocal);
+  // An org's data stays in the org: the member's fork would be the org's, and taking it, or a restore of one of
+  // its snapshots, as their own is refused naming the environment, the org and the snapshot asked for.
+  await call("org-fork-plan", "POST", path(orgEnv, ":fork"), { name: NAMES.orgFork, dryRun: true }, asLocal);
+  await call("org-fork-personal-refused", "POST", path(orgEnv, ":fork"), { name: NAMES.orgFork, personal: true }, asLocal);
+  await broker.broker.store.insertSnapshot({ id: "snap-leakorg", envId: orgEnv, owner: `org:${ORG}`, key: "k-org", size: 1, reason: "manual", createdAt: new Date().toISOString(), name: NAMES.orgSnapshot });
+  await call("org-restore-personal-refused", "POST", "/v1/environments", { template: "default", name: NAMES.orgFork, restoreFrom: "snap-leakorg", personal: true }, asLocal);
   await call("org-retention", "PUT", `/v1/orgs/${ORG}/retention`, { deletedDays: 9 });
   await call("org-retention-member", "PUT", `/v1/orgs/${ORG}/retention`, { deletedDays: 2 }, asLocal);
   await call("org-retention-view", "GET", `/v1/orgs/${ORG}/retention`, undefined, asLocal);
@@ -685,6 +712,41 @@ beforeAll(async () => {
   writeFileSync(failPause, "");
   await broker.broker.recover();
   rmSync(failPause);
+
+  // Phase 3, named snapshots and fork. The provider's probe repeats its user's names in its reasons; a disk
+  // snapshot's name reaches a database error; a fork's disk copy is refused (`unsupported`, repeating the
+  // request with the fork's name), so it falls back to light; then the probe itself fails, repeating everything.
+  const forkSource = idOf(await call("create-fork-source", "POST", "/v1/environments", { template: "default", name: NAMES.forkSource, labels: { task: NAMES.label } }));
+  await call("probe-check", "POST", "/v1/providers/leaky:check", undefined, ADMIN);
+  await call("snapshot-disk-db-error", "POST", path(NAMES.forkSource, "/snapshots"), { name: NAMES.snapshotName, kind: "disk" });
+  await call("pause-fork-source", "POST", path(NAMES.forkSource, ":pause"), {});
+  await broker.broker.store.insertSnapshot({ id: "snap-leakfork", envId: forkSource, owner: username, key: "k-fork", size: 1, reason: "pause", createdAt: new Date().toISOString() });
+  await call("fork-dry-run", "POST", path(NAMES.forkSource, ":fork"), { name: NAMES.forkName, dryRun: true });
+  writeFileSync(failSource, "");
+  // The S3 store here is unreachable (its errors are a path of their own), so the light fork's copy of the
+  // snapshot it starts from is stood in for: a row under the fork, as the copy makes.
+  const snapshots = broker.broker.snapshots;
+  let forkCopy = "";
+  snapshots.copyTo = async (source, envId) => {
+    const row = { ...source, id: `snap-leakcopy${envId.slice(-4)}`, envId, key: `k-${envId}`, reason: "fork" };
+    await broker.broker.store.insertSnapshot(row);
+    forkCopy = row.id;
+    return row;
+  };
+  await call("fork-falls-back", "POST", path(NAMES.forkSource, ":fork"), { name: NAMES.forkName });
+  // The copy the fork is still to restore is not deleted under it: refused, naming the fork.
+  await db.query("update environments set state = 'provisioning' where restore_from = $1", [forkCopy]);
+  await call("snapshot-delete-restoring", "DELETE", `/v1/snapshots/${forkCopy}`);
+  rmSync(failSource);
+  await broker.broker.probesSettled();
+  await call("fork-taken", "POST", path(NAMES.forkSource, ":fork"), { name: NAMES.forkName });
+  await call("restore-missing", "POST", path(NAMES.forkSource, ":restore"), { snapshot: NAMES.snapshotName });
+  await call("restore-db-error", "POST", path(NAMES.forkSource, ":restore"), { snapshot: NAMES.snapshotRef });
+  await call("fork-from-db-error", "POST", path(NAMES.forkSource, ":fork"), { name: `${NAMES.forkName}-two`, snapshot: NAMES.snapshotRef });
+  await call("snapshots-of-fork-source", "GET", path(NAMES.forkSource, "/snapshots"));
+  writeFileSync(failProbe, "");
+  await call("probe-check-fails", "POST", "/v1/providers/leaky:check", undefined, ADMIN);
+  rmSync(failProbe);
 
   // A restart: nothing the first process learnt carries over, and the second must be as clean.
   await broker.close();
@@ -1024,6 +1086,24 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).toMatch(/the cluster behind \[name\] is down/);
     expect(brokerLogger.text()).toMatch(/provider \[name\]\/\[name\] no longer exists/);
     expect(responses["resume-deleted-fails"]).toMatch(/^503/);
+    // Phase 3: the probe's own words are shown, the snapshot's name reached a database error, the fork fell back to light.
+    expect(responses["probe-check"]).toMatch(/^200 .*no rate card for/);
+    expect(responses["snapshot-disk-db-error"]).toMatch(/^500/);
+    // The save's name really reaches a log line, in the database's error, and is scrubbed there. Two layers keep it
+    // out, each enough alone: the HTTP layer registers every body's `name`, and saveSnapshot registers it again.
+    // Removing both leaks it ("broker logs": ["snapshotName"]); removing either one does not.
+    expect(responses["snapshot-disk-db-error"]).toContain(NAMES.snapshotName);
+    expect(brokerLogger.lines.find((line) => line.includes('"msg":"Request failed"') && line.includes("/ disk / mem-snap-"))).toMatch(/could not store snap-\w+ \/ env-\w+ \/ \[name\] \/ .* \/ \[name\] \/ disk/);
+    expect(responses["fork-dry-run"]).toMatch(/^200 .*"method":"volume-clone"/);
+    expect(responses["fork-falls-back"]).toMatch(/^202 .*"method":"light".*"skipped":\[\{"method":"volume-clone","reason":"RBAC: cannot copy the disk/);
+    expect(responses["fork-taken"]).toMatch(/^409/);
+    expect(responses["restore-missing"]).toMatch(/^404/);
+    expect(responses["restore-db-error"]).toMatch(/^500/);
+    expect(responses["fork-from-db-error"]).toMatch(/^500/);
+    expect(responses["probe-check-fails"]).toMatch(/^200 .*the probe could not run/);
+    expect(brokerLogger.text()).toContain("A provider could not use a capability its probe said worked");
+    expect(brokerLogger.text()).toContain("A provider's probe could not run");
+    expect(readFileSync(providerLog, "utf8")).toContain("Disk copy refused");
     expect(Object.values(generated).every((name) => /^[a-z]+-[a-z]+$/.test(name))).toBe(true);
     expect(readFileSync(providerLog, "utf8")).toContain("Pause failed");
     expect(responses["get-by-owner-name"]).toMatch(/^200/);
@@ -1144,6 +1224,14 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["template-by-name"]).toContain(environmentName);
     expect(responses["create-named-taken"]).toContain(NAMES.named);
     expect(responses["provider-error"]).toContain("provider failed");
+    expect(responses["fork-taken"]).toContain(NAMES.forkName);
+    expect(responses["restore-missing"]).toContain(NAMES.snapshotName);
+    expect(responses["snapshot-delete-restoring"]).toMatch(/^409 /);
+    expect(responses["snapshot-delete-restoring"]).toContain(NAMES.forkName);
+    expect(responses["org-fork-plan"]).toMatch(/^200 /);
+    expect(responses["org-fork-personal-refused"]).toMatch(/^403 .*admin role/);
+    expect(responses["org-fork-personal-refused"]).toContain(NAMES.orgEnv);
+    expect(responses["org-restore-personal-refused"]).toMatch(/^403 .*admin role/);
   });
 
   it("carries the same pseudonym for the same user and one hash for the client address on one day", () => {

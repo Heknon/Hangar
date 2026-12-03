@@ -10,6 +10,7 @@ import { CONSOLE_SESSION_PREFIX, OIDC_CALLBACK_PATH, oidcCookieName, sessionCook
 import type { StaticHandler } from "./static.ts";
 import { statusClass } from "./metrics.ts";
 import { runUpgrade, streamRun } from "./run.ts";
+import { RestoreGone } from "./snapshots.ts";
 import { actingAs } from "./audit.ts";
 import { requiredScope, requireScope } from "./scopes.ts";
 import { orgOwner } from "./orgs.ts";
@@ -143,7 +144,7 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover)|\/(events|snapshots|shares))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover|fork|restore)|\/(events|snapshots|shares))?$/;
 /** An org, its members, one member: `/v1/orgs/{slug}[/members[/{user}]]`. */
 /** A registered gateway: `/v1/gateways/{id}[:check]`. */
 const GATEWAY_ROUTE = /^\/v1\/gateways\/([^/:]+)(?::(check))?$/;
@@ -164,7 +165,7 @@ const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
 const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
 const CATALOG_ROUTE = /^\/v1\/catalog\/templates\/([^/]+)\/([^/:]+)(:copy)?$/;
 const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
-const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test)?$/;
+const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test|:check)?$/;
 const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
 
@@ -357,6 +358,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "PUT /v1/providers/{id}",
   "DELETE /v1/providers/{id}",
   "POST /v1/providers/{id}:test",
+  "POST /v1/providers/{id}:check",
   "GET /v1/zone-requests",
   "POST /v1/zone-requests/{id}:approve",
   "POST /v1/zone-requests/{id}:deny",
@@ -369,6 +371,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /v1/environments/{id}",
   "GET /v1/environments/{id}/events",
   "GET /v1/environments/{id}/snapshots",
+  "POST /v1/environments/{id}/snapshots",
   "GET /v1/environments/{id}/shares",
   "POST /v1/environments/{id}/shares",
   "DELETE /v1/environments/{id}/shares/{id}",
@@ -380,6 +383,8 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "GET /v1/environments/{id}:run",
   "POST /v1/environments/{id}:recreate",
   "POST /v1/environments/{id}:takeover",
+  "POST /v1/environments/{id}:fork",
+  "POST /v1/environments/{id}:restore",
   "GET /v1/environments/{id}/ports",
   "POST /v1/environments/{id}/ports",
   "DELETE /v1/environments/{id}/ports/{port}",
@@ -548,7 +553,12 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         return sendJson(res, 201, await broker.snapshots.upload(req.headers.authorization, url.searchParams.get("reason") ?? "manual", body));
       }
       if (method === "GET") {
-        const archive = await broker.snapshots.restoreFor(req.headers.authorization);
+        const archive = await broker.snapshots.restoreFor(req.headers.authorization).catch((error: unknown) => {
+          if (!(error instanceof RestoreGone)) throw error;
+          sendJson(res, 410, { error: { ...error.toBody(), message: redactSecrets(error.message) } }, { "cache-control": "no-store" });
+          return null;
+        });
+        if (archive === null) return;
         if (!archive) return (res.writeHead(204, { "cache-control": "no-store" }), void res.end());
         res.writeHead(200, { "content-type": "application/gzip", "content-length": String(archive.length), "cache-control": "no-store" });
         return void res.end(archive);
@@ -781,7 +791,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const provider = PROVIDER_ROUTE.exec(path);
       if (provider) {
         const name = decodeSegment(provider[1]!);
-        if (method === "POST" && provider[2]) return sendJson(res, 200, await providers.test(user, name, await readJson(req)));
+        if (method === "POST" && provider[2] === ":test") return sendJson(res, 200, await providers.test(user, name, await readJson(req)));
+        if (method === "POST" && provider[2] === ":check") return sendJson(res, 200, { probe: (await providers.check(user, name)) ?? null });
         if (method === "GET" && !provider[2]) return sendJson(res, 200, await providers.get(user, name));
         if (method === "PUT" && !provider[2]) return sendJson(res, 200, await providers.update(user, name, await readJson(req)));
         if (method === "DELETE" && !provider[2]) return (await providers.delete(user, name), sendJson(res, 200, {}));
@@ -817,6 +828,13 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
         if (method === "GET" && sub === "shares") return sendJson(res, 200, await broker.shares(user, envId));
         if (method === "POST" && sub === "shares") return sendJson(res, 200, await broker.share(user, envId, await readJson(req)));
+        if (method === "POST" && sub === "snapshots") return sendJson(res, 201, await broker.saveSnapshot(user, envId, await readJson(req)));
+        if (method === "POST" && action === "fork") {
+          const body = await readJson(req);
+          const dryRun = (body as { dryRun?: unknown } | undefined)?.dryRun === true;
+          return sendJson(res, dryRun ? 200 : 202, await broker.fork(user, envId, body));
+        }
+        if (method === "POST" && action === "restore") return sendJson(res, 202, await broker.restoreSnapshot(user, envId, await readJson(req)));
         if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
         if (method === "POST" && action === "pause") return sendJson(res, 202, await broker.pause(user, envId, await readJson(req)));
         if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
@@ -828,7 +846,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (method === "PATCH" && !action && !sub) return sendJson(res, 200, await broker.rename(user, envId, await readJson(req)));
         if (method === "DELETE" && !action) {
           const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
-          return sendJson(res, 200, await broker.delete(user, envId, keepDisk));
+          const keepSnapshots = ["1", "true"].includes(url.searchParams.get("keepSnapshots") ?? "");
+          return sendJson(res, 200, await broker.delete(user, envId, keepDisk, keepSnapshots));
         }
       }
       const share = SHARE_ROUTE.exec(path);

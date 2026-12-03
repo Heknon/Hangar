@@ -22,6 +22,7 @@ import {
   type ControlTcp,
 } from "@hangar/protocol";
 import { CONTROL_CLOSE, decodeFrame, decodeResize, encodeFrame } from "@hangar/core";
+import { requestSnapshot } from "../snapshot-requests.ts";
 import { Ring } from "./ring.ts";
 
 /**
@@ -82,15 +83,16 @@ export const DEFAULT_LIMITS: ControlLimits = {
 };
 
 /**
- * Who connected, from the assertion: the user, and what the token was minted for (`run` only, `context` for the
- * broker, or `port`: a preview's, a tcp channel to `port` only).
+ * Who connected, from the assertion: the user, and what the token was minted for (`run` only, `context` and
+ * `snapshot` for the broker, or `port`: a preview's, a tcp channel to `port` only).
  */
 export interface Caller {
   sub: string;
-  scope?: "run" | "context" | "port" | undefined;
+  scope?: "run" | "context" | "snapshot" | "port" | undefined;
   /** For `port`: the one port it may reach. */
   port?: number | undefined;
 }
+const SCOPES: readonly string[] = ["run", "context", "snapshot"];
 export type Verifier = (token: string) => Promise<Caller>;
 
 /**
@@ -119,7 +121,7 @@ export function assertionVerifier(options: { issuer: string; audience: string; j
     if (payload.runtime !== CONTROL_RUNTIME && !preview) throw new Error("the token is for another runtime");
     if (typeof payload.sub !== "string" || !payload.sub) throw new Error("the token names no user");
     // A scope this runtime does not know is refused, never taken for no scope at all; `port` only with a preview's runtime.
-    if (payload.control !== undefined && payload.control !== "run" && payload.control !== "context" && !preview) throw new Error("the token has a scope this runtime does not know");
+    if (payload.control !== undefined && !SCOPES.includes(String(payload.control)) && !preview) throw new Error("the token has a scope this runtime does not know");
     if (preview) return { sub: payload.sub, scope: "port", port };
     const scope = payload.control as Caller["scope"];
     return { sub: payload.sub, scope };
@@ -142,6 +144,8 @@ export interface ControlOptions {
   activityFile?: string | undefined;
   /** Where a rename pushed by the broker is written (`name`), for login shells started after it. */
   stateDir?: string | undefined;
+  /** How long a snapshot the broker asks for may take before the answer is a failure. */
+  snapshotTimeoutMs?: number;
   limits?: Partial<ControlLimits>;
   activityIntervalMs?: number;
   /** The runtime's log (its own lines only; never what users run or see). */
@@ -156,7 +160,7 @@ interface SocketData {
 type Ws = ServerWebSocket<SocketData>;
 
 interface Session {
-  kind: "run" | "shell" | "tcp" | "context";
+  kind: "run" | "shell" | "tcp" | "context" | "snapshot";
   /** The user who opened it (the assertion's sub). */
   owner: string;
   frame(ws: Ws, channel: string, payload: Uint8Array): void;
@@ -645,6 +649,26 @@ export function startControl(options: ControlOptions) {
     return undefined;
   };
 
+  /**
+   * A light snapshot for the broker: handed to init (snapshot-requests.ts), which takes and uploads it; the
+   * answer is its id on stdout and exit 0, or the reason on stderr and exit 1.
+   */
+  const snapshot = (ws: Ws): undefined => {
+    if (ws.data.caller.scope !== "snapshot") return void refuse(ws, "forbidden", "only the broker asks for a snapshot", CONTROL_CLOSE.refused);
+    if (!options.stateDir) return void refuse(ws, "unsupported", "this environment has nowhere to hand a snapshot request to init");
+    message(ws, { type: "opened" });
+    void requestSnapshot(join(options.stateDir, "snapshots"), { timeoutMs: options.snapshotTimeoutMs ?? 10 * 60_000 }).then((answer) => {
+      if ("id" in answer) {
+        output(ws, "stdout", new TextEncoder().encode(`${JSON.stringify({ id: answer.id })}\n`));
+        finish(ws, { code: 0 });
+      } else {
+        output(ws, "stderr", new TextEncoder().encode(`${answer.error}\n`));
+        finish(ws, { code: 1 });
+      }
+    });
+    return undefined;
+  };
+
   const begin = (ws: Ws, text: string) => {
     let parsed;
     try {
@@ -657,9 +681,10 @@ export function startControl(options: ControlOptions) {
     const scope = ws.data.caller.scope;
     if (scope === "run" && open.type !== "run") return refuse(ws, "forbidden", "this token may only run commands", CONTROL_CLOSE.refused);
     if (scope === "context" && open.type !== "context") return refuse(ws, "forbidden", "this token may only set the environment's name", CONTROL_CLOSE.refused);
+    if (scope === "snapshot" && open.type !== "snapshot") return refuse(ws, "forbidden", "this token may only ask for a snapshot", CONTROL_CLOSE.refused);
     // A preview's token: a tcp channel to its own port, nothing else.
     if (scope === "port" && (open.type !== "tcp" || open.port !== ws.data.caller.port)) return refuse(ws, "forbidden", "this token may only reach its preview's port", CONTROL_CLOSE.refused);
-    const session = open.type === "run" ? run(ws, open) : open.type === "shell" ? shell(ws, open) : open.type === "tcp" ? tcp(ws, open) : context(ws, open);
+    const session = open.type === "run" ? run(ws, open) : open.type === "shell" ? shell(ws, open) : open.type === "tcp" ? tcp(ws, open) : open.type === "context" ? context(ws, open) : snapshot(ws);
     if (!session) return;
     ws.data.session = session;
     // A shell that ended while away gives its exit at once and is gone already: it is not live again.

@@ -51,3 +51,21 @@ describe("memory provider and the environment contract", () => {
     expect(results.map((r) => r.name)).toContain("creates with what it can meet, and reports where it placed it");
   });
 });
+
+describe("memory provider disks", () => {
+  it("advertises its pretend disk methods, probes them, and answers unsupported once one is revoked", async () => {
+    const memory = memoryProvider({ readyAfterMs: 0, disk: { methods: ["volume-clone"], snapshots: true } });
+    const client = inProcessClient(memory);
+    const caps = await client.call("capabilities", {});
+    expect([caps.fork, caps.snapshots]).toEqual([{ methods: ["volume-clone"] }, { disk: true }]);
+    const { envId } = await client.call("create", { requestId: "r1", owner: "alice", spec, specHash: "h", runtimes });
+    const probed = await client.call("probe", {});
+    expect(probed.results).toEqual({ "fork.volume-clone": { available: true }, "snapshots.disk": { available: true } });
+    memory.revoke("fork.volume-clone", "revoked");
+    expect((await client.call("probe", {})).results["fork.volume-clone"]).toEqual({ available: false, reason: "revoked" });
+    await expect(client.call("create", { requestId: "r2", owner: "alice", spec, specHash: "h", runtimes, source: { method: "volume-clone", envId } })).rejects.toMatchObject({ code: "unsupported", retryable: false });
+    // A method it never advertised is unsupported too, and a provider without disks has no probe at all.
+    await expect(client.call("create", { requestId: "r3", owner: "alice", spec, specHash: "h", runtimes, source: { method: "volume-snapshot", envId } })).rejects.toMatchObject({ code: "unsupported" });
+    await expect(inProcessClient(memoryProvider()).call("probe", {})).rejects.toMatchObject({ code: "unsupported" });
+  });
+});

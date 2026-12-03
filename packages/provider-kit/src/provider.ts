@@ -6,7 +6,8 @@ import {
   type ParsedRequest,
   type Verb,
   type VerbResponseInput,
-  type ZoneVerb,
+  type OptionalVerb,
+  ZONE_VERBS,
 } from "@hangar/protocol";
 import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, withContext, withSpan } from "@hangar/telemetry";
 
@@ -14,8 +15,8 @@ type MaybePromise<T> = T | Promise<T>;
 
 type Handler<V extends Verb> = (request: ParsedRequest<V>) => MaybePromise<VerbResponseInput<V>>;
 
-/** A provider: one handler per verb. Handlers receive validated requests and throw `HangarError`. Zone verbs are optional. */
-export type ProviderHandlers = { [V in Exclude<Verb, ZoneVerb>]: Handler<V> } & { [V in ZoneVerb]?: Handler<V> };
+/** A provider: one handler per verb. Handlers receive validated requests and throw `HangarError`. Zone, probe and snapshot verbs are optional. */
+export type ProviderHandlers = { [V in Exclude<Verb, OptionalVerb>]: Handler<V> } & { [V in OptionalVerb]?: Handler<V> };
 
 export interface Provider extends ProviderHandlers {
   readonly name: string;
@@ -86,7 +87,11 @@ async function handle(provider: ProviderHandlers, verb: string, raw: Record<stri
       throw new HangarError("invalid_spec", `${verb}: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
     }
     const handler = provider[verb] as ((request: unknown) => MaybePromise<unknown>) | undefined;
-    if (!handler) throw new HangarError("unsupported_field", `this provider has no zones (it does not implement ${verb})`, { path: "zones" });
+    if (!handler) {
+      if ((ZONE_VERBS as readonly string[]).includes(verb)) throw new HangarError("unsupported_field", `this provider has no zones (it does not implement ${verb})`, { path: "zones" });
+      // Snapshot and probe verbs: the provider says it cannot, and the broker falls back to what it can do itself.
+      throw new HangarError("unsupported", `this provider does not implement ${verb}`);
+    }
     const response = await handler(parsed.data);
     return Verbs[verb].response.parse(response);
   } catch (error) {

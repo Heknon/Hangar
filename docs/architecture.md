@@ -739,6 +739,7 @@ it needs, and the broker's provider test checks each one with an access review.
 | PersistentVolumeClaim | `<pod>-disk` | create → delete, unless `persistent: false` (then an emptyDir). `keepDisk` detaches it instead of deleting it. |
 | NetworkPolicy | `hangar-<envId>` | create → delete. Default deny: DNS, the broker, the network profile, and the gateway in. |
 | Service | `hangar-<envId>` | first connect → delete. |
+| VolumeSnapshot | `hangar-disk-<hash of the snapshot id>` | a disk snapshot: `snapshotCreate` → `snapshotDelete`. A fork by `volume-snapshot` from how the environment is now makes one for the fork and deletes it with the fork. |
 
 **Bare pods, not a controller.** Nothing in the cluster recreates an environment's pod: a pod that is
 evicted, finishes or disappears reports `failed` with a retryable problem, and the broker's recovery
@@ -753,6 +754,30 @@ carries the pod's `resourceVersion` so two creates cannot win the same pod; the 
 NetworkPolicy is written first, so the pod is never unselected. Inputs reach a claimed pod through
 `exec`. A miss (no ready pod) falls back to a cold pod, and every create tops the pool up. A paused
 warm environment resumes as an ordinary pod on the same disk.
+
+**Disk copies.** A fork by `volume-clone` makes the new claim with the source claim as its `dataSource`
+(same storage class, at least the source's size); `volume-snapshot` makes a VolumeSnapshot of the source
+(or uses a disk snapshot's) and the new claim from it. A create with a `source` skips the warm pool. Both
+need a CSI driver; snapshots also need the snapshot API (`snapshot.storage.k8s.io`) and a
+VolumeSnapshotClass for that driver, and the Role's optional `volumesnapshots` rule. The probe checks, for
+the namespace and storage class: an access review for each verb, the snapshot API, a CSIDriver for the
+class's provisioner and a VolumeSnapshotClass for it. When the class binds at once, or its identity cannot
+read storage classes, it also makes a 1 Gi test claim, a clone and a VolumeSnapshot of it, waits for them
+(60 s at most) and deletes all three; with `WaitForFirstConsumer` it reports available with an untried note,
+since nothing binds until a pod uses it. Missing `volumesnapshots` rights are a warning in the provider
+test: light snapshots and forks need none. A disk restore (the environment paused, its pod gone) makes a new
+claim from the VolumeSnapshot under a new name (`<disk>-r<hex>`), points the inputs Secret's `hangar.dev/disk`
+at it, and only then deletes the old claim: a claim the cluster refuses leaves the old disk in place. When pointing
+at it fails, the Secret is read again: a patch that applied with its answer lost goes on as a restore, one that
+did not deletes the new claim, and when the read fails too both claims stay. A
+VolumeSnapshot its controller reports an error for is refused (`conflict`, with the controller's message), and
+one not `readyToUse` yet is waited for (5 minutes at most) before any new claim, for a restore and for a fork
+from it alike.
+A disk snapshot of a running environment is crash-consistent: the VolumeSnapshot is taken with the pod
+running, with no `sync` or filesystem freeze first, so it holds what was on the disk, as after a power cut,
+and not what programs still had in memory. Writes a program finished (fsync, a closed file the kernel has
+flushed) are there; a database recovers as it would after a crash. A snapshot of a paused environment (no
+pod) is clean. `hangar snapshot save --disk` says so.
 
 ## The environment contract
 
@@ -850,8 +875,13 @@ saw activity since the last one, so a crash loses little and idle environments c
 the same one it uses for forge tokens; with snapshots on, every environment gets one. The broker keeps
 metadata in its database and archives in `snapshots.store` in broker.yaml: a directory (default
 `<dataDir>/snapshots`) or S3 and S3-compatible stores (MinIO, Ceph RGW), signed with SigV4 and keyed
-`<prefix><owner-hash>/<envId>/<id>.tar.gz`. Each upload trims the environment to its newest `keep`.
-The reaper deletes the snapshots of a deleted environment once its owner no longer keeps it (their
+`<prefix><owner-hash>/<envId>/<id>.tar.gz`. Each snapshot records the kind of store it went to; after
+`snapshots.store` changes to another kind, the ones in the old one are refused by that store's name (read,
+restore, fork from or delete), and retention and each upload's `keep` leave them, until that store is
+configured again. Deleting their environment keeps its named ones there (audited `snapshots.keep:<id>`),
+listed as kept snapshots of the deleted environment, to delete once that store is back.
+Each upload trims the environment to its newest `keep`.
+The reaper deletes the unnamed snapshots of a deleted environment once its owner no longer keeps it (their
 `deletedDays`, below), and those older than `retention` of environments with no row left. Deleting an
 environment leaves its credential able to do one thing, upload the snapshot taken as it shuts down; it
 reads no forge tokens.
@@ -866,6 +896,87 @@ the clone and before hooks, the materializer and runtimes: state paths still dec
 then the branch is set to the snapshot's commit and the working tree restored, changes left
 uncommitted. If the snapshot's base commit is gone from the remote (a force-push), the git bundle is
 kept at `~/.local/state/hangar/unrestored-wip.bundle` instead.
+
+## Named snapshots, restore and fork
+
+Two kinds of snapshot (`kind`, absent meaning light). **Light** is the archive above, taken on demand: the
+broker opens the control runtime with a token scoped to `control: "snapshot"`, the control runtime drops a
+request file in `<run>/control/snapshots`, and init (the only process that can stop nothing yet read every
+state path) takes the archive, uploads it with the environment's credential and answers with its id
+(`.request`, `.taking`, `.done`). It works on every provider. **Disk** is the whole data disk, kept by the
+provider (`snapshotCreate`, `snapshotStatus`, `snapshotDelete`, `snapshotRestore`); the broker keeps only its
+row, with the provider's `handle` and no archive, and `pending` while the provider is still taking it. The
+reaper asks `snapshotStatus` about pending ones each pass: ready (with its size) clears `pending`, failed
+records the provider's reason in `failed`, and one still pending an hour after it was saved, without an answer,
+is failed. Failed is not final for a day: failed ones are asked about again for 24 hours after they were saved,
+each at most hourly and at most 20 a pass, after the pending ones (so failed ones never keep a pending one
+from being asked), and one the provider then calls ready is cleared. A provider without `snapshotStatus` cannot say: its pending
+snapshot is unknown, not failed, and taken as finished after the hour (its restore tells). A failed snapshot
+is not restored or forked from; the CLI and console say why and point at delete.
+
+**Named.** `POST /v1/environments/{id}/snapshots` `{name, kind}` saves one; names follow the environment-name
+rules and are unique per environment. Named snapshots are never pruned, are not counted in `keep`, and
+count against `policy.snapshots.named` (`max`, default 20 per owner, whoever saved them, checked before one is taken, and `maxBytes`,
+default 5 GB, for the archives in the broker's store: disk snapshots are the provider's and count toward `max`
+only). Deleting an environment deletes its named snapshots unless `?keepSnapshots=1` (`hangar delete --keep-snapshots`);
+automatic ones stay for resume either way. Kept named snapshots stay until their owner deletes them (by id,
+`DELETE /v1/snapshots/{id}`, or `hangar snapshot delete <env> <name>`), still counting toward the quota:
+retention never takes them, nor the deleted environment's row they belong to. They are listed under the
+deleted environment's id, under its name while no live environment has that name (those of every deleted
+environment of that name, each with its envId), and in
+`GET /v1/environments:resumable`. There is no account deletion yet; when there is, it deletes these too. Names are personal data, like environment names: the broker
+registers them (and the `snapshot` field of restore and fork) before anything can log them.
+
+**Restore.** `POST /v1/environments/{id}:restore` `{snapshot}` (a name or an id). A light restore deletes the
+environment on its provider and creates it again under the same envId with `restoreFrom`: a fresh disk, the
+workspace, uncommitted work and state paths as they were. A disk restore pauses, calls `snapshotRestore`,
+and resumes. If `snapshotRestore` fails, the disk is as it was and the environment starts again on it (one
+paused before the restore stays paused); if
+that start fails too, or the start after a restore does, it is recorded paused as it is, and the error says
+so and to `hangar resume` it. An archived environment has no disk to restore onto, so the answer points at fork.
+
+**Fork.** `POST /v1/environments/{id}:fork` `{name, snapshot?, dryRun?, personal?}` makes a new environment with its own
+envId, disk, credentials and secrets; zones are not copied. The broker picks the best method the provider
+advertises in `capabilities.fork.methods` (`volume-clone`, then `volume-snapshot`) whose stored probe result
+for the environment's scope says available, else `light`: a snapshot taken now (or the newest, when the
+source is not running), or the named `snapshot`, copied to the new environment as its own unnamed snapshot,
+reason `fork` (so nothing the source prunes or deletes takes it away; once the fork's restore step has been
+served it, it goes when the fork uploads a snapshot of its own, the one taken as it is deleted included, and
+otherwise with the fork's retention; a snapshot of the user's own that an environment restored is never
+removed this way) and
+named as its `restoreFrom` before its credential works. Both are recorded only once the provider's create
+has said the envId, so the create's `hangar.restore` tells the environment a snapshot is coming: its restore
+step asks again on 401, 204 or 404 for up to 2 minutes (a create with `restoreFrom`, and the resume of a deleted environment, likewise).
+A snapshot it is to restore that is gone (its row deleted, or its archive missing from the store) answers 410
+with why: the restore step stops at once and reports the broker's words. A snapshot an environment that is
+still starting has not been served yet cannot be deleted (409, naming that environment). A disk method is `create` with
+`source: {method, envId | handle}`. The answer says `method`, `fidelity` (`disk` or `workspace`), the
+methods it `skipped` and why (in the provider's words, with credentials redacted), and `notes`; `dryRun`
+returns only that, which is what the CLI and console show before a fork that is not a whole-disk copy.
+`hangar_forks_total` (method, result) and `hangar_fork_duration_seconds` count them. A fork needs the
+`envs:create` scope, not `snapshots:write`, though a light fork of a running source takes a fresh light
+snapshot of it (an unnamed one of the source's, under its retention): the snapshot is how it copies, not one the
+caller keeps. The caller's role on the source (`snapshots`) and their token's scope are checked when the fork
+starts, not during it: a fork under way when a share or a token is revoked finishes, and the new environment
+is whoever's it was to be (the next section).
+
+**Probe.** A provider that copies disks answers the optional `probe` verb: for a scope (its own keys, such as
+`namespace` and `storageClass`), each capability it advertises (`fork.volume-clone`, `fork.volume-snapshot`,
+`snapshots.disk`), checked for real and never on user data, with a reason when it is unavailable (cut at
+500 characters). The broker stores results per provider and scope (`probe_results`, reasons redacted) and
+probes on a provider's save or change (forgetting the old results first), on a scope's first use,
+on `POST /v1/providers/{name}:check`, daily from the reaper (or sooner when a result is stale), and in the
+background after drift. `:check` is its owner's for a user's own provider and an admin's for a shared one
+(whose probe makes test objects on the operator's cluster). At most one probe runs per provider and scope
+at a time; whoever asks meanwhile shares its result. Clients word capabilities only through
+`capabilityLabel` in the protocol.
+
+**The `unsupported` safety net.** Every verb that is optional (`probe` and the four snapshot verbs) answers
+`unsupported` (HTTP 501, not retryable) when the provider has no handler for it, and a provider answers it
+too when a capability it advertised turns out not to work at the call (RBAC revoked after the probe, a
+class removed). A fork that meets `unsupported` marks that method unavailable for the scope, counts
+`hangar_capability_drift_total`, re-probes in the background and tries the next method, ending at light, so
+a stale probe costs one failed call at most and never a failed fork.
 
 ## Zones
 
@@ -1048,7 +1159,9 @@ checks that this last resort is never reached.
 **API tokens** are `hgr_` (random 32 bytes, stored as SHA-256) with a required expiry (at most
 `tokens.maxExpiry` in policy), scopes and optional limits. Scopes: `envs:read`, `envs:create`, `envs:run`,
 `envs:pause`, `envs:delete`, `snapshots:write`, `zones:request`, `webhooks:manage`, and `admin` (everything
-its user may do). `apps/broker/src/broker/scopes.ts` maps every route template and method to the scope it
+its user may do). An `envs:create` token can fork an environment it holds the `snapshots` role on, and create one
+with `restoreFrom` such an environment's snapshot; a fork's own light snapshot of its source needs no
+`snapshots:write` (the fork paragraph above). `apps/broker/src/broker/scopes.ts` maps every route template and method to the scope it
 needs; a route missing there needs `admin`, so a new route is closed to narrow tokens until someone
 decides. The router answers only the routes `API_ROUTES` (http.ts) lists, as method and template, with not
 found before it authenticates; `authz.test.ts` has a row for each (every environment route for every role,
@@ -1081,7 +1194,23 @@ section 17). A viewer runs nothing in the environment, so its views (get, list, 
 spec's names without values that may be secrets (`viewer-spec.ts`): env maps (containerEnv, remoteEnv,
 Hangar's env, MCP servers' env and headers, build args) keep their keys with each value hidden, commands,
 runArgs, feature options and MCP URLs' queries are hidden, and fields Hangar does not know are left out. Snapshots (`DELETE /v1/snapshots/{id}`, `restoreFrom`) go by the caller's role on the
-snapshot's environment too, deleted or not (`admin` and up). A deleted environment has no shares: only
+snapshot's environment too, deleted or not (`admin` and up). So do saving a named snapshot (`POST
+/v1/environments/{id}/snapshots`, scope `snapshots:write`), restoring one (`:restore`, `snapshots:write`) and
+forking (`:fork`, `envs:create`): `admin` and up, never a viewer or a user; listing them is anyone who sees it.
+A named snapshot a sharee saves is the environment owner's (a person's or an org's) and counts toward the
+owner's named quota, as it goes with the environment. A fork is made within the forker's token's limits.
+
+**An org's data stays in the org.** A fork of a person's environment is the forker's own, and so is the copy
+of the snapshot a light fork starts from. A fork of an org's environment is that org's (`org:<slug>`, its
+names and quota), as is its copy, whoever in the org made it; so is an environment created with `restoreFrom`
+one of an org environment's snapshots. A member who leaves the org loses it with the rest of the org's
+environments. Making such a copy the caller's own (`personal: true` on the fork or the create; `hangar fork
+--personal`; the console's "Make it mine") or another org's (`org` on the create) takes the data out of the
+org and needs that org's admin role or its owner's (or an operator admin); anyone else gets 403 saying so and
+how to keep it in the org. Someone outside the org it is shared with cannot fork it or restore its snapshots
+into a new environment at all, since the copy would be the org's. The fork's plan (and its dry run) says
+`org` when it lands in one, which the CLI prints and the console shows ("Belongs to") before it starts. `POST /v1/providers/{name}:check`
+is the provider's owner's (an operator admin's for a shared one) and needs the `admin` scope. A deleted environment has no shares: only
 those with the owner role on it (its owner; for an org's, the org's owners and admins and the member who
 made it) see it, and resume or recreate it, as its owner's again.
 
@@ -1306,10 +1435,11 @@ group help and usage within 80 columns.
 - **Where commands live.** `commands/index.ts` lists what every build has; `commands/full.ts` adds what only
   the full build has (`server`, `gateway`, `provider`, `airgap`). A new command is a file under `commands/`
   and one line in a list. Commands designed but without a backend are `planned(path, section, phase, what)`
-  lines in `commands/planned.ts`: typing one prints `hangar snapshot save is not available yet (phase 3:
-  named snapshots)` and exits 1; help leaves them out and typo suggestions never point at them, so nobody
+  lines in `commands/planned.ts`: typing one prints `hangar move is not available yet (phase 4b: moving
+  an environment to another provider)` and exits 1; help leaves them out and typo suggestions never point at them, so nobody
   is sent to a command that only fails. A group's help lists its planned verbs on one line. The phase that
-  builds a backend replaces its line with the command (2b: `shell`, `run`, `ssh`, `logs`, `port`).
+  builds a backend replaces its line with the command (2b: `shell`, `run`, `ssh`, `logs`, `port`; 3:
+  `snapshot save|restore|delete`, `fork`).
 - **Commands that only work inside an environment** (`zone`, `package`) are listed only there (the
   contract's `HANGAR_ENV_ID` is set) and still run anywhere; `environment boot` (the entrypoint) and
   `environment echo` (the test runtime) are hidden. Inside, `<env>` defaults to the environment itself.
@@ -1507,8 +1637,9 @@ a scrape never waits on the database; every replica reports the same totals, so 
 environment's row, until first seen ready, by whichever replica sees it; a wait not seen within an hour
 records nothing, and the reaper clears it),
 `hangar_recovery_attempts_total` (problem, result), `hangar_reaper_actions_total`, `hangar_snapshot_size_bytes`,
-`hangar_snapshot_store_duration_seconds`, `hangar_zone_approval_wait_seconds` and
-`hangar_audit_dropped_total`. Recovery and reaper counters count each replica's own actions; until background
+`hangar_snapshot_store_duration_seconds`, `hangar_zone_approval_wait_seconds`, `hangar_forks_total` (method,
+result), `hangar_fork_duration_seconds` (method), `hangar_capability_drift_total` (provider, with user-defined
+ones as `user`, and kind: the capability) and `hangar_audit_dropped_total`. Recovery and reaper counters count each replica's own actions; until background
 work takes advisory locks (phase 4), replicas acting on the same environment both count. The gateway:
 `hangar_gateway_request_duration_seconds` (kind, outcome), `hangar_gateway_websockets` and
 `hangar_gateway_proxied_bytes_total` (direction). Environments: `hangar_bootstrap_step_duration_seconds` (step,

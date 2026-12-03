@@ -469,6 +469,36 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 33: whether an invite was made for an account that already existed (a reset of it, by an admin's choice), so
   // one made for a new account never hands over one that an identity has come to hold since.
   [`alter table invites add column reset boolean not null default false`],
+  // 34 (phase 3): named snapshots, kept until deleted and never pruned; disk snapshots the provider holds
+  // (`handle`, no archive), `pending` while the provider takes one and `failed` (why) if it could not; the store
+  // each snapshot is in; and what each provider's probe found per scope.
+  [
+    `alter table snapshots add column name text, add column kind text not null default 'light' check (kind in ('light', 'disk')),
+      add column store text, add column handle text, add column pending boolean not null default false, add column failed text`,
+    `create index snapshots_pending on snapshots (created_at) where pending`,
+    `create unique index snapshots_env_name on snapshots (env_id, name) where name is not null`,
+    `create index snapshots_owner_named on snapshots (owner) where name is not null`,
+    `create table probe_results (
+      provider_scope text not null check (provider_scope in ('shared', 'user')),
+      provider_owner text not null,
+      provider text not null,
+      request_scope text not null,
+      scope jsonb not null,
+      checked_at timestamptz not null,
+      results jsonb not null,
+      stale boolean not null default false,
+      primary key (provider_scope, provider_owner, provider, request_scope)
+    )`,
+  ],
+  // 35 (phase 3): the snapshot an environment's restore step was served: a light fork's starting copy goes only once
+  // the fork has restored it.
+  [`alter table environments add column restored_from text`],
+  // 36 (phase 3): when a failed disk snapshot was last asked about again, so failed ones are asked at most hourly,
+  // in their own batch, never in the way of the ones still being taken.
+  [
+    `alter table snapshots add column checked_at timestamptz`,
+    `create index snapshots_failed_recheck on snapshots (created_at) where failed is not null and handle is not null`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

@@ -89,6 +89,14 @@ export function identityMetadata(id: EnvIdentity) {
   };
 }
 
+/** Bytes in a Kubernetes quantity (`1Gi`, `500M`, `1000000000`). */
+export function quantityBytes(value: string): number {
+  const match = /^(\d+(?:\.\d+)?)([KMGTPE]i?|k)?$/.exec(value.trim());
+  if (!match) return 0;
+  const units: Record<string, number> = { k: 1e3, K: 1e3, M: 1e6, G: 1e9, T: 1e12, P: 1e15, E: 1e18, Ki: 2 ** 10, Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40, Pi: 2 ** 50, Ei: 2 ** 60 };
+  return Number(match[1]) * (match[2] ? units[match[2]]! : 1);
+}
+
 const quantity = (size: string) => `${Math.ceil(parseSize(size) / 1e6)}M`;
 
 /** Fields the pod is built from; anything else in the spec is handled by bootstrap. */
@@ -286,10 +294,22 @@ export function pod(name: string, labels: Record<string, string>, spec: Resolved
   return { apiVersion: "v1", kind: "Pod", metadata: { name, namespace: config.namespace, labels }, spec: podSpec(spec, config, options) };
 }
 
-export function diskClaim(name: string, spec: ResolvedSpec, config: KubernetesConfig, labels: Record<string, string>): KubeObject {
+/**
+ * An environment's disk. `from`: a copy of another disk (a clone or a VolumeSnapshot), in the source's storage
+ * class and never smaller than it.
+ */
+export function diskClaim(
+  name: string,
+  spec: ResolvedSpec,
+  config: KubernetesConfig,
+  labels: Record<string, string>,
+  from?: { dataSource: { apiGroup?: string; kind: string; name: string }; storageClassName?: string | undefined; minStorage?: string | undefined },
+): KubeObject {
   const volume = spec.customizations.hangar.volume;
-  const storage = volume?.size ?? spec.hostRequirements?.storage ?? config.defaultStorage;
-  const storageClass = volume?.class ?? config.storageClass;
+  const wanted = volume?.size ?? spec.hostRequirements?.storage ?? config.defaultStorage;
+  const storageClass = from?.storageClassName ?? volume?.class ?? config.storageClass;
+  const size = quantity(wanted);
+  const floor = from?.minStorage;
   return {
     apiVersion: "v1",
     kind: "PersistentVolumeClaim",
@@ -297,7 +317,8 @@ export function diskClaim(name: string, spec: ResolvedSpec, config: KubernetesCo
     spec: {
       accessModes: [volume?.access === "shared" ? "ReadWriteMany" : "ReadWriteOnce"],
       ...(storageClass ? { storageClassName: storageClass } : {}),
-      resources: { requests: { storage: quantity(storage) } },
+      resources: { requests: { storage: floor && quantityBytes(floor) > quantityBytes(size) ? floor : size } },
+      ...(from ? { dataSource: from.dataSource } : {}),
     },
   };
 }

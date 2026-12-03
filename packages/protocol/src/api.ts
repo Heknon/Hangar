@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ForkPlan, SnapshotKind } from "./fork.ts";
 import { Note, PauseDescriptor, PauseLevel } from "./pause.ts";
 import { Placement, UnmetField } from "./placement.ts";
 import { Endpoint, Labels, RuntimeRequest, State, Status } from "./provider.ts";
@@ -102,6 +103,11 @@ export const CreateEnvironmentRequest = z.object({
   restoreFrom: z.string().optional(),
   /** Create it owned by this org (its slug), which the caller is a member of; others then address it as `slug/name`. */
   org: z.string().optional(),
+  /**
+   * With `restoreFrom` a snapshot of an org's environment: make it the caller's own rather than the org's. An
+   * org's data stays in the org by default; taking it out needs that org's admin role (or its owner's).
+   */
+  personal: z.boolean().optional(),
 });
 export type CreateEnvironmentRequest = z.input<typeof CreateEnvironmentRequest>;
 
@@ -172,11 +178,32 @@ export const Snapshot = z.object({
   envId: z.string(),
   owner: z.string(),
   createdAt: z.string(),
+  /** Bytes: the compressed archive of a light snapshot; what the provider reports for a disk one (0 when it does not say). */
   size: z.number().int(),
-  /** `stop` (taken while stopping), `periodic`, or `manual`. */
+  /** `pause` (taken as it paused), `periodic`, `manual` (a named one), or `fork` (the copy a light fork starts from). */
   reason: z.string(),
+  /** A named snapshot's name: kept until deleted, never pruned. Automatic ones have none. */
+  name: z.string().optional(),
+  /** Absent: light. */
+  kind: SnapshotKind.optional(),
+  /** Where it is kept: the snapshot store (`filesystem`, `s3`), or `provider` for a disk snapshot. */
+  store: z.string().optional(),
+  /**
+   * A disk snapshot the provider is still taking; a restore or a fork from it waits for it. The reaper asks
+   * the provider (`snapshotStatus`) until it is ready or failed, and fails it after an hour.
+   */
+  pending: z.boolean().optional(),
+  /** A disk snapshot the provider could not finish, and why: it is not restored or forked from; delete it. */
+  failed: z.string().optional(),
 });
 export type Snapshot = z.infer<typeof Snapshot>;
+
+/** POST /v1/environments/{id}:fork's answer: the plan, and (unless `dryRun`) the new environment. */
+export const ForkResponse = ForkPlan.extend({
+  envId: z.string().optional(),
+  environment: z.lazy(() => Environment).optional(),
+});
+export type ForkResponse = z.infer<typeof ForkResponse>;
 
 /** GET /v1/environments:resumable: deleted environments a snapshot can bring back. */
 export const Resumable = z.object({
