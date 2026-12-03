@@ -996,7 +996,9 @@ decides. Connect and `:run` need `envs:run`, so a token without it gets no gatew
 runtime or control channel. Limits (`template`, `provider`,
 `name` such as `ci-*`) bind creates to them and every other call to environments that match. A `template`
 limit is the template's image and commands too: such a token's create may not carry a `spec`, nor a repo
-unless `useRepoConfig` is false (its devcontainer.json would choose them instead). A session,
+unless `useRepoConfig` is false (its devcontainer.json would choose them instead). Limits reach deleted
+environments as well: `:resumable`, `restoreFrom` and `DELETE /v1/snapshots/{id}` see a snapshot only when
+its environment (live or deleted) is within them. A session,
 static token or OIDC bearer can do whatever its user can. The audit entry for each call records the token
 id that acted.
 

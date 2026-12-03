@@ -696,7 +696,7 @@ export class Broker {
       if (request.restoreFrom !== undefined) {
         if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
         const snapshot = await this.snapshots.get(request.restoreFrom);
-        if (!snapshot || !(user.admin || snapshot.owner === user.id)) throw new HangarError("not_found", `snapshot ${request.restoreFrom} not found`, { path: "restoreFrom" });
+        if (!snapshot || !(user.admin || snapshot.owner === user.id) || !(await this.#snapshotWithinLimits(user, snapshot))) throw new HangarError("not_found", `snapshot ${request.restoreFrom} not found`, { path: "restoreFrom" });
         restoreFrom = snapshot.id;
       }
 
@@ -1145,7 +1145,8 @@ export class Broker {
 
   /** GET /v1/environments:resumable: the caller's deleted environments that have snapshots. */
   async resumable(user: Principal): Promise<Resumable[]> {
-    const rows = await this.store.resumableEnvsOf(user.id);
+    // Outside a token's limits reads as not there, deleted or not.
+    const rows = (await this.store.resumableEnvsOf(user.id)).filter((row) => withinLimits(user.limits, row));
     const live = await this.store.liveEnvsOf(user.id);
     return Promise.all(
       rows.map(async (row) => {
@@ -2011,9 +2012,19 @@ export class Broker {
     return { kind: "user", subject };
   }
 
+  /**
+   * Whether a snapshot's environment, live or deleted, is within a token's limits. One whose environment row is
+   * gone is outside any limits: there is nothing left to say it was within them.
+   */
+  async #snapshotWithinLimits(user: Principal, snapshot: { envId: string }): Promise<boolean> {
+    if (!user.limits) return true;
+    const env = await this.store.getEnv(snapshot.envId);
+    return !!env && withinLimits(user.limits, env);
+  }
+
   async deleteSnapshot(user: Principal, id: string): Promise<void> {
     const snapshot = await this.snapshots.get(id);
-    if (!snapshot || !(user.admin || snapshot.owner === user.id)) throw new HangarError("not_found", `snapshot ${id} not found`);
+    if (!snapshot || !(user.admin || snapshot.owner === user.id) || !(await this.#snapshotWithinLimits(user, snapshot))) throw new HangarError("not_found", `snapshot ${id} not found`);
     await this.#audited(user.id, `snapshots.delete:${id}`, () => this.snapshots.remove(snapshot));
   }
 
