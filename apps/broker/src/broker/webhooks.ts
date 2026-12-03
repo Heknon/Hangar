@@ -355,7 +355,7 @@ export class Webhooks {
     const limit = this.#o.disableAfterFailedEvents;
     if (!failed || limit === 0 || inARow < limit) return;
     if (await this.#o.store.pauseWebhook(hook.id, "failing", new Date(this.#o.now()).toISOString())) {
-      this.#o.logger.warn("A webhook was paused: its deliveries kept failing", { failed_in_a_row: inARow });
+      this.#o.logger.warn("A webhook was paused: its deliveries kept failing", { count: inARow });
     }
   }
 
