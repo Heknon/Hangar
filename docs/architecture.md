@@ -913,25 +913,43 @@ kept at `~/.local/state/hangar/unrestored-wip.bundle` instead.
 ### Snapshot stores and storage usage
 
 A light snapshot's store is chosen per environment ([`stores.ts`](../apps/broker/src/broker/stores.ts)):
-the environment's provider's bucket when it has one; else its owner's bucket, a person's or their org's
-(`POST /v1/stores`, one per owner, S3-compatible only); else, in cloud mode, the hosted store; else the
-broker's own `snapshots.store`. Each snapshot row records a reference to the store it went to (`bucket:<id>`,
-`hosted`, or the broker store's kind for rows written before routing), and is read, restored and deleted
-there, so changing any of these never strands an archive; a bucket that still holds snapshots cannot be
-removed. Adding a bucket tests it first (a put, get and delete of a probe object) and saves nothing on a
-failure. Every endpoint a person chose is dialled through `checkedFetch` in
-[`outbound.ts`](../apps/broker/src/outbound.ts): public addresses only, unless `snapshots.stores.allowPrivate`
-names them, with the checked address pinned for the dial. Bucket names, endpoints, prefixes and keys are
-registered as personal or secret before any span or log can see them, and an upload's error is scrubbed of
+the environment's provider's bucket when it has one and the provider's owner is the environment's owner; else
+its owner's bucket, a person's or their org's (`POST /v1/stores`, one per owner, S3-compatible only); else, in
+cloud mode, the hosted store; else the broker's own `snapshots.store`. Each snapshot row records a reference to
+the store it went to: `bucket:<id>`, where the id is a `snapshot_stores` row's and is never reused (a
+provider's bucket gets a row of its own for each set of settings it is used with); `hosted`; or the broker
+store's kind for rows written before routing. A snapshot is read, restored and deleted there, so changing a
+provider's bucket or an owner's default does not move its existing archives. A bucket that still holds
+snapshots cannot be removed (its row is locked while that is checked, and an upload re-checks it in the
+transaction that records the snapshot), nor can a provider whose bucket does. Adding a bucket tests it first (a
+put, get and delete of a probe object) and saves nothing on a failure; `PATCH /v1/stores/{name}` (`hangar
+bucket update`, the Storage page's Edit) changes its keys or settings the same way, tested before anything is
+saved, and refuses to change the bucket or folder while it holds snapshots.
+
+What a store holds can still become unreachable: keys revoked, the bucket deleted outside Hangar. Then a
+snapshot delete that the store refuses keeps the row, marked `unreachable` with the reason, and says so
+(`hangar snapshot list` and the console show it); retention pruning, the reaper and an environment delete carry
+on past it, each snapshot on its own, logging only ids and an error code. Fixing the bucket's keys and deleting
+again removes it properly; `DELETE /v1/snapshots/{id}?forget=true` (`hangar snapshot delete --forget`, the
+console's Forget, each confirmed first) drops the row without reaching the store, saying its archive may
+remain there. Every endpoint a person chose is dialled through `checkedFetch` in
+[`outbound.ts`](../apps/broker/src/broker/outbound.ts): public addresses only, unless
+`snapshots.stores.allowPrivate` names them, with the checked address pinned for the dial; an answer is
+streamed and capped (64 KiB by default, an archive's GET at the policy's `snapshots.maxSize`), and one whose
+`content-length` is over the cap is refused before its body is read. Bucket names, endpoints, prefixes and keys
+are registered as personal or secret before any span or log can see them, and an upload's error is scrubbed of
 the owner's and environment's names.
 
 The hosted store has a quota per owner: `snapshots.hosted.quota` (`personal`, `perSeat` times an org's
 members), or `BrokerOptions.hostedLimit` (the entitlements module's `limit(subject, "hosted_storage_bytes")`).
 From 80% the owner sees a warning; at 100% nothing saved is deleted, automatic snapshots keep only the newest
 per environment, and named saves and the `archive` pause level are refused with `quota_exceeded`, which says
-how much to free. `GET /v1/storage` lists each environment the caller owns or administers (any state, deleted
-ones with snapshots kept) with its snapshot count, compressed size, store and last snapshot, sortable, plus
-the hosted quotas; the console's Storage page and `hangar storage` show it.
+how much to free. A hosted save checks the quota against what is used plus the archive's size before it
+copies, checks again after, and runs one at a time per owner. `GET /v1/storage` lists each environment the
+caller owns or administers (any state, deleted ones with snapshots kept) with its snapshot count, compressed
+size, store, unreachable count and last snapshot, sortable, plus the hosted quotas, a page at a time (`limit`,
+and `nextCursor` to pass back as `cursor`), within the token's limits; the console's Storage page and `hangar
+storage` read every page.
 
 ## Named snapshots, restore and fork
 

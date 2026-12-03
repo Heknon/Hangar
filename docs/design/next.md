@@ -694,11 +694,14 @@ Azure Blob adapters are deferred with their clouds:
 - **Google Cloud Storage:** native, with service-account or federated credentials.
 - **Azure Blob Storage:** native, with service-principal credentials.
 
-The store is chosen per environment: the provider's bucket if it has one, otherwise the owner's
-bucket, otherwise the hosted store in cloud mode (billing.md), otherwise the broker's
-`snapshots.store`. The chosen store is recorded on each snapshot row, so a later config change never
-strands an archive. Credentials for provider buckets come from the provider's own credentials,
-never from the broker's keys.
+The store is chosen per environment: the provider's bucket if it has one and the provider's owner
+owns the environment, otherwise the owner's bucket, otherwise the hosted store in cloud mode
+(billing.md), otherwise the broker's `snapshots.store`. The chosen store is recorded on each snapshot
+row, so a later config change does not move existing archives. A store can still stop answering
+(keys revoked, a bucket deleted outside Hangar): its snapshots are then kept and marked unreachable
+until the keys are fixed, or until someone forgets them, confirming that the archive may remain.
+Credentials for provider buckets come from the provider's own credentials, never from the broker's
+keys.
 
 ## 10. Cost
 
