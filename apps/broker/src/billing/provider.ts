@@ -35,6 +35,11 @@ export interface SubscriptionState {
   /** The provider's word for the status, when Hangar does not know it. */
   providerStatus?: string | undefined;
   interval: BillingInterval;
+  /**
+   * At least one of its items is at a configured Team price (monthly or yearly). A buyer can change a checkout's
+   * items before paying (Paddle.js), so one without is never bound to an org.
+   */
+  teamPrice: boolean;
   seats: number;
   currentPeriodEnd: Date | undefined;
   /** Canceled at the end of the current period, still running until then. */
@@ -53,10 +58,17 @@ export interface PaymentProvider {
   readonly kind: "paddle";
   /** A hosted checkout page for `seats` seats of `plan`, billed every `interval`, and its transaction's id. */
   checkout(org: OrgRef, plan: "team", seats: number, interval: BillingInterval): Promise<{ url: string; transactionRef: string }>;
-  /** Cancels a checkout nobody has paid, so it can no longer be; false when it already was paid. */
+  /** Cancels a checkout nobody has paid, so it can no longer be; false when it already was paid (or is being). */
   closeCheckout(transactionRef: string): Promise<boolean>;
   /** Cancels a subscription at once, with no further charge (one for an org that no longer exists). */
   cancelNow(subscriptionRef: string): Promise<void>;
+  /**
+   * Refunds in full every payment a subscription took (one bought for an org that no longer exists): how many, and
+   * the provider's reason code when it refused one, for support to follow up.
+   */
+  refundAll(subscriptionRef: string): Promise<{ refunded: number; refused?: string }>;
+  /** One subscription as the provider has it now (an operator binding one to an org). */
+  subscription(subscriptionRef: string): Promise<SubscriptionState>;
   /** The transactions of a subscription: the reconcile finds the checkout that made one it has not seen. */
   transactionsOf(subscriptionRef: string): Promise<string[]>;
   /** The provider's customer portal: payment method, invoices, cancellation. */

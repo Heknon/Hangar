@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
-import type { BillingInvoice, BillingRedirect, Environment } from "@hangar/protocol";
+import type { BillingConflict, BillingInvoice, BillingRedirect, Environment } from "@hangar/protocol";
 import { capturingLogger } from "@hangar/telemetry/testing";
 import { api, tempDir, testConfig, testDb } from "../testkit.ts";
 import { loadBilling } from "./index.ts";
-import { acme, type Billed, cleanup, DAY, type Items, KEY, PRICES, setup } from "./testing.ts";
+import { acme, type Billed, cleanup, DAY, type Items, KEY, OTHER_PRICE, PRICES, setup } from "./testing.ts";
 
 /**
  * What the first review of phase 8 proved, kept as regression tests: which org a subscription is for (only a
@@ -250,6 +250,8 @@ describe("the payment link page (S3)", () => {
     expect(csp).toContain("https://cdn.paddle.com");
     expect(csp).toContain("frame-src https://sandbox-buy.paddle.com");
     expect(csp).toContain("frame-ancestors 'none'");
+    // Paddle.js loads its own stylesheet from Paddle's CDN (round 2, nit).
+    expect(csp).toContain("style-src 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com;");
     const html = await page.text();
     expect(html).toContain('<script src="https://cdn.paddle.com/paddle/v2/paddle.js"></script>');
     expect(html).toContain('Paddle.Environment.set("sandbox")');
@@ -327,6 +329,218 @@ describe("the owners' notice (E2, E3)", () => {
     expect(await zones(await bill(db, Date.parse("2027-06-01T00:00:01Z"), { ...PADDLE, noticeDays: 30 }))).toBe(false);
     // Later is always allowed.
     expect(await zones(await bill(db, Date.parse("2027-06-01T00:00:01Z"), { ...PADDLE, requireSubscriptionFrom: "2027-07-01" }))).toBe(true);
+  });
+});
+
+describe("stale checkouts (round 2, item 2)", () => {
+  const open = async (t: Billed, as: Billed["carol"], interval: "month" | "year" = "month") => {
+    const made = await as<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval });
+    expect(made.status).toBe(200);
+    return made.body.url;
+  };
+  const adminBob = async (t: Billed) => expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "bob", role: "admin" })).status).toBe(200);
+
+  it("billing-sync cancels at Paddle a checkout older than a day, so an old link cannot buy later", async () => {
+    const t = await setup();
+    await acme(t);
+    const url = await open(t, t.carol);
+    t.advance(23 * 3_600_000);
+    await t.sync();
+    expect(t.fake.transactionOf(url).status).toBe("ready");
+    t.advance(2 * 3_600_000);
+    expect(await t.sync()).toMatchObject({ ran: true, counts: { checkoutsClosed: 1 } });
+    expect(t.fake.transactionOf(url).status).toBe("canceled");
+    await expect(t.fake.completeCheckout(url)).rejects.toThrow(/canceled/);
+    expect(await t.query("select closed_at from billing_checkouts where closed_at is null")).toEqual([]);
+  });
+
+  it("an admin's open checkout is canceled when they leave the org, or are made a member", async () => {
+    const t = await setup();
+    await acme(t);
+    await adminBob(t);
+    const first = await open(t, t.bob);
+    expect((await t.carol("DELETE", "/v1/orgs/acme/members/bob")).status).toBe(200);
+    expect(t.fake.transactionOf(first).status).toBe("canceled");
+    // Back as an admin, then demoted.
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "bob", role: "admin" })).status).toBe(200);
+    const second = await open(t, t.bob);
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "bob", role: "member" })).status).toBe(200);
+    expect(t.fake.transactionOf(second).status).toBe("canceled");
+    // Carol's own is untouched by bob's changes.
+    const carols = await open(t, t.carol);
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "bob", role: "admin" })).status).toBe(200);
+    expect((await t.carol("DELETE", "/v1/orgs/acme/members/bob")).status).toBe(200);
+    expect(t.fake.transactionOf(carols).status).toBe("ready");
+  });
+
+  it("one admin's open link is never handed to another: theirs is canceled and a new one opened", async () => {
+    const t = await setup();
+    await acme(t);
+    await adminBob(t);
+    const bobs = await open(t, t.bob);
+    const carols = await open(t, t.carol);
+    expect(carols).not.toBe(bobs);
+    expect(t.fake.transactionOf(bobs).status).toBe("canceled");
+    // Her own is hers again.
+    expect(await open(t, t.carol)).toBe(carols);
+  });
+
+  it("no database lock is held while Paddle answers a checkout", async () => {
+    const t = await setup();
+    await acme(t);
+    let release!: () => void;
+    t.fake.holds.push({ match: /^POST \/transactions$/, until: new Promise<void>((resolve) => (release = resolve)) });
+    const pending = t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" });
+    while (!t.fake.requests.some((r) => r.method === "POST" && r.path === "/transactions")) await new Promise((resolve) => setTimeout(resolve, 10));
+    // The org's row can be locked (a member change, a delete) while Paddle has the checkout.
+    const locked = t.broker.store.db.transaction(async (tx) => (await tx.query("select id from orgs where slug = 'acme' for update")).rows.length);
+    const answer = await Promise.race([locked, new Promise((resolve) => setTimeout(() => resolve("blocked"), 3000))]);
+    release();
+    expect(answer).toBe(1);
+    expect((await pending).status).toBe(200);
+  });
+});
+
+describe("subscriptions made outside Hangar's checkout: the operator's path (round 2, item 3)", () => {
+  /** What support makes in Paddle's dashboard: a transaction for Hangar's price, paid. */
+  const dashboard = async (t: Billed, customData: Record<string, unknown> | undefined) => {
+    const res = await fetch(`${t.fake.url}/transactions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${KEY}`, "paddle-version": "1", "content-type": "application/json" },
+      body: JSON.stringify({ items: [{ price_id: PRICES.year, quantity: 3 }], ...(customData ? { custom_data: customData } : {}) }),
+    });
+    return t.fake.completeCheckout(((await res.json()) as { data: { checkout: { url: string } } }).data.checkout.url);
+  };
+
+  it("an operator admin lists the conflict, binds the subscription to the org once Hangar has checked it at Paddle, and it is resolved", async () => {
+    const t = await setup();
+    await acme(t);
+    t.advance(31 * DAY);
+    const sub = await dashboard(t, { hangar_org: await orgId(t, "acme") });
+    expect((await t.view()).status).toBe("none");
+    const listed = await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts");
+    expect(listed.body.items).toMatchObject([{ kind: "unbound", subscription: sub.id }]);
+    // Operators only: an org's owner is refused.
+    for (const [method, path, body] of [["GET", "/v1/billing/conflicts"], ["POST", `/v1/billing/subscriptions/${sub.id}:bind`, { org: "acme" }], ["POST", `/v1/billing/conflicts/${listed.body.items[0]!.id}:resolve`, {}]] as const) {
+      expect((await t.carol(method, path, body)).status, path).toBe(403);
+    }
+    const bound = await t.root<{ org: string; subscription: string; status: string }>("POST", `/v1/billing/subscriptions/${sub.id}:bind`, { org: "acme" });
+    expect([bound.status, bound.body]).toEqual([200, { org: "acme", subscription: sub.id, status: "active" }]);
+    expect(await t.view()).toMatchObject({ plan: "team", status: "active", seats: { billed: 3 } });
+    expect((await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts")).body.items).toEqual([]);
+    expect((await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts?all=true")).body.items).toMatchObject([{ kind: "unbound", resolvedBy: "root" }]);
+    // It stays bound: its next event and the reconcile keep it.
+    t.advance(1000);
+    await t.fake.failPayment(sub.id);
+    expect(await t.view()).toMatchObject({ status: "grace", paymentFailed: true });
+    // Never to a second org, and never one Paddle has canceled.
+    expect((await t.dave("POST", "/v1/orgs", { slug: "other", name: "Other" })).status).toBe(201);
+    expect((await t.root("POST", `/v1/billing/subscriptions/${sub.id}:bind`, { org: "other" })).status).toBe(409);
+    const gone = await dashboard(t, undefined);
+    t.advance(1000);
+    await t.fake.cancel(gone.id);
+    expect((await t.root("POST", `/v1/billing/subscriptions/${gone.id}:bind`, { org: "other" })).status).toBe(409);
+    expect((await t.root("POST", "/v1/billing/subscriptions/sub_01nosuchone:bind", { org: "other" })).status).toBe(404);
+  });
+
+  it("an operator marks a conflict resolved", async () => {
+    const t = await setup();
+    await acme(t);
+    await dashboard(t, { hangar_org: await orgId(t, "acme") });
+    const [conflict] = (await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts")).body.items;
+    const resolved = await t.root<BillingConflict>("POST", `/v1/billing/conflicts/${conflict!.id}:resolve`, {});
+    expect([resolved.status, resolved.body.resolvedBy]).toEqual([200, "root"]);
+    expect((await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts")).body.items).toEqual([]);
+    expect((await t.root("POST", "/v1/billing/conflicts/999999:resolve", {})).status).toBe(404);
+  });
+
+  it("the reconcile finds Hangar's checkout of a subscription whose custom data names no org", async () => {
+    const t = await setup();
+    await acme(t);
+    const url = (await t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).body.url;
+    // The buyer cleared the custom data (Paddle.js); the created event, which names the transaction, is lost.
+    t.fake.transactionOf(url).custom_data = null;
+    t.fake.deliver = false;
+    const sub = await t.fake.completeCheckout(url);
+    t.advance(2000);
+    await t.sync();
+    expect((await subs(t)).map((r) => r.subscription_ref)).toEqual([sub.id]);
+    expect((await t.view()).status).toBe("active");
+  });
+});
+
+describe("a deleted org's purchase is refunded (round 2, item 4)", () => {
+  const deletedMidCheckout = async (t: Billed) => {
+    await acme(t);
+    const url = (await t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).body.url;
+    await t.query("update orgs set deleted_at = now() where slug = 'acme'");
+    const sub = await t.fake.completeCheckout(url);
+    await t.fake.settled();
+    return { sub, txn: t.fake.transactionOf(url).id };
+  };
+
+  it("canceled and refunded in full at Paddle, the refund kept on its conflict", async () => {
+    const t = await setup();
+    const { sub, txn } = await deletedMidCheckout(t);
+    expect(t.fake.subscriptions.get(sub.id)!.status).toBe("canceled");
+    expect(t.fake.adjustments).toMatchObject([{ transaction_id: txn, subscription_id: sub.id }]);
+    expect((await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts")).body.items).toMatchObject([{ kind: "deleted-org", subscription: sub.id, refund: "refunded in full: 1 payment" }]);
+    // Once: its later events and the reconcile refund nothing more.
+    t.advance(2000);
+    await t.sync();
+    expect(t.fake.adjustments).toHaveLength(1);
+  });
+
+  it("a refund Paddle refuses is kept on the conflict, for support", async () => {
+    const t = await setup();
+    t.fake.failures.push({ match: /^POST \/adjustments$/, status: 400, error: { type: "request_error", code: "transaction_not_refundable", detail: "card scheme forbids refunds for Jane Example" } });
+    const { sub } = await deletedMidCheckout(t);
+    expect(t.fake.subscriptions.get(sub.id)!.status).toBe("canceled");
+    const [conflict] = (await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts")).body.items;
+    expect(conflict!.refund).toBe("refused by the provider (transaction_not_refundable): refund the rest by hand");
+    expect(conflict!.refund).not.toContain("Jane");
+  });
+
+  it("a delete racing a payment that Paddle no longer lets Hangar cancel answers 409, the checkout just paid", async () => {
+    const t = await setup();
+    await acme(t);
+    const url = (await t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).body.url;
+    t.fake.failures.push({ match: /^PATCH \/transactions\//, status: 400, error: { type: "request_error", code: "transaction_immutable", detail: "transaction is completed" } });
+    const refused = await t.carol<{ error?: { code: string; message: string } }>("DELETE", "/v1/orgs/acme");
+    expect([refused.status, refused.body.error?.code]).toEqual([409, "conflict"]);
+    expect(refused.body.error?.message).toStartWith("acme's checkout has just been paid");
+    expect((await t.carol("GET", "/v1/orgs/acme")).status).toBe(200);
+    const sub = await t.fake.completeCheckout(url);
+    expect((await subs(t)).map((r) => r.subscription_ref)).toEqual([sub.id]);
+  });
+});
+
+describe("only Team's price binds (round 2, item 5)", () => {
+  it("a Hangar checkout paid at another price (the buyer changed its items) binds nothing: a price-mismatch conflict", async () => {
+    const t = await setup();
+    await acme(t);
+    const url = (await t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).body.url;
+    // What Paddle.js's Checkout.updateItems does to the open transaction, with the public client-side token.
+    t.fake.transactionOf(url).items = [{ price_id: OTHER_PRICE, quantity: 3 }];
+    const sub = await t.fake.completeCheckout(url);
+    t.advance(31 * DAY);
+    expect(await t.view()).toMatchObject({ plan: "personal", status: "none" });
+    expect(await subs(t)).toEqual([]);
+    expect(await conflicts(t)).toEqual([{ kind: "price-mismatch", org: await orgId(t, "acme"), sub: sub.id }]);
+    t.advance(2000);
+    await t.sync();
+    expect(await subs(t)).toEqual([]);
+    // An operator cannot bind it either.
+    expect((await t.root("POST", `/v1/billing/subscriptions/${sub.id}:bind`, { org: "acme" })).status).toBe(409);
+  });
+});
+
+describe("billing_conflicts (round 2, nit)", () => {
+  it("holds one row per provider, kind and subscription, by a unique index", async () => {
+    const t = await setup();
+    const insert = () => t.query("insert into billing_conflicts (payment_provider, kind, subscription_ref, detail) values ('paddle', 'unbound', 'sub_01x', 'x')");
+    await insert();
+    await expect(insert()).rejects.toThrow(/unique|duplicate/i);
   });
 });
 

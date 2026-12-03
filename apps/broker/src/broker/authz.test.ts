@@ -281,6 +281,10 @@ const ELSEWHERE: Record<string, Who> = {
   "POST /v1/billing/paddle": "payment-provider",
   // Paddle's default payment link: a static page, public (the payer's browser), not found without Paddle.
   "GET /v1/billing/paddle/pay": "public",
+  // Cloud mode with payments only: operator admins, cells in binding.test.ts.
+  "GET /v1/billing/conflicts": "signed-in",
+  "POST /v1/billing/conflicts/{id}:resolve": "signed-in",
+  "POST /v1/billing/subscriptions/{id}:bind": "signed-in",
   "GET /v1/forges": "signed-in",
   "POST /v1/forges/{id}/oauth:start": "signed-in",
   "PUT /v1/forges/{id}/token": "signed-in",

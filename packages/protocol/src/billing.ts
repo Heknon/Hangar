@@ -87,3 +87,25 @@ export const BillingInvoice = z.object({
   status: z.enum(["paid", "due", "past_due", "canceled", "refunded"]),
 });
 export type BillingInvoice = z.infer<typeof BillingInvoice>;
+
+/**
+ * GET /v1/billing/conflicts (operator admins): what a payment provider said that Hangar's records refused, for an
+ * operator to look into. `org` is the slug when the org is known and still exists.
+ */
+export const BillingConflict = z.object({
+  id: z.string(),
+  kind: z.enum(["unbound", "custom-data-mismatch", "second-subscription", "deleted-org", "unknown-status", "price-mismatch"]),
+  subscription: z.string(),
+  org: z.string().optional(),
+  detail: z.string(),
+  at: z.string(),
+  /** For a deleted org's purchase: the refund at the provider, or why it was refused (support follows it up). */
+  refund: z.string().optional(),
+  resolvedAt: z.string().optional(),
+  resolvedBy: z.string().optional(),
+});
+export type BillingConflict = z.infer<typeof BillingConflict>;
+
+/** POST /v1/billing/subscriptions/{id}:bind (operator admins): the org a subscription made outside Hangar's checkout is for. */
+export const BindSubscriptionRequest = z.object({ org: z.string().min(1) });
+export type BindSubscriptionRequest = z.input<typeof BindSubscriptionRequest>;

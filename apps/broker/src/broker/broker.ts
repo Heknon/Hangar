@@ -291,6 +291,7 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
           logger: broker.logger,
           env,
           now: options.now ?? Date.now,
+          onTeamLost: (slug) => broker.cutTeamAccess(slug),
           ...(options.paymentProvider ? { provider: options.paymentProvider as never } : {}),
         }),
       );
@@ -500,7 +501,11 @@ export class Broker {
       // Members are seats: in cloud mode the org's subscription follows them (billing.md).
       onLeave: async (slug, member) => (await this.#offboard(slug, member), await this.billing?.seatsChanged(slug)),
       onJoin: async (slug, member) => (await this.#onboard(slug, member), await this.billing?.seatsChanged(slug)),
-      onChange: (slug, users) => this.#orgChanging(slug, users),
+      // A role lost or a member gone: their access goes, and so does a checkout they opened (billing.md).
+      onChange: async (slug, users) => {
+        const changed = await this.#orgChanging(slug, users);
+        return async () => (await changed(), await this.billing?.rolesChanged(slug, users));
+      },
       beforeDelete: async (slug) => this.billing?.beforeOrgDelete(slug),
       reserved: (id) => this.accounts.reserved(id),
     });
@@ -1804,11 +1809,42 @@ export class Broker {
     addSecrets([request.link]);
     const link = await this.ports.redeem(request.envId, request.port, request.link);
     const row = link && (await this.store.getEnv(request.envId));
-    if (!link || !row || row.state === "deleted" || (await this.#registeredGateway(row))) throw new HangarError("unauthorized", "the share link is not valid: it expired, was revoked, or is for another preview");
+    if (!link || !row || row.state === "deleted" || (await this.#registeredGateway(row)) || !(await this.#linkMakerMay(row, link.createdBy))) throw new HangarError("unauthorized", "the share link is not valid: it expired, was revoked, or is for another preview");
     if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", "the environment is paused; its owner can resume it");
     const tokenExpiresAt = new Date(Math.min(this.#now() + LINK_TOKEN_TTL_MS, Date.parse(link.expiresAt)));
     const token = await this.#previewToken(row, `link:${link.id}`, request.port, tokenExpiresAt);
     return { token, tokenExpiresAt: tokenExpiresAt.toISOString(), expiresAt: link.expiresAt };
+  }
+
+  /**
+   * A share link opens its preview only while the person who made it may still make one: their role on the
+   * environment (a share, an org role) allows links, and in an org without Team that role is not only an org's
+   * (#lapsedOrgRole). Its owner's and maker's links always may.
+   */
+  async #linkMakerMay(row: EnvRow, maker: string): Promise<boolean> {
+    if (maker === row.owner || maker === row.createdBy) return true;
+    const person: Principal = { id: maker, admin: (await this.store.getUser(maker))?.admin ?? false, via: "session" };
+    if (!allows(await this.#roleFor(person, row), "links")) return false;
+    return !(await this.#lapsedOrgRole(person, row));
+  }
+
+  /**
+   * An org lost Team (billing-sync, once per lapse): on each of its environments, what anyone but its maker opened
+   * goes. Ports they exposed close, share links they made (or that open those ports) are revoked, and the gateways
+   * cut the tunnels and refuse the tokens of every member but the maker (they reconnect if their role still lets
+   * them). Its owners and admins keep what #lapsedOrgRole leaves them.
+   */
+  async cutTeamAccess(slug: string): Promise<number> {
+    const org = await this.store.orgBySlug(slug);
+    if (!org) return 0;
+    const members = await this.store.orgMembers(org.id);
+    const lost: Revocation[] = [];
+    for (const row of await this.store.liveEnvsOf(orgOwner(slug))) {
+      for (const id of await this.ports.cutNotMadeBy(row.envId, row.createdBy)) lost.push({ envId: row.envId, user: `link:${id}`, scope: "all" });
+      for (const member of members) if (member.user !== row.createdBy) lost.push({ envId: row.envId, user: member.user, scope: "all" });
+    }
+    await this.store.addRevocations(lost);
+    return lost.length;
   }
 
   /**
@@ -2357,19 +2393,20 @@ export class Broker {
    * up), within a token's limits, as every environment route is. One they cannot see, or whose environment's row
    * is gone, is not found; one they can see without the role is refused.
    */
-  async #snapshotFor(user: Principal, id: string, details: { path?: string } = {}) {
+  async #snapshotFor(user: Principal, id: string, details: { path?: string } = {}, verb?: "snapshot.delete") {
     const snapshot = await this.snapshots.get(id);
     const missing = new HangarError("not_found", `snapshot ${id} not found`, details);
     if (!snapshot) throw missing;
     const row = await this.#access(user, snapshot.envId, { includeDeleted: true }).catch((error: unknown) => {
       throw error instanceof HangarError && error.code === "not_found" ? missing : error;
     });
-    this.#require(row, "snapshots", snapshot.envId);
+    this.#require(row, "snapshots", snapshot.envId, verb);
     return snapshot;
   }
 
   async deleteSnapshot(user: Principal, id: string): Promise<void> {
-    const snapshot = await this.#snapshotFor(user, id);
+    // In an org without Team its owners and admins may still delete others' snapshots: it only lowers cost.
+    const snapshot = await this.#snapshotFor(user, id, {}, "snapshot.delete");
     // An environment starting from it has not restored it yet: deleting it now would leave it to start empty.
     const restoring = await this.store.restoringFrom(id);
     if (restoring) {
@@ -3395,13 +3432,17 @@ export class Broker {
   /** The caller's role on each environment it may see (`#access` records it here). */
   readonly #roles = new WeakMap<EnvRow, AccessRole>();
   /** Each one the caller's role on comes from an org role in an org without Team (#lapsedOrgRole), and why. */
-  readonly #lapsed = new WeakMap<EnvRow, (action: EnvAction) => HangarError>();
+  readonly #lapsed = new WeakMap<EnvRow, (doing: string) => HangarError>();
 
-  /** Refuses `action` on `row` unless the caller's role (#find recorded it) allows it, and their org's plan does. */
-  #require(row: EnvRow, action: EnvAction, ref: string): void {
+  /**
+   * Refuses `action` on `row` unless the caller's role (#find recorded it) allows it, and their org's plan does.
+   * `verb` names the request more narrowly than its action, where an org without Team tells them apart (a resume is
+   * the `pause` action, closing a port the `ports` one).
+   */
+  #require(row: EnvRow, action: EnvAction, ref: string, verb?: string): void {
     requireRole(this.#roles.get(row) ?? "owner", action, ref);
     const refuse = this.#lapsed.get(row);
-    if (refuse && !LAPSED_ORG_ACTIONS.has(action)) throw refuse(action);
+    if (refuse && !lapsedOrgMay(action, verb)) throw refuse(verb === "resume" ? "resuming it" : doing(action));
   }
 
   /**
@@ -3410,7 +3451,7 @@ export class Broker {
    * org shares: so its owners and admins keep what running the org needs (see it, pause, delete: cost control and
    * offboarding), not its use (billing.md, "Grace and downgrade"). Undefined when nothing is withheld.
    */
-  async #lapsedOrgRole(user: Principal, row: EnvRow): Promise<((action: EnvAction) => HangarError) | undefined> {
+  async #lapsedOrgRole(user: Principal, row: EnvRow): Promise<((doing: string) => HangarError) | undefined> {
     if (this.entitlements === allowAll || user.admin || row.owner === user.id || row.createdBy === user.id) return undefined;
     const slug = orgSlugOf(row.owner);
     if (!slug) return undefined;
@@ -3420,7 +3461,7 @@ export class Broker {
     const decision = await this.entitlements.check(subject, "shared_envs");
     if (decision.allowed) return undefined;
     const why = planRequired("shared_envs", decision, subject).message;
-    return (action) => new HangarError("plan_required", `${doing(action)} needs Team when someone else in ${slug} made ${row.name}: ${slug}'s owners and admins can see, pause and delete it, and only its maker can use it. ${why}`);
+    return (what) => new HangarError("plan_required", `${what} needs Team when someone else in ${slug} made ${row.name}: ${slug}'s owners and admins can see it, pause it, close its ports and revoke its share links, delete its snapshots and delete it, and only its maker can use it. ${why}`);
   }
 
   /**
@@ -3667,7 +3708,7 @@ export class Broker {
       hash = row.specHash;
       envId = row.envId;
       // Refused for its role, the audit still names the environment it saw.
-      if (user !== "system") this.#require(row, envAction!, ref);
+      if (user !== "system") this.#require(row, envAction!, ref, action);
       return { result: await fn(row), envId: row.envId };
     }, {}, () => envId);
   }
@@ -3725,8 +3766,13 @@ const VERB_ACTIONS: Record<string, EnvAction> = {
   fork: "snapshots",
 };
 
-/** What an org's owners and admins keep on others' environments in an org without Team (#lapsedOrgRole). */
-const LAPSED_ORG_ACTIONS: ReadonlySet<EnvAction> = new Set(["read", "pause", "delete"]);
+/**
+ * What an org's owners and admins keep on others' environments in an org without Team (#lapsedOrgRole): seeing
+ * them, and what lowers cost or exposure (pause but not resume, close a port, revoke share links, delete a snapshot,
+ * delete). `verb` is the request's own name where its action covers more than that.
+ */
+const LAPSED_ORG_VERBS: ReadonlySet<string> = new Set(["pause", "delete", "ports.close", "ports.revoke", "snapshot.delete"]);
+const lapsedOrgMay = (action: EnvAction, verb: string | undefined): boolean => (verb === undefined ? action === "read" || action === "pause" || action === "delete" : action === "read" || LAPSED_ORG_VERBS.has(verb));
 
 function runtimeRef(runtime: RuntimeRequest): string {
   return runtime.version ? `${runtime.name}@${runtime.version}` : runtime.name;

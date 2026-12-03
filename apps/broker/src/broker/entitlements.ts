@@ -1,4 +1,4 @@
-import { HangarError, type BillingInvoice, type BillingRedirect, type BillingView, type PlanFeature, type PlanQuota } from "@hangar/protocol";
+import { HangarError, type BillingConflict, type BillingInvoice, type BillingRedirect, type BillingView, type PlanFeature, type PlanQuota } from "@hangar/protocol";
 import type { Principal } from "./auth.ts";
 
 /**
@@ -79,6 +79,14 @@ export interface BillingService {
   webhook(provider: string, headers: Record<string, string | string[] | undefined>, body: Uint8Array): Promise<{ ok: true; duplicate?: boolean }>;
   /** The org's members changed: its subscription's quantity follows after the debounce. */
   seatsChanged(slug: string): Promise<void>;
+  /** `users`' role in the org changed, or they left it: a checkout one of them opened goes once they are not an admin. */
+  rolesChanged(slug: string, users: readonly string[]): Promise<void>;
+  /** Operator admins: what the provider said that Hangar's records refused, newest first (open ones unless `all`). */
+  conflicts(user: Principal, all: boolean): Promise<BillingConflict[]>;
+  /** Operator admins: marks a conflict looked into. */
+  resolveConflict(user: Principal, id: string): Promise<BillingConflict>;
+  /** Operator admins: binds a subscription made outside Hangar's checkout to an org, once checked at the provider. */
+  bind(user: Principal, subscriptionRef: string, body: unknown): Promise<{ org: string; subscription: string; status: string }>;
   /** Refuses deleting an org with a subscription still running; cancels its unpaid checkout. */
   beforeOrgDelete(slug: string): Promise<void>;
   /** The payment provider's checkout page (Paddle's default payment link), with its own content security policy. */

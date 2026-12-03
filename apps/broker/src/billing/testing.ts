@@ -18,6 +18,8 @@ export const DAVE = "dave-token-0123456789ab";
 export const KEY = "pdl_sdbx_apikey_billing0test0key0123";
 export const SECRET = "pdl_ntfset_billing0test0secret0123";
 export const PRICES = { month: "pri_01teammonth", year: "pri_01teamyear" };
+/** Another product's price in the same Paddle account: not Team's. */
+export const OTHER_PRICE = "pri_01otherproduct";
 export const DAY = 86_400_000;
 export type Items<T> = { items: T[] };
 
@@ -38,17 +40,36 @@ export interface Setup {
   /** A database other than a fresh PGlite one (a real Postgres server). */
   db?: Db;
   logger?: Logger;
+  /** Previews on their own hostnames, and a control runtime: share links work. */
+  links?: boolean;
+  /** Snapshots on in policy (an environment can upload one). */
+  snapshots?: boolean;
 }
 
 export async function setup(options: Setup = {}) {
   const dataDir = tempDir();
   let now = Date.parse("2027-02-01T09:00:00Z");
-  const fake = new FakePaddle({ apiKey: KEY, webhookSecret: SECRET, prices: { [PRICES.month]: { interval: "month", unitCents: 500 }, [PRICES.year]: { interval: "year", unitCents: 4800 } }, now: () => now });
+  const fake = new FakePaddle({ apiKey: KEY, webhookSecret: SECRET, prices: { [PRICES.month]: { interval: "month", unitCents: 500 }, [PRICES.year]: { interval: "year", unitCents: 4800 }, [OTHER_PRICE]: { interval: "month", unitCents: 1 } }, now: () => now });
   await fake.listen();
   fakes.push(fake);
-  const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0 })));
+  const memory = memoryProvider({ readyAfterMs: 0 });
+  const provider = spyClient(
+    inProcessClient(
+      options.links
+        ? {
+            ...memory,
+            // A control runtime to preview ports through (nothing listens: the broker only signs tokens for it).
+            async connect(request: Parameters<typeof memory.connect>[0]) {
+              const { endpoints } = await memory.connect(request);
+              return { endpoints: [...endpoints.filter((e) => e.runtime !== "control"), { runtime: "control", kind: "ws" as const, url: "http://127.0.0.1:7022" }] };
+            },
+          }
+        : memory,
+    ),
+  );
   const policy = Policy.parse({
     ...testPolicy({ running: 10, total: 20 }),
+    ...(options.snapshots ? { snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" } } : {}),
     zones: {
       approvers: ["root"],
       rules: [{ name: "perf", match: { templates: ["perf"] }, targets: [{ mode: "dynamic", maxPerEnv: 3, quota: { cpus: 8, memory: "16gb" } }], maxLifetime: "90d", onMaxLifetime: { agentResponse: "15m", approvalResponse: "4h" } }],
@@ -60,6 +81,7 @@ export async function setup(options: Setup = {}) {
   ]);
   const config = testConfig(dataDir, {
     mode: "cloud",
+    ...(options.links ? { gatewayHostSuffix: "envs.test" } : {}),
     auth: { tokens: { [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "bob" }, [CAROL]: { user: "carol" }, [DAVE]: { user: "dave" }, [TOKENS.root]: { user: "root", admin: true } } },
     billing: {
       ...(options.payments === false ? {} : { payments: { provider: "paddle", paddle: { apiUrl: fake.url, prices: PRICES, allowPrivate: ["127.0.0.1/32"] } } }),

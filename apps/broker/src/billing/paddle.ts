@@ -88,6 +88,16 @@ export function paddlePersonal(value: unknown, depth = 0): string[] {
   });
 }
 
+/** Paddle refused a request (a 4xx but 401, 403 and 404, or a 5xx): its error code, for a caller that can act on one. */
+export class PaddleRefused extends HangarError {
+  readonly paddleCode: string;
+
+  constructor(paddleCode: string, message: string) {
+    super("backend_unavailable", message);
+    this.paddleCode = paddleCode;
+  }
+}
+
 export function paddleProvider(options: PaddleOptions): PaymentProvider {
   const now = options.now ?? Date.now;
   const base = options.apiUrl.replace(/\/$/, "");
@@ -127,9 +137,20 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
       const request = json.meta?.request_id ? `, request ${json.meta.request_id}` : "";
       if (answer.status === 401 || answer.status === 403) throw new HangarError("backend_unavailable", `Paddle refused the API key (${answer.status} ${code}${request}): check ${options.apiKeyEnv} in the broker's environment`);
       if (answer.status === 404) throw new HangarError("not_found", `Paddle has no such record${subject} (${code}${request})`);
-      throw new HangarError("backend_unavailable", `Paddle answered ${answer.status} ${code}${subject}${request}`);
+      throw new PaddleRefused(code, `Paddle answered ${answer.status} ${code}${subject}${request}`);
     }
     return json as T;
+  }
+
+  /** Every transaction of a subscription, oldest first (the checkout's is the first). */
+  async function transactionsOf(subscriptionRef: string, statuses?: string): Promise<PaddleTransaction[]> {
+    const list = await api<{ data: PaddleTransaction[] }>(
+      "GET",
+      `/transactions?subscription_id=${encodeURIComponent(subscriptionRef)}${statuses ? `&status=${statuses}` : ""}&order_by=created_at[ASC]&per_page=30`,
+      undefined,
+      [subscriptionRef],
+    );
+    return list.data;
   }
 
   /** Hangar's terms for a subscription; `fallbackAt` dates one that says nothing of when it changed. */
@@ -138,6 +159,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
     const items = sub.items ?? [];
     const counted = items.filter((item) => item.price?.id && ours.has(item.price.id));
     const seats = (counted.length ? counted : items).reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+    const teamPrice = counted.length > 0;
     const org = sub.custom_data?.[ORG_KEY];
     const known = STATUSES.has(sub.status as SubscriptionStatus);
     const updated = typeof sub.updated_at === "string" ? new Date(sub.updated_at) : undefined;
@@ -149,6 +171,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
       status: known ? (sub.status as SubscriptionStatus) : undefined,
       ...(known ? {} : { providerStatus: typeof sub.status === "string" && /^[a-z_]{1,32}$/.test(sub.status) ? sub.status : "other" }),
       interval: sub.billing_cycle?.interval === "year" ? "year" : "month",
+      teamPrice,
       seats: Math.max(1, seats),
       currentPeriodEnd: sub.current_billing_period?.ends_at ? new Date(sub.current_billing_period.ends_at) : undefined,
       cancelAtPeriodEnd: sub.scheduled_change?.action === "cancel",
@@ -183,17 +206,47 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
       if (txn.data.status === "canceled") return true;
       // Only a draft or ready transaction can be canceled; a billed, paid or completed one has been paid for.
       if (txn.data.status !== "draft" && txn.data.status !== "ready") return false;
-      await api("PATCH", `/transactions/${encodeURIComponent(transactionRef)}`, { status: "canceled" }, [transactionRef]);
+      try {
+        await api("PATCH", `/transactions/${encodeURIComponent(transactionRef)}`, { status: "canceled" }, [transactionRef]);
+      } catch (error) {
+        // Paid between the read and the cancel: Paddle no longer lets it change.
+        if (error instanceof PaddleRefused && error.paddleCode === "transaction_immutable") return false;
+        throw error;
+      }
       return true;
     },
 
     async cancelNow(subscriptionRef) {
-      await api("POST", `/subscriptions/${encodeURIComponent(subscriptionRef)}/cancel`, { effective_from: "immediately" }, [subscriptionRef]);
+      try {
+        await api("POST", `/subscriptions/${encodeURIComponent(subscriptionRef)}/cancel`, { effective_from: "immediately" }, [subscriptionRef]);
+      } catch (error) {
+        // Canceled already (an event retried after the cancel went through): done.
+        if (!(error instanceof PaddleRefused && error.paddleCode === "subscription_locked_canceled")) throw error;
+      }
+    },
+
+    async refundAll(subscriptionRef) {
+      let refunded = 0;
+      for (const txn of await transactionsOf(subscriptionRef, "billed,paid,completed")) {
+        try {
+          // A full refund: no items to list. Paddle approves it (or not) on its own; the adjustment is its record.
+          await api("POST", "/adjustments", { action: "refund", type: "full", transaction_id: txn.id, reason: "Bought for a Hangar org that had been deleted; canceled and refunded in full." }, [txn.id]);
+          refunded++;
+        } catch (error) {
+          if (error instanceof PaddleRefused) return { refunded, refused: error.paddleCode };
+          throw error;
+        }
+      }
+      return { refunded };
+    },
+
+    async subscription(subscriptionRef) {
+      const sub = await api<{ data: PaddleSubscription }>("GET", `/subscriptions/${encodeURIComponent(subscriptionRef)}`, undefined, [subscriptionRef]);
+      return state(sub.data);
     },
 
     async transactionsOf(subscriptionRef) {
-      const list = await api<{ data: PaddleTransaction[] }>("GET", `/transactions?subscription_id=${encodeURIComponent(subscriptionRef)}&order_by=created_at[ASC]&per_page=30`, undefined, [subscriptionRef]);
-      return list.data.map((txn) => txn.id);
+      return (await transactionsOf(subscriptionRef)).map((txn) => txn.id);
     },
 
     async portalUrl(customerRef, subscriptionRef) {

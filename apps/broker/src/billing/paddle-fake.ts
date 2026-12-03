@@ -104,6 +104,8 @@ export class FakePaddle {
   readonly customers = new Map<string, Customer>();
   readonly subscriptions = new Map<string, Subscription>();
   readonly transactions = new Map<string, Transaction>();
+  /** Refunds (POST /adjustments), in order. */
+  readonly adjustments: { id: string; transaction_id: string; subscription_id: string | null; status: string; reason: string }[] = [];
   /** Every event made, in order, whether delivered or not. */
   readonly events: FakeEvent[] = [];
   /** Every API request: method, path (with its query), body. */
@@ -114,6 +116,8 @@ export class FakePaddle {
   deliver = true;
   /** Fail the next request whose `METHOD path` matches, once, with this status and Paddle error body. */
   readonly failures: { match: RegExp; status: number; error: { type: string; code: string; detail: string } }[] = [];
+  /** Requests whose `METHOD path` matches wait for `until` before they are answered (a slow Paddle). */
+  readonly holds: { match: RegExp; until: Promise<void> }[] = [];
   #server: Server | undefined;
   /** Webhooks of API calls that Paddle sends after answering (see #after). */
   readonly #later = new Set<Promise<unknown>>();
@@ -163,6 +167,8 @@ export class FakePaddle {
     this.requests.push({ method, path: `${url.pathname}${url.search}`, body, headers: req.headers });
     if (req.headers.authorization !== `Bearer ${this.options.apiKey}`) return this.#error(res, 403, "forbidden", "You aren't permitted to perform this request.");
     if (req.headers["paddle-version"] !== "1") return this.#error(res, 400, "invalid_version", "Paddle-Version must be 1");
+    const hold = this.holds.find((h) => h.match.test(`${method} ${url.pathname}`));
+    if (hold) await hold.until;
     const failure = this.failures.findIndex((f) => f.match.test(`${method} ${url.pathname}`));
     if (failure >= 0) {
       const [f] = this.failures.splice(failure, 1);
@@ -200,6 +206,18 @@ export class FakePaddle {
       if (body?.effective_from !== "immediately") return this.#error(res, 400, "bad_request", "only effective_from immediately is faked");
       this.#after(() => this.cancel(sub.id));
       return this.#ok(res, { ...sub, status: "canceled" });
+    }
+    if (method === "POST" && url.pathname === "/adjustments") {
+      // A refund of a whole transaction (`type: full`); Paddle approves it on its own, and sends adjustment.created.
+      const txn = this.transactions.get(String(body?.transaction_id ?? ""));
+      if (!txn) return this.#error(res, 404, "entity_not_found", `Entity ${String(body?.transaction_id)} not found`);
+      if (body?.action !== "refund" || body?.type !== "full" || typeof body?.reason !== "string" || !body.reason) return this.#error(res, 400, "bad_request", "only a full refund with a reason is faked");
+      if (txn.status !== "billed" && txn.status !== "paid" && txn.status !== "completed") return this.#error(res, 400, "transaction_not_refundable", `transaction is ${txn.status}`);
+      if (this.adjustments.some((a) => a.transaction_id === txn.id)) return this.#error(res, 400, "adjustment_transaction_full_refund_already_exists", "transaction is refunded already");
+      const adjustment = { id: id("adj"), action: "refund", type: "full", transaction_id: txn.id, subscription_id: txn.subscription_id, customer_id: txn.customer_id, reason: body.reason, status: "pending_approval", totals: { total: txn.details.totals.grand_total }, created_at: this.#now() };
+      this.adjustments.push(adjustment);
+      this.#after(() => this.emit("adjustment.created", adjustment));
+      return this.#send(res, 201, { data: adjustment, meta: { request_id: randomBytes(8).toString("hex") } });
     }
     if ((m = /^\/customers\/(ctm_[a-z0-9]+)\/portal-sessions$/.exec(url.pathname)) && method === "POST") {
       const customer = this.customers.get(m[1]!);
