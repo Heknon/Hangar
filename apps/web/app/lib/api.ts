@@ -6,6 +6,7 @@ import {
   StoreView,
   type StorageSort,
   type StoreInput,
+  type StoreUpdate,
   ApiToken,
   AuthProviderInfo,
   ConsoleSession,
@@ -215,6 +216,11 @@ export function createClient(options: ClientOptions = {}) {
   const list = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item) });
   const page = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), nextCursor: z.string().optional() });
   const seg = encodeURIComponent;
+  /** One page of GET /v1/storage. */
+  const storagePage = (sort?: StorageSort, cursor?: string) => {
+    const query = new URLSearchParams({ ...(sort ? { sort } : {}), ...(cursor ? { cursor } : {}) }).toString();
+    return call("GET", `/v1/storage${query ? `?${query}` : ""}`, { schema: StorageUsage });
+  };
 
   return {
     call,
@@ -315,6 +321,8 @@ export function createClient(options: ClientOptions = {}) {
     },
     snapshots: {
       remove: (id: string) => call("DELETE", `/v1/snapshots/${seg(id)}`),
+      /** Forgets one without reaching its store (one kept because its store could not be reached): its archive may remain there. */
+      forget: (id: string) => call("DELETE", `/v1/snapshots/${seg(id)}?forget=true`, { schema: z.object({ message: z.string().optional() }) }),
     },
     shares: {
       list: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/shares`, { schema: ShareList }),
@@ -405,7 +413,18 @@ export function createClient(options: ClientOptions = {}) {
     },
     /** What snapshots take, per environment you own or administer, with the hosted quotas (next.md section 6). */
     storage: {
-      usage: (sort?: StorageSort) => call("GET", `/v1/storage${sort ? `?sort=${sort}` : ""}`, { schema: StorageUsage }),
+      usage: (sort?: StorageSort, cursor?: string) => storagePage(sort, cursor),
+      /** Every page: the totals and quotas are on each one; the items are each page's. */
+      async all(sort?: StorageSort) {
+        const first = await storagePage(sort);
+        const items = [...first.items];
+        for (let cursor = first.nextCursor; cursor; ) {
+          const page = await storagePage(sort, cursor);
+          items.push(...page.items);
+          cursor = page.nextCursor;
+        }
+        return { ...first, items, nextCursor: undefined };
+      },
     },
     /** Buckets of your own (and your orgs', for their admins) for snapshots. Keys are write-only. */
     stores: {
@@ -413,6 +432,8 @@ export function createClient(options: ClientOptions = {}) {
       test: (input: StoreInput) => call("POST", "/v1/stores:test", { body: input, schema: StoreTestResult }),
       create: (input: StoreInput) => call("POST", "/v1/stores", { body: input, schema: StoreView }),
       remove: (name: string, org?: string) => call("DELETE", `/v1/stores/${seg(name)}${org ? `?org=${encodeURIComponent(org)}` : ""}`),
+      /** New keys or settings: tested before anything is saved; what is left out stays. */
+      update: (name: string, update: StoreUpdate, org?: string) => call("PATCH", `/v1/stores/${seg(name)}${org ? `?org=${encodeURIComponent(org)}` : ""}`, { body: update, schema: StoreView }),
     },
     specs: {
       check: (request: SpecCheckRequest, signal?: AbortSignal) => call("POST", "/v1/specs:check", { body: request, schema: SpecCheckResponse, ...(signal ? { signal } : {}) }),

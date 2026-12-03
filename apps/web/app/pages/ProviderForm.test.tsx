@@ -127,3 +127,30 @@ describe("the provider wizard, for a kind it was never told about", () => {
     unmount();
   });
 });
+
+describe("a field whose choices another field holds (review 6a S11)", () => {
+  const field = { key: "auth.context", label: "Context", type: "text", choicesFrom: { key: "auth.kubeconfig", read: "kubeconfigContexts" } } as const;
+  const kubeconfig = `apiVersion: v1
+kind: Config
+current-context: a
+clusters:
+  - { name: ca, cluster: { server: "https://a.example:6443" } }
+  - { name: cb, cluster: { server: "https://b.example:6443" } }
+users:
+  - { name: u, user: { token: "t" } }
+contexts:
+  - { name: a, context: { cluster: ca, user: u } }
+  - { name: b, context: { cluster: cb, user: u } }
+`;
+  it("offers the pasted kubeconfig's contexts, read here, and none for text that is not one or is too large", async () => {
+    const { choicesFor } = await import("./ProviderForm.tsx");
+    expect(choicesFor(field, { "auth.kubeconfig": kubeconfig })).toEqual([
+      { value: "a", label: "a (https://a.example:6443), current" },
+      { value: "b", label: "b (https://b.example:6443)" },
+    ]);
+    expect(choicesFor(field, { "auth.kubeconfig": "" })).toBeUndefined();
+    expect(choicesFor(field, { "auth.kubeconfig": "not: [yaml" })).toBeUndefined();
+    expect(choicesFor(field, { "auth.kubeconfig": `${kubeconfig}#${"x".repeat(300 * 1024)}` })).toBeUndefined();
+    expect(choicesFor({ key: "auth.context", label: "Context", type: "text" }, { "auth.kubeconfig": kubeconfig })).toBeUndefined();
+  });
+});

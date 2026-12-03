@@ -10,7 +10,7 @@ const at = (daysAgo: number) => new Date(Date.now() - daysAgo * DAY).toISOString
 let usage: StorageUsage = {
   items: [
     { envId: "env-big", name: "big", owner: "alice", state: "paused", snapshots: 3, bytes: 800 * 1024 ** 2, diskSnapshots: 1, stores: ["Hosted"], lastSnapshotAt: at(5) },
-    { envId: "env-gone", name: "gone", owner: "org:lab", state: "deleted", snapshots: 1, bytes: 120 * 1024 ** 2, diskSnapshots: 0, stores: ["Bucket team"], lastSnapshotAt: at(1) },
+    { envId: "env-gone", name: "gone", owner: "org:lab", state: "deleted", snapshots: 1, bytes: 120 * 1024 ** 2, diskSnapshots: 0, stores: ["Bucket team"], lastSnapshotAt: at(1), unreachable: 1 },
     { envId: "env-new", name: "api", owner: "alice", state: "ready", snapshots: 0, bytes: 0, diskSnapshots: 0, stores: [] },
   ],
   totalBytes: 920 * 1024 ** 2,
@@ -24,6 +24,8 @@ const removeSnapshot = mock(async (_id: string) => ({}));
 const removeEnvironment = mock(async (_id: string) => ({}));
 const testStore = mock(async (_input: unknown) => ({ ok: false, testedAt: at(0), checks: [{ name: "write", ok: false, message: "the snapshot store's PUT failed: 403 AccessDenied" }, { name: "read", ok: false, message: "skipped: an earlier step failed" }] }));
 const createStore = mock(async (input: Record<string, unknown>) => ({ ...STORE, ...input, owner: "alice", ref: `bucket:alice/${String(input.name)}`, snapshots: 0, bytes: 0 }) as StoreView);
+const updateStore = mock(async (_name: string, update: Record<string, unknown>, _org?: string) => ({ ...STORE, ...update }) as StoreView);
+const forgetSnapshot = mock(async (id: string) => ({ message: `forgot snapshot ${id}; its archive may remain in Bucket team, at x.tar.gz` }));
 
 const realApi = { ...(await import("../lib/api.ts")) };
 mock.module("../lib/api.ts", () => ({
@@ -31,11 +33,15 @@ mock.module("../lib/api.ts", () => ({
   api: {
     ...realApi.api,
     me: async () => ({ id: "alice", admin: false, via: "session" }),
-    storage: { usage: loads },
-    stores: { list: async () => [STORE], test: testStore, create: createStore, remove: async () => ({}) },
+    storage: { usage: loads, all: loads },
+    stores: { list: async () => [STORE], test: testStore, create: createStore, remove: async () => ({}), update: updateStore },
     orgs: { list: async () => [{ slug: "lab", name: "Lab", role: "admin", createdAt: at(40) }] },
-    environments: { ...realApi.api.environments, snapshots: async (envId: string) => (envId === "env-big" ? [{ id: "snap-1" }, { id: "snap-2" }, { id: "snap-3" }, { id: "snap-d" }] : []), remove: removeEnvironment },
-    snapshots: { remove: removeSnapshot },
+    environments: {
+      ...realApi.api.environments,
+      snapshots: async (envId: string) => (envId === "env-big" ? [{ id: "snap-1" }, { id: "snap-2" }, { id: "snap-3" }, { id: "snap-d" }] : envId === "env-gone" ? [{ id: "snap-g", unreachable: "the snapshot store's DELETE failed: 403 AccessDenied" }] : []),
+      remove: removeEnvironment,
+    },
+    snapshots: { remove: removeSnapshot, forget: forgetSnapshot },
   },
 }));
 const { StoragePage } = await import("./Storage.tsx");
@@ -111,7 +117,7 @@ describe("the Storage page", () => {
 
     // A deleted one offers only its snapshots; a live one also the environment itself.
     await click(host.querySelector('button[aria-label="Actions for gone"]'));
-    expect([...document.querySelectorAll("[role=menuitem]")].map((item) => item.textContent)).toEqual([expect.stringContaining("Delete snapshots")]);
+    expect([...document.querySelectorAll("[role=menuitem]")].map((item) => item.textContent)).toEqual([expect.stringContaining("Delete snapshots"), expect.stringContaining("Forget unreachable snapshots")]);
     await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     await settle();
     await click(host.querySelector('button[aria-label="Actions for big"]'));
@@ -147,6 +153,38 @@ describe("the Storage page", () => {
     await click(button("Test and save"));
     expect(createStore).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).toContain("mine");
+    unmount();
+  });
+
+  it("shows snapshots kept unreachable, and forgets them only after saying their archives may remain (review 6a B1)", async () => {
+    const { host, button, unmount } = await mount();
+    expect(host.querySelector(".storage-table tbody tr:nth-child(2)")!.textContent).toContain("1 unreachable");
+    await click(host.querySelector('button[aria-label="Actions for gone"]'));
+    await click([...document.querySelectorAll("[role=menuitem]")].find((item) => item.textContent?.includes("Forget unreachable snapshots")));
+    expect(document.body.textContent).toContain("so its archive may remain in that bucket");
+    expect(forgetSnapshot).not.toHaveBeenCalled();
+    await click(button("Forget"));
+    expect(forgetSnapshot.mock.calls.map(([id]) => id)).toEqual(["snap-g"]);
+    unmount();
+  });
+
+  it("edits a bucket: new keys are sent with only what changed, and one holding snapshots keeps its bucket and folder (review 6a B1)", async () => {
+    const { button, unmount } = await mount();
+    await click(document.querySelector('button[aria-label="Edit team"]'));
+    const field = (label: string) => {
+      const element = [...document.querySelectorAll("label")].find((l) => l.textContent?.startsWith(label));
+      return document.querySelector<HTMLInputElement>(`#${CSS.escape(element!.htmlFor)}`)!;
+    };
+    expect(field("Bucket").disabled).toBe(true);
+    expect(field("Folder").disabled).toBe(true);
+    expect(button("Test and save")!.disabled).toBe(true);
+    await type(field("New access key ID"), "AKIAROTATED");
+    // Half the keys is not enough.
+    expect(button("Test and save")!.disabled).toBe(true);
+    await type(field("New secret access key"), "rotated-secret");
+    await click(button("Test and save"));
+    expect(updateStore.mock.calls[0]).toEqual(["team", { accessKeyId: "AKIAROTATED", secretAccessKey: "rotated-secret" }, "lab"]);
+    expect(document.body.textContent).not.toContain("Edit bucket team");
     unmount();
   });
 });

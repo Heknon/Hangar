@@ -1,5 +1,5 @@
 import { useId, useMemo, useState, type FormEvent } from "react";
-import { sortStorage, State, type Org, type StorageItem, type StorageQuota, type StorageSort, type StoreInput, type StoreTestResult, type StoreView } from "@hangar/protocol";
+import { sortStorage, State, type Org, type StorageItem, type StorageQuota, type StorageSort, type StoreInput, type StoreTestResult, type StoreUpdate, type StoreView } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
@@ -28,7 +28,8 @@ const ownerLabel = (owner: string, me: string | undefined) => (owner === me ? "Y
  */
 export function StoragePage() {
   const [sort, setSort] = useState<StorageSort>("size");
-  const usage = useResource(() => api.storage.usage(), []);
+  // Every page of it: sorting happens here, over all of them.
+  const usage = useResource(() => api.storage.all(), []);
   const me = useResource(() => api.me().then((m) => m.id).catch(() => undefined), []);
   const now = useNow(60_000);
   const toast = useToast();
@@ -43,8 +44,34 @@ export function StoragePage() {
     setBusy(item.envId);
     try {
       const snapshots = await api.environments.snapshots(item.envId);
-      for (const snapshot of snapshots) await api.snapshots.remove(snapshot.id);
-      toast.ok(`Deleted ${snapshots.length} snapshot${snapshots.length === 1 ? "" : "s"} of ${item.name}`);
+      // Each on its own: one whose store cannot be reached is kept (and marked), and the rest still go.
+      let kept = 0;
+      for (const snapshot of snapshots) await api.snapshots.remove(snapshot.id).catch(() => void kept++);
+      const deleted = snapshots.length - kept;
+      if (kept) toast.error(new Error(`Deleted ${plural(deleted, "snapshot")} of ${item.name}; ${kept} kept, since their store could not be reached. Fix the bucket's keys (Edit, below) and delete them again, or forget them.`));
+      else toast.ok(`Deleted ${plural(deleted, "snapshot")} of ${item.name}`);
+    } catch (error) {
+      toast.error(error);
+    } finally {
+      setBusy(undefined);
+      usage.reload();
+    }
+  };
+  const forgetUnreachable = async (item: StorageItem) => {
+    const n = item.unreachable ?? 0;
+    if (
+      !(await confirm(
+        `Forget ${plural(n, "unreachable snapshot")} of ${item.name}?`,
+        <p>Hangar stops listing {n === 1 ? "it" : "them"} without reaching the store, so {n === 1 ? "its archive" : "their archives"} may remain in that bucket: delete {n === 1 ? "it" : "them"} there yourself if you need to. To delete them properly instead, fix the bucket's keys first.</p>,
+        "Forget",
+      ))
+    )
+      return;
+    setBusy(item.envId);
+    try {
+      const snapshots = (await api.environments.snapshots(item.envId)).filter((s) => s.unreachable);
+      for (const snapshot of snapshots) await api.snapshots.forget(snapshot.id);
+      toast.ok(`Forgot ${plural(snapshots.length, "snapshot")} of ${item.name}; ${snapshots.length === 1 ? "its archive" : "their archives"} may remain in the bucket`);
     } catch (error) {
       toast.error(error);
     } finally {
@@ -124,6 +151,13 @@ export function StoragePage() {
                       <td className="num hide-sm">
                         {item.snapshots}
                         {item.diskSnapshots > 0 && <div className="cell-sub">+{item.diskSnapshots} disk</div>}
+                        {(item.unreachable ?? 0) > 0 && (
+                          <div className="cell-sub">
+                            <Badge tone="warn" title="Kept: their store could not be reached to delete them. Fix the bucket's keys and delete them again, or forget them.">
+                              {item.unreachable} unreachable
+                            </Badge>
+                          </div>
+                        )}
                       </td>
                       <td className="num nowrap">
                         <span className={item.bytes ? "cell-main" : "muted"}>{bytes(item.bytes)}</span>
@@ -139,6 +173,7 @@ export function StoragePage() {
                           trigger={busy === item.envId ? { label: "Deleting", busy: true } : undefined}
                           actions={[
                             { label: "Delete snapshots", hint: item.state === "deleted" ? "It can't be brought back after" : "Keep the environment", onSelect: () => void deleteSnapshots(item), disabled: item.snapshots + item.diskSnapshots === 0, danger: true },
+                            ...((item.unreachable ?? 0) > 0 ? [{ label: "Forget unreachable snapshots", hint: "Their archives may remain in the bucket", onSelect: () => void forgetUnreachable(item), danger: true }] : []),
                             ...(item.state === "deleted" ? [] : [{ label: "Delete environment", hint: "With all its snapshots", onSelect: () => void deleteEnvironment(item), danger: true }]),
                           ]}
                         />
@@ -217,6 +252,7 @@ function Buckets({ me, onChanged }: { me: string | undefined; onChanged: () => v
   const stores = useResource(() => api.stores.list(), []);
   const orgs = useResource(() => api.orgs.list().catch(() => [] as Org[]), []);
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<StoreView>();
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
   const admin = (orgs.data ?? []).filter((o) => o.role !== "member");
@@ -275,7 +311,8 @@ function Buckets({ me, onChanged }: { me: string | undefined; onChanged: () => v
                     {bytes(store.bytes)}
                     <div className="cell-sub">{plural(store.snapshots, "snapshot")}</div>
                   </td>
-                  <td className="row-actions">
+                  <td className="row-actions nowrap">
+                    <Button size="sm" variant="ghost" icon="edit" aria-label={`Edit ${store.name}`} title="New keys or settings" onClick={() => setEditing(store)} />
                     <Button size="sm" variant="ghost" icon="trash" aria-label={`Remove ${store.name}`} title={store.snapshots ? "Delete its snapshots first" : "Remove"} disabled={store.snapshots > 0} onClick={() => remove(store)} />
                   </td>
                 </tr>
@@ -295,8 +332,99 @@ function Buckets({ me, onChanged }: { me: string | undefined; onChanged: () => v
           onChanged();
         }}
       />
+      {editing && (
+        <EditBucketDialog
+          store={editing}
+          onClose={() => setEditing(undefined)}
+          onSaved={(store) => {
+            stores.set((all = []) => all.map((s) => (s.ref === store.ref ? store : s)));
+            toast.ok(`Saved ${store.name}: it worked with the new settings`);
+            setEditing(undefined);
+            onChanged();
+          }}
+        />
+      )}
       {confirmDialog}
     </section>
+  );
+}
+
+/**
+ * A bucket's new keys (rotated at the bucket) or settings (PATCH /v1/stores): Hangar tests it with them before it
+ * saves anything. Keys left empty stay; the bucket and folder of one that holds snapshots cannot change.
+ */
+function EditBucketDialog({ store, onClose, onSaved }: { store: StoreView; onClose: () => void; onSaved: (store: StoreView) => void }) {
+  const id = useId();
+  const [form, setForm] = useState({ endpoint: store.endpoint, region: store.region, bucket: store.bucket, prefix: store.prefix, forcePathStyle: store.forcePathStyle, accessKeyId: "", secretAccessKey: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError>();
+  const holds = store.snapshots > 0;
+  const update = (): StoreUpdate => ({
+    ...(form.endpoint.trim() !== store.endpoint ? { endpoint: form.endpoint.trim() } : {}),
+    ...(form.region.trim() !== store.region ? { region: form.region.trim() } : {}),
+    ...(form.bucket.trim() !== store.bucket ? { bucket: form.bucket.trim() } : {}),
+    ...(form.prefix.trim() !== store.prefix ? { prefix: form.prefix.trim() } : {}),
+    ...(form.forcePathStyle !== store.forcePathStyle ? { forcePathStyle: form.forcePathStyle } : {}),
+    ...(form.accessKeyId.trim() ? { accessKeyId: form.accessKeyId.trim(), secretAccessKey: form.secretAccessKey } : {}),
+  });
+  const keysHalf = !!form.accessKeyId.trim() !== !!form.secretAccessKey;
+  const changed = Object.keys(update()).length > 0;
+  const save = async (e?: FormEvent) => {
+    e?.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      onSaved(await api.stores.update(store.name, update(), store.owner.startsWith("org:") ? store.owner.slice(4) : undefined));
+    } catch (cause) {
+      if (isApiError(cause)) setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const err = (path: string) => (error?.path === path || error?.path === `store.${path}` ? error.message : undefined);
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={`Edit bucket ${store.name}`}
+      description="Hangar writes, reads and deletes a small test object with the new settings before it saves them; if that fails, nothing changes. Snapshots kept while the bucket could not be reached can be deleted again once it works."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={busy} disabled={!changed || keysHalf || busy} onClick={() => save()}>
+            Test and save
+          </Button>
+        </>
+      }
+    >
+      <form onSubmit={save} className="stack-sm">
+        <Field label="Endpoint" htmlFor={`${id}-endpoint`} error={err("endpoint")}>
+          <TextInput id={`${id}-endpoint`} className="mono" type="url" value={form.endpoint} onChange={(e) => setForm({ ...form, endpoint: e.target.value })} spellCheck={false} />
+        </Field>
+        <div className="grid-2">
+          <Field label="Bucket" htmlFor={`${id}-bucket`} error={err("bucket")} hint={holds ? "It holds snapshots: they stay where they are" : undefined}>
+            <TextInput id={`${id}-bucket`} className="mono" value={form.bucket} disabled={holds} onChange={(e) => setForm({ ...form, bucket: e.target.value })} spellCheck={false} />
+          </Field>
+          <Field label="Region" htmlFor={`${id}-region`} error={err("region")}>
+            <TextInput id={`${id}-region`} className="mono" value={form.region} onChange={(e) => setForm({ ...form, region: e.target.value })} spellCheck={false} />
+          </Field>
+        </div>
+        <Field label="Folder" htmlFor={`${id}-prefix`} error={err("prefix")} optional>
+          <TextInput id={`${id}-prefix`} className="mono" value={form.prefix} disabled={holds} onChange={(e) => setForm({ ...form, prefix: e.target.value })} spellCheck={false} />
+        </Field>
+        <div className="grid-2">
+          <Field label="New access key ID" htmlFor={`${id}-akid`} error={err("accessKeyId")} optional hint="Leave empty to keep the stored keys">
+            <TextInput id={`${id}-akid`} className="mono" value={form.accessKeyId} onChange={(e) => setForm({ ...form, accessKeyId: e.target.value })} autoComplete="off" spellCheck={false} />
+          </Field>
+          <Field label="New secret access key" htmlFor={`${id}-secret`} error={err("secretAccessKey") ?? (keysHalf ? "Give both, or neither" : undefined)} optional>
+            <TextInput id={`${id}-secret`} className="mono" type="password" value={form.secretAccessKey} onChange={(e) => setForm({ ...form, secretAccessKey: e.target.value })} autoComplete="new-password" />
+          </Field>
+        </div>
+        <Checkbox label="Bucket in the path" hint="MinIO and Ceph need this" checked={form.forcePathStyle} onChange={(forcePathStyle) => setForm({ ...form, forcePathStyle })} />
+        {error && !err(error.path?.replace(/^store\./, "") ?? "") && <p className="field-error">{error.message}</p>}
+        <button type="submit" hidden />
+      </form>
+    </Dialog>
   );
 }
 

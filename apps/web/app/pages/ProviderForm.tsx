@@ -5,6 +5,7 @@ import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { relativeTime } from "../lib/format.ts";
 import { Link, navigate } from "../lib/router.tsx";
+import { parseKubeconfig } from "../lib/kubeconfig.ts";
 import { Icon } from "../components/icons.tsx";
 import { Button, Callout, Checkbox, CodeBlock, cx, ErrorState, Field, Loading, Segmented, Select, TextArea, TextInput, useToast } from "../components/ui.tsx";
 
@@ -161,6 +162,7 @@ function ProviderForm({ kinds, existing }: { kinds: ProviderKindView[]; existing
       id={`${id}-${field.key}`}
       field={field}
       value={values[field.key]}
+      values={values}
       onChange={(v) => set(field.key, v)}
       error={err(field.key) ?? (field.key === "auth.method" ? undefined : field.key.startsWith("auth.") && error?.path === "auth" ? error.message : undefined)}
       stored={!!existing && sameMethod && field.key.startsWith("auth.") && field.type !== "choice"}
@@ -277,11 +279,42 @@ function ProviderForm({ kinds, existing }: { kinds: ProviderKindView[]; existing
 
 const hasValue = (value: unknown) => (Array.isArray(value) ? value.length > 0 : value !== undefined && value !== "" && value !== false);
 
+/** The most text read for a field's choices (a kubeconfig): one larger is not read, and the field is a text box. */
+const CHOICES_MAX = 256 * 1024;
+
+/** A field's likely values from another field (choicesFrom), read here: a kubeconfig's contexts. */
+export function choicesFor(field: ProviderFormField, values: Values): { value: string; label: string }[] | undefined {
+  const source = field.choicesFrom && values[field.choicesFrom.key];
+  if (typeof source !== "string" || !source.trim() || source.length > CHOICES_MAX) return undefined;
+  try {
+    const parsed = parseKubeconfig(source);
+    if (!parsed.contexts.length) return undefined;
+    return parsed.contexts.map((c) => ({ value: c.name, label: `${c.name}${c.server ? ` (${c.server})` : ""}${c.name === parsed.currentContext ? ", current" : ""}` }));
+  } catch {
+    return undefined;
+  }
+}
+
 /** One field of a kind's form, by its type. */
-function FieldInput({ id, field, value, onChange, error, stored }: { id: string; field: ProviderFormField; value: string | boolean | undefined; onChange: (value: string | boolean) => void; error?: string | undefined; stored: boolean }) {
+function FieldInput({ id, field, value, values, onChange, error, stored }: { id: string; field: ProviderFormField; value: string | boolean | undefined; values: Values; onChange: (value: string | boolean) => void; error?: string | undefined; stored: boolean }) {
   const text = typeof value === "string" ? value : "";
   const keep = stored ? "Stored. Leave empty to keep it." : undefined;
   const optional = !field.required && field.type !== "choice";
+  const choices = field.type === "text" ? choicesFor(field, values) : undefined;
+  if (choices)
+    return (
+      <Field label={field.label} htmlFor={id} error={error} hint={field.hint} optional={optional}>
+        <Select id={id} className={field.code ? "mono" : undefined} value={text} onChange={(e) => onChange(e.target.value)}>
+          <option value="">{stored ? "Keep the stored one" : "The kubeconfig's current context"}</option>
+          {choices.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
+          {text && !choices.some((c) => c.value === text) && <option value={text}>{text} (not in this kubeconfig)</option>}
+        </Select>
+      </Field>
+    );
   if (field.type === "choice")
     return (
       <div className="field field-wide">

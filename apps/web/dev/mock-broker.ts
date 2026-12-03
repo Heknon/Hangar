@@ -304,6 +304,7 @@ const kubeKind = (kind: "kubernetes" | "openshift", label: string, cli: string):
     { key: "auth.certificate", label: "Client certificate", type: "multiline", required: true, code: true, file: true, when: { key: "auth.method", in: ["clientCertificate"] } },
     { key: "auth.key", label: "Private key", type: "multiline", required: true, code: true, file: true, masked: true, when: { key: "auth.method", in: ["clientCertificate"] } },
     { key: "auth.kubeconfig", label: "Kubeconfig", type: "multiline", required: true, code: true, file: true, masked: true, when: { key: "auth.method", in: ["kubeconfig"] } },
+    { key: "auth.context", label: "Context", type: "text", code: true, when: { key: "auth.method", in: ["kubeconfig"] }, hint: "Leave empty for the kubeconfig's current context.", choicesFrom: { key: "auth.kubeconfig", read: "kubeconfigContexts" } },
     { key: "apiServer", label: "API server", type: "url", required: true, code: true, when: { key: "auth.method", in: ["token", "clientCertificate"] }, pattern: { regex: "^https://.+", message: "An https:// URL" }, placeholder: "https://api.cluster.example:6443" },
     { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: { regex: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", message: "A namespace name" }, placeholder: "hangar-envs" },
     { key: "caCertificate", label: "CA certificate", type: "multiline", code: true, file: true },
@@ -319,7 +320,7 @@ const kubeKind = (kind: "kubernetes" | "openshift", label: string, cli: string):
   permissions: [{ name: "pods", need: "required", why: "Each environment is a pod.", scope: "namespace", group: "", resource: "pods", verbs: ["create", "get", "list", "patch", "delete"] }],
 });
 /** Buckets of people's own for snapshots (GET /v1/stores). */
-const stores: StoreView[] = [{ name: "team-archive", kind: "s3", owner: "bob", ref: "bucket:bob/team-archive", endpoint: "https://s3.eu-central-1.amazonaws.com", region: "eu-central-1", bucket: "acme-hangar", prefix: "snapshots/", forcePathStyle: false, createdAt: ago(60 * 24 * 30), snapshots: 4, bytes: 210_000_000 }];
+const stores: StoreView[] = [{ id: "st-mockarchive1", name: "team-archive", kind: "s3", owner: "bob", ref: "bucket:st-mockarchive1", endpoint: "https://s3.eu-central-1.amazonaws.com", region: "eu-central-1", bucket: "acme-hangar", prefix: "snapshots/", forcePathStyle: false, createdAt: ago(60 * 24 * 30), snapshots: 4, bytes: 210_000_000 }];
 
 const PROVIDER_KINDS: ProviderKindView[] = [kubeKind("kubernetes", "Kubernetes", "kubectl"), kubeKind("openshift", "OpenShift", "oc")];
 const passingChecks = (kind: string) => [
@@ -1069,12 +1070,18 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     const items = mine.map((e) => {
       const n = seed(e.envId);
       const snapshots = e.state === "provisioning" || e.state === "bootstrapping" ? 0 : (n % 4) + (e.state === "paused" ? 1 : 0);
-      return { envId: e.envId, name: e.name, owner: e.owner, state: e.state, snapshots, bytes: snapshots * ((n * 7919) % 90_000_000), diskSnapshots: n % 5 === 0 ? 1 : 0, stores: snapshots ? [n % 6 === 0 ? "Bucket team-archive" : "Hosted"] : [], ...(snapshots ? { lastSnapshotAt: ago((n % 300) * 37) } : {}) };
+      const inBucket = n % 6 === 0;
+      // One in a bucket whose keys stopped working: its old snapshots are kept, unreachable.
+      return { envId: e.envId, name: e.name, owner: e.owner, state: e.state, snapshots, bytes: snapshots * ((n * 7919) % 90_000_000), diskSnapshots: n % 5 === 0 ? 1 : 0, stores: snapshots ? [inBucket ? "Bucket team-archive" : "Hosted"] : [], ...(snapshots ? { lastSnapshotAt: ago((n % 300) * 37) } : {}), ...(inBucket && snapshots ? { unreachable: 1 } : {}) };
     });
-    const sort = new URL(req.url ?? "/", "http://x").searchParams.get("sort") ?? "size";
-    const sorted = sortStorage(items, StorageSort.parse(sort));
+    const query = new URL(req.url ?? "/", "http://x").searchParams;
+    const sorted = sortStorage(items, StorageSort.parse(query.get("sort") ?? "size"));
+    // A page at a time, like the broker: the cursor here is only where the next page starts.
+    const limit = Math.max(1, Number(query.get("limit") ?? 200));
+    const start = Number(query.get("cursor") ?? 0);
+    const page = sorted.slice(start, start + limit);
     const used = items.filter((i) => i.stores[0] === "Hosted").reduce((n, i) => n + i.bytes, 0);
-    return send(res, 200, { items: sorted, totalBytes: items.reduce((n, i) => n + i.bytes, 0), quotas: [{ owner: user, usedBytes: used, limitBytes: 1e9, level: used >= 1e9 ? "full" : used >= 8e8 ? "warning" : "ok" }], defaultStore: stores.some((b) => b.owner === user) ? `Bucket ${stores.find((b) => b.owner === user)!.name}` : "Hosted" });
+    return send(res, 200, { items: page, ...(start + limit < sorted.length ? { nextCursor: String(start + limit) } : {}), totalBytes: items.reduce((n, i) => n + i.bytes, 0), quotas: [{ owner: user, usedBytes: used, limitBytes: 1e9, level: used >= 1e9 ? "full" : used >= 8e8 ? "warning" : "ok" }], defaultStore: stores.some((b) => b.owner === user) ? `Bucket ${stores.find((b) => b.owner === user)!.name}` : "Hosted" });
   }
   if (path === "/v1/stores" && method === "GET") return send(res, 200, { items: stores.filter((b) => b.owner === user) });
   if (path === "/v1/stores:test" && method === "POST") {
@@ -1085,11 +1092,21 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   if (path === "/v1/stores" && method === "POST") {
     const input = await body(req);
     if (stores.some((b) => b.owner === user)) fail("conflict", "you have a bucket already; remove it first to use another");
-    const store = { name: String(input.name), kind: "s3" as const, owner: user, ref: `bucket:${user}/${String(input.name)}`, endpoint: String(input.endpoint), region: String(input.region ?? "us-east-1"), bucket: String(input.bucket), prefix: String(input.prefix ?? ""), forcePathStyle: input.forcePathStyle !== false, createdAt: now(), snapshots: 0, bytes: 0 };
+    const id = `st-mock${Math.random().toString(36).slice(2, 9)}`;
+    const store = { id, name: String(input.name), kind: "s3" as const, owner: user, ref: `bucket:${id}`, endpoint: String(input.endpoint), region: String(input.region ?? "us-east-1"), bucket: String(input.bucket), prefix: String(input.prefix ?? ""), forcePathStyle: input.forcePathStyle !== false, createdAt: now(), snapshots: 0, bytes: 0 };
     stores.push(store);
     return send(res, 201, store);
   }
   const storeMatch = /^\/v1\/stores\/([^/:]+)$/.exec(path);
+  if (storeMatch && method === "PATCH") {
+    const store = stores.find((b) => b.owner === user && b.name === decodeURIComponent(storeMatch[1]!));
+    if (!store) fail("not_found", "no such bucket");
+    const input = await body(req);
+    if (/denied/.test(String(input.accessKeyId ?? ""))) fail("invalid_spec", "the bucket did not work, so nothing changed: write: the snapshot store's PUT failed: 403 AccessDenied");
+    if (store!.snapshots > 0 && ((input.bucket !== undefined && input.bucket !== store!.bucket) || (input.prefix !== undefined && input.prefix !== store!.prefix))) fail("conflict", `bucket ${store!.name} holds ${store!.snapshots} snapshots: its bucket and folder cannot change`);
+    for (const key of ["endpoint", "region", "bucket", "prefix", "forcePathStyle"] as const) if (input[key] !== undefined) (store as Record<string, unknown>)[key] = input[key];
+    return send(res, 200, store);
+  }
   if (storeMatch && method === "DELETE") {
     const at = stores.findIndex((b) => b.owner === user && b.name === decodeURIComponent(storeMatch[1]!));
     if (at < 0) fail("not_found", "no such bucket");
