@@ -143,6 +143,51 @@ describe("webhook deliveries", () => {
     }
   });
 
+  it("of an org stop going to the URL of an admin who left or is no longer an admin, and say who made them and why (S3)", async () => {
+    const bobs = await receiver((_req, res) => res.writeHead(200).end());
+    const bob = () => broker.as(TOKENS.bob);
+    try {
+      await bob()("GET", "/v1/me");
+      expect((await alice()("POST", "/v1/orgs", { slug: "s3org", name: "S3" })).status).toBe(201);
+      expect((await alice()("POST", "/v1/orgs/s3org/members", { user: "bob", role: "admin" })).status).toBeLessThan(300);
+      const left = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: bobs.url, events: ["env.deleted"], org: "s3org" })).body;
+      const demoted = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: bobs.url, events: ["env.failed"], org: "s3org" })).body;
+      const alices = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: bobs.url, events: ["env.deleted"], org: "s3org" })).body;
+      // The org's admins see who made each.
+      expect((await alice()<Webhook>("GET", `/v1/webhooks/${left.id}`)).body).toMatchObject({ createdBy: "bob", enabled: true });
+      expect((await alice()<Webhook>("GET", `/v1/webhooks/${left.id}`)).body).not.toHaveProperty("paused");
+
+      // Made a plain member: what bob made is paused, alice's is not.
+      expect((await alice()("POST", "/v1/orgs/s3org/members", { user: "bob", role: "member" })).status).toBeLessThan(300);
+      const paused = (await alice()<Webhook>("GET", `/v1/webhooks/${demoted.id}`)).body;
+      expect(paused).toMatchObject({ enabled: false, createdBy: "bob", paused: { reason: "maker_not_admin" } });
+      expect(paused.paused!.message).toContain("bob");
+      expect((await alice()<Webhook>("GET", `/v1/webhooks/${alices.id}`)).body).toMatchObject({ enabled: true });
+
+      // An admin again, and one of the two enabled again by alice; then removed from the org: it is paused once more.
+      expect((await alice()("POST", "/v1/orgs/s3org/members", { user: "bob", role: "admin" })).status).toBeLessThan(300);
+      expect((await alice()<Webhook>("PATCH", `/v1/webhooks/${left.id}`, { enabled: true })).body.enabled).toBe(true);
+      expect((await alice()("DELETE", "/v1/orgs/s3org/members/bob")).status).toBe(200);
+      expect((await alice()<{ items: Webhook[] }>("GET", "/v1/webhooks")).body.items.filter((hook) => hook.createdBy === "bob").map((hook) => [hook.id, hook.enabled, hook.paused?.reason]))
+        .toEqual([[left.id, false, "maker_left"], [demoted.id, false, "maker_not_admin"]]);
+      // An event for the org goes to alice's webhook, not to bob's.
+      await broker.broker.webhooks.emit("org:s3org", "env.deleted", { environment: { envId: "env-s3" } });
+      await broker.broker.webhooks.deliverDue(100);
+      const sent = (await broker.broker.store.db.query<{ webhook_id: string }>("select webhook_id from webhook_deliveries where event_id in (select event_id from webhook_deliveries where webhook_id = $1)", [alices.id])).rows.map((row) => row.webhook_id);
+      expect(sent).toEqual([alices.id]);
+      expect(bobs.got).toHaveLength(1);
+
+      // An admin enables it again once they have checked it: the reason goes, and so do the org's events.
+      expect((await alice()<Webhook>("PATCH", `/v1/webhooks/${left.id}`, { enabled: true })).body).toMatchObject({ enabled: true });
+      expect((await alice()<Webhook>("GET", `/v1/webhooks/${left.id}`)).body).not.toHaveProperty("paused");
+      await broker.broker.webhooks.emit("org:s3org", "env.deleted", { environment: { envId: "env-s3b" } });
+      await broker.broker.webhooks.deliverDue(100);
+      expect(bobs.got).toHaveLength(3);
+    } finally {
+      await bobs.close();
+    }
+  });
+
   it("stop while a webhook is paused, retries already waiting included, and go on once it is enabled again (S2)", async () => {
     const failing = await receiver((_req, res) => res.writeHead(500).end());
     try {

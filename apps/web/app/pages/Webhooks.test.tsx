@@ -35,6 +35,22 @@ describe("webhooks page", () => {
     expect(html).not.toContain("whsec_");
   });
 
+  it("shows who made an org's webhook, and why Hangar paused one", () => {
+    const paused: Webhook = {
+      ...hooks[1]!,
+      id: "wh-left",
+      createdBy: "bob",
+      paused: { reason: "maker_left", at: "2026-11-01T08:00:00Z", message: "Paused because bob, who made it, left the org: its URL is theirs." },
+    };
+    const html = renderToStaticMarkup(<WebhookTable hooks={[hooks[0]!, paused]} now={NOW} {...actions} />);
+    expect(row(html, "wh-left")).toContain("by bob");
+    expect(row(html, "wh-left")).toContain("Paused because bob, who made it, left the org");
+    expect(row(html, "wh-left")).toContain("webhook-paused");
+    // A webhook someone paused themselves, or a personal one, says neither.
+    expect(row(renderToStaticMarkup(<WebhookTable hooks={hooks} now={NOW} {...actions} />), "wh-ops")).not.toContain("webhook-paused");
+    expect(row(html, "wh-ci")).not.toContain("by ");
+  });
+
   it("says what each delivery came to and offers to send the ones that did not arrive again", () => {
     const deliveries: WebhookDelivery[] = [
       { id: "whd-1", eventId: "evt-1", type: "env.ready", state: "delivered", attempts: 1, createdAt: "2026-11-01T09:59:00Z", lastAttemptAt: "2026-11-01T09:59:00Z", statusCode: 200, durationMs: 41 },

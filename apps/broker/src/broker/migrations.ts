@@ -511,7 +511,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       enabled boolean not null default true,
       secret text not null,
       created_by text not null,
-      created_at timestamptz not null default now()
+      created_at timestamptz not null default now(),
+      paused_reason text,
+      paused_at timestamptz
     )`,
     `create index webhooks_owner on webhooks (owner)`,
     `create table webhook_deliveries (

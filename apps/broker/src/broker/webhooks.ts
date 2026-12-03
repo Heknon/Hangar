@@ -8,6 +8,7 @@ import {
   type WebhookCreated,
   type WebhookDelivery,
   type WebhookEventType,
+  type WebhookPauseReason,
   type WebhookPayload,
 } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
@@ -159,6 +160,16 @@ export class Webhooks {
     const [taken] = await this.#o.store.takeDueDeliveries(now, 1, this.#holdMs, { id: deliveryId });
     if (taken) await this.#attempt(taken, true);
     return deliveryView((await this.#o.store.getDelivery(row.id, deliveryId))!);
+  }
+
+  /**
+   * `member`'s role in org `slug` changed or they left it (`role` is what they are now, if anything): the org's
+   * webhooks they made send the org's events to a URL they chose, so unless they are still one of its admins those
+   * are paused, saying why, until an admin who is enables them again.
+   */
+  async makerChanged(slug: string, member: string, role: string | undefined): Promise<void> {
+    if (role === "owner" || role === "admin") return;
+    await this.#o.store.pauseWebhooksMadeBy(orgOwner(slug), member, role === undefined ? "maker_left" : "maker_not_admin", new Date(this.#o.now()).toISOString());
   }
 
   /**
@@ -332,6 +343,13 @@ function ownerFields(owner: string): { owner: string; org?: string } {
   return slug === undefined ? { owner } : { owner: slug, org: slug };
 }
 
+/** What a webhook's managers are told when Hangar paused it. */
+const PAUSE_MESSAGES: Record<WebhookPauseReason, (row: WebhookRow) => string> = {
+  maker_left: (row) => `Paused because ${row.createdBy}, who made it, left the org: its URL is theirs. An admin can enable it again after checking where it sends the org's events.`,
+  maker_not_admin: (row) => `Paused because ${row.createdBy}, who made it, is no longer an admin of the org: its URL is theirs. An admin can enable it again after checking where it sends the org's events.`,
+  failing: () => `Paused because its deliveries kept failing. Check the receiver, then enable it again (or send a test).`,
+};
+
 function view(row: WebhookRow, last?: WebhookDeliveryRow): Webhook {
   return {
     id: row.id,
@@ -340,6 +358,8 @@ function view(row: WebhookRow, last?: WebhookDeliveryRow): Webhook {
     events: row.events as WebhookEventType[],
     ...(row.description ? { description: row.description } : {}),
     enabled: row.enabled,
+    createdBy: row.createdBy,
+    ...(row.paused ? { paused: { reason: row.paused.reason as WebhookPauseReason, at: row.paused.at, message: PAUSE_MESSAGES[row.paused.reason as WebhookPauseReason](row) } } : {}),
     createdAt: row.createdAt,
     ...(last ? { lastDelivery: { at: last.lastAt ?? last.createdAt, state: last.state, ...(last.statusCode !== undefined ? { statusCode: last.statusCode } : {}) } } : {}),
   };

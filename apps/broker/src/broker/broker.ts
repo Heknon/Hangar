@@ -2227,6 +2227,8 @@ export class Broker {
       await this.#revokeLost(envIds, users);
       for (const [envId, people] of sharedByThem) await this.#revokeLost([envId], people);
       if (sharedWithOrg.length) await this.#revokeLost(sharedWithOrg, members);
+      // The org's webhooks they made send its events to a URL they chose: paused unless they are still its admins.
+      for (const user of users) await this.webhooks.makerChanged(slug, user, (await this.store.membershipsOf(user)).get(slug));
     };
   }
 

@@ -3541,6 +3541,11 @@ a.cell-main:hover {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+/* Why Hangar paused a webhook: the people who manage it read this before enabling it again. */
+.webhook-paused {
+  color: var(--warn);
+  max-width: 60ch;
+}
 .event-grid {
   padding-left: 0;
 }

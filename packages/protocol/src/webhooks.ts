@@ -72,6 +72,13 @@ export type WebhookUpdate = z.input<typeof WebhookUpdate>;
 export const WebhookDeliveryState = z.enum(["pending", "delivered", "failed"]);
 export type WebhookDeliveryState = z.infer<typeof WebhookDeliveryState>;
 
+/**
+ * Why Hangar paused a webhook (not someone who manages it): the person who made an org's webhook left the org
+ * (`maker_left`) or is no longer one of its admins (`maker_not_admin`), or its deliveries kept failing (`failing`).
+ */
+export const WebhookPauseReason = z.enum(["maker_left", "maker_not_admin", "failing"]);
+export type WebhookPauseReason = z.infer<typeof WebhookPauseReason>;
+
 /** A webhook as its managers see it. The secret is never shown again after it is made or rotated. */
 export const Webhook = z.object({
   id: z.string(),
@@ -82,6 +89,10 @@ export const Webhook = z.object({
   events: z.array(WebhookEventType),
   description: z.string().optional(),
   enabled: z.boolean(),
+  /** Who made it: for an org's webhook, the admin whose URL it is. */
+  createdBy: z.string().optional(),
+  /** Set when Hangar paused it, and why; enabling it again clears it. */
+  paused: z.object({ reason: WebhookPauseReason, at: z.string(), message: z.string() }).optional(),
   createdAt: z.string(),
   /** The newest delivery's outcome, if there was one. */
   lastDelivery: z.object({ at: z.string(), state: WebhookDeliveryState, statusCode: z.number().int().optional() }).optional(),

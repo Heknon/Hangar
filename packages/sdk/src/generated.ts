@@ -1463,6 +1463,7 @@ export type UnmetField = {
 
 export type Webhook = {
   createdAt: string;
+  createdBy?: string;
   description?: string;
   enabled: boolean;
   events: WebhookEventType[];
@@ -1474,11 +1475,17 @@ export type Webhook = {
   };
   org?: string;
   owner: string;
+  paused?: {
+    at: string;
+    message: string;
+    reason: WebhookPauseReason;
+  };
   url: string;
 };
 
 export type WebhookCreated = {
   createdAt: string;
+  createdBy?: string;
   description?: string;
   enabled: boolean;
   events: WebhookEventType[];
@@ -1490,6 +1497,11 @@ export type WebhookCreated = {
   };
   org?: string;
   owner: string;
+  paused?: {
+    at: string;
+    message: string;
+    reason: WebhookPauseReason;
+  };
   secret: string;
   url: string;
 };
@@ -1519,6 +1531,8 @@ export type WebhookEventType = "env.ready" | "env.paused" | "env.resumed" | "env
 export type WebhookList = {
   items: Webhook[];
 };
+
+export type WebhookPauseReason = "maker_left" | "maker_not_admin" | "failing";
 
 export type WebhookRequest = {
   description?: string;

@@ -95,10 +95,11 @@ export function WebhookTable({ hooks, now, testing, ...actions }: { hooks: Webho
                   {!hook.enabled && (
                     <>
                       {" "}
-                      <Badge tone="muted">Paused</Badge>
+                      <Badge tone={hook.paused ? "warn" : "muted"}>Paused</Badge>
                     </>
                   )}
                 </div>
+                {hook.paused && <div className="cell-sub webhook-paused">{hook.paused.message}</div>}
                 <div className="show-sm cell-sub">
                   {eventSummary(hook.events, 2)}
                   {" · "}
@@ -108,7 +109,10 @@ export function WebhookTable({ hooks, now, testing, ...actions }: { hooks: Webho
               <td className="hide-sm small" title={hook.events.join(", ")}>
                 {eventSummary(hook.events)}
               </td>
-              <td className="hide-md small nowrap">{hook.org ? <>org {hook.org}</> : hook.owner}</td>
+              <td className="hide-md small nowrap">
+                {hook.org ? <>org {hook.org}</> : hook.owner}
+                {hook.org && hook.createdBy ? <div className="cell-sub">by {hook.createdBy}</div> : null}
+              </td>
               <td className="hide-sm nowrap">
                 <LastDelivery hook={hook} now={now} />
               </td>

@@ -1098,6 +1098,7 @@ UnmetField = TypedDict("UnmetField", {
 
 Webhook = TypedDict("Webhook", {
     "createdAt": Required[str],
+    "createdBy": NotRequired[str],
     "description": NotRequired[str],
     "enabled": Required[bool],
     "events": Required[list["WebhookEventType"]],
@@ -1105,11 +1106,13 @@ Webhook = TypedDict("Webhook", {
     "lastDelivery": NotRequired[dict[str, Any]],
     "org": NotRequired[str],
     "owner": Required[str],
+    "paused": NotRequired[dict[str, Any]],
     "url": Required[str],
 }, total=False)
 
 WebhookCreated = TypedDict("WebhookCreated", {
     "createdAt": Required[str],
+    "createdBy": NotRequired[str],
     "description": NotRequired[str],
     "enabled": Required[bool],
     "events": Required[list["WebhookEventType"]],
@@ -1117,6 +1120,7 @@ WebhookCreated = TypedDict("WebhookCreated", {
     "lastDelivery": NotRequired[dict[str, Any]],
     "org": NotRequired[str],
     "owner": Required[str],
+    "paused": NotRequired[dict[str, Any]],
     "secret": Required[str],
     "url": Required[str],
 }, total=False)
@@ -1146,6 +1150,8 @@ WebhookEventType = Literal["env.ready", "env.paused", "env.resumed", "env.archiv
 WebhookList = TypedDict("WebhookList", {
     "items": Required[list["Webhook"]],
 }, total=False)
+
+WebhookPauseReason = Literal["maker_left", "maker_not_admin", "failing"]
 
 WebhookRequest = TypedDict("WebhookRequest", {
     "description": NotRequired[str],

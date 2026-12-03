@@ -5506,6 +5506,9 @@
           "createdAt": {
             "type": "string"
           },
+          "createdBy": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -5546,6 +5549,25 @@
           },
           "owner": {
             "type": "string"
+          },
+          "paused": {
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/WebhookPauseReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at",
+              "message"
+            ],
+            "type": "object"
           },
           "url": {
             "type": "string"
@@ -5566,6 +5588,9 @@
           "createdAt": {
             "type": "string"
           },
+          "createdBy": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -5606,6 +5631,25 @@
           },
           "owner": {
             "type": "string"
+          },
+          "paused": {
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/WebhookPauseReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at",
+              "message"
+            ],
+            "type": "object"
           },
           "secret": {
             "type": "string"
@@ -5739,6 +5783,14 @@
           "items"
         ],
         "type": "object"
+      },
+      "WebhookPauseReason": {
+        "enum": [
+          "maker_left",
+          "maker_not_admin",
+          "failing"
+        ],
+        "type": "string"
       },
       "WebhookRequest": {
         "properties": {

@@ -618,6 +618,7 @@ type TokenScope = string
 
 type Webhook struct {
 	CreatedAt    string               `json:"createdAt"`
+	CreatedBy    *string              `json:"createdBy,omitempty"`
 	Description  *string              `json:"description,omitempty"`
 	Enabled      bool                 `json:"enabled"`
 	Events       []WebhookEventType   `json:"events"`
@@ -625,11 +626,13 @@ type Webhook struct {
 	LastDelivery *WebhookLastDelivery `json:"lastDelivery,omitempty"`
 	Org          *string              `json:"org,omitempty"`
 	Owner        string               `json:"owner"`
+	Paused       *WebhookPaused       `json:"paused,omitempty"`
 	URL          string               `json:"url"`
 }
 
 type WebhookCreated struct {
 	CreatedAt    string                      `json:"createdAt"`
+	CreatedBy    *string                     `json:"createdBy,omitempty"`
 	Description  *string                     `json:"description,omitempty"`
 	Enabled      bool                        `json:"enabled"`
 	Events       []WebhookEventType          `json:"events"`
@@ -637,6 +640,7 @@ type WebhookCreated struct {
 	LastDelivery *WebhookCreatedLastDelivery `json:"lastDelivery,omitempty"`
 	Org          *string                     `json:"org,omitempty"`
 	Owner        string                      `json:"owner"`
+	Paused       *WebhookCreatedPaused       `json:"paused,omitempty"`
 	Secret       string                      `json:"secret"`
 	URL          string                      `json:"url"`
 }
@@ -645,6 +649,12 @@ type WebhookCreatedLastDelivery struct {
 	At         string               `json:"at"`
 	State      WebhookDeliveryState `json:"state"`
 	StatusCode *int64               `json:"statusCode,omitempty"`
+}
+
+type WebhookCreatedPaused struct {
+	At      string             `json:"at"`
+	Message string             `json:"message"`
+	Reason  WebhookPauseReason `json:"reason"`
 }
 
 type WebhookDeliveryState = string
@@ -656,6 +666,14 @@ type WebhookLastDelivery struct {
 	State      WebhookDeliveryState `json:"state"`
 	StatusCode *int64               `json:"statusCode,omitempty"`
 }
+
+type WebhookPaused struct {
+	At      string             `json:"at"`
+	Message string             `json:"message"`
+	Reason  WebhookPauseReason `json:"reason"`
+}
+
+type WebhookPauseReason = string
 
 type WebhookRequest struct {
 	Description *string            `json:"description,omitempty"`

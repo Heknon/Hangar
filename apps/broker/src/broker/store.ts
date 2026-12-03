@@ -320,6 +320,8 @@ export interface WebhookRow {
   enabled: boolean;
   createdBy: string;
   createdAt: string;
+  /** Why Hangar paused it, and when (cleared when someone enables or pauses it themselves). */
+  paused?: { reason: string; at: string } | undefined;
 }
 
 const webhookFrom = (r: Record<string, unknown>): WebhookRow => ({
@@ -331,6 +333,7 @@ const webhookFrom = (r: Record<string, unknown>): WebhookRow => ({
   enabled: Boolean(r.enabled),
   createdBy: String(r.created_by),
   createdAt: iso(r.created_at),
+  ...(r.paused_reason ? { paused: { reason: String(r.paused_reason), at: iso(r.paused_at) } } : {}),
 });
 
 export interface WebhookDeliveryRow {
@@ -995,7 +998,7 @@ export class Store {
   // Webhooks
 
   /** A webhook, its secret encrypted with the broker's key: delivering needs it back, so it is not hashed. */
-  async insertWebhook(row: Omit<WebhookRow, "createdAt">, secret: string): Promise<WebhookRow> {
+  async insertWebhook(row: Omit<WebhookRow, "createdAt" | "paused">, secret: string): Promise<WebhookRow> {
     const raw = await this.#one("insert into webhooks (id, owner, url, events, description, enabled, secret, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8) returning *", [
       row.id,
       row.owner,
@@ -1026,10 +1029,18 @@ export class Store {
   async updateWebhook(id: string, change: Partial<Pick<WebhookRow, "url" | "events" | "description" | "enabled">>): Promise<WebhookRow | undefined> {
     const raw = await this.#one(
       `update webhooks set url = coalesce($2, url), events = coalesce($3::jsonb, events), description = case when $4::boolean then $5 else description end,
-         enabled = coalesce($6, enabled) where id = $1 returning *`,
+         enabled = coalesce($6, enabled),
+         paused_reason = case when $6::boolean is null then paused_reason end, paused_at = case when $6::boolean is null then paused_at end
+       where id = $1 returning *`,
       [id, change.url ?? null, change.events ? jsonb(change.events) : null, "description" in change, change.description ?? null, change.enabled ?? null],
     );
     return raw && webhookFrom(raw);
+  }
+
+  /** Pauses `owner`'s enabled webhooks that `createdBy` made, saying why; their ids. */
+  async pauseWebhooksMadeBy(owner: string, createdBy: string, reason: string, at: string): Promise<string[]> {
+    const { rows } = await this.db.query("update webhooks set enabled = false, paused_reason = $3, paused_at = $4 where owner = $1 and created_by = $2 and enabled returning id", [owner, createdBy, reason, at]);
+    return rows.map((r) => String(r.id));
   }
 
   async deleteWebhook(id: string): Promise<boolean> {
