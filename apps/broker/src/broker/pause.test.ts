@@ -88,7 +88,7 @@ describe("pause levels", () => {
     expect(env.pauseLevels.map((l) => l.level)).toEqual(["stop"]);
     for (const level of ["suspend", "archive"]) {
       const refused = await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level });
-      expect([refused.status, refused.body.error?.code, refused.body.error?.path]).toEqual([400, "unsupported_field", "level"]);
+      expect([refused.status, refused.body.error?.code, refused.body.error?.path]).toEqual([400, "unsupported_field", undefined]);
     }
     expect((await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "deep" })).body.error?.code).toBe("invalid_spec");
     expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.state).toBe("ready");

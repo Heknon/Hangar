@@ -51,7 +51,7 @@ describe("the command tree", () => {
     const outside = (await cli(["help"])).out;
     const headings = outside.split("\n").filter((line) => SECTIONS.includes(line as never));
     expect(headings).toEqual(SECTIONS.filter((s) => headings.includes(s)));
-    expect(headings).toEqual(["Environments", "Work inside", "Ports", "Snapshots", "Sharing", "Account", "Project", "Administration"]);
+    expect(headings).toEqual(["Environments", "Work inside", "Ports", "Networks", "Snapshots", "Sharing", "Cost and storage", "Account", "Project", "Administration"]);
     expect(outside).not.toMatch(/Inside an environment|zone <verb>|environment boot/);
     for (const later of fullTree.commands.filter((c) => c.planned)) expect(outside).not.toMatch(new RegExp(`^  ${words(later.path)}\\b`, "m"));
 
@@ -71,7 +71,9 @@ describe("the command tree", () => {
     expect((await cli(["frobnicate"])).err).toBe("error usage: unknown command frobnicate; hangar help lists the commands\n");
     expect((await cli(["token", "lst"])).err).toBe('error usage: hangar token has no verb lst. Did you mean "hangar token list"?\nusage: hangar token <verb> [options]\nRun hangar token --help for more.\n');
     // Never a command that only says it is not built yet.
-    expect((await cli(["mvoe"])).err).toBe("error usage: unknown command mvoe; hangar help lists the commands\n");
+    expect((await cli(["lgos"])).err).toBe("error usage: unknown command lgos; hangar help lists the commands\n");
+    // A command built since is suggested.
+    expect((await cli(["stroage"])).err).toBe('error usage: unknown command stroage. Did you mean "hangar storage"?\n');
     expect((await cli(["fokr"])).err).toBe('error usage: unknown command fokr. Did you mean "hangar fork"?\n');
     // Inside-only commands are suggested inside.
     expect((await cli(["zoen"], { env: inside })).err).toBe('error usage: unknown command zoen. Did you mean "hangar zone"?\n');
@@ -91,9 +93,8 @@ describe("the command tree", () => {
   });
 
   it("says what is not built yet, and exits 1", async () => {
-    expect(await cli(["move", "a", "--provider", "b"])).toMatchObject({ code: 1, err: "error: hangar move is not available yet (phase 4b: moving an environment to another provider)\n" });
     expect(await cli(["logs", "a"])).toMatchObject({ code: 1, err: "error: hangar logs is not available yet (phase 2b: bootstrap and runtime logs)\n" });
-    expect((await cli(["network", "create", "--help"])).out).toBe("usage: hangar network create\n\nNot available yet (phase 4b: environment networks).\n");
+    expect((await cli(["logs", "--help"])).out).toBe("usage: hangar logs\n\nNot available yet (phase 2b: bootstrap and runtime logs).\n");
   });
 
   it("leaves the server out of the environment build, and says so", async () => {

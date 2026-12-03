@@ -30,8 +30,10 @@ export class Orgs {
 
   readonly #onJoin: OnJoin;
   readonly #onChange: OnChange;
+  readonly #beforeDelete: (slug: string) => Promise<void>;
 
-  constructor(options: { store: Store; audited: Audited; onLeave: OnLeave; onJoin?: OnJoin; onChange?: OnChange; reserved: (id: string) => Promise<boolean> }) {
+  constructor(options: { store: Store; audited: Audited; onLeave: OnLeave; onJoin?: OnJoin; onChange?: OnChange; beforeDelete?: (slug: string) => Promise<void>; reserved: (id: string) => Promise<boolean> }) {
+    this.#beforeDelete = options.beforeDelete ?? (async () => {});
     this.#onJoin = options.onJoin ?? (async () => {});
     this.#onChange = options.onChange ?? (async () => async () => {});
     this.#store = options.store;
@@ -91,6 +93,8 @@ export class Orgs {
       owner = orgOwner(slug);
       const live = await this.#store.liveEnvsOf(orgOwner(slug));
       if (live.length) throw new HangarError("conflict", `${slug} still owns ${live.length} environment${live.length === 1 ? "" : "s"}; delete them first`);
+      // In cloud mode, not while it pays for a subscription.
+      await this.#beforeDelete(slug);
       // Its members lose what was shared with the org.
       const changed = await this.#onChange(slug, (await this.#store.orgMembers(org.id)).map((member) => member.user));
       await this.#store.deleteOrg(org.id);

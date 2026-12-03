@@ -1,4 +1,4 @@
-import type { ProviderTestResult, ProviderView } from "@hangar/protocol";
+import type { ProviderKindView, ProviderTestResult, ProviderView } from "@hangar/protocol";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
@@ -7,10 +7,20 @@ import { Link, navigate } from "../lib/router.tsx";
 import { Icon } from "../components/icons.tsx";
 import { Button, Empty, ErrorState, Loading, PageHeader, useConfirm, useToast } from "../components/ui.tsx";
 
-export const KIND_LABEL: Record<ProviderView["kind"], string> = { kubernetes: "Kubernetes", openshift: "OpenShift", operator: "Operator" };
+/** A kind's label, from the kinds the broker offers (a shared provider's kind is the operator's). */
+export function kindLabel(kind: string, kinds: readonly ProviderKindView[] | undefined): string {
+  if (kind === "operator") return "Operator";
+  return kinds?.find((k) => k.kind === kind)?.label ?? kind;
+}
 
-export function KindBadge({ kind }: { kind: ProviderView["kind"] }) {
-  return <span className={kind === "operator" ? "muted" : undefined}>{KIND_LABEL[kind]}</span>;
+/**
+ * Where a user provider runs environments, in a word: the value of its kind's first required setting that is
+ * not a URL or a credential (a Kubernetes namespace, a cloud's region).
+ */
+export function providerWhere(view: ProviderView, kinds: readonly ProviderKindView[] | undefined): string | undefined {
+  const field = kinds?.find((k) => k.kind === view.kind)?.fields.find((f) => f.required && f.type === "text" && !f.key.startsWith("auth."));
+  const value = field ? view[field.key] : undefined;
+  return typeof value === "string" ? value : undefined;
 }
 
 export function TestSummary({ test, now }: { test: ProviderTestResult | undefined; now: number }) {
@@ -27,6 +37,8 @@ export function TestSummary({ test, now }: { test: ProviderTestResult | undefine
 
 export function ProvidersPage() {
   const list = useResource(() => api.providers.list(), []);
+  // Labels and the "where" column come from the kinds' own descriptions; without them, the raw names show.
+  const kinds = useResource(() => api.providers.kinds().catch(() => []), []);
   const toast = useToast();
   const now = useNow(60_000);
   const [testing, setTesting] = useState<string>();
@@ -61,7 +73,7 @@ export function ProvidersPage() {
     <div className="page">
       <PageHeader
         title="Providers"
-        description="Where environments run: a Kubernetes or OpenShift namespace you add with your own credentials, or one your operator shares."
+        description={`Where environments run: ${kinds.data?.length ? `${kinds.data.map((k) => k.label).join(", ").replace(/, ([^,]*)$/, " or $1")}, added with your own credentials` : "your own, added with its credentials"}, or one your operator shares.`}
         actions={
           <Button variant="primary" icon="plus" onClick={() => navigate("/providers/new")}>
             Add provider
@@ -74,7 +86,7 @@ export function ProvidersPage() {
         <Loading />
       ) : list.data.length === 0 ? (
         <Empty title="No providers" action={<Button variant="primary" icon="plus" onClick={() => navigate("/providers/new")}>Add provider</Button>}>
-          <p>You need an API server URL, a namespace, and a service account token (or kubeconfig) with access to it. Hangar tests the connection before saving.</p>
+          <p>Add one with credentials of its own: the form shows how to create them, and Hangar tests the connection before saving.</p>
         </Empty>
       ) : (
         <div className="table-wrap">
@@ -86,7 +98,7 @@ export function ProvidersPage() {
                   Kind
                 </th>
                 <th scope="col" className="hide-md">
-                  Namespace
+                  Where
                 </th>
                 <th scope="col" className="hide-xl num">
                   Environments
@@ -111,7 +123,7 @@ export function ProvidersPage() {
                       <span className="cell-main mono">{p.name}</span>
                     )}
                     <div className="cell-sub">
-                      {p.scope === "shared" ? "Shared by your operator" : p.description ?? p.apiServer ?? ""}
+                      {p.scope === "shared" ? "Shared by your operator" : p.description ?? ""}
                       {p.scope === "shared" && p.description ? ` · ${p.description}` : ""}
                     </div>
                     <div className="show-sm cell-sub">
@@ -119,9 +131,9 @@ export function ProvidersPage() {
                     </div>
                   </td>
                   <td className="hide-sm nowrap">
-                    <KindBadge kind={p.kind} />
+                    <span className={p.kind === "operator" ? "muted" : undefined}>{kindLabel(p.kind, kinds.data)}</span>
                   </td>
-                  <td className="hide-md mono small nowrap">{p.kind === "operator" ? <span className="muted">—</span> : p.namespace}</td>
+                  <td className="hide-md mono small nowrap">{providerWhere(p, kinds.data) ?? <span className="muted">—</span>}</td>
                   <td className="hide-xl num">{p.environments}</td>
                   <td className="hide-sm">
                     <TestSummary test={p.lastTest} now={now} />
@@ -149,7 +161,7 @@ export function ProvidersPage() {
       )}
       {list.data && own.length === 0 && list.data.length > 0 && (
         <p className="muted small">
-          Only shared providers so far. <Link href="/providers/new">Add your own cluster</Link> to run environments in your namespace.
+          Only shared providers so far. <Link href="/providers/new">Add your own</Link> to run environments with your own credentials.
         </p>
       )}
       {confirmDialog}

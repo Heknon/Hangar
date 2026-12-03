@@ -25,7 +25,7 @@ export interface RouteDoc {
   /** Another success status answering the same schema, and when (marked `x-hangar-also`; SDKs keep `status`). */
   also?: { status: number; description: string };
   /** A response that is not JSON. */
-  content?: "ndjson" | "event-stream" | "gzip" | "redirect" | "websocket";
+  content?: "ndjson" | "event-stream" | "gzip" | "redirect" | "websocket" | "html";
   /** Query parameters, as an object schema whose properties are the parameters. */
   query?: z.ZodObject;
   description?: string;
@@ -77,6 +77,18 @@ const ZoneWaitQuery = z.object({
 const OidcStartQuery = z.object({ return: z.string().optional(), remember: z.boolean().optional() });
 const Credential = z.object({}).catchall(z.unknown()).describe("The credential's fields (CredentialBody).");
 const Activity = P.ActivityReport;
+const Jwks = z.object({ keys: z.array(z.record(z.string(), z.unknown())) });
+const PaymentAck = z.object({ ok: z.literal(true), duplicate: z.boolean().optional().describe("The event was applied already.") });
+const BoundSubscription = z.object({ org: z.string(), subscription: z.string(), status: z.string() });
+const CostQuery = z.object({
+  owner: z.string().optional().describe("Someone else's (operator admins)."),
+  org: z.string().optional().describe("An org's (its admins)."),
+  month: z.string().optional().describe("YYYY-MM (UTC); this month by default."),
+});
+const StorageQuery = z.object({ sort: P.StorageSort.optional(), limit: z.number().int().optional(), cursor: z.string().optional() });
+const OrgQuery = z.object({ org: z.string().optional().describe("The org whose store it is.") });
+const NetworkQuery = z.object({ network: z.string().optional().describe("Only from this network.") });
+const ConflictsQuery = z.object({ all: z.boolean().optional().describe("Also the ones looked into already.") });
 
 /** Schemas the document names although they are not protocol exports. */
 export const LOCAL_SCHEMAS: Record<string, z.ZodType> = {
@@ -97,6 +109,9 @@ export const LOCAL_SCHEMAS: Record<string, z.ZodType> = {
   StorageVolume,
   NetworkProfile,
   ZoneDecision,
+  Jwks,
+  PaymentAck,
+  BoundSubscription,
 };
 
 const env = "Environments";
@@ -114,10 +129,16 @@ const conn = "Connections";
 const sys = "System";
 const inside = "Inside an environment";
 const internal = "Internal";
+const cost = "Cost";
+const net = "Networks";
+const billing = "Billing";
+const storage = "Storage";
 
 export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "GET /.well-known/hangar": { operationId: "discover", summary: "What this broker is and how to sign in", tag: sys, response: P.WellKnown },
-  "GET /.well-known/jwks.json": { operationId: "jwks", summary: "The keys gateways verify the broker's tokens with", tag: sys, response: z.object({ keys: z.array(z.record(z.string(), z.unknown())) }) },
+  "GET /.well-known/jwks.json": { operationId: "jwks", summary: "The keys gateways verify the broker's tokens with", tag: sys, response: Jwks },
+  "GET /.well-known/openid-configuration": { operationId: "identityDiscovery", summary: "The workload identity issuer's discovery document", tag: sys, response: P.OpenIdConfiguration },
+  "GET /.well-known/identity-jwks.json": { operationId: "identityJwks", summary: "The keys clouds verify environments' identity tokens with", tag: sys, response: Jwks },
   "GET /healthz": { operationId: "health", summary: "Whether the process is up", tag: sys, response: Ok },
   "GET /readyz": { operationId: "ready", summary: "Whether the broker can serve (503 when not)", tag: sys, response: Readiness },
   "GET /v1/openapi.json": { operationId: "openapi", summary: "This document", tag: sys, response: z.object({}).catchall(z.unknown()) },
@@ -146,6 +167,46 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "POST /v1/environment/zones/{id}/apps": { operationId: "environmentDeployZoneApp", summary: "Deploy an app into a zone", tag: inside, body: P.ZoneDeploy, response: P.ZoneApp },
   "DELETE /v1/environment/zones/{id}/apps/{id}": { operationId: "environmentRemoveZoneApp", summary: "Remove an app from a zone", tag: inside, response: RemovedApps },
   "GET /v1/environment/zones/{id}/apps/{id}/logs": { operationId: "environmentZoneAppLogs", summary: "An app's logs", tag: inside, query: LogsQuery, response: AppLogs },
+  "GET /v1/environment/network": { operationId: "environmentNetwork", summary: "This environment's networks, peers and routes", tag: inside, response: P.EnvironmentNetwork },
+  "PUT /v1/environment/network": { operationId: "environmentJoinNetwork", summary: "Report this environment's network key and addresses", tag: inside, body: P.EnvironmentNetworkJoin, response: Ok },
+  "POST /v1/environment/network/paths": { operationId: "environmentReportPaths", summary: "Report how this environment reaches its peers", tag: inside, body: P.EnvironmentPathReport, response: Ok },
+  "POST /v1/environment/identity-token": { operationId: "environmentIdentityToken", summary: "A workload identity token for a cloud", tag: inside, body: P.IdentityTokenRequest, response: P.IdentityTokenResponse },
+
+  "GET /v1/costs": { operationId: "costReport", summary: "A month's cost: your own, an org's or someone else's", tag: cost, query: CostQuery, response: P.CostReport },
+  "GET /v1/budgets": { operationId: "listBudgets", summary: "The budgets you may read, with this month's spend", tag: cost, response: listOf(P.BudgetStatus) },
+  "PUT /v1/budgets/{id}/{id}": { operationId: "putBudget", summary: "Set a user's, org's or template's monthly budget", tag: cost, body: P.BudgetRequest, response: P.BudgetStatus },
+  "DELETE /v1/budgets/{id}/{id}": { operationId: "deleteBudget", summary: "Remove a budget", tag: cost, response: Empty },
+  "GET /v1/environments/{id}/cost": { operationId: "environmentCost", summary: "An environment's estimated cost and its ledger", tag: cost, response: P.EnvironmentCostDetail },
+
+  "GET /v1/networks": { operationId: "listNetworks", summary: "Your networks and your orgs'", tag: net, response: P.NetworkList },
+  "POST /v1/networks": { operationId: "createNetwork", summary: "Create a network", tag: net, body: P.CreateNetworkRequest, response: P.Network, status: 201 },
+  "GET /v1/networks/{id}": { operationId: "getNetwork", summary: "One network and its members", tag: net, response: P.Network },
+  "DELETE /v1/networks/{id}": { operationId: "deleteNetwork", summary: "Delete a network", tag: net, response: Empty },
+  "POST /v1/networks/{id}/members": { operationId: "addNetworkMember", summary: "Add an environment to a network", tag: net, body: P.AddNetworkMemberRequest, response: P.Network },
+  "DELETE /v1/networks/{id}/members/{id}": { operationId: "removeNetworkMember", summary: "Take an environment out of a network", tag: net, response: Empty },
+  "GET /v1/environments/{id}/network-ports": { operationId: "listNetworkPorts", summary: "The ports an environment publishes to its networks", tag: net, response: P.NetworkPortList },
+  "POST /v1/environments/{id}/network-ports": { operationId: "publishNetworkPort", summary: "Publish a port to a network", tag: net, body: P.PublishNetworkPortRequest, response: P.NetworkPortList },
+  "DELETE /v1/environments/{id}/network-ports/{port}": { operationId: "unpublishNetworkPort", summary: "Stop publishing a port", tag: net, query: NetworkQuery, response: P.NetworkPortList },
+  "POST /v1/environments/{id}:move": { operationId: "moveEnvironment", summary: "Move an environment to another provider (its workspace)", tag: env, body: P.MoveRequest, response: P.MoveResult },
+
+  "GET /v1/orgs/{id}/billing": { operationId: "orgBilling", summary: "An org's plan, seats and status (cloud mode)", tag: billing, response: P.BillingView },
+  "POST /v1/orgs/{id}/billing:checkout": { operationId: "orgBillingCheckout", summary: "The payment provider's checkout for an org's plan", tag: billing, body: P.CheckoutRequest, response: P.BillingRedirect },
+  "POST /v1/orgs/{id}/billing:portal": { operationId: "orgBillingPortal", summary: "The payment provider's portal for an org's subscription", tag: billing, response: P.BillingRedirect },
+  "GET /v1/orgs/{id}/billing/invoices": { operationId: "orgInvoices", summary: "An org's invoices", tag: billing, response: listOf(P.BillingInvoice) },
+  "GET /v1/orgs/{id}/billing/invoices/{id}": { operationId: "orgInvoice", summary: "Where one invoice's PDF is", tag: billing, response: P.BillingRedirect },
+  "POST /v1/billing/paddle": { operationId: "paddleWebhook", summary: "Paddle's webhooks, checked by their signature", tag: billing, response: PaymentAck },
+  "GET /v1/billing/paddle/pay": { operationId: "paddlePayPage", summary: "Paddle's default payment link: the page that opens a checkout", tag: billing, content: "html" },
+  "GET /v1/billing/conflicts": { operationId: "billingConflicts", summary: "Subscriptions Hangar's records refused (operator admins)", tag: billing, query: ConflictsQuery, response: listOf(P.BillingConflict) },
+  "POST /v1/billing/conflicts/{id}:resolve": { operationId: "resolveBillingConflict", summary: "Mark a conflict looked into", tag: billing, response: P.BillingConflict },
+  "POST /v1/billing/subscriptions/{id}:bind": { operationId: "bindSubscription", summary: "Bind a subscription to an org", tag: billing, body: P.BindSubscriptionRequest, response: BoundSubscription },
+
+  "GET /v1/provider-kinds": { operationId: "listProviderKinds", summary: "The kinds of provider you can add, with their forms", tag: prov, response: P.ProviderKindList },
+  "GET /v1/stores": { operationId: "listStores", summary: "Your snapshot stores and your orgs'", tag: storage, response: listOf(P.StoreView) },
+  "POST /v1/stores": { operationId: "createStore", summary: "Add a snapshot store (a bucket of your own)", tag: storage, body: P.StoreInput, response: P.StoreView, status: 201 },
+  "POST /v1/stores:test": { operationId: "testStore", summary: "Check a store can be reached and written, without saving it", tag: storage, body: P.StoreInput, response: P.StoreTestResult },
+  "DELETE /v1/stores/{id}": { operationId: "deleteStore", summary: "Remove a snapshot store", tag: storage, query: OrgQuery, response: Empty },
+  "PATCH /v1/stores/{id}": { operationId: "updateStore", summary: "Change a snapshot store", tag: storage, query: OrgQuery, body: P.StoreUpdate, response: P.StoreView },
+  "GET /v1/storage": { operationId: "storageUsage", summary: "What your snapshots take, against your quota", tag: storage, query: StorageQuery, response: P.StorageUsage },
 
   "GET /v1/oauth/callback": { operationId: "forgeOAuthCallback", summary: "Where a forge sends the browser back after Connect", tag: conn, content: "redirect" },
   "POST /v1/auth/login": { operationId: "login", summary: "Sign in with a password; answers an API session token", tag: auth, body: P.LoginRequest, response: P.LoginResponse },

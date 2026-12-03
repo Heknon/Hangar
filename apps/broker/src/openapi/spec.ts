@@ -194,6 +194,12 @@ const SECURITY_SCHEMES: JsonObject = {
   gatewaySecret: { type: "http", scheme: "bearer", description: "The deployment's gateway secret, or a registered gateway's own `hgw_` token." },
   cronSecret: { type: "http", scheme: "bearer", description: "The deployment's cron secret (`background.cronSecretEnv`)." },
   environmentCredential: { type: "http", scheme: "bearer", description: "An environment's own `hgv_` credential, given to it at start; never a user's." },
+  paddleSignature: {
+    type: "apiKey",
+    in: "header",
+    name: "Paddle-Signature",
+    description: "Paddle's HMAC signature of the body (cloud mode with payments): no credential, the signature is the only check.",
+  },
 };
 
 const SAFE = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -208,6 +214,8 @@ function security(route: string, method: string): Json[] {
       return [{ gatewaySecret: [] }];
     case "environment":
       return [{ environmentCredential: [] }];
+    case "payment-provider":
+      return [{ paddleSignature: [] }];
     case "signed-in": {
       const scope = requiredScope(method, route.slice(route.indexOf(" ") + 1));
       return [{ bearerToken: scope === "any" ? [] : [scope] }, SAFE.has(method) ? { consoleSession: [] } : { consoleSession: [], csrfToken: [] }];
@@ -315,6 +323,9 @@ export function openApiDocument(routes: Iterable<string>, options: OpenApiOption
         break;
       case "websocket":
         success = { description: "Switching to a WebSocket." };
+        break;
+      case "html":
+        success = { description: "An HTML page.", content: { "text/html": { schema: { type: "string" } } } };
         break;
       default:
         success = doc?.responseName ? { description: doc.summary, content: json(responseRef(doc.responseName)) } : { description: "A JSON object.", content: json({ type: "object" }) };

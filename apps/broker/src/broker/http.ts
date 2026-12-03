@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { EnvRow } from "./store.ts";
-import { HangarError } from "@hangar/protocol";
+import { HangarError, type Environment } from "@hangar/protocol";
 import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, telemetryKey, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
@@ -14,7 +14,7 @@ import { RestoreGone } from "./snapshots.ts";
 import { actingAs } from "./audit.ts";
 import { requiredScope, requireScope } from "./scopes.ts";
 import { orgOwner } from "./orgs.ts";
-import type { Duplex } from "node:stream";
+import { pipeline, Transform, type Duplex } from "node:stream";
 import { openApiDocument } from "../openapi/spec.ts";
 import { routeAuth } from "./route-auth.ts";
 
@@ -146,7 +146,9 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover|fork|restore)|\/(events|snapshots|shares))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover|fork|restore|move)|\/(events|snapshots|shares|cost))?$/;
+/** A budget: `/v1/budgets/{user|org|template}/{subject}`. */
+const BUDGET_ROUTE = /^\/v1\/budgets\/([^/]+)\/([^/]+)$/;
 /** An org, its members, one member: `/v1/orgs/{slug}[/members[/{user}]]`. */
 /** A registered gateway: `/v1/gateways/{id}[:check]`. */
 const GATEWAY_ROUTE = /^\/v1\/gateways\/([^/:]+)(?::(check))?$/;
@@ -156,6 +158,10 @@ const SHARE_ROUTE = /^\/v1\/environments\/([^/:]+)\/shares\/([^/]+)$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 /** An environment's exposed ports, one port, and its share links. */
 const PORT_ROUTE = /^\/v1\/environments\/([^/:]+)\/ports(?:\/([0-9]{1,5})(\/links)?)?$/;
+/** A network (by id, name, or `org/name` with the slash encoded), its members, one member. */
+const NETWORK_ROUTE = /^\/v1\/networks\/([^/:]+)(?:\/(members)(?:\/([^/]+))?)?$/;
+/** The ports an environment publishes to its networks, and one of them. */
+const NETWORK_PORT_ROUTE = /^\/v1\/environments\/([^/:]+)\/network-ports(?:\/([0-9]{1,5}))?$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
 /** A zone's apps, the same for an environment's credential and for its owner. */
@@ -167,11 +173,24 @@ const TOKEN_ROUTE = /^\/v1\/me\/tokens\/([^/]+)$/;
 const TEMPLATE_ROUTE = /^\/v1\/templates\/([^/:]+)$/;
 const CATALOG_ROUTE = /^\/v1\/catalog\/templates\/([^/]+)\/([^/:]+)(:copy)?$/;
 const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
+const STORE_ROUTE = /^\/v1\/stores\/([^/:]+)$/;
 const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test|:check)?$/;
 const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
 /** A webhook, its verbs, its delivery log and one delivery: `/v1/webhooks/{id}[:test|:rotate][/deliveries[/{id}:redeliver]]`. */
 const WEBHOOK_ROUTE = /^\/v1\/webhooks\/([^/:]+)(?::(test|rotate)|\/(deliveries)(?:\/([^/:]+):(redeliver))?)?$/;
+/** An org's plan and billing (cloud mode): the view, a checkout, the portal, its invoices and one invoice's PDF. */
+const BILLING_ROUTE = /^\/v1\/orgs\/([^/]+)\/billing(?::(checkout|portal)|\/(invoices)(?:\/([^/]+))?)?$/;
+/** A payment provider's webhooks: unauthenticated but for the provider's signature, which the billing module checks. */
+const BILLING_WEBHOOK_PATH = "/v1/billing/paddle";
+/** Paddle's default payment link: the page Paddle.js opens a checkout on (`?_ptxn=`), served with its own CSP. */
+const BILLING_PAY_PATH = "/v1/billing/paddle/pay";
+/** Operator admins (cloud mode with payments): the subscriptions Hangar's records refused, to look into. */
+const BILLING_CONFLICTS_PATH = "/v1/billing/conflicts";
+/** Operator admins: one conflict marked looked into, or a subscription bound to an org. */
+const BILLING_ADMIN_ROUTE = /^\/v1\/billing\/(?:conflicts\/([^/:]+):resolve|subscriptions\/([^/:]+):bind)$/;
+/** A webhook's largest body: Paddle's events are a few kilobytes. */
+const BILLING_WEBHOOK_LIMIT = 256 * 1024;
 
 function cookie(req: IncomingMessage, name: string): string | undefined {
   const found = cookies(req, name);
@@ -213,10 +232,11 @@ const STATIC_PATHS = new Set([
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
-  "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
+  "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test", "/v1/provider-kinds", "/v1/stores", "/v1/stores:test", "/v1/storage",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
-  "/v1/orgs", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
-  "/v1/webhooks", "/v1/openapi.json",
+  "/v1/orgs", "/v1/costs", "/v1/budgets", "/v1/networks", "/v1/environment/network", "/v1/environment/network/paths", "/v1/environment/identity-token",
+  "/.well-known/openid-configuration", "/.well-known/identity-jwks.json", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
+  BILLING_WEBHOOK_PATH, BILLING_PAY_PATH, BILLING_CONFLICTS_PATH, "/v1/webhooks", "/v1/openapi.json",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -233,13 +253,19 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [TEMPLATE_ROUTE, () => "/v1/templates/{id}"],
   [CATALOG_ROUTE, (m) => `/v1/catalog/templates/{id}/{id}${m[3] ?? ""}`],
   [IMAGE_ROUTE, () => "/v1/images/{id}"],
+  [STORE_ROUTE, () => "/v1/stores/{id}"],
   [PROVIDER_ROUTE, (m) => `/v1/providers/{id}${m[2] ?? ""}`],
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
   [TICK_ROUTE, () => "/internal/tick/{id}"],
   [GATEWAY_ROUTE, (m) => `/v1/gateways/{id}${m[2] ? ":check" : ""}`],
+  [NETWORK_ROUTE, (m) => `/v1/networks/{id}${m[2] ? "/members" : ""}${m[3] ? "/{id}" : ""}`],
+  [NETWORK_PORT_ROUTE, (m) => `/v1/environments/{id}/network-ports${m[2] ? "/{port}" : ""}`],
+  [BUDGET_ROUTE, () => "/v1/budgets/{id}/{id}"],
   [ORG_ROUTE, (m) => `/v1/orgs/{id}${m[2] ? `/${m[2]}` : ""}${m[3] ? "/{id}" : ""}`],
   [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
   [WEBHOOK_ROUTE, (m) => `/v1/webhooks/{id}${m[2] ? `:${m[2]}` : m[3] ? `/deliveries${m[4] ? "/{id}:redeliver" : ""}` : ""}`],
+  [BILLING_ROUTE, (m) => `/v1/orgs/{id}/billing${m[2] ? `:${m[2]}` : m[3] ? `/invoices${m[4] ? "/{id}" : ""}` : ""}`],
+  [BILLING_ADMIN_ROUTE, (m) => (m[1] !== undefined ? "/v1/billing/conflicts/{id}:resolve" : "/v1/billing/subscriptions/{id}:bind")],
 ];
 
 /**
@@ -266,6 +292,9 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   // Public, or with credentials of their own (a gateway's, the scheduler's, an environment's, a sign-in flow's).
   "GET /.well-known/hangar",
   "GET /.well-known/jwks.json",
+  // The workload identity issuer's discovery and keys, for clouds (next.md section 19).
+  "GET /.well-known/openid-configuration",
+  "GET /.well-known/identity-jwks.json",
   "GET /healthz",
   "GET /readyz",
   "GET /v1/openapi.json",
@@ -293,6 +322,10 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/environment/zones/{id}/apps",
   "DELETE /v1/environment/zones/{id}/apps/{id}",
   "GET /v1/environment/zones/{id}/apps/{id}/logs",
+  "GET /v1/environment/network",
+  "PUT /v1/environment/network",
+  "POST /v1/environment/network/paths",
+  "POST /v1/environment/identity-token",
   "GET /v1/oauth/callback",
   "POST /v1/auth/login",
   "GET /v1/auth/providers",
@@ -300,6 +333,10 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/auth/invites:accept",
   "GET /v1/auth/oidc/{id}/start",
   `GET ${OIDC_CALLBACK_PATH}`,
+  // Billing (cloud mode, with a payment provider): the provider's signature is its only credential.
+  `POST ${BILLING_WEBHOOK_PATH}`,
+  // The checkout page a payer's browser lands on (Paddle's default payment link): public, it holds no account data.
+  `GET ${BILLING_PAY_PATH}`,
   // A signed-in caller's.
   "POST /v1/auth/logout",
   "GET /v1/auth/session",
@@ -329,8 +366,30 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /v1/orgs/{id}",
   "GET /v1/orgs/{id}/retention",
   "PUT /v1/orgs/{id}/retention",
+  // Cost (phase 7): an owner's month, budgets, and an environment's ledger.
+  "GET /v1/costs",
+  "GET /v1/budgets",
+  "PUT /v1/budgets/{id}/{id}",
+  "DELETE /v1/budgets/{id}/{id}",
+  "GET /v1/environments/{id}/cost",
   "POST /v1/orgs/{id}/members",
   "DELETE /v1/orgs/{id}/members/{id}",
+  "GET /v1/networks",
+  "POST /v1/networks",
+  "GET /v1/networks/{id}",
+  "DELETE /v1/networks/{id}",
+  "POST /v1/networks/{id}/members",
+  "DELETE /v1/networks/{id}/members/{id}",
+  // Billing (cloud mode): the org's owners and admins.
+  "GET /v1/orgs/{id}/billing",
+  "POST /v1/orgs/{id}/billing:checkout",
+  "POST /v1/orgs/{id}/billing:portal",
+  "GET /v1/orgs/{id}/billing/invoices",
+  "GET /v1/orgs/{id}/billing/invoices/{id}",
+  // Billing conflicts (cloud mode with payments): operator admins.
+  "GET /v1/billing/conflicts",
+  "POST /v1/billing/conflicts/{id}:resolve",
+  "POST /v1/billing/subscriptions/{id}:bind",
   "GET /v1/forges",
   "POST /v1/forges/{id}/oauth:start",
   "PUT /v1/forges/{id}/token",
@@ -358,6 +417,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "GET /v1/images",
   "POST /v1/images",
   "DELETE /v1/images/{id}",
+  "GET /v1/provider-kinds",
   "GET /v1/providers",
   "POST /v1/providers",
   "POST /v1/providers:test",
@@ -366,6 +426,12 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /v1/providers/{id}",
   "POST /v1/providers/{id}:test",
   "POST /v1/providers/{id}:check",
+  "GET /v1/stores",
+  "POST /v1/stores",
+  "POST /v1/stores:test",
+  "DELETE /v1/stores/{id}",
+  "PATCH /v1/stores/{id}",
+  "GET /v1/storage",
   "GET /v1/zone-requests",
   "POST /v1/zone-requests/{id}:approve",
   "POST /v1/zone-requests/{id}:deny",
@@ -392,11 +458,15 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/environments/{id}:takeover",
   "POST /v1/environments/{id}:fork",
   "POST /v1/environments/{id}:restore",
+  "POST /v1/environments/{id}:move",
   "GET /v1/environments/{id}/ports",
   "POST /v1/environments/{id}/ports",
   "DELETE /v1/environments/{id}/ports/{port}",
   "POST /v1/environments/{id}/ports/{port}/links",
   "DELETE /v1/environments/{id}/ports/{port}/links",
+  "GET /v1/environments/{id}/network-ports",
+  "POST /v1/environments/{id}/network-ports",
+  "DELETE /v1/environments/{id}/network-ports/{port}",
   "GET /v1/environments/{id}/zones",
   "DELETE /v1/environments/{id}/zones/{id}",
   "POST /v1/environments/{id}/zones/{id}:extend",
@@ -419,10 +489,10 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
 ]);
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "webhooks", "deliveries"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json", "cost", "costs", "budgets", "user", "org", "template", "billing", "invoices", "subscriptions", "webhooks", "deliveries"]));
 
-/** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
-const HANGAR_ID = /^(env|snap|z|wh|whd)-[a-z0-9-]+$/;
+/** Ids Hangar gave (environments, snapshots, zones, networks, webhooks and their deliveries): never something a user chose, and what errors name. */
+const HANGAR_ID = /^(env|snap|z|net|wh|whd)-[a-z0-9-]+$/;
 
 /**
  * The names a user chose in a path (a template, a provider, a credential, an environment), decoded; they
@@ -434,7 +504,7 @@ export function pathNames(path: string): string[] {
   return segments
     // An id only where the route puts ids (after environments, snapshots, zones): a template or provider
     // named like one before that was refused is still a name.
-    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")) && !(segments[i - 1] === "ports" && /^[0-9]+$/.test(segment)))
+    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")) && !((segments[i - 1] === "ports" || segments[i - 1] === "network-ports") && /^[0-9]+$/.test(segment)))
     .flatMap((segment) => {
       try {
         const decoded = decodeURIComponent(segment);
@@ -448,7 +518,7 @@ export function pathNames(path: string): string[] {
 }
 
 /** Route words an id follows. */
-const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests", "webhooks", "deliveries"]);
+const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests", "networks", "webhooks", "deliveries"]);
 
 /** Where a failed request's error code is kept for its log line, span and metric. */
 const ERROR_CODE = Symbol("hangar error code");
@@ -520,6 +590,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (!API_ROUTES.has(`${method} ${routeTemplate(path)}`)) throw new HangarError("not_found", `no route ${method} ${path}`);
     if (method === "GET" && path === "/.well-known/hangar") return sendJson(res, 200, broker.wellKnown());
     if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
+    if (method === "GET" && path === "/.well-known/openid-configuration") return sendJson(res, 200, broker.identity.discovery(), { "cache-control": "public, max-age=300" });
+    if (method === "GET" && path === "/.well-known/identity-jwks.json") return sendJson(res, 200, await broker.identity.jwks(), { "cache-control": "public, max-age=300" });
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
     // The API's own description, generated from these routes (openapi/spec.ts); public, like the docs it feeds.
     if (method === "GET" && path === "/v1/openapi.json") return sendJson(res, 200, (openApi ??= openApiDocument(API_ROUTES)));
@@ -566,7 +638,24 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
       return sendJson(res, 200, await broker.redeemPreviewLink(await readJson(req)));
     }
+    if (method === "POST" && path === BILLING_WEBHOOK_PATH) {
+      // Mounted only with a payment provider (cloud mode): otherwise there is no such route.
+      if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
+      const body = await readBody(req, BILLING_WEBHOOK_LIMIT);
+      return sendJson(res, 200, await broker.billing.webhook("paddle", req.headers, body));
+    }
+    if (method === "GET" && path === BILLING_PAY_PATH) {
+      if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
+      const page = broker.billing.payPage();
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": page.csp, "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
+      return void res.end(page.html);
+    }
     if (method === "GET" && path === "/v1/environment/credentials") return sendJson(res, 200, await broker.environmentCredentials(req.headers.authorization));
+    // Environment networks and workload identity: the environment's own credential, never a user's.
+    if (method === "GET" && path === "/v1/environment/network") return sendJson(res, 200, await broker.environmentNetwork(req.headers.authorization), { "cache-control": "no-store" });
+    if (method === "PUT" && path === "/v1/environment/network") return sendJson(res, 200, await broker.joinEnvironmentNetwork(req.headers.authorization, await readJson(req)));
+    if (method === "POST" && path === "/v1/environment/network/paths") return sendJson(res, 200, await broker.reportEnvironmentPaths(req.headers.authorization, await readJson(req)));
+    if (method === "POST" && path === "/v1/environment/identity-token") return sendJson(res, 200, await broker.environmentIdentityToken(req.headers.authorization, await readJson(req)), { "cache-control": "no-store" });
     if (path === "/v1/environment/snapshot") {
       // The environment's own credential, like forge-tokens: never a user's.
       if (method === "PUT") {
@@ -581,8 +670,24 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         });
         if (archive === null) return;
         if (!archive) return (res.writeHead(204, { "cache-control": "no-store" }), void res.end());
-        res.writeHead(200, { "content-type": "application/gzip", "content-length": String(archive.length), "cache-control": "no-store" });
-        return void res.end(archive);
+        res.writeHead(200, { "content-type": "application/gzip", ...(archive.size === undefined ? {} : { "content-length": String(archive.size) }), "cache-control": "no-store" });
+        // As it is read (review 6a N9): the broker holds the streams' buffers, not the archive. A store that fails
+        // partway cuts the answer short, which the environment's restore sees as a broken archive, and nothing is
+        // recorded. The last chunk is held back until the store's stream has ended and the restore is recorded as
+        // served: with content-length set, the environment has its archive at its last byte, not at the answer's
+        // end, so an upload it makes right after must find the restore already recorded.
+        let held: Buffer | undefined;
+        const holdLast = new Transform({
+          transform(chunk: Buffer, _encoding, done) {
+            const previous = held;
+            held = chunk;
+            done(null, previous);
+          },
+          flush(done) {
+            void archive.served().catch(() => undefined).then(() => done(null, held));
+          },
+        });
+        return void pipeline(archive.body, holdLast, res, () => undefined);
       }
     }
     const appRoute = APP_ROUTE.exec(path);
@@ -733,6 +838,27 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "GET") return sendJson(res, 200, { items: await broker.orgs.list(user) });
       if (method === "POST") return sendJson(res, 201, await broker.orgs.create(user, await readJson(req)));
     }
+    const billingAdmin = BILLING_ADMIN_ROUTE.exec(path);
+    if (billingAdmin || path === BILLING_CONFLICTS_PATH) {
+      // With a payment provider only: in the beta, and self-hosted, there is no such route.
+      if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
+      const [, conflict, subscription] = billingAdmin ?? [];
+      if (path === BILLING_CONFLICTS_PATH && method === "GET") return sendJson(res, 200, { items: await broker.billing.conflicts(user, url.searchParams.get("all") === "true") });
+      if (conflict !== undefined && method === "POST") return sendJson(res, 200, await broker.billing.resolveConflict(user, decodeSegment(conflict)));
+      if (subscription !== undefined && method === "POST") return sendJson(res, 200, await broker.billing.bind(user, decodeSegment(subscription), await readJson(req)));
+    }
+    const billing = BILLING_ROUTE.exec(path);
+    if (billing) {
+      // Cloud mode only: a self-hosted broker has no billing, and no route here.
+      if (!broker.billing) throw new HangarError("not_found", `no route ${method} ${path}: billing exists only on the hosted service (cloud mode)`);
+      const [, slugRaw, verb, invoices, invoiceRaw] = billing;
+      const slug = decodeSegment(slugRaw!);
+      if (!verb && !invoices && method === "GET") return sendJson(res, 200, await broker.billing.view(user, slug));
+      if (verb === "checkout" && method === "POST") return sendJson(res, 200, await broker.billing.checkout(user, slug, await readJson(req)));
+      if (verb === "portal" && method === "POST") return sendJson(res, 200, await broker.billing.portal(user, slug));
+      if (invoices && !invoiceRaw && method === "GET") return sendJson(res, 200, { items: await broker.billing.invoices(user, slug) });
+      if (invoices && invoiceRaw && method === "GET") return sendJson(res, 200, await broker.billing.invoice(user, slug, decodeSegment(invoiceRaw)));
+    }
     const org = ORG_ROUTE.exec(path);
     if (org) {
       const [, slugRaw, members, memberRaw] = org;
@@ -807,6 +933,20 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const image = IMAGE_ROUTE.exec(path);
       if (image && method === "DELETE") return (await images.delete(user, decodeSegment(image[1]!)), sendJson(res, 200, {}));
 
+      if (method === "GET" && path === "/v1/provider-kinds") return sendJson(res, 200, { items: providers.kinds() });
+      // Snapshot stores and what snapshots take (stores.ts).
+      if (path === "/v1/stores") {
+        if (method === "GET") return sendJson(res, 200, { items: await broker.stores.list(user) });
+        if (method === "POST") return sendJson(res, 201, await broker.stores.create(user, await readJson(req)));
+      }
+      if (method === "POST" && path === "/v1/stores:test") return sendJson(res, 200, await broker.stores.test(user, await readJson(req)));
+      const storeRoute = STORE_ROUTE.exec(path);
+      if (storeRoute && method === "DELETE") return (await broker.stores.delete(user, decodeSegment(storeRoute[1]!), url.searchParams.get("org") ?? undefined), sendJson(res, 200, {}));
+      if (storeRoute && method === "PATCH") return sendJson(res, 200, await broker.stores.update(user, decodeSegment(storeRoute[1]!), url.searchParams.get("org") ?? undefined, await readJson(req)));
+      if (method === "GET" && path === "/v1/storage") {
+        const query = (name: string) => url.searchParams.get(name) ?? undefined;
+        return sendJson(res, 200, await broker.stores.usage(user, { sort: query("sort"), limit: query("limit"), cursor: query("cursor") }));
+      }
       if (path === "/v1/providers") {
         if (method === "GET") return sendJson(res, 200, { items: await providers.list(user) });
         if (method === "POST") return sendJson(res, 201, await providers.create(user, await readJson(req)));
@@ -824,13 +964,25 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
 
       if (method === "GET" && path === "/v1/environments:resumable") return sendJson(res, 200, { items: await broker.resumable(user) });
       if (path === "/v1/environments") {
-        if (method === "POST") return sendJson(res, 202, await broker.create(user, await readJson(req)));
+        if (method === "POST") return sendJson(res, 202, (await broker.withCost([await broker.create(user, await readJson(req))]))[0]);
         if (method === "GET") {
           // `label` and `state` may each be repeated; `state` also takes commas.
           const states = url.searchParams.getAll("state").join(",");
           const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label"), ...(states ? { state: states } : {}) };
-          return sendJson(res, 200, await broker.list(user, query));
+          const page = await broker.list(user, query);
+          return sendJson(res, 200, { ...page, items: await broker.withCost(page.items) });
         }
+      }
+      if (method === "GET" && path === "/v1/costs") {
+        const q = (name: string) => url.searchParams.get(name) ?? undefined;
+        return sendJson(res, 200, await broker.costs.report(user, { owner: q("owner"), org: q("org"), month: q("month") }));
+      }
+      if (method === "GET" && path === "/v1/budgets") return sendJson(res, 200, { items: await broker.costs.list(user, user.admin ? new Map() : await broker.orgs.memberships(user.id)) });
+      const budget = BUDGET_ROUTE.exec(path);
+      if (budget) {
+        const [kind, subject] = [decodeSegment(budget[1]!), decodeSegment(budget[2]!)];
+        if (method === "PUT") return sendJson(res, 200, await broker.costs.put(user, kind, subject, await readJson(req)));
+        if (method === "DELETE") return (await broker.costs.remove(user, kind, subject), sendJson(res, 200, {}));
       }
       if (path === "/v1/me/overrides") {
         if (method === "GET") return sendJson(res, 200, await broker.getOverrides(user));
@@ -852,23 +1004,26 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         const [, , action, sub] = env;
         const events = sub === "events" ? sub : undefined;
         if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
+        if (method === "GET" && sub === "cost") return sendJson(res, 200, await broker.envCost(user, envId));
         if (method === "GET" && sub === "shares") return sendJson(res, 200, await broker.shares(user, envId));
         if (method === "POST" && sub === "shares") return sendJson(res, 200, await broker.share(user, envId, await readJson(req)));
         if (method === "POST" && sub === "snapshots") return sendJson(res, 201, await broker.saveSnapshot(user, envId, await readJson(req)));
         if (method === "POST" && action === "fork") {
           const body = await readJson(req);
           const dryRun = (body as { dryRun?: unknown } | undefined)?.dryRun === true;
-          return sendJson(res, dryRun ? 200 : 202, await broker.fork(user, envId, body));
+          const forked = await broker.fork(user, envId, body);
+          return sendJson(res, dryRun ? 200 : 202, forked.environment ? { ...forked, environment: (await broker.withCost([forked.environment]))[0] } : forked);
         }
         if (method === "POST" && action === "restore") return sendJson(res, 202, await broker.restoreSnapshot(user, envId, await readJson(req)));
-        if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
-        if (method === "POST" && action === "pause") return sendJson(res, 202, await broker.pause(user, envId, await readJson(req)));
+        if (method === "POST" && action === "resume") return sendJson(res, 202, (await broker.withCost([await broker.resume(user, envId, await readJson(req))]))[0]);
+        if (method === "POST" && action === "pause") return sendJson(res, 202, (await broker.withCost([await broker.pause(user, envId, await readJson(req))]))[0]);
         if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
         if (method === "POST" && action === "run") return streamRun(broker, user, envId, await readJson(req), req, res);
         if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
+        if (method === "POST" && action === "move") return sendJson(res, 200, await broker.move(user, envId, await readJson(req)));
       if (method === "POST" && action === "takeover") return sendJson(res, 200, await broker.takeover(user, envId));
         if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
-        if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
+        if (method === "GET" && !action) return sendJson(res, 200, (await broker.withCost([await broker.get(user, envId)]))[0]);
         if (method === "PATCH" && !action && !sub) return sendJson(res, 200, await broker.rename(user, envId, await readJson(req)));
         if (method === "DELETE" && !action) {
           const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
@@ -878,6 +1033,23 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       }
       const share = SHARE_ROUTE.exec(path);
       if (share && method === "DELETE") return sendJson(res, 200, await broker.unshare(user, decodeSegment(share[1]!), decodeSegment(share[2]!)));
+      const networkPort = NETWORK_PORT_ROUTE.exec(path);
+      if (networkPort) {
+        const envId = decodeSegment(networkPort[1]!);
+        if (networkPort[2] === undefined && method === "GET") return sendJson(res, 200, await broker.listNetworkPorts(user, envId));
+        if (networkPort[2] === undefined && method === "POST") return sendJson(res, 200, await broker.publishNetworkPort(user, envId, await readJson(req)));
+        if (networkPort[2] !== undefined && method === "DELETE") return sendJson(res, 200, await broker.unpublishNetworkPort(user, envId, Number(networkPort[2]), requestUrl(req).searchParams.get("network") ?? undefined));
+      }
+      if (path === "/v1/networks" && method === "GET") return sendJson(res, 200, await broker.listNetworks(user));
+      if (path === "/v1/networks" && method === "POST") return sendJson(res, 201, await broker.createNetwork(user, await readJson(req)));
+      const network = NETWORK_ROUTE.exec(path);
+      if (network) {
+        const ref = decodeSegment(network[1]!);
+        if (!network[2] && method === "GET") return sendJson(res, 200, await broker.getNetwork(user, ref));
+        if (!network[2] && method === "DELETE") return (await broker.deleteNetwork(user, ref), sendJson(res, 200, {}));
+        if (network[2] && !network[3] && method === "POST") return sendJson(res, 200, await broker.addNetworkMember(user, ref, await readJson(req)));
+        if (network[2] && network[3] && method === "DELETE") return (await broker.removeNetworkMember(user, ref, decodeSegment(network[3])), sendJson(res, 200, {}));
+      }
       const portRoute = PORT_ROUTE.exec(path);
       if (portRoute) {
         const envId = decodeSegment(portRoute[1]!);
@@ -907,7 +1079,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (requestId && method === "POST") return sendJson(res, 200, await broker.decideZoneRequest(user, decodeSegment(requestId), decision === "approve", await readJson(req)));
       }
       const snapshot = SNAPSHOT_ROUTE.exec(path);
-      if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!)), sendJson(res, 200, {}));
+      if (snapshot && method === "DELETE") return sendJson(res, 200, await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!), { forget: url.searchParams.get("forget") === "true" }));
       if (path === "/v1/webhooks") {
         if (method === "GET") return sendJson(res, 200, { items: await broker.webhooks.list(user) });
         if (method === "POST") return sendJson(res, 201, await broker.webhooks.create(user, await readJson(req)));
@@ -1029,6 +1201,17 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
   };
 }
 
+/**
+ * Each environment a stream sends, with its cost so far, written in the order they came whatever each lookup
+ * takes; without its cost if the ledger cannot be read just then.
+ */
+function costed(broker: Broker, write: (environment: Environment) => void): (environment: Environment) => void {
+  let chain = Promise.resolve();
+  return (environment) => {
+    chain = chain.then(() => broker.withCost([environment]).then(([withCost]) => void write(withCost!), () => void write(environment)));
+  };
+}
+
 async function streamEvents(broker: Broker, user: Principal, ref: string, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
   // A name resolves once: the stream follows that environment through a rename.
   const { envId } = await broker.get(user, ref);
@@ -1040,7 +1223,7 @@ async function streamEvents(broker: Broker, user: Principal, ref: string, req: I
   await broker.watch(
     user,
     envId,
-    (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`),
+    costed(broker, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`)),
     abort.signal,
     pollMs,
     (zones) => res.write(`event: zones\ndata: ${JSON.stringify({ items: zones })}\n\n`),
@@ -1062,7 +1245,7 @@ async function streamAll(broker: Broker, user: Principal, req: IncomingMessage, 
   const abort = new AbortController();
   req.on("close", () => abort.abort());
   res.on("close", () => abort.abort());
-  await broker.watchAll(user, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`), abort.signal, pollMs);
+  await broker.watchAll(user, costed(broker, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`)), abort.signal, pollMs);
   res.end();
 }
 

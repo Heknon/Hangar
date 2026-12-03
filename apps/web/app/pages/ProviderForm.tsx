@@ -1,180 +1,136 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
+import { fieldShown, fillSetup, providerInputFrom, type ProviderFormField, type ProviderInput, type ProviderKindView, type ProviderTestResult, type ProviderUpdate, type ProviderView } from "@hangar/protocol";
 import { ProbesSection, ProbeTable, Waiting } from "../components/Probes.tsx";
-import type { ClusterAuth, ProviderInput, ProviderTestResult, ProviderUpdate, ProviderView } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
-import type { ParsedKubeconfig } from "../lib/kubeconfig.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { relativeTime } from "../lib/format.ts";
 import { Link, navigate } from "../lib/router.tsx";
+import { parseKubeconfig } from "../lib/kubeconfig.ts";
 import { Icon } from "../components/icons.tsx";
 import { Button, Callout, Checkbox, CodeBlock, cx, ErrorState, Field, Loading, Segmented, Select, TextArea, TextInput, useToast } from "../components/ui.tsx";
-import { KIND_LABEL } from "./Providers.tsx";
 
-type Method = ClusterAuth["method"];
+/**
+ * Adding or editing a user provider of any kind. The form is the kind's own description (GET /v1/provider-kinds):
+ * its fields, which apply when, its setup steps and the access it needs. Nothing here knows a kind; a kind the
+ * broker adds shows up here as it is.
+ */
+
 const NAME = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
-
-interface Form {
-  name: string;
-  description: string;
-  kind: "kubernetes" | "openshift";
-  apiServer: string;
-  namespace: string;
-  method: Method;
-  token: string;
-  certificate: string;
-  key: string;
-  kubeconfig: string;
-  context: string;
-  caCertificate: string;
-  insecureSkipTlsVerify: boolean;
-  bundleImage: string;
-  storageClass: string;
-  runtimeClassName: string;
-  imagePullSecrets: string;
-}
-
-const EMPTY: Form = {
-  name: "",
-  description: "",
-  kind: "kubernetes",
-  apiServer: "",
-  namespace: "",
-  method: "token",
-  token: "",
-  certificate: "",
-  key: "",
-  kubeconfig: "",
-  context: "",
-  caCertificate: "",
-  insecureSkipTlsVerify: false,
-  bundleImage: "",
-  storageClass: "",
-  runtimeClassName: "",
-  imagePullSecrets: "",
-};
-
-function fromView(p: ProviderView): Form {
-  return {
-    ...EMPTY,
-    name: p.name,
-    description: p.description ?? "",
-    kind: p.kind === "openshift" ? "openshift" : "kubernetes",
-    apiServer: p.apiServer ?? "",
-    namespace: p.namespace ?? "",
-    method: p.authMethod ?? "token",
-    caCertificate: p.caCertificate ?? "",
-    insecureSkipTlsVerify: p.insecureSkipTlsVerify,
-    bundleImage: p.bundleImage ?? "",
-    storageClass: p.storageClass ?? "",
-    runtimeClassName: p.runtimeClassName ?? "",
-    imagePullSecrets: p.imagePullSecrets.join(", "),
-  };
-}
+type Values = Record<string, string | boolean>;
+type Problem = { path: string; message: string };
 
 export function ProviderFormPage({ name }: { name?: string }) {
+  const kinds = useResource(() => api.providers.kinds(), []);
   const list = useResource(() => (name ? api.providers.list() : Promise.resolve([])), [name]);
-  if (!name) return <ProviderForm />;
-  if (list.error !== undefined) return <div className="page"><ErrorState error={list.error} onRetry={list.reload} /></div>;
-  if (!list.data) return <div className="page"><Loading /></div>;
-  const existing = list.data.find((p) => p.name === name);
-  if (!existing || existing.scope !== "user")
+  const error = kinds.error ?? list.error;
+  if (error !== undefined) return <div className="page"><ErrorState error={error} onRetry={() => (kinds.reload(), list.reload())} /></div>;
+  if (!kinds.data || !list.data) return <div className="page"><Loading /></div>;
+  if (kinds.data.length === 0)
     return (
       <div className="page">
-        <Callout tone="warn" title={existing ? `${name} is managed by your operator` : `No provider named ${name}`}>
+        <Callout tone="warn" title="This Hangar doesn't let users add providers">
+          Your operator has turned user providers off. <Link href="/providers">Back to providers</Link>
+        </Callout>
+      </div>
+    );
+  if (!name) return <ProviderForm kinds={kinds.data} />;
+  const existing = list.data.find((p) => p.name === name);
+  const kind = existing && kinds.data.find((k) => k.kind === existing.kind);
+  if (!existing || existing.scope !== "user" || !kind)
+    return (
+      <div className="page">
+        <Callout tone="warn" title={!existing ? `No provider named ${name}` : existing.scope !== "user" ? `${name} is managed by your operator` : `This Hangar no longer offers ${existing.kind} providers`}>
           <Link href="/providers">Back to providers</Link>
         </Callout>
       </div>
     );
-  return <ProviderForm existing={existing} />;
+  return <ProviderForm kinds={[kind]} existing={existing} />;
 }
 
-function ProviderForm({ existing }: { existing?: ProviderView }) {
+/** A kind's empty form: each field's default, or nothing. */
+function initial(kind: ProviderKindView): Values {
+  const values: Values = {};
+  for (const field of kind.fields) values[field.key] = field.default ?? (field.type === "boolean" ? false : "");
+  return values;
+}
+
+/** An existing provider's form: its settings as the view returns them; credentials are write-only and stay empty. */
+function fromView(kind: ProviderKindView, view: ProviderView): Values {
+  const values = initial(kind);
+  for (const field of kind.fields) {
+    if (field.key === "auth.method" && view.authMethod) values[field.key] = view.authMethod;
+    if (field.key.startsWith("auth.")) continue;
+    const value = view[field.key];
+    if (typeof value === "string" || typeof value === "boolean") values[field.key] = value;
+    else if (Array.isArray(value)) values[field.key] = value.join(", ");
+  }
+  return values;
+}
+
+/** The kind's fields that are filled in but empty, or do not match their pattern. */
+export function problems(kind: ProviderKindView, values: Values, options: { keepCredentials: boolean }): Problem[] {
+  const found: Problem[] = [];
+  for (const field of kind.fields) {
+    if (!fieldShown(field, values) || field.type === "boolean" || field.type === "choice") continue;
+    if (field.key.startsWith("auth.") && options.keepCredentials) continue;
+    const value = String(values[field.key] ?? "").trim();
+    if (!value) {
+      if (field.required) found.push({ path: field.key, message: `${field.label} is needed.` });
+      continue;
+    }
+    if (field.pattern && field.type !== "list" && !new RegExp(field.pattern.regex).test(value)) found.push({ path: field.key, message: field.pattern.message });
+    if (field.type === "url" && !URL.canParse(value)) found.push({ path: field.key, message: "A URL, like https://example.com" });
+  }
+  return found;
+}
+
+function ProviderForm({ kinds, existing }: { kinds: ProviderKindView[]; existing?: ProviderView }) {
   const id = useId();
   const toast = useToast();
   const now = useNow(30_000);
-  const [form, setForm] = useState<Form>(() => (existing ? fromView(existing) : EMPTY));
-  const [advanced, setAdvanced] = useState(!!(existing && (existing.bundleImage || existing.storageClass || existing.runtimeClassName || existing.imagePullSecrets.length)));
-  const [error, setError] = useState<ApiError | { path: string; message: string }>();
+  const [kindName, setKindName] = useState(existing?.kind ?? kinds[0]!.kind);
+  const kind = kinds.find((k) => k.kind === kindName) ?? kinds[0]!;
+  const [name, setName] = useState(existing?.name ?? "");
+  const [description, setDescription] = useState(existing?.description ?? "");
+  // Each kind keeps what was typed for it while another is picked.
+  const [valuesByKind, setValuesByKind] = useState<Record<string, Values>>(() => (existing ? { [kind.kind]: fromView(kind, existing) } : {}));
+  const values = valuesByKind[kind.kind] ?? initial(kind);
+  const set = (key: string, value: string | boolean) => setValuesByKind((all) => ({ ...all, [kind.kind]: { ...(all[kind.kind] ?? initial(kind)), [key]: value } }));
+  const [advanced, setAdvanced] = useState(() => kind.fields.some((f) => f.advanced && !!existing && hasValue(existing[f.key])));
+  const [error, setError] = useState<ApiError | Problem>();
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<number>();
   const [test, setTest] = useState<ProviderTestResult | undefined>(existing?.lastTest);
   const [testIsDraft, setTestIsDraft] = useState(false);
-  const up = <K extends keyof Form>(key: K, value: Form[K]) => setForm((f) => ({ ...f, [key]: value }));
 
-  // The YAML parser is only needed for kubeconfig auth, so it loads on demand.
-  const [kubeParser, setKubeParser] = useState<typeof import("../lib/kubeconfig.ts")>();
-  useEffect(() => {
-    if (form.method === "kubeconfig" && !kubeParser) void import("../lib/kubeconfig.ts").then(setKubeParser);
-  }, [form.method, kubeParser]);
-  const kube = useMemo((): { parsed?: ParsedKubeconfig; error?: string } => {
-    if (form.method !== "kubeconfig" || !form.kubeconfig.trim() || !kubeParser) return {};
-    try {
-      return { parsed: kubeParser.parseKubeconfig(form.kubeconfig) };
-    } catch (e) {
-      return { error: (e as Error).message };
-    }
-  }, [form.method, form.kubeconfig, kubeParser]);
-  const contextName = form.context || kube.parsed?.currentContext || kube.parsed?.contexts[0]?.name || "";
-  const context = kube.parsed?.contexts.find((c) => c.name === contextName);
+  const shown = kind.fields.filter((f) => fieldShown(f, values));
+  const credentialTyped = shown.some((f) => f.key.startsWith("auth.") && f.type !== "choice" && String(values[f.key] ?? "").trim());
+  const methodField = kind.fields.find((f) => f.key === "auth.method");
+  const sameMethod = !methodField || values["auth.method"] === existing?.authMethod;
+  /** On edit, credentials are write-only: they are sent only when new ones were typed. */
+  const keepCredentials = !!existing && sameMethod && !credentialTyped;
 
-  const storedMethod = existing?.authMethod;
-  const secretTyped = form.method === "token" ? !!form.token.trim() : form.method === "clientCertificate" ? !!(form.certificate.trim() || form.key.trim()) : !!form.kubeconfig.trim();
-  /** On edit, credentials are write-only: send auth only when the user typed a new one. */
-  const keepStored = !!existing && form.method === storedMethod && !secretTyped;
-
-  const auth = (): ClusterAuth | undefined => {
-    if (keepStored) return undefined;
-    if (form.method === "token") return { method: "token", token: form.token.trim() };
-    if (form.method === "clientCertificate") return { method: "clientCertificate", certificate: form.certificate.trim(), key: form.key.trim() };
-    return { method: "kubeconfig", kubeconfig: form.kubeconfig, ...(contextName ? { context: contextName } : {}) };
+  const input = () => {
+    const built = providerInputFrom(kind.fields, values, { withAuth: !keepCredentials });
+    // "The kubeconfig's current context", chosen on an edit, is sent as "" (empty alone keeps the stored one).
+    const auth = built.auth as Record<string, unknown> | undefined;
+    for (const [key, value] of Object.entries(auth ?? {})) if (value === CURRENT_CHOICE) auth![key] = "";
+    return { kind: kind.kind, ...(description.trim() ? { description: description.trim() } : {}), ...built };
   };
 
-  const settings = (): Omit<ProviderUpdate, "auth"> => ({
-    kind: form.kind,
-    namespace: form.namespace.trim(),
-    insecureSkipTlsVerify: form.insecureSkipTlsVerify,
-    imagePullSecrets: form.imagePullSecrets.split(/[\s,]+/).filter(Boolean),
-    ...(form.description.trim() ? { description: form.description.trim() } : {}),
-    ...(form.method !== "kubeconfig" && form.apiServer.trim() ? { apiServer: form.apiServer.trim() } : {}),
-    ...(form.caCertificate.trim() ? { caCertificate: form.caCertificate.trim() } : {}),
-    ...(form.bundleImage.trim() ? { bundleImage: form.bundleImage.trim() } : {}),
-    ...(form.storageClass.trim() ? { storageClass: form.storageClass.trim() } : {}),
-    ...(form.runtimeClassName.trim() ? { runtimeClassName: form.runtimeClassName.trim() } : {}),
-  });
-
-  const validate = (): { path: string; message: string } | undefined => {
-    if (!existing && !NAME.test(form.name)) return { path: "name", message: "Use lowercase letters, digits and dashes." };
-    if (form.method !== "kubeconfig" && !/^https:\/\/.+/.test(form.apiServer.trim())) return { path: "apiServer", message: "An https:// URL, e.g. https://api.cluster.example:6443" };
-    if (!NAME.test(form.namespace.trim())) return { path: "namespace", message: "A namespace name: lowercase letters, digits and dashes." };
-    if (!keepStored) {
-      if (form.method === "token" && !form.token.trim()) return { path: "auth.token", message: "Paste the service account token." };
-      if (form.method === "clientCertificate" && !form.certificate.trim()) return { path: "auth.certificate", message: "Paste the client certificate (PEM)." };
-      if (form.method === "clientCertificate" && !form.key.trim()) return { path: "auth.key", message: "Paste the private key (PEM)." };
-      if (form.method === "kubeconfig" && (!form.kubeconfig.trim() || kube.error)) return { path: "auth.kubeconfig", message: kube.error ?? "Paste or upload a kubeconfig." };
-    }
-    return undefined;
+  const validate = (): Problem | undefined => {
+    if (!existing && !NAME.test(name)) return { path: "name", message: "Use lowercase letters, digits and dashes." };
+    return problems(kind, values, { keepCredentials })[0];
   };
 
   const runTest = async () => {
     const problem = validate();
-    if (problem) {
-      setError(problem);
-      return;
-    }
+    if (problem) return setError(problem);
     setError(undefined);
     setTesting(Date.now());
     try {
-      const a = auth();
-      if (existing && !a) {
-        // Unsaved settings can only be tested with a credential (the stored one is write-only),
-        // so without a newly typed one this tests what is saved.
-        setTest(await api.providers.testSaved(existing.name));
-        setTestIsDraft(false);
-      } else {
-        const name = existing?.name ?? form.name;
-        setTest(await api.providers.testDraft({ name, ...settings(), auth: a! } as ProviderInput));
-        setTestIsDraft(true);
-      }
+      setTest(existing ? await api.providers.testSaved(existing.name, input() as ProviderUpdate) : await api.providers.testDraft({ name, ...input() } as ProviderInput));
+      setTestIsDraft(true);
     } catch (e) {
       if (isApiError(e) && e.path) setError(e);
       else toast.error(e);
@@ -185,15 +141,11 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
 
   const save = async () => {
     const problem = validate();
-    if (problem) {
-      setError(problem);
-      return;
-    }
+    if (problem) return setError(problem);
     setError(undefined);
     setSaving(true);
     try {
-      const a = auth();
-      const saved = existing ? await api.providers.update(existing.name, { ...settings(), ...(a ? { auth: a } : {}) }) : await api.providers.create({ name: form.name, ...settings(), auth: a! });
+      const saved = existing ? await api.providers.update(existing.name, input() as ProviderUpdate) : await api.providers.create({ name, ...input() } as ProviderInput);
       toast.ok(existing ? `Saved ${saved.name}` : `Added ${saved.name}`);
       navigate("/providers");
     } catch (e) {
@@ -205,9 +157,23 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
   };
 
   const err = (path: string) => (error && (error.path === path || error.path?.startsWith(`${path}.`)) ? error.message : undefined);
-  const stored = (method: Method) => (existing && storedMethod === method ? "Stored. Leave empty to keep it." : undefined);
-  const cli = form.kind === "openshift" ? "oc" : "kubectl";
-  const namespace = form.namespace.trim() || (context?.namespace ?? "hangar-envs");
+  const onField = (path: string | undefined) => !!path && (path === "name" || kind.fields.some((f) => f.key === path && fieldShown(f, values)));
+  const render = (field: ProviderFormField) => (
+    <FieldInput
+      key={field.key}
+      id={`${id}-${field.key}`}
+      field={field}
+      value={values[field.key]}
+      values={values}
+      onChange={(v) => set(field.key, v)}
+      error={err(field.key) ?? (field.key === "auth.method" ? undefined : field.key.startsWith("auth.") && error?.path === "auth" ? error.message : undefined)}
+      stored={!!existing && sameMethod && field.key.startsWith("auth.") && field.type !== "choice"}
+    />
+  );
+  const main = shown.filter((f) => !f.advanced);
+  const extra = shown.filter((f) => f.advanced);
+  const credentials = main.filter((f) => f.key.startsWith("auth."));
+  const settings = main.filter((f) => !f.key.startsWith("auth."));
 
   return (
     <div className="page page-wide">
@@ -217,7 +183,7 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
             <Link href="/providers">Providers</Link> <Icon name="chevronRight" size={12} /> {existing ? existing.name : "New"}
           </p>
           <h1>{existing ? `Edit ${existing.name}` : "Add a provider"}</h1>
-          <p className="page-description">A cluster namespace Hangar creates environments in, using credentials you give it.</p>
+          <p className="page-description">Where Hangar creates environments, using credentials you give it.</p>
         </div>
       </header>
       <div className="split">
@@ -231,157 +197,49 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
         >
           <div className="grid-2">
             <Field label="Name" htmlFor={`${id}-name`} error={err("name")} hint={existing ? "Names can't change." : "How you pick it when creating environments"}>
-              <TextInput id={`${id}-name`} value={form.name} onChange={(e) => up("name", e.target.value.toLowerCase())} disabled={!!existing} placeholder="prod-k8s" spellCheck={false} maxLength={40} invalid={!!err("name")} />
+              <TextInput id={`${id}-name`} value={name} onChange={(e) => setName(e.target.value.toLowerCase())} disabled={!!existing} placeholder="prod-k8s" spellCheck={false} maxLength={40} invalid={!!err("name")} />
             </Field>
             <Field label="Description" htmlFor={`${id}-desc`} optional>
-              <TextInput id={`${id}-desc`} value={form.description} onChange={(e) => up("description", e.target.value)} placeholder="EKS us-east-1, team namespace" maxLength={200} />
+              <TextInput id={`${id}-desc`} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Team namespace, us-east-1" maxLength={200} />
             </Field>
           </div>
 
           <div className="field">
             <span className="field-label">Kind</span>
-            <Segmented
-              label="Kind"
-              value={form.kind}
-              onChange={(k) => up("kind", k)}
-              options={[
-                { value: "kubernetes", label: "Kubernetes" },
-                { value: "openshift", label: "OpenShift" },
-              ]}
-            />
-            <p className="field-hint">
-              {form.kind === "openshift"
-                ? "OpenShift runs environments under the restricted security context: a random non-root UID, no privilege escalation. Images must work without root; remoteUser is ignored and root-only runtimes like sshd are skipped."
-                : "Any conformant Kubernetes (EKS, GKE, AKS, k3s, …). Environments run as the template's remoteUser; init can run as root to set it up."}
-            </p>
-          </div>
-
-          <fieldset className="fieldset">
-            <legend>Authentication</legend>
-            <Segmented
-              label="Authentication method"
-              value={form.method}
-              onChange={(m) => up("method", m)}
-              options={[
-                { value: "token", label: "Service account token" },
-                { value: "clientCertificate", label: "Client certificate" },
-                { value: "kubeconfig", label: "Kubeconfig" },
-              ]}
-            />
-            {form.method === "token" && (
-              <Field label="Token" htmlFor={`${id}-token`} error={err("auth.token") ?? err("auth")} hint={stored("token") ? undefined : `From ${cli} create token, see the guide on the right.`}>
-                <TextInput id={`${id}-token`} type="password" className="mono" autoComplete="off" value={form.token} onChange={(e) => up("token", e.target.value)} placeholder={stored("token") ?? "eyJhbGciOiJSUzI1NiIsImtpZCI6…"} invalid={!!err("auth.token")} />
-              </Field>
-            )}
-            {form.method === "clientCertificate" && (
-              <div className="grid-2">
-                <PemField id={`${id}-cert`} label="Client certificate" value={form.certificate} onChange={(v) => up("certificate", v)} error={err("auth.certificate")} placeholder={stored("clientCertificate") ?? "-----BEGIN CERTIFICATE-----"} />
-                <PemField id={`${id}-key`} label="Private key" value={form.key} onChange={(v) => up("key", v)} error={err("auth.key")} placeholder={stored("clientCertificate") ?? "-----BEGIN EC PRIVATE KEY-----"} secret />
-              </div>
-            )}
-            {form.method === "kubeconfig" && (
-              <>
-                <PemField
-                  id={`${id}-kc`}
-                  label="Kubeconfig"
-                  value={form.kubeconfig}
-                  onChange={(v) => {
-                    up("kubeconfig", v);
-                    up("context", "");
-                  }}
-                  error={err("auth.kubeconfig") ?? kube.error}
-                  placeholder={stored("kubeconfig") ?? "apiVersion: v1\nkind: Config\nclusters: …"}
-                  accept=".yaml,.yml,.conf,.config,text/yaml"
-                  hint="Parsed here in your browser to list contexts. Prefer a kubeconfig for a service account: personal ones expire."
-                  rows={6}
-                  secret
-                />
-                {kube.parsed && (
-                  <div className="grid-2">
-                    <Field label="Context" htmlFor={`${id}-ctx`} hint={context?.server ? <>Server <code>{context.server}</code></> : undefined}>
-                      <Select id={`${id}-ctx`} value={contextName} onChange={(e) => up("context", e.target.value)}>
-                        {kube.parsed.contexts.map((c) => (
-                          <option key={c.name} value={c.name}>
-                            {c.name}
-                            {c.name === kube.parsed?.currentContext ? " (current)" : ""}
-                          </option>
-                        ))}
-                      </Select>
-                    </Field>
-                    {context?.namespace && context.namespace !== form.namespace && (
-                      <div className="field field-action">
-                        <Button size="sm" onClick={() => up("namespace", context.namespace!)}>
-                          Use namespace {context.namespace}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                )}
-                {(context?.userAuth === "exec" || context?.userAuth === "authProvider") && (
-                  <Callout tone="warn" title="This context signs in with an external command">
-                    The broker can't run <code>{context.userAuth === "exec" ? "exec" : "auth-provider"}</code> plugins (kubelogin, gcloud, aws). Use a service account token instead.
-                  </Callout>
-                )}
-              </>
-            )}
-          </fieldset>
-
-          <div className="grid-2">
-            {form.method !== "kubeconfig" ? (
-              <Field label="API server" htmlFor={`${id}-api`} error={err("apiServer")} hint={`${cli} cluster-info shows it`}>
-                <TextInput id={`${id}-api`} className="mono" inputMode="url" value={form.apiServer} onChange={(e) => up("apiServer", e.target.value)} placeholder="https://api.cluster.example:6443" spellCheck={false} invalid={!!err("apiServer")} />
-              </Field>
+            {existing ? (
+              <p>{kind.label}</p>
+            ) : kinds.length <= 4 ? (
+              <Segmented label="Kind" value={kind.kind} onChange={setKindName} options={kinds.map((k) => ({ value: k.kind, label: k.label }))} />
             ) : (
-              <Field label="API server" hint="Taken from the kubeconfig context">
-                <TextInput className="mono" value={context?.server ?? ""} disabled placeholder="from kubeconfig" />
-              </Field>
+              <Select aria-label="Kind" value={kind.kind} onChange={(e) => setKindName(e.target.value)}>
+                {kinds.map((k) => (
+                  <option key={k.kind} value={k.kind}>
+                    {k.label}
+                  </option>
+                ))}
+              </Select>
             )}
-            <Field label="Namespace" htmlFor={`${id}-ns`} error={err("namespace")} hint="Environments, their secrets and disks live here">
-              <TextInput id={`${id}-ns`} className="mono" value={form.namespace} onChange={(e) => up("namespace", e.target.value)} placeholder="hangar-envs" spellCheck={false} invalid={!!err("namespace")} />
-            </Field>
+            <p className="field-hint">{kind.description}</p>
           </div>
 
-          <PemField
-            id={`${id}-ca`}
-            label="CA certificate"
-            value={form.caCertificate}
-            onChange={(v) => up("caCertificate", v)}
-            error={err("caCertificate")}
-            placeholder="-----BEGIN CERTIFICATE-----"
-            optional
-            hint="For clusters with a private CA. Leave empty to use the system trust store (and the kubeconfig's CA, if any)."
-            rows={3}
-          />
-          <Checkbox label="Skip TLS verification" hint="Not recommended." checked={form.insecureSkipTlsVerify} onChange={(v) => up("insecureSkipTlsVerify", v)} />
-          {form.insecureSkipTlsVerify && (
-            <Callout tone="warn" title="Credentials can be intercepted">
-              Without verification, anyone between the broker and the cluster can impersonate the API server and capture the token. Paste the cluster's CA certificate instead.
-            </Callout>
+          {credentials.length > 0 && (
+            <fieldset className="fieldset">
+              <legend>Credentials</legend>
+              {credentials.map(render)}
+            </fieldset>
+          )}
+          <div className="grid-2 provider-fields">{settings.map(render)}</div>
+
+          {extra.length > 0 && (
+            <section className="advanced">
+              <button type="button" className="disclosure" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
+                <Icon name={advanced ? "chevronDown" : "chevronRight"} size={14} /> Advanced
+              </button>
+              {advanced && <div className="grid-2">{extra.map(render)}</div>}
+            </section>
           )}
 
-          <section className="advanced">
-            <button type="button" className="disclosure" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
-              <Icon name={advanced ? "chevronDown" : "chevronRight"} size={14} /> Advanced
-            </button>
-            {advanced && (
-              <div className="grid-2">
-                <Field label="Bundle image" htmlFor={`${id}-bundle`} optional hint="Where the cluster pulls Hangar's runtime bundle; defaults to the broker's. Mirror it into your Artifactory registry on an air-gapped cluster, e.g. artifactory.corp/docker-local/hangar-bundle:0.1.0">
-                  <TextInput id={`${id}-bundle`} className="mono" value={form.bundleImage} onChange={(e) => up("bundleImage", e.target.value)} placeholder="registry.internal/hangar/bundle:0.1.0" spellCheck={false} />
-                </Field>
-                <Field label="Storage class" htmlFor={`${id}-sc`} optional hint="For persistent disks">
-                  <TextInput id={`${id}-sc`} className="mono" value={form.storageClass} onChange={(e) => up("storageClass", e.target.value)} placeholder="gp3" spellCheck={false} />
-                </Field>
-                <Field label="Runtime class" htmlFor={`${id}-rc`} optional hint="e.g. gvisor or kata for sandboxed isolation">
-                  <TextInput id={`${id}-rc`} className="mono" value={form.runtimeClassName} onChange={(e) => up("runtimeClassName", e.target.value)} placeholder="gvisor" spellCheck={false} />
-                </Field>
-                <Field label="Image pull secrets" htmlFor={`${id}-ips`} optional hint="Secret names in the namespace, comma separated. Environment and bundle images from a private registry such as Artifactory need one (kubectl create secret docker-registry …); Test checks that each exists.">
-                  <TextInput id={`${id}-ips`} className="mono" value={form.imagePullSecrets} onChange={(e) => up("imagePullSecrets", e.target.value)} placeholder="artifactory-pull" spellCheck={false} />
-                </Field>
-              </div>
-            )}
-          </section>
-
-          {error && !["name", "apiServer", "namespace", "caCertificate"].some((p) => error.path === p) && !error.path?.startsWith("auth") && (
+          {error && !onField(error.path) && !(error.path?.startsWith("auth") && credentials.length) && (
             <Callout tone="bad" title="Couldn't save">
               {error.message}
             </Callout>
@@ -414,10 +272,95 @@ function ProviderForm({ existing }: { existing?: ProviderView }) {
           )}
         </form>
         <aside className="help card">
-          <RbacHelp kind={form.kind} namespace={namespace} />
+          <SetupHelp kind={kind} values={values} />
         </aside>
       </div>
     </div>
+  );
+}
+
+const hasValue = (value: unknown) => (Array.isArray(value) ? value.length > 0 : value !== undefined && value !== "" && value !== false);
+
+/** The value of "the kubeconfig's current context" chosen on an edit: sent as "", which the broker reads as that. */
+export const CURRENT_CHOICE = ":current";
+
+/** The most text read for a field's choices (a kubeconfig): one larger is not read, and the field is a text box. */
+const CHOICES_MAX = 256 * 1024;
+
+/** A field's likely values from another field (choicesFrom), read here: a kubeconfig's contexts. */
+export function choicesFor(field: ProviderFormField, values: Values): { value: string; label: string }[] | undefined {
+  const source = field.choicesFrom && values[field.choicesFrom.key];
+  if (typeof source !== "string" || !source.trim() || source.length > CHOICES_MAX) return undefined;
+  try {
+    const parsed = parseKubeconfig(source);
+    if (!parsed.contexts.length) return undefined;
+    return parsed.contexts.map((c) => ({ value: c.name, label: `${c.name}${c.server ? ` (${c.server})` : ""}${c.name === parsed.currentContext ? ", current" : ""}` }));
+  } catch {
+    return undefined;
+  }
+}
+
+/** One field of a kind's form, by its type. */
+function FieldInput({ id, field, value, values, onChange, error, stored }: { id: string; field: ProviderFormField; value: string | boolean | undefined; values: Values; onChange: (value: string | boolean) => void; error?: string | undefined; stored: boolean }) {
+  const text = typeof value === "string" ? value : "";
+  const keep = stored ? "Stored. Leave empty to keep it." : undefined;
+  const optional = !field.required && field.type !== "choice";
+  const choices = field.type === "text" ? choicesFor(field, values) : undefined;
+  if (choices)
+    return (
+      <Field label={field.label} htmlFor={id} error={error} hint={field.hint} optional={optional}>
+        <Select id={id} className={field.code ? "mono" : undefined} value={text} onChange={(e) => onChange(e.target.value)}>
+          <option value="">{stored ? "Keep the stored one" : "The kubeconfig's current context"}</option>
+          {stored && <option value={CURRENT_CHOICE}>The kubeconfig's current context</option>}
+          {choices.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
+          {text && text !== CURRENT_CHOICE && !choices.some((c) => c.value === text) && <option value={text}>{text} (not in this kubeconfig)</option>}
+        </Select>
+      </Field>
+    );
+  if (field.type === "choice")
+    return (
+      <div className="field field-wide">
+        <span className="field-label">{field.label}</span>
+        <Segmented label={field.label} value={text} onChange={onChange} options={(field.options ?? []).map((o) => ({ value: o.value, label: o.label }))} />
+        {field.hint && <p className="field-hint">{field.hint}</p>}
+      </div>
+    );
+  if (field.type === "boolean")
+    return (
+      <div className="field-wide stack-sm">
+        <Checkbox label={field.label} hint={field.hint} checked={value === true} onChange={onChange} />
+        {value === true && field.caution && (
+          <Callout tone="warn" title={field.caution.title}>
+            {field.caution.text}
+          </Callout>
+        )}
+      </div>
+    );
+  if (field.type === "multiline")
+    return (
+      <div className="field-wide">
+        <PemField id={id} label={field.label} value={text} onChange={onChange} error={error} placeholder={keep ?? field.placeholder} hint={field.hint} optional={optional} file={field.file} secret={field.masked} code={field.code} rows={field.key.startsWith("auth.") ? 5 : 3} />
+      </div>
+    );
+  return (
+    <Field label={field.label} htmlFor={id} error={error} hint={field.hint} optional={optional}>
+      <TextInput
+        id={id}
+        type={field.type === "secret" ? "password" : "text"}
+        inputMode={field.type === "url" ? "url" : undefined}
+        className={field.code ? "mono" : undefined}
+        autoComplete="off"
+        spellCheck={false}
+        value={text}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={keep ?? field.placeholder}
+        invalid={!!error}
+      />
+    </Field>
   );
 }
 
@@ -430,48 +373,53 @@ function PemField({
   placeholder,
   hint,
   optional,
-  accept = ".pem,.crt,.cer,.key,text/plain",
+  file,
   rows = 4,
   secret,
+  code,
 }: {
   id: string;
   label: string;
   value: string;
   onChange: (v: string) => void;
   error?: string | undefined;
-  placeholder?: string;
+  placeholder?: string | undefined;
   hint?: ReactNode;
   optional?: boolean;
-  accept?: string;
+  file?: boolean | undefined;
   rows?: number;
-  secret?: boolean;
+  secret?: boolean | undefined;
+  code?: boolean | undefined;
 }) {
-  const file = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   return (
     <Field label={label} htmlFor={id} error={error} hint={hint} optional={optional}>
       <div className="pem">
-        <TextArea id={id} className={cx("mono", secret && value && "secret-text")} rows={rows} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} spellCheck={false} autoComplete="off" invalid={!!error} />
-        <div className="pem-actions">
-          <Button size="sm" variant="ghost" icon="upload" onClick={() => file.current?.click()}>
-            From file
-          </Button>
-          {value && (
-            <Button size="sm" variant="ghost" icon="x" onClick={() => onChange("")}>
-              Clear
-            </Button>
-          )}
-          <input
-            ref={file}
-            type="file"
-            hidden
-            accept={accept}
-            onChange={async (e) => {
-              const f = e.target.files?.[0];
-              if (f) onChange(await f.text());
-              e.target.value = "";
-            }}
-          />
-        </div>
+        <TextArea id={id} className={cx(code && "mono", secret && value && "secret-text")} rows={rows} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} spellCheck={false} autoComplete="off" invalid={!!error} />
+        {(file || value) && (
+          <div className="pem-actions">
+            {file && (
+              <Button size="sm" variant="ghost" icon="upload" onClick={() => picker.current?.click()}>
+                From file
+              </Button>
+            )}
+            {value && (
+              <Button size="sm" variant="ghost" icon="x" onClick={() => onChange("")}>
+                Clear
+              </Button>
+            )}
+            <input
+              ref={picker}
+              type="file"
+              hidden
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                if (f) onChange(await f.text());
+                e.target.value = "";
+              }}
+            />
+          </div>
+        )}
       </div>
     </Field>
   );
@@ -517,80 +465,45 @@ function TestResults({ result, draft, now }: { result: ProviderTestResult; draft
   );
 }
 
-function RbacHelp({ kind, namespace }: { kind: "kubernetes" | "openshift"; namespace: string }) {
-  const cli = kind === "openshift" ? "oc" : "kubectl";
-  const yaml = `apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: hangar
-  namespace: ${namespace}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: hangar
-  namespace: ${namespace}
-rules:
-  # Everything here is namespaced: no CRDs and no cluster-scoped rights.
-  - apiGroups: [""]
-    resources: ["pods", "persistentvolumeclaims"]
-    verbs: ["create", "get", "list", "patch", "delete"]
-  - apiGroups: [""]
-    resources: ["pods/exec"]
-    verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["create", "get", "list", "patch", "update", "delete"]
-  - apiGroups: [""]
-    resources: ["services"]
-    verbs: ["create", "get", "patch", "delete"]
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["networkpolicies"]
-    verbs: ["create", "get", "delete"]
-  # Optional: lets Hangar explain failures with events and container logs.
-  - apiGroups: [""]
-    resources: ["events"]
-    verbs: ["list"]
-  - apiGroups: [""]
-    resources: ["pods/log"]
-    verbs: ["get"]
-  # Optional: disk snapshots and forks that copy the whole disk, where the
-  # cluster has the VolumeSnapshot API. Light ones work without it.
-  - apiGroups: ["snapshot.storage.k8s.io"]
-    resources: ["volumesnapshots"]
-    verbs: ["create", "get", "list", "delete"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: hangar
-  namespace: ${namespace}
-subjects:
-  - kind: ServiceAccount
-    name: hangar
-    namespace: ${namespace}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: hangar
-`;
-  const commands = `${kind === "openshift" ? `oc new-project ${namespace}` : `kubectl create namespace ${namespace}`}
-${cli} apply -f hangar-rbac.yaml
-${cli} create token hangar -n ${namespace} --duration=8760h`;
+/** The kind's setup steps, filled in with what the form says so far, and the access it needs. */
+function SetupHelp({ kind, values }: { kind: ProviderKindView; values: Values }) {
+  const [open, setOpen] = useState(false);
+  const setup = kind.setup;
+  const fill = (text: string) => fillSetup(text, values, setup?.defaults);
   return (
     <div className="stack-sm">
-      <h2 className="section-title">Create a service account</h2>
-      <p className="small">
-        Hangar needs a namespace-scoped identity, not your own. Save this as <code>hangar-rbac.yaml</code>: a ServiceAccount, and a Role that can manage pods, disks, secrets, services and network policies, and exec into pods, only in <code>{namespace}</code>. If you are already admin of the namespace (on OpenShift, anyone who created the project is), you can grant exactly this.
-      </p>
-      <CodeBlock code={yaml} label="Copy YAML" />
-      <p className="small">Then create the namespace, apply it, and mint a token to paste here:</p>
-      <CodeBlock code={commands} label="Copy commands" />
-      <p className="muted small">
-        Nothing needs installing on the cluster and no cluster admin is involved.{" "}
-        {kind === "openshift" ? "On OpenShift the default restricted-v2 SCC is enough; no extra SCC is needed." : ""} Token lifetimes may be capped by the cluster; renew it here when it expires.
-      </p>
-      <p className="muted small">{KIND_LABEL[kind]} · namespace {namespace}</p>
+      {setup ? (
+        <>
+          <h2 className="section-title">{setup.title}</h2>
+          {setup.steps.map((step, i) => (
+            <div key={i} className="stack-xs">
+              <p className="small">{fill(step.text)}</p>
+              {step.code && <CodeBlock code={fill(step.code)} {...(step.copy ? { label: step.copy } : {})} />}
+            </div>
+          ))}
+          {setup.note && <p className="muted small">{fill(setup.note)}</p>}
+        </>
+      ) : (
+        <p className="small">{kind.description}</p>
+      )}
+      {kind.permissions.length > 0 && (
+        <section className="advanced">
+          <button type="button" className="disclosure" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <Icon name={open ? "chevronDown" : "chevronRight"} size={14} /> What Hangar needs, and why
+          </button>
+          {open && (
+            <ul className="permission-list">
+              {kind.permissions.map((p) => (
+                <li key={p.name}>
+                  <code>{p.name}</code> {p.verbs && <span className="muted small">{p.verbs.join(", ")}</span>}
+                  {p.need !== "required" && <span className="badge badge-muted">optional</span>}
+                  <p className="small muted">{p.why}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
     </div>
   );
 }

@@ -5,6 +5,23 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
 describe("API client", () => {
+  it("reads every page of GET /v1/storage (review 6a S5)", async () => {
+    const asked: string[] = [];
+    const item = (name: string) => ({ envId: `env-${name}`, name, owner: "alice", state: "running", snapshots: 1, bytes: 1, diskSnapshots: 0, stores: [] });
+    const client = createClient({
+      fetch: async (input) => {
+        const url = new URL(String(input), "http://x");
+        asked.push(url.search);
+        const cursor = url.searchParams.get("cursor");
+        const page = cursor === "b" ? { items: [item("three")] } : cursor === "a" ? { items: [item("two")], nextCursor: "b" } : { items: [item("one")], nextCursor: "a" };
+        return json(200, { ...page, totalBytes: 3, quotas: [], defaultStore: "Hosted" });
+      },
+    });
+    const all = await client.storage.all("name");
+    expect(all.items.map((i) => i.name)).toEqual(["one", "two", "three"]);
+    expect(asked).toEqual(["?sort=name", "?sort=name&cursor=a", "?sort=name&cursor=b"]);
+  });
+
   it("sends the bearer token and validates the response", async () => {
     const fetchImpl = mock<Fetch>(async () => json(200, { id: "alice", admin: false, via: "session" }));
     const client = createClient({ fetch: fetchImpl, token: () => "s3cret" });

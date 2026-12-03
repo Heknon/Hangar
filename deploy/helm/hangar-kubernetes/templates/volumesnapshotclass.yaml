@@ -1,0 +1,12 @@
+{{- if .Values.volumeSnapshotClass.create }}
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: {{ .Values.volumeSnapshotClass.name }}
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/name: hangar-kubernetes
+    hangar-managed: "true"
+driver: {{ required "volumeSnapshotClass.driver names the CSI driver" .Values.volumeSnapshotClass.driver }}
+deletionPolicy: {{ .Values.volumeSnapshotClass.deletionPolicy }}
+{{- end }}

@@ -10,6 +10,7 @@
   "dependencies": {
     "@hangar/protocol": "workspace:*",
     "@hangar/provider-kit": "workspace:*",
-    "@hangar/core": "workspace:*"
+    "@hangar/core": "workspace:*",
+    "@hangar/pricing": "workspace:*"
   }
 }

@@ -7,6 +7,10 @@ export type AcceptInviteRequest = {
   token: string;
 };
 
+export type AddNetworkMemberRequest = {
+  env: string;
+};
+
 export type ApiToken = {
   createdAt: string;
   expiresAt?: string;
@@ -131,6 +135,113 @@ export type AuthProviderInfoList = {
   items: AuthProviderInfo[];
 };
 
+export type BillingConflict = {
+  at: string;
+  detail: string;
+  id: string;
+  kind: "unbound" | "custom-data-mismatch" | "second-subscription" | "deleted-org" | "unknown-status" | "price-mismatch";
+  org?: string;
+  refund?: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  subscription: string;
+};
+
+export type BillingConflictList = {
+  items: BillingConflict[];
+};
+
+export type BillingInterval = "month" | "year";
+
+export type BillingInvoice = {
+  billedAt: string;
+  currency: string;
+  id: string;
+  status: "paid" | "due" | "past_due" | "canceled" | "refunded";
+  total: string;
+};
+
+export type BillingInvoiceList = {
+  items: BillingInvoice[];
+};
+
+export type BillingRedirect = {
+  url: string;
+};
+
+export type BillingStatus = "beta" | "notice" | "active" | "grace" | "lapsed" | "canceled" | "paused" | "none" | "enterprise";
+
+export type BillingView = {
+  actions: {
+    checkout: boolean;
+    portal: boolean;
+  };
+  org: string;
+  paymentFailed?: boolean;
+  payments: "none" | "paddle";
+  plan: PlanName;
+  price: {
+    currency: string;
+    monthly: string;
+    yearlyPerMonth: string;
+  };
+  quotas: {
+    hostedStorageBytes: number | null;
+    webhookEndpoints: number | null;
+  };
+  requiredFrom?: string;
+  seats: {
+    billed?: number;
+    members: number;
+  };
+  status: BillingStatus;
+  subscription?: {
+    cancelAtPeriodEnd: boolean;
+    currentPeriodEnd?: string;
+    graceUntil?: string;
+    interval: BillingInterval;
+  };
+};
+
+export type BindSubscriptionRequest = {
+  org: string;
+};
+
+export type BoundSubscription = {
+  org: string;
+  status: string;
+  subscription: string;
+};
+
+export type BudgetKind = "user" | "org" | "template";
+
+export type BudgetRequest = {
+  amount: number;
+  hardCap?: boolean;
+  thresholds?: number[];
+};
+
+export type BudgetStatus = {
+  amount: number;
+  capped: boolean;
+  currency: Currency;
+  forecast: number;
+  hardCap: boolean;
+  kind: BudgetKind;
+  month: CostMonth;
+  percent: number;
+  reached: number[];
+  spent: number;
+  subject: string;
+  thresholds: number[];
+  updatedAt: string;
+  updatedBy: string;
+};
+
+export type BudgetStatusList = {
+  items: BudgetStatus[];
+};
+
 export type Capacity = "on-demand" | "spot" | "spot-with-fallback";
 
 export type ChangePasswordRequest = {
@@ -139,20 +250,11 @@ export type ChangePasswordRequest = {
   revokeTokens?: boolean;
 };
 
-export type ChosenName = string;
-
-export type ClusterAuth = {
-  method: "token";
-  token: string;
-} | {
-  certificate: string;
-  key: string;
-  method: "clientCertificate";
-} | {
-  context?: string;
-  kubeconfig: string;
-  method: "kubeconfig";
+export type CheckoutRequest = {
+  interval?: BillingInterval;
 };
+
+export type ChosenName = string;
 
 export type ComponentName = "node" | "t3" | "claude-code" | "codex" | "opencode" | "python" | "uv" | "code-server";
 
@@ -169,6 +271,58 @@ export type ConsoleSession = {
   csrf: string;
   expiresAt: string;
   user: Me;
+};
+
+export type CostEnvironmentLine = {
+  accrued: number;
+  billed?: number;
+  createdBy?: string;
+  currency?: Currency;
+  envId: string;
+  forecast: number;
+  hourly: number;
+  key: string;
+  label?: string;
+  name: string;
+  pricingSource?: PricingSource;
+  provider: string;
+  state: string;
+  template?: string;
+};
+
+export type CostLine = {
+  accrued: number;
+  billed?: number;
+  forecast: number;
+  key: string;
+};
+
+export type CostMonth = string;
+
+export type CostReport = {
+  accrued: number;
+  billed?: {
+    amount: number;
+    forecast?: number;
+    sources: string[];
+    through: string;
+  };
+  budget?: BudgetStatus;
+  byEnvironment: CostEnvironmentLine[];
+  byProvider: CostLine[];
+  byTemplate: CostLine[];
+  byUser: CostLine[];
+  currency: Currency;
+  forecast: number;
+  month: CostMonth;
+  otherCurrencies?: {
+    accrued: number;
+    billed?: number;
+    currency: Currency;
+    forecast: number;
+  }[];
+  owner: string;
+  sources: PricingSource[];
 };
 
 export type CreateApiTokenRequest = {
@@ -217,6 +371,11 @@ export type CreateInviteRequest = {
   user: string;
 };
 
+export type CreateNetworkRequest = {
+  name: EnvironmentName;
+  org?: string;
+};
+
 export type CreateOrgRequest = {
   name: string;
   slug: OrgSlug;
@@ -230,6 +389,8 @@ export type CreatePreviewLinkRequest = {
 export type Credential = {
   [key: string]: unknown;
 };
+
+export type Currency = string;
 
 export type DiagnosticEvent = {
   count?: number;
@@ -254,6 +415,7 @@ export type Duration = string;
 export type Empty = Record<string, unknown>;
 
 export type Endpoint = {
+  direct?: string[];
   expiresAt?: string;
   kind: "ws";
   runtime: string;
@@ -276,8 +438,14 @@ export type Endpoint = {
   user: string;
 };
 
+export type EnvIdForms = {
+  hosted: boolean;
+  maxLength: number;
+};
+
 export type Environment = {
   access?: "owner" | "admin" | "user" | "viewer";
+  cost?: EnvironmentCost;
   createdAt: string;
   deletedAt?: string;
   deletedBy?: string;
@@ -310,6 +478,7 @@ export type Environment = {
   specHash: string;
   state: State;
   template?: string;
+  unpriced?: string;
   zones?: {
     live: number;
     pending: number;
@@ -321,6 +490,34 @@ export type EnvironmentArtifactory = {
   token: string;
   url: string;
   username?: string;
+};
+
+export type EnvironmentCost = {
+  asOf: string;
+  currency: Currency;
+  hourly: number;
+  label?: string;
+  month: number;
+  pricingSource: PricingSource;
+  soFar: number;
+};
+
+export type EnvironmentCostDetail = {
+  asOf: string;
+  billed?: {
+    amount: number;
+    currency?: Currency;
+    source: string;
+    through: string;
+  };
+  currency: Currency;
+  envId: string;
+  estimate?: Estimate;
+  hourly: number;
+  intervals: LedgerInterval[];
+  month: number;
+  soFar: number;
+  unpriced?: string;
 };
 
 export type EnvironmentCredentials = {
@@ -349,9 +546,43 @@ export type EnvironmentForgeTokens = {
 
 export type EnvironmentName = string;
 
+export type EnvironmentNetwork = {
+  envId: string;
+  networks: string[];
+  peers: EnvironmentPeer[];
+  published: number[];
+  refreshSeconds: number;
+};
+
+export type EnvironmentNetworkJoin = {
+  key: string;
+  names: PeerNames;
+};
+
 export type EnvironmentPage = {
   items: Environment[];
   nextCursor?: string;
+};
+
+export type EnvironmentPathReport = {
+  items: {
+    envId: string;
+    latencyMs?: number;
+    path: NetworkPath;
+    reason?: string;
+  }[];
+};
+
+export type EnvironmentPeer = {
+  address: string;
+  allowed?: number[];
+  direct: PeerRoute[];
+  envId: string;
+  host: string;
+  key?: string;
+  network: string;
+  ports: number[];
+  relay?: PeerRoute;
 };
 
 export type ErrorBody = {
@@ -361,10 +592,27 @@ export type ErrorBody = {
   retryable: boolean;
 };
 
-export type ErrorCode = "not_found" | "invalid_spec" | "unsupported_field" | "unsupported_protocol" | "locked_field" | "policy_denied" | "quota_exceeded" | "backend_unavailable" | "conflict" | "unauthorized" | "forbidden" | "unsupported" | "internal";
+export type ErrorCode = "not_found" | "invalid_spec" | "unsupported_field" | "unsupported_protocol" | "locked_field" | "policy_denied" | "quota_exceeded" | "backend_unavailable" | "conflict" | "unauthorized" | "forbidden" | "unsupported" | "plan_required" | "internal";
 
 export type ErrorResponse = {
   error: ErrorBody;
+};
+
+export type Estimate = {
+  computeHourly: number;
+  costHourly: number;
+  currency: Currency;
+  estimatedMonthly: number;
+  label?: string;
+  levels: LevelCost[];
+  notes: Note[];
+  pricingSource: PricingSource;
+  size: PricedSize;
+  snapshotGbMonthly?: number;
+  spotHourly?: number;
+  storageGbMonthly: number;
+  storageMonthly: number;
+  updatedAt: string;
 };
 
 export type ExposePortRequest = {
@@ -414,7 +662,9 @@ export type ForkMethod = "volume-clone" | "volume-snapshot" | "light";
 export type ForkRequest = {
   dryRun?: boolean;
   name: string;
+  overrides?: SpecOverrides;
   personal?: boolean;
+  provider?: string;
   snapshot?: string;
 };
 
@@ -597,6 +847,17 @@ export type HostRequirementsInput = {
   storage?: string;
 };
 
+export type IdentityAudience = string;
+
+export type IdentityTokenRequest = {
+  audience?: IdentityAudience;
+};
+
+export type IdentityTokenResponse = {
+  expiresAt: string;
+  token: string;
+};
+
 export type ImageInput = {
   defaultUser?: string;
   description?: string;
@@ -625,7 +886,7 @@ export type Invite = {
   user: string;
 };
 
-export type JwksResponse = {
+export type Jwks = {
   keys: {
     [key: string]: unknown;
   }[];
@@ -633,6 +894,25 @@ export type JwksResponse = {
 
 export type Labels = {
   [key: string]: string;
+};
+
+export type LedgerInterval = {
+  amount: number;
+  computeRate: number;
+  diskGb: number;
+  endedAt?: string;
+  level?: PauseLevel;
+  pricingSource?: PricingSource;
+  startedAt: string;
+  state: string;
+  storageRate: number;
+};
+
+export type LevelCost = {
+  computeHourly: number;
+  costHourly: number;
+  diskGb: number;
+  level: PauseLevel;
 };
 
 export type Lifecycle = {
@@ -706,12 +986,75 @@ export type Me = {
   via: "session" | "api-token" | "static-token" | "oidc";
 };
 
+export type MoveRequest = {
+  dryRun?: boolean;
+  overrides?: SpecOverrides;
+  provider: string;
+};
+
+export type MoveResult = {
+  dryRun?: boolean;
+  envId: string;
+  fidelity: "workspace";
+  from: string;
+  name: string;
+  notes: string[];
+  to: string;
+};
+
 export type NamedCredential = {
   name: string;
 };
 
 export type NamedCredentialList = {
   items: NamedCredential[];
+};
+
+export type Network = {
+  createdAt: string;
+  id: string;
+  members: NetworkMember[];
+  name: string;
+  org?: string;
+  owner: string;
+  pairs?: NetworkPair[];
+};
+
+export type NetworkList = {
+  items: Network[];
+};
+
+export type NetworkMember = {
+  addedAt: string;
+  envId: string;
+  host: string;
+  joined: boolean;
+  name: string;
+  names?: PeerNames;
+  ports: number[];
+  provider: string;
+  ref: string;
+};
+
+export type NetworkPair = {
+  at: string;
+  from: string;
+  latencyMs?: number;
+  path: NetworkPath;
+  reason?: string;
+  to: string;
+};
+
+export type NetworkPath = "direct" | "relay";
+
+export type NetworkPortList = {
+  items: number[];
+  networks: {
+    id: string;
+    name: string;
+    org?: string;
+    ports: number[];
+  }[];
 };
 
 export type NetworkProfile = {
@@ -734,6 +1077,16 @@ export type OAuthStartResponse = {
 
 export type Ok = {
   ok: true;
+};
+
+export type OpenIdConfiguration = {
+  claims_supported: string[];
+  id_token_signing_alg_values_supported: string[];
+  issuer: string;
+  jwks_uri: string;
+  response_types_supported: string[];
+  scopes_supported: string[];
+  subject_types_supported: string[];
 };
 
 export type OpenapiResponse = {
@@ -844,6 +1197,7 @@ export type PauseBilling = "none" | "storage" | "compute";
 
 export type PauseDescriptor = {
   billing: PauseBilling;
+  costHourly?: number;
   default?: boolean;
   label: string;
   level: PauseLevel;
@@ -889,6 +1243,20 @@ export type PauseSteps = PauseStep[];
 
 export type PauseSurvives = "memory" | "disk" | "snapshot";
 
+export type PaymentAck = {
+  /** The event was applied already. */
+  duplicate?: boolean;
+  ok: true;
+};
+
+export type PeerNames = "hosts" | "file";
+
+export type PeerRoute = {
+  expiresAt: string;
+  token: string;
+  url: string;
+};
+
 export type Placement = {
   arch?: Arch;
   capacity?: Capacity;
@@ -900,6 +1268,8 @@ export type PlacementCapabilities = {
   capacity: Capacity[];
   regions: Region[];
 };
+
+export type PlanName = "personal" | "team" | "enterprise";
 
 export type PodSummary = {
   conditions: {
@@ -957,6 +1327,17 @@ export type PreviewLinkInfo = {
   id: string;
 };
 
+export type PricedSize = {
+  capacity?: Capacity;
+  cpus: number;
+  diskGb: number;
+  memoryGb: number;
+  region?: string;
+  sku?: string;
+};
+
+export type PricingSource = "live" | "bundled" | "ratecard";
+
 export type ProbeAnswer = {
   probe: ProbeResult | null;
 };
@@ -990,23 +1371,91 @@ export type Problem = {
 
 export type ProblemCode = "out_of_memory" | "out_of_disk" | "evicted" | "node_lost" | "insufficient_resources" | "image_unavailable" | "disk_unavailable" | "admission_denied" | "quota_exceeded" | "backend_unavailable" | "bootstrap_failed" | "runtime_crashed" | "environment_crashed" | "unknown";
 
-export type ProviderInput = {
-  apiServer?: string;
-  auth: ClusterAuth;
-  bundleImage?: string;
-  caCertificate?: string;
-  description?: string;
-  gateway?: string;
-  imagePullSecrets?: string[];
-  insecureSkipTlsVerify?: boolean;
-  kind: ProviderKind;
-  name: ChosenName;
-  namespace: string;
-  runtimeClassName?: string;
-  storageClass?: string;
+export type ProviderFormField = {
+  advanced?: boolean;
+  caution?: {
+    text: string;
+    title: string;
+  };
+  choicesFrom?: {
+    key: string;
+    read: "kubeconfigContexts";
+  };
+  code?: boolean;
+  default?: string | boolean;
+  file?: boolean;
+  hint?: string;
+  key: string;
+  label: string;
+  masked?: boolean;
+  options?: {
+    hint?: string;
+    label: string;
+    value: string;
+  }[];
+  pattern?: {
+    message: string;
+    regex: string;
+  };
+  placeholder?: string;
+  required?: boolean;
+  type: "text" | "url" | "secret" | "multiline" | "boolean" | "list" | "choice";
+  when?: {
+    in: string[];
+    key: string;
+  };
 };
 
-export type ProviderKind = "kubernetes" | "openshift";
+export type ProviderInput = {
+  auth?: {
+    [key: string]: unknown;
+  };
+  description?: string;
+  gateway?: string;
+  kind: ProviderKind;
+  name: ChosenName;
+  [key: string]: unknown;
+};
+
+export type ProviderKind = string;
+
+export type ProviderKindList = {
+  items: ProviderKindView[];
+};
+
+export type ProviderKindView = {
+  description: string;
+  fields: ProviderFormField[];
+  kind: string;
+  label: string;
+  permissions: ProviderPermission[];
+  setup?: {
+    defaults?: {
+      [key: string]: string;
+    };
+    note?: string;
+    steps: ProviderSetupStep[];
+    title: string;
+  };
+};
+
+export type ProviderPermission = {
+  actions?: string[];
+  group?: string;
+  name: string;
+  need: "required" | "diagnostics" | "disks" | "reads";
+  resource?: string;
+  scope: "namespace" | "cluster";
+  subresource?: string;
+  verbs?: string[];
+  why: string;
+};
+
+export type ProviderSetupStep = {
+  code?: string;
+  copy?: string;
+  text: string;
+};
 
 export type ProviderTestResult = {
   checks: {
@@ -1021,45 +1470,44 @@ export type ProviderTestResult = {
 };
 
 export type ProviderUpdate = {
-  apiServer?: string;
-  auth?: ClusterAuth;
-  bundleImage?: string;
-  caCertificate?: string;
+  auth?: {
+    [key: string]: unknown;
+  };
   description?: string;
   gateway?: string;
-  imagePullSecrets?: string[];
-  insecureSkipTlsVerify?: boolean;
   kind: ProviderKind;
-  namespace: string;
-  runtimeClassName?: string;
-  storageClass?: string;
+  [key: string]: unknown;
 };
 
 export type ProviderView = {
+  adoptsEnvId?: boolean;
   apiServer?: string;
-  authMethod?: "token" | "clientCertificate" | "kubeconfig";
-  bundleImage?: string;
-  caCertificate?: string;
+  authMethod?: string;
   createdAt?: string;
   description?: string;
+  envIds?: EnvIdForms;
   environments: number;
   gateway?: string;
-  imagePullSecrets: string[];
-  insecureSkipTlsVerify: boolean;
+  imagePullSecrets?: string[];
+  insecureSkipTlsVerify?: boolean;
   kind: ProviderKind | "operator";
   lastTest?: ProviderTestResult;
   name: string;
   namespace?: string;
   placement?: PlacementCapabilities;
   probes?: ProbeResult[];
-  runtimeClassName?: string;
   scope: "user" | "shared";
-  storageClass?: string;
   updatedAt?: string;
+  [key: string]: unknown;
 };
 
 export type ProviderViewList = {
   items: ProviderView[];
+};
+
+export type PublishNetworkPortRequest = {
+  network?: string;
+  port: PortNumber;
 };
 
 export type Readiness = {
@@ -1266,6 +1714,7 @@ export type Snapshot = {
   reason: string;
   size: number;
   store?: string;
+  unreachable?: string;
 };
 
 export type SnapshotKind = "light" | "disk";
@@ -1315,11 +1764,14 @@ export type Spec = {
 };
 
 export type SpecCheckProvider = {
+  default?: boolean;
   error?: string;
+  estimate?: Estimate;
   ok: boolean;
   placement?: Placement;
   provider: string;
   scope: "shared" | "user";
+  unpriced?: string;
   unsupported: UnmetField[];
 };
 
@@ -1390,6 +1842,10 @@ export type SpecInput = {
   [key: string]: unknown;
 };
 
+export type SpecOverrides = {
+  region?: string;
+};
+
 export type SpecPreviewRequest = {
   provider?: string;
   source: string;
@@ -1428,7 +1884,35 @@ export type SpecPreviewResponse = {
 
 export type State = "pending" | "provisioning" | "bootstrapping" | "ready" | "pausing" | "paused" | "failed" | "deleted";
 
+export type StorageItem = {
+  bytes: number;
+  diskSnapshots: number;
+  envId: string;
+  lastSnapshotAt?: string;
+  name: string;
+  owner: string;
+  snapshots: number;
+  state: string;
+  stores: string[];
+  unreachable?: number;
+};
+
+export type StorageQuota = {
+  level: "ok" | "warning" | "full";
+  limitBytes: number;
+  owner: string;
+  usedBytes: number;
+};
+
 export type StorageScope = "environment" | "template" | "user";
+
+export type StorageUsage = {
+  defaultStore: string;
+  items: StorageItem[];
+  nextCursor?: string;
+  quotas: StorageQuota[];
+  totalBytes: number;
+};
 
 export type StorageVolume = {
   access: string;
@@ -1439,6 +1923,59 @@ export type StorageVolume = {
 
 export type StorageVolumeList = {
   items: StorageVolume[];
+};
+
+export type StoreInput = {
+  accessKeyId: string;
+  bucket: string;
+  endpoint: string;
+  forcePathStyle?: boolean;
+  kind?: "s3";
+  name: ChosenName;
+  org?: string;
+  prefix?: string;
+  region?: string;
+  secretAccessKey: string;
+};
+
+export type StoreTestResult = {
+  checks: {
+    message: string;
+    name: string;
+    ok: boolean;
+  }[];
+  ok: boolean;
+  testedAt: string;
+};
+
+export type StoreUpdate = {
+  accessKeyId?: string;
+  bucket?: string;
+  endpoint?: string;
+  forcePathStyle?: boolean;
+  prefix?: string;
+  region?: string;
+  secretAccessKey?: string;
+};
+
+export type StoreView = {
+  bucket: string;
+  bytes: number;
+  createdAt: string;
+  endpoint: string;
+  forcePathStyle: boolean;
+  id?: string;
+  kind: "s3";
+  name: string;
+  owner: string;
+  prefix: string;
+  ref: string;
+  region: string;
+  snapshots: number;
+};
+
+export type StoreViewList = {
+  items: StoreView[];
 };
 
 export type TemplateCatalog = {
@@ -1585,6 +2122,9 @@ export type WellKnown = {
     clientId?: string;
     issuer?: string;
     kind: "oidc" | "token";
+  };
+  billing?: {
+    payments: "none" | "paddle";
   };
   instanceName: string;
   mode?: "self-hosted" | "cloud";
@@ -1794,6 +2334,8 @@ export type ZoneUnits = {
 export const OPERATIONS = {
   /** Accept an invite and set a password; sets the session cookie */
   acceptInvite: { method: "POST", path: "/v1/auth/invites:accept", params: [], query: [], status: 200, content: "json" },
+  /** Add an environment to a network */
+  addNetworkMember: { method: "POST", path: "/v1/networks/{network}/members", params: ["network"], query: [], status: 200, content: "json", scope: "admin" },
   /** Approve a zone request */
   approveZoneRequest: { method: "POST", path: "/v1/zone-requests/{request}:approve", params: ["request"], query: [], status: 200, content: "json", scope: "admin" },
   /** Your Artifactory connection */
@@ -1802,6 +2344,10 @@ export const OPERATIONS = {
   artifactoryRepositories: { method: "GET", path: "/v1/artifactory/repositories", params: [], query: ["type"], status: 200, content: "json", scope: "envs:read" },
   /** The ways to sign in */
   authProviders: { method: "GET", path: "/v1/auth/providers", params: [], query: [], status: 200, content: "json" },
+  /** Subscriptions Hangar's records refused (operator admins) */
+  billingConflicts: { method: "GET", path: "/v1/billing/conflicts", params: [], query: ["all"], status: 200, content: "json", scope: "admin" },
+  /** Bind a subscription to an org */
+  bindSubscription: { method: "POST", path: "/v1/billing/subscriptions/{subscription}:bind", params: ["subscription"], query: [], status: 200, content: "json", scope: "admin" },
   /** Change your password */
   changePassword: { method: "PUT", path: "/v1/me/password", params: [], query: [], status: 200, content: "json", scope: "admin" },
   /** Check a gateway can be reached */
@@ -1816,6 +2362,8 @@ export const OPERATIONS = {
   consoleSession: { method: "GET", path: "/v1/auth/session", params: [], query: [], status: 200, content: "json", scope: "any" },
   /** Copy a published template into yours */
   copyPublishedTemplate: { method: "POST", path: "/v1/catalog/templates/{author}/{name}:copy", params: ["author", "name"], query: [], status: 201, content: "json", scope: "admin" },
+  /** A month's cost: your own, an org's or someone else's */
+  costReport: { method: "GET", path: "/v1/costs", params: [], query: ["owner", "org", "month"], status: 200, content: "json", scope: "envs:read" },
   /** Sign in to the console; sets the session cookie */
   createConsoleSession: { method: "POST", path: "/v1/auth/session", params: [], query: [], status: 200, content: "json" },
   /** Create an environment; it starts in the background */
@@ -1826,18 +2374,24 @@ export const OPERATIONS = {
   createImage: { method: "POST", path: "/v1/images", params: [], query: [], status: 201, content: "json", scope: "admin" },
   /** Invite someone, or reset a local account's password (admins) */
   createInvite: { method: "POST", path: "/v1/auth/invites", params: [], query: [], status: 201, content: "json", scope: "admin" },
+  /** Create a network */
+  createNetwork: { method: "POST", path: "/v1/networks", params: [], query: [], status: 201, content: "json", scope: "admin" },
   /** Create an org */
   createOrg: { method: "POST", path: "/v1/orgs", params: [], query: [], status: 201, content: "json", scope: "admin" },
   /** Make a share link for a port */
   createPreviewLink: { method: "POST", path: "/v1/environments/{env}/ports/{port}/links", params: ["env", "port"], query: [], status: 201, content: "json", scope: "admin" },
   /** Add a provider */
   createProvider: { method: "POST", path: "/v1/providers", params: [], query: [], status: 201, content: "json", scope: "admin" },
+  /** Add a snapshot store (a bucket of your own) */
+  createStore: { method: "POST", path: "/v1/stores", params: [], query: [], status: 201, content: "json", scope: "admin" },
   /** Create a template */
   createTemplate: { method: "POST", path: "/v1/templates", params: [], query: [], status: 201, content: "json", scope: "admin" },
   /** Create an API token; its secret is shown once */
   createToken: { method: "POST", path: "/v1/me/tokens", params: [], query: [], status: 201, content: "json", scope: "admin" },
   /** Create a webhook; its signing secret is shown once */
   createWebhook: { method: "POST", path: "/v1/webhooks", params: [], query: [], status: 201, content: "json", scope: "webhooks:manage" },
+  /** Remove a budget */
+  deleteBudget: { method: "DELETE", path: "/v1/budgets/{budget}/{budget2}", params: ["budget", "budget2"], query: [], status: 200, content: "json", scope: "admin" },
   /** Sign out of the console */
   deleteConsoleSession: { method: "DELETE", path: "/v1/auth/session", params: [], query: [], status: 200, content: "json", scope: "any" },
   /** Remove a stored credential */
@@ -1850,12 +2404,16 @@ export const OPERATIONS = {
   deleteImage: { method: "DELETE", path: "/v1/images/{image}", params: ["image"], query: [], status: 200, content: "json", scope: "admin" },
   /** Remove your spec overrides */
   deleteMyOverrides: { method: "DELETE", path: "/v1/me/overrides", params: [], query: [], status: 200, content: "json", scope: "admin" },
+  /** Delete a network */
+  deleteNetwork: { method: "DELETE", path: "/v1/networks/{network}", params: ["network"], query: [], status: 200, content: "json", scope: "admin" },
   /** Delete an org */
   deleteOrg: { method: "DELETE", path: "/v1/orgs/{org}", params: ["org"], query: [], status: 200, content: "json", scope: "admin" },
   /** Remove a provider */
   deleteProvider: { method: "DELETE", path: "/v1/providers/{provider}", params: ["provider"], query: [], status: 200, content: "json", scope: "admin" },
   /** Delete a snapshot */
   deleteSnapshot: { method: "DELETE", path: "/v1/snapshots/{snapshot}", params: ["snapshot"], query: [], status: 200, content: "json", scope: "snapshots:write" },
+  /** Remove a snapshot store */
+  deleteStore: { method: "DELETE", path: "/v1/stores/{store}", params: ["store"], query: ["org"], status: 200, content: "json", scope: "admin" },
   /** Delete a template */
   deleteTemplate: { method: "DELETE", path: "/v1/templates/{template}", params: ["template"], query: [], status: 200, content: "json", scope: "admin" },
   /** Revoke an API token */
@@ -1872,6 +2430,8 @@ export const OPERATIONS = {
   disconnectForge: { method: "DELETE", path: "/v1/forges/{host}", params: ["host"], query: [], status: 200, content: "json", scope: "admin" },
   /** What this broker is and how to sign in */
   discover: { method: "GET", path: "/.well-known/hangar", params: [], query: [], status: 200, content: "json" },
+  /** An environment's estimated cost and its ledger */
+  environmentCost: { method: "GET", path: "/v1/environments/{env}/cost", params: ["env"], query: [], status: 200, content: "json", scope: "envs:read" },
   /** The owner's forge and Artifactory credentials */
   environmentCredentials: { method: "GET", path: "/v1/environment/credentials", params: [], query: [], status: 200, content: "json" },
   /** Deploy an app into a zone */
@@ -1880,10 +2440,18 @@ export const OPERATIONS = {
   environmentExtendZone: { method: "POST", path: "/v1/environment/zones/{zone}:extend", params: ["zone"], query: [], status: 200, content: "json" },
   /** The owner's forge tokens */
   environmentForgeTokens: { method: "GET", path: "/v1/environment/forge-tokens", params: [], query: [], status: 200, content: "json" },
+  /** A workload identity token for a cloud */
+  environmentIdentityToken: { method: "POST", path: "/v1/environment/identity-token", params: [], query: [], status: 200, content: "json" },
+  /** Report this environment's network key and addresses */
+  environmentJoinNetwork: { method: "PUT", path: "/v1/environment/network", params: [], query: [], status: 200, content: "json" },
+  /** This environment's networks, peers and routes */
+  environmentNetwork: { method: "GET", path: "/v1/environment/network", params: [], query: [], status: 200, content: "json" },
   /** Release a zone */
   environmentReleaseZone: { method: "DELETE", path: "/v1/environment/zones/{zone}", params: ["zone"], query: [], status: 200, content: "json" },
   /** Remove an app from a zone */
   environmentRemoveZoneApp: { method: "DELETE", path: "/v1/environment/zones/{zone}/apps/{app}", params: ["zone", "app"], query: [], status: 200, content: "json" },
+  /** Report how this environment reaches its peers */
+  environmentReportPaths: { method: "POST", path: "/v1/environment/network/paths", params: [], query: [], status: 200, content: "json" },
   /** Ask for a zone */
   environmentRequestZone: { method: "POST", path: "/v1/environment/zones", params: [], query: [], status: 201, content: "json" },
   /** Resize a zone */
@@ -1916,6 +2484,8 @@ export const OPERATIONS = {
   gatewaySelf: { method: "GET", path: "/v1/gateway/self", params: [], query: [], status: 200, content: "json" },
   /** One environment, by envId, name or owner/name */
   getEnvironment: { method: "GET", path: "/v1/environments/{env}", params: ["env"], query: [], status: 200, content: "json", scope: "envs:read" },
+  /** One network and its members */
+  getNetwork: { method: "GET", path: "/v1/networks/{network}", params: ["network"], query: [], status: 200, content: "json", scope: "envs:read" },
   /** One org and its members */
   getOrg: { method: "GET", path: "/v1/orgs/{org}", params: ["org"], query: [], status: 200, content: "json", scope: "envs:read" },
   /** One provider */
@@ -1930,8 +2500,14 @@ export const OPERATIONS = {
   health: { method: "GET", path: "/healthz", params: [], query: [], status: 200, content: "json" },
   /** Who you are, the protocol and your quotas */
   hello: { method: "POST", path: "/v1/hello", params: [], query: [], status: 200, content: "json", scope: "any" },
+  /** The workload identity issuer's discovery document */
+  identityDiscovery: { method: "GET", path: "/.well-known/openid-configuration", params: [], query: [], status: 200, content: "json" },
+  /** The keys clouds verify environments' identity tokens with */
+  identityJwks: { method: "GET", path: "/.well-known/identity-jwks.json", params: [], query: [], status: 200, content: "json" },
   /** The keys gateways verify the broker's tokens with */
   jwks: { method: "GET", path: "/.well-known/jwks.json", params: [], query: [], status: 200, content: "json" },
+  /** The budgets you may read, with this month's spend */
+  listBudgets: { method: "GET", path: "/v1/budgets", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** The names of your stored credentials */
   listCredentials: { method: "GET", path: "/v1/me/credentials", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Environments you can see, a page at a time */
@@ -1942,12 +2518,18 @@ export const OPERATIONS = {
   listGateways: { method: "GET", path: "/v1/gateways", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Images you can use */
   listImages: { method: "GET", path: "/v1/images", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
+  /** The ports an environment publishes to its networks */
+  listNetworkPorts: { method: "GET", path: "/v1/environments/{env}/network-ports", params: ["env"], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Network profiles */
   listNetworkProfiles: { method: "GET", path: "/v1/network-profiles", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
+  /** Your networks and your orgs' */
+  listNetworks: { method: "GET", path: "/v1/networks", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Orgs you belong to */
   listOrgs: { method: "GET", path: "/v1/orgs", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** An environment's exposed ports */
   listPorts: { method: "GET", path: "/v1/environments/{env}/ports", params: ["env"], query: [], status: 200, content: "json", scope: "envs:read" },
+  /** The kinds of provider you can add, with their forms */
+  listProviderKinds: { method: "GET", path: "/v1/provider-kinds", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Providers you can use */
   listProviders: { method: "GET", path: "/v1/providers", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Deleted environments that can be brought back */
@@ -1960,6 +2542,8 @@ export const OPERATIONS = {
   listSnapshots: { method: "GET", path: "/v1/environments/{env}/snapshots", params: ["env"], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Storage volumes you can mount */
   listStorageVolumes: { method: "GET", path: "/v1/storage-volumes", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
+  /** Your snapshot stores and your orgs' */
+  listStores: { method: "GET", path: "/v1/stores", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Templates you can use */
   listTemplates: { method: "GET", path: "/v1/templates", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Your API tokens */
@@ -1980,6 +2564,8 @@ export const OPERATIONS = {
   logout: { method: "POST", path: "/v1/auth/logout", params: [], query: [], status: 200, content: "json", scope: "any" },
   /** Who you are */
   me: { method: "GET", path: "/v1/me", params: [], query: [], status: 200, content: "json", scope: "any" },
+  /** Move an environment to another provider (its workspace) */
+  moveEnvironment: { method: "POST", path: "/v1/environments/{env}:move", params: ["env"], query: [], status: 200, content: "json", scope: "admin" },
   /** Your spec overrides */
   myOverrides: { method: "GET", path: "/v1/me/overrides", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Your snapshot retention */
@@ -1990,16 +2576,34 @@ export const OPERATIONS = {
   oidcStart: { method: "GET", path: "/v1/auth/oidc/{provider}/start", params: ["provider"], query: ["return", "remember"], status: 302, content: "redirect" },
   /** This document */
   openapi: { method: "GET", path: "/v1/openapi.json", params: [], query: [], status: 200, content: "json" },
+  /** An org's plan, seats and status (cloud mode) */
+  orgBilling: { method: "GET", path: "/v1/orgs/{org}/billing", params: ["org"], query: [], status: 200, content: "json", scope: "admin" },
+  /** The payment provider's checkout for an org's plan */
+  orgBillingCheckout: { method: "POST", path: "/v1/orgs/{org}/billing:checkout", params: ["org"], query: [], status: 200, content: "json", scope: "admin" },
+  /** The payment provider's portal for an org's subscription */
+  orgBillingPortal: { method: "POST", path: "/v1/orgs/{org}/billing:portal", params: ["org"], query: [], status: 200, content: "json", scope: "admin" },
+  /** Where one invoice's PDF is */
+  orgInvoice: { method: "GET", path: "/v1/orgs/{org}/billing/invoices/{invoice}", params: ["org", "invoice"], query: [], status: 200, content: "json", scope: "admin" },
+  /** An org's invoices */
+  orgInvoices: { method: "GET", path: "/v1/orgs/{org}/billing/invoices", params: ["org"], query: [], status: 200, content: "json", scope: "admin" },
   /** An org's snapshot retention */
   orgRetention: { method: "GET", path: "/v1/orgs/{org}/retention", params: ["org"], query: [], status: 200, content: "json", scope: "envs:read" },
+  /** Paddle's default payment link: the page that opens a checkout */
+  paddlePayPage: { method: "GET", path: "/v1/billing/paddle/pay", params: [], query: [], status: 200, content: "json" },
+  /** Paddle's webhooks, checked by their signature */
+  paddleWebhook: { method: "POST", path: "/v1/billing/paddle", params: [], query: [], status: 200, content: "json" },
   /** Pause an environment */
   pauseEnvironment: { method: "POST", path: "/v1/environments/{env}:pause", params: ["env"], query: [], status: 202, content: "json", scope: "envs:pause" },
   /** The spec an environment would get */
   previewSpec: { method: "POST", path: "/v1/specs:preview", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Probe what a provider can snapshot and fork */
   probeProvider: { method: "POST", path: "/v1/providers/{provider}:check", params: ["provider"], query: [], status: 200, content: "json", scope: "admin" },
+  /** Publish a port to a network */
+  publishNetworkPort: { method: "POST", path: "/v1/environments/{env}/network-ports", params: ["env"], query: [], status: 200, content: "json", scope: "admin" },
   /** Connect Artifactory with a token */
   putArtifactoryToken: { method: "PUT", path: "/v1/artifactory/token", params: [], query: [], status: 200, content: "json", scope: "admin" },
+  /** Set a user's, org's or template's monthly budget */
+  putBudget: { method: "PUT", path: "/v1/budgets/{budget}/{budget2}", params: ["budget", "budget2"], query: [], status: 200, content: "json", scope: "admin" },
   /** Store a credential */
   putCredential: { method: "PUT", path: "/v1/me/credentials/{credential}", params: ["credential"], query: [], status: 200, content: "json", scope: "admin" },
   /** Connect a forge with a token */
@@ -2014,6 +2618,8 @@ export const OPERATIONS = {
   redeliverWebhook: { method: "POST", path: "/v1/webhooks/{webhook}/deliveries/{delivery}:redeliver", params: ["webhook", "delivery"], query: [], status: 200, content: "json", scope: "webhooks:manage" },
   /** Release a zone */
   releaseZone: { method: "DELETE", path: "/v1/environments/{env}/zones/{zone}", params: ["env", "zone"], query: [], status: 200, content: "json", scope: "zones:request" },
+  /** Take an environment out of a network */
+  removeNetworkMember: { method: "DELETE", path: "/v1/networks/{network}/members/{member}", params: ["network", "member"], query: [], status: 200, content: "json", scope: "admin" },
   /** Remove a member */
   removeOrgMember: { method: "DELETE", path: "/v1/orgs/{org}/members/{member}", params: ["org", "member"], query: [], status: 200, content: "json", scope: "admin" },
   /** Remove an app from a zone */
@@ -2022,6 +2628,8 @@ export const OPERATIONS = {
   renameEnvironment: { method: "PATCH", path: "/v1/environments/{env}", params: ["env"], query: [], status: 200, content: "json", scope: "admin" },
   /** Rename an org */
   renameOrg: { method: "PATCH", path: "/v1/orgs/{org}", params: ["org"], query: [], status: 200, content: "json", scope: "admin" },
+  /** Mark a conflict looked into */
+  resolveBillingConflict: { method: "POST", path: "/v1/billing/conflicts/{conflict}:resolve", params: ["conflict"], query: [], status: 200, content: "json", scope: "admin" },
   /** Restore one of an environment's snapshots into it */
   restoreSnapshot: { method: "POST", path: "/v1/environments/{env}:restore", params: ["env"], query: [], status: 202, content: "json", scope: "snapshots:write" },
   /** Resume a paused environment, or bring back a deleted one */
@@ -2046,6 +2654,8 @@ export const OPERATIONS = {
   share: { method: "POST", path: "/v1/environments/{env}/shares", params: ["env"], query: [], status: 200, content: "json", scope: "admin" },
   /** Start connecting a forge with OAuth */
   startForgeOAuth: { method: "POST", path: "/v1/forges/{host}/oauth:start", params: ["host"], query: [], status: 200, content: "json", scope: "admin" },
+  /** What your snapshots take, against your quota */
+  storageUsage: { method: "GET", path: "/v1/storage", params: [], query: ["sort", "limit", "cursor"], status: 200, content: "json", scope: "envs:read" },
   /** Take over what a member who left made (org admins) */
   takeoverEnvironment: { method: "POST", path: "/v1/environments/{env}:takeover", params: ["env"], query: [], status: 200, content: "json", scope: "admin" },
   /** Published templates */
@@ -2054,14 +2664,20 @@ export const OPERATIONS = {
   testProvider: { method: "POST", path: "/v1/providers/{provider}:test", params: ["provider"], query: [], status: 200, content: "json", scope: "admin" },
   /** Test a provider before adding it */
   testProviderInput: { method: "POST", path: "/v1/providers:test", params: [], query: [], status: 200, content: "json", scope: "admin" },
+  /** Check a store can be reached and written, without saving it */
+  testStore: { method: "POST", path: "/v1/stores:test", params: [], query: [], status: 200, content: "json", scope: "admin" },
   /** Send a webhook.test event now, once, and answer what came of it */
   testWebhook: { method: "POST", path: "/v1/webhooks/{webhook}:test", params: ["webhook"], query: [], status: 200, content: "json", scope: "webhooks:manage" },
   /** Keep a zone past the environment going idle */
   touchZone: { method: "POST", path: "/v1/environments/{env}/zones/{zone}:touch", params: ["env", "zone"], query: [], status: 200, content: "json", scope: "zones:request" },
+  /** Stop publishing a port */
+  unpublishNetworkPort: { method: "DELETE", path: "/v1/environments/{env}/network-ports/{port}", params: ["env", "port"], query: ["network"], status: 200, content: "json", scope: "admin" },
   /** Stop sharing an environment with someone */
   unshare: { method: "DELETE", path: "/v1/environments/{env}/shares/{subject}", params: ["env", "subject"], query: [], status: 200, content: "json", scope: "admin" },
   /** Change a provider */
   updateProvider: { method: "PUT", path: "/v1/providers/{provider}", params: ["provider"], query: [], status: 200, content: "json", scope: "admin" },
+  /** Change a snapshot store */
+  updateStore: { method: "PATCH", path: "/v1/stores/{store}", params: ["store"], query: ["org"], status: 200, content: "json", scope: "admin" },
   /** Change a template */
   updateTemplate: { method: "PUT", path: "/v1/templates/{template}", params: ["template"], query: [], status: 200, content: "json", scope: "admin" },
   /** Change a webhook */
@@ -2083,10 +2699,13 @@ export type OperationId = keyof typeof OPERATIONS;
 /** Each operation's path parameters, query, body and response types. */
 export interface Operations {
   acceptInvite: { params: {}; query: {}; body: AcceptInviteRequest; bodyRequired: true; response: ConsoleSession };
+  addNetworkMember: { params: { network: string }; query: {}; body: AddNetworkMemberRequest; bodyRequired: true; response: Network };
   approveZoneRequest: { params: { request: string }; query: {}; body: ZoneDecision; bodyRequired: false; response: ZoneApproval };
   artifactory: { params: {}; query: {}; body: never; bodyRequired: false; response: ArtifactoryView };
   artifactoryRepositories: { params: {}; query: { type?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: ArtifactoryRepositoryList };
   authProviders: { params: {}; query: {}; body: never; bodyRequired: false; response: AuthProviderInfoList };
+  billingConflicts: { params: {}; query: { all?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: BillingConflictList };
+  bindSubscription: { params: { subscription: string }; query: {}; body: BindSubscriptionRequest; bodyRequired: true; response: BoundSubscription };
   changePassword: { params: {}; query: {}; body: ChangePasswordRequest; bodyRequired: true; response: Empty };
   checkGateway: { params: { gateway: string }; query: {}; body: never; bodyRequired: false; response: GatewayView };
   checkSpec: { params: {}; query: {}; body: SpecCheckRequest; bodyRequired: false; response: SpecCheckResponse };
@@ -2094,26 +2713,32 @@ export interface Operations {
   connectEnvironment: { params: { env: string }; query: {}; body: ConnectRequest; bodyRequired: false; response: ConnectResponse };
   consoleSession: { params: {}; query: {}; body: never; bodyRequired: false; response: ConsoleSession };
   copyPublishedTemplate: { params: { author: string; name: string }; query: {}; body: never; bodyRequired: false; response: TemplateView };
+  costReport: { params: {}; query: { owner?: string | number | boolean | string[]; org?: string | number | boolean | string[]; month?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: CostReport };
   createConsoleSession: { params: {}; query: {}; body: SessionRequest; bodyRequired: true; response: ConsoleSession };
   createEnvironment: { params: {}; query: {}; body: CreateEnvironmentRequest; bodyRequired: false; response: Environment };
   createGateway: { params: {}; query: {}; body: GatewayRequest; bodyRequired: true; response: GatewayCreated };
   createImage: { params: {}; query: {}; body: ImageInput; bodyRequired: true; response: ImageView };
   createInvite: { params: {}; query: {}; body: CreateInviteRequest; bodyRequired: true; response: Invite };
+  createNetwork: { params: {}; query: {}; body: CreateNetworkRequest; bodyRequired: true; response: Network };
   createOrg: { params: {}; query: {}; body: CreateOrgRequest; bodyRequired: true; response: Org };
   createPreviewLink: { params: { env: string; port: number }; query: {}; body: CreatePreviewLinkRequest; bodyRequired: false; response: PreviewLink };
   createProvider: { params: {}; query: {}; body: ProviderInput; bodyRequired: true; response: ProviderView };
+  createStore: { params: {}; query: {}; body: StoreInput; bodyRequired: true; response: StoreView };
   createTemplate: { params: {}; query: {}; body: TemplateInput; bodyRequired: true; response: TemplateView };
   createToken: { params: {}; query: {}; body: CreateApiTokenRequest; bodyRequired: true; response: CreateApiTokenResponse };
   createWebhook: { params: {}; query: {}; body: WebhookRequest; bodyRequired: true; response: WebhookCreated };
+  deleteBudget: { params: { budget: string; budget2: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteConsoleSession: { params: {}; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteCredential: { params: { credential: string }; query: {}; body: never; bodyRequired: false; response: NamedCredential };
   deleteEnvironment: { params: { env: string }; query: { keepDisk?: string | number | boolean | string[]; keepSnapshots?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: Environment };
   deleteGateway: { params: { gateway: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteImage: { params: { image: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteMyOverrides: { params: {}; query: {}; body: never; bodyRequired: false; response: Empty };
+  deleteNetwork: { params: { network: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteOrg: { params: { org: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteProvider: { params: { provider: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteSnapshot: { params: { snapshot: string }; query: {}; body: never; bodyRequired: false; response: Empty };
+  deleteStore: { params: { store: string }; query: { org?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: Empty };
   deleteTemplate: { params: { template: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteToken: { params: { token: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteWebhook: { params: { webhook: string }; query: {}; body: never; bodyRequired: false; response: Empty };
@@ -2122,12 +2747,17 @@ export interface Operations {
   disconnectArtifactory: { params: {}; query: {}; body: never; bodyRequired: false; response: Empty };
   disconnectForge: { params: { host: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   discover: { params: {}; query: {}; body: never; bodyRequired: false; response: WellKnown };
+  environmentCost: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: EnvironmentCostDetail };
   environmentCredentials: { params: {}; query: {}; body: never; bodyRequired: false; response: EnvironmentCredentials };
   environmentDeployZoneApp: { params: { zone: string }; query: {}; body: ZoneDeploy; bodyRequired: true; response: ZoneApp };
   environmentExtendZone: { params: { zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   environmentForgeTokens: { params: {}; query: {}; body: never; bodyRequired: false; response: EnvironmentForgeTokens };
+  environmentIdentityToken: { params: {}; query: {}; body: IdentityTokenRequest; bodyRequired: false; response: IdentityTokenResponse };
+  environmentJoinNetwork: { params: {}; query: {}; body: EnvironmentNetworkJoin; bodyRequired: true; response: Ok };
+  environmentNetwork: { params: {}; query: {}; body: never; bodyRequired: false; response: EnvironmentNetwork };
   environmentReleaseZone: { params: { zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   environmentRemoveZoneApp: { params: { zone: string; app: string }; query: {}; body: never; bodyRequired: false; response: RemovedApps };
+  environmentReportPaths: { params: {}; query: {}; body: EnvironmentPathReport; bodyRequired: true; response: Ok };
   environmentRequestZone: { params: {}; query: {}; body: ZoneRequest; bodyRequired: true; response: Zone };
   environmentResizeZone: { params: { zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   environmentSnapshot: { params: {}; query: {}; body: never; bodyRequired: false; response: void };
@@ -2144,6 +2774,7 @@ export interface Operations {
   forkEnvironment: { params: { env: string }; query: {}; body: ForkRequest; bodyRequired: true; response: ForkResponse };
   gatewaySelf: { params: {}; query: {}; body: never; bodyRequired: false; response: GatewaySelf };
   getEnvironment: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: Environment };
+  getNetwork: { params: { network: string }; query: {}; body: never; bodyRequired: false; response: Network };
   getOrg: { params: { org: string }; query: {}; body: never; bodyRequired: false; response: Org };
   getProvider: { params: { provider: string }; query: {}; body: never; bodyRequired: false; response: ProviderView };
   getPublishedTemplate: { params: { author: string; name: string }; query: {}; body: never; bodyRequired: false; response: TemplateView };
@@ -2151,21 +2782,28 @@ export interface Operations {
   getWebhook: { params: { webhook: string }; query: {}; body: never; bodyRequired: false; response: Webhook };
   health: { params: {}; query: {}; body: never; bodyRequired: false; response: Ok };
   hello: { params: {}; query: {}; body: HelloRequest; bodyRequired: true; response: HelloResponse };
-  jwks: { params: {}; query: {}; body: never; bodyRequired: false; response: JwksResponse };
+  identityDiscovery: { params: {}; query: {}; body: never; bodyRequired: false; response: OpenIdConfiguration };
+  identityJwks: { params: {}; query: {}; body: never; bodyRequired: false; response: Jwks };
+  jwks: { params: {}; query: {}; body: never; bodyRequired: false; response: Jwks };
+  listBudgets: { params: {}; query: {}; body: never; bodyRequired: false; response: BudgetStatusList };
   listCredentials: { params: {}; query: {}; body: never; bodyRequired: false; response: NamedCredentialList };
   listEnvironments: { params: {}; query: { limit?: string | number | boolean | string[]; cursor?: string | number | boolean | string[]; state?: string | number | boolean | string[]; template?: string | number | boolean | string[]; provider?: string | number | boolean | string[]; label?: string | number | boolean | string[]; q?: string | number | boolean | string[]; all?: string | number | boolean | string[]; scope?: string | number | boolean | string[]; deleted?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: EnvironmentPage };
   listForges: { params: {}; query: {}; body: never; bodyRequired: false; response: ForgeViewList };
   listGateways: { params: {}; query: {}; body: never; bodyRequired: false; response: GatewayViewList };
   listImages: { params: {}; query: {}; body: never; bodyRequired: false; response: ImageViewList };
+  listNetworkPorts: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: NetworkPortList };
   listNetworkProfiles: { params: {}; query: {}; body: never; bodyRequired: false; response: NetworkProfileList };
+  listNetworks: { params: {}; query: {}; body: never; bodyRequired: false; response: NetworkList };
   listOrgs: { params: {}; query: {}; body: never; bodyRequired: false; response: OrgList };
   listPorts: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: PortList };
+  listProviderKinds: { params: {}; query: {}; body: never; bodyRequired: false; response: ProviderKindList };
   listProviders: { params: {}; query: {}; body: never; bodyRequired: false; response: ProviderViewList };
   listResumable: { params: {}; query: {}; body: never; bodyRequired: false; response: ResumableList };
   listSecrets: { params: {}; query: {}; body: never; bodyRequired: false; response: SecretSourceList };
   listShares: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: ShareList };
   listSnapshots: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: SnapshotList };
   listStorageVolumes: { params: {}; query: {}; body: never; bodyRequired: false; response: StorageVolumeList };
+  listStores: { params: {}; query: {}; body: never; bodyRequired: false; response: StoreViewList };
   listTemplates: { params: {}; query: {}; body: never; bodyRequired: false; response: TemplateViewList };
   listTokens: { params: {}; query: {}; body: never; bodyRequired: false; response: ApiTokenList };
   listWebhookDeliveries: { params: { webhook: string }; query: {}; body: never; bodyRequired: false; response: WebhookDeliveryList };
@@ -2176,16 +2814,26 @@ export interface Operations {
   login: { params: {}; query: {}; body: LoginRequest; bodyRequired: true; response: LoginResponse };
   logout: { params: {}; query: {}; body: never; bodyRequired: false; response: Empty };
   me: { params: {}; query: {}; body: never; bodyRequired: false; response: Me };
+  moveEnvironment: { params: { env: string }; query: {}; body: MoveRequest; bodyRequired: true; response: MoveResult };
   myOverrides: { params: {}; query: {}; body: never; bodyRequired: false; response: Spec };
   myRetention: { params: {}; query: {}; body: never; bodyRequired: false; response: RetentionView };
   oidcCallback: { params: {}; query: {}; body: never; bodyRequired: false; response: void };
   oidcStart: { params: { provider: string }; query: { return?: string | number | boolean | string[]; remember?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: void };
   openapi: { params: {}; query: {}; body: never; bodyRequired: false; response: OpenapiResponse };
+  orgBilling: { params: { org: string }; query: {}; body: never; bodyRequired: false; response: BillingView };
+  orgBillingCheckout: { params: { org: string }; query: {}; body: CheckoutRequest; bodyRequired: false; response: BillingRedirect };
+  orgBillingPortal: { params: { org: string }; query: {}; body: never; bodyRequired: false; response: BillingRedirect };
+  orgInvoice: { params: { org: string; invoice: string }; query: {}; body: never; bodyRequired: false; response: BillingRedirect };
+  orgInvoices: { params: { org: string }; query: {}; body: never; bodyRequired: false; response: BillingInvoiceList };
   orgRetention: { params: { org: string }; query: {}; body: never; bodyRequired: false; response: RetentionView };
+  paddlePayPage: { params: {}; query: {}; body: never; bodyRequired: false; response: Record<string, unknown> };
+  paddleWebhook: { params: {}; query: {}; body: never; bodyRequired: false; response: PaymentAck };
   pauseEnvironment: { params: { env: string }; query: {}; body: PauseRequest; bodyRequired: false; response: Environment };
   previewSpec: { params: {}; query: {}; body: SpecPreviewRequest; bodyRequired: true; response: SpecPreviewResponse };
   probeProvider: { params: { provider: string }; query: {}; body: never; bodyRequired: false; response: ProbeAnswer };
+  publishNetworkPort: { params: { env: string }; query: {}; body: PublishNetworkPortRequest; bodyRequired: true; response: NetworkPortList };
   putArtifactoryToken: { params: {}; query: {}; body: ArtifactoryTokenRequest; bodyRequired: true; response: ArtifactoryView };
+  putBudget: { params: { budget: string; budget2: string }; query: {}; body: BudgetRequest; bodyRequired: true; response: BudgetStatus };
   putCredential: { params: { credential: string }; query: {}; body: Credential; bodyRequired: false; response: NamedCredential };
   putForgeToken: { params: { host: string }; query: {}; body: ForgeTokenRequest; bodyRequired: true; response: ForgeView };
   putOrgMember: { params: { org: string }; query: {}; body: OrgMemberRequest; bodyRequired: true; response: Org };
@@ -2193,10 +2841,12 @@ export interface Operations {
   recreateEnvironment: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: Environment };
   redeliverWebhook: { params: { webhook: string; delivery: string }; query: {}; body: never; bodyRequired: false; response: WebhookDelivery };
   releaseZone: { params: { env: string; zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
+  removeNetworkMember: { params: { network: string; member: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   removeOrgMember: { params: { org: string; member: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   removeZoneApp: { params: { env: string; zone: string; app: string }; query: {}; body: never; bodyRequired: false; response: RemovedApps };
   renameEnvironment: { params: { env: string }; query: {}; body: RenameEnvironmentRequest; bodyRequired: true; response: Environment };
   renameOrg: { params: { org: string }; query: {}; body: CreateOrgRequest; bodyRequired: true; response: Org };
+  resolveBillingConflict: { params: { conflict: string }; query: {}; body: never; bodyRequired: false; response: BillingConflict };
   restoreSnapshot: { params: { env: string }; query: {}; body: RestoreSnapshotRequest; bodyRequired: true; response: Environment };
   resumeEnvironment: { params: { env: string }; query: {}; body: Empty; bodyRequired: false; response: Environment };
   revokePreviewLinks: { params: { env: string; port: number }; query: {}; body: never; bodyRequired: false; response: Revoked };
@@ -2209,14 +2859,18 @@ export interface Operations {
   setOrgRetention: { params: { org: string }; query: {}; body: RetentionSettings; bodyRequired: false; response: RetentionView };
   share: { params: { env: string }; query: {}; body: ShareRequest; bodyRequired: true; response: ShareList };
   startForgeOAuth: { params: { host: string }; query: {}; body: never; bodyRequired: false; response: OAuthStartResponse };
+  storageUsage: { params: {}; query: { sort?: string | number | boolean | string[]; limit?: string | number | boolean | string[]; cursor?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: StorageUsage };
   takeoverEnvironment: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: Environment };
   templateCatalog: { params: {}; query: { q?: string | number | boolean | string[]; tag?: string | number | boolean | string[]; sort?: string | number | boolean | string[]; limit?: string | number | boolean | string[]; offset?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: TemplateCatalog };
   testProvider: { params: { provider: string }; query: {}; body: ProviderUpdate; bodyRequired: true; response: ProviderTestResult };
   testProviderInput: { params: {}; query: {}; body: ProviderInput; bodyRequired: true; response: ProviderTestResult };
+  testStore: { params: {}; query: {}; body: StoreInput; bodyRequired: true; response: StoreTestResult };
   testWebhook: { params: { webhook: string }; query: {}; body: never; bodyRequired: false; response: WebhookDelivery };
   touchZone: { params: { env: string; zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
+  unpublishNetworkPort: { params: { env: string; port: number }; query: { network?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: NetworkPortList };
   unshare: { params: { env: string; subject: string }; query: {}; body: never; bodyRequired: false; response: ShareList };
   updateProvider: { params: { provider: string }; query: {}; body: ProviderUpdate; bodyRequired: true; response: ProviderView };
+  updateStore: { params: { store: string }; query: { org?: string | number | boolean | string[] }; body: StoreUpdate; bodyRequired: false; response: StoreView };
   updateTemplate: { params: { template: string }; query: {}; body: TemplateInput; bodyRequired: true; response: TemplateView };
   updateWebhook: { params: { webhook: string }; query: {}; body: WebhookUpdate; bodyRequired: false; response: Webhook };
   uploadEnvironmentSnapshot: { params: {}; query: { reason?: string | number | boolean | string[] }; body: never; bodyRequired: true; response: Snapshot };

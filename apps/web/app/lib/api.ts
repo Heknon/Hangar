@@ -1,10 +1,20 @@
 import { z } from "zod";
 import {
+  ProviderKindView,
+  StorageUsage,
+  StoreTestResult,
+  StoreView,
+  type StorageSort,
+  type StoreInput,
+  type StoreUpdate,
   ApiToken,
   AuthProviderInfo,
   ConsoleSession,
   GatewayView,
   Invite,
+  MoveResult,
+  Network,
+  NetworkList,
   Org,
   RetentionView,
   ShareList,
@@ -14,6 +24,10 @@ import {
   type TokenLimits,
   type TokenScope,
   ArtifactoryRepository,
+  BillingInvoice,
+  BillingRedirect,
+  BillingView,
+  type BillingInterval,
   ArtifactoryView,
   ConnectResponse,
   CreateApiTokenResponse,
@@ -48,6 +62,11 @@ import {
   type ProviderUpdate,
   type TemplateInput,
   SpecCheckResponse,
+  BudgetStatus,
+  CostReport,
+  EnvironmentCostDetail,
+  type BudgetKind,
+  type BudgetRequest,
   type SpecCheckRequest,
   type PauseLevel,
   type PortVisibility,
@@ -59,6 +78,8 @@ import {
   type WebhookUpdate,
 } from "@hangar/protocol";
 import { csrfToken } from "./session.ts";
+
+const PortItems = z.object({ items: z.array(z.number().int()) });
 
 /** Codes the broker sends, plus two the client produces when there is no usable response. */
 export type ApiErrorCode = ErrorCode | "network" | "bad_response";
@@ -214,6 +235,11 @@ export function createClient(options: ClientOptions = {}) {
   const list = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item) });
   const page = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), nextCursor: z.string().optional() });
   const seg = encodeURIComponent;
+  /** One page of GET /v1/storage. */
+  const storagePage = (sort?: StorageSort, cursor?: string) => {
+    const query = new URLSearchParams({ ...(sort ? { sort } : {}), ...(cursor ? { cursor } : {}) }).toString();
+    return call("GET", `/v1/storage${query ? `?${query}` : ""}`, { schema: StorageUsage });
+  };
 
   return {
     call,
@@ -311,9 +337,48 @@ export function createClient(options: ClientOptions = {}) {
           body: { name, ...(options.snapshot ? { snapshot: options.snapshot } : {}), ...(options.dryRun ? { dryRun: true } : {}), ...(options.personal ? { personal: true } : {}) },
           schema: ForkResponse,
         }),
+      /** To another provider, keeping its envId, name, shares and networks. `dryRun` says what it carries. */
+      move: (envId: string, provider: string, options: { region?: string | undefined; dryRun?: boolean } = {}) =>
+        call("POST", `/v1/environments/${seg(envId)}:move`, {
+          body: { provider, ...(options.region ? { overrides: { region: options.region } } : {}), ...(options.dryRun ? { dryRun: true } : {}) },
+          schema: MoveResult,
+        }),
+      /** The ports its network peers may reach. */
+      networkPorts: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/network-ports`, { schema: PortItems }).then((r) => r.items),
+      /** A port is exposed to one network: the members of the environment's other networks cannot reach it. */
+      exposeToNetworks: (envId: string, port: number, network?: string) =>
+        call("POST", `/v1/environments/${seg(envId)}/network-ports`, { body: { port, ...(network !== undefined ? { network } : {}) }, schema: PortItems }).then((r) => r.items),
+      unexposeFromNetworks: (envId: string, port: number, network?: string) =>
+        call("DELETE", `/v1/environments/${seg(envId)}/network-ports/${port}${network !== undefined ? `?network=${encodeURIComponent(network)}` : ""}`, { schema: PortItems }).then((r) => r.items),
+    },
+    networks: {
+      list: () => call("GET", "/v1/networks", { schema: NetworkList }).then((r) => r.items),
+      get: (ref: string) => call("GET", `/v1/networks/${seg(ref)}`, { schema: Network }),
+      create: (name: string, org?: string) => call("POST", "/v1/networks", { body: { name, ...(org ? { org } : {}) }, schema: Network }),
+      remove: (ref: string) => call("DELETE", `/v1/networks/${seg(ref)}`),
+      addMember: (ref: string, env: string) => call("POST", `/v1/networks/${seg(ref)}/members`, { body: { env }, schema: Network }),
+      removeMember: (ref: string, env: string) => call("DELETE", `/v1/networks/${seg(ref)}/members/${seg(env)}`),
     },
     snapshots: {
       remove: (id: string) => call("DELETE", `/v1/snapshots/${seg(id)}`),
+      /** Forgets one without reaching its store (one kept because its store could not be reached): its archive may remain there. */
+      forget: (id: string) => call("DELETE", `/v1/snapshots/${seg(id)}?forget=true`, { schema: z.object({ message: z.string().optional() }) }),
+    },
+    costs: {
+      /** A month of the caller's own cost, or an org's (`org`, its admins); the current month by default. */
+      report: (query: { month?: string | undefined; org?: string | undefined } = {}) => {
+        const params = new URLSearchParams();
+        if (query.month) params.set("month", query.month);
+        if (query.org) params.set("org", query.org);
+        return call("GET", `/v1/costs${params.size ? `?${params}` : ""}`, { schema: CostReport });
+      },
+      /** An environment's ledger: each state it was in, its rate and what it came to. */
+      environment: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/cost`, { schema: EnvironmentCostDetail }),
+    },
+    budgets: {
+      list: () => call("GET", "/v1/budgets", { schema: list(BudgetStatus) }).then((r) => r.items),
+      put: (kind: BudgetKind, subject: string, budget: BudgetRequest) => call("PUT", `/v1/budgets/${kind}/${seg(subject)}`, { body: budget, schema: BudgetStatus }),
+      remove: (kind: BudgetKind, subject: string) => call("DELETE", `/v1/budgets/${kind}/${seg(subject)}`),
     },
     shares: {
       list: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/shares`, { schema: ShareList }),
@@ -341,6 +406,14 @@ export function createClient(options: ClientOptions = {}) {
       rotate: (id: string) => call("POST", `/v1/webhooks/${seg(id)}:rotate`, { body: {}, schema: WebhookCreated }),
       deliveries: (id: string) => call("GET", `/v1/webhooks/${seg(id)}/deliveries`, { schema: list(WebhookDelivery) }).then((r) => r.items),
       redeliver: (id: string, delivery: string) => call("POST", `/v1/webhooks/${seg(id)}/deliveries/${seg(delivery)}:redeliver`, { body: {}, schema: WebhookDelivery }),
+    },
+    /** An org's plan, seats and invoices (cloud mode, its owners and admins); checkout and portal are Paddle's pages. */
+    billing: {
+      get: (slug: string) => call("GET", `/v1/orgs/${seg(slug)}/billing`, { schema: BillingView }),
+      checkout: (slug: string, interval: BillingInterval) => call("POST", `/v1/orgs/${seg(slug)}/billing:checkout`, { body: { interval }, schema: BillingRedirect }),
+      portal: (slug: string) => call("POST", `/v1/orgs/${seg(slug)}/billing:portal`, { schema: BillingRedirect }),
+      invoices: (slug: string) => call("GET", `/v1/orgs/${seg(slug)}/billing/invoices`, { schema: list(BillingInvoice) }).then((r) => r.items),
+      invoice: (slug: string, id: string) => call("GET", `/v1/orgs/${seg(slug)}/billing/invoices/${seg(id)}`, { schema: BillingRedirect }),
     },
     retention: {
       get: () => call("GET", "/v1/me/retention", { schema: RetentionView }),
@@ -400,16 +473,43 @@ export function createClient(options: ClientOptions = {}) {
       remove: (id: string) => call("DELETE", `/v1/images/${seg(id)}`),
     },
     providers: {
+      /** The kinds a user may add here, each with its form and setup steps (rendered from data: no kind is built in). */
+      kinds: () => call("GET", "/v1/provider-kinds", { schema: list(ProviderKindView) }).then((r) => r.items),
       list: () => call("GET", "/v1/providers", { schema: list(ProviderView) }).then((r) => r.items),
       create: (input: ProviderInput) => call("POST", "/v1/providers", { body: input, schema: ProviderView }),
       update: (name: string, input: ProviderUpdate) => call("PUT", `/v1/providers/${seg(name)}`, { body: input, schema: ProviderView }),
       remove: (name: string) => call("DELETE", `/v1/providers/${seg(name)}`),
-      testSaved: (name: string) => call("POST", `/v1/providers/${seg(name)}:test`, { schema: ProviderTestResult }),
+      /** Tests the saved provider, or with `edits`, its unsaved edits (with the stored credentials when they have none). */
+      testSaved: (name: string, edits?: ProviderUpdate) => call("POST", `/v1/providers/${seg(name)}:test`, { ...(edits ? { body: edits } : {}), schema: ProviderTestResult }),
       /** Probe again: what works for disk snapshots and fork, checked for real. */
       check: (name: string) => call("POST", `/v1/providers/${seg(name)}:check`, { schema: z.object({ probe: ProbeResult.nullable() }) }).then((r) => r.probe ?? undefined),
       /** Test an unsaved form. Needs `auth`: stored credentials are write-only, so edits without a new one use testSaved. */
       testDraft: (input: ProviderInput) =>
         call("POST", "/v1/providers:test", { body: input, schema: ProviderTestResult }),
+    },
+    /** What snapshots take, per environment you own or administer, with the hosted quotas (next.md section 6). */
+    storage: {
+      usage: (sort?: StorageSort, cursor?: string) => storagePage(sort, cursor),
+      /** Every page: the totals and quotas are on each one; the items are each page's. */
+      async all(sort?: StorageSort) {
+        const first = await storagePage(sort);
+        const items = [...first.items];
+        for (let cursor = first.nextCursor; cursor; ) {
+          const page = await storagePage(sort, cursor);
+          items.push(...page.items);
+          cursor = page.nextCursor;
+        }
+        return { ...first, items, nextCursor: undefined };
+      },
+    },
+    /** Buckets of your own (and your orgs', for their admins) for snapshots. Keys are write-only. */
+    stores: {
+      list: () => call("GET", "/v1/stores", { schema: list(StoreView) }).then((r) => r.items),
+      test: (input: StoreInput) => call("POST", "/v1/stores:test", { body: input, schema: StoreTestResult }),
+      create: (input: StoreInput) => call("POST", "/v1/stores", { body: input, schema: StoreView }),
+      remove: (name: string, org?: string) => call("DELETE", `/v1/stores/${seg(name)}${org ? `?org=${encodeURIComponent(org)}` : ""}`),
+      /** New keys or settings: tested before anything is saved; what is left out stays. */
+      update: (name: string, update: StoreUpdate, org?: string) => call("PATCH", `/v1/stores/${seg(name)}${org ? `?org=${encodeURIComponent(org)}` : ""}`, { body: update, schema: StoreView }),
     },
     specs: {
       check: (request: SpecCheckRequest, signal?: AbortSignal) => call("POST", "/v1/specs:check", { body: request, schema: SpecCheckResponse, ...(signal ? { signal } : {}) }),

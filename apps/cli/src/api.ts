@@ -100,10 +100,18 @@ export function environments(client: BrokerClient) {
       client.json(One, "DELETE", envPath(ref), { query: { keepDisk: options.keepDisk ? "1" : undefined, keepSnapshots: options.keepSnapshots ? "1" : undefined } }) as Promise<ApiEnvironment>,
     saveSnapshot: (ref: string, name: string, kind: SnapshotKind) => client.json(Snapshot, "POST", envPath(ref, "/snapshots"), { body: { name, kind } }),
     restore: (ref: string, snapshot: string) => client.json(One, "POST", envPath(ref, ":restore"), { body: { snapshot } }) as Promise<ApiEnvironment>,
-    deleteSnapshot: (id: string) => client.json(z.unknown(), "DELETE", `/v1/snapshots/${encodeURIComponent(id)}`),
-    fork: (ref: string, name: string, options: { snapshot?: string | undefined; dryRun?: boolean; personal?: boolean | undefined } = {}) =>
+    deleteSnapshot: (id: string, options: { forget?: boolean } = {}) =>
+      client.json(z.object({ message: z.string().optional() }).loose(), "DELETE", `/v1/snapshots/${encodeURIComponent(id)}`, { query: { forget: options.forget ? "true" : undefined } }),
+    fork: (ref: string, name: string, options: { snapshot?: string | undefined; dryRun?: boolean; personal?: boolean | undefined; provider?: string | undefined; region?: string | undefined } = {}) =>
       client.json(ForkResponse.extend({ environment: ApiEnvironment.optional() }), "POST", envPath(ref, ":fork"), {
-        body: { name, ...(options.snapshot ? { snapshot: options.snapshot } : {}), ...(options.dryRun ? { dryRun: true } : {}), ...(options.personal ? { personal: true } : {}) },
+        body: {
+          name,
+          ...(options.snapshot ? { snapshot: options.snapshot } : {}),
+          ...(options.dryRun ? { dryRun: true } : {}),
+          ...(options.personal ? { personal: true } : {}),
+          ...(options.provider ? { provider: options.provider } : {}),
+          ...(options.region ? { overrides: { region: options.region } } : {}),
+        },
       }),
     connect: (ref: string) => client.json(ConnectResponse, "POST", envPath(ref, ":connect")),
     /** Feed status changes to `done` until it returns true (it may throw to abort). */

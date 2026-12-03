@@ -30,7 +30,7 @@ const STATIC: Record<string, string> = {
   grace: "grace-token-0123456789a",
 };
 
-type Action = "read" | "preview" | "connect" | "control" | "ports" | "links" | "pause" | "delete" | "snapshots" | "zones" | "share" | "rename" | "restore";
+type Action = "read" | "preview" | "connect" | "control" | "ports" | "links" | "pause" | "delete" | "snapshots" | "zones" | "network" | "move" | "share" | "rename" | "restore";
 const RANK: Record<AccessRole, number> = { viewer: 1, user: 2, admin: 3, owner: 4 };
 const NEEDS: Record<Action, AccessRole> = {
   read: "viewer",
@@ -44,6 +44,8 @@ const NEEDS: Record<Action, AccessRole> = {
   delete: "admin",
   snapshots: "admin",
   zones: "admin",
+  network: "admin",
+  move: "admin",
   share: "admin",
   rename: "owner",
   restore: "owner",
@@ -100,11 +102,24 @@ const RESTORE_FROM: Row = {
 };
 
 /** Each environment route: what it does to it, and the token scope it needs. */
+/** Ports are published to a network (review S4): alice puts the environment in one of her own, once. */
+async function inANetwork(envId: string): Promise<void> {
+  // An org's environment goes in a network of that org's, as frank (its owner) makes it.
+  const { body } = await as("alice")<{ org?: string }>("GET", `/v1/environments/${envId}`);
+  const who = body.org ? "frank" : "alice";
+  const name = `p-${envId.slice(-8)}`;
+  await as(who)("POST", "/v1/networks", { name, ...(body.org ? { org: body.org } : {}) });
+  const added = await as(who)("POST", `/v1/networks/${body.org ? `${body.org}%2F` : ""}${name}/members`, { env: envId });
+  expect([200, 409]).toContain(added.status);
+}
+
 const ROUTES: Row[] = [
   { name: "get", route: "GET /v1/environments/{id}", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}`] },
   { name: "follow events", route: "GET /v1/environments/{id}/events", action: "read", scope: "envs:read", via: "events", call: (ref) => ["GET", `/v1/environments/${ref}/events`] },
   { name: "list snapshots", route: "GET /v1/environments/{id}/snapshots", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/snapshots`] },
   { name: "list shares", route: "GET /v1/environments/{id}/shares", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/shares`] },
+  // Its cost is seen with it: status, logs and cost are a viewer's (next.md section 17).
+  { name: "read its cost", route: "GET /v1/environments/{id}/cost", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/cost`] },
   { name: "connect", route: "POST /v1/environments/{id}:connect", action: "connect", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:connect`, {}] },
   { name: "run", route: "POST /v1/environments/{id}:run", action: "control", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:run`, { argv: ["true"] }] },
   { name: "run over a WebSocket", route: "GET /v1/environments/{id}:run", action: "control", scope: "envs:run", via: "upgrade", call: (ref) => ["GET", `/v1/environments/${ref}:run`] },
@@ -190,6 +205,29 @@ const ROUTES: Row[] = [
     prepare: snapshotOf,
     call: (ref, made) => ["POST", `/v1/environments/${ref}:restore`, { snapshot: made.snapshot }],
   },
+  // Networks (phase 4b): seeing what it publishes is a viewer's; publishing to its networks and moving it an admin's.
+  { name: "list network ports", route: "GET /v1/environments/{id}/network-ports", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/network-ports`] },
+  {
+    name: "publish a port to its network",
+    route: "POST /v1/environments/{id}/network-ports",
+    action: "network",
+    scope: "admin",
+    prepare: async (envId) => (await inANetwork(envId), {}),
+    call: (ref) => ["POST", `/v1/environments/${ref}/network-ports`, { port: 5432 }],
+  },
+  {
+    name: "unpublish a port",
+    route: "DELETE /v1/environments/{id}/network-ports/{port}",
+    action: "network",
+    scope: "admin",
+    prepare: async (envId) => {
+      await inANetwork(envId);
+      expect((await as("alice")("POST", `/v1/environments/${envId}/network-ports`, { port: 6379 })).status).toBe(200);
+      return {};
+    },
+    call: (ref) => ["DELETE", `/v1/environments/${ref}/network-ports/6379`],
+  },
+  { name: "move (dry run)", route: "POST /v1/environments/{id}:move", action: "move", scope: "admin", call: (ref) => ["POST", `/v1/environments/${ref}:move`, { provider: "local", dryRun: true }] },
   {
     name: "fork",
     route: "POST /v1/environments/{id}:fork",
@@ -203,9 +241,10 @@ const ROUTES: Row[] = [
  * Every other route: who may call it. `public`: anyone (a sign-in flow, discovery, health); `signed-in`: anyone
  * signed in, each route then deciding by what it touches (orgs, gateways, tokens: the tests below and its own);
  * `gateway`: the deployment's gateway secret or a registered gateway's token; `cron`: the scheduler's secret;
- * `environment`: an environment's own credential.
+ * `environment`: an environment's own credential; `payment-provider`: no credential but the payment provider's
+ * signature on the body (cloud mode with payments on; billing.test.ts has its cells).
  */
-type Who = "public" | "signed-in" | "gateway" | "cron" | "environment";
+type Who = "public" | "signed-in" | "gateway" | "cron" | "environment" | "payment-provider";
 const ELSEWHERE: Record<string, Who> = {
   "GET /.well-known/hangar": "public",
   "GET /.well-known/jwks.json": "public",
@@ -243,6 +282,13 @@ const ELSEWHERE: Record<string, Who> = {
   "POST /v1/environment/zones/{id}/apps": "environment",
   "DELETE /v1/environment/zones/{id}/apps/{id}": "environment",
   "GET /v1/environment/zones/{id}/apps/{id}/logs": "environment",
+  "GET /v1/environment/network": "environment",
+  "PUT /v1/environment/network": "environment",
+  "POST /v1/environment/network/paths": "environment",
+  "POST /v1/environment/identity-token": "environment",
+  // The workload identity issuer's discovery and keys: what clouds fetch, unauthenticated.
+  "GET /.well-known/openid-configuration": "public",
+  "GET /.well-known/identity-jwks.json": "public",
   "POST /v1/auth/logout": "signed-in",
   "GET /v1/auth/session": "signed-in",
   "DELETE /v1/auth/session": "signed-in",
@@ -271,8 +317,34 @@ const ELSEWHERE: Record<string, Who> = {
   "DELETE /v1/orgs/{id}": "signed-in",
   "GET /v1/orgs/{id}/retention": "signed-in",
   "PUT /v1/orgs/{id}/retention": "signed-in",
+  // Cost: each decides by whose it is (one's own, an org's admins, operator admins), costs.test.ts and below.
+  "GET /v1/costs": "signed-in",
+  "GET /v1/budgets": "signed-in",
+  "PUT /v1/budgets/{id}/{id}": "signed-in",
+  "DELETE /v1/budgets/{id}/{id}": "signed-in",
   "POST /v1/orgs/{id}/members": "signed-in",
   "DELETE /v1/orgs/{id}/members/{id}": "signed-in",
+  // A network is its owner's (or its org's): each route decides by the network, and adding an environment by the
+  // admin role on it (networks.test.ts).
+  "GET /v1/networks": "signed-in",
+  "POST /v1/networks": "signed-in",
+  "GET /v1/networks/{id}": "signed-in",
+  "DELETE /v1/networks/{id}": "signed-in",
+  "POST /v1/networks/{id}/members": "signed-in",
+  "DELETE /v1/networks/{id}/members/{id}": "signed-in",
+  // Cloud mode only (not found here): the org's owners and admins, cells in billing.test.ts.
+  "GET /v1/orgs/{id}/billing": "signed-in",
+  "POST /v1/orgs/{id}/billing:checkout": "signed-in",
+  "POST /v1/orgs/{id}/billing:portal": "signed-in",
+  "GET /v1/orgs/{id}/billing/invoices": "signed-in",
+  "GET /v1/orgs/{id}/billing/invoices/{id}": "signed-in",
+  "POST /v1/billing/paddle": "payment-provider",
+  // Paddle's default payment link: a static page, public (the payer's browser), not found without Paddle.
+  "GET /v1/billing/paddle/pay": "public",
+  // Cloud mode with payments only: operator admins, cells in binding.test.ts.
+  "GET /v1/billing/conflicts": "signed-in",
+  "POST /v1/billing/conflicts/{id}:resolve": "signed-in",
+  "POST /v1/billing/subscriptions/{id}:bind": "signed-in",
   "GET /v1/forges": "signed-in",
   "POST /v1/forges/{id}/oauth:start": "signed-in",
   "PUT /v1/forges/{id}/token": "signed-in",
@@ -300,6 +372,13 @@ const ELSEWHERE: Record<string, Who> = {
   "GET /v1/images": "signed-in",
   "POST /v1/images": "signed-in",
   "DELETE /v1/images/{id}": "signed-in",
+  "GET /v1/provider-kinds": "signed-in",
+  "GET /v1/stores": "signed-in",
+  "POST /v1/stores": "signed-in",
+  "POST /v1/stores:test": "signed-in",
+  "DELETE /v1/stores/{id}": "signed-in",
+  "PATCH /v1/stores/{id}": "signed-in",
+  "GET /v1/storage": "signed-in",
   "GET /v1/providers": "signed-in",
   "POST /v1/providers": "signed-in",
   "POST /v1/providers:test": "signed-in",
@@ -473,6 +552,8 @@ describe("the authorization matrix", () => {
       else if (who === "signed-in") expect([nobody.status, nobody.body.error?.code], route).toEqual([401, "unauthorized"]);
       // A user's own token is not what these take; the scheduler's tick is not there at all without its secret.
       else if (who === "cron") expect([401, 404], route).toContain(asAlice.status);
+      // Self-hosted: no payment provider, so no webhook route; a user's token is no signature either way.
+      else if (who === "payment-provider") for (const response of [nobody, asAlice]) expect([response.status, response.body.error?.code], route).toEqual([404, "not_found"]);
       else for (const response of [nobody, asAlice]) expect([response.status, response.body.error?.code], `${route} (${who})`).toEqual([401, "unauthorized"]);
     }
   }, 30_000);
@@ -551,7 +632,7 @@ describe("the authorization matrix", () => {
           else expect([response.status, response.body.error?.message], cell).toEqual([403, expect.stringContaining(`do not include ${missing}`)]);
         }
       }
-      // A narrow token mints no tokens, and runs no orgs, gateways or retention.
+      // A narrow token mints no tokens, and runs no orgs, gateways, retention or budgets.
       if (scope !== "admin") {
         const narrow = api(broker.url, made.body.token);
         for (const [method, path, body] of [
@@ -562,6 +643,8 @@ describe("the authorization matrix", () => {
           ["POST", "/v1/webhooks", { url: "https://hooks.example.test", events: ["env.ready"] }],
           ["GET", "/v1/webhooks", undefined],
           ["PUT", "/v1/me/retention", { deletedDays: 5 }],
+          ["PUT", "/v1/budgets/user/alice", { amount: 5 }],
+          ["DELETE", "/v1/budgets/user/alice", undefined],
           ["DELETE", "/v1/me/tokens/whatever", undefined],
         ] as const) {
           const response = await narrow(method, path, body);
@@ -571,7 +654,7 @@ describe("the authorization matrix", () => {
     }, 120_000);
   }
 
-  it("orgs, their retention and gateways: members read, admins run, outsiders learn nothing", async () => {
+  it("orgs, their retention, cost and budgets, and gateways: members read, admins run, outsiders learn nothing", async () => {
     const cases: [string, string, string, unknown, number][] = [
       ["bob", "GET", "/v1/orgs/acme", undefined, 404],
       ["erin", "GET", "/v1/orgs/acme", undefined, 200],
@@ -586,6 +669,18 @@ describe("the authorization matrix", () => {
       ["erin", "POST", "/v1/gateways", { url: "https://gw.example.test", org: "acme" }, 403],
       ["bob", "POST", "/v1/gateways", { url: "https://gw.example.test", org: "acme" }, 404],
       ["root", "GET", "/v1/orgs/acme", undefined, 200],
+      // An org's cost is its owners' and admins' (next.md section 17), not every member's.
+      ["frank", "GET", "/v1/costs?org=acme", undefined, 200],
+      ["erin", "GET", "/v1/costs?org=acme", undefined, 403],
+      ["bob", "GET", "/v1/costs?org=acme", undefined, 404],
+      ["root", "GET", "/v1/costs?org=acme", undefined, 200],
+      ["bob", "GET", "/v1/costs?owner=alice", undefined, 404],
+      ["erin", "PUT", "/v1/budgets/org/acme", { amount: 5 }, 403],
+      ["bob", "PUT", "/v1/budgets/org/acme", { amount: 5 }, 404],
+      ["erin", "PUT", "/v1/budgets/user/alice", { amount: 5 }, 403],
+      ["erin", "PUT", "/v1/budgets/template/default", { amount: 5 }, 403],
+      ["frank", "PUT", "/v1/budgets/org/acme", { amount: 5000 }, 200],
+      ["frank", "DELETE", "/v1/budgets/org/acme", undefined, 200],
     ];
     for (const [who, method, path, body, status] of cases) expect((await as(who)(method, path, body)).status, `${who} ${method} ${path}`).toBe(status);
     // A gateway is its owner's (or its org admins') to check and remove.
@@ -615,6 +710,9 @@ describe("the authorization matrix", () => {
       ["GET", "/v1/orgs/acme"],
       ["GET", "/v1/gateways"],
       ["GET", "/v1/me/retention"],
+      ["GET", "/v1/costs"],
+      ["GET", "/v1/budgets"],
+      ["GET", "/v1/environments/env-00000000/cost"],
       ["GET", "/v1/me/tokens"],
       ["POST", "/v1/auth/invites"],
       ["GET", "/v1/providers"],

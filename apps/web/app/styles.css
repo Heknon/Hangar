@@ -3575,3 +3575,347 @@ a.cell-main:hover {
   grid-column: 2;
   grid-row: 1 / span 2;
 }
+
+/* Environment networks (next.md section 19) */
+.net-add-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+  max-width: 520px;
+}
+.net-members {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.net-members li {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.2fr) minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  gap: 6px 16px;
+  align-items: center;
+  padding: 10px 12px;
+}
+.net-members li + li {
+  border-top: 1px solid var(--border);
+}
+.net-member-who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.net-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.net-member-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.net-member-ports {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+@media (max-width: 768px) {
+  .net-members li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .net-member-who {
+    grid-column: 1;
+  }
+  .net-member-out {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .net-member-facts,
+  .net-member-ports {
+    grid-column: 1 / -1;
+  }
+}
+.net-ports {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.net-port {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 1px 4px 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  color: var(--text);
+}
+.chip-x {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+}
+.chip-x:hover {
+  color: var(--text);
+}
+.net-port-form {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.net-port-form .input {
+  width: 76px;
+  height: 28px;
+  padding: 0 8px;
+}
+.net-pairs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.net-pairs li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 8px 12px;
+}
+.net-pairs li + li {
+  border-top: 1px solid var(--border);
+}
+.net-pair-ends {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.net-pair-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: end;
+}
+.net-pair-why {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .net-pairs li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .net-pair-path {
+    justify-self: start;
+  }
+}
+
+/* Billing (cloud mode): the plan's facts, the period and its total, and the actions. */
+.billing-actions .segmented {
+  align-self: flex-start;
+}
+.billing-total {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.billing-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.billing-actions p.muted {
+  margin: 0;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Costs */
+
+.cost-amount {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.cost-table td.num,
+.cost-table th.num,
+.ledger-table td.num,
+.ledger-table th.num {
+  text-align: right;
+}
+.section-head .segmented {
+  flex: none;
+}
+.budget {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 560px;
+}
+.budget-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.meter {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+.meter > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--ok);
+}
+.meter-warn > span {
+  background: var(--warn);
+}
+.meter-bad > span {
+  background: var(--bad);
+}
+.meter > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--muted);
+}
+.budget-none {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 68ch;
+}
+.budget-form {
+  max-width: 560px;
+}
+@media (max-width: 640px) {
+  .cell-sub .show-sm {
+    display: inline;
+/* ------------------------------------------------------------------------------------------ */
+/* Phase 6a: the Storage page (snapshot storage per environment, the hosted quota, buckets) */
+
+.th-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.th-sort svg {
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.th-sort:hover svg,
+.th-sort:focus-visible svg {
+  opacity: 0.5;
+}
+.th-sort-active {
+  color: var(--text);
+}
+.th-sort-active svg {
+  opacity: 1;
+}
+th[aria-sort="ascending"] .th-sort svg {
+  transform: rotate(180deg);
+}
+.num .th-sort {
+  flex-direction: row-reverse;
+}
+.storage-table tfoot th,
+.storage-table tfoot td {
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 0;
+  font-weight: 600;
+}
+.storage-table tfoot th {
+  text-align: left;
+}
+.row-muted .cell-main {
+  color: var(--muted);
+}
+.storage-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.size-bar {
+  display: block;
+  width: 72px;
+  height: 3px;
+  margin: 5px 0 0 auto;
+  border-radius: 2px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.size-bar span {
+  display: block;
+  height: 100%;
+  background: var(--text-2);
+  opacity: 0.55;
+}
+.quota {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+}
+.quota-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.quota-track {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-3);
+}
+.quota-track span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+  background: var(--ok);
+}
+.quota-warn .quota-track span {
+  background: var(--warn);
+}
+.quota-bad .quota-track span {
+  background: var(--bad);
+}
+.quota-track i {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--border-strong);
+}
+/* A kind's choices (the wizard renders any number) wrap on a phone rather than scroll out of sight. */
+@media (max-width: 480px) {
+  .segmented {
+    flex-wrap: wrap;
+  }
+}

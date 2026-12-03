@@ -147,6 +147,19 @@ export function SnapshotsSection({
       snapshots.reload();
     } catch (error) {
       toast.error(error);
+      // Its store could not be reached: it is kept, now marked.
+      snapshots.reload();
+    }
+  };
+  const forget = async (s: Snapshot) => {
+    const title = s.name ? `Forget ${s.name}?` : "Forget this snapshot?";
+    if (!(await confirm(title, <p>Hangar stops listing it without reaching its store ({s.unreachable ?? "it could not be reached"}), so its archive may remain in that bucket: delete it there yourself if you need to. To delete it properly instead, fix the bucket's keys on the Storage page first.</p>, "Forget"))) return;
+    try {
+      const done = await api.snapshots.forget(s.id);
+      toast.ok(done.message ?? "Forgotten");
+      snapshots.reload();
+    } catch (error) {
+      toast.error(error);
     }
   };
   const restore = async (s: Snapshot) => {
@@ -213,7 +226,17 @@ export function SnapshotsSection({
               {/* A named one is always by hand: what it holds says more. An automatic one: when it was taken. */}
               <span className="muted small">{s.kind === "disk" ? "whole disk" : s.name ? "workspace" : (REASON[s.reason] ?? s.reason)}</span>
               <span className="muted small num">{s.kind === "disk" && s.size === 0 ? "" : bytes(s.size)}</span>
-              <span>{s.pending ? <Badge tone="progress">saving</Badge> : s.failed ? <Badge tone="bad" title={`The provider could not finish it: ${s.failed}. Delete it.`}>failed</Badge> : s === newest ? <Badge tone="accent">newest</Badge> : null}</span>
+              <span>
+                {s.pending ? (
+                  <Badge tone="progress">saving</Badge>
+                ) : s.failed ? (
+                  <Badge tone="bad" title={`The provider could not finish it: ${s.failed}. Delete it.`}>failed</Badge>
+                ) : s.unreachable ? (
+                  <Badge tone="warn" title={`Kept: its store could not be reached to delete it (${s.unreachable}). Fix the bucket's keys and delete it again, or forget it.`}>unreachable</Badge>
+                ) : s === newest ? (
+                  <Badge tone="accent">newest</Badge>
+                ) : null}
+              </span>
               <OverflowMenu
                 label={`Actions for snapshot ${s.name ?? relativeTime(s.createdAt, now)}`}
                 trigger={restoring === s.id ? { label: "Restoring", busy: true } : undefined}
@@ -221,6 +244,7 @@ export function SnapshotsSection({
                   { label: "Restore", onSelect: () => void restore(s), disabled: restoring !== undefined || !!s.failed },
                   ...(onFork && !s.failed ? [{ label: "Fork from it", onSelect: () => onFork(s.name ?? s.id) }] : []),
                   { label: "Delete", onSelect: () => void remove(s), danger: true },
+                  ...(s.unreachable ? [{ label: "Forget", hint: "Its archive may remain in the bucket", onSelect: () => void forget(s), danger: true }] : []),
                 ]}
               />
             </li>

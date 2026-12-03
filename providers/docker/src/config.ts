@@ -32,6 +32,13 @@ export const DockerConfig = z.strictObject({
   region: Region.optional(),
   /** The host's architecture; detected from the daemon when unset. */
   arch: Arch.optional(),
+  /**
+   * Environment networks (next.md section 19): the name of the private network its containers share (their
+   * bridge), so the broker lets two environments on this daemon (or on another provider naming the same network)
+   * dial each other's control runtime at its container address instead of through the gateway. Unset: always
+   * relayed. Name it per daemon (`docker-host-1`): containers on two daemons cannot reach each other's addresses.
+   */
+  directNetwork: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,63}$/).optional(),
 });
 export type DockerConfig = z.output<typeof DockerConfig>;
 export type DockerConfigInput = z.input<typeof DockerConfig>;
@@ -75,6 +82,7 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
       "build-root": { type: "string" },
       "allow-run-args": { type: "string" },
       region: { type: "string" },
+      "direct-network": { type: "string" },
       serve: { type: "string" },
       host: { type: "string" },
       token: { type: "string" },
@@ -93,6 +101,7 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     buildRoot: pick(values["build-root"], "HANGAR_DOCKER_BUILD_ROOT"),
     allowRunArgs: list(pick(values["allow-run-args"], "HANGAR_DOCKER_ALLOW_RUN_ARGS")),
     region: pick(values.region, "HANGAR_DOCKER_REGION"),
+    directNetwork: pick(values["direct-network"], "HANGAR_DOCKER_DIRECT_NETWORK"),
     background: serve !== undefined,
   });
   return {

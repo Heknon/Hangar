@@ -199,6 +199,8 @@ describe("ssh provider over fake hosts", () => {
     await expect(client.call("status", { envId: b.envId })).rejects.toMatchObject({ code: "not_found" });
     await expect(client.call("status", { envId: "env-nohost-0123" })).rejects.toMatchObject({ code: "not_found" });
     expect(await client.call("delete", { envId: "env-nohost-0123" })).toEqual({ state: "deleted" });
+    // A move here from another provider: its id names no host, so it is refused, saying why (next.md section 19).
+    await expect(client.call("create", create({ envId: "env-0123456789ab" }))).rejects.toMatchObject({ code: "unsupported", message: expect.stringContaining("cannot take env-0123456789ab from another provider") });
   });
 
   it("is idempotent by requestId across hosts", async () => {

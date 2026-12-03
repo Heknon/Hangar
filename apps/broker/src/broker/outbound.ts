@@ -110,18 +110,18 @@ export function pinnedLookup(pinned: { address: string; family: 4 | 6 }) {
 
 /**
  * GET `url` at the address it resolves to now, checked: no redirect is followed (a 3xx is the answer), and
- * at most `maxBytes` of the body are read. `ws:`/`wss:` are asked over `http:`/`https:`.
+ * at most `maxBytes` of the body are read. `ws:`/`wss:` are asked over `http:`/`https:`. No query.
  */
 export async function checkedGet(url: URL, options: { headers: Record<string, string>; allow: BlockList; timeoutMs: number; maxBytes?: number }): Promise<{ status: number; body: string }> {
   if (url.search) throw new OutboundRefused("a URL with credentials, a query or a fragment");
-  return checkedRequest(url, { ...options, method: "GET" });
+  return checkedRequest(url, { maxBytes: 64 * 1024, ...options, method: "GET" });
 }
 
 /**
- * A request to `url` at the address it resolves to now, checked as `resolveAllowed` does and dialled at that address
- * (pinned), so DNS cannot answer otherwise between the check and the connection. No redirect is followed (a 3xx is
- * the answer), at most `maxBytes` of the answer are read, and a URL with credentials or a fragment is refused. A query
- * is sent as given (a webhook receiver's own).
+ * Any method to `url` at the address it resolves to now, checked as `checkedGet` is (no redirect followed, at most
+ * `maxBytes` of the answer read), with a query and a body. For APIs the broker calls on the operator's behalf with
+ * credentials (Cost Explorer, a payment provider), and for a webhook receiver's URL (its query sent as given): the
+ * dial is pinned, so a name that resolves to an internal address is refused unless broker.yaml allows it.
  *
  * `timeoutMs` ends a request that goes quiet that long. `deadlineMs` ends it that long after it started whatever the
  * other side does (a slow lookup or connection, or an answer that trickles a byte at a time), and `statusOnly`
@@ -131,9 +131,11 @@ export async function checkedRequest(
   url: URL,
   options: { method: string; headers: Record<string, string>; body?: string | Buffer; allow: BlockList; timeoutMs: number; maxBytes?: number; deadlineMs?: number; statusOnly?: boolean },
 ): Promise<{ status: number; body: string }> {
-  if (url.username || url.password || url.hash) throw new OutboundRefused("a URL with credentials, a query or a fragment");
+  if (url.username || url.password || url.hash) throw new OutboundRefused("a URL with credentials or a fragment");
+  if (!["https:", "http:", "wss:", "ws:"].includes(url.protocol)) throw new OutboundRefused("not an http or https URL");
   const secure = url.protocol === "https:" || url.protocol === "wss:";
-  const maxBytes = options.maxBytes ?? 64 * 1024;
+  const maxBytes = options.maxBytes ?? 1024 * 1024;
+  const body = options.body === undefined ? undefined : typeof options.body === "string" ? Buffer.from(options.body, "utf8") : options.body;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stop: () => void = () => undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
@@ -153,7 +155,7 @@ export async function checkedRequest(
           port: url.port || (secure ? 443 : 80),
           path: `${url.pathname}${url.search}`,
           method: options.method,
-          headers: options.headers,
+          headers: { ...options.headers, ...(body ? { "content-length": String(body.length) } : {}) },
           timeout: options.timeoutMs,
           // The address checked above, not a second lookup that could answer otherwise.
           lookup: pinnedLookup(pinned),
@@ -164,23 +166,102 @@ export async function checkedRequest(
             response.destroy();
             return;
           }
-          let body = "";
+          let text = "";
           response.setEncoding("utf8");
           response.on("data", (chunk: string) => {
-            body += chunk;
-            if (body.length > maxBytes) response.destroy(new OutboundRefused("the answer is too large"));
+            text += chunk;
+            if (text.length > maxBytes) response.destroy(new OutboundRefused("the answer is too large"));
           });
-          response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
+          response.on("end", () => resolve({ status: response.statusCode ?? 0, body: text }));
           response.on("error", reject);
         },
       );
       stop = () => void request.destroy(new OutboundRefused("no answer in time"));
       request.on("timeout", () => request.destroy(new OutboundRefused("no answer in time")));
       request.on("error", reject);
-      request.end(options.body);
+      request.end(body);
     });
     return await Promise.race([answer, deadline]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** What checkedFetch reads of an answer unless a call asks for more: an error, a write's, a test's or a probe's. */
+export const SMALL_ANSWER = 64 * 1024;
+
+/** checkedFetch's `init`: `maxBytes` is the most this call reads of the answer (an archive's GET: the policy's snapshot size). */
+export type CheckedInit = RequestInit & { maxBytes?: number };
+
+/**
+ * A `fetch` for an address someone else chose that carries a body (a snapshot bucket's S3 endpoint): every request
+ * is resolved and checked like checkedGet, connects to the address checked (pinned), and follows no redirect (a 3xx
+ * is the answer). Its answer streams, and is cut at the call's `maxBytes` (SMALL_ANSWER unless it says): refused at
+ * once when its content-length says it is larger, and failing as it is read when it turns out larger.
+ */
+export function checkedFetch(allow: BlockList, options: { maxBytes?: number } = {}): typeof fetch {
+  const defaultMax = options.maxBytes ?? SMALL_ANSWER;
+  const call = async (input: string | URL | Request, init: CheckedInit = {}): Promise<Response> => {
+    const maxBytes = init.maxBytes ?? defaultMax;
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.protocol !== "http:" && url.protocol !== "https:") throw new OutboundRefused("only http and https");
+    if (url.username || url.password || url.hash) throw new OutboundRefused("a URL with credentials or a fragment");
+    const pinned = await resolveAllowed(url.hostname, allow);
+    const secure = url.protocol === "https:";
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    const body = init.body === undefined || init.body === null ? undefined : Buffer.from(init.body as Uint8Array);
+    return new Promise<Response>((resolve, reject) => {
+      const request = (secure ? https : http).request(
+        {
+          host,
+          port: url.port || (secure ? 443 : 80),
+          path: `${url.pathname}${url.search}`,
+          method: init.method ?? "GET",
+          headers: init.headers as Record<string, string>,
+          // The address checked above, not a second lookup that could answer otherwise.
+          lookup: pinnedLookup(pinned),
+          ...(secure && !isIP(host) ? { servername: host } : {}),
+        },
+        (response) => {
+          const status = response.statusCode ?? 0;
+          const declared = Number(response.headers["content-length"]);
+          if (Number.isFinite(declared) && declared > maxBytes) {
+            response.destroy();
+            return reject(new OutboundRefused("the answer is too large"));
+          }
+          const headers = new Headers(Object.entries(response.headers).flatMap(([k, v]) => (v === undefined ? [] : [[k, Array.isArray(v) ? v.join(", ") : v] as [string, string]])));
+          // A Response cannot carry a body with these statuses.
+          if ([101, 204, 205, 304].includes(status)) return (response.resume(), resolve(new Response(null, { status, headers })));
+          let size = 0;
+          let done = false;
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const fail = (error: unknown) => (done ? undefined : ((done = true), controller.error(error)));
+              response.on("data", (chunk: Buffer) => {
+                if (done) return;
+                size += chunk.length;
+                if (size > maxBytes) return (fail(new OutboundRefused("the answer is too large")), response.destroy());
+                controller.enqueue(new Uint8Array(chunk));
+                if ((controller.desiredSize ?? 1) <= 0) response.pause();
+              });
+              response.on("end", () => (done ? undefined : ((done = true), controller.close())));
+              response.on("error", fail);
+              response.on("close", () => fail(new OutboundRefused("the answer was cut off")));
+            },
+            pull: () => void response.resume(),
+            cancel: () => void response.destroy(),
+          });
+          resolve(new Response(body, { status, headers }));
+        },
+      );
+      const signal = init.signal;
+      const abort = () => request.destroy(new OutboundRefused("no answer in time"));
+      if (signal?.aborted) abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      request.on("close", () => signal?.removeEventListener("abort", abort));
+      request.on("error", reject);
+      request.end(body);
+    });
+  };
+  return call as typeof fetch;
 }

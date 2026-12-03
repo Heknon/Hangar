@@ -12,6 +12,10 @@ export function bundlePaths(env: NodeJS.ProcessEnv = process.env) {
     activity: join(run, "activity"),
     /** The control runtime's own files, owned by remoteUser: the name a rename pushed (`name`). */
     control: join(run, "control"),
+    /** Environment networks, owned by remoteUser: the control runtime's Noise key and the peers' names (`hosts`, HANGAR_PEERS). */
+    network: join(run, "network"),
+    /** The workload identity token the control runtime keeps fresh (`token`, HANGAR_IDENTITY_TOKEN_FILE), owned by remoteUser. */
+    identity: join(run, "identity"),
     report: join(run, "bootstrap.json"),
     materialized: join(run, "materialized.json"),
     tmp: join(run, "tmp"),

@@ -10,6 +10,10 @@ AcceptInviteRequest = TypedDict("AcceptInviteRequest", {
     "token": Required[str],
 }, total=False)
 
+AddNetworkMemberRequest = TypedDict("AddNetworkMemberRequest", {
+    "env": Required[str],
+}, total=False)
+
 ApiToken = TypedDict("ApiToken", {
     "createdAt": Required[str],
     "expiresAt": NotRequired[str],
@@ -86,6 +90,95 @@ AuthProviderInfoList = TypedDict("AuthProviderInfoList", {
     "items": Required[list["AuthProviderInfo"]],
 }, total=False)
 
+BillingConflict = TypedDict("BillingConflict", {
+    "at": Required[str],
+    "detail": Required[str],
+    "id": Required[str],
+    "kind": Required[Literal["unbound", "custom-data-mismatch", "second-subscription", "deleted-org", "unknown-status", "price-mismatch"]],
+    "org": NotRequired[str],
+    "refund": NotRequired[str],
+    "resolvedAt": NotRequired[str],
+    "resolvedBy": NotRequired[str],
+    "subscription": Required[str],
+}, total=False)
+
+BillingConflictList = TypedDict("BillingConflictList", {
+    "items": Required[list["BillingConflict"]],
+}, total=False)
+
+BillingInterval = Literal["month", "year"]
+
+BillingInvoice = TypedDict("BillingInvoice", {
+    "billedAt": Required[str],
+    "currency": Required[str],
+    "id": Required[str],
+    "status": Required[Literal["paid", "due", "past_due", "canceled", "refunded"]],
+    "total": Required[str],
+}, total=False)
+
+BillingInvoiceList = TypedDict("BillingInvoiceList", {
+    "items": Required[list["BillingInvoice"]],
+}, total=False)
+
+BillingRedirect = TypedDict("BillingRedirect", {
+    "url": Required[str],
+}, total=False)
+
+BillingStatus = Literal["beta", "notice", "active", "grace", "lapsed", "canceled", "paused", "none", "enterprise"]
+
+BillingView = TypedDict("BillingView", {
+    "actions": Required[dict[str, Any]],
+    "org": Required[str],
+    "paymentFailed": NotRequired[bool],
+    "payments": Required[Literal["none", "paddle"]],
+    "plan": Required["PlanName"],
+    "price": Required[dict[str, Any]],
+    "quotas": Required[dict[str, Any]],
+    "requiredFrom": NotRequired[str],
+    "seats": Required[dict[str, Any]],
+    "status": Required["BillingStatus"],
+    "subscription": NotRequired[dict[str, Any]],
+}, total=False)
+
+BindSubscriptionRequest = TypedDict("BindSubscriptionRequest", {
+    "org": Required[str],
+}, total=False)
+
+BoundSubscription = TypedDict("BoundSubscription", {
+    "org": Required[str],
+    "status": Required[str],
+    "subscription": Required[str],
+}, total=False)
+
+BudgetKind = Literal["user", "org", "template"]
+
+BudgetRequest = TypedDict("BudgetRequest", {
+    "amount": Required[float],
+    "hardCap": NotRequired[bool],
+    "thresholds": NotRequired[list[int]],
+}, total=False)
+
+BudgetStatus = TypedDict("BudgetStatus", {
+    "amount": Required[float],
+    "capped": Required[bool],
+    "currency": Required["Currency"],
+    "forecast": Required[float],
+    "hardCap": Required[bool],
+    "kind": Required["BudgetKind"],
+    "month": Required["CostMonth"],
+    "percent": Required[float],
+    "reached": Required[list[int]],
+    "spent": Required[float],
+    "subject": Required[str],
+    "thresholds": Required[list[int]],
+    "updatedAt": Required[str],
+    "updatedBy": Required[str],
+}, total=False)
+
+BudgetStatusList = TypedDict("BudgetStatusList", {
+    "items": Required[list["BudgetStatus"]],
+}, total=False)
+
 Capacity = Literal["on-demand", "spot", "spot-with-fallback"]
 
 ChangePasswordRequest = TypedDict("ChangePasswordRequest", {
@@ -94,9 +187,11 @@ ChangePasswordRequest = TypedDict("ChangePasswordRequest", {
     "revokeTokens": NotRequired[bool],
 }, total=False)
 
-ChosenName = str
+CheckoutRequest = TypedDict("CheckoutRequest", {
+    "interval": NotRequired["BillingInterval"],
+}, total=False)
 
-ClusterAuth = Union[dict[str, Any], dict[str, Any], dict[str, Any]]
+ChosenName = str
 
 ComponentName = Literal["node", "t3", "claude-code", "codex", "opencode", "python", "uv", "code-server"]
 
@@ -113,6 +208,48 @@ ConsoleSession = TypedDict("ConsoleSession", {
     "csrf": Required[str],
     "expiresAt": Required[str],
     "user": Required["Me"],
+}, total=False)
+
+CostEnvironmentLine = TypedDict("CostEnvironmentLine", {
+    "accrued": Required[float],
+    "billed": NotRequired[float],
+    "createdBy": NotRequired[str],
+    "currency": NotRequired["Currency"],
+    "envId": Required[str],
+    "forecast": Required[float],
+    "hourly": Required[float],
+    "key": Required[str],
+    "label": NotRequired[str],
+    "name": Required[str],
+    "pricingSource": NotRequired["PricingSource"],
+    "provider": Required[str],
+    "state": Required[str],
+    "template": NotRequired[str],
+}, total=False)
+
+CostLine = TypedDict("CostLine", {
+    "accrued": Required[float],
+    "billed": NotRequired[float],
+    "forecast": Required[float],
+    "key": Required[str],
+}, total=False)
+
+CostMonth = str
+
+CostReport = TypedDict("CostReport", {
+    "accrued": Required[float],
+    "billed": NotRequired[dict[str, Any]],
+    "budget": NotRequired["BudgetStatus"],
+    "byEnvironment": Required[list["CostEnvironmentLine"]],
+    "byProvider": Required[list["CostLine"]],
+    "byTemplate": Required[list["CostLine"]],
+    "byUser": Required[list["CostLine"]],
+    "currency": Required["Currency"],
+    "forecast": Required[float],
+    "month": Required["CostMonth"],
+    "otherCurrencies": NotRequired[list[dict[str, Any]]],
+    "owner": Required[str],
+    "sources": Required[list["PricingSource"]],
 }, total=False)
 
 CreateApiTokenRequest = TypedDict("CreateApiTokenRequest", {
@@ -158,6 +295,11 @@ CreateInviteRequest = TypedDict("CreateInviteRequest", {
     "user": Required[str],
 }, total=False)
 
+CreateNetworkRequest = TypedDict("CreateNetworkRequest", {
+    "name": Required["EnvironmentName"],
+    "org": NotRequired[str],
+}, total=False)
+
 CreateOrgRequest = TypedDict("CreateOrgRequest", {
     "name": Required[str],
     "slug": Required["OrgSlug"],
@@ -169,6 +311,8 @@ CreatePreviewLinkRequest = TypedDict("CreatePreviewLinkRequest", {
 
 Credential = TypedDict("Credential", {
 }, total=False)
+
+Currency = str
 
 DiagnosticEvent = TypedDict("DiagnosticEvent", {
     "count": NotRequired[int],
@@ -192,8 +336,14 @@ Empty = TypedDict("Empty", {
 
 Endpoint = Union[dict[str, Any], dict[str, Any]]
 
+EnvIdForms = TypedDict("EnvIdForms", {
+    "hosted": Required[bool],
+    "maxLength": Required[int],
+}, total=False)
+
 Environment = TypedDict("Environment", {
     "access": NotRequired[Literal["owner", "admin", "user", "viewer"]],
+    "cost": NotRequired["EnvironmentCost"],
     "createdAt": Required[str],
     "deletedAt": NotRequired[str],
     "deletedBy": NotRequired[str],
@@ -220,6 +370,7 @@ Environment = TypedDict("Environment", {
     "specHash": Required[str],
     "state": Required["State"],
     "template": NotRequired[str],
+    "unpriced": NotRequired[str],
     "zones": NotRequired[dict[str, Any]],
 }, total=False)
 
@@ -228,6 +379,29 @@ EnvironmentArtifactory = TypedDict("EnvironmentArtifactory", {
     "token": Required[str],
     "url": Required[str],
     "username": NotRequired[str],
+}, total=False)
+
+EnvironmentCost = TypedDict("EnvironmentCost", {
+    "asOf": Required[str],
+    "currency": Required["Currency"],
+    "hourly": Required[float],
+    "label": NotRequired[str],
+    "month": Required[float],
+    "pricingSource": Required["PricingSource"],
+    "soFar": Required[float],
+}, total=False)
+
+EnvironmentCostDetail = TypedDict("EnvironmentCostDetail", {
+    "asOf": Required[str],
+    "billed": NotRequired[dict[str, Any]],
+    "currency": Required["Currency"],
+    "envId": Required[str],
+    "estimate": NotRequired["Estimate"],
+    "hourly": Required[float],
+    "intervals": Required[list["LedgerInterval"]],
+    "month": Required[float],
+    "soFar": Required[float],
+    "unpriced": NotRequired[str],
 }, total=False)
 
 EnvironmentCredentials = TypedDict("EnvironmentCredentials", {
@@ -256,9 +430,38 @@ EnvironmentForgeTokens = TypedDict("EnvironmentForgeTokens", {
 
 EnvironmentName = str
 
+EnvironmentNetwork = TypedDict("EnvironmentNetwork", {
+    "envId": Required[str],
+    "networks": Required[list[str]],
+    "peers": Required[list["EnvironmentPeer"]],
+    "published": Required[list[int]],
+    "refreshSeconds": Required[int],
+}, total=False)
+
+EnvironmentNetworkJoin = TypedDict("EnvironmentNetworkJoin", {
+    "key": Required[str],
+    "names": Required["PeerNames"],
+}, total=False)
+
 EnvironmentPage = TypedDict("EnvironmentPage", {
     "items": Required[list["Environment"]],
     "nextCursor": NotRequired[str],
+}, total=False)
+
+EnvironmentPathReport = TypedDict("EnvironmentPathReport", {
+    "items": Required[list[dict[str, Any]]],
+}, total=False)
+
+EnvironmentPeer = TypedDict("EnvironmentPeer", {
+    "address": Required[str],
+    "allowed": NotRequired[list[int]],
+    "direct": Required[list["PeerRoute"]],
+    "envId": Required[str],
+    "host": Required[str],
+    "key": NotRequired[str],
+    "network": Required[str],
+    "ports": Required[list[int]],
+    "relay": NotRequired["PeerRoute"],
 }, total=False)
 
 ErrorBody = TypedDict("ErrorBody", {
@@ -268,10 +471,27 @@ ErrorBody = TypedDict("ErrorBody", {
     "retryable": Required[bool],
 }, total=False)
 
-ErrorCode = Literal["not_found", "invalid_spec", "unsupported_field", "unsupported_protocol", "locked_field", "policy_denied", "quota_exceeded", "backend_unavailable", "conflict", "unauthorized", "forbidden", "unsupported", "internal"]
+ErrorCode = Literal["not_found", "invalid_spec", "unsupported_field", "unsupported_protocol", "locked_field", "policy_denied", "quota_exceeded", "backend_unavailable", "conflict", "unauthorized", "forbidden", "unsupported", "plan_required", "internal"]
 
 ErrorResponse = TypedDict("ErrorResponse", {
     "error": Required["ErrorBody"],
+}, total=False)
+
+Estimate = TypedDict("Estimate", {
+    "computeHourly": Required[float],
+    "costHourly": Required[float],
+    "currency": Required["Currency"],
+    "estimatedMonthly": Required[float],
+    "label": NotRequired[str],
+    "levels": Required[list["LevelCost"]],
+    "notes": Required[list["Note"]],
+    "pricingSource": Required["PricingSource"],
+    "size": Required["PricedSize"],
+    "snapshotGbMonthly": NotRequired[float],
+    "spotHourly": NotRequired[float],
+    "storageGbMonthly": Required[float],
+    "storageMonthly": Required[float],
+    "updatedAt": Required[str],
 }, total=False)
 
 ExposePortRequest = TypedDict("ExposePortRequest", {
@@ -321,7 +541,9 @@ ForkMethod = Literal["volume-clone", "volume-snapshot", "light"]
 ForkRequest = TypedDict("ForkRequest", {
     "dryRun": NotRequired[bool],
     "name": Required[str],
+    "overrides": NotRequired["SpecOverrides"],
     "personal": NotRequired[bool],
+    "provider": NotRequired[str],
     "snapshot": NotRequired[str],
 }, total=False)
 
@@ -458,6 +680,17 @@ HostRequirementsInput = TypedDict("HostRequirementsInput", {
     "storage": NotRequired[str],
 }, total=False)
 
+IdentityAudience = str
+
+IdentityTokenRequest = TypedDict("IdentityTokenRequest", {
+    "audience": NotRequired["IdentityAudience"],
+}, total=False)
+
+IdentityTokenResponse = TypedDict("IdentityTokenResponse", {
+    "expiresAt": Required[str],
+    "token": Required[str],
+}, total=False)
+
 ImageInput = TypedDict("ImageInput", {
     "defaultUser": NotRequired[str],
     "description": NotRequired[str],
@@ -486,11 +719,30 @@ Invite = TypedDict("Invite", {
     "user": Required[str],
 }, total=False)
 
-JwksResponse = TypedDict("JwksResponse", {
+Jwks = TypedDict("Jwks", {
     "keys": Required[list[dict[str, dict[str, Any]]]],
 }, total=False)
 
 Labels = dict[str, str]
+
+LedgerInterval = TypedDict("LedgerInterval", {
+    "amount": Required[float],
+    "computeRate": Required[float],
+    "diskGb": Required[float],
+    "endedAt": NotRequired[str],
+    "level": NotRequired["PauseLevel"],
+    "pricingSource": NotRequired["PricingSource"],
+    "startedAt": Required[str],
+    "state": Required[str],
+    "storageRate": Required[float],
+}, total=False)
+
+LevelCost = TypedDict("LevelCost", {
+    "computeHourly": Required[float],
+    "costHourly": Required[float],
+    "diskGb": Required[float],
+    "level": Required["PauseLevel"],
+}, total=False)
 
 Lifecycle = TypedDict("Lifecycle", {
     "idleTimeout": NotRequired["Duration"],
@@ -534,12 +786,70 @@ Me = TypedDict("Me", {
     "via": Required[Literal["session", "api-token", "static-token", "oidc"]],
 }, total=False)
 
+MoveRequest = TypedDict("MoveRequest", {
+    "dryRun": NotRequired[bool],
+    "overrides": NotRequired["SpecOverrides"],
+    "provider": Required[str],
+}, total=False)
+
+MoveResult = TypedDict("MoveResult", {
+    "dryRun": NotRequired[bool],
+    "envId": Required[str],
+    "fidelity": Required[Literal["workspace"]],
+    "from": Required[str],
+    "name": Required[str],
+    "notes": Required[list[str]],
+    "to": Required[str],
+}, total=False)
+
 NamedCredential = TypedDict("NamedCredential", {
     "name": Required[str],
 }, total=False)
 
 NamedCredentialList = TypedDict("NamedCredentialList", {
     "items": Required[list["NamedCredential"]],
+}, total=False)
+
+Network = TypedDict("Network", {
+    "createdAt": Required[str],
+    "id": Required[str],
+    "members": Required[list["NetworkMember"]],
+    "name": Required[str],
+    "org": NotRequired[str],
+    "owner": Required[str],
+    "pairs": NotRequired[list["NetworkPair"]],
+}, total=False)
+
+NetworkList = TypedDict("NetworkList", {
+    "items": Required[list["Network"]],
+}, total=False)
+
+NetworkMember = TypedDict("NetworkMember", {
+    "addedAt": Required[str],
+    "envId": Required[str],
+    "host": Required[str],
+    "joined": Required[bool],
+    "name": Required[str],
+    "names": NotRequired["PeerNames"],
+    "ports": Required[list[int]],
+    "provider": Required[str],
+    "ref": Required[str],
+}, total=False)
+
+NetworkPair = TypedDict("NetworkPair", {
+    "at": Required[str],
+    "from": Required[str],
+    "latencyMs": NotRequired[float],
+    "path": Required["NetworkPath"],
+    "reason": NotRequired[str],
+    "to": Required[str],
+}, total=False)
+
+NetworkPath = Literal["direct", "relay"]
+
+NetworkPortList = TypedDict("NetworkPortList", {
+    "items": Required[list[int]],
+    "networks": Required[list[dict[str, Any]]],
 }, total=False)
 
 NetworkProfile = TypedDict("NetworkProfile", {
@@ -562,6 +872,16 @@ OAuthStartResponse = TypedDict("OAuthStartResponse", {
 
 Ok = TypedDict("Ok", {
     "ok": Required[Literal[True]],
+}, total=False)
+
+OpenIdConfiguration = TypedDict("OpenIdConfiguration", {
+    "claims_supported": Required[list[str]],
+    "id_token_signing_alg_values_supported": Required[list[str]],
+    "issuer": Required[str],
+    "jwks_uri": Required[str],
+    "response_types_supported": Required[list[str]],
+    "scopes_supported": Required[list[str]],
+    "subject_types_supported": Required[list[str]],
 }, total=False)
 
 OpenapiResponse = TypedDict("OpenapiResponse", {
@@ -624,6 +944,7 @@ PauseBilling = Literal["none", "storage", "compute"]
 
 PauseDescriptor = TypedDict("PauseDescriptor", {
     "billing": Required["PauseBilling"],
+    "costHourly": NotRequired[float],
     "default": NotRequired[bool],
     "label": Required[str],
     "level": Required["PauseLevel"],
@@ -665,6 +986,19 @@ PauseSteps = list["PauseStep"]
 
 PauseSurvives = Literal["memory", "disk", "snapshot"]
 
+PaymentAck = TypedDict("PaymentAck", {
+    "duplicate": NotRequired[bool],
+    "ok": Required[Literal[True]],
+}, total=False)
+
+PeerNames = Literal["hosts", "file"]
+
+PeerRoute = TypedDict("PeerRoute", {
+    "expiresAt": Required[str],
+    "token": Required[str],
+    "url": Required[str],
+}, total=False)
+
 Placement = TypedDict("Placement", {
     "arch": NotRequired["Arch"],
     "capacity": NotRequired["Capacity"],
@@ -676,6 +1010,8 @@ PlacementCapabilities = TypedDict("PlacementCapabilities", {
     "capacity": Required[list["Capacity"]],
     "regions": Required[list["Region"]],
 }, total=False)
+
+PlanName = Literal["personal", "team", "enterprise"]
 
 PodSummary = TypedDict("PodSummary", {
     "conditions": Required[list[dict[str, Any]]],
@@ -710,6 +1046,17 @@ PreviewLinkInfo = TypedDict("PreviewLinkInfo", {
     "id": Required[str],
 }, total=False)
 
+PricedSize = TypedDict("PricedSize", {
+    "capacity": NotRequired["Capacity"],
+    "cpus": Required[float],
+    "diskGb": Required[float],
+    "memoryGb": Required[float],
+    "region": NotRequired[str],
+    "sku": NotRequired[str],
+}, total=False)
+
+PricingSource = Literal["live", "bundled", "ratecard"]
+
 ProbeAnswer = TypedDict("ProbeAnswer", {
     "probe": Required[Union["ProbeResult", None]],
 }, total=False)
@@ -738,23 +1085,65 @@ Problem = TypedDict("Problem", {
 
 ProblemCode = Literal["out_of_memory", "out_of_disk", "evicted", "node_lost", "insufficient_resources", "image_unavailable", "disk_unavailable", "admission_denied", "quota_exceeded", "backend_unavailable", "bootstrap_failed", "runtime_crashed", "environment_crashed", "unknown"]
 
-ProviderInput = TypedDict("ProviderInput", {
-    "apiServer": NotRequired[str],
-    "auth": Required["ClusterAuth"],
-    "bundleImage": NotRequired[str],
-    "caCertificate": NotRequired[str],
-    "description": NotRequired[str],
-    "gateway": NotRequired[str],
-    "imagePullSecrets": NotRequired[list[str]],
-    "insecureSkipTlsVerify": NotRequired[bool],
-    "kind": Required["ProviderKind"],
-    "name": Required["ChosenName"],
-    "namespace": Required[str],
-    "runtimeClassName": NotRequired[str],
-    "storageClass": NotRequired[str],
+ProviderFormField = TypedDict("ProviderFormField", {
+    "advanced": NotRequired[bool],
+    "caution": NotRequired[dict[str, Any]],
+    "choicesFrom": NotRequired[dict[str, Any]],
+    "code": NotRequired[bool],
+    "default": NotRequired[Union[str, bool]],
+    "file": NotRequired[bool],
+    "hint": NotRequired[str],
+    "key": Required[str],
+    "label": Required[str],
+    "masked": NotRequired[bool],
+    "options": NotRequired[list[dict[str, Any]]],
+    "pattern": NotRequired[dict[str, Any]],
+    "placeholder": NotRequired[str],
+    "required": NotRequired[bool],
+    "type": Required[Literal["text", "url", "secret", "multiline", "boolean", "list", "choice"]],
+    "when": NotRequired[dict[str, Any]],
 }, total=False)
 
-ProviderKind = Literal["kubernetes", "openshift"]
+ProviderInput = TypedDict("ProviderInput", {
+    "auth": NotRequired[dict[str, dict[str, Any]]],
+    "description": NotRequired[str],
+    "gateway": NotRequired[str],
+    "kind": Required["ProviderKind"],
+    "name": Required["ChosenName"],
+}, total=False)
+
+ProviderKind = str
+
+ProviderKindList = TypedDict("ProviderKindList", {
+    "items": Required[list["ProviderKindView"]],
+}, total=False)
+
+ProviderKindView = TypedDict("ProviderKindView", {
+    "description": Required[str],
+    "fields": Required[list["ProviderFormField"]],
+    "kind": Required[str],
+    "label": Required[str],
+    "permissions": Required[list["ProviderPermission"]],
+    "setup": NotRequired[dict[str, Any]],
+}, total=False)
+
+ProviderPermission = TypedDict("ProviderPermission", {
+    "actions": NotRequired[list[str]],
+    "group": NotRequired[str],
+    "name": Required[str],
+    "need": Required[Literal["required", "diagnostics", "disks", "reads"]],
+    "resource": NotRequired[str],
+    "scope": Required[Literal["namespace", "cluster"]],
+    "subresource": NotRequired[str],
+    "verbs": NotRequired[list[str]],
+    "why": Required[str],
+}, total=False)
+
+ProviderSetupStep = TypedDict("ProviderSetupStep", {
+    "code": NotRequired[str],
+    "copy": NotRequired[str],
+    "text": Required[str],
+}, total=False)
 
 ProviderTestResult = TypedDict("ProviderTestResult", {
     "checks": Required[list[dict[str, Any]]],
@@ -764,45 +1153,40 @@ ProviderTestResult = TypedDict("ProviderTestResult", {
 }, total=False)
 
 ProviderUpdate = TypedDict("ProviderUpdate", {
-    "apiServer": NotRequired[str],
-    "auth": NotRequired["ClusterAuth"],
-    "bundleImage": NotRequired[str],
-    "caCertificate": NotRequired[str],
+    "auth": NotRequired[dict[str, dict[str, Any]]],
     "description": NotRequired[str],
     "gateway": NotRequired[str],
-    "imagePullSecrets": NotRequired[list[str]],
-    "insecureSkipTlsVerify": NotRequired[bool],
     "kind": Required["ProviderKind"],
-    "namespace": Required[str],
-    "runtimeClassName": NotRequired[str],
-    "storageClass": NotRequired[str],
 }, total=False)
 
 ProviderView = TypedDict("ProviderView", {
+    "adoptsEnvId": NotRequired[bool],
     "apiServer": NotRequired[str],
-    "authMethod": NotRequired[Literal["token", "clientCertificate", "kubeconfig"]],
-    "bundleImage": NotRequired[str],
-    "caCertificate": NotRequired[str],
+    "authMethod": NotRequired[str],
     "createdAt": NotRequired[str],
     "description": NotRequired[str],
+    "envIds": NotRequired["EnvIdForms"],
     "environments": Required[int],
     "gateway": NotRequired[str],
-    "imagePullSecrets": Required[list[str]],
-    "insecureSkipTlsVerify": Required[bool],
+    "imagePullSecrets": NotRequired[list[str]],
+    "insecureSkipTlsVerify": NotRequired[bool],
     "kind": Required[Union["ProviderKind", Literal["operator"]]],
     "lastTest": NotRequired["ProviderTestResult"],
     "name": Required[str],
     "namespace": NotRequired[str],
     "placement": NotRequired["PlacementCapabilities"],
     "probes": NotRequired[list["ProbeResult"]],
-    "runtimeClassName": NotRequired[str],
     "scope": Required[Literal["user", "shared"]],
-    "storageClass": NotRequired[str],
     "updatedAt": NotRequired[str],
 }, total=False)
 
 ProviderViewList = TypedDict("ProviderViewList", {
     "items": Required[list["ProviderView"]],
+}, total=False)
+
+PublishNetworkPortRequest = TypedDict("PublishNetworkPortRequest", {
+    "network": NotRequired[str],
+    "port": Required["PortNumber"],
 }, total=False)
 
 Readiness = TypedDict("Readiness", {
@@ -970,6 +1354,7 @@ Snapshot = TypedDict("Snapshot", {
     "reason": Required[str],
     "size": Required[int],
     "store": NotRequired[str],
+    "unreachable": NotRequired[str],
 }, total=False)
 
 SnapshotKind = Literal["light", "disk"]
@@ -997,11 +1382,14 @@ Spec = TypedDict("Spec", {
 }, total=False)
 
 SpecCheckProvider = TypedDict("SpecCheckProvider", {
+    "default": NotRequired[bool],
     "error": NotRequired[str],
+    "estimate": NotRequired["Estimate"],
     "ok": Required[bool],
     "placement": NotRequired["Placement"],
     "provider": Required[str],
     "scope": Required[Literal["shared", "user"]],
+    "unpriced": NotRequired[str],
     "unsupported": Required[list["UnmetField"]],
 }, total=False)
 
@@ -1041,6 +1429,10 @@ SpecInput = TypedDict("SpecInput", {
     "workspaceFolder": NotRequired[str],
 }, total=False)
 
+SpecOverrides = TypedDict("SpecOverrides", {
+    "region": NotRequired[str],
+}, total=False)
+
 SpecPreviewRequest = TypedDict("SpecPreviewRequest", {
     "provider": NotRequired[str],
     "source": Required[str],
@@ -1058,7 +1450,35 @@ SpecPreviewResponse = TypedDict("SpecPreviewResponse", {
 
 State = Literal["pending", "provisioning", "bootstrapping", "ready", "pausing", "paused", "failed", "deleted"]
 
+StorageItem = TypedDict("StorageItem", {
+    "bytes": Required[float],
+    "diskSnapshots": Required[int],
+    "envId": Required[str],
+    "lastSnapshotAt": NotRequired[str],
+    "name": Required[str],
+    "owner": Required[str],
+    "snapshots": Required[int],
+    "state": Required[str],
+    "stores": Required[list[str]],
+    "unreachable": NotRequired[int],
+}, total=False)
+
+StorageQuota = TypedDict("StorageQuota", {
+    "level": Required[Literal["ok", "warning", "full"]],
+    "limitBytes": Required[float],
+    "owner": Required[str],
+    "usedBytes": Required[float],
+}, total=False)
+
 StorageScope = Literal["environment", "template", "user"]
+
+StorageUsage = TypedDict("StorageUsage", {
+    "defaultStore": Required[str],
+    "items": Required[list["StorageItem"]],
+    "nextCursor": NotRequired[str],
+    "quotas": Required[list["StorageQuota"]],
+    "totalBytes": Required[float],
+}, total=False)
 
 StorageVolume = TypedDict("StorageVolume", {
     "access": Required[str],
@@ -1069,6 +1489,55 @@ StorageVolume = TypedDict("StorageVolume", {
 
 StorageVolumeList = TypedDict("StorageVolumeList", {
     "items": Required[list["StorageVolume"]],
+}, total=False)
+
+StoreInput = TypedDict("StoreInput", {
+    "accessKeyId": Required[str],
+    "bucket": Required[str],
+    "endpoint": Required[str],
+    "forcePathStyle": NotRequired[bool],
+    "kind": NotRequired[Literal["s3"]],
+    "name": Required["ChosenName"],
+    "org": NotRequired[str],
+    "prefix": NotRequired[str],
+    "region": NotRequired[str],
+    "secretAccessKey": Required[str],
+}, total=False)
+
+StoreTestResult = TypedDict("StoreTestResult", {
+    "checks": Required[list[dict[str, Any]]],
+    "ok": Required[bool],
+    "testedAt": Required[str],
+}, total=False)
+
+StoreUpdate = TypedDict("StoreUpdate", {
+    "accessKeyId": NotRequired[str],
+    "bucket": NotRequired[str],
+    "endpoint": NotRequired[str],
+    "forcePathStyle": NotRequired[bool],
+    "prefix": NotRequired[str],
+    "region": NotRequired[str],
+    "secretAccessKey": NotRequired[str],
+}, total=False)
+
+StoreView = TypedDict("StoreView", {
+    "bucket": Required[str],
+    "bytes": Required[float],
+    "createdAt": Required[str],
+    "endpoint": Required[str],
+    "forcePathStyle": Required[bool],
+    "id": NotRequired[str],
+    "kind": Required[Literal["s3"]],
+    "name": Required[str],
+    "owner": Required[str],
+    "prefix": Required[str],
+    "ref": Required[str],
+    "region": Required[str],
+    "snapshots": Required[int],
+}, total=False)
+
+StoreViewList = TypedDict("StoreViewList", {
+    "items": Required[list["StoreView"]],
 }, total=False)
 
 TemplateCatalog = TypedDict("TemplateCatalog", {
@@ -1196,6 +1665,7 @@ WebhookUrl = str
 WellKnown = TypedDict("WellKnown", {
     "apiBase": Required[str],
     "auth": Required[dict[str, Any]],
+    "billing": NotRequired[dict[str, Any]],
     "instanceName": Required[str],
     "mode": NotRequired[Literal["self-hosted", "cloud"]],
     "name": Required[Literal["hangar"]],
@@ -1346,10 +1816,13 @@ ZoneUnits = dict[str, float]
 # Every operation: (method, path template, path parameters, query parameters, success status, content, scope).
 OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str, str | None]] = {
     "acceptInvite": ("POST", "/v1/auth/invites:accept", (), (), 200, "json", None),
+    "addNetworkMember": ("POST", "/v1/networks/{network}/members", ("network",), (), 200, "json", "admin"),
     "approveZoneRequest": ("POST", "/v1/zone-requests/{request}:approve", ("request",), (), 200, "json", "admin"),
     "artifactory": ("GET", "/v1/artifactory", (), (), 200, "json", "envs:read"),
     "artifactoryRepositories": ("GET", "/v1/artifactory/repositories", (), ("type",), 200, "json", "envs:read"),
     "authProviders": ("GET", "/v1/auth/providers", (), (), 200, "json", None),
+    "billingConflicts": ("GET", "/v1/billing/conflicts", (), ("all",), 200, "json", "admin"),
+    "bindSubscription": ("POST", "/v1/billing/subscriptions/{subscription}:bind", ("subscription",), (), 200, "json", "admin"),
     "changePassword": ("PUT", "/v1/me/password", (), (), 200, "json", "admin"),
     "checkGateway": ("POST", "/v1/gateways/{gateway}:check", ("gateway",), (), 200, "json", "admin"),
     "checkSpec": ("POST", "/v1/specs:check", (), (), 200, "json", "envs:read"),
@@ -1357,26 +1830,32 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "connectEnvironment": ("POST", "/v1/environments/{env}:connect", ("env",), (), 200, "json", "envs:run"),
     "consoleSession": ("GET", "/v1/auth/session", (), (), 200, "json", "any"),
     "copyPublishedTemplate": ("POST", "/v1/catalog/templates/{author}/{name}:copy", ("author", "name"), (), 201, "json", "admin"),
+    "costReport": ("GET", "/v1/costs", (), ("owner", "org", "month"), 200, "json", "envs:read"),
     "createConsoleSession": ("POST", "/v1/auth/session", (), (), 200, "json", None),
     "createEnvironment": ("POST", "/v1/environments", (), (), 202, "json", "envs:create"),
     "createGateway": ("POST", "/v1/gateways", (), (), 201, "json", "admin"),
     "createImage": ("POST", "/v1/images", (), (), 201, "json", "admin"),
     "createInvite": ("POST", "/v1/auth/invites", (), (), 201, "json", "admin"),
+    "createNetwork": ("POST", "/v1/networks", (), (), 201, "json", "admin"),
     "createOrg": ("POST", "/v1/orgs", (), (), 201, "json", "admin"),
     "createPreviewLink": ("POST", "/v1/environments/{env}/ports/{port}/links", ("env", "port"), (), 201, "json", "admin"),
     "createProvider": ("POST", "/v1/providers", (), (), 201, "json", "admin"),
+    "createStore": ("POST", "/v1/stores", (), (), 201, "json", "admin"),
     "createTemplate": ("POST", "/v1/templates", (), (), 201, "json", "admin"),
     "createToken": ("POST", "/v1/me/tokens", (), (), 201, "json", "admin"),
     "createWebhook": ("POST", "/v1/webhooks", (), (), 201, "json", "webhooks:manage"),
+    "deleteBudget": ("DELETE", "/v1/budgets/{budget}/{budget2}", ("budget", "budget2"), (), 200, "json", "admin"),
     "deleteConsoleSession": ("DELETE", "/v1/auth/session", (), (), 200, "json", "any"),
     "deleteCredential": ("DELETE", "/v1/me/credentials/{credential}", ("credential",), (), 200, "json", "admin"),
     "deleteEnvironment": ("DELETE", "/v1/environments/{env}", ("env",), ("keepDisk", "keepSnapshots"), 200, "json", "envs:delete"),
     "deleteGateway": ("DELETE", "/v1/gateways/{gateway}", ("gateway",), (), 200, "json", "admin"),
     "deleteImage": ("DELETE", "/v1/images/{image}", ("image",), (), 200, "json", "admin"),
     "deleteMyOverrides": ("DELETE", "/v1/me/overrides", (), (), 200, "json", "admin"),
+    "deleteNetwork": ("DELETE", "/v1/networks/{network}", ("network",), (), 200, "json", "admin"),
     "deleteOrg": ("DELETE", "/v1/orgs/{org}", ("org",), (), 200, "json", "admin"),
     "deleteProvider": ("DELETE", "/v1/providers/{provider}", ("provider",), (), 200, "json", "admin"),
     "deleteSnapshot": ("DELETE", "/v1/snapshots/{snapshot}", ("snapshot",), (), 200, "json", "snapshots:write"),
+    "deleteStore": ("DELETE", "/v1/stores/{store}", ("store",), ("org",), 200, "json", "admin"),
     "deleteTemplate": ("DELETE", "/v1/templates/{template}", ("template",), (), 200, "json", "admin"),
     "deleteToken": ("DELETE", "/v1/me/tokens/{token}", ("token",), (), 200, "json", "admin"),
     "deleteWebhook": ("DELETE", "/v1/webhooks/{webhook}", ("webhook",), (), 200, "json", "webhooks:manage"),
@@ -1385,12 +1864,17 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "disconnectArtifactory": ("DELETE", "/v1/artifactory", (), (), 200, "json", "admin"),
     "disconnectForge": ("DELETE", "/v1/forges/{host}", ("host",), (), 200, "json", "admin"),
     "discover": ("GET", "/.well-known/hangar", (), (), 200, "json", None),
+    "environmentCost": ("GET", "/v1/environments/{env}/cost", ("env",), (), 200, "json", "envs:read"),
     "environmentCredentials": ("GET", "/v1/environment/credentials", (), (), 200, "json", None),
     "environmentDeployZoneApp": ("POST", "/v1/environment/zones/{zone}/apps", ("zone",), (), 200, "json", None),
     "environmentExtendZone": ("POST", "/v1/environment/zones/{zone}:extend", ("zone",), (), 200, "json", None),
     "environmentForgeTokens": ("GET", "/v1/environment/forge-tokens", (), (), 200, "json", None),
+    "environmentIdentityToken": ("POST", "/v1/environment/identity-token", (), (), 200, "json", None),
+    "environmentJoinNetwork": ("PUT", "/v1/environment/network", (), (), 200, "json", None),
+    "environmentNetwork": ("GET", "/v1/environment/network", (), (), 200, "json", None),
     "environmentReleaseZone": ("DELETE", "/v1/environment/zones/{zone}", ("zone",), (), 200, "json", None),
     "environmentRemoveZoneApp": ("DELETE", "/v1/environment/zones/{zone}/apps/{app}", ("zone", "app"), (), 200, "json", None),
+    "environmentReportPaths": ("POST", "/v1/environment/network/paths", (), (), 200, "json", None),
     "environmentRequestZone": ("POST", "/v1/environment/zones", (), (), 201, "json", None),
     "environmentResizeZone": ("POST", "/v1/environment/zones/{zone}:resize", ("zone",), (), 200, "json", None),
     "environmentSnapshot": ("GET", "/v1/environment/snapshot", (), (), 200, "gzip", None),
@@ -1407,6 +1891,7 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "forkEnvironment": ("POST", "/v1/environments/{env}:fork", ("env",), (), 202, "json", "envs:create"),
     "gatewaySelf": ("GET", "/v1/gateway/self", (), (), 200, "json", None),
     "getEnvironment": ("GET", "/v1/environments/{env}", ("env",), (), 200, "json", "envs:read"),
+    "getNetwork": ("GET", "/v1/networks/{network}", ("network",), (), 200, "json", "envs:read"),
     "getOrg": ("GET", "/v1/orgs/{org}", ("org",), (), 200, "json", "envs:read"),
     "getProvider": ("GET", "/v1/providers/{provider}", ("provider",), (), 200, "json", "envs:read"),
     "getPublishedTemplate": ("GET", "/v1/catalog/templates/{author}/{name}", ("author", "name"), (), 200, "json", "envs:read"),
@@ -1414,21 +1899,28 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "getWebhook": ("GET", "/v1/webhooks/{webhook}", ("webhook",), (), 200, "json", "webhooks:manage"),
     "health": ("GET", "/healthz", (), (), 200, "json", None),
     "hello": ("POST", "/v1/hello", (), (), 200, "json", "any"),
+    "identityDiscovery": ("GET", "/.well-known/openid-configuration", (), (), 200, "json", None),
+    "identityJwks": ("GET", "/.well-known/identity-jwks.json", (), (), 200, "json", None),
     "jwks": ("GET", "/.well-known/jwks.json", (), (), 200, "json", None),
+    "listBudgets": ("GET", "/v1/budgets", (), (), 200, "json", "envs:read"),
     "listCredentials": ("GET", "/v1/me/credentials", (), (), 200, "json", "envs:read"),
     "listEnvironments": ("GET", "/v1/environments", (), ("limit", "cursor", "state", "template", "provider", "label", "q", "all", "scope", "deleted"), 200, "json", "envs:read"),
     "listForges": ("GET", "/v1/forges", (), (), 200, "json", "envs:read"),
     "listGateways": ("GET", "/v1/gateways", (), (), 200, "json", "envs:read"),
     "listImages": ("GET", "/v1/images", (), (), 200, "json", "envs:read"),
+    "listNetworkPorts": ("GET", "/v1/environments/{env}/network-ports", ("env",), (), 200, "json", "envs:read"),
     "listNetworkProfiles": ("GET", "/v1/network-profiles", (), (), 200, "json", "envs:read"),
+    "listNetworks": ("GET", "/v1/networks", (), (), 200, "json", "envs:read"),
     "listOrgs": ("GET", "/v1/orgs", (), (), 200, "json", "envs:read"),
     "listPorts": ("GET", "/v1/environments/{env}/ports", ("env",), (), 200, "json", "envs:read"),
+    "listProviderKinds": ("GET", "/v1/provider-kinds", (), (), 200, "json", "envs:read"),
     "listProviders": ("GET", "/v1/providers", (), (), 200, "json", "envs:read"),
     "listResumable": ("GET", "/v1/environments:resumable", (), (), 200, "json", "envs:read"),
     "listSecrets": ("GET", "/v1/secrets", (), (), 200, "json", "envs:read"),
     "listShares": ("GET", "/v1/environments/{env}/shares", ("env",), (), 200, "json", "envs:read"),
     "listSnapshots": ("GET", "/v1/environments/{env}/snapshots", ("env",), (), 200, "json", "envs:read"),
     "listStorageVolumes": ("GET", "/v1/storage-volumes", (), (), 200, "json", "envs:read"),
+    "listStores": ("GET", "/v1/stores", (), (), 200, "json", "envs:read"),
     "listTemplates": ("GET", "/v1/templates", (), (), 200, "json", "envs:read"),
     "listTokens": ("GET", "/v1/me/tokens", (), (), 200, "json", "admin"),
     "listWebhookDeliveries": ("GET", "/v1/webhooks/{webhook}/deliveries", ("webhook",), (), 200, "json", "webhooks:manage"),
@@ -1439,16 +1931,26 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "login": ("POST", "/v1/auth/login", (), (), 200, "json", None),
     "logout": ("POST", "/v1/auth/logout", (), (), 200, "json", "any"),
     "me": ("GET", "/v1/me", (), (), 200, "json", "any"),
+    "moveEnvironment": ("POST", "/v1/environments/{env}:move", ("env",), (), 200, "json", "admin"),
     "myOverrides": ("GET", "/v1/me/overrides", (), (), 200, "json", "envs:read"),
     "myRetention": ("GET", "/v1/me/retention", (), (), 200, "json", "envs:read"),
     "oidcCallback": ("GET", "/v1/auth/oidc/callback", (), (), 302, "redirect", None),
     "oidcStart": ("GET", "/v1/auth/oidc/{provider}/start", ("provider",), ("return", "remember"), 302, "redirect", None),
     "openapi": ("GET", "/v1/openapi.json", (), (), 200, "json", None),
+    "orgBilling": ("GET", "/v1/orgs/{org}/billing", ("org",), (), 200, "json", "admin"),
+    "orgBillingCheckout": ("POST", "/v1/orgs/{org}/billing:checkout", ("org",), (), 200, "json", "admin"),
+    "orgBillingPortal": ("POST", "/v1/orgs/{org}/billing:portal", ("org",), (), 200, "json", "admin"),
+    "orgInvoice": ("GET", "/v1/orgs/{org}/billing/invoices/{invoice}", ("org", "invoice"), (), 200, "json", "admin"),
+    "orgInvoices": ("GET", "/v1/orgs/{org}/billing/invoices", ("org",), (), 200, "json", "admin"),
     "orgRetention": ("GET", "/v1/orgs/{org}/retention", ("org",), (), 200, "json", "envs:read"),
+    "paddlePayPage": ("GET", "/v1/billing/paddle/pay", (), (), 200, "json", None),
+    "paddleWebhook": ("POST", "/v1/billing/paddle", (), (), 200, "json", None),
     "pauseEnvironment": ("POST", "/v1/environments/{env}:pause", ("env",), (), 202, "json", "envs:pause"),
     "previewSpec": ("POST", "/v1/specs:preview", (), (), 200, "json", "envs:read"),
     "probeProvider": ("POST", "/v1/providers/{provider}:check", ("provider",), (), 200, "json", "admin"),
+    "publishNetworkPort": ("POST", "/v1/environments/{env}/network-ports", ("env",), (), 200, "json", "admin"),
     "putArtifactoryToken": ("PUT", "/v1/artifactory/token", (), (), 200, "json", "admin"),
+    "putBudget": ("PUT", "/v1/budgets/{budget}/{budget2}", ("budget", "budget2"), (), 200, "json", "admin"),
     "putCredential": ("PUT", "/v1/me/credentials/{credential}", ("credential",), (), 200, "json", "admin"),
     "putForgeToken": ("PUT", "/v1/forges/{host}/token", ("host",), (), 200, "json", "admin"),
     "putOrgMember": ("POST", "/v1/orgs/{org}/members", ("org",), (), 200, "json", "admin"),
@@ -1456,10 +1958,12 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "recreateEnvironment": ("POST", "/v1/environments/{env}:recreate", ("env",), (), 202, "json", "envs:create"),
     "redeliverWebhook": ("POST", "/v1/webhooks/{webhook}/deliveries/{delivery}:redeliver", ("webhook", "delivery"), (), 200, "json", "webhooks:manage"),
     "releaseZone": ("DELETE", "/v1/environments/{env}/zones/{zone}", ("env", "zone"), (), 200, "json", "zones:request"),
+    "removeNetworkMember": ("DELETE", "/v1/networks/{network}/members/{member}", ("network", "member"), (), 200, "json", "admin"),
     "removeOrgMember": ("DELETE", "/v1/orgs/{org}/members/{member}", ("org", "member"), (), 200, "json", "admin"),
     "removeZoneApp": ("DELETE", "/v1/environments/{env}/zones/{zone}/apps/{app}", ("env", "zone", "app"), (), 200, "json", "zones:request"),
     "renameEnvironment": ("PATCH", "/v1/environments/{env}", ("env",), (), 200, "json", "admin"),
     "renameOrg": ("PATCH", "/v1/orgs/{org}", ("org",), (), 200, "json", "admin"),
+    "resolveBillingConflict": ("POST", "/v1/billing/conflicts/{conflict}:resolve", ("conflict",), (), 200, "json", "admin"),
     "restoreSnapshot": ("POST", "/v1/environments/{env}:restore", ("env",), (), 202, "json", "snapshots:write"),
     "resumeEnvironment": ("POST", "/v1/environments/{env}:resume", ("env",), (), 202, "json", "envs:pause"),
     "revokePreviewLinks": ("DELETE", "/v1/environments/{env}/ports/{port}/links", ("env", "port"), (), 200, "json", "admin"),
@@ -1472,14 +1976,18 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "setOrgRetention": ("PUT", "/v1/orgs/{org}/retention", ("org",), (), 200, "json", "admin"),
     "share": ("POST", "/v1/environments/{env}/shares", ("env",), (), 200, "json", "admin"),
     "startForgeOAuth": ("POST", "/v1/forges/{host}/oauth:start", ("host",), (), 200, "json", "admin"),
+    "storageUsage": ("GET", "/v1/storage", (), ("sort", "limit", "cursor"), 200, "json", "envs:read"),
     "takeoverEnvironment": ("POST", "/v1/environments/{env}:takeover", ("env",), (), 200, "json", "admin"),
     "templateCatalog": ("GET", "/v1/catalog/templates", (), ("q", "tag", "sort", "limit", "offset"), 200, "json", "envs:read"),
     "testProvider": ("POST", "/v1/providers/{provider}:test", ("provider",), (), 200, "json", "admin"),
     "testProviderInput": ("POST", "/v1/providers:test", (), (), 200, "json", "admin"),
+    "testStore": ("POST", "/v1/stores:test", (), (), 200, "json", "admin"),
     "testWebhook": ("POST", "/v1/webhooks/{webhook}:test", ("webhook",), (), 200, "json", "webhooks:manage"),
     "touchZone": ("POST", "/v1/environments/{env}/zones/{zone}:touch", ("env", "zone"), (), 200, "json", "zones:request"),
+    "unpublishNetworkPort": ("DELETE", "/v1/environments/{env}/network-ports/{port}", ("env", "port"), ("network",), 200, "json", "admin"),
     "unshare": ("DELETE", "/v1/environments/{env}/shares/{subject}", ("env", "subject"), (), 200, "json", "admin"),
     "updateProvider": ("PUT", "/v1/providers/{provider}", ("provider",), (), 200, "json", "admin"),
+    "updateStore": ("PATCH", "/v1/stores/{store}", ("store",), ("org",), 200, "json", "admin"),
     "updateTemplate": ("PUT", "/v1/templates/{template}", ("template",), (), 200, "json", "admin"),
     "updateWebhook": ("PATCH", "/v1/webhooks/{webhook}", ("webhook",), (), 200, "json", "webhooks:manage"),
     "uploadEnvironmentSnapshot": ("PUT", "/v1/environment/snapshot", (), ("reason",), 201, "json", None),

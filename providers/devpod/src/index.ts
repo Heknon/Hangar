@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { BootstrapReport, HangarError, REQUIRED_FIELDS, type Capabilities, type EnvironmentContext, type EnvironmentTelemetry, type PauseDescriptor, type HangarAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
+import { BootstrapReport, envIdAdoptable, HangarError, REQUIRED_FIELDS, type Capabilities, type EnvironmentContext, type EnvironmentTelemetry, type PauseDescriptor, type HangarAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
 import { sha256 } from "@hangar/core";
 import { bootstrapProblem, defineProvider, inputsContext, inputsTelemetry, isolatedCommand, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@hangar/provider-kit";
 import { parseConfig, type DevpodConfig, type DevpodConfigInput } from "./config.ts";
@@ -14,6 +14,11 @@ export { devcontainerFor } from "./devcontainer.ts";
 
 const VERSION = "0.1.0";
 const PREFIX = "hangar-";
+/**
+ * The envIds it takes: its own, and the ssh provider's `env-<host>-<id>` (a move from ssh keeps one), no longer than
+ * its own have been (36), so its workspace names stay as long as they have always been.
+ */
+const ENV_IDS = { hosted: true, maxLength: 36 } as const;
 const SUPPORTED = [...REQUIRED_FIELDS, "features", "mounts", "runArgs", "forwardPorts"];
 /** The worker from source; the hangar binary passes `worker` (itself, as `hangar provider worker devpod`) instead. */
 const OP_SCRIPT = join(import.meta.dirname, "op-main.ts");
@@ -66,7 +71,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       return undefined;
     }
   };
-  const sidecarOf = (envId: string) => (/^env-[0-9a-f]+$/.test(envId) ? readJson<Sidecar>(join(envDir(envId), "hangar.json")) : undefined);
+  const sidecarOf = (envId: string) => (envIdAdoptable(ENV_IDS, envId) ? readJson<Sidecar>(join(envDir(envId), "hangar.json")) : undefined);
   const mustSidecar = (envId: string) => {
     const sidecar = sidecarOf(envId);
     if (!sidecar) throw new HangarError("not_found", `environment ${envId} not found`);
@@ -166,6 +171,8 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
     connectKinds: ["ssh"],
     maxResources: {},
     persistentDisk: true,
+    adoptsEnvId: true,
+    envIds: ENV_IDS,
     pause: PAUSE,
     placement: { regions: [], arch: [], capacity: ["on-demand"] },
     zoneKinds: [],
@@ -182,7 +189,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       refuseUnmet(resolved, capabilities());
       refuseSharedVolume(resolved, "devpod");
       const devcontainer = devcontainerFor(resolved, config);
-      if (reuse !== undefined && !/^env-[a-z0-9]{1,32}$/.test(reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
+      if (reuse !== undefined && !envIdAdoptable(ENV_IDS, reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
       const envId = reuse ?? `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
       const existing = sidecarOf(envId);
       if (existing) {

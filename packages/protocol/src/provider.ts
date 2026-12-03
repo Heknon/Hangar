@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Estimate, EstimateCapabilities, ProviderPricingSource } from "./cost.ts";
 import { DiskSource, ForkCapabilities, ProbeResult, ProbeScope, SnapshotCapabilities } from "./fork.ts";
 import { PauseDescriptor, PauseLevel, PauseState } from "./pause.ts";
 import { Placement, PlacementCapabilities } from "./placement.ts";
@@ -26,6 +27,11 @@ export const ErrorCode = z.enum([
    * request, and checks the scope again.
    */
   "unsupported",
+  /**
+   * The action is part of a plan the caller's org is not on (cloud mode only, billing.md). Not retryable: the
+   * message names the feature and where an owner or admin subscribes.
+   */
+  "plan_required",
   "internal",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
@@ -215,6 +221,12 @@ const WsEndpoint = z.object({
   url: z.string(),
   token: z.string().optional(),
   expiresAt: z.string().optional(),
+  /**
+   * Where other environments reach this runtime without the gateway, best first, when they share one of the
+   * provider's direct scopes (`capabilities.network.direct`): its address on the private network, then `url` if
+   * that is reachable too. Absent: `url` alone. Used for environment networks' `direct` path (next.md section 19).
+   */
+  direct: z.array(z.string()).max(4).optional(),
 });
 const SshEndpoint = z.object({
   runtime: z.string(),
@@ -290,8 +302,39 @@ export type EnvironmentTelemetry = z.infer<typeof EnvironmentTelemetry>;
  * What the environment is told about itself (the environment contract): its name and the Hangar URL it can
  * reach, as HANGAR_ENV_NAME and HANGAR_URL. Providers add the region they picked and pass it to inputs.json.
  */
-export const EnvironmentContext = z.object({ name: z.string().max(64).optional(), url: z.string().max(2048).optional() });
+export const EnvironmentContext = z.object({
+  name: z.string().max(64).optional(),
+  url: z.string().max(2048).optional(),
+  /** The networks it is in at start, by name (HANGAR_NETWORKS); the control runtime keeps the live list. */
+  networks: z.array(z.string().max(64)).max(64).optional(),
+});
 export type EnvironmentContext = z.infer<typeof EnvironmentContext>;
+
+/** An envId in the form a provider gives (`env-<id>`). */
+const PLAIN_ENV_ID = /^env-[a-z0-9]{1,32}$/;
+/** An envId in the ssh provider's form, which names its host (`env-<host>-<id>`). */
+const HOSTED_ENV_ID = /^env-[a-z0-9]{1,20}-[a-z0-9]{1,32}$/;
+
+/** The envIds a provider adopts (its capabilities' `envIds`): the forms, and how long one may be. */
+export const EnvIdForms = z.object({
+  /** `env-<host>-<id>` too, besides `env-<id>`. */
+  hosted: z.boolean().default(false),
+  /** The longest it takes (names it derives from one have limits of their own). */
+  maxLength: z.number().int().min(5).max(64).default(36),
+});
+export type EnvIdForms = z.input<typeof EnvIdForms>;
+
+/** Whether a provider whose capabilities say `forms` takes `envId` on create (absent: the plain form, up to 36 characters). */
+export function envIdAdoptable(forms: EnvIdForms | undefined, envId: string): boolean {
+  const { hosted, maxLength } = EnvIdForms.parse(forms ?? {});
+  return envId.length <= maxLength && (PLAIN_ENV_ID.test(envId) || (hosted && HOSTED_ENV_ID.test(envId)));
+}
+
+/** What `forms` takes, in words: "envIds like env-<id> or env-<host>-<id>, up to 48 characters". */
+export function envIdFormsText(forms: EnvIdForms | undefined): string {
+  const { hosted, maxLength } = EnvIdForms.parse(forms ?? {});
+  return `envIds like env-<id>${hosted ? " or env-<host>-<id>" : ""}, up to ${maxLength} characters`;
+}
 
 /** Every provider request carries the protocol version. */
 const Req = <T extends z.ZodRawShape>(shape: T) =>
@@ -332,14 +375,35 @@ export const Verbs = {
       snapshots: SnapshotCapabilities.optional(),
       /** The disk methods `create` takes a `source` by, best first (absent: none; the broker forks light). */
       fork: ForkCapabilities.optional(),
+      /**
+       * Environment networks (next.md section 19): `direct` names the private networks its environments are on
+       * (an operator's words: `lab`, `vpc-eu`). Two environments whose providers share a scope try each other's
+       * `direct` addresses before the gateway's relay. Absent or empty: relay only.
+       */
+      network: z.object({ direct: z.array(z.string().min(1).max(64)).max(16).default([]) }).optional(),
+      /**
+       * Whether `create` takes an envId another provider gave, so a move can land here keeping it (absent: it
+       * cannot, and a move to it is refused before anything happens; a fork still can).
+       */
+      adoptsEnvId: z.boolean().optional(),
+      /**
+       * Which envIds `create` takes from another provider, when it adopts them (absent: the plain form only, up to
+       * 36 characters, which is all a provider took before this was said): `hosted` also takes the ssh provider's
+       * form, `env-<host>-<id>`. A move whose envId it would refuse is refused before anything is made there, the
+       * dry run included (envIdAdoptable).
+       */
+      envIds: EnvIdForms.optional(),
+      /** It prices specs itself (the `estimate` verb), from these sources (absent: the broker's rate card, if any, prices it). */
+      estimate: EstimateCapabilities.optional(),
     }),
   },
   create: {
     request: Req({
       requestId: z.string().min(1),
       /**
-       * Recreate under this envId, one the provider returned before and has since deleted: resuming an
-       * archived environment keeps its id. Absent, the provider picks one.
+       * Create under this envId: one the provider returned before and has since deleted (resuming an archived
+       * environment keeps its id), or one another provider gave (a move between providers keeps it). Absent, the
+       * provider picks one.
        */
       envId: z.string().optional(),
       owner: z.string().min(1),
@@ -399,6 +463,14 @@ export const Verbs = {
     /** Check each advertised capability for real in `scope` (empty: the provider's default scope). */
     request: Req({ scope: ProbeScope.default({}) }),
     response: ProbeResult,
+  },
+  estimate: {
+    /**
+     * What `spec` would cost here: compute, disk, and each pause level. `sources` are the ones to try, in the
+     * broker's order; the provider answers with the first that works and says which (`pricingSource`).
+     */
+    request: Req({ spec: Spec, sources: z.array(ProviderPricingSource).min(1).default(["live", "bundled"]) }),
+    response: Estimate,
   },
   snapshotCreate: {
     /** A disk snapshot of the environment's data disk, named after `snapshotId` (the broker's id for it). */
@@ -488,7 +560,10 @@ export type ZoneVerb = (typeof ZONE_VERBS)[number];
  */
 export const SNAPSHOT_VERBS = ["probe", "snapshotCreate", "snapshotStatus", "snapshotDelete", "snapshotRestore"] as const;
 export type SnapshotVerb = (typeof SNAPSHOT_VERBS)[number];
-export type OptionalVerb = ZoneVerb | SnapshotVerb;
+/** The optional pricing verb: a provider that advertises `capabilities.estimate` implements it. */
+export const COST_VERBS = ["estimate"] as const;
+export type CostVerb = (typeof COST_VERBS)[number];
+export type OptionalVerb = ZoneVerb | SnapshotVerb | CostVerb;
 
 export type Verb = keyof typeof Verbs;
 export const VERBS = Object.keys(Verbs) as Verb[];

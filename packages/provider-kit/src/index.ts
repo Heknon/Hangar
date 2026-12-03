@@ -10,3 +10,4 @@ export * from "./zone-conformance.ts";
 export * from "./pause.ts";
 export * from "./contract.ts";
 export * from "./contract-conformance.ts";
+export * from "./cross-conformance.ts";

@@ -499,7 +499,302 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table snapshots add column checked_at timestamptz`,
     `create index snapshots_failed_recheck on snapshots (created_at) where failed is not null and handle is not null`,
   ],
-  // 37 (phase 5): webhooks, per user or org, with their signing secret encrypted (and the one it replaced, which
+  // 37 (phase 7): cost. Each environment's prices (`cost`, from its estimate: rates per hour and per GB-hour,
+  // per pause level), and the ledger: one row per state interval with its rates, which a trigger keeps as the
+  // row's state, pause level, prices or owner change, so every way an environment changes is counted. A
+  // change within a second of the interval it would close replaces that interval instead (a pause writes its
+  // state, then its level, one statement after the other): at most a second at the newer rate. Live prices
+  // cached a day; budgets, the thresholds each has warned at this month (and at which amount); what clouds
+  // billed, synced daily. An environment nothing prices says why (`unpriced`), and under which settings.
+  [
+    `alter table environments add column cost jsonb`,
+    `alter table environments add column unpriced jsonb`,
+    `create table cost_ledger (
+      id bigserial primary key,
+      env_id text not null,
+      owner text not null,
+      created_by text not null,
+      provider text not null,
+      template text,
+      state text not null,
+      level text,
+      started_at timestamptz not null,
+      ended_at timestamptz,
+      compute_rate double precision not null,
+      storage_rate double precision not null,
+      disk_gb double precision not null,
+      source text not null,
+      currency text not null
+    )`,
+    `create unique index cost_ledger_open on cost_ledger (env_id) where ended_at is null`,
+    `create index cost_ledger_env on cost_ledger (env_id, started_at desc)`,
+    `create index cost_ledger_owner on cost_ledger (owner, started_at)`,
+    `create index cost_ledger_template on cost_ledger (template, started_at) where template is not null`,
+    `create index cost_ledger_ended on cost_ledger (ended_at) where ended_at is not null`,
+    `create function environments_cost_interval() returns trigger language plpgsql as $$
+     declare
+       c jsonb := new.cost;
+       lvl text;
+       compute double precision;
+       storage double precision;
+       disk double precision;
+       open_row cost_ledger%rowtype;
+     begin
+       if c is null or new.state = 'deleted' then
+         update cost_ledger set ended_at = greatest(started_at, now()) where env_id = new.env_id and ended_at is null;
+         return null;
+       end if;
+       storage := coalesce((c->>'storageGbHourly')::double precision, 0);
+       disk := coalesce((c->>'diskGb')::double precision, 0);
+       compute := coalesce((c->>'computeHourly')::double precision, 0);
+       if new.state = 'paused' and new.pause is not null and new.pause ? 'archived' then
+         lvl := 'archive';
+         compute := 0;
+         storage := coalesce((c->>'snapshotGbHourly')::double precision, 0);
+         disk := coalesce((select s.size from snapshots s where s.id = new.pause->'archived'->>'snapshot'), 0) / 1e9;
+       elsif new.state = 'paused' and new.pause is not null then
+         lvl := coalesce(new.pause->'archive'->'under'->>'level', new.pause->>'level');
+         if c->'levels' ? lvl then
+           compute := coalesce((c->'levels'->lvl->>'computeHourly')::double precision, 0);
+           disk := coalesce((c->'levels'->lvl->>'diskGb')::double precision, 0);
+         else
+           compute := case when new.pause->>'billing' = 'compute' then compute else 0 end;
+           disk := case when new.pause->>'billing' = 'none' or new.pause->>'survives' = 'snapshot' then 0 else disk end;
+         end if;
+       elsif new.state in ('paused', 'failed') then
+         compute := 0;
+       end if;
+       select * into open_row from cost_ledger where env_id = new.env_id and ended_at is null for update;
+       if found and open_row.state = new.state and open_row.level is not distinct from lvl and open_row.compute_rate = compute
+          and open_row.storage_rate = storage and open_row.disk_gb = disk and open_row.source = c->>'source'
+          and open_row.currency = c->>'currency' and open_row.owner = new.owner and open_row.created_by = new.created_by then
+         return null;
+       end if;
+       if found and open_row.started_at >= now() - interval '1 second' then
+         update cost_ledger set state = new.state, level = lvl, compute_rate = compute, storage_rate = storage, disk_gb = disk,
+           source = c->>'source', currency = c->>'currency', owner = new.owner, created_by = new.created_by where id = open_row.id;
+         return null;
+       end if;
+       if found then
+         update cost_ledger set ended_at = now() where id = open_row.id;
+       end if;
+       insert into cost_ledger (env_id, owner, created_by, provider, template, state, level, started_at, compute_rate, storage_rate, disk_gb, source, currency)
+         values (new.env_id, new.owner, new.created_by, new.provider, new.template, new.state, lvl, now(), compute, storage, disk, c->>'source', c->>'currency');
+       return null;
+     end $$`,
+    `create trigger environments_cost_insert after insert on environments for each row execute function environments_cost_interval()`,
+    `create trigger environments_cost_update after update of state, pause, cost, owner, created_by on environments for each row
+       when (new.state is distinct from old.state or new.pause is distinct from old.pause or new.cost is distinct from old.cost
+         or new.owner is distinct from old.owner or new.created_by is distinct from old.created_by)
+       execute function environments_cost_interval()`,
+    `create table price_cache (
+      provider_key text not null,
+      spec_hash text not null,
+      source text not null,
+      estimate jsonb not null,
+      fetched_at timestamptz not null default now(),
+      primary key (provider_key, spec_hash, source)
+    )`,
+    `create table budgets (
+      kind text not null check (kind in ('user', 'org', 'template')),
+      subject text not null,
+      amount double precision not null check (amount > 0),
+      currency text not null,
+      thresholds integer[] not null,
+      hard_cap boolean not null default false,
+      updated_by text not null,
+      updated_at timestamptz not null default now(),
+      primary key (kind, subject)
+    )`,
+    `create table budget_alerts (
+      kind text not null,
+      subject text not null,
+      month text not null,
+      threshold integer not null,
+      amount double precision,
+      at timestamptz not null default now(),
+      primary key (kind, subject, month, threshold)
+    )`,
+    `create table billed_costs (
+      provider text not null,
+      env_id text not null,
+      day date not null,
+      amount double precision not null,
+      currency text not null,
+      synced_at timestamptz not null default now(),
+      primary key (provider, env_id, day)
+    )`,
+  ],
+  // 38 (phase 8, billing.md): an org's subscription, by Hangar's org id, with the payment provider's own ids as opaque
+  // strings; `state_at` and `payment_at` are when the provider said what is recorded, so an older event never undoes
+  // a newer one; `seats_dirty_at` debounces seat changes. Webhook events are recorded once by their id. Billing
+  // switches: when this deployment first saw each payment provider on, which starts the owners' notice period.
+  // Only cloud mode reads or writes them.
+  [
+    `create table subscriptions (
+      org_id text primary key,
+      payment_provider text not null,
+      customer_ref text,
+      subscription_ref text unique,
+      status text not null check (status in ('active', 'trialing', 'past_due', 'paused', 'canceled')),
+      plan text not null default 'team',
+      seats integer not null,
+      interval text not null check (interval in ('month', 'year')),
+      current_period_end timestamptz,
+      cancel_at_period_end boolean not null default false,
+      grace_until timestamptz,
+      state_at timestamptz not null,
+      payment_at timestamptz,
+      seats_dirty_at timestamptz,
+      updated_at timestamptz not null default now()
+    )`,
+    `create index subscriptions_seats_dirty on subscriptions (seats_dirty_at) where seats_dirty_at is not null`,
+    `create table billing_webhook_events (
+      payment_provider text not null,
+      event_id text not null,
+      type text not null,
+      occurred_at timestamptz,
+      received_at timestamptz not null default now(),
+      processed_at timestamptz,
+      error text,
+      subscription_ref text,
+      pending boolean not null default false,
+      primary key (payment_provider, event_id)
+    )`,
+    `create index billing_webhook_events_pending on billing_webhook_events (occurred_at) where pending`,
+    // The checkouts Hangar opened, by the provider's transaction id: the only way a subscription is bound to an org
+    // (a checkout's custom data is the buyer's to set). Closed once paid, or canceled at the provider.
+    // `opened_by`: the admin it was opened for, the only one it is handed to again; it is closed if they lose the role.
+    `create table billing_checkouts (
+      payment_provider text not null,
+      transaction_ref text not null,
+      org_id text not null,
+      opened_by text not null,
+      interval text not null check (interval in ('month', 'year')),
+      url text not null,
+      created_at timestamptz not null,
+      closed_at timestamptz,
+      subscription_ref text,
+      primary key (payment_provider, transaction_ref)
+    )`,
+    `create index billing_checkouts_open on billing_checkouts (org_id) where closed_at is null`,
+    // An org whose checkouts are being opened or closed at the provider: held across the provider's call instead of
+    // a row lock, released by its holder's token; one older than a minute was left by a broker that stopped, and is taken over.
+    `create table billing_checkout_locks (org_id text primary key, at timestamptz not null, holder text not null)`,
+    // What a provider said that Hangar's records refuse (a subscription no checkout of Hangar's made, a second one for
+    // an org, one for a deleted org, one at a price that is not Team's): kept once per subscription and kind for an
+    // operator, who sees the kind in the logs and binds or resolves it (hangar admin billing). `refund`: a deleted org's
+    // purchase, what was asked of the provider and its answers so far; `refund_open`: some of it still awaits them;
+    // `refund_refused`: the payments whose refund the provider refused (JSON), never asked again.
+    `create table billing_conflicts (
+      id bigserial primary key,
+      payment_provider text not null,
+      kind text not null,
+      org_id text,
+      subscription_ref text not null,
+      detail text not null,
+      at timestamptz not null default now(),
+      refund text,
+      refund_open boolean not null default false,
+      refund_refused text,
+      resolved_at timestamptz,
+      resolved_by text
+    )`,
+    `create unique index billing_conflicts_once on billing_conflicts (payment_provider, kind, subscription_ref)`,
+    // Orgs whose Team has lapsed or ended, once billing-sync has cut what others than each environment's maker opened
+    // (broker.cutTeamAccess); gone again once the org has Team, so a later lapse cuts again.
+    `create table billing_team_lapses (org_id text primary key, at timestamptz not null)`,
+    // When this deployment saw each provider on (since it was last off), when it was switched off, and the latest
+    // day Team was announced to need a subscription, which a later start or a config edit never brings earlier.
+    `create table billing_switches (
+      payment_provider text primary key,
+      first_seen_at timestamptz not null default now(),
+      off_at timestamptz,
+      announced_required_from timestamptz
+    )`,
+  ],
+  // 39 (phase 4b): environment networks. A network is named per owner (a person, or org:<slug>); members are envIds, so a
+  // move keeps them; published ports are each environment's own; a member's control runtime registers its Noise key
+  // and where its peers' names are; each environment numbers its peers' loopback addresses; the dialing side reports
+  // each pair's path. And the workload identity issuer's keys (current and the ones still verifying).
+  [
+    `create table networks (
+      id text primary key,
+      name text not null,
+      owner text not null,
+      created_by text not null,
+      created_at timestamptz not null default now()
+    )`,
+    `create unique index networks_owner_name on networks (owner, name)`,
+    `create table network_members (
+      network_id text not null references networks (id) on delete cascade,
+      env_id text not null,
+      added_by text not null,
+      added_at timestamptz not null default now(),
+      primary key (network_id, env_id)
+    )`,
+    `create index network_members_env on network_members (env_id)`,
+    `create table network_ports (env_id text not null, port integer not null, created_by text not null, created_at timestamptz not null default now(), primary key (env_id, port))`,
+    `create table network_keys (env_id text primary key, key text not null, names text not null, joined_at timestamptz not null)`,
+    `create table network_addresses (
+      env_id text not null,
+      peer_env_id text not null,
+      network_id text not null references networks (id) on delete cascade,
+      idx integer not null,
+      primary key (env_id, peer_env_id, network_id),
+      unique (env_id, idx)
+    )`,
+    `create table network_paths (from_env text not null, to_env text not null, path text not null, latency_ms double precision, reason text, at timestamptz not null, primary key (from_env, to_env))`,
+    `create table identity_keys (kid text primary key, private_jwk text not null, created_at timestamptz not null default now(), retired_at timestamptz)`,
+  ],
+  // 40 (phase 4b, review round 1): a move in progress (or a moved environment's source still to delete), written before
+  // the row changes, so a broker that dies mid-move leaves what the next one needs to roll it back or forward.
+  [
+    `alter table environments add column move jsonb`,
+    `create index environments_moving on environments (env_id) where move is not null`,
+  ],
+  // 41 (phase 4b, review round 1): a port is published to one network, not to every network its environment is in. What
+  // was published before goes to every network the environment is in now (what its peers could reach until then).
+  [
+    `create table network_ports_by_network (
+      network_id text not null references networks (id) on delete cascade,
+      env_id text not null,
+      port integer not null,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      primary key (network_id, env_id, port)
+    )`,
+    `insert into network_ports_by_network (network_id, env_id, port, created_by, created_at)
+       select m.network_id, p.env_id, p.port, p.created_by, p.created_at from network_ports p join network_members m on m.env_id = p.env_id`,
+    `drop table network_ports`,
+    `alter table network_ports_by_network rename to network_ports`,
+    `create index network_ports_env on network_ports (env_id)`,
+  ],
+  // 42 (phase 6a): provider kinds are data (provider-kinds.ts), so the kinds and credential methods are whatever the
+  // broker offers, checked as a provider is saved; buckets people and orgs add for their snapshots; and the hosted
+  // store's use per owner, summed from the snapshots in it. A store is referenced by an id never reused (`bucket:<id>`):
+  // a new bucket of an old one's name inherits none of its snapshots. One bucket per owner; a provider's bucket gets a
+  // row (`provider` set) for each set of settings snapshots went to, so changing them strands none. A snapshot whose
+  // store could not be reached as it was to be deleted is kept, and says why (`unreachable`).
+  [
+    `alter table providers drop constraint if exists providers_kind_check, drop constraint if exists providers_auth_method_check`,
+    `create table snapshot_stores (
+      id text primary key,
+      owner text not null,
+      name text not null,
+      provider text,
+      kind text not null check (kind in ('s3')),
+      settings jsonb not null,
+      credentials text not null,
+      created_by text not null,
+      created_at timestamptz not null default now()
+    )`,
+    `create unique index snapshot_stores_one_per_owner on snapshot_stores (owner) where provider is null`,
+    `create index snapshot_stores_provider on snapshot_stores (owner, provider) where provider is not null`,
+    `create index snapshots_owner_store on snapshots (owner, store)`,
+    `alter table snapshots add column unreachable text`,
+  ],
+  // 43 (phase 5): webhooks, per user or org, with their signing secret encrypted (and the one it replaced, which
   // signs too until previous_until), how many events in a row failed; and each event sent to each, with its
   // retries and outcome (the delivery log its managers read), held_until while a broker is sending it.
   [

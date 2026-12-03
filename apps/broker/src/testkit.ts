@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
-import { Policy, type Environment, type ErrorBody, type Template, type Verb } from "@hangar/protocol";
+import { HangarError, Policy, type Environment, type ErrorBody, type Template, type Verb } from "@hangar/protocol";
 import type { ProviderClient } from "@hangar/provider-kit";
 import { BrokerConfig } from "./config.ts";
 import { adaptPglite, postgresDb, type Db } from "./broker/db.ts";
@@ -14,6 +14,9 @@ import type { AuditEntry } from "./broker/audit.ts";
 import type { Principal } from "./broker/auth.ts";
 import { startBroker, type RunningBroker, type StartBrokerOptions } from "./server.ts";
 import { silentLogger } from "@hangar/telemetry";
+import { memoryProvider } from "@hangar/provider-memory";
+import type { ProviderKindDefinition } from "./broker/provider-kinds.ts";
+import type { S3StoreOptions } from "./broker/snapshot-store.ts";
 
 export const TOKENS = { alice: "alice-token-0123456789", bob: "bob-token-0123456789ab", root: "root-token-0123456789a" };
 export const GATEWAY_SECRET = "gateway-secret-0123456789";
@@ -225,4 +228,56 @@ export async function startPostgresContainer(name: string): Promise<string> {
     await new Promise((r) => setTimeout(r, 500));
   }
   throw new Error("postgres never became ready");
+}
+
+/**
+ * A provider kind the broker does not ship (tests): environments in memory, behind a "region" setting and an access
+ * key. It is one entry passed as `providerKinds`, with no other change anywhere, which is what next.md section 9
+ * asks of a kind. With `bucket`, its environments' snapshots go to that S3 bucket (snapshot store routing).
+ */
+export function sandboxKind(
+  options: {
+    /** Its environments' snapshot bucket: fixed, or from the provider's settings (a region of its own, say). */
+    bucket?: Omit<S3StoreOptions, "fetch" | "now"> | ((settings: Record<string, unknown>) => Omit<S3StoreOptions, "fetch" | "now">);
+    key?: string;
+    onCreate?: (envId: string, token: string | undefined) => void;
+  } = {},
+): ProviderKindDefinition {
+  const key = options.key ?? "open-sesame-0123456789";
+  return {
+    view: {
+      kind: "sandbox",
+      label: "Sandbox",
+      description: "Environments in the broker's memory, for tests.",
+      fields: [
+        { key: "auth.accessKey", label: "Access key", type: "secret", required: true },
+        { key: "region", label: "Region", type: "text", required: true, pattern: { regex: "^[a-z]+-[0-9]$", message: "A region like lab-1" } },
+        { key: "zones", label: "Zones", type: "list", advanced: true },
+      ],
+      setup: { title: "Make a key", steps: [{ text: "Make a key for {{region}}.", code: "sandbox keys create --region {{region}}" }], defaults: { region: "lab-1" } },
+      permissions: [{ name: "environments", need: "required", why: "Each environment is one.", scope: "namespace" }],
+    },
+    define(input, auth) {
+      const region = typeof input.region === "string" ? input.region : "";
+      if (!/^[a-z]+-[0-9]$/.test(region)) throw new HangarError("invalid_spec", `region ${region || "(none)"} is not a region like lab-1`, { path: "region" });
+      if (typeof auth?.accessKey !== "string" || !auth.accessKey) throw new HangarError("invalid_spec", "an access key is needed", { path: "auth.accessKey" });
+      return { settings: { region, zones: Array.isArray(input.zones) ? input.zones : [] }, auth: { accessKey: auth.accessKey } };
+    },
+    async test(definition) {
+      const ok = definition.auth.accessKey === key;
+      return { ok, testedAt: new Date().toISOString(), checks: [{ name: "credentials", ok, message: ok ? `signed in to ${String(definition.settings.region)}` : `region ${String(definition.settings.region)} refused the access key` }] };
+    },
+    provider: () => {
+      const memory = memoryProvider({ readyAfterMs: 0 });
+      return {
+        ...memory,
+        async create(request) {
+          const out = await memory.create(request);
+          options.onCreate?.(out.envId, request.hangar?.token);
+          return out;
+        },
+      };
+    },
+    ...(options.bucket ? { snapshotBucket: (row) => (typeof options.bucket === "function" ? options.bucket(row.settings) : options.bucket) } : {}),
+  };
 }

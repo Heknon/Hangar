@@ -537,11 +537,15 @@ describe("--json", () => {
     "provider test": "local.test.ts runs it with --json",
     "airgap mirror": "supply/bundle.test.ts runs it with --json",
     "airgap import": "supply/bundle.test.ts runs it with --json",
+    "admin billing": "commands/billing-admin.test.ts runs it with --json against a cloud-mode broker",
     login: "signing in above runs it",
     init: "writes into a repository; below",
     "environment boot": "the container's entrypoint",
     "environment echo": "the test runtime",
     "environment control": "the control runtime, started by the environment",
+    storage: "commands/storage.test.ts runs it with --json against a real broker",
+    "provider add": "commands/storage.test.ts runs it with --json against a real broker",
+    "bucket update": "commands/buckets.test.ts runs it with --json against a real broker and bucket",
     run: "commands/work.test.ts runs it with --json against a real control runtime",
     shell: "a terminal session: --json is a usage error (commands/work.test.ts)",
     "share add": "commands/access.test.ts runs it with --json against a real broker",
@@ -553,6 +557,21 @@ describe("--json", () => {
     "port close": "commands/ports.test.ts runs it with --json",
     "port forward": "a session: --json is a usage error (commands/ports.test.ts)",
     ...Object.fromEntries(["add", "list", "test", "deliveries", "redeliver", "rotate", "remove"].map((verb) => [`webhook ${verb}`, "commands/webhooks.test.ts runs it with --json against a real broker"])),
+    "network create": "commands/networks.test.ts runs it against a real broker",
+    "network list": "commands/networks.test.ts runs it with --json against a real broker",
+    "network delete": "commands/networks.test.ts runs it with --json against a real broker",
+    "network add": "commands/networks.test.ts runs it with --json against a real broker",
+    "network remove": "commands/networks.test.ts runs it with --json against a real broker",
+    "network expose": "commands/networks.test.ts runs it with --json against a real broker",
+    "network unexpose": "commands/networks.test.ts runs it with --json against a real broker",
+    "network status": "commands/networks.test.ts runs it with --json against a real broker",
+    "network hosts": "inside an environment: commands/networks.test.ts runs it with --json",
+    "identity token": "inside an environment: commands/networks.test.ts runs it with --json against a real broker",
+    move: "commands/networks.test.ts runs it with --json against a real broker",
+    cost: "commands/cost.test.ts runs it with --json against a real broker",
+    "budget list": "commands/cost.test.ts runs it with --json against a real broker",
+    "budget set": "commands/cost.test.ts runs it with --json against a real broker",
+    "budget remove": "commands/cost.test.ts runs it with --json against a real broker",
   };
 
   it("prints only JSON on stdout for every command, the API's object or a small result", async () => {
@@ -667,8 +686,8 @@ describe("--json", () => {
     await cli(["new", "one"], { env });
     expect(await cli(["status", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringMatching(/^\{"error":\{"code":"usage","message":"missing <env>/) });
     expect(await cli(["delete", "one", "--json"], { env, answers: [] })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
-    const planned = await cli(["move", "one", "--provider", "two", "--json"], { env });
-    expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar move is not available yet (phase 4b: moving an environment to another provider)", retryable: false } }]);
+    const planned = await cli(["logs", "one", "--json"], { env });
+    expect([planned.code, planned.out, JSON.parse(planned.err)]).toEqual([1, "", { error: { code: "not_available", message: "hangar logs is not available yet (phase 2b: bootstrap and runtime logs)", retryable: false } }]);
   });
 });
 

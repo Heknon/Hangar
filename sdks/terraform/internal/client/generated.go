@@ -9,10 +9,13 @@ var _ = json.RawMessage(nil)
 // Operations: each is "METHOD path", with {name} for its path parameters.
 const (
 	OpAcceptInvite               = "POST /v1/auth/invites:accept"
+	OpAddNetworkMember           = "POST /v1/networks/{network}/members"
 	OpApproveZoneRequest         = "POST /v1/zone-requests/{request}:approve"
 	OpArtifactory                = "GET /v1/artifactory"
 	OpArtifactoryRepositories    = "GET /v1/artifactory/repositories"
 	OpAuthProviders              = "GET /v1/auth/providers"
+	OpBillingConflicts           = "GET /v1/billing/conflicts"
+	OpBindSubscription           = "POST /v1/billing/subscriptions/{subscription}:bind"
 	OpChangePassword             = "PUT /v1/me/password"
 	OpCheckGateway               = "POST /v1/gateways/{gateway}:check"
 	OpCheckSpec                  = "POST /v1/specs:check"
@@ -20,26 +23,32 @@ const (
 	OpConnectEnvironment         = "POST /v1/environments/{env}:connect"
 	OpConsoleSession             = "GET /v1/auth/session"
 	OpCopyPublishedTemplate      = "POST /v1/catalog/templates/{author}/{name}:copy"
+	OpCostReport                 = "GET /v1/costs"
 	OpCreateConsoleSession       = "POST /v1/auth/session"
 	OpCreateEnvironment          = "POST /v1/environments"
 	OpCreateGateway              = "POST /v1/gateways"
 	OpCreateImage                = "POST /v1/images"
 	OpCreateInvite               = "POST /v1/auth/invites"
+	OpCreateNetwork              = "POST /v1/networks"
 	OpCreateOrg                  = "POST /v1/orgs"
 	OpCreatePreviewLink          = "POST /v1/environments/{env}/ports/{port}/links"
 	OpCreateProvider             = "POST /v1/providers"
+	OpCreateStore                = "POST /v1/stores"
 	OpCreateTemplate             = "POST /v1/templates"
 	OpCreateToken                = "POST /v1/me/tokens"
 	OpCreateWebhook              = "POST /v1/webhooks"
+	OpDeleteBudget               = "DELETE /v1/budgets/{budget}/{budget2}"
 	OpDeleteConsoleSession       = "DELETE /v1/auth/session"
 	OpDeleteCredential           = "DELETE /v1/me/credentials/{credential}"
 	OpDeleteEnvironment          = "DELETE /v1/environments/{env}"
 	OpDeleteGateway              = "DELETE /v1/gateways/{gateway}"
 	OpDeleteImage                = "DELETE /v1/images/{image}"
 	OpDeleteMyOverrides          = "DELETE /v1/me/overrides"
+	OpDeleteNetwork              = "DELETE /v1/networks/{network}"
 	OpDeleteOrg                  = "DELETE /v1/orgs/{org}"
 	OpDeleteProvider             = "DELETE /v1/providers/{provider}"
 	OpDeleteSnapshot             = "DELETE /v1/snapshots/{snapshot}"
+	OpDeleteStore                = "DELETE /v1/stores/{store}"
 	OpDeleteTemplate             = "DELETE /v1/templates/{template}"
 	OpDeleteToken                = "DELETE /v1/me/tokens/{token}"
 	OpDeleteWebhook              = "DELETE /v1/webhooks/{webhook}"
@@ -48,12 +57,17 @@ const (
 	OpDisconnectArtifactory      = "DELETE /v1/artifactory"
 	OpDisconnectForge            = "DELETE /v1/forges/{host}"
 	OpDiscover                   = "GET /.well-known/hangar"
+	OpEnvironmentCost            = "GET /v1/environments/{env}/cost"
 	OpEnvironmentCredentials     = "GET /v1/environment/credentials"
 	OpEnvironmentDeployZoneApp   = "POST /v1/environment/zones/{zone}/apps"
 	OpEnvironmentExtendZone      = "POST /v1/environment/zones/{zone}:extend"
 	OpEnvironmentForgeTokens     = "GET /v1/environment/forge-tokens"
+	OpEnvironmentIdentityToken   = "POST /v1/environment/identity-token"
+	OpEnvironmentJoinNetwork     = "PUT /v1/environment/network"
+	OpEnvironmentNetwork         = "GET /v1/environment/network"
 	OpEnvironmentReleaseZone     = "DELETE /v1/environment/zones/{zone}"
 	OpEnvironmentRemoveZoneApp   = "DELETE /v1/environment/zones/{zone}/apps/{app}"
+	OpEnvironmentReportPaths     = "POST /v1/environment/network/paths"
 	OpEnvironmentRequestZone     = "POST /v1/environment/zones"
 	OpEnvironmentResizeZone      = "POST /v1/environment/zones/{zone}:resize"
 	OpEnvironmentSnapshot        = "GET /v1/environment/snapshot"
@@ -70,6 +84,7 @@ const (
 	OpForkEnvironment            = "POST /v1/environments/{env}:fork"
 	OpGatewaySelf                = "GET /v1/gateway/self"
 	OpGetEnvironment             = "GET /v1/environments/{env}"
+	OpGetNetwork                 = "GET /v1/networks/{network}"
 	OpGetOrg                     = "GET /v1/orgs/{org}"
 	OpGetProvider                = "GET /v1/providers/{provider}"
 	OpGetPublishedTemplate       = "GET /v1/catalog/templates/{author}/{name}"
@@ -77,21 +92,28 @@ const (
 	OpGetWebhook                 = "GET /v1/webhooks/{webhook}"
 	OpHealth                     = "GET /healthz"
 	OpHello                      = "POST /v1/hello"
+	OpIdentityDiscovery          = "GET /.well-known/openid-configuration"
+	OpIdentityJwks               = "GET /.well-known/identity-jwks.json"
 	OpJwks                       = "GET /.well-known/jwks.json"
+	OpListBudgets                = "GET /v1/budgets"
 	OpListCredentials            = "GET /v1/me/credentials"
 	OpListEnvironments           = "GET /v1/environments"
 	OpListForges                 = "GET /v1/forges"
 	OpListGateways               = "GET /v1/gateways"
 	OpListImages                 = "GET /v1/images"
+	OpListNetworkPorts           = "GET /v1/environments/{env}/network-ports"
 	OpListNetworkProfiles        = "GET /v1/network-profiles"
+	OpListNetworks               = "GET /v1/networks"
 	OpListOrgs                   = "GET /v1/orgs"
 	OpListPorts                  = "GET /v1/environments/{env}/ports"
+	OpListProviderKinds          = "GET /v1/provider-kinds"
 	OpListProviders              = "GET /v1/providers"
 	OpListResumable              = "GET /v1/environments:resumable"
 	OpListSecrets                = "GET /v1/secrets"
 	OpListShares                 = "GET /v1/environments/{env}/shares"
 	OpListSnapshots              = "GET /v1/environments/{env}/snapshots"
 	OpListStorageVolumes         = "GET /v1/storage-volumes"
+	OpListStores                 = "GET /v1/stores"
 	OpListTemplates              = "GET /v1/templates"
 	OpListTokens                 = "GET /v1/me/tokens"
 	OpListWebhookDeliveries      = "GET /v1/webhooks/{webhook}/deliveries"
@@ -102,16 +124,26 @@ const (
 	OpLogin                      = "POST /v1/auth/login"
 	OpLogout                     = "POST /v1/auth/logout"
 	OpMe                         = "GET /v1/me"
+	OpMoveEnvironment            = "POST /v1/environments/{env}:move"
 	OpMyOverrides                = "GET /v1/me/overrides"
 	OpMyRetention                = "GET /v1/me/retention"
 	OpOidcCallback               = "GET /v1/auth/oidc/callback"
 	OpOidcStart                  = "GET /v1/auth/oidc/{provider}/start"
 	OpOpenapi                    = "GET /v1/openapi.json"
+	OpOrgBilling                 = "GET /v1/orgs/{org}/billing"
+	OpOrgBillingCheckout         = "POST /v1/orgs/{org}/billing:checkout"
+	OpOrgBillingPortal           = "POST /v1/orgs/{org}/billing:portal"
+	OpOrgInvoice                 = "GET /v1/orgs/{org}/billing/invoices/{invoice}"
+	OpOrgInvoices                = "GET /v1/orgs/{org}/billing/invoices"
 	OpOrgRetention               = "GET /v1/orgs/{org}/retention"
+	OpPaddlePayPage              = "GET /v1/billing/paddle/pay"
+	OpPaddleWebhook              = "POST /v1/billing/paddle"
 	OpPauseEnvironment           = "POST /v1/environments/{env}:pause"
 	OpPreviewSpec                = "POST /v1/specs:preview"
 	OpProbeProvider              = "POST /v1/providers/{provider}:check"
+	OpPublishNetworkPort         = "POST /v1/environments/{env}/network-ports"
 	OpPutArtifactoryToken        = "PUT /v1/artifactory/token"
+	OpPutBudget                  = "PUT /v1/budgets/{budget}/{budget2}"
 	OpPutCredential              = "PUT /v1/me/credentials/{credential}"
 	OpPutForgeToken              = "PUT /v1/forges/{host}/token"
 	OpPutOrgMember               = "POST /v1/orgs/{org}/members"
@@ -119,10 +151,12 @@ const (
 	OpRecreateEnvironment        = "POST /v1/environments/{env}:recreate"
 	OpRedeliverWebhook           = "POST /v1/webhooks/{webhook}/deliveries/{delivery}:redeliver"
 	OpReleaseZone                = "DELETE /v1/environments/{env}/zones/{zone}"
+	OpRemoveNetworkMember        = "DELETE /v1/networks/{network}/members/{member}"
 	OpRemoveOrgMember            = "DELETE /v1/orgs/{org}/members/{member}"
 	OpRemoveZoneApp              = "DELETE /v1/environments/{env}/zones/{zone}/apps/{app}"
 	OpRenameEnvironment          = "PATCH /v1/environments/{env}"
 	OpRenameOrg                  = "PATCH /v1/orgs/{org}"
+	OpResolveBillingConflict     = "POST /v1/billing/conflicts/{conflict}:resolve"
 	OpRestoreSnapshot            = "POST /v1/environments/{env}:restore"
 	OpResumeEnvironment          = "POST /v1/environments/{env}:resume"
 	OpRevokePreviewLinks         = "DELETE /v1/environments/{env}/ports/{port}/links"
@@ -135,14 +169,18 @@ const (
 	OpSetOrgRetention            = "PUT /v1/orgs/{org}/retention"
 	OpShare                      = "POST /v1/environments/{env}/shares"
 	OpStartForgeOAuth            = "POST /v1/forges/{host}/oauth:start"
+	OpStorageUsage               = "GET /v1/storage"
 	OpTakeoverEnvironment        = "POST /v1/environments/{env}:takeover"
 	OpTemplateCatalog            = "GET /v1/catalog/templates"
 	OpTestProvider               = "POST /v1/providers/{provider}:test"
 	OpTestProviderInput          = "POST /v1/providers:test"
+	OpTestStore                  = "POST /v1/stores:test"
 	OpTestWebhook                = "POST /v1/webhooks/{webhook}:test"
 	OpTouchZone                  = "POST /v1/environments/{env}/zones/{zone}:touch"
+	OpUnpublishNetworkPort       = "DELETE /v1/environments/{env}/network-ports/{port}"
 	OpUnshare                    = "DELETE /v1/environments/{env}/shares/{subject}"
 	OpUpdateProvider             = "PUT /v1/providers/{provider}"
+	OpUpdateStore                = "PATCH /v1/stores/{store}"
 	OpUpdateTemplate             = "PUT /v1/templates/{template}"
 	OpUpdateWebhook              = "PATCH /v1/webhooks/{webhook}"
 	OpUploadEnvironmentSnapshot  = "PUT /v1/environment/snapshot"
@@ -168,8 +206,6 @@ type Capacity = string
 
 type ChosenName = string
 
-type ClusterAuth = json.RawMessage
-
 type CreateApiTokenRequest struct {
 	ExpiresInDays *int64       `json:"expiresInDays,omitempty"`
 	Limits        *TokenLimits `json:"limits,omitempty"`
@@ -193,6 +229,8 @@ type CreateOrgRequest struct {
 	Slug OrgSlug `json:"slug"`
 }
 
+type Currency = string
+
 type DiagnosticEvent struct {
 	Count    *int64  `json:"count,omitempty"`
 	LastSeen *string `json:"lastSeen,omitempty"`
@@ -213,8 +251,14 @@ type DiagnosticsLogsItem struct {
 	Source string   `json:"source"`
 }
 
+type EnvIdForms struct {
+	Hosted    bool  `json:"hosted"`
+	MaxLength int64 `json:"maxLength"`
+}
+
 type Environment struct {
 	Access        *string                  `json:"access,omitempty"`
+	Cost          *EnvironmentCost         `json:"cost,omitempty"`
 	CreatedAt     string                   `json:"createdAt"`
 	DeletedAt     *string                  `json:"deletedAt,omitempty"`
 	DeletedBy     *string                  `json:"deletedBy,omitempty"`
@@ -241,7 +285,18 @@ type Environment struct {
 	SpecHash      string                   `json:"specHash"`
 	State         State                    `json:"state"`
 	Template      *string                  `json:"template,omitempty"`
+	Unpriced      *string                  `json:"unpriced,omitempty"`
 	Zones         *EnvironmentZones        `json:"zones,omitempty"`
+}
+
+type EnvironmentCost struct {
+	AsOf          string        `json:"asOf"`
+	Currency      Currency      `json:"currency"`
+	Hourly        float64       `json:"hourly"`
+	Label         *string       `json:"label,omitempty"`
+	Month         float64       `json:"month"`
+	PricingSource PricingSource `json:"pricingSource"`
+	SoFar         float64       `json:"soFar"`
 }
 
 type EnvironmentRepo struct {
@@ -352,6 +407,7 @@ type PauseBilling = string
 
 type PauseDescriptor struct {
 	Billing       PauseBilling                 `json:"billing"`
+	CostHourly    *float64                     `json:"costHourly,omitempty"`
 	Default       *bool                        `json:"default,omitempty"`
 	Label         string                       `json:"label"`
 	Level         PauseLevel                   `json:"level"`
@@ -435,6 +491,8 @@ type PodSummaryContainersItemLastState struct {
 	State    string  `json:"state"`
 }
 
+type PricingSource = string
+
 type ProbeAnswer struct {
 	Probe json.RawMessage `json:"probe"`
 }
@@ -464,19 +522,11 @@ type Problem struct {
 type ProblemCode = string
 
 type ProviderInput struct {
-	ApiServer             *string      `json:"apiServer,omitempty"`
-	Auth                  ClusterAuth  `json:"auth"`
-	BundleImage           *string      `json:"bundleImage,omitempty"`
-	CaCertificate         *string      `json:"caCertificate,omitempty"`
-	Description           *string      `json:"description,omitempty"`
-	Gateway               *string      `json:"gateway,omitempty"`
-	ImagePullSecrets      []string     `json:"imagePullSecrets,omitempty"`
-	InsecureSkipTlsVerify *bool        `json:"insecureSkipTlsVerify,omitempty"`
-	Kind                  ProviderKind `json:"kind"`
-	Name                  ChosenName   `json:"name"`
-	Namespace             string       `json:"namespace"`
-	RuntimeClassName      *string      `json:"runtimeClassName,omitempty"`
-	StorageClass          *string      `json:"storageClass,omitempty"`
+	Auth        map[string]json.RawMessage `json:"auth,omitempty"`
+	Description *string                    `json:"description,omitempty"`
+	Gateway     *string                    `json:"gateway,omitempty"`
+	Kind        ProviderKind               `json:"kind"`
+	Name        ChosenName                 `json:"name"`
 }
 
 type ProviderKind = string
@@ -496,40 +546,30 @@ type ProviderTestResultChecksItem struct {
 }
 
 type ProviderUpdate struct {
-	ApiServer             *string      `json:"apiServer,omitempty"`
-	Auth                  *ClusterAuth `json:"auth,omitempty"`
-	BundleImage           *string      `json:"bundleImage,omitempty"`
-	CaCertificate         *string      `json:"caCertificate,omitempty"`
-	Description           *string      `json:"description,omitempty"`
-	Gateway               *string      `json:"gateway,omitempty"`
-	ImagePullSecrets      []string     `json:"imagePullSecrets,omitempty"`
-	InsecureSkipTlsVerify *bool        `json:"insecureSkipTlsVerify,omitempty"`
-	Kind                  ProviderKind `json:"kind"`
-	Namespace             string       `json:"namespace"`
-	RuntimeClassName      *string      `json:"runtimeClassName,omitempty"`
-	StorageClass          *string      `json:"storageClass,omitempty"`
+	Auth        map[string]json.RawMessage `json:"auth,omitempty"`
+	Description *string                    `json:"description,omitempty"`
+	Gateway     *string                    `json:"gateway,omitempty"`
+	Kind        ProviderKind               `json:"kind"`
 }
 
 type ProviderView struct {
+	AdoptsEnvID           *bool                  `json:"adoptsEnvId,omitempty"`
 	ApiServer             *string                `json:"apiServer,omitempty"`
 	AuthMethod            *string                `json:"authMethod,omitempty"`
-	BundleImage           *string                `json:"bundleImage,omitempty"`
-	CaCertificate         *string                `json:"caCertificate,omitempty"`
 	CreatedAt             *string                `json:"createdAt,omitempty"`
 	Description           *string                `json:"description,omitempty"`
+	EnvIds                *EnvIdForms            `json:"envIds,omitempty"`
 	Environments          int64                  `json:"environments"`
 	Gateway               *string                `json:"gateway,omitempty"`
-	ImagePullSecrets      []string               `json:"imagePullSecrets"`
-	InsecureSkipTlsVerify bool                   `json:"insecureSkipTlsVerify"`
+	ImagePullSecrets      []string               `json:"imagePullSecrets,omitempty"`
+	InsecureSkipTlsVerify *bool                  `json:"insecureSkipTlsVerify,omitempty"`
 	Kind                  json.RawMessage        `json:"kind"`
 	LastTest              *ProviderTestResult    `json:"lastTest,omitempty"`
 	Name                  string                 `json:"name"`
 	Namespace             *string                `json:"namespace,omitempty"`
 	Placement             *PlacementCapabilities `json:"placement,omitempty"`
 	Probes                []ProbeResult          `json:"probes,omitempty"`
-	RuntimeClassName      *string                `json:"runtimeClassName,omitempty"`
 	Scope                 string                 `json:"scope"`
-	StorageClass          *string                `json:"storageClass,omitempty"`
 	UpdatedAt             *string                `json:"updatedAt,omitempty"`
 }
 

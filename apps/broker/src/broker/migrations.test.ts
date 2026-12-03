@@ -168,3 +168,33 @@ describe("migrations", () => {
     });
   }
 });
+
+describe("network ports", () => {
+  it("go, once published to an environment, to every network it is in, as each network's own (review S4)", async () => {
+    // The migration that made them per network: the one whose statements make network_ports_by_network.
+    const at = MIGRATIONS.findIndex((statements) => statements.some((s) => s.includes("create table network_ports_by_network")));
+    expect(at).toBeGreaterThan(0);
+    const pg = new PGlite();
+    const db = adaptPglite(pg);
+    await db.query("create table schema_migrations (version integer primary key, applied_at timestamptz not null default now())");
+    for (const [index, statements] of MIGRATIONS.slice(0, at).entries()) {
+      for (const statement of statements) await db.query(statement);
+      await db.query("insert into schema_migrations (version) values ($1)", [index + 1]);
+    }
+    for (const [id, name] of [["net-1", "one"], ["net-2", "two"]]) await db.query("insert into networks (id, name, owner, created_by) values ($1, $2, 'alice', 'alice')", [id, name]);
+    await db.query("insert into network_members (network_id, env_id, added_by) values ('net-1', 'env-r', 'alice'), ('net-2', 'env-r', 'alice'), ('net-1', 'env-q', 'alice')");
+    await db.query("insert into network_ports (env_id, port, created_by) values ('env-r', 5432, 'alice'), ('env-q', 80, 'alice'), ('env-gone', 22, 'alice')");
+
+    expect(await migrate(db)).toEqual(from(at + 1));
+    const { rows } = await db.query("select network_id, env_id, port from network_ports order by network_id, env_id");
+    expect(rows).toEqual([
+      { network_id: "net-1", env_id: "env-q", port: 80 },
+      { network_id: "net-1", env_id: "env-r", port: 5432 },
+      { network_id: "net-2", env_id: "env-r", port: 5432 },
+    ]);
+    // A network's ports go with it.
+    await db.query("delete from networks where id = 'net-2'");
+    expect((await db.query("select count(*)::int as n from network_ports")).rows).toEqual([{ n: 2 }]);
+    await pg.close();
+  });
+});

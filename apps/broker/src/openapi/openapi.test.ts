@@ -48,18 +48,18 @@ describe("the OpenAPI document", () => {
   });
 
   it("takes routes added elsewhere without an edit here: summaries, unique parameter names, public discovery documents", () => {
-    // Routes like those other tracks add (the reviewers' list): none is in ROUTE_DOCS.
+    // Routes shaped like those other tracks added (the reviewers' list, documented since): none is in ROUTE_DOCS.
     const added = [
-      "GET /.well-known/openid-configuration",
-      "GET /.well-known/identity-jwks.json",
-      "GET /v1/environment/network",
-      "POST /v1/environment/identity-token",
-      "DELETE /v1/networks/{id}/members/{id}",
-      "GET /v1/orgs/{id}/billing/invoices/{id}",
-      "PUT /v1/budgets/{id}/{id}",
-      "GET /v1/provider-kinds",
-      "GET /v1/environments/{id}/network-ports",
-      "DELETE /v1/environments/{id}/network-ports/{port}",
+      "GET /.well-known/example-configuration",
+      "GET /.well-known/example-keys.json",
+      "GET /v1/environment/example",
+      "POST /v1/environment/example-token",
+      "DELETE /v1/groups/{id}/members/{id}",
+      "GET /v1/orgs/{id}/receipts/{id}",
+      "PUT /v1/quotas/{id}/{id}",
+      "GET /v1/example-kinds",
+      "GET /v1/environments/{id}/example-ports",
+      "DELETE /v1/environments/{id}/example-ports/{port}",
     ];
     const more = openApiDocument([...API_ROUTES, ...added]) as unknown as Doc;
     const ops = operations(more as unknown as Document);
@@ -79,12 +79,12 @@ describe("the OpenAPI document", () => {
     expect(namedPath("/v1/environments/{id}/network-ports/{port}").path).toBe("/v1/environments/{env}/network-ports/{port}");
     // Discovery documents are public, as the router answers them; the environment's own routes take its credential.
     expect(added.map((route) => [route, routeAuth(route)]).slice(0, 4)).toEqual([
-      ["GET /.well-known/openid-configuration", "public"],
-      ["GET /.well-known/identity-jwks.json", "public"],
-      ["GET /v1/environment/network", "environment"],
-      ["POST /v1/environment/identity-token", "environment"],
+      ["GET /.well-known/example-configuration", "public"],
+      ["GET /.well-known/example-keys.json", "public"],
+      ["GET /v1/environment/example", "environment"],
+      ["POST /v1/environment/example-token", "environment"],
     ]);
-    expect(more.paths["/.well-known/openid-configuration"]!.get!.security).toEqual([]);
+    expect(more.paths["/.well-known/example-configuration"]!.get!.security).toEqual([]);
   });
 
   it("names every path parameter after what it is, and none twice", () => {
@@ -99,7 +99,7 @@ describe("the OpenAPI document", () => {
   });
 
   it("describes who may call each route: bearer tokens with the scope scopes.ts asks, the console's cookie with its CSRF header", () => {
-    expect(Object.keys(doc.components.securitySchemes).sort()).toEqual(["bearerToken", "consoleSession", "cronSecret", "csrfToken", "environmentCredential", "gatewaySecret"]);
+    expect(Object.keys(doc.components.securitySchemes).sort()).toEqual(["bearerToken", "consoleSession", "cronSecret", "csrfToken", "environmentCredential", "gatewaySecret", "paddleSignature"]);
     for (const route of API_ROUTES) {
       const [method, template] = route.split(" ") as [string, string];
       const op = doc.paths[namedPath(template).path]![method.toLowerCase()]!;
@@ -110,7 +110,7 @@ describe("the OpenAPI document", () => {
         expect(op.security[0], route).toEqual({ bearerToken: scope === "any" ? [] : [scope] });
         expect(op.security[1], route).toEqual(["GET", "HEAD"].includes(method) ? { consoleSession: [] } : { consoleSession: [], csrfToken: [] });
         expect(op["x-hangar-scope"], route).toBe(scope);
-      } else expect(op.security, route).toEqual([{ [{ gateway: "gatewaySecret", cron: "cronSecret", environment: "environmentCredential" }[who]]: [] }]);
+      } else expect(op.security, route).toEqual([{ [{ gateway: "gatewaySecret", cron: "cronSecret", environment: "environmentCredential", "payment-provider": "paddleSignature" }[who]]: [] }]);
     }
     expect(methods("/v1/webhooks").map(([, op]) => op["x-hangar-scope"])).toEqual(["webhooks:manage", "webhooks:manage"]);
   });

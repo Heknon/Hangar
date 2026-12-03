@@ -17,6 +17,7 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | `packages/protocol` | Zod schemas for every wire message. No runtime logic beyond `HangarError`. |
 | `packages/core` | JSONC parsing, the four-layer resolver, `specHash`, policy checks, secret resolution, and the control runtime's framing and client. |
 | `packages/provider-kit` | CLI and HTTP transports, provider clients, the conformance suite. |
+| `packages/pricing` | Price sheets (the bundled one and the live interface), estimates for a spec and its pause levels, and the ledger's arithmetic. See [Cost](#cost). |
 | `packages/telemetry` | The one logger, the scrubber that decides what leaves (secrets and personal data), tracing, metrics, and the leak-test fixtures. See [Observability](#observability). |
 | `packages/bundle` | What runs inside an environment: init (`hangar environment boot`), bootstrap, the materializer, the control runtime (`hangar environment control`), `hangar package` and `hangar zone`, runtime manifests, and the bundle build (which compiles the slim CLI into the bundle's one program). |
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
@@ -650,8 +651,9 @@ state as it was, still voids the look), no other change holds the lease, and a d
 archive in progress or done. Leases are held per environment: work that holds one and calls a provider
 for another environment (or for none, such as capabilities) is not stopped by losing it.
 
-**Background work** (`jobs.ts`): `reap`, `recover`, `forge-refresh`, `offboarding` and `retention` are
-plain functions that each do one bounded batch (`background.batch`) and say what they did. Each runs at
+**Background work** (`jobs.ts`): `reap`, `recover`, `forge-refresh`, `offboarding`, `retention` and, in
+cloud mode with a payment provider, `billing-sync` (seats, the subscription reconcile and pending payments)
+are plain functions that each do one bounded batch (`background.batch`) and say what they did. Each runs at
 most once per its interval however many brokers ask: the claim is a row in `jobs`, taken in one
 conditional update on the database's clock, holding a cursor for jobs that walk a long list in turns.
 A claim lasts 10 minutes and its broker renews it every 2 while the pass runs, so a long pass is never
@@ -734,6 +736,19 @@ The provider uses plain, namespaced objects only, so anyone who is admin of one 
 OpenShift, anyone who created the project) can run it. There are no CRDs, no controller to install
 and no cluster-scoped rights; [`access.ts`](../providers/kubernetes/src/access.ts) lists every verb
 it needs, and the broker's provider test checks each one with an access review.
+
+That list is the only place the provider's access is written down. Each entry says what it is for and how
+much it is needed: `required` (pods, pods/exec, persistentvolumeclaims, secrets, services, networkpolicies),
+`diagnostics` (events, pods/log), `disks` (volumesnapshots) or `reads` (storageclasses, csidrivers and
+volumesnapshotclasses, the only cluster-scoped entries, in a ClusterRole of their own). The connection test
+fails on a missing required entry and warns on an optional one, saying what turns off without it.
+`bun run generate` writes the Helm chart [`deploy/helm/hangar-kubernetes`](../deploy/helm/hangar-kubernetes)
+and the Terraform module [`deploy/terraform/hangar-kubernetes`](../deploy/terraform/hangar-kubernetes) from it:
+a service account, a Role and binding with exactly the namespaced entries, the optional ClusterRole, a token
+Secret and, when asked, a VolumeSnapshotClass, each optional group behind a switch. `setup.test.ts` fails when
+a committed file differs from what the list generates, so `bun run check` catches drift. Both were applied to
+k3s 1.32: the test passes as the service account they make, and with any one rule removed it names that
+permission (failing for a required one, warning for an optional one).
 
 | Object | Name | Lives |
 | --- | --- | --- |
@@ -900,6 +915,64 @@ then the branch is set to the snapshot's commit and the working tree restored, c
 uncommitted. If the snapshot's base commit is gone from the remote (a force-push), the git bundle is
 kept at `~/.local/state/hangar/unrestored-wip.bundle` instead.
 
+### Snapshot stores and storage usage
+
+A light snapshot's store is chosen per environment ([`stores.ts`](../apps/broker/src/broker/stores.ts)):
+the environment's provider's bucket when it has one and the provider's owner is the environment's owner; else
+its owner's bucket, a person's or their org's (`POST /v1/stores`, one per owner, S3-compatible only); else, in
+cloud mode, the hosted store; else the broker's own `snapshots.store`. Each snapshot row records a reference to
+the store it went to: `bucket:<id>`, where the id is a `snapshot_stores` row's and is never reused (a
+provider's bucket gets a row of its own for each set of settings it is used with); `hosted`; or the broker
+store's kind for rows written before routing. A snapshot is read, restored and deleted there, so changing a
+provider's bucket or an owner's default does not move its existing archives. A bucket that still holds
+snapshots cannot be removed (its row is locked while that is checked, and an upload re-checks it in the
+transaction that records the snapshot), nor can a provider whose bucket does. Adding a bucket tests it first (a
+put, get and delete of a probe object) and saves nothing on a failure; `PATCH /v1/stores/{name}` (`hangar
+bucket update`, the Storage page's Edit) changes its keys or settings the same way, tested before anything is
+saved, and refuses to change where it is (endpoint, region, bucket, folder, path style) while it holds snapshots:
+the row is locked and its snapshots counted in the transaction that saves the change, and an upload records its
+snapshot only if the bucket's settings are still the ones it wrote with, else deletes the archive and says the
+bucket changed.
+
+What a store holds can still become unreachable: keys revoked, the bucket deleted outside Hangar. Then a
+snapshot delete that the store refuses keeps the row, marked `unreachable` with the reason, and says so
+(`hangar snapshot list` and the console show it); retention pruning, the reaper and an environment delete carry
+on past it, each snapshot on its own, logging only ids and an error code. Fixing the bucket's keys and deleting
+again removes it properly; `DELETE /v1/snapshots/{id}?forget=true` (`hangar snapshot delete --forget`, the
+console's Forget, each confirmed first) drops the row without reaching the store, saying its archive may
+remain there. Forgetting is only for a snapshot whose store failed it: one marked `unreachable`, or one in a
+bucket that is no longer set up. A snapshot in the hosted store or the broker's own store is never forgotten
+(Hangar deletes from those itself, so forgetting would free quota while the archive stays), and only the
+environment's owner, or an admin of its org for an org's environment, may forget. Every endpoint a person chose is dialled through `checkedFetch` in
+[`outbound.ts`](../apps/broker/src/broker/outbound.ts): public addresses only, unless
+`snapshots.stores.allowPrivate` names them, with the checked address pinned for the dial; an answer is
+streamed and capped (64 KiB by default, an archive's GET at the policy's `snapshots.maxSize`), and one whose
+`content-length` is over the cap is refused before its body is read. A restore (`GET /v1/environment/snapshot`)
+streams the archive from its store to the environment (`SnapshotStore.open`) at the pace the environment reads
+it, so each restore holds only the streams' buffers, not the archive. Its bucket GET has no limit on its whole
+length, only on 60 s without a byte; and the restore counts as served (a fork's starting copy may then go, and it is
+audited) only once the whole archive has gone out, so one cut off partway is asked for again. An upload and a hosted
+save's copy still hold one whole archive (up to `snapshots.maxSize`) each while they run. Bucket names, endpoints, prefixes and keys
+are registered as personal or secret before any span or log can see them, and an upload's error is scrubbed of
+the owner's and environment's names.
+
+The hosted store has a quota per owner: `snapshots.hosted.quota` (`personal`, `perSeat` times an org's
+members), or `BrokerOptions.hostedLimit` (the entitlements module's `limit(subject, "hosted_storage_bytes")`).
+From 80% the owner sees a warning; at 100% nothing saved is deleted, automatic snapshots keep only the newest
+per environment, and named saves and the `archive` pause level are refused with `quota_exceeded`, which says
+how much to free. A hosted save checks the quota against what is used plus the archive's size before it
+copies, checks again after, and runs one at a time per owner, also across brokers sharing a database (a Postgres
+advisory lock on the owner, held on a pool of lock connections of its own, at most 16 per broker, so the API's
+pool is never held while a save waits; a save that waits more than two minutes for the lock, or for a lock
+connection, is refused with `backend_unavailable`, to try again). `GET /v1/storage` lists each environment the
+caller owns or administers (any state, deleted ones with snapshots kept) with its snapshot count, compressed
+size, store, unreachable count and last snapshot, sortable, plus the hosted quotas, a page at a time (`limit`,
+and `nextCursor` to pass back as `cursor`: sealed with the broker's key, so the name it ends at cannot be read
+from it and one made by hand is refused), within the token's limits. Pages follow the last item's sort keys, so an
+environment whose size or snapshot count changes between pages can be listed twice or skipped on that sort; the
+totals are computed whole each time; the console's Storage page and `hangar
+storage` read every page.
+
 ## Named snapshots, restore and fork
 
 Two kinds of snapshot (`kind`, absent meaning light). **Light** is the archive above, taken on demand: the
@@ -980,6 +1053,154 @@ too when a capability it advertised turns out not to work at the call (RBAC revo
 class removed). A fork that meets `unsupported` marks that method unavailable for the scope, counts
 `hangar_capability_drift_total`, re-probes in the background and tries the next method, ending at light, so
 a stale probe costs one failed call at most and never a failed fork.
+
+## Environment networks
+
+A network (next.md section 19) is a named group of environments, owned by a user or an org (`org:<slug>`), whose
+members reach each other's published ports by name on any providers. The broker keeps the records
+(`apps/broker/src/broker/networks.ts`: networks, members by envId, the ports each environment publishes, each
+member's control runtime key and where it put names, the loopback address each environment gives each peer, and
+each pair's last path); the control runtime does the carrying (`packages/bundle/src/control/network.ts`).
+
+**Who may.** `POST /v1/networks` makes one (an org's needs its admin role); adding a member needs the `admin` role
+on the environment, and a member's name must be its own in each of its networks (two `db`s would both be
+`db.<network>.hangar`; a rename to a name taken there is refused too). `POST /v1/environments/{id}/network-ports`
+`{port, network}` publishes a port to one network (admin role; never the control port): the members of the
+environment's other networks cannot reach it. `network` may be left out when the environment is in one network;
+`DELETE …/network-ports/{port}?network=` takes it from that network, or without it from all. Ports are kept per
+network (`network_ports`, by network, environment and port), so they go when the environment leaves the network or
+the network is deleted. `policy.networks` turns them off (`enabled`), keeps a network to one org's environments (`sameOrg`),
+or to one provider (`crossProvider: false`). Every route is in `API_ROUTES` with its role; a scoped token reads
+networks with `envs:read`, and changing one, publishing a port or moving an environment needs `admin`, since each
+reaches other environments or other infrastructure.
+
+**What a control runtime is told.** With its environment credential it registers its Noise public key
+(`PUT /v1/environment/network` `{key, names}`) and asks `GET /v1/environment/network` every `refreshSeconds` (15):
+its networks, the ports it publishes, and, once per network the pair shares, each peer's envId, `host`
+(`<env-name>.<network>.hangar`), loopback `address` (`127.77.x.y`, one per peer, stable across asks, numbered by the
+asking side), the ports the peer published to that network, `allowed` (which of this environment's ports that peer
+may reach: those published to the network they share), key, and routes. A route is a URL and a broker ES256 token (`aud` the peer's envId, `sub` `env:<self>`, `control: "peer"`),
+which opens only a peer channel, never a shell. `relay` is the environments' gateway URL in path form
+(`<environmentGatewayUrl>/e/<peerEnvId>/control/`, sent as `Authorization: Bearer`); `direct` lists the peer's
+control addresses on a private network (`x-hangar-assertion`), given only when both providers name the same scope
+in `capabilities.network.direct`. A paused peer has no routes; a deleted one leaves every network. Taking a member
+out, or deleting a network, revokes the pairs that no longer share a network at the gateways
+(`/v1/internal/revocations`), which cut their relayed connections at once.
+
+**Names.** The control runtime listens on each peer's address and each port the peer publishes, and writes the
+names to the file in `HANGAR_PEERS` (`/run/hangar/network/hosts`, always) and to `/etc/hosts` when it may: bootstrap,
+when it runs as root, gives the environment's user the file (Docker, ssh). A restricted pod (Kubernetes, OpenShift)
+cannot, so names are in `HANGAR_PEERS` and `hangar network hosts` only, and the member's `names` says which (`hosts`
+or `file`). Binding `127.77.x.y` needs no root.
+
+**The channel.** Each accepted connection is carried to the peer's control runtime over a peer channel:
+Noise_KK_25519_AESGCM_SHA256 (both static keys known in advance, from the broker; AESGCM rather than ChaCha20 because
+WebCrypto has it), then a resumable stream (`peer.ts`): frames numbered, kept until acknowledged, and sent again
+after a reattach. The responder dials `127.0.0.1:<port>` only for a member, and only for a port in that peer's
+`allowed`. A refresh that takes the peer out of every shared network, or the port out of `allowed`, cuts the open
+connections on both sides, and a reattach is checked again, so a removal ends direct and relayed connections within
+one refresh (15 s); relayed ones end at once at the gateway. Each side holds at most 1 MiB the local program has not
+read before it stops acknowledging (the sender's 4 MiB window then stops its own reads), and resets a connection
+past 16 MiB. Acknowledgements are sealed with the channel's keys, so the path can neither read nor forge data nor
+acknowledge frames that were not received; it can only stall or cut a stream. Routes are tried best first (the one that answered last, then direct within 2 s, then the relay); the dialer reports each
+pair's path, latency and, for a relay where a direct route was offered, why
+(`POST /v1/environment/network/paths`), which `GET /v1/networks/{id}` shows: the reason in the runtime's words,
+which name private addresses, to the network's owner and its org's admins, and to its other members only that the
+relay carries the pair. When a socket ends (a relay reconnect, a
+gateway restart), the dialer reattaches within 3 minutes and the application's TCP connection stays open; the gateway
+and a direct path see only ciphertext.
+
+**Providers.** Docker names its private network with `directNetwork` (the daemon's bridge, flag
+`--direct-network`): its control endpoint lists the container's bridge address as `direct`. Kubernetes names it with
+`directNetwork` (`HANGAR_K8S_DIRECT_NETWORK`): the control Service's address, and a NetworkPolicy rule that lets
+environment pods reach each other's control port. ssh and the memory provider's default name none, so their
+members relay.
+
+## Workload identity
+
+The broker is an OIDC issuer (`identity.ts`): `/.well-known/openid-configuration` and
+`/.well-known/identity-jwks.json` with its own RS256 key (not the gateway's), at `identityIssuer` (default
+`publicUrl`). `POST /v1/environment/identity-token` `{audience}` gives an environment a 15-minute token: `sub`
+`env:<owner>/<envId>`, `env_id`, `env_name` (its name now), `owner`, `org`, `template`, `networks`, and no provider
+claim, so a trust policy keeps working after a move and after a rename (the envId stays through both; the name is
+only in `env_name`, which a rename changes). The envId is never reused, so a new environment given a deleted one's
+name is another subject. A trust policy names one environment by its whole `sub` (`StringEquals`, e.g.
+`"<issuer host>:sub": "env:alice/env-3f9a2c"`), or all of an owner's with `StringLike` `env:<owner>/*`; a name is
+never part of what it matches. The control runtime keeps one for the audience
+`hangar` at `HANGAR_IDENTITY_TOKEN_FILE` (`/run/hangar/identity/token`), refreshed when 5 minutes of it remain;
+`hangar identity token` prints it while it has a minute left, else asks the broker, and `--audience
+sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. `apps/broker/src/fake-aws-sts.ts` is AWS
+STS's `AssumeRoleWithWebIdentity`, written from its documentation (OIDC provider URL and client IDs, discovery,
+JWKS, trust conditions on `:sub` and `:aud`), which the tests use. `hangar_identity_tokens` counts issued tokens,
+without labels.
+
+## Move and cross-provider fork
+
+`POST /v1/environments/{id}:move` `{provider, overrides?, dryRun?}` (`hangar move`, and Move in the console's drawer)
+moves an environment to another provider under its envId, so its name, shares, ports, network memberships and
+identity `sub` stay. Under the lifecycle lease, a running source is paused first, and the move carries the light
+snapshot that pause uploads (found by id, as one that was not there before the pause, so no clock is compared), so
+what was written up to the pause comes over (one taken earlier would lose it); a source that is already paused
+carries its newest, and an archived one the snapshot it was archived with (what a resume would restore), which the
+dry run names. If the pause uploads none (a runtime that could not), the move is refused, not retryable, and the
+source resumed. The broker records each step in the row's `move` (`pausing`, `creating`, `rolling_back`, `resuming_source`,
+`source_delete`, `target_delete`) before it takes it, so a broker that dies mid-move leaves a record the next lease holder or the
+recovery loop settles: back to the source while the target is not ready, forward (delete the source) once it is;
+`move.settle` in the audit log says which. The target is always the record's: it goes forward only from `creating`
+with the row already on the target and the target ready, and a rollback deletes the target only while the row
+points at it, so a broker that dies before the row switches, or while a rollback resumes the source
+(`resuming_source`), never has the source deleted. Once the target says ready, the source is deleted. If it fails
+or is not ready within 10 minutes, the move is rolled back. The record says `rolling_back` first, before anything
+else changes, and whether the target's copy may be there; a broker that dies from then on leaves a move the next
+lease holder only ever rolls back (never forward, even once the target says ready), and that still knows of the
+target's copy. Then the environment credential the target was given is revoked (the target's copy gets 401 for
+identity tokens and snapshot uploads; a source that ran is resumed with a new one), the target is asked to delete
+its copy (given up after 2 minutes, `moveDeleteTimeoutMs`, and retried as below), the row points at the source
+again and a source that ran is resumed. Identity tokens the target minted before the rollback are not revoked:
+they are valid until they expire, at most 15 minutes on. While the target is being made or rolled back, an upload
+from it is refused (409, retryable), so nothing a rolled-back target wrote becomes the environment's snapshot. A copy that cannot be deleted yet, the old one after
+a move (`source_delete`) or the target's after a rollback (`target_delete`), is tried again by recovery with backoff
+(30 s doubling to an hour), and the environment shows a retryable problem naming where it is meanwhile. One whose
+provider is no longer configured (removed from the config, or a user's own provider deleted) cannot be deleted by
+Hangar. It is kept while its provider may come back (a config typo, a restart without it): the record notes since
+when it is missing (`missingSince`, kept across passes and restarts) and says by when it is given up, and a
+provider configured again in time has the copy deleted as usual. Missing for `policy.moves.abandonAfter` (24 h by
+default), it is abandoned: a `move.abandon` entry in the audit log (`<dataDir>/audit.jsonl` or the configured
+`audit.sinks`) names the provider so the operator can clean it up there, the log says only that a copy was
+abandoned (no provider name), and the environment moves again; a deleted environment's leftover record goes the
+same way. A copy on a user's own provider is theirs to delete, so their environment shows them a problem naming
+it (not retryable) until it next moves. A move of an
+environment with such a copy left deletes it first; while it cannot, the move is refused (retryable), saying so,
+and a move to that copy's provider says it waits for that delete. A user's move is not one of recovery's tries
+(its backoff stays as it was), a move to the provider the environment is on is refused as such before the copy is
+looked at, and a dry run deletes nothing: it says the copy is still to delete. A provider whose capabilities
+say `adoptsEnvId: false` cannot take a moved environment: the ssh provider's envIds name their host, so a move onto
+ssh is refused before anything is made there, a dry run says the same, and the console does not offer it; fork
+there instead. One that adopts them says which in `envIds` (listed with the provider, so the console leaves out a
+target that would refuse the environment's envId) (`envIdAdoptable` in the protocol): `hosted` takes the
+ssh form, `env-<host>-<id>`, besides `env-<id>`, up to `maxLength` characters (absent: `env-<id>` up to 36, all a
+provider took before). Docker (57), Kubernetes (48, so `hangar-<envId>-cleanup` stays within a label) and DevPod
+(36) take both forms, so an environment moves off ssh; one whose envId the target would refuse is refused the same
+way, dry run included, before anything is made there. Moving to the same provider is refused with a pointer at fork (`--region`). `dryRun` says what it
+carries (`fidelity: "workspace"`, with notes), and refuses what the real move would refuse. `hangar move` asks for
+the environment's name, as the console does, and waits until it is ready. Its peers see the new provider at the
+next refresh, and its new control runtime registers a new key. `hangar_moves` counts moves by result.
+
+`POST /v1/environments/{id}:fork` takes `provider` and `overrides.region` too: the same light path into a new
+environment, keeping the source.
+
+**Conformance.** `runCrossProviderConformance(a, b)` (`packages/provider-kit/src/cross-conformance.ts`) runs a pair:
+both speak `hangar/1`, an environment on each becomes ready with a control endpoint, direct addresses only when the
+provider names a network (and the pair's own reachability check), each keeps its labels, inside each (given an
+`inside` probe: `insideByExec`, or the memory provider's `inside`) the spec's user, workspace, at least its CPUs and
+memory, the contract's variables and the spec's own, the same on both, an envId deleted on one starts on the other
+as that same environment and moves back, and deleting both leaves neither. What the broker and the bundle do (the
+workspace a move carries, reaching published ports and not others, a relayed connection across a gateway restart,
+the identity token) is checked where they run; next.md section 19 lists which pair checks what. `bun run check` runs it on memory pairs, docker × docker, docker ×
+memory and ssh × memory; `test/networks.e2e.test.ts` runs networks (direct on a shared bridge, relayed otherwise,
+a relayed connection across a gateway restart) and identity against the fake STS on Docker, and, on k3s, a Docker
+and a restricted Kubernetes member (which relay: a Docker bridge and a pod network do not route to each other here)
+and a move from Docker to Kubernetes, after which the pair is direct inside the cluster.
 
 ## Zones
 
@@ -1361,6 +1582,21 @@ same mechanism makes a TLS-intercepting proxy work.
 registry: Docker hosts log in themselves; Kubernetes providers list `imagePullSecrets`, and the console's
 connection test warns when one is missing from the namespace.
 
+## Provider kinds
+
+What a provider needs (its settings, how it signs in, what it checks and what it needs to be granted) is
+data: a `ProviderKindDefinition` in [`provider-kinds.ts`](../apps/broker/src/broker/provider-kinds.ts) with a
+`view` that `GET /v1/provider-kinds` serves. The view lists fields (text, url, secret, multiline, boolean,
+list, choice; each with a label, a hint, a pattern and conditions on other fields), the setup steps and
+artifacts, and the permissions. The console's wizard and `hangar provider add <kind>` render any kind from
+it, and the broker validates, tests and builds providers through the definition, so a new kind needs no
+console or CLI change (`ProviderForm.test.tsx` renders one only the broker knows). Every value a person
+typed into a kind's form is personal, and every `auth.` value secret (`formValues`), so a new kind is kept out
+of telemetry without code of its own. Every value given is checked against its field's type, size, pattern and
+choices, shown or not, and values for fields a condition hides are dropped before the kind sees them. An edit
+leaves out empty text and empty lists, so the stored values stay. The built-in kinds are
+`kubernetes` and `openshift`; `BrokerOptions.providerKinds` adds more.
+
 ## User-defined providers
 
 Users may register their own Kubernetes or OpenShift clusters (`userProviders.enabled`). The broker
@@ -1372,7 +1608,10 @@ has environments.
 The broker connects to URLs users type in, so: API servers must be `https://` and TLS verification
 cannot be skipped unless the operator sets `allowInsecureTls`; kubeconfigs may not reference local
 files (a `tokenFile` would send the broker's own service account token to the user's server); exec
-plugins are not supported. Users can still point the broker at internal HTTPS endpoints; filter the
+plugins are not supported. A kubeconfig provider keeps the context it used by name (the kubeconfig's current
+context unless one is chosen; `context: ""` asks for the current one), so a rotated kubeconfig never moves it to
+another cluster: an edit whose kubeconfig would point it at another API server is refused unless the context is
+chosen explicitly (the console offers "the kubeconfig's current context" as a choice). Users can still point the broker at internal HTTPS endpoints; filter the
 broker's egress if that matters. The connection test uses access reviews, so it needs no rights beyond
 what the provider itself uses.
 
@@ -1653,6 +1892,133 @@ apply that puts it right, a deletion made through the API that the next plan mus
 update in place where there is one. `sdks/terraform/acceptance.test.ts` starts the broker they run
 against (memory provider, a fake Kubernetes API for `hangar_provider` and its probe, a local webhook
 receiver) when `HANGAR_TF_ACC=1` and a Terraform binary are given.
+
+## Plans and billing (cloud mode)
+
+Design and decisions: [design/billing.md](design/billing.md). The broker asks one interface,
+`Entitlements` (`check(subject, feature)` and `limit(subject, quota)`, in `broker/entitlements.ts`),
+before a gated action: sharing through an org and zone requests and approvals so far. A denial is
+`plan_required` (HTTP 402).
+
+- **Self-hosted** (the default) binds `allowAll`: every feature allowed, every limit `Infinity`, no
+  database read, no network. `broker.ts` reaches `billing/` through one dynamic import taken only when
+  `mode` is `cloud`; `offline.test.ts` checks that statically and runs a self-hosted broker with every
+  way out blocked.
+- **Cloud** loads `billing/index.ts`: the plan entitlements (status per org from `subscriptions`, the
+  notice date from `billing_switches`, Enterprise orgs from config), the billing routes, the
+  `billing-sync` job (debounced, prorated seat changes and the reconcile) and, with
+  `payments.provider: paddle`, the Paddle webhook route.
+- **Payment providers** implement `PaymentProvider` (`billing/provider.ts`): checkout and portal URLs,
+  seats, invoices, webhook verification into provider-neutral events, and `listChangedSince` for the
+  reconcile. `billing/paddle.ts` is Paddle Billing v2 over the SSRF-guarded HTTP client;
+  `billing/paddle-fake.ts` is a fake of its API (signed webhooks, failures on demand) that the tests,
+  the leak test and `dev-real` (`HANGAR_DEV_BILLING=beta|notice|paddle`) use. The sandbox e2e runs
+  only with `HANGAR_PADDLE_SANDBOX_*` set.
+- **Webhooks** (`POST /v1/billing/paddle`) carry no session: the HMAC, compared in constant time
+  within a timestamp tolerance (5 s), is the only check. Each event is recorded by id and applied in
+  one transaction, under the subscription row's lock, in `occurred_at` order per subscription. A
+  subscription is bound to an org only through a checkout transaction Hangar recorded
+  (`billing_checkouts`), never by its buyer-set custom data; what does not fit goes to
+  `billing_conflicts` (billing.md).
+- **The console** shows Billing (`/orgs/{slug}/billing`) to owners and admins when
+  `/.well-known/hangar` says `cloud`; checkout and the portal are Paddle's hosted pages, so no card
+  data or payment script reaches the console. Paddle's default payment link is the broker's
+  `GET /v1/billing/paddle/pay`, a page of its own (with its own CSP) that loads Paddle.js and opens
+  the checkout's transaction.
+
+## Cost
+
+What an environment costs is always an estimate, worked out by the broker from prices and the time it
+spent in each state, and every client labels it one with its source. `packages/pricing` holds the
+arithmetic; `apps/broker/src/broker/costs.ts` holds the rest.
+
+**Estimates.** `estimate` is an optional provider verb: for a resolved spec and the pause levels the
+provider offers, it returns compute per hour, disk per GB-month, snapshot storage per GB-month where the
+provider keeps snapshots, the size it priced (the spec's, or `policy.cost.defaultSize`, said so), and a
+`LevelCost` per pause level. A provider advertises it with `capabilities.estimate.sources` (`live`,
+`bundled`); a provider without it can still be priced by a rate card. Conformance runs the verb when it is
+advertised. The memory provider prices from the bundled sheet when given `pricing` (dev-real, the leak
+fixture), so the console and the tests have numbers without a cloud.
+
+**Sources, in `policy.cost.sources` order** (default `live`, `bundled`, `ratecard`); the first that prices
+the spec wins, and a source that fails is logged by kind and the next one tried:
+
+- `live`: the provider's pricing API through `LivePricing` (`httpLivePricing` takes a URL; tests use a
+  fake). Answers are cached a day in `price_cache`, keyed by provider and spec hash.
+- `bundled`: `packages/pricing/src/bundled.ts`, AWS list prices for a few regions labelled "sample prices
+  as of 2026-11-01". It needs no network, so the offline suite and air-gapped installs show it.
+- `ratecard`: `policy.cost.ratecards`, matched to a provider by glob, for Kubernetes, SSH or Docker
+  chargeback.
+
+The broker prices at create (and on a spec check, per provider), adds the `archive` level when snapshots
+are on (snapshot storage times the disk), and stores the result on the environment (`environments.cost`).
+A `cost-refresh` job re-prices environments in batches so live prices reach running ones.
+
+**The ledger.** `cost_ledger` has one row per state interval: state, pause level, started and ended,
+compute rate, storage rate, disk GB, source. A Postgres trigger on `environments` keeps it, so every path
+that changes a state (API, reaper, recovery, another broker) writes it the same way. The rate follows the
+state: active states bill compute and disk; a pause bills its level's `LevelCost`; archived bills snapshot
+storage; failed bills the disk; deleted closes the open row. A change within a second of the open row
+updates that row rather than leaving a zero-length interval. `so far` and `this month` are sums over the
+ledger at the minute they are read (`EnvironmentCost.asOf`), so the number an environment shows is the sum
+of its intervals (`GET /v1/environments/{id}/cost`). Rows are pruned after the owner's `costLedgerDays`.
+
+**Reports and who sees them.** `GET /v1/costs` is a month (UTC) by environment, provider, template and, for
+an org, person, with the forecast (accrued plus today's hourly rates to the month's end). Your own by
+default; an org's to its admins (`?org=`, not found to non-members, forbidden to members); someone else's
+to operator admins (`?owner=`). A scoped token sees only the environments its limits cover. Each route is
+in `API_ROUTES` with its scope (`envs:read`; budgets' PUT and DELETE need `admin`).
+
+**Budgets.** Per user, org or template, per calendar month, in the policy's currency, with thresholds and an
+optional hard cap. Yours you set; an org's its admins; a template's or another person's an operator
+admin. The `budgets` job (every `cost.budgetSeconds`) records each threshold once a month with what was
+spent then (`budget_alerts.amount`), logs it with its kind and level only, counts it, and hands it to the
+`BudgetNotifier` (webhook delivery when it exists); a threshold warns again that month only once the budget
+was raised so far that the threshold lies above that spend, and spend passed it again (lowering a budget and
+raising it back says nothing twice). A reached hard cap refuses creates and resumes in its scope with
+`quota_exceeded` and the next step, naming the amounts only to someone who may read that budget; anyone
+else is told who can raise it (an org admin, an operator admin, the budget's owner, or the owner signed in
+when it is their token with limits). A budget keeps the currency it was set in: after policy changes
+currency, a hard-capped one refuses until it is set again, which moves it to policy's (amounts are never
+converted), or, when this month's spend includes the old currency (which a budget in the new one cannot
+count either), until the cap is dropped or next month. A hard cap also refuses when this month's spend in its
+scope includes another currency than the budget's, which cannot be counted against it, until next month or
+until the cap is dropped (pausing does not help, so the refusal does not suggest it). A report gives an
+environment priced in two currencies in one month a line in its own currency, the other apart, as a budget
+counts it. Running environments keep running unless
+`policy.cost.budgets.pauseAtCap`.
+
+**Not priced.** An environment nothing prices says why (`environments.unpriced`, on the environment, its
+ledger and the spec check): `its provider does not price environments`, or `priced in USD; policy is EUR`
+when a source prices in another currency (warned once per source under the policy in force). The
+`cost-refresh` job, and the cost detail page, do not ask again until the pricing settings its provider has
+change: policy's cost section, broker.yaml's providers (the names of their credentials, never the values),
+the bundled price sheet's date, and what the provider says of itself (its version, and the sources it
+prices from), the same for every broker of a deployment; or a user's own provider's config (updating it
+asks its environments again). Hangar's own version is not among them, as it is not a build id: for prices
+that change with nothing Hangar can see, an operator raises `policy.cost.repriceEpoch`, which asks again
+about every environment nothing priced. A provider that cannot answer is not asked; a transient failure is
+asked again. An environment priced in another currency than policy's is priced again, and when nothing
+prices it in policy's currency its prices stop (the ledger's interval ends).
+
+**Billed cost.** `BilledSource` reads what a cloud charged: `costExplorer` calls AWS Cost Explorer's
+`GetCostAndUsage` (daily, grouped by the `hangar-env` tag, filtered to `hangar-managed`, every page), signed
+with SigV4 (`ce`) and sent through the outbound guard; `LimitExceededException` and throttling are retried
+with backoff. Errors carry the status and AWS's error type, never its message. The `cost-sync` job stores days
+in `billed_costs`, each in the currency the cloud billed in. `GetCostForecast` is not called: its filter takes
+no tags, so it would forecast the whole account. A report's billed amount is the month's own days, in the
+report's currency (billed in another is in `otherCurrencies`); an environment nothing prices has a line
+for what was billed. Its billed forecast is the owner's billed days, plus each environment's ledger amounts
+from the day after its own last billed day to now (Cost Explorer lags a day or two, and bills today in
+part), plus the current rate from now to the month's end, of the environments a billing source covers
+(never a rate card's). Reports and the ledger view show billed next to the estimate. Configure it under
+`cost.billed` in broker.yaml; it is tested against a fake.
+
+**Telemetry.** An amount tied to a person is personal data: amounts are registered with the scrubber
+(`personalAmounts`) before anything can log them, and whose budget it is is registered too. Log lines,
+spans and metrics carry the source, the budget's kind and the threshold's level, never an amount or a
+subject. The leak test covers estimates (and a price list that fails echoing the spec), the cost routes,
+budgets, a reached cap and an alert whose delivery fails echoing the alert.
 
 ## Observability
 

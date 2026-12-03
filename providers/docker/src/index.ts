@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import {
+  envIdAdoptable,
   BootstrapReport,
   CONTROL_PORT,
   CONTROL_RUNTIME,
@@ -62,7 +63,9 @@ const SSHD_CAPS = ["SYS_CHROOT", "AUDIT_WRITE", "NET_BIND_SERVICE"];
 /** devcontainer fields that only affect editor tooling; accepted and ignored. */
 const IGNORED_FIELDS = ["$schema", "portsAttributes", "otherPortsAttributes", "shutdownAction", "overrideCommand", "userEnvProbe", "waitFor", "updateRemoteUserUID"];
 
-const ENV_ID = /^env-[a-z0-9]{1,32}$/;
+/** The envIds it takes: its own, and the ssh provider's `env-<host>-<id>` (a move from ssh keeps one). */
+const ENV_IDS = { hosted: true, maxLength: 57 } as const;
+const ENV_ID = { test: (envId: string) => envIdAdoptable(ENV_IDS, envId) };
 
 /** Docker's one pause level: the container stops, its volumes stay. */
 export const DOCKER_PAUSE: PauseDescriptor[] = [
@@ -87,7 +90,7 @@ export interface Inspect {
   State: { Status: string; ExitCode: number; OOMKilled?: boolean; Error?: string; StartedAt: string; FinishedAt: string };
   Config: { Labels: Record<string, string> | null };
   HostConfig?: { Memory?: number };
-  NetworkSettings: { Ports: Record<string, { HostIp: string; HostPort: string }[] | null> | null };
+  NetworkSettings: { Ports: Record<string, { HostIp: string; HostPort: string }[] | null> | null; Networks?: Record<string, { IPAddress?: string }> | null };
 }
 
 interface Pending {
@@ -683,11 +686,14 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       connectKinds: ["ws"],
       maxResources: { gpu: false },
       persistentDisk: true,
+      adoptsEnvId: true,
+      envIds: ENV_IDS,
       // init starts as root and runs everything but root-only runtimes as remoteUser.
       root: true,
       pause: DOCKER_PAUSE,
       // One host: its region, its architecture, and nothing to buy but what it has.
       placement: { regions: config.region ? [config.region] : [], arch: arch ? [arch] : [], capacity: ["on-demand"] },
+      ...(config.directNetwork ? { network: { direct: [config.directNetwork] } } : {}),
       zoneKinds: [],
       zoneTargets: [],
       zoneKindInfo: {},
@@ -798,10 +804,13 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       if (status.state !== "ready") throw new HangarError("conflict", `environment ${envId} is ${status.state}, not ready`);
       const published = (parseJson(info.Config.Labels?.[LABEL.endpoints] ?? "[]") ?? []) as { runtime: string; port: number }[];
       const host = config.publishHost.includes(":") ? `[${config.publishHost}]` : config.publishHost;
+      // Its address on the bridge the daemon's containers share: other environments there dial it directly.
+      const address = config.directNetwork ? Object.values(info.NetworkSettings.Networks ?? {}).map((n) => n.IPAddress).find(Boolean) : undefined;
       return {
         endpoints: published.flatMap(({ runtime, port }) => {
           const hostPort = info.NetworkSettings.Ports?.[`${port}/tcp`]?.[0]?.HostPort;
-          return hostPort ? [{ runtime, kind: "ws" as const, url: `http://${host}:${hostPort}` }] : [];
+          const direct = runtime === CONTROL_RUNTIME && address ? { direct: [`ws://${address.includes(":") ? `[${address}]` : address}:${port}/`] } : {};
+          return hostPort ? [{ runtime, kind: "ws" as const, url: `http://${host}:${hostPort}`, ...direct }] : [];
         }),
       };
     },

@@ -23,6 +23,18 @@
         ],
         "type": "object"
       },
+      "AddNetworkMemberRequest": {
+        "properties": {
+          "env": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "env"
+        ],
+        "type": "object"
+      },
       "ApiToken": {
         "properties": {
           "createdAt": {
@@ -464,6 +476,441 @@
         ],
         "type": "object"
       },
+      "BillingConflict": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "unbound",
+              "custom-data-mismatch",
+              "second-subscription",
+              "deleted-org",
+              "unknown-status",
+              "price-mismatch"
+            ],
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "refund": {
+            "type": "string"
+          },
+          "resolvedAt": {
+            "type": "string"
+          },
+          "resolvedBy": {
+            "type": "string"
+          },
+          "subscription": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "subscription",
+          "detail",
+          "at"
+        ],
+        "type": "object"
+      },
+      "BillingConflictList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BillingConflict"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "BillingInterval": {
+        "enum": [
+          "month",
+          "year"
+        ],
+        "type": "string"
+      },
+      "BillingInvoice": {
+        "properties": {
+          "billedAt": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "paid",
+              "due",
+              "past_due",
+              "canceled",
+              "refunded"
+            ],
+            "type": "string"
+          },
+          "total": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "billedAt",
+          "total",
+          "currency",
+          "status"
+        ],
+        "type": "object"
+      },
+      "BillingInvoiceList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BillingInvoice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "BillingRedirect": {
+        "properties": {
+          "url": {
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "BillingStatus": {
+        "enum": [
+          "beta",
+          "notice",
+          "active",
+          "grace",
+          "lapsed",
+          "canceled",
+          "paused",
+          "none",
+          "enterprise"
+        ],
+        "type": "string"
+      },
+      "BillingView": {
+        "properties": {
+          "actions": {
+            "properties": {
+              "checkout": {
+                "type": "boolean"
+              },
+              "portal": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "checkout",
+              "portal"
+            ],
+            "type": "object"
+          },
+          "org": {
+            "type": "string"
+          },
+          "paymentFailed": {
+            "type": "boolean"
+          },
+          "payments": {
+            "enum": [
+              "none",
+              "paddle"
+            ],
+            "type": "string"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/PlanName"
+          },
+          "price": {
+            "properties": {
+              "currency": {
+                "type": "string"
+              },
+              "monthly": {
+                "type": "string"
+              },
+              "yearlyPerMonth": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "currency",
+              "monthly",
+              "yearlyPerMonth"
+            ],
+            "type": "object"
+          },
+          "quotas": {
+            "properties": {
+              "hostedStorageBytes": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "webhookEndpoints": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "hostedStorageBytes",
+              "webhookEndpoints"
+            ],
+            "type": "object"
+          },
+          "requiredFrom": {
+            "type": "string"
+          },
+          "seats": {
+            "properties": {
+              "billed": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "members": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "members"
+            ],
+            "type": "object"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BillingStatus"
+          },
+          "subscription": {
+            "properties": {
+              "cancelAtPeriodEnd": {
+                "type": "boolean"
+              },
+              "currentPeriodEnd": {
+                "type": "string"
+              },
+              "graceUntil": {
+                "type": "string"
+              },
+              "interval": {
+                "$ref": "#/components/schemas/BillingInterval"
+              }
+            },
+            "required": [
+              "interval",
+              "cancelAtPeriodEnd"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "org",
+          "payments",
+          "plan",
+          "status",
+          "price",
+          "seats",
+          "quotas",
+          "actions"
+        ],
+        "type": "object"
+      },
+      "BindSubscriptionRequest": {
+        "properties": {
+          "org": {
+            "maxLength": 39,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "org"
+        ],
+        "type": "object"
+      },
+      "BoundSubscription": {
+        "properties": {
+          "org": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subscription": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "org",
+          "subscription",
+          "status"
+        ],
+        "type": "object"
+      },
+      "BudgetKind": {
+        "enum": [
+          "user",
+          "org",
+          "template"
+        ],
+        "type": "string"
+      },
+      "BudgetRequest": {
+        "properties": {
+          "amount": {
+            "exclusiveMinimum": 0,
+            "maximum": 1000000000,
+            "type": "number"
+          },
+          "hardCap": {
+            "default": false,
+            "type": "boolean"
+          },
+          "thresholds": {
+            "default": [
+              50,
+              80,
+              100
+            ],
+            "items": {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 10,
+            "type": "array"
+          }
+        },
+        "required": [
+          "amount"
+        ],
+        "type": "object"
+      },
+      "BudgetStatus": {
+        "properties": {
+          "amount": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "capped": {
+            "type": "boolean"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "forecast": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "hardCap": {
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/BudgetKind"
+          },
+          "month": {
+            "$ref": "#/components/schemas/CostMonth"
+          },
+          "percent": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "reached": {
+            "items": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "spent": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "thresholds": {
+            "items": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "updatedBy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "subject",
+          "amount",
+          "currency",
+          "thresholds",
+          "hardCap",
+          "updatedBy",
+          "updatedAt",
+          "month",
+          "spent",
+          "forecast",
+          "percent",
+          "reached",
+          "capped"
+        ],
+        "type": "object"
+      },
+      "BudgetStatusList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "Capacity": {
         "enum": [
           "on-demand",
@@ -494,73 +941,19 @@
         ],
         "type": "object"
       },
+      "CheckoutRequest": {
+        "properties": {
+          "interval": {
+            "$ref": "#/components/schemas/BillingInterval",
+            "default": "year"
+          }
+        },
+        "type": "object"
+      },
       "ChosenName": {
         "maxLength": 40,
         "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
         "type": "string"
-      },
-      "ClusterAuth": {
-        "oneOf": [
-          {
-            "properties": {
-              "method": {
-                "const": "token",
-                "type": "string"
-              },
-              "token": {
-                "minLength": 1,
-                "type": "string"
-              }
-            },
-            "required": [
-              "method",
-              "token"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "certificate": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "key": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "method": {
-                "const": "clientCertificate",
-                "type": "string"
-              }
-            },
-            "required": [
-              "method",
-              "certificate",
-              "key"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "context": {
-                "type": "string"
-              },
-              "kubeconfig": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "method": {
-                "const": "kubeconfig",
-                "type": "string"
-              }
-            },
-            "required": [
-              "method",
-              "kubeconfig"
-            ],
-            "type": "object"
-          }
-        ]
       },
       "ComponentName": {
         "enum": [
@@ -620,6 +1013,219 @@
           "user",
           "expiresAt",
           "csrf"
+        ],
+        "type": "object"
+      },
+      "CostEnvironmentLine": {
+        "properties": {
+          "accrued": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "billed": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "envId": {
+            "type": "string"
+          },
+          "forecast": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "hourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pricingSource": {
+            "$ref": "#/components/schemas/PricingSource"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "template": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "accrued",
+          "forecast",
+          "envId",
+          "name",
+          "provider",
+          "state",
+          "hourly"
+        ],
+        "type": "object"
+      },
+      "CostLine": {
+        "properties": {
+          "accrued": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "billed": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "forecast": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "accrued",
+          "forecast"
+        ],
+        "type": "object"
+      },
+      "CostMonth": {
+        "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+        "type": "string"
+      },
+      "CostReport": {
+        "properties": {
+          "accrued": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "billed": {
+            "properties": {
+              "amount": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "forecast": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "sources": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "through": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "amount",
+              "through",
+              "sources"
+            ],
+            "type": "object"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/BudgetStatus"
+          },
+          "byEnvironment": {
+            "items": {
+              "$ref": "#/components/schemas/CostEnvironmentLine"
+            },
+            "type": "array"
+          },
+          "byProvider": {
+            "items": {
+              "$ref": "#/components/schemas/CostLine"
+            },
+            "type": "array"
+          },
+          "byTemplate": {
+            "items": {
+              "$ref": "#/components/schemas/CostLine"
+            },
+            "type": "array"
+          },
+          "byUser": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CostLine"
+            },
+            "type": "array"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "forecast": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "month": {
+            "$ref": "#/components/schemas/CostMonth"
+          },
+          "otherCurrencies": {
+            "items": {
+              "properties": {
+                "accrued": {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "billed": {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "currency": {
+                  "$ref": "#/components/schemas/Currency"
+                },
+                "forecast": {
+                  "minimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "currency",
+                "accrued",
+                "forecast"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/PricingSource"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "owner",
+          "month",
+          "currency",
+          "accrued",
+          "forecast",
+          "sources",
+          "byEnvironment",
+          "byProvider",
+          "byTemplate",
+          "byUser"
         ],
         "type": "object"
       },
@@ -801,6 +1407,20 @@
         ],
         "type": "object"
       },
+      "CreateNetworkRequest": {
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/EnvironmentName"
+          },
+          "org": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "CreateOrgRequest": {
         "properties": {
           "name": {
@@ -831,6 +1451,10 @@
         "description": "The credential's fields (CredentialBody).",
         "properties": {},
         "type": "object"
+      },
+      "Currency": {
+        "pattern": "^[A-Z]{3}$",
+        "type": "string"
       },
       "DiagnosticEvent": {
         "properties": {
@@ -920,6 +1544,13 @@
         "oneOf": [
           {
             "properties": {
+              "direct": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 4,
+                "type": "array"
+              },
               "expiresAt": {
                 "type": "string"
               },
@@ -1011,6 +1642,25 @@
           }
         ]
       },
+      "EnvIdForms": {
+        "properties": {
+          "hosted": {
+            "default": false,
+            "type": "boolean"
+          },
+          "maxLength": {
+            "default": 36,
+            "maximum": 64,
+            "minimum": 5,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hosted",
+          "maxLength"
+        ],
+        "type": "object"
+      },
       "Environment": {
         "properties": {
           "access": {
@@ -1021,6 +1671,9 @@
               "viewer"
             ],
             "type": "string"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/EnvironmentCost"
           },
           "createdAt": {
             "type": "string"
@@ -1143,6 +1796,9 @@
           "template": {
             "type": "string"
           },
+          "unpriced": {
+            "type": "string"
+          },
           "zones": {
             "properties": {
               "live": {
@@ -1196,6 +1852,114 @@
         "required": [
           "url",
           "token"
+        ],
+        "type": "object"
+      },
+      "EnvironmentCost": {
+        "properties": {
+          "asOf": {
+            "type": "string"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "hourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "label": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "month": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "pricingSource": {
+            "$ref": "#/components/schemas/PricingSource"
+          },
+          "soFar": {
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "currency",
+          "hourly",
+          "soFar",
+          "month",
+          "asOf",
+          "pricingSource"
+        ],
+        "type": "object"
+      },
+      "EnvironmentCostDetail": {
+        "properties": {
+          "asOf": {
+            "type": "string"
+          },
+          "billed": {
+            "properties": {
+              "amount": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "currency": {
+                "$ref": "#/components/schemas/Currency"
+              },
+              "source": {
+                "type": "string"
+              },
+              "through": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "amount",
+              "through",
+              "source"
+            ],
+            "type": "object"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "envId": {
+            "type": "string"
+          },
+          "estimate": {
+            "$ref": "#/components/schemas/Estimate"
+          },
+          "hourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "intervals": {
+            "items": {
+              "$ref": "#/components/schemas/LedgerInterval"
+            },
+            "type": "array"
+          },
+          "month": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "soFar": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "unpriced": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "envId",
+          "currency",
+          "hourly",
+          "soFar",
+          "month",
+          "asOf",
+          "intervals"
         ],
         "type": "object"
       },
@@ -1282,6 +2046,62 @@
         "pattern": "^[a-z0-9][a-z0-9-]{0,38}$",
         "type": "string"
       },
+      "EnvironmentNetwork": {
+        "properties": {
+          "envId": {
+            "type": "string"
+          },
+          "networks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentPeer"
+            },
+            "type": "array"
+          },
+          "published": {
+            "items": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "refreshSeconds": {
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "envId",
+          "networks",
+          "published",
+          "peers",
+          "refreshSeconds"
+        ],
+        "type": "object"
+      },
+      "EnvironmentNetworkJoin": {
+        "properties": {
+          "key": {
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "type": "string"
+          },
+          "names": {
+            "$ref": "#/components/schemas/PeerNames"
+          }
+        },
+        "required": [
+          "key",
+          "names"
+        ],
+        "type": "object"
+      },
       "EnvironmentPage": {
         "properties": {
           "items": {
@@ -1296,6 +2116,96 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "EnvironmentPathReport": {
+        "properties": {
+          "items": {
+            "items": {
+              "properties": {
+                "envId": {
+                  "type": "string"
+                },
+                "latencyMs": {
+                  "maximum": 600000,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "path": {
+                  "$ref": "#/components/schemas/NetworkPath"
+                },
+                "reason": {
+                  "maxLength": 300,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "envId",
+                "path"
+              ],
+              "type": "object"
+            },
+            "maxItems": 256,
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "EnvironmentPeer": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "allowed": {
+            "items": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "direct": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PeerRoute"
+            },
+            "type": "array"
+          },
+          "envId": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "ports": {
+            "items": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "relay": {
+            "$ref": "#/components/schemas/PeerRoute"
+          }
+        },
+        "required": [
+          "envId",
+          "network",
+          "host",
+          "address",
+          "ports",
+          "direct"
         ],
         "type": "object"
       },
@@ -1335,6 +2245,7 @@
           "unauthorized",
           "forbidden",
           "unsupported",
+          "plan_required",
           "internal"
         ],
         "type": "string"
@@ -1347,6 +2258,83 @@
         },
         "required": [
           "error"
+        ],
+        "type": "object"
+      },
+      "Estimate": {
+        "properties": {
+          "computeHourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "costHourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency",
+            "default": "USD"
+          },
+          "estimatedMonthly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "label": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "levels": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/LevelCost"
+            },
+            "type": "array"
+          },
+          "notes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Note"
+            },
+            "type": "array"
+          },
+          "pricingSource": {
+            "$ref": "#/components/schemas/PricingSource"
+          },
+          "size": {
+            "$ref": "#/components/schemas/PricedSize"
+          },
+          "snapshotGbMonthly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "spotHourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "storageGbMonthly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "storageMonthly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "computeHourly",
+          "storageGbMonthly",
+          "storageMonthly",
+          "estimatedMonthly",
+          "costHourly",
+          "pricingSource",
+          "updatedAt",
+          "size",
+          "levels",
+          "notes"
         ],
         "type": "object"
       },
@@ -1525,8 +2513,15 @@
             "minLength": 1,
             "type": "string"
           },
+          "overrides": {
+            "$ref": "#/components/schemas/SpecOverrides"
+          },
           "personal": {
             "type": "boolean"
+          },
+          "provider": {
+            "minLength": 1,
+            "type": "string"
           },
           "snapshot": {
             "minLength": 1,
@@ -2242,6 +3237,36 @@
         },
         "type": "object"
       },
+      "IdentityAudience": {
+        "maxLength": 512,
+        "minLength": 1,
+        "pattern": "^[\\x21-\\x7e]+$",
+        "type": "string"
+      },
+      "IdentityTokenRequest": {
+        "properties": {
+          "audience": {
+            "$ref": "#/components/schemas/IdentityAudience",
+            "default": "hangar"
+          }
+        },
+        "type": "object"
+      },
+      "IdentityTokenResponse": {
+        "properties": {
+          "expiresAt": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
       "ImageInput": {
         "properties": {
           "defaultUser": {
@@ -2344,7 +3369,7 @@
         ],
         "type": "object"
       },
-      "JwksResponse": {
+      "Jwks": {
         "properties": {
           "keys": {
             "items": {
@@ -2369,6 +3394,76 @@
         "propertyNames": {
           "type": "string"
         },
+        "type": "object"
+      },
+      "LedgerInterval": {
+        "properties": {
+          "amount": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "computeRate": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "diskGb": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "endedAt": {
+            "type": "string"
+          },
+          "level": {
+            "$ref": "#/components/schemas/PauseLevel"
+          },
+          "pricingSource": {
+            "$ref": "#/components/schemas/PricingSource"
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "storageRate": {
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "state",
+          "startedAt",
+          "computeRate",
+          "storageRate",
+          "diskGb",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "LevelCost": {
+        "properties": {
+          "computeHourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "costHourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "diskGb": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "level": {
+            "$ref": "#/components/schemas/PauseLevel"
+          }
+        },
+        "required": [
+          "level",
+          "computeHourly",
+          "diskGb",
+          "costHourly"
+        ],
         "type": "object"
       },
       "Lifecycle": {
@@ -2652,6 +3747,65 @@
         ],
         "type": "object"
       },
+      "MoveRequest": {
+        "properties": {
+          "dryRun": {
+            "default": false,
+            "type": "boolean"
+          },
+          "overrides": {
+            "$ref": "#/components/schemas/SpecOverrides"
+          },
+          "provider": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "type": "object"
+      },
+      "MoveResult": {
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "envId": {
+            "type": "string"
+          },
+          "fidelity": {
+            "const": "workspace",
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "notes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "envId",
+          "name",
+          "from",
+          "to",
+          "fidelity",
+          "notes"
+        ],
+        "type": "object"
+      },
       "NamedCredential": {
         "properties": {
           "name": {
@@ -2674,6 +3828,192 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "Network": {
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "members": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/NetworkMember"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkPair"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "createdAt",
+          "members"
+        ],
+        "type": "object"
+      },
+      "NetworkList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Network"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "NetworkMember": {
+        "properties": {
+          "addedAt": {
+            "type": "string"
+          },
+          "envId": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "joined": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "names": {
+            "$ref": "#/components/schemas/PeerNames"
+          },
+          "ports": {
+            "items": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "envId",
+          "name",
+          "ref",
+          "host",
+          "ports",
+          "provider",
+          "joined",
+          "addedAt"
+        ],
+        "type": "object"
+      },
+      "NetworkPair": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "latencyMs": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "path": {
+            "$ref": "#/components/schemas/NetworkPath"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "path",
+          "at"
+        ],
+        "type": "object"
+      },
+      "NetworkPath": {
+        "enum": [
+          "direct",
+          "relay"
+        ],
+        "type": "string"
+      },
+      "NetworkPortList": {
+        "properties": {
+          "items": {
+            "items": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "networks": {
+            "default": [],
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "org": {
+                  "type": "string"
+                },
+                "ports": {
+                  "items": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "ports"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "networks"
         ],
         "type": "object"
       },
@@ -2747,6 +4087,56 @@
         },
         "required": [
           "ok"
+        ],
+        "type": "object"
+      },
+      "OpenIdConfiguration": {
+        "properties": {
+          "claims_supported": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id_token_signing_alg_values_supported": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "jwks_uri": {
+            "type": "string"
+          },
+          "response_types_supported": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scopes_supported": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "subject_types_supported": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "issuer",
+          "jwks_uri",
+          "response_types_supported",
+          "subject_types_supported",
+          "id_token_signing_alg_values_supported",
+          "claims_supported",
+          "scopes_supported"
         ],
         "type": "object"
       },
@@ -3121,6 +4511,10 @@
           "billing": {
             "$ref": "#/components/schemas/PauseBilling"
           },
+          "costHourly": {
+            "minimum": 0,
+            "type": "number"
+          },
           "default": {
             "type": "boolean"
           },
@@ -3281,6 +4675,48 @@
         ],
         "type": "string"
       },
+      "PaymentAck": {
+        "properties": {
+          "duplicate": {
+            "description": "The event was applied already.",
+            "type": "boolean"
+          },
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "PeerNames": {
+        "enum": [
+          "hosts",
+          "file"
+        ],
+        "type": "string"
+      },
+      "PeerRoute": {
+        "properties": {
+          "expiresAt": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "token",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
       "Placement": {
         "properties": {
           "arch": {
@@ -3327,6 +4763,14 @@
           "capacity"
         ],
         "type": "object"
+      },
+      "PlanName": {
+        "enum": [
+          "personal",
+          "team",
+          "enterprise"
+        ],
+        "type": "string"
       },
       "PodSummary": {
         "properties": {
@@ -3545,6 +4989,47 @@
         ],
         "type": "object"
       },
+      "PricedSize": {
+        "properties": {
+          "capacity": {
+            "$ref": "#/components/schemas/Capacity"
+          },
+          "cpus": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "diskGb": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "memoryGb": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "region": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "sku": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "cpus",
+          "memoryGb",
+          "diskGb"
+        ],
+        "type": "object"
+      },
+      "PricingSource": {
+        "enum": [
+          "live",
+          "bundled",
+          "ratecard"
+        ],
+        "type": "string"
+      },
       "ProbeAnswer": {
         "properties": {
           "probe": {
@@ -3660,19 +5145,158 @@
         ],
         "type": "string"
       },
-      "ProviderInput": {
+      "ProviderFormField": {
         "properties": {
-          "apiServer": {
+          "advanced": {
+            "type": "boolean"
+          },
+          "caution": {
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "text"
+            ],
+            "type": "object"
+          },
+          "choicesFrom": {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "read": {
+                "enum": [
+                  "kubeconfigContexts"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "read"
+            ],
+            "type": "object"
+          },
+          "code": {
+            "type": "boolean"
+          },
+          "default": {
+            "type": [
+              "string",
+              "boolean"
+            ]
+          },
+          "file": {
+            "type": "boolean"
+          },
+          "hint": {
             "type": "string"
           },
+          "key": {
+            "pattern": "^(auth\\.)?[a-zA-Z][a-zA-Z0-9]*$",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "masked": {
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "properties": {
+                "hint": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "label"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "pattern": {
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "regex": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "regex",
+              "message"
+            ],
+            "type": "object"
+          },
+          "placeholder": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "type": {
+            "enum": [
+              "text",
+              "url",
+              "secret",
+              "multiline",
+              "boolean",
+              "list",
+              "choice"
+            ],
+            "type": "string"
+          },
+          "when": {
+            "properties": {
+              "in": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "key": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "in"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "type"
+        ],
+        "type": "object"
+      },
+      "ProviderInput": {
+        "additionalProperties": {},
+        "properties": {
           "auth": {
-            "$ref": "#/components/schemas/ClusterAuth"
-          },
-          "bundleImage": {
-            "type": "string"
-          },
-          "caCertificate": {
-            "type": "string"
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
           },
           "description": {
             "maxLength": 200,
@@ -3681,49 +5305,171 @@
           "gateway": {
             "type": "string"
           },
-          "imagePullSecrets": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "insecureSkipTlsVerify": {
-            "default": false,
-            "type": "boolean"
-          },
           "kind": {
             "$ref": "#/components/schemas/ProviderKind"
           },
           "name": {
             "$ref": "#/components/schemas/ChosenName"
-          },
-          "namespace": {
-            "maxLength": 63,
-            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
-            "type": "string"
-          },
-          "runtimeClassName": {
-            "type": "string"
-          },
-          "storageClass": {
-            "type": "string"
           }
         },
         "required": [
-          "namespace",
           "name",
-          "kind",
-          "auth"
+          "kind"
         ],
         "type": "object"
       },
       "ProviderKind": {
-        "enum": [
-          "kubernetes",
-          "openshift"
-        ],
+        "pattern": "^[a-z][a-z0-9-]{0,30}$",
         "type": "string"
+      },
+      "ProviderKindList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderKindView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ProviderKindView": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderFormField"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "permissions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ProviderPermission"
+            },
+            "type": "array"
+          },
+          "setup": {
+            "properties": {
+              "defaults": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "note": {
+                "type": "string"
+              },
+              "steps": {
+                "items": {
+                  "$ref": "#/components/schemas/ProviderSetupStep"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "steps"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "description",
+          "fields",
+          "permissions"
+        ],
+        "type": "object"
+      },
+      "ProviderPermission": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "group": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "need": {
+            "enum": [
+              "required",
+              "diagnostics",
+              "disks",
+              "reads"
+            ],
+            "type": "string"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "namespace",
+              "cluster"
+            ],
+            "type": "string"
+          },
+          "subresource": {
+            "type": "string"
+          },
+          "verbs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "need",
+          "why",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "ProviderSetupStep": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "copy": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
       },
       "ProviderTestResult": {
         "properties": {
@@ -3770,18 +5516,14 @@
         "type": "object"
       },
       "ProviderUpdate": {
+        "additionalProperties": {},
         "properties": {
-          "apiServer": {
-            "type": "string"
-          },
           "auth": {
-            "$ref": "#/components/schemas/ClusterAuth"
-          },
-          "bundleImage": {
-            "type": "string"
-          },
-          "caCertificate": {
-            "type": "string"
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
           },
           "description": {
             "maxLength": 200,
@@ -3790,55 +5532,25 @@
           "gateway": {
             "type": "string"
           },
-          "imagePullSecrets": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "insecureSkipTlsVerify": {
-            "default": false,
-            "type": "boolean"
-          },
           "kind": {
             "$ref": "#/components/schemas/ProviderKind"
-          },
-          "namespace": {
-            "maxLength": 63,
-            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
-            "type": "string"
-          },
-          "runtimeClassName": {
-            "type": "string"
-          },
-          "storageClass": {
-            "type": "string"
           }
         },
         "required": [
-          "namespace",
           "kind"
         ],
         "type": "object"
       },
       "ProviderView": {
+        "additionalProperties": {},
         "properties": {
+          "adoptsEnvId": {
+            "type": "boolean"
+          },
           "apiServer": {
             "type": "string"
           },
           "authMethod": {
-            "enum": [
-              "token",
-              "clientCertificate",
-              "kubeconfig"
-            ],
-            "type": "string"
-          },
-          "bundleImage": {
-            "type": "string"
-          },
-          "caCertificate": {
             "type": "string"
           },
           "createdAt": {
@@ -3846,6 +5558,9 @@
           },
           "description": {
             "type": "string"
+          },
+          "envIds": {
+            "$ref": "#/components/schemas/EnvIdForms"
           },
           "environments": {
             "default": 0,
@@ -3857,14 +5572,12 @@
             "type": "string"
           },
           "imagePullSecrets": {
-            "default": [],
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "insecureSkipTlsVerify": {
-            "default": false,
             "type": "boolean"
           },
           "kind": {
@@ -3896,9 +5609,6 @@
             },
             "type": "array"
           },
-          "runtimeClassName": {
-            "type": "string"
-          },
           "scope": {
             "enum": [
               "user",
@@ -3906,16 +5616,11 @@
             ],
             "type": "string"
           },
-          "storageClass": {
-            "type": "string"
-          },
           "updatedAt": {
             "type": "string"
           }
         },
         "required": [
-          "insecureSkipTlsVerify",
-          "imagePullSecrets",
           "name",
           "kind",
           "scope",
@@ -3934,6 +5639,22 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "PublishNetworkPortRequest": {
+        "properties": {
+          "network": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "port": {
+            "$ref": "#/components/schemas/PortNumber"
+          }
+        },
+        "required": [
+          "port"
         ],
         "type": "object"
       },
@@ -4672,6 +6393,9 @@
           },
           "store": {
             "type": "string"
+          },
+          "unreachable": {
+            "type": "string"
           }
         },
         "required": [
@@ -4897,8 +6621,14 @@
       },
       "SpecCheckProvider": {
         "properties": {
+          "default": {
+            "type": "boolean"
+          },
           "error": {
             "type": "string"
+          },
+          "estimate": {
+            "$ref": "#/components/schemas/Estimate"
           },
           "ok": {
             "type": "boolean"
@@ -4914,6 +6644,9 @@
               "shared",
               "user"
             ],
+            "type": "string"
+          },
+          "unpriced": {
             "type": "string"
           },
           "unsupported": {
@@ -5225,6 +6958,16 @@
         },
         "type": "object"
       },
+      "SpecOverrides": {
+        "additionalProperties": false,
+        "properties": {
+          "region": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,40}$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SpecPreviewRequest": {
         "properties": {
           "provider": {
@@ -5372,6 +7115,88 @@
         ],
         "type": "string"
       },
+      "StorageItem": {
+        "properties": {
+          "bytes": {
+            "type": "number"
+          },
+          "diskSnapshots": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "envId": {
+            "type": "string"
+          },
+          "lastSnapshotAt": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "snapshots": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stores": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unreachable": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "envId",
+          "name",
+          "owner",
+          "state",
+          "snapshots",
+          "bytes",
+          "diskSnapshots",
+          "stores"
+        ],
+        "type": "object"
+      },
+      "StorageQuota": {
+        "properties": {
+          "level": {
+            "enum": [
+              "ok",
+              "warning",
+              "full"
+            ],
+            "type": "string"
+          },
+          "limitBytes": {
+            "type": "number"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "usedBytes": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "owner",
+          "usedBytes",
+          "limitBytes",
+          "level"
+        ],
+        "type": "object"
+      },
       "StorageScope": {
         "enum": [
           "environment",
@@ -5379,6 +7204,38 @@
           "user"
         ],
         "type": "string"
+      },
+      "StorageUsage": {
+        "properties": {
+          "defaultStore": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StorageItem"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "quotas": {
+            "items": {
+              "$ref": "#/components/schemas/StorageQuota"
+            },
+            "type": "array"
+          },
+          "totalBytes": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "items",
+          "totalBytes",
+          "quotas",
+          "defaultStore"
+        ],
+        "type": "object"
       },
       "StorageVolume": {
         "properties": {
@@ -5407,6 +7264,213 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/StorageVolume"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "StoreInput": {
+        "properties": {
+          "accessKeyId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "bucket": {
+            "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+            "type": "string"
+          },
+          "endpoint": {
+            "format": "uri",
+            "type": "string"
+          },
+          "forcePathStyle": {
+            "default": true,
+            "type": "boolean"
+          },
+          "kind": {
+            "const": "s3",
+            "default": "s3",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/ChosenName"
+          },
+          "org": {
+            "type": "string"
+          },
+          "prefix": {
+            "default": "",
+            "maxLength": 200,
+            "pattern": "^([A-Za-z0-9._-]+\\/)*$",
+            "type": "string"
+          },
+          "region": {
+            "default": "us-east-1",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "secretAccessKey": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "endpoint",
+          "bucket",
+          "accessKeyId",
+          "secretAccessKey"
+        ],
+        "type": "object"
+      },
+      "StoreTestResult": {
+        "properties": {
+          "checks": {
+            "items": {
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "ok": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "ok",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "testedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "testedAt",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "StoreUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "accessKeyId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "bucket": {
+            "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+            "type": "string"
+          },
+          "endpoint": {
+            "format": "uri",
+            "type": "string"
+          },
+          "forcePathStyle": {
+            "type": "boolean"
+          },
+          "prefix": {
+            "maxLength": 200,
+            "pattern": "^([A-Za-z0-9._-]+\\/)*$",
+            "type": "string"
+          },
+          "region": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "secretAccessKey": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StoreView": {
+        "properties": {
+          "bucket": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "number"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "forcePathStyle": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "s3",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "snapshots": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "owner",
+          "ref",
+          "endpoint",
+          "region",
+          "bucket",
+          "prefix",
+          "forcePathStyle",
+          "createdAt",
+          "snapshots",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "StoreViewList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StoreView"
             },
             "type": "array"
           }
@@ -5972,6 +8036,21 @@
             },
             "required": [
               "kind"
+            ],
+            "type": "object"
+          },
+          "billing": {
+            "properties": {
+              "payments": {
+                "enum": [
+                  "none",
+                  "paddle"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "payments"
             ],
             "type": "object"
           },
@@ -6797,6 +8876,12 @@
         "description": "The deployment's gateway secret, or a registered gateway's own `hgw_` token.",
         "scheme": "bearer",
         "type": "http"
+      },
+      "paddleSignature": {
+        "description": "Paddle's HMAC signature of the body (cloud mode with payments): no credential, the signature is the only check.",
+        "in": "header",
+        "name": "Paddle-Signature",
+        "type": "apiKey"
       }
     }
   },
@@ -6840,6 +8925,38 @@
         ]
       }
     },
+    "/.well-known/identity-jwks.json": {
+      "get": {
+        "operationId": "identityJwks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Jwks"
+                }
+              }
+            },
+            "description": "The keys clouds verify environments' identity tokens with"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [],
+        "summary": "The keys clouds verify environments' identity tokens with",
+        "tags": [
+          "System"
+        ]
+      }
+    },
     "/.well-known/jwks.json": {
       "get": {
         "operationId": "jwks",
@@ -6848,7 +8965,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/JwksResponse"
+                  "$ref": "#/components/schemas/Jwks"
                 }
               }
             },
@@ -6867,6 +8984,38 @@
         },
         "security": [],
         "summary": "The keys gateways verify the broker's tokens with",
+        "tags": [
+          "System"
+        ]
+      }
+    },
+    "/.well-known/openid-configuration": {
+      "get": {
+        "operationId": "identityDiscovery",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenIdConfiguration"
+                }
+              }
+            },
+            "description": "The workload identity issuer's discovery document"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [],
+        "summary": "The workload identity issuer's discovery document",
         "tags": [
           "System"
         ]
@@ -7543,6 +9692,415 @@
         ]
       }
     },
+    "/v1/billing/conflicts": {
+      "get": {
+        "operationId": "billingConflicts",
+        "parameters": [
+          {
+            "description": "Also the ones looked into already.",
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingConflictList"
+                }
+              }
+            },
+            "description": "Subscriptions Hangar's records refused (operator admins)"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "Subscriptions Hangar's records refused (operator admins)",
+        "tags": [
+          "Billing"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/billing/conflicts/{conflict}:resolve": {
+      "post": {
+        "operationId": "resolveBillingConflict",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conflict",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingConflict"
+                }
+              }
+            },
+            "description": "Mark a conflict looked into"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Mark a conflict looked into",
+        "tags": [
+          "Billing"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/billing/paddle": {
+      "post": {
+        "operationId": "paddleWebhook",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentAck"
+                }
+              }
+            },
+            "description": "Paddle's webhooks, checked by their signature"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "paddleSignature": []
+          }
+        ],
+        "summary": "Paddle's webhooks, checked by their signature",
+        "tags": [
+          "Billing"
+        ]
+      }
+    },
+    "/v1/billing/paddle/pay": {
+      "get": {
+        "operationId": "paddlePayPage",
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "An HTML page."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [],
+        "summary": "Paddle's default payment link: the page that opens a checkout",
+        "tags": [
+          "Billing"
+        ]
+      }
+    },
+    "/v1/billing/subscriptions/{subscription}:bind": {
+      "post": {
+        "operationId": "bindSubscription",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "subscription",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindSubscriptionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoundSubscription"
+                }
+              }
+            },
+            "description": "Bind a subscription to an org"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Bind a subscription to an org",
+        "tags": [
+          "Billing"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/budgets": {
+      "get": {
+        "operationId": "listBudgets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetStatusList"
+                }
+              }
+            },
+            "description": "The budgets you may read, with this month's spend"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "The budgets you may read, with this month's spend",
+        "tags": [
+          "Cost"
+        ],
+        "x-hangar-scope": "envs:read"
+      }
+    },
+    "/v1/budgets/{budget}/{budget2}": {
+      "delete": {
+        "operationId": "deleteBudget",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "budget",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "budget2",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            },
+            "description": "Remove a budget"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Remove a budget",
+        "tags": [
+          "Cost"
+        ],
+        "x-hangar-scope": "admin"
+      },
+      "put": {
+        "operationId": "putBudget",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "budget",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "budget2",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetStatus"
+                }
+              }
+            },
+            "description": "Set a user's, org's or template's monthly budget"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Set a user's, org's or template's monthly budget",
+        "tags": [
+          "Cost"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
     "/v1/catalog/templates": {
       "get": {
         "operationId": "templateCatalog",
@@ -7762,6 +10320,77 @@
         "x-hangar-scope": "admin"
       }
     },
+    "/v1/costs": {
+      "get": {
+        "operationId": "costReport",
+        "parameters": [
+          {
+            "description": "Someone else's (operator admins).",
+            "in": "query",
+            "name": "owner",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "An org's (its admins).",
+            "in": "query",
+            "name": "org",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "YYYY-MM (UTC); this month by default.",
+            "in": "query",
+            "name": "month",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostReport"
+                }
+              }
+            },
+            "description": "A month's cost: your own, an org's or someone else's"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "A month's cost: your own, an org's or someone else's",
+        "tags": [
+          "Cost"
+        ],
+        "x-hangar-scope": "envs:read"
+      }
+    },
     "/v1/environment/credentials": {
       "get": {
         "operationId": "environmentCredentials",
@@ -7829,6 +10458,178 @@
           }
         ],
         "summary": "The owner's forge tokens",
+        "tags": [
+          "Inside an environment"
+        ]
+      }
+    },
+    "/v1/environment/identity-token": {
+      "post": {
+        "operationId": "environmentIdentityToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdentityTokenRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityTokenResponse"
+                }
+              }
+            },
+            "description": "A workload identity token for a cloud"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "environmentCredential": []
+          }
+        ],
+        "summary": "A workload identity token for a cloud",
+        "tags": [
+          "Inside an environment"
+        ]
+      }
+    },
+    "/v1/environment/network": {
+      "get": {
+        "operationId": "environmentNetwork",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentNetwork"
+                }
+              }
+            },
+            "description": "This environment's networks, peers and routes"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "environmentCredential": []
+          }
+        ],
+        "summary": "This environment's networks, peers and routes",
+        "tags": [
+          "Inside an environment"
+        ]
+      },
+      "put": {
+        "operationId": "environmentJoinNetwork",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvironmentNetworkJoin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "Report this environment's network key and addresses"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "environmentCredential": []
+          }
+        ],
+        "summary": "Report this environment's network key and addresses",
+        "tags": [
+          "Inside an environment"
+        ]
+      }
+    },
+    "/v1/environment/network/paths": {
+      "post": {
+        "operationId": "environmentReportPaths",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvironmentPathReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "Report how this environment reaches its peers"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "environmentCredential": []
+          }
+        ],
+        "summary": "Report how this environment reaches its peers",
         "tags": [
           "Inside an environment"
         ]
@@ -9008,6 +11809,59 @@
         "x-hangar-scope": "admin"
       }
     },
+    "/v1/environments/{env}/cost": {
+      "get": {
+        "operationId": "environmentCost",
+        "parameters": [
+          {
+            "description": "An envId, a name, or owner/name with its slash percent-encoded.",
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentCostDetail"
+                }
+              }
+            },
+            "description": "An environment's estimated cost and its ledger"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "An environment's estimated cost and its ledger",
+        "tags": [
+          "Cost"
+        ],
+        "x-hangar-scope": "envs:read"
+      }
+    },
     "/v1/environments/{env}/events": {
       "get": {
         "operationId": "watchEnvironment",
@@ -9062,6 +11916,194 @@
           "Environments"
         ],
         "x-hangar-scope": "envs:read"
+      }
+    },
+    "/v1/environments/{env}/network-ports": {
+      "get": {
+        "operationId": "listNetworkPorts",
+        "parameters": [
+          {
+            "description": "An envId, a name, or owner/name with its slash percent-encoded.",
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPortList"
+                }
+              }
+            },
+            "description": "The ports an environment publishes to its networks"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "The ports an environment publishes to its networks",
+        "tags": [
+          "Networks"
+        ],
+        "x-hangar-scope": "envs:read"
+      },
+      "post": {
+        "operationId": "publishNetworkPort",
+        "parameters": [
+          {
+            "description": "An envId, a name, or owner/name with its slash percent-encoded.",
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishNetworkPortRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPortList"
+                }
+              }
+            },
+            "description": "Publish a port to a network"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Publish a port to a network",
+        "tags": [
+          "Networks"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/environments/{env}/network-ports/{port}": {
+      "delete": {
+        "operationId": "unpublishNetworkPort",
+        "parameters": [
+          {
+            "description": "An envId, a name, or owner/name with its slash percent-encoded.",
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "port",
+            "required": true,
+            "schema": {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only from this network.",
+            "in": "query",
+            "name": "network",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPortList"
+                }
+              }
+            },
+            "description": "Stop publishing a port"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Stop publishing a port",
+        "tags": [
+          "Networks"
+        ],
+        "x-hangar-scope": "admin"
       }
     },
     "/v1/environments/{env}/ports": {
@@ -10328,6 +13370,70 @@
           "Snapshots"
         ],
         "x-hangar-scope": "envs:create"
+      }
+    },
+    "/v1/environments/{env}:move": {
+      "post": {
+        "operationId": "moveEnvironment",
+        "parameters": [
+          {
+            "description": "An envId, a name, or owner/name with its slash percent-encoded.",
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveResult"
+                }
+              }
+            },
+            "description": "Move an environment to another provider (its workspace)"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Move an environment to another provider (its workspace)",
+        "tags": [
+          "Environments"
+        ],
+        "x-hangar-scope": "admin"
       }
     },
     "/v1/environments/{env}:pause": {
@@ -12090,6 +15196,326 @@
         "x-hangar-scope": "envs:read"
       }
     },
+    "/v1/networks": {
+      "get": {
+        "operationId": "listNetworks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkList"
+                }
+              }
+            },
+            "description": "Your networks and your orgs'"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "Your networks and your orgs'",
+        "tags": [
+          "Networks"
+        ],
+        "x-hangar-scope": "envs:read"
+      },
+      "post": {
+        "operationId": "createNetwork",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNetworkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Network"
+                }
+              }
+            },
+            "description": "Create a network"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Create a network",
+        "tags": [
+          "Networks"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/networks/{network}": {
+      "delete": {
+        "operationId": "deleteNetwork",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "network",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            },
+            "description": "Delete a network"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Delete a network",
+        "tags": [
+          "Networks"
+        ],
+        "x-hangar-scope": "admin"
+      },
+      "get": {
+        "operationId": "getNetwork",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "network",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Network"
+                }
+              }
+            },
+            "description": "One network and its members"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "One network and its members",
+        "tags": [
+          "Networks"
+        ],
+        "x-hangar-scope": "envs:read"
+      }
+    },
+    "/v1/networks/{network}/members": {
+      "post": {
+        "operationId": "addNetworkMember",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "network",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddNetworkMemberRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Network"
+                }
+              }
+            },
+            "description": "Add an environment to a network"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Add an environment to a network",
+        "tags": [
+          "Networks"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/networks/{network}/members/{member}": {
+      "delete": {
+        "operationId": "removeNetworkMember",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "network",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "member",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            },
+            "description": "Take an environment out of a network"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Take an environment out of a network",
+        "tags": [
+          "Networks"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
     "/v1/oauth/callback": {
       "get": {
         "operationId": "forgeOAuthCallback",
@@ -12411,6 +15837,286 @@
         "x-hangar-scope": "admin"
       }
     },
+    "/v1/orgs/{org}/billing": {
+      "get": {
+        "operationId": "orgBilling",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingView"
+                }
+              }
+            },
+            "description": "An org's plan, seats and status (cloud mode)"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "An org's plan, seats and status (cloud mode)",
+        "tags": [
+          "Billing"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/orgs/{org}/billing/invoices": {
+      "get": {
+        "operationId": "orgInvoices",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingInvoiceList"
+                }
+              }
+            },
+            "description": "An org's invoices"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "An org's invoices",
+        "tags": [
+          "Billing"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/orgs/{org}/billing/invoices/{invoice}": {
+      "get": {
+        "operationId": "orgInvoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "invoice",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingRedirect"
+                }
+              }
+            },
+            "description": "Where one invoice's PDF is"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "Where one invoice's PDF is",
+        "tags": [
+          "Billing"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/orgs/{org}/billing:checkout": {
+      "post": {
+        "operationId": "orgBillingCheckout",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckoutRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingRedirect"
+                }
+              }
+            },
+            "description": "The payment provider's checkout for an org's plan"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "The payment provider's checkout for an org's plan",
+        "tags": [
+          "Billing"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/orgs/{org}/billing:portal": {
+      "post": {
+        "operationId": "orgBillingPortal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingRedirect"
+                }
+              }
+            },
+            "description": "The payment provider's portal for an org's subscription"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "The payment provider's portal for an org's subscription",
+        "tags": [
+          "Billing"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
     "/v1/orgs/{org}/members": {
       "post": {
         "operationId": "putOrgMember",
@@ -12646,6 +16352,48 @@
           "Orgs"
         ],
         "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/provider-kinds": {
+      "get": {
+        "operationId": "listProviderKinds",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderKindList"
+                }
+              }
+            },
+            "description": "The kinds of provider you can add, with their forms"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "The kinds of provider you can add, with their forms",
+        "tags": [
+          "Providers"
+        ],
+        "x-hangar-scope": "envs:read"
       }
     },
     "/v1/providers": {
@@ -13275,6 +17023,82 @@
         "x-hangar-scope": "envs:read"
       }
     },
+    "/v1/storage": {
+      "get": {
+        "operationId": "storageUsage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "enum": [
+                "size",
+                "name",
+                "snapshots",
+                "last"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageUsage"
+                }
+              }
+            },
+            "description": "What your snapshots take, against your quota"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "What your snapshots take, against your quota",
+        "tags": [
+          "Storage"
+        ],
+        "x-hangar-scope": "envs:read"
+      }
+    },
     "/v1/storage-volumes": {
       "get": {
         "operationId": "listStorageVolumes",
@@ -13315,6 +17139,284 @@
           "System"
         ],
         "x-hangar-scope": "envs:read"
+      }
+    },
+    "/v1/stores": {
+      "get": {
+        "operationId": "listStores",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreViewList"
+                }
+              }
+            },
+            "description": "Your snapshot stores and your orgs'"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "Your snapshot stores and your orgs'",
+        "tags": [
+          "Storage"
+        ],
+        "x-hangar-scope": "envs:read"
+      },
+      "post": {
+        "operationId": "createStore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StoreInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreView"
+                }
+              }
+            },
+            "description": "Add a snapshot store (a bucket of your own)"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Add a snapshot store (a bucket of your own)",
+        "tags": [
+          "Storage"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/stores/{store}": {
+      "delete": {
+        "operationId": "deleteStore",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The org whose store it is.",
+            "in": "query",
+            "name": "org",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            },
+            "description": "Remove a snapshot store"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Remove a snapshot store",
+        "tags": [
+          "Storage"
+        ],
+        "x-hangar-scope": "admin"
+      },
+      "patch": {
+        "operationId": "updateStore",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The org whose store it is.",
+            "in": "query",
+            "name": "org",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StoreUpdate"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreView"
+                }
+              }
+            },
+            "description": "Change a snapshot store"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Change a snapshot store",
+        "tags": [
+          "Storage"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/stores:test": {
+      "post": {
+        "operationId": "testStore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StoreInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreTestResult"
+                }
+              }
+            },
+            "description": "Check a store can be reached and written, without saving it"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Check a store can be reached and written, without saving it",
+        "tags": [
+          "Storage"
+        ],
+        "x-hangar-scope": "admin"
       }
     },
     "/v1/templates": {
@@ -14275,7 +18377,13 @@
       "name": "Auth"
     },
     {
+      "name": "Billing"
+    },
+    {
       "name": "Connections"
+    },
+    {
+      "name": "Cost"
     },
     {
       "name": "Environments"
@@ -14290,6 +18398,9 @@
       "name": "Internal"
     },
     {
+      "name": "Networks"
+    },
+    {
       "name": "Orgs"
     },
     {
@@ -14300,6 +18411,9 @@
     },
     {
       "name": "Snapshots"
+    },
+    {
+      "name": "Storage"
     },
     {
       "name": "System"

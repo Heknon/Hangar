@@ -4,7 +4,11 @@ import { forkCommandEntry } from "./snapshots.ts";
 import { shareCommands } from "./sharing.ts";
 import { shellCommand } from "./shell.ts";
 import { sshCommand } from "./ssh.ts";
+import { moveCommandEntry, networkCommands } from "./networks.ts";
+import { storageCommand } from "./storage.ts";
+import { bucketCommands } from "./buckets.ts";
 import { portCommands } from "./ports.ts";
+import { costCommands } from "./cost.ts";
 
 /**
  * Section 2 commands whose backend does not exist yet. Each is one line: the phase that builds the backend
@@ -14,7 +18,7 @@ import { portCommands } from "./ports.ts";
 export const plannedCommands: Command[] = [
   planned(["logs"], "Environments", "2b", "bootstrap and runtime logs"),
   forkCommandEntry,
-  planned(["move"], "Environments", "4b", "moving an environment to another provider"),
+  moveCommandEntry,
 
   // The control runtime's commands (phase 2b).
   shellCommand,
@@ -24,20 +28,14 @@ export const plannedCommands: Command[] = [
   // Ports and previews (phase 2e).
   ...portCommands,
 
-  planned(["network", "create"], "Networks", "4b", "environment networks"),
-  planned(["network", "list"], "Networks", "4b", "environment networks"),
-  planned(["network", "delete"], "Networks", "4b", "environment networks"),
-  planned(["network", "add"], "Networks", "4b", "environment networks"),
-  planned(["network", "remove"], "Networks", "4b", "environment networks"),
-  planned(["network", "expose"], "Networks", "4b", "environment networks"),
-  planned(["network", "unexpose"], "Networks", "4b", "environment networks"),
-  planned(["network", "status"], "Networks", "4b", "environment networks"),
+  // Environment networks (phase 4b).
+  ...networkCommands,
 
   // Sharing (phase 4).
   ...shareCommands,
 
-  planned(["cost"], "Cost and storage", "7", "cost"),
-  planned(["storage"], "Cost and storage", "6a", "storage usage"),
-  planned(["budget", "list"], "Cost and storage", "7", "budgets"),
-  planned(["budget", "set"], "Cost and storage", "7", "budgets"),
+  // Cost and budgets (phase 7); storage and buckets (phase 6a).
+  ...costCommands,
+  storageCommand,
+  ...bucketCommands,
 ];

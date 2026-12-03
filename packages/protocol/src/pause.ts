@@ -34,13 +34,13 @@ export const PauseDescriptor = z.object({
   survives: PauseSurvives,
   resumeSeconds: z.object({ typical: z.number().nonnegative() }),
   notes: z.array(Note).default([]),
+  /** What pausing here costs per hour for this environment's spec, from its estimate (set by the broker). */
+  costHourly: z.number().nonnegative().optional(),
 });
 export type PauseDescriptor = z.infer<typeof PauseDescriptor>;
 
 /** A paused environment's level, copied from its descriptor when it paused. */
 export const PauseState = PauseDescriptor.omit({ default: true }).extend({
   since: z.string(),
-  /** From the estimate (phase 7), when the provider gives one. */
-  costHourly: z.number().nonnegative().optional(),
 });
 export type PauseState = z.infer<typeof PauseState>;

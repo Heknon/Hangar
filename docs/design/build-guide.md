@@ -62,6 +62,8 @@ page of docs, spend time on research:
 - Marketing claims the product can't back up, such as "ready in seconds" without a warm pool.
 - Error messages that blame the user, or that say "something went wrong". Say what failed, why if
   known, and the next step.
+- Lists of three by habit ("fast, simple and secure"), vague attribution ("experts say", "many teams
+  find"), and hedging disclaimers in product copy ("results may vary"). Say the one thing that is true.
 
 **Behaviour**
 
