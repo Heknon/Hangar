@@ -108,7 +108,7 @@ import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { failedProbe, forkCapability, PROBE_MAX_AGE_MS, ProbeStore, probes, scopeKey, usableMethods, withoutSecrets, type ProbeKey } from "./probes.ts";
 import { ACTIVE_STATES, NamedQuotaFull, settled, Store, type EnvRow, type Offboarding, type PauseRecord, type RecoveryRecord, type Revocation, type ShareRow, type SnapshotRow } from "./store.ts";
-import { allows, highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
+import { allows, doing, highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
 import { forRole } from "./viewer-spec.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
 import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
@@ -124,7 +124,7 @@ import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 import { Jobs } from "./jobs.ts";
-import { allowAll, requireFeature, type BillingService, type Entitlements, type Subject } from "./entitlements.ts";
+import { allowAll, planRequired, requireFeature, type BillingService, type Entitlements, type Subject } from "./entitlements.ts";
 
 /** What a light fork brings over, and what it does not: said with every light fork. */
 const LIGHT_FORK_NOTE = "A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.";
@@ -1765,7 +1765,7 @@ export class Broker {
       if (row.state === "deleted") throw new HangarError("conflict", `${ref} is deleted`);
       // Opening a port to share links is the admin role's; exposing privately, or making a port private, a user's.
       if ((body as { visibility?: unknown } | null)?.visibility === "link") {
-        requireRole(this.#roles.get(row) ?? "owner", "links", ref);
+        this.#require(row, "links", ref);
         await this.#linksServed(row);
       }
       return this.ports.expose(row.envId, user.id, body);
@@ -2198,7 +2198,7 @@ export class Broker {
     const request = parseOrThrow(ShareRequest, body, "share");
     return this.#verb(user, "share", ref, async (row) => {
       const role = this.#roles.get(row) ?? "owner";
-      requireRole(role, "share", ref);
+      this.#require(row, "share", ref);
       const sharing = this.policy.sharing;
       if (!sharing.enabled) throw new HangarError("policy_denied", "sharing is turned off by policy (sharing.enabled)");
       if (!atMost(request.role, sharing.maxRole)) {
@@ -2233,6 +2233,7 @@ export class Broker {
       if (!current) throw new HangarError("not_found", `${ref} is not shared with ${subject}`);
       const own = target.kind === "user" && target.subject === user.id;
       if (!own) {
+        // By role alone, even in an org without Team (#lapsedOrgRole): taking a share away is offboarding.
         requireRole(role, "share", ref);
         if (role !== "owner" && current.role === "admin") throw new HangarError("forbidden", `${subject} is an admin of ${ref}; only its owner can remove that`);
       }
@@ -2363,7 +2364,7 @@ export class Broker {
     const row = await this.#access(user, snapshot.envId, { includeDeleted: true }).catch((error: unknown) => {
       throw error instanceof HangarError && error.code === "not_found" ? missing : error;
     });
-    requireRole(this.#roles.get(row)!, "snapshots", snapshot.envId);
+    this.#require(row, "snapshots", snapshot.envId);
     return snapshot;
   }
 
@@ -2395,7 +2396,7 @@ export class Broker {
     if (row.state !== "deleted") return this.#resumePaused(user, row.envId);
     // A deleted environment comes back as a new one of its owner's (a person's, or an org's), by whoever has the
     // owner role on it: its owner, or for an org's, the org's owners and admins and the member who made it.
-    requireRole(this.#roles.get(row)!, "restore", ref);
+    this.#require(row, "restore", ref);
     const owner = row.owner;
     requireScope(user, "envs:create", "bringing back a deleted environment");
     const envId = row.envId;
@@ -3387,13 +3388,40 @@ export class Broker {
    */
   async #access(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean; action?: EnvAction } = {}): Promise<EnvRow> {
     const found = await this.#find(user, ref, options);
-    const role = this.#roles.get(found)!;
-    requireRole(role, options.action ?? "read", ref);
+    this.#require(found, options.action ?? "read", ref);
     return found;
   }
 
   /** The caller's role on each environment it may see (`#access` records it here). */
   readonly #roles = new WeakMap<EnvRow, AccessRole>();
+  /** Each one the caller's role on comes from an org role in an org without Team (#lapsedOrgRole), and why. */
+  readonly #lapsed = new WeakMap<EnvRow, (action: EnvAction) => HangarError>();
+
+  /** Refuses `action` on `row` unless the caller's role (#find recorded it) allows it, and their org's plan does. */
+  #require(row: EnvRow, action: EnvAction, ref: string): void {
+    requireRole(this.#roles.get(row) ?? "owner", action, ref);
+    const refuse = this.#lapsed.get(row);
+    if (refuse && !LAPSED_ORG_ACTIONS.has(action)) throw refuse(action);
+  }
+
+  /**
+   * Cloud mode: an org environment someone else made, reached through the caller's owner or admin role in an org
+   * without Team (never subscribed past the notice, lapsed, canceled). Sharing is Team's, and an org role is how an
+   * org shares: so its owners and admins keep what running the org needs (see it, pause, delete: cost control and
+   * offboarding), not its use (billing.md, "Grace and downgrade"). Undefined when nothing is withheld.
+   */
+  async #lapsedOrgRole(user: Principal, row: EnvRow): Promise<((action: EnvAction) => HangarError) | undefined> {
+    if (this.entitlements === allowAll || user.admin || row.owner === user.id || row.createdBy === user.id) return undefined;
+    const slug = orgSlugOf(row.owner);
+    if (!slug) return undefined;
+    const role = (await this.orgs.memberships(user.id)).get(slug);
+    if (role !== "owner" && role !== "admin") return undefined;
+    const subject = { userId: user.id, org: slug };
+    const decision = await this.entitlements.check(subject, "shared_envs");
+    if (decision.allowed) return undefined;
+    const why = planRequired("shared_envs", decision, subject).message;
+    return (action) => new HangarError("plan_required", `${doing(action)} needs Team when someone else in ${slug} made ${row.name}: ${slug}'s owners and admins can see, pause and delete it, and only its maker can use it. ${why}`);
+  }
 
   /**
    * The caller's role on `row`: owner (or an operator admin), else the highest a share gives them. A deleted
@@ -3459,6 +3487,9 @@ export class Broker {
       if (row && !withinLimits(user.limits, row)) return false;
       const role = row && (await this.#roleFor(user, row));
       if (role) this.#roles.set(row!, role);
+      const lapsed = role ? await this.#lapsedOrgRole(user, row!) : undefined;
+      if (lapsed) this.#lapsed.set(row!, lapsed);
+      else if (row) this.#lapsed.delete(row);
       return !!role;
     };
     const byId = await this.store.getEnv(ref);
@@ -3636,7 +3667,7 @@ export class Broker {
       hash = row.specHash;
       envId = row.envId;
       // Refused for its role, the audit still names the environment it saw.
-      if (user !== "system") requireRole(this.#roles.get(row)!, envAction!, ref);
+      if (user !== "system") this.#require(row, envAction!, ref);
       return { result: await fn(row), envId: row.envId };
     }, {}, () => envId);
   }
@@ -3693,6 +3724,9 @@ const VERB_ACTIONS: Record<string, EnvAction> = {
   "snapshot.restore": "snapshots",
   fork: "snapshots",
 };
+
+/** What an org's owners and admins keep on others' environments in an org without Team (#lapsedOrgRole). */
+const LAPSED_ORG_ACTIONS: ReadonlySet<EnvAction> = new Set(["read", "pause", "delete"]);
 
 function runtimeRef(runtime: RuntimeRequest): string {
   return runtime.version ? `${runtime.name}@${runtime.version}` : runtime.name;
