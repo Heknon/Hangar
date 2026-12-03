@@ -820,4 +820,51 @@ describe("follow-up", () => {
     expect(await reprice(a)).toMatchObject({ ran: true });
     expect(counter.calls).toBe(3);
   });
+
+  it("asks a budget in another currency than policy's to be set again, which moves it (2a)", async () => {
+    const t = await setup();
+    const env = await t.create("alice");
+    expect((await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1_000_000, hardCap: true })).status).toBe(200);
+    Object.assign(t.broker.broker, { policy: EURO_POLICY() });
+    await t.age(env.envId, 1);
+    expect(await reprice(t)).toMatchObject({ ran: true });
+    // As if next month: no dollars spent this month, only euros; the budget is still in dollars.
+    await t.db.query("update cost_ledger set started_at = date_trunc('month', now()) - interval '10 days', ended_at = date_trunc('month', now()) - interval '5 days' where currency = 'USD'");
+    const refused = await t.as("alice")("POST", "/v1/environments", { template: "default", name: "next-month" });
+    expect(refused.status).toBe(429);
+    expect(refused.body.error!.message).toBe("your monthly budget is in USD, but policy prices in EUR now: set it again to move it to EUR (hangar budget set user <amount>)");
+    // Doing what it says: the same amount, the cap kept.
+    expect((await t.as("alice")<BudgetStatus>("PUT", "/v1/budgets/user/alice", { amount: 1_000_000 })).body).toMatchObject({ currency: "EUR", hardCap: true });
+    expect((await t.as("alice")("POST", "/v1/environments", { template: "default", name: "next-month" })).status).toBe(202);
+  });
+
+  it("gives advice that unlocks a hard cap it cannot check: the real command, and no pausing (2b, 2c)", async () => {
+    const t = await setup();
+    await t.as("frank")("POST", "/v1/orgs", { slug: "acme", name: "Acme" });
+    await t.as("frank")("POST", "/v1/orgs/acme/members", { user: "alice" });
+    const mine = await t.create("alice", { name: "ci-x" });
+    const theirs = await t.create("alice", { name: "team", org: "acme" });
+    await t.age(mine.envId, 4);
+    await t.age(theirs.envId, 4);
+    Object.assign(t.broker.broker, { policy: EURO_POLICY() });
+    expect(await reprice(t)).toMatchObject({ ran: true });
+    // Set after the change: in euros, with this month's dollars it cannot count.
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1_000_000, hardCap: true });
+    await t.as("frank")("PUT", "/v1/budgets/org/acme", { amount: 1_000_000, hardCap: true });
+    const limited = (await t.as("alice")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "ci", scopes: ["envs:read", "envs:create"], expiresIn: "1d", limits: { name: "ci-*" } })).body.token;
+    const viaToken = await t.as(limited)("POST", "/v1/environments", { template: "default", name: "ci-y" });
+    expect(viaToken.status).toBe(429);
+    expect(viaToken.body.error!.message).toBe(
+      "your monthly budget cannot be checked this month (part of its spend is in another currency): you can drop its hard cap (hangar budget set user <amount> --no-hard-cap) signed in, or with a token without limits; or wait for next month",
+    );
+    const member = await t.as("alice")("POST", "/v1/environments", { template: "default", org: "acme", name: "x" });
+    expect(member.status).toBe(429);
+    expect(member.body.error!.message).toBe("org acme's monthly budget cannot be checked this month (part of its spend is in another currency): an org admin can drop its hard cap, or wait for next month");
+    // Pausing does not unlock it (this month's dollars stay), which is why it is not advised.
+    await t.as("alice")("POST", `/v1/environments/${mine.envId}:pause`, {});
+    expect((await t.as(limited)("POST", "/v1/environments", { template: "default", name: "ci-z" })).status).toBe(429);
+    // What it advises does: without the cap, signed in.
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1_000_000, hardCap: false });
+    expect((await t.as(limited)("POST", "/v1/environments", { template: "default", name: "ci-z" })).status).toBe(202);
+  });
 });

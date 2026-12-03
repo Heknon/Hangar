@@ -608,6 +608,10 @@ export class Costs {
   /**
    * A hard cap refuses new creates and starts in its scope once the month's spend reached it: the owner's own
    * budget (a person's, or an org's) and the template's. Running environments go on (unless policy pauses them).
+   * A budget set before policy changed currency stays in its old one (amounts are never converted) and refuses
+   * until it is set again, which moves it to policy's; this month's spend in another currency than the
+   * budget's cannot be counted against it, and refuses until next month or until its cap is dropped (pausing
+   * does not help: that spend stays this month's).
    */
   async refuseOverCap(user: Principal, scope: { owner: string; template?: string | undefined }): Promise<void> {
     const slug = scope.owner.startsWith("org:") ? scope.owner.slice(4) : undefined;
@@ -615,28 +619,36 @@ export class Costs {
       "select * from budgets where hard_cap and ((kind = $1 and subject = $2) or (kind = 'template' and subject = $3))",
       [slug !== undefined ? "org" : "user", slug ?? scope.owner, scope.template ?? null],
     );
+    const currency = this.#policy().cost.currency;
     for (const row of rows) {
       const status = await this.#status(budgetFrom(row));
-      // Spend this month in another currency (priced before policy changed currency) cannot be counted against
-      // it, so whether it is reached cannot be said: a hard cap refuses rather than let it through, and says why.
-      const foreign = status.capped ? undefined : await this.#foreignCurrency(status);
-      if (!status.capped && !foreign) continue;
+      const stale = !status.capped && status.currency !== currency;
+      const foreign = status.capped || stale ? undefined : await this.#foreignCurrency(status);
+      if (!status.capped && !stale && !foreign) continue;
       const own = status.kind === "user" && status.subject === user.id;
       const which = status.kind === "user" ? (own ? "your" : `${status.subject}'s`) : status.kind === "org" ? `org ${status.subject}'s` : `template ${status.subject}'s`;
       const scopeArg = status.kind === "user" ? (own ? "user" : `user:${status.subject}`) : `${status.kind}:${status.subject}`;
       // Its amounts only to whoever may read the budget (as GET /v1/budgets lists it); anyone else learns that
-      // it is reached, and who can raise it: its owner (signed in, if this is their token with limits), an org
-      // admin, or an operator admin.
+      // it refuses, and who can do what unlocks it: its owner (signed in, if this is their token with limits),
+      // an org admin, or an operator admin.
       if (!(await this.#mayRead(user, status.kind, status.subject))) {
-        const who =
+        const who = (act: string, command: string, after = "") =>
           status.kind === "org"
-            ? "an org admin can raise it, or pause environments to stop spending"
+            ? `an org admin can ${act}${after ? `, or ${after}` : ""}`
             : status.kind === "template"
-              ? "an operator admin can raise it"
+              ? `an operator admin can ${act}${after ? `, or ${after}` : ""}`
               : own
-                ? "you can raise it (hangar budget set user <amount>) signed in, or with a token without limits; or pause environments and wait for next month"
-                : `${status.subject} can raise it (or an operator admin)`;
-        throw new HangarError("quota_exceeded", foreign ? `${which} monthly budget cannot be checked this month (part of its spend is in another currency): ${who.replace("raise it", "drop its hard cap")}` : `${which} monthly budget is used up: ${who}`);
+                ? `you can ${act} (${command}) signed in, or with a token without limits${after ? `; or ${after}` : ""}`
+                : `${status.subject} can ${act} (or an operator admin)${after ? `, or ${after}` : ""}`;
+        if (stale) throw new HangarError("quota_exceeded", `${which} monthly budget is in another currency than policy's: ${who("set it again", "hangar budget set user <amount>")}`);
+        if (foreign) {
+          throw new HangarError("quota_exceeded", `${which} monthly budget cannot be checked this month (part of its spend is in another currency): ${who("drop its hard cap", "hangar budget set user <amount> --no-hard-cap", "wait for next month")}`);
+        }
+        const next = status.kind === "org" ? "pause environments to stop spending" : own ? "pause environments and wait for next month" : "";
+        throw new HangarError("quota_exceeded", `${which} monthly budget is used up: ${who("raise it", "hangar budget set user <amount>", status.kind === "template" ? "" : next)}`);
+      }
+      if (stale) {
+        throw new HangarError("quota_exceeded", `${which} monthly budget is in ${status.currency}, but policy prices in ${currency} now: set it again to move it to ${currency} (hangar budget set ${scopeArg} <amount>)`);
       }
       if (foreign) {
         throw new HangarError(
