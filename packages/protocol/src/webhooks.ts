@@ -39,7 +39,7 @@ export const WEBHOOK_TOLERANCE_SECONDS = 300;
 
 /** Where a webhook is delivered: http or https, without credentials or a fragment (a query is the receiver's). */
 export const WebhookUrl = z
-  .url({ protocol: /^https?$/ })
+  .url({ protocol: /^https?$/, error: "a webhook URL is an http or https address" })
   .max(2000)
   .refine((value) => {
     const url = new URL(value);
