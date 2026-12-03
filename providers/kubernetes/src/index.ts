@@ -485,9 +485,17 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       try {
         await annotate(envId, { [ANNOTATION.disk]: restored });
       } catch (error) {
-        // Not pointed at: the new claim goes again, and the old disk stays the environment's.
-        await remove(`${paths.pvcs(ns)}/${restored}`).catch(() => undefined);
-        throw error;
+        // The patch may have applied with its answer lost: what the Secret says now decides. Pointed at, the
+        // restore went through; not pointed at, the new claim goes again and the old disk stays the
+        // environment's; not known (the read fails too), both stay, since either may be the one it uses.
+        const now = await get(`${paths.secrets(ns)}/${inputsSecretName(envId)}`).then(
+          (secret) => secret?.metadata.annotations?.[ANNOTATION.disk] ?? disk,
+          () => undefined,
+        );
+        if (now !== restored) {
+          if (now !== undefined) await remove(`${paths.pvcs(ns)}/${restored}`).catch(() => undefined);
+          throw error;
+        }
       }
       await remove(`${paths.pvcs(ns)}/${disk}`);
       return { state: (await status(envId)).state };

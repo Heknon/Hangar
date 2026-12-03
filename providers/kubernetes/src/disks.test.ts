@@ -5,7 +5,7 @@ import type { ResolvedSpec, VerbRequest } from "@hangar/protocol";
 import { FakeKubeApi } from "./fake-api.ts";
 import { kubernetesProvider } from "./index.ts";
 import { kubeClient, type KubeObject } from "./kube.ts";
-import { diskName, objectName, paths } from "./manifests.ts";
+import { ANNOTATION, diskName, inputsSecretName, objectName, paths } from "./manifests.ts";
 
 /**
  * Disk fork and snapshots against a fake API server that plays the cluster's part: storage classes, CSI
@@ -279,5 +279,30 @@ describe("kubernetes disk copies", () => {
       fake.routes.shift();
     }
     expect(fake.list(paths.pvcs(NS)).map((c) => c.metadata.name)).toEqual([diskName(objectName(envId))]);
+  });
+
+  it("keeps the restored disk when pointing at it applied but its answer was lost", async () => {
+    csiCluster();
+    const client = provider();
+    const { envId } = await client.call("create", create("restore-lost-answer"));
+    const taken = await client.call("snapshotCreate", { envId, snapshotId: "snap-lostans1" });
+    await client.call("pause", { envId });
+    const secret = `${paths.secrets(NS)}/${inputsSecretName(envId)}`;
+    // The API server applies the patch, then the answer is lost (a timeout, a proxy's 500).
+    fake.routes.unshift(({ method, path, body }) => {
+      if (method !== "PATCH" || path !== secret) return undefined;
+      const stored = fake.objects.get(path)!;
+      stored.metadata.annotations = { ...stored.metadata.annotations, ...(body?.metadata.annotations as Record<string, string>) };
+      return { status: 500, body: { message: "etcdserver: request timed out" } };
+    });
+    try {
+      await client.call("snapshotRestore", { envId, handle: taken.handle }).catch(() => undefined);
+    } finally {
+      fake.routes.shift();
+    }
+    // The environment points at the restored disk, and that disk is there: never a claim it points at deleted.
+    const pointed = fake.objects.get(secret)!.metadata.annotations![ANNOTATION.disk]!;
+    expect(pointed).toMatch(new RegExp(`^${diskName(objectName(envId))}-r[0-9a-f]{6}$`));
+    expect(fake.list(paths.pvcs(NS)).map((c) => c.metadata.name)).toEqual([pointed]);
   });
 });
