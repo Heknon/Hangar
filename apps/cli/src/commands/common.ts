@@ -163,8 +163,11 @@ export function money(amount: number, currency: string, digits = 2): string {
   }
 }
 
-/** For an environment its provider (and no rate card) prices: said, rather than a made-up $0.00. */
-export const NOT_PRICED = "not priced (its provider does not price environments)";
+/** Why an environment has no prices when the broker does not say. */
+const NO_PRICES = "its provider does not price environments";
+
+/** For an environment nothing prices: said, with the broker's reason, rather than a made-up $0.00. */
+export const notPriced = (reason?: string) => `not priced (${reason ?? NO_PRICES})`;
 
 export const SOURCE: Record<PricingSource, string> = { live: "live prices", bundled: "bundled prices", ratecard: "rate card" };
 
@@ -225,7 +228,7 @@ export function renderEnvironment(env: ApiEnvironment, now = Date.now()): string
       ["owner", env.owner],
       ["provider", env.provider],
       ["size", sizeLine(env)],
-      ["cost", env.cost ? hourlyLine(env.cost) : env.state === "deleted" ? undefined : NOT_PRICED],
+      ["cost", env.cost ? hourlyLine(env.cost) : env.state === "deleted" ? undefined : notPriced(env.unpriced)],
       ["spent", env.cost ? soFarLine(env.cost) : undefined],
       ["runs on", placementLine(env)],
       ["template", env.template],

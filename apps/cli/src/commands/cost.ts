@@ -4,7 +4,7 @@ import { clientFor, environments } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
-import { confirmByName, hourlyLine, money, NOT_PRICED, SOURCE } from "./common.ts";
+import { confirmByName, hourlyLine, money, notPriced, SOURCE } from "./common.ts";
 
 /** next.md sections 2 and 10: what environments cost (always an estimate), and monthly budgets. */
 
@@ -35,7 +35,7 @@ async function cost(argv: string[], ctx: Ctx): Promise<number> {
     if (values.month || values.org || values.owner) throw new UsageError("--month, --org and --owner are for the report; an environment's ledger covers its whole life", costUsage);
     const detail = await client.json(EnvironmentCostDetail, "GET", `/v1/environments/${encodeURIComponent(ref)}/cost`);
     // Never priced: that, rather than a table of $0.00.
-    if (!values.json && !detail.estimate && !detail.intervals.length) ctx.out(`${ref} is ${NOT_PRICED}\n`);
+    if (!values.json && !detail.estimate && !detail.intervals.length) ctx.out(`${ref} is ${notPriced(detail.unpriced)}\n`);
     else ctx.out(values.json ? json(detail) : renderDetail(ref, detail));
     return 0;
   }
@@ -52,7 +52,7 @@ async function cost(argv: string[], ctx: Ctx): Promise<number> {
   const unpriced = values.month || values.org || values.owner ? "" : await unpricedLines(ctx, report.owner);
   const whose = values.org || values.owner ? ` for ${report.owner}` : "";
   if (!report.byEnvironment.length) ctx.err(`no priced environments in ${report.month}${whose}\n${unpriced}${renderBudget(report)}${unpriced ? "" : next("hangar new <name>")}`);
-  else ctx.out(renderReport(report) + (unpriced ? `\n${unpriced}` : ""));
+  else ctx.out(renderReport(report, values.org ? "org" : values.owner ? "other" : "own") + (unpriced ? `\n${unpriced}` : ""));
   return 0;
 }
 
@@ -61,8 +61,14 @@ async function unpricedLines(ctx: Ctx, owner: string): Promise<string> {
   const page = await environments(clientFor(ctx))
     .list({ scope: "own" })
     .catch(() => undefined);
-  const names = (page?.items ?? []).filter((env) => env.owner === owner && !env.cost && env.state !== "deleted").map((env) => env.name);
-  return names.length ? `not priced: ${names.join(", ")} (its provider does not price environments)\n` : "";
+  // One line per reason: `not priced: lab, rig (its provider does not price environments)`.
+  const byReason = new Map<string, string[]>();
+  for (const env of page?.items ?? []) {
+    if (env.owner !== owner || env.cost || env.state === "deleted") continue;
+    const reason = notPriced(env.unpriced).slice("not priced ".length);
+    byReason.set(reason, [...(byReason.get(reason) ?? []), env.name]);
+  }
+  return [...byReason].map(([reason, names]) => `not priced: ${names.join(", ")} ${reason}\n`).join("");
 }
 
 function renderDetail(ref: string, detail: EnvironmentCostDetail): string {
@@ -96,7 +102,9 @@ function renderBudget(report: CostReport): string {
   return `budget    ${money(budget.amount, budget.currency)} a month · ${Math.round(budget.percent)}% used${budget.capped ? " · capped: new environments and resumes are refused" : ""}\n`;
 }
 
-function renderReport(report: CostReport): string {
+/** A month's report; `whose` says whose rates the billed forecast is at. */
+export function renderReport(report: CostReport, whose: "own" | "org" | "other" = "own"): string {
+  const rates = whose === "org" ? "the org's" : whose === "other" ? "their" : "your";
   const c = report.currency;
   const sources = report.sources.map((source) => SOURCE[source]).join(", ") || "no prices";
   const out = [
@@ -105,8 +113,14 @@ function renderReport(report: CostReport): string {
       ["accrued", money(report.accrued, c)],
       ["forecast", `${money(report.forecast, c)} by the end of the month at today's rates`],
       ["billed", report.billed ? `${money(report.billed.amount, c)} through ${report.billed.through} (${report.billed.sources.join(", ")})` : undefined],
-      ["billed by", report.billed?.forecast !== undefined ? `${money(report.billed.forecast, c)} by the end of the month at your rates` : undefined],
-      ...(report.otherCurrencies ?? []).map((other): [string, string] => [`in ${other.currency}`, `${money(other.accrued, other.currency)} more, not added in (priced before the currency changed)`]),
+      ["billed by", report.billed?.forecast !== undefined ? `${money(report.billed.forecast, c)} by the end of the month at ${rates} rates` : undefined],
+      ...(report.otherCurrencies ?? []).map((other): [string, string] => [
+        `in ${other.currency}`,
+        [
+          ...(other.accrued || !other.billed ? [`${money(other.accrued, other.currency)} more, not added in (priced before the currency changed)`] : []),
+          ...(other.billed ? [`${money(other.billed, other.currency)} billed, not added in`] : []),
+        ].join("; "),
+      ]),
     ]) + renderBudget(report),
     "\n",
     table(
@@ -182,10 +196,19 @@ const budgetPath = (scope: { kind: string; subject: string }) => `/v1/budgets/${
 const MAX_AMOUNT = BudgetRequest.shape.amount.maxValue ?? 1e9;
 
 async function budgetSet(argv: string[], ctx: Ctx): Promise<number> {
-  // A negative number reads as an option: say what it is instead of "unknown option -5".
-  const end = argv.indexOf("--");
-  const negative = argv.find((arg, i) => (end === -1 || i < end) && /^-\d/.test(arg));
-  if (negative) throw new UsageError(`${negative} is not an amount: give a positive number like 50`, budgetSetUsage);
+  // A negative amount reads as an option: say what it is instead of "unknown option -5". Only where the
+  // amount goes (the second argument that is not an option or an option's value).
+  const words: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--") {
+      words.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg === "--thresholds") i++;
+    else if (!arg.startsWith("-") || /^-\d/.test(arg)) words.push(arg);
+  }
+  if (words[1] !== undefined && /^-\d/.test(words[1])) throw new UsageError(`${words[1]} is not an amount: give a positive number like 50`, budgetSetUsage);
   const { values, positionals: rest } = parse(argv, { thresholds: { type: "string" }, "hard-cap": { type: "boolean" }, "no-hard-cap": { type: "boolean" }, json: { type: "boolean" } }, budgetSetUsage);
   const [scopeText, amountText] = positionals(rest, ["scope", "amount"], budgetSetUsage);
   const amount = Number(amountText!.replace(/^\$/, ""));

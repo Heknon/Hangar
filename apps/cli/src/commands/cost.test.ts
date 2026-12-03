@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
-import { testBroker, TOKENS } from "../../../broker/src/testkit.ts";
+import { Policy, type CostReport } from "@hangar/protocol";
+import { testBroker, testPolicy, TOKENS } from "../../../broker/src/testkit.ts";
 import { cli } from "../test-helpers.ts";
+import * as costCommand from "./cost.ts";
 
 /** hangar cost, hangar budget, and the hourly rate in new, status and pause, against a real broker priced from the bundled sheet. */
 
@@ -178,5 +180,79 @@ describe("review round 1", () => {
     const refused = await cli(["new", "over", "--provider", "local"], on(TOKENS.alice));
     expect(refused.err).toContain("your monthly budget of $0.01 is used up");
     expect(refused.err).not.toContain("(at budget)");
+  });
+});
+
+describe("review round 2", () => {
+  let r: Awaited<ReturnType<typeof testBroker>>;
+  let euro: Awaited<ReturnType<typeof testBroker>>;
+  const on = (token: string) => ({ env: { HANGAR_URL: r.url, HANGAR_TOKEN: token } });
+  const inEuro = (token: string) => ({ env: { HANGAR_URL: euro.url, HANGAR_TOKEN: token } });
+  beforeAll(async () => {
+    // A create that names no provider goes to rack, which nothing prices, though local is listed first.
+    r = await testBroker({
+      config: { defaultProvider: "rack" },
+      providers: {
+        local: inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } })),
+        rack: inProcessClient(memoryProvider({ readyAfterMs: 0 })),
+      },
+    });
+    euro = await testBroker({ policy: Policy.parse({ ...testPolicy(), cost: { currency: "EUR" } }), providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } })) } });
+  });
+  afterAll(async () => {
+    await r.close();
+    await euro.close();
+  });
+
+  it("estimates the provider a create without --provider uses (8)", async () => {
+    const made = await cli(["new", "where"], on(TOKENS.alice));
+    expect(made.code).toBe(0);
+    expect(made.out).toContain("where is ready on rack");
+    expect(made.err).not.toContain("estimate:");
+    const named = await cli(["new", "there", "--provider", "local"], on(TOKENS.alice));
+    expect(named.err).toMatch(/^estimate: \$0\.\d{4}\/hr on local \(sample prices as of 2026-11-01\)\n/);
+  });
+
+  it("prints no estimate for a create the broker refuses (nits)", async () => {
+    expect((await cli(["new", "spent", "--provider", "local"], on(TOKENS.root))).code).toBe(0);
+    await r.broker.store.db.query("update cost_ledger set started_at = started_at - interval '2 hours' where ended_at is null");
+    expect((await cli(["budget", "set", "user", "0.01", "--hard-cap"], on(TOKENS.root))).code).toBe(0);
+    const refused = await cli(["new", "more", "--provider", "local"], on(TOKENS.root));
+    expect(refused.code).toBe(4);
+    expect(refused.err).toContain("error quota_exceeded:");
+    expect(refused.err).not.toContain("estimate:");
+  });
+
+  it("checks for a negative number only where the amount goes (nits)", async () => {
+    expect((await cli(["budget", "set", "user", "-5"], on(TOKENS.bob))).err).toContain("-5 is not an amount");
+    expect((await cli(["budget", "set", "user", "--", "-5"], on(TOKENS.bob))).err).toContain("-5 is not an amount");
+    const thresholds = await cli(["budget", "set", "user", "5", "--thresholds", "-5"], on(TOKENS.bob));
+    expect(thresholds.code).toBe(2);
+    expect(thresholds.err).not.toContain("is not an amount");
+    expect(thresholds.err).toContain("--thresholds");
+  });
+
+  it("says why an environment is not priced: a source in another currency (6)", async () => {
+    expect((await cli(["new", "eu", "--provider", "local"], inEuro(TOKENS.alice))).code).toBe(0);
+    expect((await cli(["status", "eu"], inEuro(TOKENS.alice))).out).toMatch(/\ncost\s+not priced \(priced in USD; policy is EUR\)\n/);
+    expect((await cli(["cost", "eu"], inEuro(TOKENS.alice))).out).toBe("eu is not priced (priced in USD; policy is EUR)\n");
+    expect((await cli(["cost"], inEuro(TOKENS.alice))).err).toContain("not priced: eu (priced in USD; policy is EUR)\n");
+  });
+
+  it("drops the field from a refused pause level (nits)", async () => {
+    expect((await cli(["new", "lvl", "--provider", "local"], on(TOKENS.bob))).code).toBe(0);
+    const refused = await cli(["pause", "lvl", "--level", "park"], on(TOKENS.bob));
+    expect(refused.code).not.toBe(0);
+    expect(refused.err).toContain("cannot pause at level park");
+    expect(refused.err).not.toContain("(at level)");
+  });
+
+  it("forecasts billing at the rates of whose month it is, and shows billed in another currency apart (3, nits)", () => {
+    const base: CostReport = { owner: "org:acme", month: "2026-12", currency: "EUR", accrued: 1, forecast: 2, sources: ["ratecard"], byEnvironment: [], byProvider: [], byTemplate: [], byUser: [], billed: { amount: 1, forecast: 3, through: "2026-12-02", sources: ["aws-cost-explorer"] } };
+    expect(costCommand.renderReport(base, "org")).toMatch(/\nbilled by\s+€3\.00 by the end of the month at the org's rates\n/);
+    expect(costCommand.renderReport(base, "own")).toContain("at your rates");
+    expect(costCommand.renderReport(base, "other")).toContain("at their rates");
+    const usd = costCommand.renderReport({ ...base, billed: undefined, otherCurrencies: [{ currency: "USD", accrued: 0, forecast: 0, billed: 100 }] }, "own");
+    expect(usd).toMatch(/\nin USD\s+\$100\.00 billed, not added in\n/);
   });
 });

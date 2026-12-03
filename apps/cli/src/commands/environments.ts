@@ -45,7 +45,8 @@ async function estimateLine(ctx: Ctx, body: Record<string, unknown>, provider: s
   const answer = await clientFor(ctx)
     .json(SpecCheckResponse.loose(), "POST", "/v1/specs:check", { body })
     .catch(() => undefined);
-  const where = answer?.providers.find((each) => (provider ? each.provider === provider : each.ok));
+  // The provider named, else the one the broker uses when none is: the default it marks.
+  const where = answer?.providers.find((each) => (provider ? each.provider === provider : each.default));
   // Nothing prices it there: nothing to say before it starts (status and cost say "not priced" after).
   if (!where?.ok || !where.estimate) return undefined;
   const e = where.estimate;
@@ -105,11 +106,10 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
     runtimes: (values.runtime ?? []).map(parseRuntimeRef),
     provider: values.provider,
   };
-  if (!values.json) {
-    const estimate = await estimateLine(ctx, JSON.parse(JSON.stringify(request)) as Record<string, unknown>, values.provider);
-    if (estimate) ctx.err(`${estimate}\n`);
-  }
+  const estimate = values.json ? undefined : await estimateLine(ctx, JSON.parse(JSON.stringify(request)) as Record<string, unknown>, values.provider);
   let env = await api.create({ name, ...request, labels: parseLabels(values.label) });
+  // Once the broker took it (a budget's hard cap may refuse it), before it is ready.
+  if (estimate) ctx.err(`${estimate}\n`);
   if (values["no-wait"]) {
     ctx.out(values.json ? json(env) : `${env.name} is being created on ${env.provider}\n${next(`hangar status ${env.name} --watch`)}`);
     return 0;
