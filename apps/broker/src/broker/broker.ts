@@ -426,7 +426,7 @@ export class Broker {
     this.providers = new Providers({ ...common, onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }), shared: options.providers ?? providerClients(config.providers), attachGateway: (user, id) => this.gateways.attachable(user, id), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
-    this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), reserved: (id) => this.accounts.reserved(id) });
+    this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), onJoin: (slug, member) => this.#onboard(slug, member), reserved: (id) => this.accounts.reserved(id) });
     this.telemetryKey = options.telemetryKey;
     this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
@@ -1890,6 +1890,16 @@ export class Broker {
       if (row.desiredState === "running") {
         await this.pause("system", row.envId).catch((error: unknown) => this.logger.warn("Could not pause an environment whose maker left its org; the offboarding job tries again", { env_id: row.envId, error }));
       }
+    }
+  }
+
+  /**
+   * Someone was added back to an org: what they made there, and was being offboarded since they left, is no
+   * longer archived or deleted. It stays paused (as leaving left it) until someone resumes it.
+   */
+  async #onboard(slug: string, member: string): Promise<void> {
+    for (const row of await this.store.envsMadeBy(orgOwner(slug), member)) {
+      if (row.offboarding?.member === member) await this.store.setOffboarding(row.envId, undefined);
     }
   }
 

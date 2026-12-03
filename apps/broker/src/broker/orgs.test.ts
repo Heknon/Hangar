@@ -114,6 +114,24 @@ describe("orgs", () => {
     expect(readAudit(t.dataDir).filter((e) => e.action === "offboard.delete").map((e) => [e.envId, e.result])).toEqual([[gone.envId, "ok"]]);
   });
 
+  it("stop offboarding what a member made when they are added back before it is deleted", async () => {
+    const t = await setup({ policy: { orgs: { offboarding: { archiveAfter: "1d", deleteAfter: "3d" } } } });
+    await acme(t);
+    const app = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "app", org: "acme" })).body;
+    expect((await t.carol("DELETE", "/v1/orgs/acme/members/alice")).status).toBe(200);
+    expect((await t.broker.store.getEnv(app.envId))!.offboarding).toMatchObject({ member: "alice" });
+    // Changing someone else's role is no rejoin of hers.
+    await t.carol("POST", "/v1/orgs/acme/members", { user: "bob", role: "admin" });
+    expect((await t.broker.store.getEnv(app.envId))!.offboarding).toMatchObject({ member: "alice" });
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "alice" })).status).toBe(200);
+    expect((await t.broker.store.getEnv(app.envId))!.offboarding).toBeUndefined();
+    // Hers again (paused, as leaving left it), and nothing archives or deletes it.
+    expect((await t.alice<Environment>("GET", env("acme/app"))).body.access).toBe("owner");
+    t.clock.now += 4 * 86_400_000;
+    expect(await t.broker.offboardingTick(10)).toEqual({ archived: 0, deleted: 0 });
+    expect((await t.broker.store.getEnv(app.envId))!.state).not.toBe("deleted");
+  });
+
   it("keep sharing within orgs when policy says so, and always in cloud mode", async () => {
     for (const options of [{ policy: { sharing: { sameOrg: true } } }, { mode: "cloud" as const }]) {
       const t = await setup(options);

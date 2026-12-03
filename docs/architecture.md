@@ -1027,7 +1027,8 @@ org's slug; `slug/name` resolves to the org's environment first) and members wit
 by `org:<slug>`; the org's owners and admins have the owner role on all of them, and so does the member
 who made one while they are a member; other members have only what is shared with the org. Nobody outside an org learns anything about it. When a member leaves or is removed,
 what they made in the org is paused at once, archived after `orgs.offboarding.archiveAfter` (7 days) and
-deleted after `deleteAfter` (30 days) by the `offboarding` job, unless an admin takes it over first.
+deleted after `deleteAfter` (30 days) by the `offboarding` job, unless an admin takes it over first, or
+they are added back (then it is theirs again, still paused).
 
 ## Forge credentials
 
