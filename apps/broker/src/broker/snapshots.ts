@@ -218,7 +218,7 @@ export class Snapshots {
   async #keep(row: SnapshotRow, error: unknown): Promise<void> {
     const why = HangarError.wrap(error).message;
     await this.#o.store.setSnapshotUnreachable(row.id, why);
-    this.#o.logger?.warn("A snapshot's store could not be reached to delete it; it is kept and tried again later", { snapshot_id: row.id, env_id: row.envId, error_code: HangarError.wrap(error).code });
+    this.#o.logger?.warn("A snapshot's store could not be reached to delete it; it is kept and tried again later", { snapshot_ids: [row.id], env_id: row.envId, error_code: HangarError.wrap(error).code });
   }
 
   /**
@@ -365,7 +365,7 @@ export class Snapshots {
       try {
         if (await this.#removeOrKeep(row)) removed.push(row.id);
       } catch (error) {
-        this.#o.logger?.warn("Could not prune a snapshot; it is kept and tried again on the next pass", { snapshot_id: row.id, env_id: row.envId, error_code: HangarError.wrap(error).code });
+        this.#o.logger?.warn("Could not prune a snapshot; it is kept and tried again on the next pass", { snapshot_ids: [row.id], env_id: row.envId, error_code: HangarError.wrap(error).code });
       }
     }
     return removed;
