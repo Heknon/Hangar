@@ -959,7 +959,7 @@ export class Broker {
     if (used.total >= limits.total) throw new HangarError("quota_exceeded", `${who} already has ${used.total} of ${limits.total} environments`);
     if (used.running >= limits.running) throw new HangarError("quota_exceeded", `${who} already has ${used.running} of ${limits.running} running environments`);
     // A budget's hard cap refuses what would spend more in its scope (next.md section 10).
-    await this.costs.refuseOverCap({ owner, template: input.template });
+    await this.costs.refuseOverCap(user, { owner, template: input.template });
     const estimate = await this.#estimate(provider, spec).catch((error: unknown) => (this.logger.warn("Pricing a new environment failed; the cost-refresh job tries again", { error }), undefined));
 
     const hash = specHash(spec);
@@ -1330,7 +1330,7 @@ export class Broker {
   async #resumePaused(user: Principal, ref: string): Promise<Environment> {
     return this.#verb(user, "resume", ref, (found) => this.#leased(found.envId, async (row) => {
       const envId = row.envId;
-      if (!ACTIVE.has(row.state) || row.pause?.archived) await this.costs.refuseOverCap({ owner: row.owner, template: row.template });
+      if (!ACTIVE.has(row.state) || row.pause?.archived) await this.costs.refuseOverCap(user, { owner: row.owner, template: row.template });
       if (row.pause?.archived) return this.#resumeArchived(row, row.pause.archived.snapshot);
       // Its provider was asked to delete it, and the archive has not recorded the answer yet.
       if (row.pause?.archive?.deleting) throw new HangarError("conflict", `environment ${row.name} is being archived; resume it again in a moment`, { retryable: true });

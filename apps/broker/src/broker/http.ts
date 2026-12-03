@@ -854,7 +854,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (method === "POST" && action === "fork") {
           const body = await readJson(req);
           const dryRun = (body as { dryRun?: unknown } | undefined)?.dryRun === true;
-          return sendJson(res, dryRun ? 200 : 202, await broker.fork(user, envId, body));
+          const forked = await broker.fork(user, envId, body);
+          return sendJson(res, dryRun ? 200 : 202, forked.environment ? { ...forked, environment: (await broker.withCost([forked.environment]))[0] } : forked);
         }
         if (method === "POST" && action === "restore") return sendJson(res, 202, await broker.restoreSnapshot(user, envId, await readJson(req)));
         if (method === "POST" && action === "resume") return sendJson(res, 202, (await broker.withCost([await broker.resume(user, envId, await readJson(req))]))[0]);

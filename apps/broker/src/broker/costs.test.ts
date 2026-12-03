@@ -7,6 +7,7 @@ import { startPriceServer } from "@hangar/pricing/testing";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { silentLogger } from "@hangar/telemetry";
+import { capturingLogger } from "@hangar/telemetry/testing";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import type { BudgetAlert } from "./costs.ts";
@@ -23,17 +24,29 @@ afterEach(async () => {
   running = [];
 });
 
-async function setup(options: { policy?: Record<string, unknown>; live?: ReturnType<typeof httpLivePricing>; pricing?: boolean; config?: Record<string, unknown>; env?: NodeJS.ProcessEnv; notify?: (alert: BudgetAlert) => Promise<void> } = {}) {
+async function setup(
+  options: {
+    policy?: Record<string, unknown>;
+    live?: ReturnType<typeof httpLivePricing>;
+    pricing?: boolean;
+    config?: Record<string, unknown>;
+    env?: NodeJS.ProcessEnv;
+    notify?: (alert: BudgetAlert) => Promise<void>;
+    providers?: Record<string, ReturnType<typeof inProcessClient>>;
+    logger?: ReturnType<typeof capturingLogger>;
+    memory?: Parameters<typeof memoryProvider>[0];
+  } = {},
+) {
   const dataDir = tempDir();
-  const memory = memoryProvider({ readyAfterMs: 0, ...(options.pricing === false ? {} : { pricing: { cloud: "aws", region: "us-east-1", ...(options.live ? { live: options.live } : {}) } }) });
+  const memory = memoryProvider({ readyAfterMs: 0, ...options.memory, ...(options.pricing === false ? {} : { pricing: { cloud: "aws", region: "us-east-1", ...(options.live ? { live: options.live } : {}) } }) });
   const tokens = Object.fromEntries(Object.entries(TOKEN).map(([user, token]) => [token, { user, ...(user === "root" ? { admin: true } : {}) }]));
   const broker = await startBroker(testConfig(dataDir, { auth: { tokens }, ...options.config }), {
     db: testDb(),
-    providers: { local: inProcessClient(memory) },
+    providers: { local: inProcessClient(memory), ...options.providers },
     policy: Policy.parse({ ...testPolicy({ running: 10, total: 20 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" }, ...options.policy }),
     templates: testTemplates(),
     reaper: false,
-    logger: silentLogger,
+    logger: options.logger ?? silentLogger,
     ...(options.env ? { env: options.env } : {}),
     ...(options.notify ? { budgetNotifier: options.notify } : {}),
   });
@@ -250,7 +263,7 @@ describe("budgets", () => {
     // Capped: no new environment, no resume; the one running goes on.
     const refused = await t.as("alice")("POST", "/v1/environments", { template: "default" });
     expect(refused.status).toBe(429);
-    expect(refused.body.error!.message).toMatch(/^your monthly budget of USD 1\.00 is used up \(USD 1\.\d\d spent in \d{4}-\d\d\): raise it \(hangar budget set user <amount>\), or pause environments and wait for next month$/);
+    expect(refused.body.error!.message).toMatch(/^your monthly budget of \$1\.00 is used up \(\$1\.\d\d spent in \d{4}-\d\d\): raise it \(hangar budget set user <amount>\), or pause environments and wait for next month$/);
     expect((await t.as("alice")("POST", `/v1/environments/${paused.envId}:resume`, {})).status).toBe(429);
     expect((await t.as("alice")<Environment>("GET", `/v1/environments/${env.envId}`)).body.state).toBe("ready");
     // Someone else's environments are not hers to spend.
@@ -313,12 +326,13 @@ describe("billed cost", () => {
       });
       envId = (await t.create()).envId;
       expect(await t.broker.broker.jobs.tick("cost-sync")).toMatchObject({ ran: true, counts: { days: 1, failed: 0 } });
-      expect(seen.map((each) => each.target)).toEqual(["AWSInsightsIndexService.GetCostAndUsage", "AWSInsightsIndexService.GetCostAndUsage", "AWSInsightsIndexService.GetCostForecast"]);
+      expect(seen.map((each) => each.target)).toEqual(["AWSInsightsIndexService.GetCostAndUsage", "AWSInsightsIndexService.GetCostAndUsage"]);
       expect(seen[0]!.headers.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d{8}\/us-east-1\/ce\/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-target, Signature=[0-9a-f]{64}$/);
       expect(seen[0]!.body).toMatchObject({ Granularity: "DAILY", Metrics: ["UnblendedCost"], GroupBy: [{ Type: "TAG", Key: "hangar-env" }], Filter: { Tags: { Key: "hangar-managed", Values: ["true"] } } });
       const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
       expect(report.byEnvironment[0]!.billed).toBe(1);
-      expect(report.billed).toMatchObject({ amount: 1, forecast: 12.5, sources: ["aws-cost-explorer"] });
+      expect(report.billed).toMatchObject({ amount: 1, sources: ["aws-cost-explorer"] });
+      expect(report.billed!.forecast).toBeCloseTo(1 + report.byEnvironment[0]!.hourly * hoursAfterToday(), 3);
       expect((await t.as("alice")<EnvironmentCostDetail>("GET", `/v1/environments/${envId}/cost`)).body.billed).toMatchObject({ amount: 1, source: "aws-cost-explorer" });
     } finally {
       server.close();
@@ -331,5 +345,200 @@ describe("billed cost", () => {
       env: { ...process.env, AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret" },
     });
     expect(await t.broker.broker.costs.sync(Date.now())).toEqual({ days: 0, failed: 1 });
+  });
+});
+
+/** A fake Cost Explorer: each environment's billed amount today (by envId), and what it answers first, if not 200. */
+async function fakeCostExplorer(billed: () => Record<string, number>, first?: { status: number; body: string }) {
+  const targets: string[] = [];
+  let pending = first;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      const target = String(req.headers["x-amz-target"]);
+      targets.push(target);
+      if (pending) {
+        const answer = pending;
+        pending = undefined;
+        res.writeHead(answer.status, { "content-type": "application/x-amz-json-1.1" });
+        return res.end(answer.body);
+      }
+      res.writeHead(200, { "content-type": "application/x-amz-json-1.1" });
+      // The whole account's forecast, should anything ask: never one person's.
+      if (target.endsWith("GetCostForecast")) return res.end(JSON.stringify({ Total: { Amount: "500.00", Unit: "USD" } }));
+      const day = new Date().toISOString().slice(0, 10);
+      const groups = Object.entries(billed()).map(([envId, amount]) => ({ Keys: [`hangar-env$${envId}`], Metrics: { UnblendedCost: { Amount: String(amount), Unit: "USD" } } }));
+      res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: groups }] }));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    targets,
+    close: () => server.close(),
+    options: {
+      config: { cost: { billed: [{ provider: "local", kind: "aws-cost-explorer", endpoint, allowPrivate: ["127.0.0.1/32"] }] } },
+      env: { ...process.env, AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret" },
+    },
+  };
+}
+
+/** Hours from the start of tomorrow (UTC) to the first of next month: what billing has not covered yet. */
+function hoursAfterToday(): number {
+  const now = new Date();
+  const tomorrow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  return Math.max(0, (Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - tomorrow) / 3_600_000);
+}
+
+describe("review round 1", () => {
+  it("forecasts what was billed per owner, from their billed days and their ledger's rate, never the account's forecast (B1, S6)", async () => {
+    const ids: string[] = [];
+    const ce = await fakeCostExplorer(() => ({ [ids[0]!]: 480, [ids[1]!]: 0.01 }));
+    try {
+      const t = await setup(ce.options);
+      ids.push((await t.create("alice")).envId, (await t.create("bob")).envId);
+      expect(await t.broker.broker.jobs.tick("cost-sync")).toMatchObject({ counts: { failed: 0 } });
+      const bob = (await t.as("bob")<CostReport>("GET", "/v1/costs")).body;
+      const hourly = bob.byEnvironment[0]!.hourly;
+      expect(bob.billed!.amount).toBe(0.01);
+      expect(bob.billed!.forecast).toBeCloseTo(0.01 + hourly * hoursAfterToday(), 3);
+      const alice = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
+      expect(alice.billed!.forecast).toBeCloseTo(480 + hourly * hoursAfterToday(), 3);
+      // Cost Explorer's forecast is the whole account's (its Filter takes no tags): it is not asked for.
+      expect(ce.targets.filter((target) => target.endsWith("GetCostForecast"))).toEqual([]);
+    } finally {
+      ce.close();
+    }
+  });
+
+  it("retries a throttled Cost Explorer call, so a sync does not lose its days (S6)", async () => {
+    let envId = "";
+    const ce = await fakeCostExplorer(() => ({ [envId]: 0.5 }), { status: 400, body: JSON.stringify({ __type: "com.amazonaws.ce#LimitExceededException", message: "Rate exceeded" }) });
+    try {
+      const t = await setup(ce.options);
+      envId = (await t.create()).envId;
+      expect(await t.broker.broker.costs.sync(Date.now())).toEqual({ days: 1, failed: 0 });
+      expect(ce.targets).toEqual(["AWSInsightsIndexService.GetCostAndUsage", "AWSInsightsIndexService.GetCostAndUsage"]);
+    } finally {
+      ce.close();
+    }
+  });
+
+  it("names a capped budget's amounts only to who may read that budget (B2)", async () => {
+    const t = await setup();
+    await t.as("frank")("POST", "/v1/orgs", { slug: "acme", name: "Acme" });
+    for (const user of ["alice", "erin"]) await t.as("frank")("POST", "/v1/orgs/acme/members", { user });
+    const org = await t.create("alice", { org: "acme", name: "big" });
+    await t.age(org.envId, 48);
+    expect((await t.as("frank")("PUT", "/v1/budgets/org/acme", { amount: 1.25, hardCap: true })).status).toBe(200);
+    // A member may not read the org's budget: told it is reached and who can raise it, not how much.
+    const member = await t.as("erin")("POST", "/v1/environments", { template: "default", org: "acme" });
+    expect(member.status).toBe(429);
+    expect(member.body.error!.message).toBe("org acme's monthly budget is used up: an org admin can raise it, or pause environments to stop spending");
+    expect(member.body.error!.message).not.toMatch(/\d\.\d\d/);
+    // Its admin may: the amounts, and the command that raises it.
+    const admin = await t.as("frank")("POST", "/v1/environments", { template: "default", org: "acme" });
+    expect(admin.body.error!.message).toMatch(/^org acme's monthly budget of \$1\.25 is used up \(\$\d+\.\d\d spent in \d{4}-\d\d\): raise it \(hangar budget set org:acme <amount>\), or pause environments to stop spending$/);
+    // A template's budget covers everyone's spend on it: only an operator admin reads its amounts.
+    expect((await t.as("root")("PUT", "/v1/budgets/template/default", { amount: 1.5, hardCap: true })).status).toBe(200);
+    const bob = await t.as("bob")("POST", "/v1/environments", { template: "default" });
+    expect(bob.body.error!.message).toBe("template default's monthly budget is used up: an operator admin can raise it");
+    const root = await t.as("root")("POST", "/v1/environments", { template: "default" });
+    expect(root.body.error!.message).toMatch(/^template default's monthly budget of \$1\.50 is used up \(\$\d+\.\d\d spent in \d{4}-\d\d\): raise it \(hangar budget set template:default <amount>\)$/);
+  });
+
+  it("lists no budget to a token with limits, as its report shows none (S1)", async () => {
+    const t = await setup();
+    await t.create("alice", { name: "ci-one" });
+    const other = await t.create("alice", { name: "secret-project" });
+    await t.age(other.envId, 100);
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1000 });
+    const limited = (await t.as("alice")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "ci", scopes: ["envs:read"], expiresIn: "1d", limits: { name: "ci-*" } })).body.token;
+    expect((await t.as(limited)<CostReport>("GET", "/v1/costs")).body.budget).toBeUndefined();
+    expect((await t.as(limited)<{ items: BudgetStatus[] }>("GET", "/v1/budgets")).body.items).toEqual([]);
+    expect((await t.as("alice")<{ items: BudgetStatus[] }>("GET", "/v1/budgets")).body.items).toHaveLength(1);
+  });
+
+  it("prices only in policy's currency, and never adds one currency to another (S2)", async () => {
+    const t = await setup({
+      policy: { cost: { currency: "EUR", ratecards: [{ providers: ["onprem"], name: "chargeback", cpuHourly: 1 }] } },
+      providers: { onprem: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+    });
+    // The bundled sheet is in dollars: an environment there is not priced, rather than priced in the wrong money.
+    const cloud = await t.create("alice", { name: "cloud", provider: "local" });
+    expect(cloud.cost).toBeUndefined();
+    const rack = await t.create("alice", { name: "rack", provider: "onprem" });
+    expect(rack.cost).toMatchObject({ currency: "EUR", pricingSource: "ratecard" });
+    await t.age(rack.envId, 10);
+    // A row left in dollars (priced before policy changed currency) is reported apart, not added in.
+    await t.db.query(
+      "insert into cost_ledger (env_id, owner, created_by, provider, template, state, started_at, ended_at, compute_rate, storage_rate, disk_gb, source, currency) values ($1, 'alice', 'alice', 'local', 'default', 'ready', now() - interval '2 hours', now() - interval '1 hour', 1000, 0, 0, 'bundled', 'USD')",
+      [cloud.envId],
+    );
+    const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
+    expect(report.currency).toBe("EUR");
+    expect(report.accrued).toBeLessThan(100);
+    expect(report.byEnvironment.map((line) => [line.name, line.currency])).toEqual([["rack", "EUR"]]);
+    expect(report.otherCurrencies).toEqual([{ currency: "USD", accrued: 1000, forecast: 1000 }]);
+    const budget = (await t.as("alice")<BudgetStatus>("PUT", "/v1/budgets/user/alice", { amount: 100 })).body;
+    expect(budget.currency).toBe("EUR");
+    expect(budget.spent).toBeLessThan(100);
+  });
+
+  it("keeps a budget's hard cap and thresholds when only its amount changes (S3)", async () => {
+    const t = await setup();
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1, thresholds: [90], hardCap: true });
+    const raised = (await t.as("alice")<BudgetStatus>("PUT", "/v1/budgets/user/alice", { amount: 2 })).body;
+    expect(raised).toMatchObject({ amount: 2, hardCap: true, thresholds: [90] });
+    // Given, they change.
+    expect((await t.as("alice")<BudgetStatus>("PUT", "/v1/budgets/user/alice", { amount: 2, hardCap: false, thresholds: [] })).body).toMatchObject({ hardCap: false, thresholds: [] });
+    // A new budget takes the defaults.
+    expect((await t.as("bob")<BudgetStatus>("PUT", "/v1/budgets/user/bob", { amount: 5 })).body).toMatchObject({ hardCap: false, thresholds: [50, 80, 100] });
+  });
+
+  it("alerts again when spend passes a threshold of a raised budget the same month (S4)", async () => {
+    const alerts: BudgetAlert[] = [];
+    const t = await setup({ notify: async (alert) => void alerts.push(alert) });
+    const env = await t.create();
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 0.5, thresholds: [100] });
+    await t.age(env.envId, 15);
+    await t.broker.broker.budgetTick();
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1 });
+    // Raised past what is spent: nothing to say yet.
+    expect((await t.broker.broker.budgetTick()).alerts).toBe(0);
+    await t.age(env.envId, 20);
+    await t.broker.broker.budgetTick();
+    expect(alerts.map((alert) => [alert.event, alert.budget.amount])).toEqual([
+      ["budget.exceeded", 0.5],
+      ["budget.exceeded", 1],
+    ]);
+  });
+
+  it("keeps a short amount out of a failed alert's log line (S5)", async () => {
+    const logger = capturingLogger("hangar-broker");
+    const t = await setup({ logger, notify: async (alert) => { throw new Error(`hook answered 400 to ${JSON.stringify({ amount: alert.budget.amount, spent: Number(alert.budget.spent.toFixed(2)) })}`); } });
+    const env = await t.create();
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 250, thresholds: [1] });
+    await t.age(env.envId, 24 * 90);
+    await t.broker.broker.budgetTick();
+    const line = logger.lines.find((each) => each.includes("could not be delivered"));
+    expect(line).toBeDefined();
+    expect(line).not.toMatch(/amount\W+250/);
+    expect(line).toContain("hook answered 400");
+  });
+
+  it("shows no budget in a past month's report (S7)", async () => {
+    const t = await setup();
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 10 });
+    expect((await t.as("alice")<CostReport>("GET", "/v1/costs")).body.budget).toBeDefined();
+    expect((await t.as("alice")<CostReport>("GET", "/v1/costs?month=2020-01")).body.budget).toBeUndefined();
+  });
+
+  it("prices a fork in the fork's answer", async () => {
+    const t = await setup({ memory: { disk: { methods: ["volume-clone"], snapshots: true } } });
+    const env = await t.create();
+    const fork = await t.as("alice")<{ environment?: Environment }>("POST", `/v1/environments/${env.envId}:fork`, { name: "forked" });
+    expect(fork.status).toBe(202);
+    expect(fork.body.environment!.cost).toMatchObject({ currency: "USD", pricingSource: "bundled" });
   });
 });

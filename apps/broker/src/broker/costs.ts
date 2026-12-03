@@ -65,11 +65,41 @@ const HOURS = (from: string, to: string) => `greatest(0, extract(epoch from (lea
 const MONTH_START = "(date_trunc('month', now() at time zone 'UTC') at time zone 'UTC')";
 const round = (value: number, places = 6) => Math.round(value * 10 ** places) / 10 ** places;
 const iso = (value: unknown) => (value instanceof Date ? value : new Date(String(value))).toISOString();
-const money = (currency: string, amount: number) => `${currency} ${amount.toFixed(2)}`;
+/** `$10.00`, `€1.23`: as the console and the CLI write amounts. */
+function money(currency: string, amount: number): string {
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
+  } catch {
+    return `${currency} ${amount.toFixed(2)}`;
+  }
+}
+
+/** Hours from the start of the day after `through` (a `YYYY-MM-DD`, or today when absent) to the end of `month`. */
+function hoursNotBilled(month: string, through: string | undefined, now = Date.now()): number {
+  const [year, m] = month.split("-").map(Number);
+  const end = Date.UTC(year!, m!, 1);
+  const after = through ? Date.parse(`${through}T00:00:00Z`) + 86_400_000 : now;
+  return Math.max(0, (end - Math.max(after, now - (now % 86_400_000))) / 3_600_000);
+}
+
+/** Every way an amount may be written out. */
+const amountForms = (amount: number) => [...new Set([String(amount), amount.toFixed(2), amount.toFixed(4), String(round(amount, 4)), String(round(amount, 2))])];
 
 /** Every way an amount may be written out, as personal data of the call: amounts tied to a person never reach telemetry. */
 export function personalAmounts(...amounts: number[]): void {
-  addPersonal(amounts.flatMap((amount) => [String(amount), amount.toFixed(2), amount.toFixed(4), String(round(amount, 4))]));
+  addPersonal(amounts.flatMap(amountForms));
+}
+
+/**
+ * `text` with each of the amounts, in each way it may be written, replaced: for text that reaches a log line
+ * (a webhook's error repeating the alert). The scrubber leaves values under four characters alone (they would
+ * match too much), so a budget of 250 would get through it; here a number is matched whole, never inside another.
+ */
+export function withoutAmounts(text: string, amounts: number[]): string {
+  const forms = amounts.flatMap(amountForms).sort((a, b) => b.length - a.length);
+  if (!forms.length) return text;
+  const escaped = forms.map((form) => form.replace(/[.]/g, "\\."));
+  return text.replace(new RegExp(`(?<![\\d.])(?:${escaped.join("|")})(?![\\d]|\\.\\d)`, "g"), "[amount]");
 }
 
 type BudgetRow = {
@@ -149,10 +179,16 @@ export class Costs {
           "select estimate from price_cache where provider_key = $1 and spec_hash = $2 and source = 'live' and fetched_at > now() - interval '1 day'",
           [target.key, hash],
         );
-        if (rows[0]) return this.#withArchive(rows[0].estimate, levels);
+        if (rows[0] && rows[0].estimate.currency === cost.currency) return this.#withArchive(rows[0].estimate, levels);
       }
       try {
         const estimate = await target.client.call("estimate", { spec, sources: [source] });
+        // Prices in another currency than policy's would be added to its budgets and reports as if they were
+        // the same money: the next source, or no price, rather than a wrong one (there is no conversion).
+        if (estimate.currency !== cost.currency) {
+          this.#logger.info("A pricing source priced an environment in another currency than policy's; trying the next one", { source });
+          continue;
+        }
         if (estimate.pricingSource === "live") {
           await this.#db.query(
             `insert into price_cache (provider_key, spec_hash, source, estimate) values ($1, $2, 'live', $3::jsonb)
@@ -317,8 +353,19 @@ export class Costs {
       [`${month}-01`],
     );
     const leftHours = Number(clock[0]?.left_hours ?? 0);
-    const visible = rows.filter((row) => withinLimits(user.limits, { template: row.template ?? undefined, provider: row.provider, name: row.name ?? row.env_id }));
+    const currency = this.#policy().cost.currency;
+    const within = rows.filter((row) => withinLimits(user.limits, { template: row.template ?? undefined, provider: row.provider, name: row.name ?? row.env_id }));
+    // Amounts in another currency are never added to the report's: totalled per currency, apart.
+    const visible = within.filter((row) => row.currency === currency);
+    const others = new Map<string, { currency: string; accrued: number; forecast: number }>();
+    for (const row of within.filter((each) => each.currency !== currency)) {
+      const sum = others.get(row.currency) ?? { currency: row.currency, accrued: 0, forecast: 0 };
+      sum.accrued = round(sum.accrued + Number(row.accrued));
+      sum.forecast = round(sum.forecast + Number(row.accrued) + Number(row.hourly) * leftHours);
+      others.set(row.currency, sum);
+    }
     const billed = await this.#billedFor(visible.map((row) => row.env_id), `${month}-01`);
+    const current = month === new Date().toISOString().slice(0, 7);
     const lines: CostEnvironmentLine[] = visible
       .map((row) => {
         const accrued = Number(row.accrued);
@@ -337,6 +384,7 @@ export class Costs {
           forecast: round(accrued + hourly * leftHours),
           ...(amount !== undefined ? { billed: round(amount, 4) } : {}),
           pricingSource: row.source as PricingSource,
+          currency: row.currency,
         };
       })
       .sort((a, b) => b.forecast - a.forecast || a.name.localeCompare(b.name));
@@ -355,17 +403,16 @@ export class Costs {
     const accrued = round(lines.reduce((sum, line) => sum + line.accrued, 0));
     const forecast = round(lines.reduce((sum, line) => sum + line.forecast, 0));
     const budgetKind: BudgetKind = slug !== undefined ? "org" : "user";
-    const budget = await this.#budgetRow(budgetKind, slug ?? owner);
-    let billedForecast: number | undefined;
-    if (billed.total && month === new Date().toISOString().slice(0, 7) && !user.limits) {
-      const { rows: forecasts } = await this.#db.query<{ amount: number }>("select amount from billed_forecasts where month = $1", [month]);
-      if (forecasts.length) billedForecast = forecasts.reduce((sum, each) => sum + Number(each.amount), 0);
-    }
-    personalAmounts(accrued, forecast);
+    // A budget is this month's: a past month's report shows none rather than this month's standing.
+    const budget = current && !user.limits ? await this.#budgetRow(budgetKind, slug ?? owner) : undefined;
+    // What was billed for these environments, then their rate for the days the cloud has not billed yet: theirs
+    // alone. (Cost Explorer's own forecast is the whole account's, and its filter takes no tags.)
+    const billedForecast = billed.total && current ? billed.total + lines.reduce((sum, line) => sum + line.hourly, 0) * hoursNotBilled(month, billed.through) : undefined;
+    personalAmounts(accrued, forecast, ...(billedForecast !== undefined ? [billedForecast] : []));
     return {
       owner,
       month,
-      currency: rows[0]?.currency ?? this.#policy().cost.currency,
+      currency,
       accrued,
       forecast,
       sources: [...new Set(lines.map((line) => line.pricingSource).filter((source): source is PricingSource => !!source))],
@@ -374,7 +421,8 @@ export class Costs {
       byTemplate: group((line) => line.template),
       byUser: slug !== undefined ? group((line) => line.createdBy) : [],
       ...(billed.total ? { billed: { amount: round(billed.total, 4), ...(billedForecast !== undefined ? { forecast: round(billedForecast, 4) } : {}), through: billed.through!, sources: billed.sources } } : {}),
-      ...(budget && !user.limits ? { budget: await this.#status(budget) } : {}),
+      ...(budget ? { budget: await this.#status(budget) } : {}),
+      ...(others.size ? { otherCurrencies: [...others.values()] } : {}),
     };
   }
 
@@ -391,7 +439,7 @@ export class Costs {
     const { rows } = await this.#db.query<{ spent: number; hourly: number; left_hours: number; month: string }>(
       `select coalesce(sum(${HOURS(MONTH_START, "now()")} * ${RATE}), 0) as spent, coalesce(sum(case when ended_at is null then ${RATE} else 0 end), 0) as hourly,
          extract(epoch from ((${MONTH_START} + interval '1 month') - now()))::double precision / 3600 as left_hours, to_char(now() at time zone 'UTC', 'YYYY-MM') as month
-       from cost_ledger where ${scope} and coalesce(ended_at, now()) > ${MONTH_START}`,
+       from cost_ledger where ${scope} and currency = ${p(budget.currency)} and coalesce(ended_at, now()) > ${MONTH_START}`,
       params,
     );
     const row = rows[0]!;
@@ -410,8 +458,23 @@ export class Costs {
     throw new HangarError("forbidden", kind === "template" ? "only an operator admin sets a template's budget" : "only an operator admin sets another person's budget");
   }
 
+  /** May `user` read this budget's amounts: the budgets GET /v1/budgets lists them. */
+  async #mayRead(user: Principal, kind: BudgetKind, subject: string): Promise<boolean> {
+    if (user.limits) return false;
+    if (user.admin) return true;
+    if (kind === "user") return subject === user.id;
+    if (kind === "template") return false;
+    return this.#options.requireOrg(user, subject, "admin").then(
+      () => true,
+      () => false,
+    );
+  }
+
   /** GET /v1/budgets: the caller's own, their orgs' where they are an admin, and every one for an operator admin. */
   async list(user: Principal, orgs: Map<string, string>): Promise<BudgetStatus[]> {
+    // A token with limits sees only the environments within them, as its report does; a budget's spend is
+    // everything in its scope, so it sees none.
+    if (user.limits) return [];
     const adminOf = [...orgs].filter(([, role]) => role !== "member").map(([slug]) => slug);
     const { rows } = user.admin
       ? await this.#db.query<BudgetRow>("select * from budgets order by kind, subject")
@@ -425,15 +488,21 @@ export class Costs {
     const request = parseOrThrow(BudgetRequest.strict(), body, "budget");
     personalAmounts(request.amount);
     await this.#mayManage(user, budgetKind, subject);
+    // What the body leaves out stays as it was: raising the amount keeps the hard cap and the thresholds.
+    const given = (key: string) => typeof body === "object" && body !== null && (body as Record<string, unknown>)[key] !== undefined;
     return this.#audited(user.id, "budget.set", async () => {
       const thresholds = [...new Set(request.thresholds)].sort((a, b) => a - b);
       await this.#db.query(
         `insert into budgets (kind, subject, amount, currency, thresholds, hard_cap, updated_by) values ($1, $2, $3, $4, $5::integer[], $6, $7)
-         on conflict (kind, subject) do update set amount = excluded.amount, currency = excluded.currency, thresholds = excluded.thresholds,
-           hard_cap = excluded.hard_cap, updated_by = excluded.updated_by, updated_at = now()`,
-        [budgetKind, subject, request.amount, this.#policy().cost.currency, thresholds, request.hardCap ?? false, user.id],
+         on conflict (kind, subject) do update set amount = excluded.amount, currency = excluded.currency,
+           thresholds = case when $8 then excluded.thresholds else budgets.thresholds end,
+           hard_cap = case when $9 then excluded.hard_cap else budgets.hard_cap end, updated_by = excluded.updated_by, updated_at = now()`,
+        [budgetKind, subject, request.amount, this.#policy().cost.currency, thresholds, request.hardCap ?? false, user.id, given("thresholds"), given("hardCap")],
       );
-      return this.#status((await this.#budgetRow(budgetKind, subject))!);
+      const status = await this.#status((await this.#budgetRow(budgetKind, subject))!);
+      // A threshold this month's spend no longer reaches (the budget was raised) warns again when it is passed.
+      await this.#db.query("delete from budget_alerts where kind = $1 and subject = $2 and month = $3 and threshold <> all($4::integer[])", [budgetKind, subject, status.month, status.reached]);
+      return status;
     }, () => (budgetKind === "org" ? `org:${subject}` : budgetKind === "user" ? subject : undefined));
   }
 
@@ -451,7 +520,7 @@ export class Costs {
    * A hard cap refuses new creates and starts in its scope once the month's spend reached it: the owner's own
    * budget (a person's, or an org's) and the template's. Running environments go on (unless policy pauses them).
    */
-  async refuseOverCap(scope: { owner: string; template?: string | undefined }): Promise<void> {
+  async refuseOverCap(user: Principal, scope: { owner: string; template?: string | undefined }): Promise<void> {
     const slug = scope.owner.startsWith("org:") ? scope.owner.slice(4) : undefined;
     const { rows } = await this.#db.query<BudgetRow>(
       "select * from budgets where hard_cap and ((kind = $1 and subject = $2) or (kind = 'template' and subject = $3))",
@@ -460,14 +529,16 @@ export class Costs {
     for (const row of rows) {
       const status = await this.#status(budgetFrom(row));
       if (!status.capped) continue;
-      const which = status.kind === "user" ? "your" : status.kind === "org" ? `org ${status.subject}'s` : `template ${status.subject}'s`;
-      const next =
-        status.kind === "user"
-          ? "raise it (hangar budget set user <amount>), or pause environments and wait for next month"
-          : status.kind === "org"
-            ? `an org admin can raise it (hangar budget set org:${status.subject} <amount>), or pause environments to stop spending`
-            : "an operator admin can raise it (hangar budget set template:<name> <amount>)";
-      throw new HangarError("quota_exceeded", `${which} monthly budget of ${money(status.currency, status.amount)} is used up (${money(status.currency, status.spent)} spent in ${status.month}): ${next}`, { path: "budget" });
+      const which = status.kind === "user" ? (status.subject === user.id ? "your" : `${status.subject}'s`) : status.kind === "org" ? `org ${status.subject}'s` : `template ${status.subject}'s`;
+      // Its amounts only to whoever may read the budget (as GET /v1/budgets lists it); anyone else learns that
+      // it is reached, and who can raise it.
+      if (!(await this.#mayRead(user, status.kind, status.subject))) {
+        const who = status.kind === "org" ? "an org admin can raise it, or pause environments to stop spending" : "an operator admin can raise it";
+        throw new HangarError("quota_exceeded", `${which} monthly budget is used up: ${who}`);
+      }
+      const raise = `raise it (hangar budget set ${status.kind === "user" ? (status.subject === user.id ? "user" : `user:${status.subject}`) : `${status.kind}:${status.subject}`} <amount>)`;
+      const next = status.kind === "user" ? `${raise}, or pause environments and wait for next month` : status.kind === "org" ? `${raise}, or pause environments to stop spending` : raise;
+      throw new HangarError("quota_exceeded", `${which} monthly budget of ${money(status.currency, status.amount)} is used up (${money(status.currency, status.spent)} spent in ${status.month}): ${next}`);
     }
   }
 
@@ -483,7 +554,8 @@ export class Costs {
     for (const row of rows) {
       await withContext({}, async () => {
         const status = await this.#status(budgetFrom(row));
-        addPersonal([status.subject], { idShaped: true });
+        // Whose budget it is, and who last set it (an org's or a template's is set by someone else).
+        addPersonal([status.subject, status.updatedBy], { idShaped: true });
         for (const threshold of status.reached) {
           const { rows: fresh } = await this.#db.query(
             "insert into budget_alerts (kind, subject, month, threshold) values ($1, $2, $3, $4) on conflict do nothing returning threshold",
@@ -497,7 +569,9 @@ export class Costs {
           this.#logger.info("A budget passed a threshold", { kind: status.kind, reason: level });
           if (!this.#options.notify) continue;
           await this.#options.notify({ event: level === "exceeded" ? "budget.exceeded" : "budget.warning", threshold, budget: status }).catch((error: unknown) => {
-            this.#logger.warn("A budget alert could not be delivered", { kind: status.kind, reason: level, error });
+            // The receiver's answer can repeat the alert: its amounts go, however short.
+            const message = withoutAmounts(error instanceof Error ? error.message : String(error), [status.amount, status.spent, status.forecast, status.percent]);
+            this.#logger.warn("A budget alert could not be delivered", { kind: status.kind, reason: level, error: message });
           });
         }
         if (status.capped && this.#policy().cost.budgets.pauseAtCap) {
@@ -536,13 +610,6 @@ export class Costs {
             `insert into billed_costs (provider, env_id, day, amount, currency) values ($1, $2, $3::date, $4, $5)
              on conflict (provider, env_id, day) do update set amount = excluded.amount, currency = excluded.currency, synced_at = now()`,
             [source.provider, day.envId, day.day, day.amount, day.currency],
-          );
-        }
-        if (synced.forecast) {
-          await this.#db.query(
-            `insert into billed_forecasts (provider, month, amount, currency) values ($1, $2, $3, $4)
-             on conflict (provider) do update set month = excluded.month, amount = excluded.amount, currency = excluded.currency, synced_at = now()`,
-            [source.provider, synced.forecast.month, synced.forecast.amount, synced.forecast.currency],
           );
         }
         days += synced.days.length;

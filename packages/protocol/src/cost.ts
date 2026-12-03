@@ -153,6 +153,8 @@ export const CostEnvironmentLine = CostLine.extend({
   state: z.string(),
   hourly: z.number().nonnegative(),
   pricingSource: PricingSource.optional(),
+  /** The currency its amounts are in: the report's, except in `otherCurrencies`. */
+  currency: Currency.optional(),
 });
 export type CostEnvironmentLine = z.infer<typeof CostEnvironmentLine>;
 
@@ -172,10 +174,19 @@ export const CostReport = z.object({
   byTemplate: z.array(CostLine),
   /** An org's report only. */
   byUser: z.array(CostLine).default([]),
-  /** What the clouds billed (Cost Explorer), next to the estimate, where synced. */
+  /**
+   * What the clouds billed (Cost Explorer), next to the estimate, where synced. `forecast` is what was billed so
+   * far plus, for the days not billed yet, these environments' rate in the ledger: the owner's own, never the
+   * cloud account's forecast (which covers everyone's).
+   */
   billed: z.object({ amount: z.number().nonnegative(), forecast: z.number().nonnegative().optional(), through: z.string(), sources: z.array(z.string()) }).optional(),
-  /** The owner's budget, when it has one. */
+  /** The owner's budget, when it has one (the current month only). */
   budget: z.lazy(() => BudgetStatus).optional(),
+  /**
+   * Amounts the ledger holds in another currency than the report's (priced before policy changed currency):
+   * totals per currency, never added to the report's.
+   */
+  otherCurrencies: z.array(z.object({ currency: Currency, accrued: z.number().nonnegative(), forecast: z.number().nonnegative() })).optional(),
 });
 export type CostReport = z.infer<typeof CostReport>;
 

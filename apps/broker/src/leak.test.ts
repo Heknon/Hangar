@@ -147,6 +147,8 @@ const NAMES = {
   budgetAmount: "0.4817",
 } as const;
 const generated: Record<string, string> = {};
+/** A template's budget too short for the scrubber (it leaves values under four characters alone). */
+const SHORT_BUDGET = 7;
 /** Ids the control runtime gave (a shell's session): never telemetry. Share links the broker made: secrets. */
 const controlIds: Record<string, string> = {};
 /** Previews are served at `<envId>--p<port>.<suffix>`; the gateway and the broker route both forms. */
@@ -366,7 +368,7 @@ function start(db: Db) {
       logger: brokerLogger,
       // A webhook receiver that refuses the alert, repeating it (whose budget, how much) in its answer.
       budgetNotifier: async (alert) => {
-        throw new Error(`https://hooks.example.org/${username} answered 400 to ${JSON.stringify(alert)}`);
+        throw new Error(`https://hooks.example.org/${alert.budget.subject} answered 400 to ${JSON.stringify(alert)}`);
       },
       env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
       repoReader: {
@@ -409,6 +411,7 @@ async function phaseSeven(): Promise<void> {
   rmSync(failEstimate);
   // A budget with a hard cap, spent past it: the job warns (its delivery fails, repeating the alert), and a create is refused.
   await call("budget-set", "PUT", `/v1/budgets/user/${encodeURIComponent(username)}`, { amount: Number(NAMES.budgetAmount), thresholds: [1, 100], hardCap: true });
+  await call("budget-set-short", "PUT", "/v1/budgets/template/default", { amount: SHORT_BUDGET, thresholds: [1] }, ADMIN);
   await call("budget-set-other", "PUT", `/v1/budgets/user/${encodeURIComponent(LOCAL_USER)}`, { amount: Number(NAMES.budgetAmount) });
   await broker.broker.store.db.query(
     "update cost_ledger set compute_rate = 1000, started_at = greatest(date_trunc('month', now() at time zone 'UTC') at time zone 'UTC', now() - interval '1 minute') where env_id = $1 and ended_at is null",
@@ -420,6 +423,7 @@ async function phaseSeven(): Promise<void> {
   await call("budget-list", "GET", "/v1/budgets");
   await call("budget-report", "GET", "/v1/costs");
   await call("budget-delete", "DELETE", `/v1/budgets/user/${encodeURIComponent(username)}`);
+  await call("budget-delete-short", "DELETE", "/v1/budgets/template/default", undefined, ADMIN);
   await call("cost-tick-refresh", "POST", "/internal/tick/cost-refresh", undefined, cron);
 }
 
@@ -1052,12 +1056,14 @@ const PHASE7_STATUS: Record<string, number> = {
   "cost-spec-check-fails": 200,
   "cost-create-unpriced": 202,
   "budget-set": 200,
+  "budget-set-short": 200,
   "budget-set-other": 403,
   "budget-tick": 200,
   "budget-capped-create": 429,
   "budget-list": 200,
   "budget-report": 200,
   "budget-delete": 200,
+  "budget-delete-short": 200,
   "cost-tick-refresh": 200,
 };
 
@@ -1224,7 +1230,10 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).toContain("A pricing source could not price an environment");
     expect(brokerLogger.text()).toContain("A budget passed a threshold");
     // The amounts are the person's, in their answers: not in telemetry (below), where the alert's failure is logged.
-    expect(responses["budget-capped-create"]).toContain(`USD ${Number(NAMES.budgetAmount).toFixed(2)} is used up`);
+    expect(responses["budget-capped-create"]).toContain(`$${Number(NAMES.budgetAmount).toFixed(2)} is used up`);
+    // A short amount (under the scrubber's four characters) is cut from the alert's failed delivery all the same.
+    expect(responses["budget-set-short"]).toMatch(/^200 /);
+    expect(brokerLogger.text()).not.toMatch(new RegExp(`amount\\W+${SHORT_BUDGET}\\b`));
     expect(responses["budget-list"]).toContain(NAMES.budgetAmount);
     expect(brokerLogger.text()).toContain("A budget alert could not be delivered");
     expect(heads["oidc-callback"]?.location).toBe(`/environments/${environmentName}`);

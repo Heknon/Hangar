@@ -15,7 +15,8 @@ export interface BilledDay {
 
 /**
  * A cloud's billing, read back (next.md section 10, "Billed cost"): what it charged per day for resources
- * with Hangar's tags, and its forecast for the month. Only AWS Cost Explorer is built; Azure's Cost
+ * with Hangar's tags. The month's billed forecast is Hangar's own (what was billed, then the ledger's rate),
+ * per owner: a cloud's forecast covers the whole account. Only AWS Cost Explorer is built; Azure's Cost
  * Management query and GCP's billing export come with their providers.
  */
 export interface BilledSource {
@@ -23,8 +24,8 @@ export interface BilledSource {
   provider: string;
   /** Shown next to billed amounts: `aws-cost-explorer`. */
   kind: string;
-  /** Days from `from` up to (not including) `to`, both `YYYY-MM-DD`; and the forecast for the current month. */
-  sync(from: string, to: string): Promise<{ days: BilledDay[]; forecast?: { month: string; amount: number; currency: string } | undefined }>;
+  /** Days from `from` up to (not including) `to`, both `YYYY-MM-DD`. */
+  sync(from: string, to: string): Promise<{ days: BilledDay[] }>;
 }
 
 export interface CostExplorerOptions {
@@ -37,20 +38,40 @@ export interface CostExplorerOptions {
   allow: BlockList;
   timeoutMs?: number;
   now?: () => number;
+  /** Waits between attempts of a throttled call: 0.5 s, then 1 s, then 2 s by default. */
+  backoffMs?: number[];
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/** AWS's answers that mean "try again later": throttling, and its own outages. */
+const RETRYABLE = new Set(["LimitExceededException", "ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded"]);
 
 const TAG_ENV = "hangar-env";
 const TAG_MANAGED = "hangar-managed";
 
 /**
  * Cost Explorer: `GetCostAndUsage` by day, grouped by the `hangar-env` tag and filtered to `hangar-managed`
- * resources, and `GetCostForecast` for the rest of the month, each signed with SigV4 (service `ce`) and sent
- * through the outbound guard at the address it resolved (no redirects, a size limit). The tags must be
- * activated as cost allocation tags in the account's billing console, or every group comes back untagged.
+ * resources, signed with SigV4 (service `ce`) and sent through the outbound guard at the address it resolved
+ * (no redirects, a size limit). A throttled call (`LimitExceededException`, which Cost Explorer answers with a
+ * 400) is tried again after a pause, so a busy account does not lose a pass. `GetCostForecast` is not used: its
+ * filter takes no tags (the dimensions AWS documents for it), so it would forecast the whole account. The tags
+ * must be activated as cost allocation tags in the account's billing console, or every group comes back untagged.
  */
 export function costExplorer(options: CostExplorerOptions): BilledSource {
   const url = new URL(options.endpoint.endsWith("/") ? options.endpoint : `${options.endpoint}/`);
+  const backoff = options.backoffMs ?? [500, 1000, 2000];
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const call = async <T>(target: string, payload: unknown): Promise<T> => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await once<T>(target, payload);
+      } catch (error) {
+        if (!(error instanceof HangarError) || !error.retryable || attempt >= backoff.length) throw error;
+        await sleep(backoff[attempt]!);
+      }
+    }
+  };
+  const once = async <T>(target: string, payload: unknown): Promise<T> => {
     const body = JSON.stringify(payload);
     const headers = signRequest({
       method: "POST",
@@ -71,7 +92,7 @@ export function costExplorer(options: CostExplorerOptions): BilledSource {
     if (answer.status !== 200) {
       // AWS's own error type, not its message: the message can quote the request.
       const type = /"__type"\s*:\s*"(?:[^"#]*#)?([A-Za-z]+)"/.exec(answer.body)?.[1] ?? "unknown";
-      throw new HangarError("backend_unavailable", `Cost Explorer answered ${answer.status} (${type})`, { retryable: answer.status >= 500 || answer.status === 429 });
+      throw new HangarError("backend_unavailable", `Cost Explorer answered ${answer.status} (${type})`, { retryable: answer.status >= 500 || answer.status === 429 || RETRYABLE.has(type) });
     }
     return JSON.parse(answer.body) as T;
   };
@@ -101,17 +122,7 @@ export function costExplorer(options: CostExplorerOptions): BilledSource {
         }
         token = page.NextPageToken;
       } while (token);
-      // The forecast runs from today to the first of next month (Cost Explorer refuses a past or empty window),
-      // and covers the whole month: what was billed so far plus what is still to come.
-      const now = new Date(options.now?.() ?? Date.now());
-      const today = now.toISOString().slice(0, 10);
-      const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
-      let forecast: { month: string; amount: number; currency: string } | undefined;
-      {
-        const answer = await call<{ Total?: { Amount: string; Unit: string } }>("GetCostForecast", { TimePeriod: { Start: today, End: end }, Metric: "UNBLENDED_COST", Granularity: "MONTHLY", Filter: filter });
-        if (answer.Total) forecast = { month: today.slice(0, 7), amount: Number(answer.Total.Amount) || 0, currency: answer.Total.Unit };
-      }
-      return { days, forecast };
+      return { days };
     },
   };
 }
