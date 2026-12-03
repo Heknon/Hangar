@@ -7,6 +7,7 @@ import { startBroker, type RunningBroker } from "../server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody } from "../testkit.ts";
 import type { AccessRole } from "@hangar/protocol";
 import { API_ROUTES, routeTemplate } from "./http.ts";
+import { routeAuth } from "../openapi/spec.ts";
 
 /**
  * The authorization matrix (next.md section 17): every environment route, for every way of holding it (its
@@ -210,6 +211,7 @@ const ELSEWHERE: Record<string, Who> = {
   "GET /.well-known/jwks.json": "public",
   "GET /healthz": "public",
   "GET /readyz": "public",
+  "GET /v1/openapi.json": "public",
   "GET /v1/auth/providers": "public",
   "POST /v1/auth/login": "public",
   "POST /v1/auth/session": "public",
@@ -434,6 +436,11 @@ describe("the authorization matrix", () => {
       const [method, template] = route.split(" ") as [string, string];
       expect(`${method} ${routeTemplate(sample(template))}`).toBe(route);
     }
+  });
+
+  it("says who may call each route as the OpenAPI document does", () => {
+    const rows: Record<string, Who> = { ...Object.fromEntries(ROUTES.map((row) => [row.route, "signed-in" as const])), ...ELSEWHERE };
+    expect(Object.fromEntries(Object.keys(rows).map((route) => [route, routeAuth(route)]))).toEqual(rows);
   });
 
   it("answers nothing outside its routes, before asking who is calling", async () => {

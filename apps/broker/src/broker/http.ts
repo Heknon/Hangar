@@ -15,6 +15,7 @@ import { actingAs } from "./audit.ts";
 import { requiredScope, requireScope } from "./scopes.ts";
 import { orgOwner } from "./orgs.ts";
 import type { Duplex } from "node:stream";
+import { openApiDocument } from "../openapi/spec.ts";
 
 export interface HttpOptions {
   /** How often the events stream polls the provider. */
@@ -214,7 +215,7 @@ const STATIC_PATHS = new Set([
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
   "/v1/orgs", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
-  "/v1/webhooks",
+  "/v1/webhooks", "/v1/openapi.json",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -266,6 +267,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "GET /.well-known/jwks.json",
   "GET /healthz",
   "GET /readyz",
+  "GET /v1/openapi.json",
   "GET /internal/tick/{id}",
   "POST /internal/tick/{id}",
   "POST /v1/internal/activity",
@@ -495,7 +497,9 @@ function sendSession(res: ServerResponse, broker: Broker, started: StartedSessio
 
 /** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
 export function createBrokerHandler(broker: Broker, options: HttpOptions) {
-  const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  /** Built on first ask: the routes do not change while the broker runs. */
+  let openApi: ReturnType<typeof openApiDocument> | undefined;
+  const route =async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const appRoutes = async (zones: Broker["zones"], env: EnvRow, zoneId: string, app: string | undefined, logs: string | undefined, actor: string) => {
       const method = req.method ?? "GET";
       if (!app && method === "GET") return sendJson(res, 200, { items: await zones.apps(env, zoneId) });
@@ -516,6 +520,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/.well-known/hangar") return sendJson(res, 200, broker.wellKnown());
     if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
+    // The API's own description, generated from these routes (openapi/spec.ts); public, like the docs it feeds.
+    if (method === "GET" && path === "/v1/openapi.json") return sendJson(res, 200, (openApi ??= openApiDocument(API_ROUTES)));
     if (method === "GET" && path === "/readyz") {
       // Details (which check, why) only for whoever holds the metrics token; everyone else gets ok or failed.
       const token = broker.metricsToken;

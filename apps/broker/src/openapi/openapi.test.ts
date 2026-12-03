@@ -1,0 +1,113 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { startBroker, type RunningBroker } from "../server.ts";
+import { tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";
+import { inProcessClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { silentLogger } from "@hangar/telemetry";
+import { API_ROUTES } from "../broker/http.ts";
+import { requiredScope } from "../broker/scopes.ts";
+import { operations, type Document } from "./codegen.ts";
+import { generated, stale } from "./generate.ts";
+import { ROUTE_DOCS } from "./routes.ts";
+import { derivedOperationId, namedPath, openApiDocument, routeAuth } from "./spec.ts";
+
+type Operation = { operationId: string; security: Record<string, string[]>[]; "x-hangar-scope"?: string; "x-hangar-undocumented"?: boolean; parameters?: { name: string; in: string }[]; requestBody?: unknown; responses: Record<string, unknown> };
+type Doc = { openapi: string; paths: Record<string, Record<string, Operation>>; components: { schemas: Record<string, unknown>; securitySchemes: Record<string, unknown> } };
+
+const doc = openApiDocument(API_ROUTES) as unknown as Doc;
+const methods = (path: string) => Object.entries(doc.paths[path] ?? {});
+
+describe("the OpenAPI document", () => {
+  it("has every route the router answers, once, and nothing else", () => {
+    const listed = Object.entries(doc.paths).flatMap(([path, ops]) => Object.keys(ops).map((method) => `${method.toUpperCase()} ${path}`));
+    const expected = [...API_ROUTES].map((route) => {
+      const [method, template] = route.split(" ") as [string, string];
+      return `${method} ${namedPath(template).path}`;
+    });
+    expect(listed.sort()).toEqual(expected.sort());
+    expect(doc.openapi).toBe("3.1.1");
+  });
+
+  it("documents only routes the router answers, with unique operation ids", () => {
+    expect(Object.keys(ROUTE_DOCS).filter((route) => !API_ROUTES.has(route))).toEqual([]);
+    const ids = Object.values(doc.paths).flatMap((ops) => Object.values(ops).map((op) => op.operationId));
+    expect(new Set(ids).size).toBe(ids.length);
+    // Every route is documented today; one added by another track shows as undocumented until someone does.
+    expect([...API_ROUTES].filter((route) => !ROUTE_DOCS[route])).toEqual([]);
+  });
+
+  it("names every path parameter after what it is, and none twice", () => {
+    expect(namedPath("/v1/environments/{id}/zones/{id}/apps/{id}/logs")).toEqual({ path: "/v1/environments/{env}/zones/{zone}/apps/{app}/logs", params: ["env", "zone", "app"] });
+    expect(namedPath("/v1/catalog/templates/{id}/{id}:copy")).toEqual({ path: "/v1/catalog/templates/{author}/{name}:copy", params: ["author", "name"] });
+    expect(namedPath("/v1/webhooks/{id}/deliveries/{id}:redeliver").path).toBe("/v1/webhooks/{webhook}/deliveries/{delivery}:redeliver");
+    for (const [path, ops] of Object.entries(doc.paths)) {
+      const names = [...path.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!);
+      expect(new Set(names).size, path).toBe(names.length);
+      for (const [, op] of Object.entries(ops)) expect((op.parameters ?? []).filter((p) => p.in === "path").map((p) => p.name), path).toEqual(names);
+    }
+  });
+
+  it("describes who may call each route: bearer tokens with the scope scopes.ts asks, the console's cookie with its CSRF header", () => {
+    expect(Object.keys(doc.components.securitySchemes).sort()).toEqual(["bearerToken", "consoleSession", "cronSecret", "csrfToken", "environmentCredential", "gatewaySecret"]);
+    for (const route of API_ROUTES) {
+      const [method, template] = route.split(" ") as [string, string];
+      const op = doc.paths[namedPath(template).path]![method.toLowerCase()]!;
+      const who = routeAuth(route);
+      if (who === "public") expect(op.security, route).toEqual([]);
+      else if (who === "signed-in") {
+        const scope = requiredScope(method, template);
+        expect(op.security[0], route).toEqual({ bearerToken: scope === "any" ? [] : [scope] });
+        expect(op.security[1], route).toEqual(["GET", "HEAD"].includes(method) ? { consoleSession: [] } : { consoleSession: [], csrfToken: [] });
+        expect(op["x-hangar-scope"], route).toBe(scope);
+      } else expect(op.security, route).toEqual([{ [{ gateway: "gatewaySecret", cron: "cronSecret", environment: "environmentCredential" }[who]]: [] }]);
+    }
+    expect(methods("/v1/webhooks").map(([, op]) => op["x-hangar-scope"])).toEqual(["webhooks:manage", "webhooks:manage"]);
+  });
+
+  it("resolves every $ref, and answers errors as ErrorResponse", () => {
+    const refs = [...JSON.stringify(doc).matchAll(/"\$ref":"#\/components\/schemas\/([^"]+)"/g)].map((m) => m[1]!);
+    expect(refs.filter((name) => !doc.components.schemas[name])).toEqual([]);
+    for (const ops of Object.values(doc.paths)) for (const op of Object.values(ops)) expect(op.responses.default).toMatchObject({ content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } });
+  });
+
+  it("reads requests as their schemas take them (defaults optional) and answers responses as they come (open to new fields)", () => {
+    const schemas = doc.components.schemas as Record<string, { required?: string[]; additionalProperties?: unknown; properties?: Record<string, unknown> }>;
+    expect(schemas.WebhookRequest!.required).toEqual(["url", "events"]);
+    expect(schemas.Webhook!.required).toContain("enabled");
+    expect(JSON.stringify(Object.values(schemas).filter((s) => s.additionalProperties === false).map((s) => s))).not.toContain("envId");
+    expect(doc.paths["/v1/webhooks"]!.post!.requestBody).toEqual({ required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/WebhookRequest" } } } });
+    expect(doc.paths["/v1/environments/{env}:run"]!.post!.responses["200"]).toMatchObject({ content: { "application/x-ndjson": { itemSchema: { $ref: "#/components/schemas/RunEvent" } } } });
+  });
+
+  it("puts a route nobody documented yet in, with an operation id from its path", () => {
+    const more = openApiDocument([...API_ROUTES, "POST /v1/widgets/{id}:polish"]) as unknown as Doc;
+    const op = more.paths["/v1/widgets/{id}:polish"]!.post!;
+    expect(op).toMatchObject({ operationId: "postWidgetsPolish", "x-hangar-undocumented": true, "x-hangar-scope": "admin" });
+    expect(derivedOperationId("GET /v1/environments/{id}/zones")).toBe("getEnvironmentsZones");
+  });
+
+  it("gives the SDKs one operation per route", () => {
+    const ops = operations(doc as unknown as Document);
+    expect(ops.length).toBe(API_ROUTES.size);
+    expect(ops.find((op) => op.id === "createWebhook")).toMatchObject({ method: "POST", path: "/v1/webhooks", status: 201, body: "WebhookRequest", response: "WebhookCreated", bodyRequired: true, scope: "webhooks:manage" });
+    expect(ops.find((op) => op.id === "runCommand")).toMatchObject({ content: "ndjson", response: "RunEvent", params: ["env"] });
+  });
+
+  it("is committed as generated, with the SDKs' generated code (run `bun run generate`)", () => {
+    expect(stale(generated()), "stale generated files: run `bun run generate`").toEqual([]);
+  });
+});
+
+describe("GET /v1/openapi.json", () => {
+  let broker: RunningBroker;
+  beforeAll(async () => {
+    broker = await startBroker(testConfig(tempDir()), { db: testDb(), providers: { local: inProcessClient(memoryProvider()) }, policy: testPolicy(), templates: testTemplates(), reaper: false, logger: silentLogger });
+  });
+  afterAll(() => broker.close());
+
+  it("answers the document, without credentials", async () => {
+    const response = await fetch(`${broker.url}/v1/openapi.json`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(JSON.parse(generated()["docs/api/openapi.json"]!));
+  });
+});

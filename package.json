@@ -17,6 +17,8 @@
     "test:web": "cd apps/web && bun test --parallel",
     "test:e2e": "bun test --timeout 20000 ./test",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json",
+    "generate": "bun apps/broker/src/openapi/generate.ts",
+    "generate:check": "bun apps/broker/src/openapi/generate.ts --check",
     "check": "bun run typecheck && bun run test",
     "build:binaries": "bun apps/cli/src/build.ts"
   },
