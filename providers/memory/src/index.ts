@@ -64,6 +64,11 @@ export interface MemoryProviderOptions {
    * available until `revoke` takes one away (as RBAC revoked after a probe would). None by default.
    */
   disk?: { methods?: DiskMethod[]; snapshots?: boolean };
+  /**
+   * The private networks it says its environments are on (`capabilities.network.direct`); its control endpoints
+   * then carry a `direct` address on it (`ws://<envId>.<scope>.memory.invalid:7022/`). None by default.
+   */
+  directNetworks?: string[];
 }
 
 /**
@@ -151,6 +156,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     placement: { regions: options.regions ?? [], arch: options.arch ?? [], capacity: ["on-demand"] },
     ...(options.disk?.methods?.length ? { fork: { methods: options.disk.methods } } : {}),
     ...(options.disk?.snapshots ? { snapshots: { disk: true } } : {}),
+    ...(options.directNetworks?.length ? { network: { direct: options.directNetworks } } : {}),
   });
   /** Throws `unsupported` when `capability` was revoked: the provider finding out at the call, as a real one would. */
   const usable = (store: Store, capability: string) => {
@@ -345,7 +351,12 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       return {
         endpoints: started(record.status.runtimes)
           .filter((runtime) => runtime.kind !== "none")
-          .map((runtime) => ({ runtime: runtime.name, kind: "ws" as const, url: `ws://memory.invalid/${envId}/${runtime.name}` })),
+          .map((runtime) => ({
+            runtime: runtime.name,
+            kind: "ws" as const,
+            url: `ws://memory.invalid/${envId}/${runtime.name}`,
+            ...(runtime.name === "control" && options.directNetworks?.length ? { direct: [`ws://${envId}.${options.directNetworks[0]}.memory.invalid:7022/`] } : {}),
+          })),
       };
     },
     list: ({ owner, labels }) => ({
