@@ -161,6 +161,28 @@ describe("the lifecycle lease", () => {
     expect((await deleting).status).toBe(200);
   });
 
+  it("asks for the lease less and less often while it waits, so many waiters do not hammer the database", async () => {
+    const t = await setup(3000);
+    const env = await t.create();
+    const store = t.broker.store;
+    const acquire = store.acquireLease.bind(store);
+    let asked = 0;
+    store.acquireLease = (...args: Parameters<typeof acquire>) => (asked++, acquire(...args));
+    const look = t.hold("status");
+    const recovering = t.broker.recover();
+    await look.arrived;
+    asked = 0;
+    const deleting = t.alice("DELETE", `/v1/environments/${env.envId}`);
+    await wait(1500);
+    const meanwhile = asked;
+    look.release();
+    await recovering;
+    expect((await deleting).status).toBe(200);
+    // Every 50 ms would be 30 asks in 1.5 s; backing off 50, 100, then 200 ms is about 9.
+    expect(meanwhile).toBeGreaterThan(3);
+    expect(meanwhile).toBeLessThan(13);
+  });
+
   it("makes every other lifecycle change wait while one runs, in each order", async () => {
     const t = await setup();
     const conflict = async (path: string, body = {}) => {

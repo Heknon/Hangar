@@ -2363,9 +2363,10 @@ export class Broker {
   async #withLease<T>(envId: string, fn: (row: EnvRow) => Promise<T>, options: { background?: boolean } = {}): Promise<T | undefined> {
     const token = randomUUID();
     let row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
-    // A user's change waits a little for a short holder (recovery's look); background work never waits.
-    for (const until = Date.now() + this.#leaseWaitMs; !row && !options.background && Date.now() < until; ) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    // A user's change waits a little for a short holder (recovery's look), asking after 50, 100, then every
+    // 200 ms so that many waiters do not hammer the database; background work never waits.
+    for (let pause = 50, until = Date.now() + this.#leaseWaitMs; !row && !options.background && Date.now() < until; pause = Math.min(pause * 2, 200)) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(pause, Math.max(0, until - Date.now()))));
       row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
     }
     if (!row) {
