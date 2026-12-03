@@ -311,7 +311,7 @@ export function createClient(options: ClientOptions = {}) {
           body: { name, ...(options.snapshot ? { snapshot: options.snapshot } : {}), ...(options.dryRun ? { dryRun: true } : {}), ...(options.personal ? { personal: true } : {}) },
           schema: ForkResponse,
         }),
-      /** To another provider (or region), keeping its envId, name, shares and networks. `dryRun` says what it carries. */
+      /** To another provider, keeping its envId, name, shares and networks. `dryRun` says what it carries. */
       move: (envId: string, provider: string, options: { region?: string | undefined; dryRun?: boolean } = {}) =>
         call("POST", `/v1/environments/${seg(envId)}:move`, {
           body: { provider, ...(options.region ? { overrides: { region: options.region } } : {}), ...(options.dryRun ? { dryRun: true } : {}) },

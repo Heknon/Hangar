@@ -987,17 +987,23 @@ member's control runtime key and where it put names, the loopback address each e
 each pair's last path); the control runtime does the carrying (`packages/bundle/src/control/network.ts`).
 
 **Who may.** `POST /v1/networks` makes one (an org's needs its admin role); adding a member needs the `admin` role
-on the environment. `POST /v1/environments/{id}/network-ports` `{port}` publishes a port (admin role; never the
-control port). `policy.networks` turns them off (`enabled`), keeps a network to one org's environments (`sameOrg`),
+on the environment, and a member's name must be its own in each of its networks (two `db`s would both be
+`db.<network>.hangar`; a rename to a name taken there is refused too). `POST /v1/environments/{id}/network-ports`
+`{port, network}` publishes a port to one network (admin role; never the control port): the members of the
+environment's other networks cannot reach it. `network` may be left out when the environment is in one network;
+`DELETE …/network-ports/{port}?network=` takes it from that network, or without it from all. Ports are kept per
+network (`network_ports`, by network, environment and port), so they go when the environment leaves the network or
+the network is deleted. `policy.networks` turns them off (`enabled`), keeps a network to one org's environments (`sameOrg`),
 or to one provider (`crossProvider: false`). Every route is in `API_ROUTES` with its role; a scoped token reads
 networks with `envs:read`, and changing one, publishing a port or moving an environment needs `admin`, since each
 reaches other environments or other infrastructure.
 
 **What a control runtime is told.** With its environment credential it registers its Noise public key
-(`PUT /v1/environment/network` `{key, names}`) and asks `GET /v1/environment/network` every `refreshSeconds` (10):
-its networks, the ports it publishes, and each peer's envId, `host` (`<env-name>.<network>.hangar`), loopback
-`address` (`127.77.x.y`, one per peer, stable across asks, numbered by the asking side), published ports, key, and
-routes. A route is a URL and a broker ES256 token (`aud` the peer's envId, `sub` `env:<self>`, `control: "peer"`),
+(`PUT /v1/environment/network` `{key, names}`) and asks `GET /v1/environment/network` every `refreshSeconds` (15):
+its networks, the ports it publishes, and, once per network the pair shares, each peer's envId, `host`
+(`<env-name>.<network>.hangar`), loopback `address` (`127.77.x.y`, one per peer, stable across asks, numbered by the
+asking side), the ports the peer published to that network, `allowed` (which of this environment's ports that peer
+may reach: those published to the network they share), key, and routes. A route is a URL and a broker ES256 token (`aud` the peer's envId, `sub` `env:<self>`, `control: "peer"`),
 which opens only a peer channel, never a shell. `relay` is the environments' gateway URL in path form
 (`<environmentGatewayUrl>/e/<peerEnvId>/control/`, sent as `Authorization: Bearer`); `direct` lists the peer's
 control addresses on a private network (`x-hangar-assertion`), given only when both providers name the same scope
@@ -1014,10 +1020,17 @@ or `file`). Binding `127.77.x.y` needs no root.
 **The channel.** Each accepted connection is carried to the peer's control runtime over a peer channel:
 Noise_KK_25519_AESGCM_SHA256 (both static keys known in advance, from the broker; AESGCM rather than ChaCha20 because
 WebCrypto has it), then a resumable stream (`peer.ts`): frames numbered, kept until acknowledged, and sent again
-after a reattach. The responder dials `127.0.0.1:<port>` only for a port it publishes, and only for a member. Routes
-are tried best first (the one that answered last, then direct within 2 s, then the relay); the dialer reports each
+after a reattach. The responder dials `127.0.0.1:<port>` only for a member, and only for a port in that peer's
+`allowed`. A refresh that takes the peer out of every shared network, or the port out of `allowed`, cuts the open
+connections on both sides, and a reattach is checked again, so a removal ends direct and relayed connections within
+one refresh (15 s); relayed ones end at once at the gateway. Each side holds at most 1 MiB the local program has not
+read before it stops acknowledging (the sender's 4 MiB window then stops its own reads), and resets a connection
+past 16 MiB. Acknowledgements are sealed with the channel's keys, so the path can neither read nor forge data nor
+acknowledge frames that were not received; it can only stall or cut a stream. Routes are tried best first (the one that answered last, then direct within 2 s, then the relay); the dialer reports each
 pair's path, latency and, for a relay where a direct route was offered, why
-(`POST /v1/environment/network/paths`), which `GET /v1/networks/{id}` shows. When a socket ends (a relay reconnect, a
+(`POST /v1/environment/network/paths`), which `GET /v1/networks/{id}` shows: the reason in the runtime's words,
+which name private addresses, to the network's owner and its org's admins, and to its other members only that the
+relay carries the pair. When a socket ends (a relay reconnect, a
 gateway restart), the dialer reattaches within 3 minutes and the application's TCP connection stays open; the gateway
 and a direct path see only ciphertext.
 
@@ -1032,10 +1045,14 @@ members relay.
 The broker is an OIDC issuer (`identity.ts`): `/.well-known/openid-configuration` and
 `/.well-known/identity-jwks.json` with its own RS256 key (not the gateway's), at `identityIssuer` (default
 `publicUrl`). `POST /v1/environment/identity-token` `{audience}` gives an environment a 15-minute token: `sub`
-`env:<owner>/<name>`, `env_id`, `owner`, `org`, `template`, `networks`, and no provider claim, so a trust policy keeps
-working after a move. The control runtime keeps one for the audience `hangar` at `HANGAR_IDENTITY_TOKEN_FILE`
-(`/run/hangar/identity/token`, refreshed every 5 minutes); `hangar identity token --audience sts.amazonaws.com` asks
-the broker for another audience. `policy.identity.enabled` turns it off. `apps/broker/src/fake-aws-sts.ts` is AWS
+`env:<owner>/<name>/<envId>`, `env_id`, `owner`, `org`, `template`, `networks`, and no provider claim, so a trust
+policy keeps working after a move (the envId moves with it). The envId is never reused, so a new environment given a
+deleted one's name is another subject. A trust policy names one environment by its whole `sub`
+(`StringEquals`), or all of an owner's with `StringLike` `env:<owner>/*` (or `env:<owner>/<name>/*` for whichever
+environment has that name, which a recreated one would match). The control runtime keeps one for the audience
+`hangar` at `HANGAR_IDENTITY_TOKEN_FILE` (`/run/hangar/identity/token`), refreshed when 5 minutes of it remain;
+`hangar identity token` prints it while it has a minute left, else asks the broker, and `--audience
+sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. `apps/broker/src/fake-aws-sts.ts` is AWS
 STS's `AssumeRoleWithWebIdentity`, written from its documentation (OIDC provider URL and client IDs, discovery,
 JWKS, trust conditions on `:sub` and `:aud`), which the tests use. `hangar_identity_tokens` counts issued tokens,
 without labels.
@@ -1044,22 +1061,34 @@ without labels.
 
 `POST /v1/environments/{id}:move` `{provider, overrides?, dryRun?}` (`hangar move`, and Move in the console's drawer)
 moves an environment to another provider under its envId, so its name, shares, ports, network memberships and
-identity `sub` stay. Under the lifecycle lease: a light snapshot (taken now if it runs, else its newest), the source
-paused, the row pointed at the target, and `create` there with the same envId and `restoreFrom`. Once the target
-says ready, the source is deleted; if it fails or is not ready within 10 minutes, the target is deleted, the row
-points at the source again and a source that ran is resumed. A provider that does not keep the envId cannot take a
-moved environment (`unsupported`): the ssh provider's envIds name their host, so a move onto ssh is refused and the
-answer says to fork there instead. Moving to the same provider is refused with a pointer at fork (`--region`).
-`dryRun` says what it carries (`fidelity: "workspace"`, with notes). Its peers see the new provider at the next
-refresh, and its new control runtime registers a new key. `hangar_moves` counts moves by result.
+identity `sub` stay. Under the lifecycle lease, a running source is paused first, and the move carries the light
+snapshot that pause uploads, so what was written up to the pause comes over (one taken earlier would lose it); a
+source that is already paused carries its newest. If the pause uploads none (a runtime that could not), the move
+is refused, not retryable, and the source resumed. The broker records each step in the row's `move`
+(`pausing`, `creating`, `source_delete`) before it takes it, so a broker that dies mid-move leaves a record the next
+lease holder or the recovery loop settles: back to the source while the target is not ready, forward (delete the
+source) once it is; `move.settle` in the audit log says which. Once the target says ready, the source is deleted; if
+it fails or is not ready within 10 minutes, the target is deleted, the row points at the source again and a source
+that ran is resumed. A source that cannot be deleted yet is tried again with backoff (30 s doubling to an hour),
+and the environment shows a retryable problem naming where its old copy is meanwhile. A provider whose capabilities
+say `adoptsEnvId: false` cannot take a moved environment: the ssh provider's envIds name their host, so a move onto
+ssh is refused before anything is made there, a dry run says the same, and the console does not offer it; fork
+there instead. Moving to the same provider is refused with a pointer at fork (`--region`). `dryRun` says what it
+carries (`fidelity: "workspace"`, with notes), and refuses what the real move would refuse. `hangar move` asks for
+the environment's name, as the console does, and waits until it is ready. Its peers see the new provider at the
+next refresh, and its new control runtime registers a new key. `hangar_moves` counts moves by result.
 
 `POST /v1/environments/{id}:fork` takes `provider` and `overrides.region` too: the same light path into a new
 environment, keeping the source.
 
 **Conformance.** `runCrossProviderConformance(a, b)` (`packages/provider-kit/src/cross-conformance.ts`) runs a pair:
 both speak `hangar/1`, an environment on each becomes ready with a control endpoint, direct addresses only when the
-provider names a network (and the pair's own reachability check), an envId deleted on one starts on the other and
-moves back, and deleting both leaves neither. `bun run check` runs it on memory pairs, docker × docker, docker ×
+provider names a network (and the pair's own reachability check), each keeps its labels, inside each (given an
+`inside` probe: `insideByExec`, or the memory provider's `inside`) the spec's user, workspace, at least its CPUs and
+memory, the contract's variables and the spec's own, the same on both, an envId deleted on one starts on the other
+as that same environment and moves back, and deleting both leaves neither. What the broker and the bundle do (the
+workspace a move carries, reaching published ports and not others, a relayed connection across a gateway restart,
+the identity token) is checked where they run; next.md section 19 lists which pair checks what. `bun run check` runs it on memory pairs, docker × docker, docker ×
 memory and ssh × memory; `test/networks.e2e.test.ts` runs networks (direct on a shared bridge, relayed otherwise,
 a relayed connection across a gateway restart) and identity against the fake STS on Docker, and, on k3s, a Docker
 and a restricted Kubernetes member (which relay: a Docker bridge and a pod network do not route to each other here)

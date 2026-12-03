@@ -1953,8 +1953,8 @@ export class Broker {
 
   /**
    * Pairs among `a` x `b` that share no network any more: their relayed connections are cut and their tokens
-   * refused at the gateways (subject `env:<envId>`), as a person's are when they lose access. Direct connections
-   * stop at the next refresh of the peer's control runtime, which then refuses that key.
+   * refused at the gateways (subject `env:<envId>`), as a person's are when they lose access. Each control runtime
+   * cuts the pair's open direct connections at its next refresh (`refreshSeconds`), and refuses the key from then.
    */
   async #peersLost(a: readonly string[], b: readonly string[]): Promise<void> {
     const lost: Revocation[] = [];

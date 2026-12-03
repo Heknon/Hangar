@@ -204,7 +204,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
       }
       await refresh();
       await report().catch(() => undefined);
-      wait = state?.refreshSeconds ?? 10;
+      wait = state?.refreshSeconds ?? 15;
       lastError = "";
     } catch (error) {
       // Once per kind of failure, not every few seconds.

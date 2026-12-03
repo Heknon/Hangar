@@ -111,7 +111,7 @@ environment are listed only there.
 | `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `paused (Park) · disk kept · $0.0011/hr · so far $0.0014` |
 | `hangar resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files · so far $0.0014` |
 | `hangar fork <env> <new-name> [--from SNAPSHOT] [--personal] [--provider P]` | section 6; to another provider, section 19. A fork of an org's environment is the org's; `--personal` (the org's admins only) makes it yours |
-| `hangar move <env> --provider <name> [--region eu]` | move to another provider or region, keeping the envId, name, shares and networks (section 19) |
+| `hangar move <env> --provider <name> [--region eu]` | move to another provider (`--region`: a region there), keeping the envId, name, shares and networks (section 19) |
 | `hangar rename <env> <new-name>` | rename |
 | `hangar delete <env> [--keep-snapshots]` | delete |
 
@@ -1174,7 +1174,7 @@ provider can call any cloud without a stored key.
   not the gateway's). The control runtime keeps a fresh token at `$HANGAR_HOME/identity/token`
   (15 minutes, refreshed at 10), and `hangar identity token --audience <aud>` prints one for any
   audience.
-- Claims: `sub` = `env:<owner>/<name>`, plus `env_id`, `owner`, `org`, `template` and `networks`.
+- Claims: `sub` = `env:<owner>/<name>/<envId>` (the envId moves with the environment and is never reused, so a new environment with a deleted one's name is another subject), plus `env_id`, `owner`, `org`, `template` and `networks`.
   There is no provider claim, so a trust policy written for an environment keeps working when the
   environment moves.
 - It works with AWS `AssumeRoleWithWebIdentity`, GCP Workload Identity Federation, Azure federated
@@ -1206,6 +1206,18 @@ The conformance suite grows a cross-provider part that runs every pair of provid
 
 `bun run check` runs it on `memory`, `docker` and `ssh`. Each cloud provider's opt-in e2e runs it paired
 with `docker`.
+
+What each pair checks today (phase 4b). The provider-pair suite cannot carry a workspace, reach a port or mint a
+token: the broker and the bundle do those, so `test/networks.e2e.test.ts` checks them with real ones.
+
+| Pair | Checked | Not checked yet |
+| --- | --- | --- |
+| memory × memory | labels; inside (the memory provider's own view: user, workspace, CPUs, memory, variables); move and back | anything a machine does: it has none |
+| docker × docker, real bundle (`packages/bundle/src/contract.test.ts`) | labels; inside by `exec`: user, workspace, CPU and memory limits (cgroup v1 or v2), the contract's and the spec's variables, the same on both and after the move | |
+| docker × docker, networks e2e | names; direct on a shared bridge and relayed otherwise; published ports answer, unpublished ones are refused (direct and relayed); a relayed connection across a gateway restart; identity token claims and a role assumed on the fake AWS; a move that carries what was written up to its pause | |
+| docker × kubernetes (k3s) | names (`/etc/hosts`, and `HANGAR_PEERS` in a restricted pod); relayed both ways; a move from docker to kubernetes keeping envId, shares, network ports and files; then direct inside the cluster | unpublished ports refused, a relay reconnect, the identity token from a pod, and the inside checks paired (the single-provider contract suite covers user and variables on a real cluster) |
+| docker × memory, ssh × memory | labels; move and back at the provider level | inside checks (not wired for these runs); ssh takes no moved environment (`adoptsEnvId: false`) and names no private network, so its members always relay and it is not in the networks e2e |
+| any pair, fork | a cross-provider fork runs the move's light path into a new environment | comparing the workspace before and after a cross-provider fork end to end (the move's file checks cover the same path) |
 
 ## Phases
 
@@ -1324,7 +1336,9 @@ Found in review, not blocking, each owned by the phase named:
     no dependency for it.
   - The identity token file is `/run/hangar/identity/token` (`HANGAR_IDENTITY_TOKEN_FILE`), not
     `$HANGAR_HOME/identity/token` (`$HANGAR_HOME` is the read-only bundle), and is for the audience `hangar`,
-    refreshed every 5 minutes; other audiences come from the broker each time.
+    refreshed when 5 minutes of it remain; other audiences come from the broker each time.
+  - The identity subject carries the envId (`env:<owner>/<name>/<envId>`), so a name reused after a delete does not
+    inherit a trust policy written for the old environment.
   - `HANGAR_PEERS` is always set (the file is always written), whether or not `/etc/hosts` is too.
   - A move to another region of the same provider is refused with a pointer at `hangar fork --region`: one
     provider cannot hold one envId twice while the target starts.
