@@ -56,7 +56,7 @@ import {
   type SpecPreviewResponse,
   type State,
   type Status,
-  type WellKnown, ShareRequest, type AccessRole, type Share, type ShareList, type ShareRole
+  type WellKnown, type WebhookEventType, ShareRequest, type AccessRole, type Share, type ShareList, type ShareRole
 } from "@hangar/protocol";
 import {
   checkPolicy,
@@ -124,6 +124,7 @@ import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 import { Jobs } from "./jobs.ts";
+import { Webhooks } from "./webhooks.ts";
 
 /** What a light fork brings over, and what it does not: said with every light fork. */
 const LIGHT_FORK_NOTE = "A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.";
@@ -415,6 +416,8 @@ export class Broker {
   readonly orgs: Orgs;
   readonly retention: Retention;
   readonly gateways: Gateways;
+  /** Webhooks: who is told of which events, and the deliveries that tell them. */
+  readonly webhooks: Webhooks;
   /** The deployment's telemetry key, for GET /v1/internal/telemetry-key (the operator's standalone gateways). */
   readonly telemetryKey: Buffer | undefined;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
@@ -472,6 +475,16 @@ export class Broker {
     this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), onJoin: (slug, member) => this.#onboard(slug, member), onChange: (slug, users) => this.#orgChanging(slug, users), reserved: (id) => this.accounts.reserved(id) });
     this.telemetryKey = options.telemetryKey;
     this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, logger: this.logger, allowPrivate: config.gateways.allowPrivate });
+    this.webhooks = new Webhooks({
+      store,
+      audited: this.#audited,
+      orgs: this.orgs,
+      now: this.#now,
+      logger: this.logger,
+      allowPrivate: config.webhooks.allowPrivate,
+      timeoutMs: config.webhooks.timeoutSeconds * 1000,
+      onAttempt: (result, reason) => this.metrics.webhookDeliveries.add(1, { result, reason }),
+    });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
@@ -503,7 +516,10 @@ export class Broker {
       // Zones follow their environment: in use while it is meant to run (a crash being recovered included).
       envActive: (env) => env.desiredState === "running",
       onDecided: (seconds, decision) => this.metrics.approvalWait.record(seconds, { decision }),
-      audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
+      audit: (actor, action, envId, result) => {
+        this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result });
+        void this.#zoneEvent(action, envId, result);
+      },
       logger: this.logger,
     });
 
@@ -539,6 +555,7 @@ export class Broker {
     this.jobs.register({ name: "forge-refresh", everyMs: background.forgeRefreshSeconds * 1000, run: async () => void (await this.forges.refreshDue()) });
     this.jobs.register({ name: "offboarding", everyMs: background.reapSeconds * 1000, run: async (batch) => ({ counts: await this.offboardingTick(batch) }) });
     this.jobs.register({ name: "retention", everyMs: background.retentionSeconds * 1000, run: async () => ({ counts: await this.prune() }) });
+    this.jobs.register({ name: "webhooks", everyMs: background.webhookSeconds * 1000, run: async (batch) => ({ counts: await this.webhooks.deliverDue(batch) }) });
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune"]);
 
     // Gauges that count rows are read from a cache refreshed in the background, so a scrape never waits on Postgres.
@@ -1435,9 +1452,13 @@ export class Broker {
   }
 
   async #markPaused(envId: string, record: PauseRecord, escalateAt: string | undefined): Promise<void> {
+    const before = await this.store.getEnv(envId);
     await this.store.setPause(envId, record, escalateAt);
     await this.store.setDesired(envId, "paused");
     await this.store.setRecovery(envId, undefined);
+    // An archive says so once its snapshot is kept (env.archived); a level escalating says the new one.
+    const row = await this.store.getEnv(envId);
+    if (row && record.level !== "archive" && before?.pause?.level !== record.level) await this.#event(row, "env.paused", { level: record.level });
   }
 
   /** When the `lifecycle.pause` step after `step` is due, from when this one began. */
@@ -1503,6 +1524,7 @@ export class Broker {
     const { archive: _, ...rest } = record;
     await this.store.setPause(row.envId, { ...rest, archived: { snapshot: snapshotId } }, undefined);
     await this.store.setState(row.envId, "paused");
+    await this.#event({ ...row, state: "paused" }, "env.archived", { snapshot: snapshotId });
     this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "archive", envId: row.envId, specHash: row.specHash, result: "ok" });
   }
 
@@ -1587,6 +1609,7 @@ export class Broker {
       await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
       // Its previews and share links go with it.
       await this.ports.forget(envId);
+      await this.#event({ ...row, state: "deleted" }, "env.deleted", { reason: "user" });
       return this.#toEnvironment(row, { state: "deleted" });
     }));
   }
@@ -2092,6 +2115,7 @@ export class Broker {
               await this.zones.releaseAll(leased, "system", "its maker left the org that owns it");
               await (await this.providers.forEnv(leased)).call("delete", { envId: leased.envId });
               await this.store.markDeleted(leased.envId, "system", "user", now, { keepToken: this.snapshots.enabled });
+              await this.#event({ ...leased, state: "deleted" }, "env.deleted", { reason: "offboarding" });
             }),
           );
           counts.deleted++;
@@ -2507,7 +2531,9 @@ export class Broker {
         await this.snapshots.remove(saved).catch(() => undefined);
         throw new HangarError("quota_exceeded", `named snapshots would take ${formatBytes(after.bytes)}, over the ${quota.maxBytes} policy allows (snapshots.named.maxBytes); free ${formatBytes(after.bytes - parseSize(quota.maxBytes))} by deleting one: hangar snapshot list ${row.name}`);
       }
-      return snapshotView(saved);
+      const view = snapshotView(saved);
+      await this.#event(row, "env.snapshot", { snapshot: { id: view.id, name: view.name, kind: view.kind, ...(view.pending ? { pending: true } : {}) } });
+      return view;
     }));
   }
 
@@ -2775,6 +2801,8 @@ export class Broker {
           this.metrics.forks.add(1, { method, result: "ok" });
           this.metrics.forkDuration.record((performance.now() - started) / 1000, { method });
           const environment = this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created));
+          // The fork's owner is told (the source's own owner when they are the same).
+          await this.#event(created, "env.forked", { source: { envId: row.envId, name: row.name }, method });
           return { ...describe(method), envId: created.envId, environment };
         } catch (error) {
           if (method !== "light" && error instanceof HangarError && error.code === "unsupported") {
@@ -2918,6 +2946,7 @@ export class Broker {
             await this.#verb("system", "reap.ttl", held.envId, async () => {
               await (await this.providers.forEnv(held)).call("delete", { envId: held.envId });
               await this.store.markDeleted(held.envId, "system", "ttl", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
+              await this.#event({ ...held, state: "deleted" }, "env.deleted", { reason: "ttl" });
             });
             return true;
           },
@@ -3434,11 +3463,40 @@ export class Broker {
       const waiting = await this.store.takeReadyWait(row.envId);
       const waited = waiting ? this.#now() - Date.parse(waiting.since) : Infinity;
       if (waiting && state === "ready" && waited <= READY_WAIT_MAX_MS) this.metrics.readyTime.record(waited / 1000, { start: waiting.start, provider: row.providerScope === "shared" ? row.provider : "user" });
+      // Taken once, by whichever replica sees it: the create's or the resume's webhook event goes once too.
+      if (waiting && state === "ready") await this.#event({ ...row, state }, waiting.start === "resume" ? "env.resumed" : "env.ready");
     }
     if (state === row.state) return;
     // Whoever looks (a GET, a list, the reaper), an archive's own delete is not the environment going away.
     if (state === "deleted" && (row.pause?.archive || row.pause?.archived)) return;
-    await this.store.observeState(row.envId, row, state, new Date(this.#now()).toISOString(), this.#leaseAt?.());
+    const applied = await this.store.observeState(row.envId, row, state, new Date(this.#now()).toISOString(), this.#leaseAt?.());
+    if (applied && state === "failed") await this.#event({ ...row, state }, "env.failed");
+    if (applied && state === "deleted") await this.#event({ ...row, state }, "env.deleted", { reason: "gone" });
+  }
+
+  /**
+   * The webhook event a zone's audit entry stands for: a request waiting for an approver (`zone.requested`), one
+   * approved (`zone.approved`), a zone released by someone or found gone (`zone.released`).
+   */
+  async #zoneEvent(action: string, envId: string, result: string): Promise<void> {
+    const [verb, ...rest] = action.split(":");
+    const type: WebhookEventType | undefined =
+      verb === "zones.ask" && result === "pending" ? "zone.requested" : verb === "zones.approve" ? "zone.approved" : (verb === "zones.release" || verb === "zones.released") && result === "ok" ? "zone.released" : undefined;
+    if (!type) return;
+    const row = await this.store.getEnv(envId).catch(() => undefined);
+    if (!row) return;
+    const zoneId = rest[rest.length - 1]!;
+    await this.#event(row, type, { zone: { id: zoneId, ...(rest.length > 1 ? { request: rest[0] } : {}) } });
+  }
+
+  /**
+   * A webhook event about environment `row` (next.md section 12), for its owner's webhooks: what it is (id, name,
+   * owner, state) and `extra`. Never a secret, a spec or anything inside the environment.
+   */
+  async #event(row: EnvRow, type: WebhookEventType, extra: Record<string, unknown> = {}): Promise<void> {
+    const org = orgSlugOf(row.owner);
+    const environment = { envId: row.envId, name: row.name, owner: org ?? row.owner, ...(org ? { org } : {}), state: row.state, provider: row.provider };
+    await this.webhooks.emit(row.owner, type, { environment, ...extra });
   }
 
   #toEnvironment(

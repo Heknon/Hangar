@@ -313,6 +313,16 @@ const ELSEWHERE: Record<string, Who> = {
   "GET /v1/environments": "signed-in",
   "POST /v1/environments": "signed-in",
   "GET /v1/environments:resumable": "signed-in",
+  // Webhooks: the caller's own, an org's admins' (webhooks.test.ts).
+  "GET /v1/webhooks": "signed-in",
+  "POST /v1/webhooks": "signed-in",
+  "GET /v1/webhooks/{id}": "signed-in",
+  "PATCH /v1/webhooks/{id}": "signed-in",
+  "DELETE /v1/webhooks/{id}": "signed-in",
+  "POST /v1/webhooks/{id}:test": "signed-in",
+  "POST /v1/webhooks/{id}:rotate": "signed-in",
+  "GET /v1/webhooks/{id}/deliveries": "signed-in",
+  "POST /v1/webhooks/{id}/deliveries/{id}:redeliver": "signed-in",
 };
 
 /** A path the route template stands for. */
@@ -542,6 +552,8 @@ describe("the authorization matrix", () => {
           ["POST", "/v1/orgs", { slug: `x${made.body.id.slice(-6).toLowerCase()}`, name: "X" }],
           ["POST", "/v1/orgs/acme/members", { user: "grace" }],
           ["POST", "/v1/gateways", { url: "https://gw.example.test" }],
+          ["POST", "/v1/webhooks", { url: "https://hooks.example.test", events: ["env.ready"] }],
+          ["GET", "/v1/webhooks", undefined],
           ["PUT", "/v1/me/retention", { deletedDays: 5 }],
           ["DELETE", "/v1/me/tokens/whatever", undefined],
         ] as const) {

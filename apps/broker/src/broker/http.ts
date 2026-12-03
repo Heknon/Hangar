@@ -168,6 +168,8 @@ const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
 const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test|:check)?$/;
 const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
+/** A webhook, its verbs, its delivery log and one delivery: `/v1/webhooks/{id}[:test|:rotate][/deliveries[/{id}:redeliver]]`. */
+const WEBHOOK_ROUTE = /^\/v1\/webhooks\/([^/:]+)(?::(test|rotate)|\/(deliveries)(?:\/([^/:]+):(redeliver))?)?$/;
 
 function cookie(req: IncomingMessage, name: string): string | undefined {
   const found = cookies(req, name);
@@ -212,6 +214,7 @@ const STATIC_PATHS = new Set([
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
   "/v1/orgs", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
+  "/v1/webhooks",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -234,6 +237,7 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [GATEWAY_ROUTE, (m) => `/v1/gateways/{id}${m[2] ? ":check" : ""}`],
   [ORG_ROUTE, (m) => `/v1/orgs/{id}${m[2] ? `/${m[2]}` : ""}${m[3] ? "/{id}" : ""}`],
   [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
+  [WEBHOOK_ROUTE, (m) => `/v1/webhooks/{id}${m[2] ? `:${m[2]}` : m[3] ? `/deliveries${m[4] ? "/{id}:redeliver" : ""}` : ""}`],
 ];
 
 /**
@@ -399,13 +403,23 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /v1/environments/{id}/zones/{id}/apps/{id}",
   "GET /v1/environments/{id}/zones/{id}/apps/{id}/logs",
   "DELETE /v1/snapshots/{id}",
+  // Webhooks: the caller's own, or an org's they administer (webhooks.ts).
+  "GET /v1/webhooks",
+  "POST /v1/webhooks",
+  "GET /v1/webhooks/{id}",
+  "PATCH /v1/webhooks/{id}",
+  "DELETE /v1/webhooks/{id}",
+  "POST /v1/webhooks/{id}:test",
+  "POST /v1/webhooks/{id}:rotate",
+  "GET /v1/webhooks/{id}/deliveries",
+  "POST /v1/webhooks/{id}/deliveries/{id}:redeliver",
 ]);
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "webhooks", "deliveries"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
-const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
+const HANGAR_ID = /^(env|snap|z|wh|whd)-[a-z0-9-]+$/;
 
 /**
  * The names a user chose in a path (a template, a provider, a credential, an environment), decoded; they
@@ -431,7 +445,7 @@ export function pathNames(path: string): string[] {
 }
 
 /** Route words an id follows. */
-const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests"]);
+const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests", "webhooks", "deliveries"]);
 
 /** Where a failed request's error code is kept for its log line, span and metric. */
 const ERROR_CODE = Symbol("hangar error code");
@@ -882,6 +896,22 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       }
       const snapshot = SNAPSHOT_ROUTE.exec(path);
       if (snapshot && method === "DELETE") return (await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!)), sendJson(res, 200, {}));
+      if (path === "/v1/webhooks") {
+        if (method === "GET") return sendJson(res, 200, { items: await broker.webhooks.list(user) });
+        if (method === "POST") return sendJson(res, 201, await broker.webhooks.create(user, await readJson(req)));
+      }
+      const webhook = WEBHOOK_ROUTE.exec(path);
+      if (webhook) {
+        const [, rawId, verb, deliveries, deliveryId] = webhook;
+        const id = decodeSegment(rawId!);
+        if (verb === "test" && method === "POST") return sendJson(res, 200, await broker.webhooks.test(user, id));
+        if (verb === "rotate" && method === "POST") return sendJson(res, 200, await broker.webhooks.rotate(user, id));
+        if (deliveries && !deliveryId && method === "GET") return sendJson(res, 200, { items: await broker.webhooks.deliveries(user, id) });
+        if (deliveries && deliveryId && method === "POST") return sendJson(res, 200, await broker.webhooks.redeliver(user, id, decodeSegment(deliveryId)));
+        if (!verb && !deliveries && method === "GET") return sendJson(res, 200, await broker.webhooks.get(user, id));
+        if (!verb && !deliveries && method === "PATCH") return sendJson(res, 200, await broker.webhooks.update(user, id, await readJson(req)));
+        if (!verb && !deliveries && method === "DELETE") return (await broker.webhooks.delete(user, id), sendJson(res, 200, {}));
+      }
       throw new HangarError("not_found", `no route ${method} ${path}`);
     });
   };

@@ -328,8 +328,10 @@ export const BrokerConfig = z.strictObject({
       forgeRefreshSeconds: z.number().positive().default(60),
       /** Retention: deleted environments, snapshots, sessions, audit entries. */
       retentionSeconds: z.number().positive().default(600),
+      /** Webhook deliveries that are due (new ones, and retries whose backoff is over). */
+      webhookSeconds: z.number().positive().default(5),
     })
-    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600 }),
+    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600, webhookSeconds: 5 }),
   /** The runtimes environments may ask for. Default: `bundleManifest`'s when it is set, else DEFAULT_RUNTIMES. */
   runtimes: z.array(RuntimeInfo).optional(),
   /** The bundle's manifest.json (packages/bundle/dist/manifest.json once built): the runtimes it carries, with their sizes. */
@@ -351,6 +353,16 @@ export const BrokerConfig = z.strictObject({
       allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
     })
     .default({ allowPrivate: [] }),
+  /**
+   * Webhooks (`POST /v1/webhooks`): deliveries go only to public addresses (after DNS resolution, at the address
+   * checked), unless one is in `allowPrivate` (CIDRs, as for gateways). Each attempt waits `timeoutSeconds`.
+   */
+  webhooks: z
+    .strictObject({
+      allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+      timeoutSeconds: z.number().positive().max(60).default(10),
+    })
+    .default({ allowPrivate: [], timeoutSeconds: 10 }),
   userProviders: UserProviders.default({
     enabled: false,
     bundleImage: "ghcr.io/heknon/hangar-bundle:0.1.0",

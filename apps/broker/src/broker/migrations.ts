@@ -499,6 +499,40 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table snapshots add column checked_at timestamptz`,
     `create index snapshots_failed_recheck on snapshots (created_at) where failed is not null and handle is not null`,
   ],
+  // 37 (phase 5): webhooks, per user or org, with their signing secret encrypted; and each event sent to each, with
+  // its retries and outcome (the delivery log its managers read).
+  [
+    `create table webhooks (
+      id text primary key,
+      owner text not null,
+      url text not null,
+      events jsonb not null,
+      description text,
+      enabled boolean not null default true,
+      secret text not null,
+      created_by text not null,
+      created_at timestamptz not null default now()
+    )`,
+    `create index webhooks_owner on webhooks (owner)`,
+    `create table webhook_deliveries (
+      id text primary key,
+      seq bigserial,
+      webhook_id text not null references webhooks (id) on delete cascade,
+      event_id text not null,
+      type text not null,
+      payload text not null,
+      state text not null default 'pending' check (state in ('pending', 'delivered', 'failed')),
+      attempts integer not null default 0,
+      created_at timestamptz not null default now(),
+      next_at timestamptz,
+      last_at timestamptz,
+      status_code integer,
+      error text,
+      duration_ms integer
+    )`,
+    `create index webhook_deliveries_due on webhook_deliveries (next_at) where state = 'pending'`,
+    `create index webhook_deliveries_webhook on webhook_deliveries (webhook_id, created_at desc, seq desc)`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

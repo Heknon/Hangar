@@ -311,6 +311,63 @@ const gatewayFrom = (r: Record<string, unknown>): GatewayRow => ({
   lastError: (r.last_error as string | null) ?? undefined,
 });
 
+export interface WebhookRow {
+  id: string;
+  owner: string;
+  url: string;
+  events: string[];
+  description?: string | undefined;
+  enabled: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+const webhookFrom = (r: Record<string, unknown>): WebhookRow => ({
+  id: String(r.id),
+  owner: String(r.owner),
+  url: String(r.url),
+  events: r.events as string[],
+  description: (r.description as string | null) ?? undefined,
+  enabled: Boolean(r.enabled),
+  createdBy: String(r.created_by),
+  createdAt: iso(r.created_at),
+});
+
+export interface WebhookDeliveryRow {
+  id: string;
+  /** The order deliveries were written in. */
+  seq: number;
+  webhookId: string;
+  eventId: string;
+  type: string;
+  payload: string;
+  state: "pending" | "delivered" | "failed";
+  attempts: number;
+  createdAt: string;
+  nextAt?: string | undefined;
+  lastAt?: string | undefined;
+  statusCode?: number | undefined;
+  error?: string | undefined;
+  durationMs?: number | undefined;
+}
+
+const deliveryFrom = (r: Record<string, unknown>): WebhookDeliveryRow => ({
+  id: String(r.id),
+  seq: Number(r.seq),
+  webhookId: String(r.webhook_id),
+  eventId: String(r.event_id),
+  type: String(r.type),
+  payload: String(r.payload),
+  state: r.state as WebhookDeliveryRow["state"],
+  attempts: Number(r.attempts),
+  createdAt: iso(r.created_at),
+  nextAt: isoOpt(r.next_at),
+  lastAt: isoOpt(r.last_at),
+  statusCode: r.status_code === null || r.status_code === undefined ? undefined : Number(r.status_code),
+  error: (r.error as string | null) ?? undefined,
+  durationMs: r.duration_ms === null || r.duration_ms === undefined ? undefined : Number(r.duration_ms),
+});
+
 export interface ProviderSettingsRow {
   /** A registered gateway (POST /v1/gateways) its environments are reached through instead of the broker's. */
   gateway?: string | undefined;
@@ -935,6 +992,114 @@ export class Store {
     );
   }
 
+  // Webhooks
+
+  /** A webhook, its secret encrypted with the broker's key: delivering needs it back, so it is not hashed. */
+  async insertWebhook(row: Omit<WebhookRow, "createdAt">, secret: string): Promise<WebhookRow> {
+    const raw = await this.#one("insert into webhooks (id, owner, url, events, description, enabled, secret, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8) returning *", [
+      row.id,
+      row.owner,
+      row.url,
+      jsonb(row.events),
+      row.description ?? null,
+      row.enabled,
+      this.#box.encrypt(secret),
+      row.createdBy,
+    ]);
+    return webhookFrom(raw!);
+  }
+
+  async getWebhook(id: string): Promise<WebhookRow | undefined> {
+    const raw = await this.#one("select * from webhooks where id = $1", [id]);
+    return raw && webhookFrom(raw);
+  }
+
+  async webhooksOf(owners: readonly string[]): Promise<WebhookRow[]> {
+    return (await this.db.query("select * from webhooks where owner = any($1::text[]) order by created_at, id", [owners])).rows.map(webhookFrom);
+  }
+
+  /** The enabled webhooks of `owner` that asked for events of `type`. */
+  async webhooksFor(owner: string, type: string): Promise<WebhookRow[]> {
+    return (await this.db.query("select * from webhooks where owner = $1 and enabled and events ? $2", [owner, type])).rows.map(webhookFrom);
+  }
+
+  async updateWebhook(id: string, change: Partial<Pick<WebhookRow, "url" | "events" | "description" | "enabled">>): Promise<WebhookRow | undefined> {
+    const raw = await this.#one(
+      `update webhooks set url = coalesce($2, url), events = coalesce($3::jsonb, events), description = case when $4::boolean then $5 else description end,
+         enabled = coalesce($6, enabled) where id = $1 returning *`,
+      [id, change.url ?? null, change.events ? jsonb(change.events) : null, "description" in change, change.description ?? null, change.enabled ?? null],
+    );
+    return raw && webhookFrom(raw);
+  }
+
+  async deleteWebhook(id: string): Promise<boolean> {
+    return (await this.db.query("delete from webhooks where id = $1 returning id", [id])).rows.length > 0;
+  }
+
+  async webhookSecret(id: string): Promise<string | undefined> {
+    const raw = await this.#one("select secret from webhooks where id = $1", [id]);
+    return raw && this.#box.decrypt(String(raw.secret));
+  }
+
+  async setWebhookSecret(id: string, secret: string): Promise<void> {
+    await this.db.query("update webhooks set secret = $2 where id = $1", [id, this.#box.encrypt(secret)]);
+  }
+
+  async insertDeliveries(rows: readonly Pick<WebhookDeliveryRow, "id" | "webhookId" | "eventId" | "type" | "payload">[], at: string): Promise<void> {
+    for (const row of rows) {
+      await this.db.query("insert into webhook_deliveries (id, webhook_id, event_id, type, payload, created_at, next_at) values ($1, $2, $3, $4, $5, $6, $6)", [row.id, row.webhookId, row.eventId, row.type, row.payload, at]);
+    }
+  }
+
+  async deliveriesOf(webhookId: string, limit: number): Promise<WebhookDeliveryRow[]> {
+    return (await this.db.query("select * from webhook_deliveries where webhook_id = $1 order by created_at desc, seq desc limit $2", [webhookId, limit])).rows.map(deliveryFrom);
+  }
+
+  async getDelivery(webhookId: string, id: string): Promise<WebhookDeliveryRow | undefined> {
+    const raw = await this.#one("select * from webhook_deliveries where webhook_id = $1 and id = $2", [webhookId, id]);
+    return raw && deliveryFrom(raw);
+  }
+
+  /** The newest delivery of each webhook. */
+  async lastDeliveries(webhookIds: readonly string[]): Promise<Map<string, WebhookDeliveryRow>> {
+    const { rows } = await this.db.query("select distinct on (webhook_id) * from webhook_deliveries where webhook_id = any($1::text[]) order by webhook_id, created_at desc, seq desc", [webhookIds]);
+    return new Map(rows.map((r) => [String(r.webhook_id), deliveryFrom(r)]));
+  }
+
+  /**
+   * Up to `limit` pending deliveries whose time has come, oldest first, each put off by `holdMs` as it is taken, so a
+   * broker that dies mid-attempt leaves it to be tried again then rather than lost or sent twice at once.
+   */
+  async takeDueDeliveries(now: string, limit: number, holdMs: number, id?: string): Promise<WebhookDeliveryRow[]> {
+    // The state and time are asked again of the row as it is updated: a pass that took it meanwhile has moved next_at on.
+    const { rows } = await this.db.query(
+      `update webhook_deliveries set next_at = $1::timestamptz + make_interval(secs => $3::double precision / 1000)
+       where id in (select id from webhook_deliveries where state = 'pending' and next_at <= $1::timestamptz and ($4::text is null or id = $4) order by next_at, seq limit $2)
+         and state = 'pending' and next_at <= $1::timestamptz
+       returning *`,
+      [now, limit, holdMs, id ?? null],
+    );
+    return rows.map(deliveryFrom).sort((a, b) => a.seq - b.seq);
+  }
+
+  async recordAttempt(id: string, outcome: { state: WebhookDeliveryRow["state"]; at: string; nextAt: string | undefined; statusCode: number | undefined; error: string | undefined; durationMs: number }): Promise<void> {
+    await this.db.query(
+      "update webhook_deliveries set state = $2, attempts = attempts + 1, last_at = $3, next_at = $4, status_code = $5, error = $6, duration_ms = $7 where id = $1",
+      [id, outcome.state, outcome.at, outcome.nextAt ?? null, outcome.statusCode ?? null, outcome.error ?? null, outcome.durationMs],
+    );
+  }
+
+  /** Asks for a delivery to be tried again now: a failed one starts over, a pending one goes first. */
+  async redeliver(webhookId: string, id: string, now: string): Promise<boolean> {
+    const { rows } = await this.db.query("update webhook_deliveries set state = 'pending', attempts = 0, next_at = $3 where webhook_id = $1 and id = $2 and state <> 'delivered' returning id", [webhookId, id, now]);
+    return rows.length > 0;
+  }
+
+  /** Forgets finished deliveries older than `before`. */
+  async pruneDeliveries(before: string): Promise<number> {
+    return (await this.db.query("delete from webhook_deliveries where state <> 'pending' and created_at < $1 returning id", [before])).rows.length;
+  }
+
   /** Detaches gateway `id` from every provider attached to it. */
   async detachGateway(id: string): Promise<void> {
     await this.db.query("update providers set settings = settings - 'gateway', updated_at = now() where settings->>'gateway' = $1", [id]);
@@ -1399,7 +1564,7 @@ export class Store {
 
   /**
    * Deletes the org: its members, its shares with others, every share on its environments (deleted ones,
-   * which can come back), its retention choice and its gateways (detached from what they served). The row
+   * which can come back), its retention choice, its gateways (detached from what they served) and its webhooks. The row
    * stays as a tombstone, its slug taken, until `purgeOrgTombstones` finds nothing kept under it.
    */
   async deleteOrg(id: string): Promise<void> {
@@ -1413,6 +1578,7 @@ export class Store {
       await tx.query("delete from retention where owner = $1", [owner]);
       await tx.query("update providers set settings = settings - 'gateway', updated_at = now() where settings->>'gateway' in (select id from gateways where owner = $1)", [owner]);
       await tx.query("delete from gateways where owner = $1", [owner]);
+      await tx.query("delete from webhooks where owner = $1", [owner]);
     });
   }
 
