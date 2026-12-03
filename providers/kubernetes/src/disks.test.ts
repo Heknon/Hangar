@@ -243,4 +243,27 @@ describe("kubernetes disk copies", () => {
     await client.call("resume", { envId } as never);
     expect(JSON.stringify(fake.list(paths.pods(NS))[0]!.spec)).toContain(diskName(objectName(envId)));
   });
+
+  it("refuses a snapshot its controller reports an error for, and waits for one not ready yet, before any new disk", async () => {
+    csiCluster();
+    const client = provider();
+    const { envId } = await client.call("create", create("restore-unready"));
+    const taken = await client.call("snapshotCreate", { envId, snapshotId: "snap-unready1" });
+    await client.call("pause", { envId });
+    const claims = () => fake.list(paths.pvcs(NS)).map((c) => c.metadata.name);
+    const old = diskName(objectName(envId));
+    const vs = fake.objects.get(`${VS}/${taken.handle}`)!;
+    vs.status = { readyToUse: false, error: { message: "Failed to check and update snapshot content: the CSI driver timed out" } };
+    await expect(client.call("snapshotRestore", { envId, handle: taken.handle })).rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("the CSI driver timed out; it cannot be restored or forked from") });
+    expect(claims()).toEqual([old]);
+    // Still being taken: nothing is made until it is ready, then it restores.
+    vs.status = { readyToUse: false };
+    const restoring = client.call("snapshotRestore", { envId, handle: taken.handle });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(claims()).toEqual([old]);
+    vs.status = { readyToUse: true, restoreSize: "2Gi" };
+    await restoring;
+    expect(claims()).toEqual([expect.stringMatching(new RegExp(`^${old}-r[0-9a-f]{6}$`))]);
+  });
+
 });

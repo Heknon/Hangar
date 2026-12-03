@@ -615,7 +615,10 @@ read storage classes, it also makes a 1 Gi test claim, a clone and a VolumeSnaps
 since nothing binds until a pod uses it. Missing `volumesnapshots` rights are a warning in the provider
 test: light snapshots and forks need none. A disk restore (the environment paused, its pod gone) makes a new
 claim from the VolumeSnapshot under a new name (`<disk>-r<hex>`), points the inputs Secret's `hangar.dev/disk`
-at it, and only then deletes the old claim: a claim the cluster refuses leaves the old disk in place.
+at it, and only then deletes the old claim: a claim the cluster refuses leaves the old disk in place. A
+VolumeSnapshot its controller reports an error for is refused (`conflict`, with the controller's message), and
+one not `readyToUse` yet is waited for (5 minutes at most) before any new claim, for a restore and for a fork
+from it alike.
 A disk snapshot of a running environment is crash-consistent: the VolumeSnapshot is taken with the pod
 running, with no `sync` or filesystem freeze first, so it holds what was on the disk, as after a power cut,
 and not what programs still had in memory. Writes a program finished (fsync, a closed file the kernel has

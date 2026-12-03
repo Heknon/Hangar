@@ -25,7 +25,7 @@ export interface DiskContext {
   kube: KubeClient;
   config: KubernetesConfig;
   now: () => number;
-  /** How long a probe's test objects may take to bind or be ready. */
+  /** How long a probe's test objects may take to bind or be ready, and a disk snapshot to restore from. */
   probeWaitMs?: number;
   pollMs?: number;
 }
@@ -262,8 +262,19 @@ export async function prepareSource(ctx: DiskContext, source: DiskSource, newEnv
   }
   if (!(await hasSnapshotApi(ctx))) throw unsupported(NO_SNAPSHOT_API);
   if (source.handle) {
-    const vs = await asUnsupported(() => ctx.kube.request<KubeObject | undefined>("GET", `${volumeSnapshots(ns)}/${source.handle}`, undefined, { allow404: true }), "read volumesnapshots");
+    const read = () => asUnsupported(() => ctx.kube.request<KubeObject | undefined>("GET", `${volumeSnapshots(ns)}/${source.handle}`, undefined, { allow404: true }), "read volumesnapshots");
+    let vs = await read();
     if (!vs) throw new HangarError("not_found", `disk snapshot ${source.handle} not found`);
+    // A disk made from a snapshot the controller reports an error for, or one not ready yet, never binds: it is
+    // refused, or waited for, before anything is made (so a restore's old disk stays until then).
+    const wait = ctx.probeWaitMs ?? 300_000;
+    const ready = await until(ctx, wait, async () => {
+      vs = (await read()) ?? vs;
+      const state = vs!.status as { readyToUse?: boolean; error?: { message?: string } } | undefined;
+      return state?.readyToUse ? { done: true } : state?.error?.message ? { done: false, error: state.error.message } : { done: false };
+    });
+    if (ready.error) throw new HangarError("conflict", `disk snapshot ${source.handle} failed: ${ready.error.slice(0, 500)}; it cannot be restored or forked from`, { retryable: false });
+    if (!ready.done) throw new HangarError("backend_unavailable", `disk snapshot ${source.handle} was not ready within ${Math.round(wait / 1000)} s; try again once it is`);
     const size = (vs.status as { restoreSize?: string } | undefined)?.restoreSize ?? vs.metadata.annotations?.["hangar.dev/size"];
     const className = vs.metadata.annotations?.["hangar.dev/storage-class"];
     return { dataSource: { apiGroup: SNAPSHOT_GROUP, kind: "VolumeSnapshot", name: source.handle }, ...(className ? { storageClassName: className } : {}), ...(size ? { minStorage: size } : {}) };
