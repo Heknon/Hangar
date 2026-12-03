@@ -40,6 +40,27 @@ describe("broker HTTP robustness", () => {
     }
   });
 
+  it("caps a JSON body, and a sign-in's password, before anything holds them (round 3, D1)", async () => {
+    const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Hangar account" }] } } });
+    try {
+      const post = (path: string, password: string) =>
+        fetch(`${t.url}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: "https://hangar.test" }, body: JSON.stringify({ provider: "password", username: "ada", password }) });
+      for (const path of ["/v1/auth/login", "/v1/auth/session", "/v1/auth/invites:accept"]) {
+        // Past a mebibyte: 413, unread.
+        const huge = await post(path, "x".repeat(2 * 1024 * 1024));
+        expect([path, huge.status, ((await huge.json()) as { error: { code: string } }).error.code]).toEqual([path, 413, "quota_exceeded"]);
+      }
+      for (const path of ["/v1/auth/login", "/v1/auth/session"]) {
+        // Under it, a password longer than any accepted one is refused as such.
+        const long = await post(path, "x".repeat(64 * 1024));
+        expect([path, long.status, ((await long.json()) as { error: { code: string } }).error.code]).toEqual([path, 400, "invalid_spec"]);
+      }
+      expect((await fetch(`${t.url}/healthz`)).status).toBe(200);
+    } finally {
+      await t.close();
+    }
+  });
+
   it("names a method the API does not use OTHER in its span", async () => {
     const tracing = memoryTracing("hangar-broker");
     const t = await testBroker();

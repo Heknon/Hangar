@@ -1,6 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { text } from "node:stream/consumers";
 import type { EnvRow } from "./store.ts";
 import { HangarError } from "@hangar/protocol";
 import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, telemetryKey, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
@@ -30,13 +29,17 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
   res.end(JSON.stringify(body));
 }
 
+/** The largest JSON request body the API reads: far past any it takes (a template, a provider's kubeconfig). */
+export const JSON_BODY_LIMIT = 1024 * 1024;
+
 /**
  * A JSON request body. Only with Content-Type application/json (or `+json`): a cross-site form can send
  * text/plain, form-urlencoded or multipart without a CORS preflight, never JSON, so a body a form could have
  * sent is never taken for one (login CSRF).
  */
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  const raw = await text(req);
+async function readJson(req: IncomingMessage, limit = JSON_BODY_LIMIT): Promise<unknown> {
+  // Past the limit: 413, the rest unread (a sign-in's body, say, before anyone is signed in).
+  const raw = (await readBody(req, limit)).toString("utf8");
   if (!raw.trim()) return {};
   const type = (req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
   if (type !== "application/json" && !/^application\/[\w.-]+\+json$/.test(type)) {

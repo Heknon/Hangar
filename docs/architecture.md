@@ -1028,6 +1028,9 @@ browser in as someone else) is refused twice over: every JSON route takes a body
 `application/json`, which a cross-site form cannot send without a preflight, and the routes that set the
 cookie without one (`POST /v1/auth/session`, `POST /v1/auth/invites:accept`) refuse an Origin other than
 `publicUrl`'s (or one `corsOrigins` lists by name), and a `Sec-Fetch-Site` other than `same-origin`.
+A JSON body is read up to 1 MiB and refused past it (413) without reading the rest, signed in or not, and a
+sign-in's password is at most 1024 characters. A call's secrets longer than 64 KiB (none is) are matched for
+redaction in parts, so no body can make the redaction pattern too large to compile.
 
 **API tokens** are `hgr_` (random 32 bytes, stored as SHA-256) with a required expiry (at most
 `tokens.maxExpiry` in policy), scopes and optional limits. Scopes: `envs:read`, `envs:create`, `envs:run`,

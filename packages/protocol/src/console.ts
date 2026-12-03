@@ -8,8 +8,8 @@ import { PlacementCapabilities, UnmetField } from "./placement.ts";
 
 /** POST /v1/auth/login: sign-in with a password (LDAP or a local account) for the CLI; returns a session token. */
 export const LoginRequest = z.object({
-  username: z.string().min(1),
-  password: z.string().min(1),
+  username: z.string().min(1).max(320),
+  password: z.string().min(1).max(1024),
   /** Which sign-in provider checks it (GET /v1/auth/providers); omitted: the first that takes passwords. */
   provider: z.string().min(1).optional(),
 });
