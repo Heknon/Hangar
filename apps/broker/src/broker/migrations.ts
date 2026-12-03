@@ -504,9 +504,11 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // row's state, pause level, prices or owner change, so every way an environment changes is counted. A
   // change within a second of the interval it would close replaces that interval instead (a pause writes its
   // state, then its level, one statement after the other): at most a second at the newer rate. Live prices
-  // cached a day; budgets, the thresholds each has warned at this month; what clouds billed, synced daily.
+  // cached a day; budgets, the thresholds each has warned at this month (and at which amount); what clouds
+  // billed, synced daily. An environment nothing prices says why (`unpriced`), and under which settings.
   [
     `alter table environments add column cost jsonb`,
+    `alter table environments add column unpriced jsonb`,
     `create table cost_ledger (
       id bigserial primary key,
       env_id text not null,
@@ -565,7 +567,7 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
        select * into open_row from cost_ledger where env_id = new.env_id and ended_at is null for update;
        if found and open_row.state = new.state and open_row.level is not distinct from lvl and open_row.compute_rate = compute
           and open_row.storage_rate = storage and open_row.disk_gb = disk and open_row.source = c->>'source'
-          and open_row.owner = new.owner and open_row.created_by = new.created_by then
+          and open_row.currency = c->>'currency' and open_row.owner = new.owner and open_row.created_by = new.created_by then
          return null;
        end if;
        if found and open_row.started_at >= now() - interval '1 second' then
@@ -609,6 +611,7 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       subject text not null,
       month text not null,
       threshold integer not null,
+      amount double precision,
       at timestamptz not null default now(),
       primary key (kind, subject, month, threshold)
     )`,
@@ -621,7 +624,6 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       synced_at timestamptz not null default now(),
       primary key (provider, env_id, day)
     )`,
-    `create table billed_forecasts (provider text primary key, month text not null, amount double precision not null, currency text not null, synced_at timestamptz not null default now())`,
   ],
 ];
 

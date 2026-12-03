@@ -144,6 +144,7 @@ const NAMES = {
   costUnpriced: "nutmeg-unpriced-env",
   costCapped: "clove-capped-env",
   costImage: "cardamom-priced-image",
+  costEuro: "mace-euro-env",
   budgetAmount: "0.4817",
 } as const;
 const generated: Record<string, string> = {};
@@ -172,6 +173,7 @@ const failPause = join(dir, "fail-pause");
 const failSource = join(dir, "fail-source");
 const failProbe = join(dir, "fail-probe");
 const failEstimate = join(dir, "fail-estimate");
+const euroEstimate = join(dir, "euro-estimate");
 const controlUrl = join(dir, "control-url");
 /** The gateway's port, known before the broker starts: the broker dials it for `:run`. */
 let gatewayPort = 0;
@@ -346,6 +348,7 @@ function start(db: Db) {
             LEAK_FAIL_SOURCE: failSource,
             LEAK_FAIL_PROBE: failProbe,
             LEAK_FAIL_ESTIMATE: failEstimate,
+            LEAK_EURO_ESTIMATE: euroEstimate,
             LEAK_CONTROL_URL: controlUrl,
             OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
           },
@@ -409,6 +412,11 @@ async function phaseSeven(): Promise<void> {
   await call("cost-spec-check-fails", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:2`, customizations: { hangar: { repo: { url: repoUrl } } } }, provider: "leaky" });
   await call("cost-create-unpriced", "POST", "/v1/environments", { template: "default", name: NAMES.costUnpriced, labels: { task: NAMES.label } });
   rmSync(failEstimate);
+  // A price list in another currency than policy's: not priced, and why; warned once.
+  writeFileSync(euroEstimate, "");
+  await call("cost-spec-check-euro", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:3`, customizations: { hangar: { repo: { url: repoUrl } } } }, provider: "leaky" });
+  await call("cost-create-euro", "POST", "/v1/environments", { template: "default", name: NAMES.costEuro, labels: { task: NAMES.label } });
+  rmSync(euroEstimate);
   // A budget with a hard cap, spent past it: the job warns (its delivery fails, repeating the alert), and a create is refused.
   await call("budget-set", "PUT", `/v1/budgets/user/${encodeURIComponent(username)}`, { amount: Number(NAMES.budgetAmount), thresholds: [1, 100], hardCap: true });
   await call("budget-set-short", "PUT", "/v1/budgets/template/default", { amount: SHORT_BUDGET, thresholds: [1] }, ADMIN);
@@ -1055,6 +1063,8 @@ const PHASE7_STATUS: Record<string, number> = {
   "cost-spec-check": 200,
   "cost-spec-check-fails": 200,
   "cost-create-unpriced": 202,
+  "cost-spec-check-euro": 200,
+  "cost-create-euro": 202,
   "budget-set": 200,
   "budget-set-short": 200,
   "budget-set-other": 403,
@@ -1226,6 +1236,9 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["cost-spec-check"]).toContain('"estimate":{');
     expect(responses["cost-spec-check-fails"]).not.toContain('"estimate":{');
     expect(responses["cost-create-unpriced"]).not.toContain('"cost":{');
+    expect(responses["cost-spec-check-euro"]).toContain('"unpriced":"priced in EUR; policy is USD"');
+    expect(responses["cost-create-euro"]).toContain('"unpriced":"priced in EUR; policy is USD"');
+    expect(brokerLogger.text()).toContain("A pricing source prices in another currency than policy's");
     expect(readFileSync(providerLog, "utf8")).toContain("Estimate failed");
     expect(brokerLogger.text()).toContain("A pricing source could not price an environment");
     expect(brokerLogger.text()).toContain("A budget passed a threshold");

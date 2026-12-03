@@ -8,7 +8,8 @@
  * LEAK_STATUS_FAILED (status reports the environment failed), LEAK_FAIL_START (start throws),
  * LEAK_FAIL_CREATE (create throws), LEAK_FAIL_PAUSE (pause throws), LEAK_FAIL_SOURCE (a create from a disk
  * answers `unsupported`, as one whose RBAC was revoked after its probe would), LEAK_FAIL_PROBE (probe throws),
- * LEAK_FAIL_ESTIMATE (estimate throws, repeating the spec it was asked to price; it prices from AWS's bundled sheet otherwise).
+ * LEAK_FAIL_ESTIMATE (estimate throws, repeating the spec it was asked to price; it prices from AWS's bundled sheet otherwise),
+ * LEAK_EURO_ESTIMATE (it prices in euros, which policy's dollars cannot use).
  * Its pretend disks can be cloned and snapshotted, and its probe's reasons repeat personal data. It remembers
  * each environment's name (LEAK_NAMES) and repeats it in every error, as a backend that keeps it would.
  */
@@ -109,6 +110,7 @@ const provider = defineProvider("leaky", {
       logger.warn("Estimate failed", { error: `estimate of ${JSON.stringify(request)} failed | ${noise}` });
       throw new HangarError("backend_unavailable", `no price list for ${JSON.stringify(request)} | ${noise}`);
     }
+    if (on("LEAK_EURO_ESTIMATE")) return { ...(await inner.estimate!(request)), currency: "EUR" };
     return inner.estimate!(request);
   },
   // Its environments' control runtime: one the test runs, at the URL in LEAK_CONTROL_URL once that file exists.

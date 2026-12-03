@@ -125,8 +125,10 @@ export const EnvironmentCostDetail = z.object({
   estimate: Estimate.optional(),
   /** Newest first. */
   intervals: z.array(LedgerInterval),
-  /** What its cloud billed for it (by its labels), when a billing source is synced for its provider. */
-  billed: z.object({ amount: z.number().nonnegative(), through: z.string(), source: z.string() }).optional(),
+  /** What its cloud billed for it (by its labels), when a billing source is synced for its provider, in the cloud's currency. */
+  billed: z.object({ amount: z.number().nonnegative(), through: z.string(), source: z.string(), currency: Currency.optional() }).optional(),
+  /** Why nothing prices it, when nothing does: `its provider does not price environments`, `priced in USD; policy is EUR`. */
+  unpriced: z.string().optional(),
 });
 export type EnvironmentCostDetail = z.infer<typeof EnvironmentCostDetail>;
 
@@ -177,18 +179,19 @@ export const CostReport = z.object({
   /** An org's report only. */
   byUser: z.array(CostLine).default([]),
   /**
-   * What the clouds billed (Cost Explorer), next to the estimate, where synced. `forecast` is what was billed so
-   * far plus, for the days not billed yet, these environments' rate in the ledger: the owner's own, never the
-   * cloud account's forecast (which covers everyone's).
+   * What the clouds billed (Cost Explorer) in the report's currency, next to the estimate, where synced (billed
+   * in another currency is in `otherCurrencies`). `forecast` is what was billed so far, plus the ledger's amounts
+   * since the last billed day, plus the current rate to the month's end, of the environments a cloud bills: the
+   * owner's own, never the cloud account's forecast (which covers everyone's).
    */
   billed: z.object({ amount: z.number().nonnegative(), forecast: z.number().nonnegative().optional(), through: z.string(), sources: z.array(z.string()) }).optional(),
   /** The owner's budget, when it has one (the current month only). */
   budget: z.lazy(() => BudgetStatus).optional(),
   /**
-   * Amounts the ledger holds in another currency than the report's (priced before policy changed currency):
-   * totals per currency, never added to the report's.
+   * Amounts the ledger holds in another currency than the report's (priced before policy changed currency),
+   * and what a cloud billed in another currency: totals per currency, never added to the report's.
    */
-  otherCurrencies: z.array(z.object({ currency: Currency, accrued: z.number().nonnegative(), forecast: z.number().nonnegative() })).optional(),
+  otherCurrencies: z.array(z.object({ currency: Currency, accrued: z.number().nonnegative(), forecast: z.number().nonnegative(), billed: z.number().nonnegative().optional() })).optional(),
 });
 export type CostReport = z.infer<typeof CostReport>;
 

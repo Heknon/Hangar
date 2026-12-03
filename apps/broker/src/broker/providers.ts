@@ -174,10 +174,15 @@ export class Providers {
     return this.#config.userProviders.enabled;
   }
 
+  /** The shared provider a create that names none uses. */
+  get defaultName(): string | undefined {
+    return this.#config.defaultProvider ?? Object.keys(this.shared)[0];
+  }
+
   /** The user's own provider of that name first, then a shared one; no name means the default shared provider. */
   async resolve(user: Principal, name: string | undefined): Promise<ResolvedProvider> {
     if (name === undefined) {
-      const fallback = this.#config.defaultProvider ?? Object.keys(this.shared)[0];
+      const fallback = this.defaultName;
       if (!fallback) throw new HangarError("invalid_spec", "no provider given and this broker has no shared provider", { path: "provider" });
       return { scope: "shared", owner: "", name: fallback, client: this.shared[fallback]! };
     }

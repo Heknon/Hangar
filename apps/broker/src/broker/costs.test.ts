@@ -9,7 +9,7 @@ import { memoryProvider } from "@hangar/provider-memory";
 import { silentLogger } from "@hangar/telemetry";
 import { capturingLogger } from "@hangar/telemetry/testing";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { api, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { api, shareEnv, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import type { BudgetAlert } from "./costs.ts";
 
 const TOKEN = { ...TOKENS, frank: "frank-token-0123456789a", erin: "erin-token-0123456789ab" };
@@ -541,5 +541,239 @@ describe("review round 1", () => {
     const fork = await t.as("alice")<{ environment?: Environment }>("POST", `/v1/environments/${env.envId}:fork`, { name: "forked" });
     expect(fork.status).toBe(202);
     expect(fork.body.environment!.cost).toMatchObject({ currency: "USD", pricingSource: "bundled" });
+  });
+});
+
+/** A fake Cost Explorer that bills these days: `[day, envId, amount]`, in `unit`. */
+async function fakeBilledDays(days: () => Array<[string, string, number]>, unit = "USD") {
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/x-amz-json-1.1" });
+      const byDay = new Map<string, Array<[string, number]>>();
+      for (const [day, envId, amount] of days()) byDay.set(day, [...(byDay.get(day) ?? []), [envId, amount]]);
+      const results = [...byDay].map(([day, groups]) => ({ TimePeriod: { Start: day }, Groups: groups.map(([envId, amount]) => ({ Keys: [`hangar-env$${envId}`], Metrics: { UnblendedCost: { Amount: String(amount), Unit: unit } } })) }));
+      res.end(JSON.stringify({ ResultsByTime: results }));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    close: () => server.close(),
+    options: {
+      config: { cost: { billed: [{ provider: "local", kind: "aws-cost-explorer", endpoint, allowPrivate: ["127.0.0.1/32"] }] } },
+      env: { ...process.env, AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret" },
+    },
+  };
+}
+
+const DAY = 86_400_000;
+const thisMonth = () => new Date().toISOString().slice(0, 7);
+const lastMonth = () => {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+};
+/** Two days ago, as Cost Explorer lags, but never before this month began. */
+const laggingDay = () => {
+  const day = new Date(Date.now() - 2 * DAY).toISOString().slice(0, 10);
+  return day.startsWith(thisMonth()) ? day : `${thisMonth()}-01`;
+};
+/** Hours from the start of the day after `day` to the end of this month. */
+const hoursAfter = (day: string) => {
+  const now = new Date();
+  return (Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - (Date.parse(`${day}T00:00:00Z`) + DAY)) / 3_600_000;
+};
+
+/** A cost-refresh pass now, however recently the last one ran. */
+async function reprice(t: Awaited<ReturnType<typeof setup>>) {
+  await t.db.query("update jobs set last_started_at = null where name = 'cost-refresh'");
+  return t.broker.broker.jobs.tick("cost-refresh");
+}
+
+describe("review round 2", () => {
+  it("counts only a past month's own billed days, not the next month's (1)", async () => {
+    const ids: string[] = [];
+    const ce = await fakeBilledDays(() => [[`${lastMonth()}-20`, ids[0]!, 3], [`${thisMonth()}-01`, ids[0]!, 40]]);
+    try {
+      const t = await setup(ce.options);
+      const env = await t.create();
+      ids.push(env.envId);
+      await t.age(env.envId, 24 * (new Date().getUTCDate() + 15));
+      await t.broker.broker.jobs.tick("cost-sync");
+      const past = (await t.as("alice")<CostReport>("GET", `/v1/costs?month=${lastMonth()}`)).body;
+      expect(past.billed).toMatchObject({ amount: 3, through: `${lastMonth()}-20` });
+      expect(past.byEnvironment[0]!.billed).toBe(3);
+      expect((await t.as("alice")<CostReport>("GET", "/v1/costs")).body.billed).toMatchObject({ amount: 40 });
+    } finally {
+      ce.close();
+    }
+  });
+
+  it("forecasts billing from the rates of environments a cloud bills, not those only a rate card prices (2)", async () => {
+    const ids: string[] = [];
+    const through = laggingDay();
+    const ce = await fakeBilledDays(() => [[through, ids[0]!, 1]]);
+    try {
+      const t = await setup({ ...ce.options, policy: { cost: { ratecards: [{ providers: ["onprem"], name: "chargeback", cpuHourly: 1 }] } }, providers: { onprem: inProcessClient(memoryProvider({ readyAfterMs: 0 })) } });
+      const cloud = await t.create("alice", { name: "cloud", provider: "local" });
+      const rack = await t.create("alice", { name: "rack", provider: "onprem" });
+      ids.push(cloud.envId);
+      await t.age(cloud.envId, 72);
+      await t.age(rack.envId, 72);
+      await t.broker.broker.jobs.tick("cost-sync");
+      const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
+      const hourly = report.byEnvironment.find((line) => line.name === "cloud")!.hourly;
+      expect(report.byEnvironment.find((line) => line.name === "rack")!.hourly).toBe(2);
+      expect(report.billed!.forecast).toBeCloseTo(1 + hourly * hoursAfter(through), 1);
+    } finally {
+      ce.close();
+    }
+  });
+
+  it("never adds billed dollars to a report in euros: billed amounts are per currency (3)", async () => {
+    const ids: string[] = [];
+    const ce = await fakeBilledDays(() => [[laggingDay(), ids[0]!, 100]], "USD");
+    try {
+      const t = await setup({ ...ce.options, policy: { cost: { currency: "EUR", ratecards: [{ providers: ["local"], name: "chargeback", cpuHourly: 1 }] } } });
+      const env = await t.create();
+      ids.push(env.envId);
+      await t.age(env.envId, 48);
+      await t.broker.broker.jobs.tick("cost-sync");
+      const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
+      expect(report.currency).toBe("EUR");
+      expect(report.billed).toBeUndefined();
+      expect(report.byEnvironment[0]!.billed).toBeUndefined();
+      expect(report.otherCurrencies).toEqual([{ currency: "USD", accrued: 0, forecast: 0, billed: 100 }]);
+      // The environment's own ledger says which currency its cloud billed in.
+      const detail = (await t.as("alice")<EnvironmentCostDetail>("GET", `/v1/environments/${env.envId}/cost`)).body;
+      expect(detail.currency).toBe("EUR");
+      expect(detail.billed).toMatchObject({ amount: 100, currency: "USD" });
+    } finally {
+      ce.close();
+    }
+  });
+
+  it("forecasts the days between the last billed day and today from the ledger (4)", async () => {
+    const ids: string[] = [];
+    const through = laggingDay();
+    const ce = await fakeBilledDays(() => [[through, ids[0]!, 1]]);
+    try {
+      const t = await setup(ce.options);
+      const env = await t.create();
+      ids.push(env.envId);
+      await t.age(env.envId, 72);
+      await t.broker.broker.jobs.tick("cost-sync");
+      const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
+      expect(report.billed!.through).toBe(through);
+      // Billed through `through`; from the day after it to the month's end, at the environment's rate.
+      expect(report.billed!.forecast).toBeCloseTo(1 + report.byEnvironment[0]!.hourly * hoursAfter(through), 1);
+    } finally {
+      ce.close();
+    }
+  });
+
+  it("reprices every environment when policy's currency changes, and a hard cap refuses what it cannot compare (5)", async () => {
+    const t = await setup();
+    const env = await t.create();
+    await t.age(env.envId, 48);
+    Object.assign(t.broker.broker, { policy: Policy.parse({ ...testPolicy({ running: 10, total: 20 }), cost: { currency: "EUR" } }) });
+    expect(await reprice(t)).toMatchObject({ ran: true });
+    // Nothing prices it in euros: it stops accruing dollars, and says why it is not priced.
+    const got = (await t.as("alice")<Environment>("GET", `/v1/environments/${env.envId}`)).body;
+    expect(got.cost).toBeUndefined();
+    expect(got.unpriced).toBe("priced in USD; policy is EUR");
+    const { rows } = await t.db.query<{ open: number }>("select count(*)::int as open from cost_ledger where env_id = $1 and ended_at is null", [env.envId]);
+    expect(rows[0]!.open).toBe(0);
+    // Its dollars this month cannot be counted against a budget in euros: a hard cap refuses, and says why.
+    expect((await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1000, hardCap: true })).status).toBe(200);
+    const refused = await t.as("alice")("POST", "/v1/environments", { template: "default", name: "another" });
+    expect(refused.status).toBe(429);
+    expect(refused.body.error!.message).toBe(
+      "your monthly budget is in EUR, but this month's spend in its scope includes USD, which cannot be counted against it: new environments and resumes are refused until next month, or drop the hard cap (hangar budget set user <amount> --no-hard-cap)",
+    );
+    // Warn only: nothing refused.
+    expect((await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1000, hardCap: false })).status).toBe(200);
+    expect((await t.as("alice")("POST", "/v1/environments", { template: "default", name: "another" })).status).toBe(202);
+  });
+
+  it("says a source priced in another currency, warns once, and stops asking until policy changes (6)", async () => {
+    let calls = 0;
+    const inner = inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } }));
+    const counting = { description: inner.description, call: ((verb: string, request: unknown) => (verb === "estimate" && calls++, (inner.call as (v: string, r: unknown) => Promise<unknown>)(verb, request))) as typeof inner.call };
+    const logger = capturingLogger("hangar-broker");
+    const t = await setup({ logger, policy: { cost: { currency: "EUR" } }, providers: { euro: counting } });
+    const env = await t.create("alice", { provider: "euro" });
+    expect(env.cost).toBeUndefined();
+    expect(env.unpriced).toBe("priced in USD; policy is EUR");
+    const check = (await t.as("alice")<SpecCheckResponse>("POST", "/v1/specs:check", { template: "default", provider: "euro" })).body;
+    expect(check.providers[0]).toMatchObject({ ok: true, unpriced: "priced in USD; policy is EUR" });
+    expect(check.providers[0]!.estimate).toBeUndefined();
+    const detail = (await t.as("alice")<EnvironmentCostDetail>("GET", `/v1/environments/${env.envId}/cost`)).body;
+    expect(detail.unpriced).toBe("priced in USD; policy is EUR");
+    const before = calls;
+    expect(await reprice(t)).toMatchObject({ ran: true });
+    expect(await reprice(t)).toMatchObject({ ran: true });
+    expect(calls - before).toBe(0);
+    expect(logger.lines.filter((line) => line.includes("another currency"))).toHaveLength(1);
+    expect(logger.lines.find((line) => line.includes("another currency"))).toContain('"level":"warn"');
+    // A rate card in euros for it: the next pass prices it.
+    Object.assign(t.broker.broker, { policy: Policy.parse({ ...testPolicy({ running: 10, total: 20 }), cost: { currency: "EUR", ratecards: [{ providers: ["euro"], name: "chargeback", cpuHourly: 1 }] } }) });
+    expect(await reprice(t)).toMatchObject({ ran: true, counts: { priced: 1 } });
+    const priced = (await t.as("alice")<Environment>("GET", `/v1/environments/${env.envId}`)).body;
+    expect(priced.cost).toMatchObject({ currency: "EUR", pricingSource: "ratecard" });
+    expect(priced.unpriced).toBeUndefined();
+  });
+
+  it("sends an alert again only when the budget rises above the amount it was sent at (7)", async () => {
+    const alerts: BudgetAlert[] = [];
+    const t = await setup({ notify: async (alert) => void alerts.push(alert) });
+    const env = await t.create();
+    await t.age(env.envId, 20);
+    for (let round = 0; round < 5; round++) {
+      await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 0.1, thresholds: [50, 100] });
+      await t.broker.broker.budgetTick();
+      await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1000 });
+    }
+    expect(alerts.map((alert) => [alert.event, alert.threshold])).toEqual([
+      ["budget.warning", 50],
+      ["budget.exceeded", 100],
+    ]);
+    for (let round = 0; round < 3; round++) {
+      await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 0.1, thresholds: [100] });
+      await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 0.1, thresholds: [50, 100] });
+      await t.broker.broker.budgetTick();
+    }
+    expect(alerts).toHaveLength(2);
+  });
+
+  it("marks the provider a create without one would use, for its estimate (8)", async () => {
+    const t = await setup({ config: { defaultProvider: "rack" }, providers: { rack: inProcessClient(memoryProvider({ readyAfterMs: 0 })) } });
+    const check = (await t.as("alice")<SpecCheckResponse>("POST", "/v1/specs:check", { template: "default" })).body;
+    expect(check.providers.filter((each) => each.default).map((each) => each.provider)).toEqual(["rack"]);
+    expect((await t.create()).provider).toBe("rack");
+  });
+
+  it("names who can raise a used-up budget: its owner through a limited token, its owner to someone it was shared with (9)", async () => {
+    const t = await setup();
+    const env = await t.create("alice", { name: "ci-x" });
+    await t.age(env.envId, 48);
+    await t.as("alice")("POST", `/v1/environments/${env.envId}:pause`, {});
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 0.01, hardCap: true });
+    const limited = (await t.as("alice")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "ci", scopes: ["envs:read", "envs:create", "envs:pause"], expiresIn: "1d", limits: { name: "ci-*" } })).body.token;
+    const viaToken = await t.as(limited)("POST", "/v1/environments", { template: "default", name: "ci-y" });
+    expect(viaToken.status).toBe(429);
+    expect(viaToken.body.error!.message).toBe("your monthly budget is used up: you can raise it (hangar budget set user <amount>) signed in, or with a token without limits; or pause environments and wait for next month");
+    await shareEnv(t.broker.broker.store, env.envId, ["bob"], "admin");
+    const bob = await t.as("bob")("POST", `/v1/environments/${env.envId}:resume`, {});
+    expect(bob.status).toBe(429);
+    expect(bob.body.error!.message).toBe("alice's monthly budget is used up: alice can raise it (or an operator admin)");
+  });
+
+  it("says nothing of a field when a pause level is not offered (nits)", async () => {
+    const t = await setup();
+    const env = await t.create();
+    const refused = await t.as("alice")("POST", `/v1/environments/${env.envId}:pause`, { level: "park" });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error!.path).toBeUndefined();
   });
 });

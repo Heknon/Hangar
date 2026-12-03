@@ -20,6 +20,7 @@ import {
   type PricingSource,
   type ResolvedSpec,
 } from "@hangar/protocol";
+import { createHash, randomUUID } from "node:crypto";
 import { globAny, parseOrThrow, specHash } from "@hangar/core";
 import { HOURS_PER_MONTH, rateCardEstimate } from "@hangar/pricing";
 import type { ProviderClient } from "@hangar/provider-kit";
@@ -30,7 +31,7 @@ import type { BilledSource } from "./billed.ts";
 import type { Db } from "./db.ts";
 import type { RetentionRule } from "./retention.ts";
 import { withinLimits } from "./scopes.ts";
-import { keptFor, type EnvRow, type StoredCost } from "./store.ts";
+import { keptFor, type EnvRow, type StoredCost, type Unpriced } from "./store.ts";
 
 /** A budget's threshold passed, for whatever delivers alerts (track 5's webhooks: `budget.warning`, `budget.exceeded`). */
 export interface BudgetAlert {
@@ -74,13 +75,20 @@ function money(currency: string, amount: number): string {
   }
 }
 
-/** Hours from the start of the day after `through` (a `YYYY-MM-DD`, or today when absent) to the end of `month`. */
-function hoursNotBilled(month: string, through: string | undefined, now = Date.now()): number {
+/** The first day of the month after `month` (`2026-11` gives `2026-12-01`). */
+function nextMonth(month: string): string {
   const [year, m] = month.split("-").map(Number);
-  const end = Date.UTC(year!, m!, 1);
-  const after = through ? Date.parse(`${through}T00:00:00Z`) + 86_400_000 : now;
-  return Math.max(0, (end - Math.max(after, now - (now % 86_400_000))) / 3_600_000);
+  return new Date(Date.UTC(year!, m!, 1)).toISOString().slice(0, 10);
 }
+
+/** Why an environment has no prices when its provider has no source for it and no rate card covers it. */
+export const NO_SOURCE = "its provider does not price environments";
+
+/** What billing sources charged, in one currency. */
+type Billed = { total: number; byEnv: Map<string, number>; through: string; sources: string[] };
+
+/** An estimate, or why there is none: `unpriced` when asking again would answer the same (until the pricing settings change). */
+export type Priced = { estimate: Estimate; unpriced?: undefined } | { estimate?: undefined; unpriced?: Unpriced | undefined };
 
 /** Every way an amount may be written out. */
 const amountForms = (amount: number) => [...new Set([String(amount), amount.toFixed(2), amount.toFixed(4), String(round(amount, 4)), String(round(amount, 2))])];
@@ -143,6 +151,10 @@ export class Costs {
   readonly #logger: Logger;
   readonly #audited: Audited;
   readonly #options: CostsOptions;
+  /** This process: providers' own prices can change only with a restart (their config), so an environment nothing priced is asked again after one. */
+  readonly #boot = randomUUID();
+  /** What was warned about under the policy in force: each source in another currency once, not per environment. */
+  #warned: { policy?: Policy; keys: Set<string> } = { keys: new Set() };
 
   constructor(options: CostsOptions) {
     this.#db = options.db;
@@ -163,15 +175,31 @@ export class Costs {
    * estimate and no rate card): environments there show no cost, rather than a made-up one.
    */
   async estimate(target: { key: string; name: string; client: ProviderClient }, capabilities: Capabilities, spec: ResolvedSpec, levels: PauseDescriptor[]): Promise<Estimate | undefined> {
+    return (await this.price(target, capabilities, spec, levels)).estimate;
+  }
+
+  /**
+   * The pricing settings an environment's "not priced" was decided under: policy's cost section, and this
+   * process (a provider's own prices change only with its config, so with a restart). Not asked again until
+   * they change.
+   */
+  get pricingKey(): string {
+    return createHash("sha256").update(`${JSON.stringify(this.#policy().cost)}\0${this.#boot}`).digest("hex").slice(0, 24);
+  }
+
+  /** As `estimate`, with why there is none: a source in another currency (`priced in USD; policy is EUR`), or none at all. */
+  async price(target: { key: string; name: string; client: ProviderClient }, capabilities: Capabilities, spec: ResolvedSpec, levels: PauseDescriptor[]): Promise<Priced> {
     const cost = this.#policy().cost;
     const own = levels.filter((level) => level.level !== "archive");
     const hash = specHash(spec);
+    let reason: string | undefined;
+    let failed = false;
     for (const source of cost.sources) {
       if (source === "ratecard") {
         const card = cost.ratecards.find((each) => globAny(each.providers, target.name));
         if (!card) continue;
         this.#options.onEstimate?.("ratecard");
-        return this.#withArchive(rateCardEstimate(card, spec, own, cost.currency, cost.defaultSize), levels);
+        return { estimate: this.#withArchive(rateCardEstimate(card, spec, own, cost.currency, cost.defaultSize), levels) };
       }
       if (!capabilities.estimate?.sources.includes(source)) continue;
       if (source === "live") {
@@ -179,14 +207,19 @@ export class Costs {
           "select estimate from price_cache where provider_key = $1 and spec_hash = $2 and source = 'live' and fetched_at > now() - interval '1 day'",
           [target.key, hash],
         );
-        if (rows[0] && rows[0].estimate.currency === cost.currency) return this.#withArchive(rows[0].estimate, levels);
+        if (rows[0] && rows[0].estimate.currency === cost.currency) return { estimate: this.#withArchive(rows[0].estimate, levels) };
       }
       try {
         const estimate = await target.client.call("estimate", { spec, sources: [source] });
         // Prices in another currency than policy's would be added to its budgets and reports as if they were
-        // the same money: the next source, or no price, rather than a wrong one (there is no conversion).
+        // the same money: the next source, or no price, rather than a wrong one (there is no conversion). Said
+        // once under this policy, not for every environment the source would price.
         if (estimate.currency !== cost.currency) {
-          this.#logger.info("A pricing source priced an environment in another currency than policy's; trying the next one", { source });
+          reason ??= `priced in ${estimate.currency}; policy is ${cost.currency}`;
+          this.#warnOnce(`${target.key}\0${source}\0${estimate.currency}`, "A pricing source prices in another currency than policy's, so environments it would price are not priced; add a rate card in policy's currency for them", {
+            provider: target.key.startsWith("user:") ? "user" : target.name,
+            source,
+          });
           continue;
         }
         if (estimate.pricingSource === "live") {
@@ -197,14 +230,23 @@ export class Costs {
           );
         }
         this.#options.onEstimate?.(estimate.pricingSource);
-        return this.#withArchive(estimate, levels);
+        return { estimate: this.#withArchive(estimate, levels) };
       } catch (error) {
-        // No network (an air gap, or none for now): the next source, which says it is a sample.
+        // No network (an air gap, or none for now): the next source, which says it is a sample. Asked again later.
+        failed = true;
         this.#logger.info("A pricing source could not price an environment; trying the next one", { provider: target.key.startsWith("user:") ? "user" : target.name, source, error });
       }
     }
     this.#options.onEstimate?.("none");
-    return undefined;
+    return failed ? {} : { unpriced: { reason: reason ?? NO_SOURCE, key: this.pricingKey } };
+  }
+
+  #warnOnce(key: string, message: string, fields: Record<string, unknown>): void {
+    const policy = this.#policy();
+    if (this.#warned.policy !== policy) this.#warned = { policy, keys: new Set() };
+    if (this.#warned.keys.has(key)) return;
+    this.#warned.keys.add(key);
+    this.#logger.warn(message, fields);
   }
 
   /** The `archive` level, when archiving is on: no compute, the disk's size in snapshot storage. */
@@ -269,12 +311,14 @@ export class Costs {
     return found;
   }
 
-  /** The environments, each with its cost (when it has prices). */
-  async decorate<E extends Environment>(rows: readonly Pick<EnvRow, "envId" | "cost">[], environments: E[]): Promise<E[]> {
+  /** The environments, each with its cost (when it has prices), or why nothing prices it. */
+  async decorate<E extends Environment>(rows: readonly Pick<EnvRow, "envId" | "cost" | "unpriced">[], environments: E[]): Promise<E[]> {
     const costs = await this.summaries(rows);
+    const unpriced = new Map(rows.filter((row) => !row.cost && row.unpriced).map((row) => [row.envId, row.unpriced!.reason]));
     return environments.map((environment) => {
       const cost = costs.get(environment.envId);
-      return cost ? { ...environment, cost } : environment;
+      const reason = unpriced.get(environment.envId);
+      return cost ? { ...environment, cost } : reason && environment.state !== "deleted" ? { ...environment, unpriced: reason } : environment;
     });
   }
 
@@ -298,32 +342,45 @@ export class Costs {
       amount: round(Number(each.amount)),
     }));
     const open = rows.find((each) => !each.ended_at);
-    const billed = await this.#billedFor([row.envId], "1970-01-01");
+    // What its cloud billed, in the cloud's currency (one cloud bills an environment, in one currency).
+    const byCurrency = await this.#billedFor([row.envId], "1970-01-01");
+    const currency = row.cost?.currency ?? rows[0]?.currency ?? this.#policy().cost.currency;
+    const billedCurrency = byCurrency.has(currency) ? currency : [...byCurrency.keys()][0];
+    const billed = billedCurrency ? byCurrency.get(billedCurrency)! : undefined;
     return {
       envId: row.envId,
-      currency: row.cost?.currency ?? rows[0]?.currency ?? this.#policy().cost.currency,
+      currency,
       hourly: round(open ? Number(open.compute_rate) + Number(open.storage_rate) * Number(open.disk_gb) : 0),
       soFar: round(intervals.reduce((sum, each) => sum + each.amount, 0)),
       month: round(rows.reduce((sum, each) => sum + Number(each.month), 0)),
       asOf: rows[0] ? iso(rows[0].as_of) : new Date().toISOString(),
       ...(estimate ? { estimate } : {}),
       intervals,
-      ...(billed.total ? { billed: { amount: round(billed.total, 4), through: billed.through!, source: billed.sources.join(", ") } } : {}),
+      ...(billed?.total ? { billed: { amount: round(billed.total, 4), through: billed.through, source: billed.sources.join(", "), currency: billedCurrency! } } : {}),
+      ...(!row.cost && row.unpriced && row.state !== "deleted" ? { unpriced: row.unpriced.reason } : {}),
     };
   }
 
-  /** What the clouds billed for these environments since `from` (a day), and through which day. */
-  async #billedFor(envIds: string[], from: string): Promise<{ total: number; byEnv: Map<string, number>; through?: string | undefined; sources: string[] }> {
-    if (!this.billedSources.length || !envIds.length) return { total: 0, byEnv: new Map(), sources: [] };
-    const { rows } = await this.#db.query<{ env_id: string; amount: number; through: unknown; provider: string }>(
-      "select env_id, provider, sum(amount) as amount, max(day) as through from billed_costs where env_id = any($1::text[]) and day >= $2::date group by env_id, provider",
-      [envIds, from],
+  /** What the clouds billed for these environments from `from` up to (not including) `to`, per currency, and through which day. */
+  async #billedFor(envIds: string[], from: string, to = "9999-12-31"): Promise<Map<string, Billed>> {
+    const found = new Map<string, Billed>();
+    if (!this.billedSources.length || !envIds.length) return found;
+    const { rows } = await this.#db.query<{ env_id: string; amount: number; through: unknown; provider: string; currency: string }>(
+      "select env_id, provider, currency, sum(amount) as amount, max(day) as through from billed_costs where env_id = any($1::text[]) and day >= $2::date and day < $3::date group by env_id, provider, currency",
+      [envIds, from, to],
     );
-    const byEnv = new Map<string, number>();
-    for (const each of rows) byEnv.set(each.env_id, (byEnv.get(each.env_id) ?? 0) + Number(each.amount));
-    const through = rows.map((each) => iso(each.through).slice(0, 10)).sort().at(-1);
     const kinds = new Map(this.billedSources.map((source) => [source.provider, source.kind]));
-    return { total: [...byEnv.values()].reduce((a, b) => a + b, 0), byEnv, through, sources: [...new Set(rows.map((each) => kinds.get(each.provider) ?? each.provider))] };
+    for (const each of rows) {
+      const billed = found.get(each.currency) ?? { total: 0, byEnv: new Map<string, number>(), through: "", sources: [] };
+      billed.total += Number(each.amount);
+      billed.byEnv.set(each.env_id, (billed.byEnv.get(each.env_id) ?? 0) + Number(each.amount));
+      const through = iso(each.through).slice(0, 10);
+      if (through > billed.through) billed.through = through;
+      const kind = kinds.get(each.provider) ?? each.provider;
+      if (!billed.sources.includes(kind)) billed.sources.push(kind);
+      found.set(each.currency, billed);
+    }
+    return found;
   }
 
   /**
@@ -357,14 +414,21 @@ export class Costs {
     const within = rows.filter((row) => withinLimits(user.limits, { template: row.template ?? undefined, provider: row.provider, name: row.name ?? row.env_id }));
     // Amounts in another currency are never added to the report's: totalled per currency, apart.
     const visible = within.filter((row) => row.currency === currency);
-    const others = new Map<string, { currency: string; accrued: number; forecast: number }>();
+    const others = new Map<string, { currency: string; accrued: number; forecast: number; billed?: number }>();
     for (const row of within.filter((each) => each.currency !== currency)) {
       const sum = others.get(row.currency) ?? { currency: row.currency, accrued: 0, forecast: 0 };
       sum.accrued = round(sum.accrued + Number(row.accrued));
       sum.forecast = round(sum.forecast + Number(row.accrued) + Number(row.hourly) * leftHours);
       others.set(row.currency, sum);
     }
-    const billed = await this.#billedFor(visible.map((row) => row.env_id), `${month}-01`);
+    // What was billed in the month, its own days only; in the report's currency, and in others apart.
+    const billedAll = await this.#billedFor(within.map((row) => row.env_id), `${month}-01`, nextMonth(month));
+    const billed = billedAll.get(currency) ?? { total: 0, byEnv: new Map<string, number>(), through: "", sources: [] };
+    for (const [other, amount] of billedAll) {
+      if (other === currency) continue;
+      const sum = others.get(other) ?? { currency: other, accrued: 0, forecast: 0 };
+      others.set(other, { ...sum, billed: round(amount.total, 4) });
+    }
     const current = month === new Date().toISOString().slice(0, 7);
     const lines: CostEnvironmentLine[] = visible
       .map((row) => {
@@ -406,9 +470,11 @@ export class Costs {
     const budgetKind: BudgetKind = slug !== undefined ? "org" : "user";
     // A budget is this month's: a past month's report shows none rather than this month's standing.
     const budget = current && !user.limits ? await this.#budgetRow(budgetKind, slug ?? owner) : undefined;
-    // What was billed for these environments, then their rate for the days the cloud has not billed yet: theirs
-    // alone. (Cost Explorer's own forecast is the whole account's, and its filter takes no tags.)
-    const billedForecast = billed.total && current ? billed.total + lines.reduce((sum, line) => sum + line.hourly, 0) * hoursNotBilled(month, billed.through) : undefined;
+    // What was billed for these environments, then the ledger's amounts from the day after the last billed one to
+    // now, then their rate to the month's end: theirs alone, and only of what a cloud bills (a rate card's
+    // environments are never on a cloud's bill). Cost Explorer's own forecast is the whole account's: its filter
+    // takes no tags.
+    const billedForecast = billed.total && current ? billed.total + (await this.#notBilledYet(lines, billed.through, nextMonth(month), currency)) : undefined;
     personalAmounts(accrued, forecast, ...(billedForecast !== undefined ? [billedForecast] : []));
     return {
       owner,
@@ -425,6 +491,22 @@ export class Costs {
       ...(budget ? { budget: await this.#status(budget) } : {}),
       ...(others.size ? { otherCurrencies: [...others.values()] } : {}),
     };
+  }
+
+  /** The ledger's amounts after the day `through` until now, and the current rate from then to `end`, of the lines a billing source covers. */
+  async #notBilledYet(lines: CostEnvironmentLine[], through: string, end: string, currency: string): Promise<number> {
+    const billable = new Set(this.billedSources.map((source) => source.provider));
+    const covered = lines.filter((line) => billable.has(line.provider));
+    if (!covered.length) return 0;
+    const after = new Date(Date.parse(`${through}T00:00:00Z`) + 86_400_000).toISOString();
+    const { rows } = await this.#db.query<{ since: number; rest_hours: number }>(
+      `select coalesce(sum(${HOURS("$2::timestamptz", "now()")} * ${RATE}), 0) as since,
+         greatest(0, extract(epoch from (($3::date::timestamp at time zone 'UTC') - greatest(now(), $2::timestamptz)))::double precision) / 3600 as rest_hours
+       from cost_ledger where env_id = any($1::text[]) and currency = $4`,
+      [covered.map((line) => line.envId), after, end, currency],
+    );
+    const hourly = covered.reduce((sum, line) => sum + line.hourly, 0);
+    return Number(rows[0]?.since ?? 0) + hourly * Number(rows[0]?.rest_hours ?? 0);
   }
 
   async #budgetRow(kind: BudgetKind, subject: string): Promise<Budget | undefined> {
@@ -500,10 +582,9 @@ export class Costs {
            hard_cap = case when $9 then excluded.hard_cap else budgets.hard_cap end, updated_by = excluded.updated_by, updated_at = now()`,
         [budgetKind, subject, request.amount, this.#policy().cost.currency, thresholds, request.hardCap ?? false, user.id, given("thresholds"), given("hardCap")],
       );
-      const status = await this.#status((await this.#budgetRow(budgetKind, subject))!);
-      // A threshold this month's spend no longer reaches (the budget was raised) warns again when it is passed.
-      await this.#db.query("delete from budget_alerts where kind = $1 and subject = $2 and month = $3 and threshold <> all($4::integer[])", [budgetKind, subject, status.month, status.reached]);
-      return status;
+      // A threshold already warned at warns again only once the budget is raised above the amount it warned at
+      // (the budgets job), so lowering it and raising it again, or toggling thresholds, sends nothing twice.
+      return this.#status((await this.#budgetRow(budgetKind, subject))!);
     }, () => (budgetKind === "org" ? `org:${subject}` : budgetKind === "user" ? subject : undefined));
   }
 
@@ -529,18 +610,49 @@ export class Costs {
     );
     for (const row of rows) {
       const status = await this.#status(budgetFrom(row));
-      if (!status.capped) continue;
-      const which = status.kind === "user" ? (status.subject === user.id ? "your" : `${status.subject}'s`) : status.kind === "org" ? `org ${status.subject}'s` : `template ${status.subject}'s`;
+      // Spend this month in another currency (priced before policy changed currency) cannot be counted against
+      // it, so whether it is reached cannot be said: a hard cap refuses rather than let it through, and says why.
+      const foreign = status.capped ? undefined : await this.#foreignCurrency(status);
+      if (!status.capped && !foreign) continue;
+      const own = status.kind === "user" && status.subject === user.id;
+      const which = status.kind === "user" ? (own ? "your" : `${status.subject}'s`) : status.kind === "org" ? `org ${status.subject}'s` : `template ${status.subject}'s`;
+      const scopeArg = status.kind === "user" ? (own ? "user" : `user:${status.subject}`) : `${status.kind}:${status.subject}`;
       // Its amounts only to whoever may read the budget (as GET /v1/budgets lists it); anyone else learns that
-      // it is reached, and who can raise it.
+      // it is reached, and who can raise it: its owner (signed in, if this is their token with limits), an org
+      // admin, or an operator admin.
       if (!(await this.#mayRead(user, status.kind, status.subject))) {
-        const who = status.kind === "org" ? "an org admin can raise it, or pause environments to stop spending" : "an operator admin can raise it";
-        throw new HangarError("quota_exceeded", `${which} monthly budget is used up: ${who}`);
+        const who =
+          status.kind === "org"
+            ? "an org admin can raise it, or pause environments to stop spending"
+            : status.kind === "template"
+              ? "an operator admin can raise it"
+              : own
+                ? "you can raise it (hangar budget set user <amount>) signed in, or with a token without limits; or pause environments and wait for next month"
+                : `${status.subject} can raise it (or an operator admin)`;
+        throw new HangarError("quota_exceeded", foreign ? `${which} monthly budget cannot be checked this month (part of its spend is in another currency): ${who.replace("raise it", "drop its hard cap")}` : `${which} monthly budget is used up: ${who}`);
       }
-      const raise = `raise it (hangar budget set ${status.kind === "user" ? (status.subject === user.id ? "user" : `user:${status.subject}`) : `${status.kind}:${status.subject}`} <amount>)`;
+      if (foreign) {
+        throw new HangarError(
+          "quota_exceeded",
+          `${which} monthly budget is in ${status.currency}, but this month's spend in its scope includes ${foreign}, which cannot be counted against it: new environments and resumes are refused until next month, or drop the hard cap (hangar budget set ${scopeArg} <amount> --no-hard-cap)`,
+        );
+      }
+      const raise = `raise it (hangar budget set ${scopeArg} <amount>)`;
       const next = status.kind === "user" ? `${raise}, or pause environments and wait for next month` : status.kind === "org" ? `${raise}, or pause environments to stop spending` : raise;
       throw new HangarError("quota_exceeded", `${which} monthly budget of ${money(status.currency, status.amount)} is used up (${money(status.currency, status.spent)} spent in ${status.month}): ${next}`);
     }
+  }
+
+  /** A currency other than the budget's that this month's spend in its scope was priced in, if any. */
+  async #foreignCurrency(budget: Budget): Promise<string | undefined> {
+    const params: unknown[] = [];
+    const p = (value: unknown) => (params.push(value), `$${params.length}`);
+    const scope = budgetScope(budget.kind, budget.subject, p);
+    const { rows } = await this.#db.query<{ currency: string }>(
+      `select currency from cost_ledger where ${scope} and currency <> ${p(budget.currency)} and coalesce(ended_at, now()) > ${MONTH_START} order by currency limit 1`,
+      params,
+    );
+    return rows[0]?.currency;
   }
 
   /**
@@ -558,9 +670,12 @@ export class Costs {
         // Whose budget it is, and who last set it (an org's or a template's is set by someone else).
         addPersonal([status.subject, status.updatedBy], { idShaped: true });
         for (const threshold of status.reached) {
+          // Once per threshold a month; again only when the budget was raised above the amount it warned at.
           const { rows: fresh } = await this.#db.query(
-            "insert into budget_alerts (kind, subject, month, threshold) values ($1, $2, $3, $4) on conflict do nothing returning threshold",
-            [status.kind, status.subject, status.month, threshold],
+            `insert into budget_alerts (kind, subject, month, threshold, amount) values ($1, $2, $3, $4, $5)
+             on conflict (kind, subject, month, threshold) do update set amount = excluded.amount, at = now() where budget_alerts.amount < excluded.amount
+             returning threshold`,
+            [status.kind, status.subject, status.month, threshold, status.amount],
           );
           if (!fresh.length) continue;
           alerts++;
@@ -587,11 +702,17 @@ export class Costs {
     return { alerts, toPause: [...new Set(toPause)] };
   }
 
-  /** Environments to price again: those not priced yet, and those on live prices (refreshed daily). */
+  /**
+   * Environments to price again: those not priced yet (unless nothing priced them under the same pricing
+   * settings), those on live prices (refreshed daily), and those priced in another currency than policy's
+   * (policy changed currency: their prices are no longer policy's).
+   */
   async toReprice(limit: number, after: string | undefined): Promise<string[]> {
     const { rows } = await this.#db.query<{ env_id: string }>(
-      "select env_id from environments where state <> 'deleted' and (cost is null or cost->>'source' = 'live') and env_id > $1 order by env_id limit $2",
-      [after ?? "", limit],
+      `select env_id from environments where state <> 'deleted'
+         and ((cost is null and (unpriced is null or unpriced->>'key' <> $3)) or cost->>'source' = 'live' or cost->>'currency' <> $4)
+         and env_id > $1 order by env_id limit $2`,
+      [after ?? "", limit, this.pricingKey, this.#policy().cost.currency],
     );
     return rows.map((row) => row.env_id);
   }

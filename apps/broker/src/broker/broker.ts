@@ -125,7 +125,7 @@ import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 import { Jobs } from "./jobs.ts";
-import { Costs, personalAmounts, type BudgetNotifier } from "./costs.ts";
+import { Costs, personalAmounts, type BudgetNotifier, type Priced } from "./costs.ts";
 import { costExplorer, type BilledSource } from "./billed.ts";
 import { allowList } from "./outbound.ts";
 
@@ -860,6 +860,7 @@ export class Broker {
       error = { code: cause.code, message: cause.message, ...(cause.path ? { path: cause.path } : {}) };
     }
     const targets = request.provider === undefined ? await this.#usableProviders(user) : [await this.providers.resolve(user, request.provider)];
+    const fallback = this.providers.defaultName;
     const providers = spec
       ? await Promise.all(
           targets.map(async (target): Promise<SpecCheckProvider> => {
@@ -874,8 +875,16 @@ export class Broker {
             }
             const unsupported = unmetFields(spec!, capabilities, target.name, this.#unmetOptions);
             // Its price, from the first pricing source that answers: New Environment shows it per provider.
-            const estimate = unsupported.length ? undefined : await this.#estimate(target, spec!).catch(() => undefined);
-            return { ...base, ok: unsupported.length === 0, unsupported, ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }), ...(estimate ? { estimate } : {}) };
+            const priced = unsupported.length ? {} : await this.#estimate(target, spec!).catch(() => ({}) as Priced);
+            return {
+              ...base,
+              ok: unsupported.length === 0,
+              unsupported,
+              ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }),
+              ...(priced.estimate ? { estimate: priced.estimate } : priced.unpriced ? { unpriced: priced.unpriced.reason } : {}),
+              // What a create naming no provider would use: its estimate is the one to show.
+              ...(target.scope === "shared" && target.name === fallback ? { default: true } : {}),
+            };
           }),
         )
       : [];
@@ -960,7 +969,8 @@ export class Broker {
     if (used.running >= limits.running) throw new HangarError("quota_exceeded", `${who} already has ${used.running} of ${limits.running} running environments`);
     // A budget's hard cap refuses what would spend more in its scope (next.md section 10).
     await this.costs.refuseOverCap(user, { owner, template: input.template });
-    const estimate = await this.#estimate(provider, spec).catch((error: unknown) => (this.logger.warn("Pricing a new environment failed; the cost-refresh job tries again", { error }), undefined));
+    const priced = await this.#estimate(provider, spec).catch((error: unknown) => (this.logger.warn("Pricing a new environment failed; the cost-refresh job tries again", { error }), {}) as Priced);
+    const estimate = priced.estimate;
 
     const hash = specHash(spec);
     const { secrets, git } = await this.#secrets(user.id, spec);
@@ -1010,7 +1020,7 @@ export class Broker {
       lastActiveAt: at,
       idleTimeout: lifecycle?.idleTimeout,
       ttl: lifecycle?.ttl,
-      ...(estimate ? { cost: this.costs.stored(estimate) } : {}),
+      ...(estimate ? { cost: this.costs.stored(estimate) } : priced.unpriced ? { unpriced: priced.unpriced } : {}),
     });
     await insert(input.name);
     let row = await this.store.findByRequest(owner, requestId);
@@ -1433,20 +1443,25 @@ export class Broker {
   }
 
   /** An estimate of `spec` on `provider` (policy's sources in order), with every level it can pause at. */
-  async #estimate(provider: { name: string; scope: string; owner: string; client: ProviderClient }, spec: ResolvedSpec) {
+  async #estimate(provider: { name: string; scope: string; owner: string; client: ProviderClient }, spec: ResolvedSpec): Promise<Priced> {
     const capabilities = await this.providers.capabilities(provider.client);
     const levels = [...capabilities.pause, ...(this.snapshots.enabled ? [ARCHIVE] : [])];
-    return this.costs.estimate({ key: `${provider.scope}:${provider.owner}:${provider.name}`, name: provider.name, client: provider.client }, capabilities, forProvider(spec), levels);
+    return this.costs.price({ key: `${provider.scope}:${provider.owner}:${provider.name}`, name: provider.name, client: provider.client }, capabilities, forProvider(spec), levels);
   }
 
-  /** Prices an environment again (the cost-refresh job): new prices start a new ledger interval. */
+  /**
+   * Prices an environment again (the cost-refresh job): new prices start a new ledger interval. When nothing
+   * prices it now (policy changed currency, or its sources), its old prices stop: the ledger's open interval
+   * ends, and it says why, not asked again until the pricing settings change.
+   */
   async #price(envId: string): Promise<boolean> {
     const row = await this.store.getEnv(envId);
     if (!row || row.state === "deleted") return false;
     const client = await this.providers.forEnv(row);
-    const estimate = await this.#estimate({ name: row.provider, scope: row.providerScope, owner: row.providerOwner, client }, row.spec);
-    if (!estimate) return false;
-    await this.store.setCost(envId, this.costs.stored(estimate));
+    const priced = await this.#estimate({ name: row.provider, scope: row.providerScope, owner: row.providerOwner, client }, row.spec);
+    if (priced.unpriced) await this.store.setUnpriced(envId, priced.unpriced);
+    if (!priced.estimate) return false;
+    await this.store.setCost(envId, this.costs.stored(priced.estimate));
     return true;
   }
 
@@ -1466,6 +1481,7 @@ export class Broker {
         : await this.providers
             .forEnv(row)
             .then((client) => this.#estimate({ name: row.provider, scope: row.providerScope, owner: row.providerOwner, client }, row.spec))
+            .then((priced) => priced.estimate)
             .catch(() => undefined);
     const detail = await this.costs.detail(row, estimate);
     personalAmounts(detail.soFar, detail.month, detail.hourly);
@@ -1502,7 +1518,7 @@ export class Broker {
     const chosen = choosePauseLevel(levels, { requested, policyDefault: this.policy.lifecycle.defaultPauseLevel });
     if (!chosen) {
       const offered = levels.map((level) => level.level).join(", ") || "none";
-      throw new HangarError("unsupported_field", requested ? `environment ${envId} cannot pause at level ${requested}; its levels: ${offered}` : `environment ${envId} has no pause level`, { path: "level" });
+      throw new HangarError("unsupported_field", requested ? `environment ${envId} cannot pause at level ${requested}; its levels: ${offered}` : `environment ${envId} has no pause level`);
     }
     await this.#pauseTo(row, chosen, step);
     const paused = (await this.store.getEnv(envId))!;
@@ -1535,7 +1551,7 @@ export class Broker {
         under = was;
       } else {
         const own = choosePauseLevel((await this.#pauseLevels(row)).filter((l) => l.level !== "archive"), { policyDefault: this.policy.lifecycle.defaultPauseLevel });
-        if (!own) throw new HangarError("unsupported_field", `environment ${row.envId} has no pause level to archive from`, { path: "level" });
+        if (!own) throw new HangarError("unsupported_field", `environment ${row.envId} has no pause level to archive from`);
         await this.store.setState(row.envId, (await provider.call("pause", { envId: row.envId, level: own.level })).state);
         const { default: ____, ...ran } = own;
         under = { ...ran, since };

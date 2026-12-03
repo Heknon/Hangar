@@ -137,6 +137,8 @@ export const Environment = Status.extend({
   org: z.string().optional(),
   /** What it costs now and has cost so far (an estimate), when its provider or a rate card prices it. */
   cost: EnvironmentCost.optional(),
+  /** Why nothing prices it, when nothing does: `its provider does not price environments`, `priced in USD; policy is EUR`. */
+  unpriced: z.string().optional(),
 });
 export type Environment = z.infer<typeof Environment>;
 
@@ -158,6 +160,10 @@ export const SpecCheckProvider = z.object({
   error: z.string().optional(),
   /** What it would cost there, when the provider or a rate card prices it. */
   estimate: Estimate.optional(),
+  /** Why it would not be priced there, when it runs it but nothing prices it. */
+  unpriced: z.string().optional(),
+  /** The provider a create that names none would use. */
+  default: z.boolean().optional(),
 });
 export type SpecCheckProvider = z.infer<typeof SpecCheckProvider>;
 
