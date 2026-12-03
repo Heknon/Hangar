@@ -5,6 +5,8 @@ import { readAudit, testBroker, TOKENS } from "../testkit.ts";
 
 /** On an https publicUrl the console's cookie is host-only and Secure, by its `__Host-` prefix. */
 const SESSION = "__Host-hangar_session";
+/** And so is the sign-in flow's: a sibling host cannot set one of its own (cookie tossing) (round 2, O1). */
+const FLOW = "__Host-hangar_oidc";
 const CLIENT = { id: "hangar-console", secret: "console-secret-0123456789" };
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -33,19 +35,20 @@ const cookieOf = (response: Response, name: string) => {
 };
 
 /** The browser's part of the code flow: start at the broker, through the IdP, back to the callback with the flow cookie. */
-async function browserSignIn(t: Awaited<ReturnType<typeof setup>>, options: { returnTo?: string; dropFlowCookie?: boolean; replay?: boolean } = {}) {
+async function browserSignIn(t: Awaited<ReturnType<typeof setup>>, options: { returnTo?: string; dropFlowCookie?: boolean; replay?: boolean; cookie?: (flow: string) => string } = {}) {
   const start = await fetch(`${t.url}/v1/auth/oidc/idp/start?return=${encodeURIComponent(options.returnTo ?? "/environments")}`, { redirect: "manual" });
   expect(start.status).toBe(302);
-  const flow = cookieOf(start, "hangar_oidc")!;
+  const flow = cookieOf(start, FLOW)!;
   expect(flow.header).toContain("HttpOnly");
-  expect(flow.header).toContain("Path=/v1/auth/oidc/callback");
+  expect(flow.header).toContain("Secure");
+  expect(flow.header).toContain("Path=/;");
   const authorize = new URL(start.headers.get("location")!);
   expect(authorize.origin).toBe(t.idp.url);
   const atIdp = await fetch(authorize, { redirect: "manual" });
   const back = new URL(atIdp.headers.get("location")!);
   // The IdP sends the browser to publicUrl; the test's broker listens elsewhere.
   const callback = `${t.url}${back.pathname}${back.search}`;
-  const headers: Record<string, string> = options.dropFlowCookie ? {} : { cookie: `hangar_oidc=${flow.value}` };
+  const headers: Record<string, string> = options.dropFlowCookie ? {} : { cookie: options.cookie ? options.cookie(flow.value) : `${FLOW}=${flow.value}` };
   const done = await fetch(callback, { redirect: "manual", headers });
   if (options.replay) await fetch(callback, { redirect: "manual", headers }).then((r) => Object.assign(done, { replayed: r }));
   return { done, authorize, callback, headers, session: cookieOf(done, SESSION) };
@@ -137,6 +140,22 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     expect(kept.headers.get("location")).toBe("/open/env-1/p3000?path=%2Fa%3Fb%3D1");
   });
 
+  it("takes the flow cookie only by its __Host- name, and refuses a callback that carries two (round 2, O1)", async () => {
+    const t = await setup();
+    // Set by a sibling host (`hangar_oidc` is all one can set): not this browser's flow.
+    const tossed = await browserSignIn(t, { cookie: (flow) => `hangar_oidc=${flow}` });
+    expect(decodeURIComponent(tossed.done.headers.get("location")!)).toContain("it was started in another browser");
+    expect(tossed.session).toBeUndefined();
+    // Two flow cookies: one may be someone else's, so neither is taken.
+    const twice = await browserSignIn(t, { cookie: (flow) => `${FLOW}=${flow}; ${FLOW}=attackers-own-flow` });
+    expect(decodeURIComponent(twice.done.headers.get("location")!)).toContain("more than one");
+    expect(twice.session).toBeUndefined();
+    const reversed = await browserSignIn(t, { cookie: (flow) => `${FLOW}=attackers-own-flow; ${FLOW}=${flow}` });
+    expect(reversed.session).toBeUndefined();
+    // This browser's one flow cookie signs it in.
+    expect((await browserSignIn(t)).session).toBeDefined();
+  });
+
   const bad: [string, FakeIdp["tamper"], RegExp][] = [
     ["another issuer", { claims: { iss: "https://evil.example" } }, /unexpected "iss"/],
     ["another audience", { claims: { aud: "someone-else" } }, /unexpected "aud"/],
@@ -163,7 +182,7 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
       }
       const atIdp = await fetch(start.headers.get("location")!, { redirect: "manual" });
       const back = new URL(atIdp.headers.get("location")!);
-      const done = await fetch(`${t.url}${back.pathname}${back.search}`, { redirect: "manual", headers: { cookie: `hangar_oidc=${cookieOf(start, "hangar_oidc")!.value}` } });
+      const done = await fetch(`${t.url}${back.pathname}${back.search}`, { redirect: "manual", headers: { cookie: `${FLOW}=${cookieOf(start, FLOW)!.value}` } });
       expect(decodeURIComponent(done.headers.get("location") ?? "")).toMatch(message);
       expect(cookieOf(done, SESSION)).toBeUndefined();
     });

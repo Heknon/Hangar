@@ -7,7 +7,7 @@ import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSe
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_COOKIE } from "./forges.ts";
-import { CONSOLE_SESSION_PREFIX, OIDC_CALLBACK_PATH, OIDC_COOKIE, sessionCookieName, type StartedSession } from "./accounts.ts";
+import { CONSOLE_SESSION_PREFIX, OIDC_CALLBACK_PATH, oidcCookieName, sessionCookieName, type StartedSession } from "./accounts.ts";
 import type { StaticHandler } from "./static.ts";
 import { statusClass } from "./metrics.ts";
 import { runUpgrade, streamRun } from "./run.ts";
@@ -144,11 +144,24 @@ const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
 
 function cookie(req: IncomingMessage, name: string): string | undefined {
+  return cookies(req, name)[0];
+}
+
+/** Every cookie named `name` the request carries, in order: a browser sends one per path and domain it was set for. */
+function cookies(req: IncomingMessage, name: string): string[] {
+  const found: string[] = [];
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const [key, ...value] = part.trim().split("=");
-    if (key === name) return decodeSegment(value.join("="), `the ${name} cookie`);
+    if (key === name) found.push(decodeSegment(value.join("="), `the ${name} cookie`));
   }
-  return undefined;
+  return found;
+}
+
+/** The sign-in flow's cookie, set and cleared alike (accounts.ts, OIDC_COOKIES): Path=/ and Secure on https. */
+function flowCookie(broker: Broker, value: string | undefined): string {
+  const https = broker.config.publicUrl.startsWith("https:");
+  const attributes = `${https ? "Path=/" : `Path=${OIDC_CALLBACK_PATH}`}; ${value === undefined ? "Max-Age=0" : "Max-Age=600"}; HttpOnly; SameSite=Lax${https ? "; Secure" : ""}`;
+  return `${oidcCookieName(broker.config.publicUrl)}=${value ?? ""}; ${attributes}`;
 }
 
 const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path.startsWith("/internal/") || path === "/healthz" || path === "/readyz";
@@ -574,15 +587,18 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && oidcStart) {
       const remember = ["1", "true"].includes(url.searchParams.get("remember") ?? "");
       const { location, browserNonce } = await broker.accounts.oidcStart(decodeSegment(oidcStart[1]!), url.searchParams.get("return"), remember);
-      const secure = broker.config.publicUrl.startsWith("https:") ? "; Secure" : "";
-      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": `${OIDC_COOKIE}=${browserNonce}; Path=${OIDC_CALLBACK_PATH}; Max-Age=600; HttpOnly; SameSite=Lax${secure}` });
+      res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": flowCookie(broker, browserNonce) });
       return void res.end();
     }
     if (method === "GET" && path === OIDC_CALLBACK_PATH) {
       // A top-level redirect from the identity provider: the state and this browser's flow cookie identify it.
-      const clearFlow = `${OIDC_COOKIE}=; Path=${OIDC_CALLBACK_PATH}; Max-Age=0; HttpOnly; SameSite=Lax`;
+      const clearFlow = flowCookie(broker, undefined);
       try {
-        const signedIn = await broker.accounts.oidcCallback(url.searchParams, cookie(req, OIDC_COOKIE));
+        // Two flow cookies: one was set by someone else (another path, or a sibling host on plain http), and which
+        // is this browser's own cannot be told, so neither is taken.
+        const flows = cookies(req, oidcCookieName(broker.config.publicUrl));
+        if (flows.length > 1) throw new HangarError("unauthorized", "the sign-in did not complete: this browser sent more than one sign-in cookie, so which flow is its own cannot be told; sign in again");
+        const signedIn = await broker.accounts.oidcCallback(url.searchParams, flows[0]);
         addSecrets([signedIn.token]);
         res.writeHead(302, { location: signedIn.returnTo, "cache-control": "no-store", "set-cookie": [clearFlow, sessionCookie(broker, signedIn)] });
       } catch (cause) {

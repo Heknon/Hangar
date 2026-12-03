@@ -176,7 +176,13 @@ export interface FinishedSignIn extends StartedSession {
  */
 export const SESSION_COOKIES = ["__Host-hangar_session", "hangar_session"] as const;
 export const sessionCookieName = (publicUrl: string) => (publicUrl.startsWith("https:") ? SESSION_COOKIES[0] : SESSION_COOKIES[1]);
-export const OIDC_COOKIE = "hangar_oidc";
+/**
+ * The OIDC sign-in flow's cookie, which ties the callback to the browser that started it. On https it is
+ * `__Host-hangar_oidc` (Secure, Path=/, host-only), which a sibling host cannot set: otherwise one could toss its
+ * own flow's cookie into a visitor's browser and sign them in as itself (login CSRF).
+ */
+export const OIDC_COOKIES = ["__Host-hangar_oidc", "hangar_oidc"] as const;
+export const oidcCookieName = (publicUrl: string) => (publicUrl.startsWith("https:") ? OIDC_COOKIES[0] : OIDC_COOKIES[1]);
 export const OIDC_CALLBACK_PATH = "/v1/auth/oidc/callback";
 const FLOW_TTL_MS = 10 * 60_000;
 

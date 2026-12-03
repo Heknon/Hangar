@@ -69,7 +69,7 @@ describe.skipIf(!dockerOk)("OIDC against a real Dex", () => {
     try {
       const start = await fetch(`${t.url}/v1/auth/oidc/dex/start?return=/environments`, { redirect: "manual" });
       expect(start.status).toBe(302);
-      const flowCookie = start.headers.getSetCookie().find((c) => c.startsWith("hangar_oidc="))!.split(";")[0]!;
+      const flowCookie = start.headers.getSetCookie().find((c) => c.startsWith("__Host-hangar_oidc="))!.split(";")[0]!;
       // The browser's way through Dex: its connector choice, its login form, then back to the broker.
       let location = start.headers.get("location")!;
       expect(new URL(location).searchParams.get("code_challenge_method")).toBe("S256");

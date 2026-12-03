@@ -358,14 +358,14 @@ async function phaseFour(): Promise<void> {
   // OIDC: the browser's code flow through the broker, returning to a path of the person's own.
   const oidc = async (name: string, replay = false) => {
     await call(`${name}-start`, "GET", `/v1/auth/oidc/idp/start?return=${encodeURIComponent(`/environments/${environmentName}`)}`, undefined, anon);
-    const flow = cookieOf(`${name}-start`, "hangar_oidc");
+    const flow = cookieOf(`${name}-start`, "__Host-hangar_oidc");
     remember(`${name}Flow`, flow);
     const atIdp = await fetch(location(`${name}-start`), { redirect: "manual" });
     const back = new URL(atIdp.headers.get("location")!);
     remember(`${name}State`, back.searchParams.get("state"));
     remember(`${name}Code`, back.searchParams.get("code"));
-    await call(`${name}-callback`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `hangar_oidc=${flow}` });
-    if (replay) await call(`${name}-replayed`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `hangar_oidc=${flow}` });
+    await call(`${name}-callback`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-hangar_oidc=${flow}` });
+    if (replay) await call(`${name}-replayed`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-hangar_oidc=${flow}` });
     return cookieOf(`${name}-callback`, "__Host-hangar_session");
   };
   const oidcSession = await oidc("oidc", true);
