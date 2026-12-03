@@ -118,6 +118,9 @@ describe("user-defined providers", () => {
       "rbac:events",
       "rbac:pods/log",
       "rbac:volumesnapshots",
+      "rbac:storageclasses",
+      "rbac:csidrivers",
+      "rbac:volumesnapshotclasses",
     ]);
     // The probe ran with the test: what works for disk snapshots and fork, and why not.
     expect(Object.keys(result.body.probe?.results ?? {}).sort()).toEqual(["fork.volume-clone", "fork.volume-snapshot", "snapshots.disk"]);

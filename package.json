@@ -18,7 +18,8 @@
     "test:e2e": "bun test --timeout 20000 ./test",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json",
     "check": "bun run typecheck && bun run test",
-    "build:binaries": "bun apps/cli/src/build.ts"
+    "build:binaries": "bun apps/cli/src/build.ts",
+    "generate": "bun providers/kubernetes/src/setup.ts"
   },
   "devDependencies": {
     "@types/bun": "1.4.4",
