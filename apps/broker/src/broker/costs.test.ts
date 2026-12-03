@@ -977,3 +977,47 @@ describe("follow-up", () => {
     expect(logger.lines.join("\n")).not.toContain("quiet-cluster");
   });
 });
+
+describe("follow-up 2", () => {
+  it("asks again after an upgrade in which a provider starts pricing, with nothing else changed (S1)", async () => {
+    const [database, dataDir] = [testDb(), tempDir()];
+    const before = await setup({ database: { ...database, close: async () => undefined }, dataDir, pricing: false });
+    const env = await before.create("alice");
+    expect(env.unpriced).toBe("its provider does not price environments");
+    await before.broker.close();
+    running = running.filter((each) => each !== before.broker);
+    // The same broker.yaml and policy; its provider (a plugin upgraded under it) prices now.
+    const counter = { calls: 0 };
+    const after = await setup({ database, dataDir, providers: { local: countingProvider(counter) } });
+    expect(await reprice(after)).toMatchObject({ ran: true, counts: { priced: 1 } });
+    expect(counter.calls).toBe(1);
+    expect((await after.as("alice")<Environment>("GET", `/v1/environments/${env.envId}`)).body.cost).toMatchObject({ pricingSource: "bundled" });
+  });
+
+  it("asks again about everything nothing priced when the operator raises policy's cost.repriceEpoch (S1)", async () => {
+    const counter = { calls: 0 };
+    const t = await setup({ policy: { cost: { currency: "EUR" } }, providers: { euro: countingProvider(counter) } });
+    await t.create("alice", { provider: "euro", name: "a" });
+    await t.create("alice", { provider: "euro", name: "b" });
+    counter.calls = 0;
+    expect(await reprice(t)).toMatchObject({ ran: true });
+    expect(counter.calls).toBe(0);
+    Object.assign(t.broker.broker, { policy: Policy.parse({ ...testPolicy({ running: 10, total: 20 }), cost: { currency: "EUR", repriceEpoch: 1 } }) });
+    expect(await reprice(t)).toMatchObject({ ran: true });
+    expect(counter.calls).toBe(2);
+    expect(await reprice(t)).toMatchObject({ ran: true });
+    expect(counter.calls).toBe(2);
+  });
+
+  it("keeps providers' credentials out of what decides pricing: names, not values (nit N-d)", async () => {
+    const { providerSettingsDigest } = (await import("./costs.ts")) as unknown as { providerSettingsDigest?: (providers: Record<string, unknown>) => string };
+    expect(typeof providerSettingsDigest).toBe("function");
+    const digest = providerSettingsDigest!;
+    const http = (token: string) => ({ remote: { http: "https://provider.internal", token } });
+    const cli = (env: Record<string, string>) => ({ local: { cli: ["hangar-provider-x"], env, inheritEnv: true } });
+    expect(digest(http("token-one"))).toBe(digest(http("token-two")));
+    expect(digest(cli({ API_KEY: "one" }))).toBe(digest(cli({ API_KEY: "two" })));
+    expect(digest(cli({ API_KEY: "one" }))).not.toBe(digest(cli({ OTHER_KEY: "one" })));
+    expect(digest(http("token-one"))).not.toBe(digest({ remote: { http: "https://other.internal", token: "token-one" } }));
+  });
+});

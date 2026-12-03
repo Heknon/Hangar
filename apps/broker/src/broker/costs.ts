@@ -22,7 +22,7 @@ import {
 } from "@hangar/protocol";
 import { createHash } from "node:crypto";
 import { globAny, parseOrThrow, specHash } from "@hangar/core";
-import { HOURS_PER_MONTH, rateCardEstimate } from "@hangar/pricing";
+import { BUNDLED_AS_OF, HOURS_PER_MONTH, rateCardEstimate } from "@hangar/pricing";
 import type { ProviderClient } from "@hangar/provider-kit";
 import { addPersonal, withContext, type Logger } from "@hangar/telemetry";
 import type { Audited } from "./audit.ts";
@@ -42,6 +42,20 @@ export interface BudgetAlert {
 
 export type BudgetNotifier = (alert: BudgetAlert) => Promise<void>;
 
+/**
+ * A digest of broker.yaml's providers as far as they decide prices: which providers, run how and where, and
+ * the names of their credentials, never the values (a token, an `env` value).
+ */
+export function providerSettingsDigest(providers: Record<string, unknown>): string {
+  const shape = Object.keys(providers)
+    .sort()
+    .map((name) => {
+      const each = providers[name] as { cli?: string[]; env?: Record<string, string>; inheritEnv?: boolean; http?: string; token?: string };
+      return each.http !== undefined ? [name, { http: each.http, token: each.token !== undefined }] : [name, { cli: each.cli, env: Object.keys(each.env ?? {}).sort(), inheritEnv: each.inheritEnv }];
+    });
+  return createHash("sha256").update(JSON.stringify(shape)).digest("hex");
+}
+
 export interface CostsOptions {
   db: Db;
   policy: () => Policy;
@@ -56,10 +70,7 @@ export interface CostsOptions {
   onAlert?: (kind: string, level: "warning" | "exceeded") => void;
   onEstimate?: (source: PricingSource | "none") => void;
   onSync?: (kind: string, result: string) => void;
-  /**
-   * What else decides what providers price, the same for every broker of a deployment: a digest of the
-   * providers' config and Hangar's version (a provider's own prices change only with them).
-   */
+  /** What else decides what providers price, the same for every broker of a deployment: `providerSettingsDigest` of broker.yaml's providers. */
   pricingSettings?: string;
 }
 
@@ -182,13 +193,19 @@ export class Costs {
   }
 
   /**
-   * The pricing settings an environment's "not priced" was decided under: policy's cost section, the
-   * providers' config and Hangar's version. Every broker of a deployment has the same, so none asks again
-   * what another decided; an environment is asked again once they change (or its own provider's config does,
-   * a user's provider: `Store.forgetUnpriced`).
+   * The pricing settings an environment's "not priced" was decided under, on a provider: policy's cost section
+   * (with its `repriceEpoch`), broker.yaml's providers, the bundled price sheet, and what the provider says of
+   * itself (its version, and which sources it prices from). Every broker of a deployment computes the same, so
+   * none asks again what another decided; an environment is asked again once any of them changes, or its own
+   * provider's config does (a user's provider: `Store.forgetUnpriced`). Hangar's version is not in it: it is
+   * not a build id (the same in every build), so an upgrade that changes prices otherwise needs the epoch.
    */
-  get pricingKey(): string {
-    return createHash("sha256").update(`${JSON.stringify(this.#policy().cost)}\0${this.#options.pricingSettings ?? ""}`).digest("hex").slice(0, 24);
+  pricingKey(capabilities: Pick<Capabilities, "provider" | "estimate">): string {
+    const provider = { provider: capabilities.provider, estimate: capabilities.estimate ?? null };
+    return createHash("sha256")
+      .update(`${JSON.stringify(this.#policy().cost)}\0${this.#options.pricingSettings ?? ""}\0${BUNDLED_AS_OF}\0${JSON.stringify(provider)}`)
+      .digest("hex")
+      .slice(0, 24);
   }
 
   /** As `estimate`, with why there is none: a source in another currency (`priced in USD; policy is EUR`), or none at all. */
@@ -244,7 +261,7 @@ export class Costs {
       }
     }
     this.#options.onEstimate?.("none");
-    return failed ? {} : { unpriced: { reason: reason ?? NO_SOURCE, key: this.pricingKey } };
+    return failed ? {} : { unpriced: { reason: reason ?? NO_SOURCE, key: this.pricingKey(capabilities) } };
   }
 
   /** Whether `key` is new under the policy in force: a warning is said once per policy, not per environment. */
@@ -745,18 +762,30 @@ export class Costs {
   }
 
   /**
-   * Environments to price again: those not priced yet (unless nothing priced them under the same pricing
-   * settings), those on live prices (refreshed daily), and those priced in another currency than policy's
-   * (policy changed currency: their prices are no longer policy's).
+   * Environments to price again, a page of `limit` after `after`: those not priced yet (unless nothing priced
+   * them under the pricing settings their provider has now: `keyOf`, undefined when it cannot say, as when the
+   * provider is down), those on live prices (refreshed daily), and those priced in another currency than
+   * policy's (policy changed currency: their prices are no longer policy's). `next` is where the next page starts.
    */
-  async toReprice(limit: number, after: string | undefined): Promise<string[]> {
-    const { rows } = await this.#db.query<{ env_id: string }>(
-      `select env_id from environments where state <> 'deleted'
-         and ((cost is null and (unpriced->>'key') is distinct from $3) or cost->>'source' = 'live' or cost->>'currency' <> $4)
+  async toReprice(limit: number, after: string | undefined, keyOf: (provider: { scope: string; owner: string; name: string }) => Promise<string | undefined>): Promise<{ due: string[]; next?: string | undefined }> {
+    const { rows } = await this.#db.query<{ env_id: string; provider_scope: string; provider_owner: string; provider: string; key: string | null; priced: boolean }>(
+      `select env_id, provider_scope, provider_owner, provider, unpriced->>'key' as key, cost is not null as priced from environments where state <> 'deleted'
+         and (cost is null or cost->>'source' = 'live' or cost->>'currency' <> $3)
          and env_id > $1 order by env_id limit $2`,
-      [after ?? "", limit, this.pricingKey, this.#policy().cost.currency],
+      [after ?? "", limit, this.#policy().cost.currency],
     );
-    return rows.map((row) => row.env_id);
+    const keys = new Map<string, Promise<string | undefined>>();
+    const due: string[] = [];
+    for (const row of rows) {
+      if (!row.priced && row.key) {
+        const id = `${row.provider_scope}:${row.provider_owner}:${row.provider}`;
+        if (!keys.has(id)) keys.set(id, keyOf({ scope: row.provider_scope, owner: row.provider_owner, name: row.provider }).catch(() => undefined));
+        const now = await keys.get(id)!;
+        if (now === undefined || now === row.key) continue;
+      }
+      due.push(row.env_id);
+    }
+    return { due, next: rows.length === limit ? rows.at(-1)!.env_id : undefined };
   }
 
   /** The `cost-sync` job: what each billing source charged, from the first of last month to today. */

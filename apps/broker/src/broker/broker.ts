@@ -91,7 +91,7 @@ import {
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
 import { WebSocket as WsWebSocket } from "ws";
-import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, HANGAR_VERSION, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
+import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import { DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -125,7 +125,7 @@ import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 import { Jobs } from "./jobs.ts";
-import { Costs, personalAmounts, type BudgetNotifier, type Priced } from "./costs.ts";
+import { Costs, personalAmounts, providerSettingsDigest, type BudgetNotifier, type Priced } from "./costs.ts";
 import { costExplorer, type BilledSource } from "./billed.ts";
 import { allowList } from "./outbound.ts";
 
@@ -512,7 +512,7 @@ export class Broker {
       onAlert: (kind, level) => this.metrics.budgetAlerts.add(1, { kind, level }),
       onEstimate: (source) => this.metrics.estimates.add(1, { source }),
       onSync: (kind, result) => this.metrics.costSyncs.add(1, { kind, result }),
-      pricingSettings: sha256(JSON.stringify({ version: HANGAR_VERSION, providers: config.providers })),
+      pricingSettings: providerSettingsDigest(config.providers),
     });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
@@ -586,10 +586,10 @@ export class Broker {
       name: "cost-refresh",
       everyMs: config.cost.repriceSeconds * 1000,
       run: async (batch, after) => {
-        const due = await this.costs.toReprice(batch, after);
+        const { due, next } = await this.costs.toReprice(batch, after, (provider) => this.#pricingKeyOf(provider));
         let priced = 0;
         for (const envId of due) priced += (await this.#price(envId).catch(() => false)) ? 1 : 0;
-        return { counts: { priced }, next: due.length === batch ? due.at(-1) : undefined };
+        return { counts: { priced }, next };
       },
     });
     if (this.costs.billedSources.length) this.jobs.register({ name: "cost-sync", everyMs: config.cost.syncSeconds * 1000, run: async () => ({ counts: await this.costs.sync(this.#now()) }) });
@@ -1468,6 +1468,15 @@ export class Broker {
     return true;
   }
 
+  /** The pricing settings an environment on this provider would be priced under now (`Costs.pricingKey`); undefined when it cannot say. */
+  async #pricingKeyOf(provider: { scope: string; owner: string; name: string }): Promise<string | undefined> {
+    return this.providers
+      .forKey({ providerScope: provider.scope as ProbeKey["providerScope"], providerOwner: provider.owner, provider: provider.name })
+      .then((client) => this.providers.capabilities(client))
+      .then((capabilities) => this.costs.pricingKey(capabilities))
+      .catch(() => undefined);
+  }
+
   /** Environments, each with its cost so far (the ledger), for any response that shows them. */
   async withCost<E extends Environment>(environments: E[]): Promise<E[]> {
     if (!environments.length) return environments;
@@ -1479,7 +1488,7 @@ export class Broker {
   async envCost(user: Principal, ref: string): Promise<EnvironmentCostDetail> {
     const row = await this.#access(user, ref, { includeDeleted: true });
     // Nothing priced it under today's pricing settings: asked again only by the cost-refresh job once they change.
-    const settled = !row.cost && row.unpriced?.key === this.costs.pricingKey;
+    const settled = !row.cost && !!row.unpriced?.key && row.unpriced.key === (await this.#pricingKeyOf({ scope: row.providerScope, owner: row.providerOwner, name: row.provider }));
     const estimate =
       row.state === "deleted" || settled
         ? undefined
