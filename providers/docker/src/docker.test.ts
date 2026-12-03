@@ -86,7 +86,7 @@ function fakeDocker() {
             Created: "2026-01-01T00:00:00Z",
             State: { Status: c.status, ExitCode: c.exitCode, StartedAt: "2026-01-02T00:00:00.123456789Z", FinishedAt: "0001-01-01T00:00:00Z" },
             Config: { Labels: c.labels },
-            NetworkSettings: { Ports: Object.fromEntries(c.ports.map((p) => [`${p}/tcp`, [{ HostIp: "127.0.0.1", HostPort: String(40000 + p) }]])) },
+            NetworkSettings: { Ports: Object.fromEntries(c.ports.map((p) => [`${p}/tcp`, [{ HostIp: "127.0.0.1", HostPort: String(40000 + p) }]])), Networks: { bridge: { IPAddress: "172.17.0.9" } } },
           };
         });
         return found.length ? ok(JSON.stringify(found)) : { code: 1, stdout: "[]", stderr: "Error: No such container" };
@@ -277,6 +277,18 @@ describe("docker provider with a fake runner", () => {
     ]);
     expect((await client.call("list", { owner: "alice", labels: { team: "a" } })).items.map((i) => i.envId)).toEqual([envId]);
     expect((await client.call("list", { labels: { team: "b" } })).items).toEqual([]);
+  });
+
+  it("says which private network its containers share, and gives the control runtime's address on it (next.md section 19)", async () => {
+    expect((await setup().client.call("capabilities", {})).network).toBeUndefined();
+    const { client, containers } = setup({ directNetwork: "host-1" });
+    expect((await client.call("capabilities", {})).network).toEqual({ direct: ["host-1"] });
+    const { envId } = await client.call("create", createRequest);
+    containers.get(`hangar-${envId}`)!.bootstrap = JSON.stringify({ state: "ready", updatedAt: "2026-01-01T00:00:00Z" });
+    expect((await client.call("connect", { envId })).endpoints).toEqual([
+      { runtime: "control", kind: "ws", url: "http://127.0.0.1:47022", direct: ["ws://172.17.0.9:7022/"] },
+      { runtime: "echo", kind: "ws", url: "http://127.0.0.1:48080" },
+    ]);
   });
 
   it("reports a busy runtime's activeAt as lastActiveAt, and diagnostics only when unhealthy", async () => {

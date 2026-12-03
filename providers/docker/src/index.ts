@@ -87,7 +87,7 @@ export interface Inspect {
   State: { Status: string; ExitCode: number; OOMKilled?: boolean; Error?: string; StartedAt: string; FinishedAt: string };
   Config: { Labels: Record<string, string> | null };
   HostConfig?: { Memory?: number };
-  NetworkSettings: { Ports: Record<string, { HostIp: string; HostPort: string }[] | null> | null };
+  NetworkSettings: { Ports: Record<string, { HostIp: string; HostPort: string }[] | null> | null; Networks?: Record<string, { IPAddress?: string }> | null };
 }
 
 interface Pending {
@@ -688,6 +688,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       pause: DOCKER_PAUSE,
       // One host: its region, its architecture, and nothing to buy but what it has.
       placement: { regions: config.region ? [config.region] : [], arch: arch ? [arch] : [], capacity: ["on-demand"] },
+      ...(config.directNetwork ? { network: { direct: [config.directNetwork] } } : {}),
       zoneKinds: [],
       zoneTargets: [],
       zoneKindInfo: {},
@@ -798,10 +799,13 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       if (status.state !== "ready") throw new HangarError("conflict", `environment ${envId} is ${status.state}, not ready`);
       const published = (parseJson(info.Config.Labels?.[LABEL.endpoints] ?? "[]") ?? []) as { runtime: string; port: number }[];
       const host = config.publishHost.includes(":") ? `[${config.publishHost}]` : config.publishHost;
+      // Its address on the bridge the daemon's containers share: other environments there dial it directly.
+      const address = config.directNetwork ? Object.values(info.NetworkSettings.Networks ?? {}).map((n) => n.IPAddress).find(Boolean) : undefined;
       return {
         endpoints: published.flatMap(({ runtime, port }) => {
           const hostPort = info.NetworkSettings.Ports?.[`${port}/tcp`]?.[0]?.HostPort;
-          return hostPort ? [{ runtime, kind: "ws" as const, url: `http://${host}:${hostPort}` }] : [];
+          const direct = runtime === CONTROL_RUNTIME && address ? { direct: [`ws://${address.includes(":") ? `[${address}]` : address}:${port}/`] } : {};
+          return hostPort ? [{ runtime, kind: "ws" as const, url: `http://${host}:${hostPort}`, ...direct }] : [];
         }),
       };
     },

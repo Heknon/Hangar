@@ -35,6 +35,14 @@ export const KubernetesConfig = z.strictObject({
   /** Where the cluster is, as a portable region (`eu-de`); environments asking for another are refused. */
   region: Region.optional(),
   /**
+   * Environment networks (next.md section 19): a name for the cluster's pod network, so the broker lets two
+   * environments here (or on another provider naming the same network) dial each other's control runtime at its
+   * Service instead of through the gateway. Each environment's NetworkPolicy then lets the namespace's other
+   * environments in on the control port alone (Noise and the broker's peer token guard it, as through the
+   * gateway). Unset: always relayed, and no pod-to-pod rule.
+   */
+  directNetwork: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,63}$/).optional(),
+  /**
    * The architectures of the cluster's nodes. A spec asking for one of these gets a `kubernetes.io/arch` node
    * selector; one asking for another is refused. Empty (the default): the provider cannot promise one.
    */
@@ -140,6 +148,7 @@ export function loadConfig(path: string | undefined, env: NodeJS.ProcessEnv = pr
         ["namespace", env.HANGAR_K8S_NAMESPACE],
         ["bundleImage", env.HANGAR_K8S_BUNDLE_IMAGE],
         ["storageClass", env.HANGAR_K8S_STORAGE_CLASS],
+        ["directNetwork", env.HANGAR_K8S_DIRECT_NETWORK],
       ] as const
     ).filter(([, v]) => v),
   );

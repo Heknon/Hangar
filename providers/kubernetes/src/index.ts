@@ -1,5 +1,6 @@
 import {
   BootstrapReport,
+  CONTROL_RUNTIME,
   HangarError,
   OPTIONAL_FIELDS,
   REQUIRED_FIELDS,
@@ -423,6 +424,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     pause: PAUSE,
     // One cluster: its region and the architectures its operator says its nodes have.
     placement: { regions: config.region ? [config.region] : [], arch: config.architectures, capacity: ["on-demand"] },
+    ...(config.directNetwork ? { network: { direct: [config.directNetwork] } } : {}),
     zoneKinds: [],
     zoneTargets: [],
     zoneKindInfo: {},
@@ -675,7 +677,15 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         await kube.request("PATCH", path, { spec: { ports: desired.spec!.ports, selector } }, MERGE);
       }
       const host = `${objectName(envId)}.${ns}.svc.cluster.local`;
-      return { endpoints: [...ports].map(([runtime, port]) => ({ runtime, kind: "ws" as const, url: `http://${host}:${port}` })) };
+      return {
+        endpoints: [...ports].map(([runtime, port]) => ({
+          runtime,
+          kind: "ws" as const,
+          url: `http://${host}:${port}`,
+          // Another environment in the cluster reaches it at its Service, which its NetworkPolicy lets in.
+          ...(runtime === CONTROL_RUNTIME && config.directNetwork ? { direct: [`ws://${host}:${port}/`] } : {}),
+        })),
+      };
     },
 
     async list({ owner, labels }) {
