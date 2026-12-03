@@ -57,6 +57,15 @@ export interface EnvRow {
   deletedReason?: DeletedReason | undefined;
 }
 
+/** A named snapshot refused because its owner already has the most named snapshots policy allows. */
+export class NamedQuotaFull extends Error {
+  readonly count: number;
+  constructor(count: number) {
+    super(`the owner already has ${count} named snapshots`);
+    this.count = count;
+  }
+}
+
 export interface SnapshotRow {
   id: string;
   envId: string;
@@ -1208,8 +1217,18 @@ export class Store {
     await this.#updateEnv(envId, "update environments set restore_from = $2 where env_id = $1", [envId, snapshotId ?? null]);
   }
 
-  async insertSnapshot(row: SnapshotRow): Promise<void> {
-    await this.db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name, kind, store, handle, pending) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", [
+  /**
+   * Inserts a snapshot. With `namedMax`, a named one goes in only while its owner has fewer named snapshots,
+   * counted under a lock on the owner, so saves at the same moment never pass the quota together: it throws
+   * NamedQuotaFull otherwise.
+   */
+  async insertSnapshot(row: SnapshotRow, namedMax?: number): Promise<void> {
+    if (namedMax !== undefined && row.name) return this.#withinNamedQuota(row.owner, namedMax, (tx) => this.#insertSnapshot(tx, row));
+    await this.#insertSnapshot(this.db, row);
+  }
+
+  async #insertSnapshot(db: Pick<Db, "query">, row: SnapshotRow): Promise<void> {
+    await db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name, kind, store, handle, pending) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", [
       row.id,
       row.envId,
       row.owner,
@@ -1227,16 +1246,30 @@ export class Store {
 
   /**
    * Names a snapshot. False when the environment already has a snapshot of that name (the unique index), so
-   * two saves racing for one name cannot both win.
+   * two saves racing for one name cannot both win. With `quota`, as insertSnapshot's `namedMax`.
    */
-  async nameSnapshot(id: string, name: string): Promise<boolean> {
-    try {
-      const { rows } = await this.db.query("update snapshots set name = $2 where id = $1 returning id", [id, name]);
+  async nameSnapshot(id: string, name: string, quota?: { owner: string; max: number }): Promise<boolean> {
+    const name_ = async (db: Pick<Db, "query">) => {
+      const { rows } = await db.query("update snapshots set name = $2 where id = $1 returning id", [id, name]);
       return rows.length > 0;
+    };
+    try {
+      return quota ? await this.#withinNamedQuota(quota.owner, quota.max, name_) : await name_(this.db);
     } catch (error) {
       if ((error as { code?: string }).code === "23505") return false;
       throw error;
     }
+  }
+
+  /** `fn` in a transaction holding the owner's named-snapshot lock, while they have fewer than `max`. */
+  async #withinNamedQuota<T>(owner: string, max: number, fn: (tx: Pick<Db, "query">) => Promise<T>): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`hangar.named-snapshots:${owner}`]);
+      const { rows } = await tx.query<{ n: unknown }>("select count(*) as n from snapshots where owner = $1 and name is not null", [owner]);
+      const count = Number(rows[0]?.n ?? 0);
+      if (count >= max) throw new NamedQuotaFull(count);
+      return fn(tx as Pick<Db, "query">);
+    });
   }
 
   async setSnapshotReady(id: string, size: number | undefined): Promise<void> {

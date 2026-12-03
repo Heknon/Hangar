@@ -181,6 +181,24 @@ describe("named snapshots", () => {
     expect(JSON.stringify(readAudit(t.dataDir))).not.toContain("before-migration");
   });
 
+  it("count toward the quota once, however many are saved at the same moment", async () => {
+    const t = await setup({ named: { max: 1, maxBytes: "1mb" }, disk: { methods: ["volume-snapshot"], snapshots: true } });
+    for (const name of ["one", "two", "three"]) await t.create(name);
+    // Two light saves on two environments at once: one gets the last place.
+    const light = await Promise.all(["one", "two"].map((env) => t.alice(`POST`, `/v1/environments/${env}/snapshots`, { name: "n" })));
+    expect(light.map((r) => r.status).sort()).toEqual([201, 429]);
+    expect(await t.broker.store.namedSnapshotUsage("alice")).toMatchObject({ count: 1 });
+    // A disk one over the quota found at the last moment is deleted on its provider again.
+    const named = (await t.alice<Items<Snapshot>>("GET", "/v1/environments/one/snapshots")).body.items.find((s) => s.name) ?? (await t.alice<Items<Snapshot>>("GET", "/v1/environments/two/snapshots")).body.items.find((s) => s.name)!;
+    expect((await t.alice("DELETE", `/v1/snapshots/${named.id}`)).status).toBeLessThan(300);
+    const both = await Promise.all([t.alice("POST", "/v1/environments/three/snapshots", { name: "d", kind: "disk" }), t.alice("POST", "/v1/environments/one/snapshots", { name: "l" })]);
+    expect(both.map((r) => r.status).sort()).toEqual([201, 429]);
+    expect(await t.broker.store.namedSnapshotUsage("alice")).toMatchObject({ count: 1 });
+    const made = t.provider.calls.filter((c) => c.verb === "snapshotCreate").length;
+    const deleted = t.provider.calls.filter((c) => c.verb === "snapshotDelete").length;
+    expect(made - deleted).toBe(both[0]!.status === 201 ? 1 : 0);
+  });
+
   it("of a paused environment keeps its newest snapshot under the name, and say so when there is none", async () => {
     const t = await setup();
     const env = await t.create("app");

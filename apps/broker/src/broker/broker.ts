@@ -101,7 +101,7 @@ import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type R
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { failedProbe, forkCapability, PROBE_MAX_AGE_MS, ProbeStore, probes, usableMethods, withoutSecrets, type ProbeKey } from "./probes.ts";
-import { ACTIVE_STATES, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRecord, type RecoveryRecord, type SnapshotRow } from "./store.ts";
+import { ACTIVE_STATES, NamedQuotaFull, SHARE_LABEL, shareWith, Store, type EnvRow, type PauseRecord, type RecoveryRecord, type SnapshotRow } from "./store.ts";
 import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
 import { newSnapshotId, SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
@@ -1870,11 +1870,17 @@ export class Broker {
       const existing = (await this.snapshots.list(row.envId)).find((s) => s.name === request.name);
       if (existing) throw new HangarError("conflict", `${row.name} already has a snapshot named ${request.name}; pick another name, or delete it first: hangar snapshot delete ${row.name} ${request.name}`, { path: "name" });
       const quota = this.policy.snapshots.named;
+      const full = (count: number) => new HangarError("quota_exceeded", `you have ${count} named snapshots, the most policy allows (snapshots.named.max); delete one first: hangar snapshot list ${row.name}`);
+      // Checked before anything is taken, and again, under a lock on the owner, as the name is given.
       const used = await this.store.namedSnapshotUsage(row.owner);
-      if (used.count >= quota.max) {
-        throw new HangarError("quota_exceeded", `you have ${used.count} named snapshots, the most policy allows (snapshots.named.max); delete one first: hangar snapshot list ${row.name}`);
+      if (used.count >= quota.max) throw full(used.count);
+      let saved: SnapshotRow;
+      try {
+        saved = request.kind === "disk" ? await this.#saveDisk(row, request.name, quota.max) : await this.#saveLight(row, request.name, quota.max);
+      } catch (error) {
+        if (error instanceof NamedQuotaFull) throw full(error.count);
+        throw error;
       }
-      const saved = request.kind === "disk" ? await this.#saveDisk(row, request.name) : await this.#saveLight(row, request.name);
       // A light snapshot's size is known only once it is in: over the byte quota, it goes again. The quota is for
       // archives in the broker's store; a disk snapshot is the provider's and counts toward `max` only.
       const after = await this.store.namedSnapshotUsage(row.owner);
@@ -1886,21 +1892,22 @@ export class Broker {
     }));
   }
 
-  async #saveLight(row: EnvRow, name: string): Promise<SnapshotRow> {
+  async #saveLight(row: EnvRow, name: string, namedMax: number): Promise<SnapshotRow> {
     this.snapshots.mustBeEnabled();
     const running = ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived;
     if (running) {
       const id = await this.#takeLight(row);
-      if (!(await this.store.nameSnapshot(id, name))) throw new HangarError("conflict", `${row.name} already has a snapshot named ${name}`, { path: "name" });
+      // Over the quota after all, the snapshot just taken stays as an automatic one.
+      if (!(await this.store.nameSnapshot(id, name, { owner: row.owner, max: namedMax }))) throw new HangarError("conflict", `${row.name} already has a snapshot named ${name}`, { path: "name" });
       return (await this.snapshots.get(id))!;
     }
     // Paused (or archived): what it had when it paused is its newest snapshot.
     const newest = (await this.snapshots.list(row.envId)).find((s) => (s.kind ?? "light") === "light");
     if (!newest) throw new HangarError("conflict", `${row.name} is ${row.state} and has no snapshot to keep under a name; resume it first: hangar resume ${row.name}`);
-    return this.snapshots.copyAs(newest, name);
+    return this.snapshots.copyAs(newest, name, namedMax);
   }
 
-  async #saveDisk(row: EnvRow, name: string): Promise<SnapshotRow> {
+  async #saveDisk(row: EnvRow, name: string, namedMax: number): Promise<SnapshotRow> {
     if (row.pause?.archived) throw new HangarError("conflict", `${row.name} is archived and has no disk; a light snapshot keeps what it has: hangar snapshot save ${row.name} ${name}`, { path: "kind" });
     const client = await this.providers.forEnv(row);
     const capabilities = await this.providers.capabilities(client);
@@ -1918,7 +1925,14 @@ export class Broker {
       await this.#drifted(row, client, "snapshots.disk", error);
       throw new HangarError("unsupported", `${row.name} cannot take a disk snapshot after all: ${error.message}. A light snapshot keeps the workspace and agent history: hangar snapshot save ${row.name} ${name}`, { path: "kind" });
     }
-    return this.snapshots.recordDisk({ id, envId: row.envId, owner: row.owner, size: taken.size ?? 0, reason: "manual", createdAt: new Date(this.#now()).toISOString(), name, handle: taken.handle, ...(taken.state === "pending" ? { pending: true } : {}) });
+    const record = { id, envId: row.envId, owner: row.owner, size: taken.size ?? 0, reason: "manual", createdAt: new Date(this.#now()).toISOString(), name, handle: taken.handle, ...(taken.state === "pending" ? { pending: true } : {}) };
+    try {
+      return await this.snapshots.recordDisk(record, namedMax);
+    } catch (error) {
+      // Not recorded (over the quota after all, or a name taken meanwhile): the provider's snapshot goes again.
+      await client.call("snapshotDelete", { handle: taken.handle }).catch(() => undefined);
+      throw error;
+    }
   }
 
   /**

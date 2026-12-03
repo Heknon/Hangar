@@ -106,8 +106,8 @@ export class Snapshots {
    * A named copy of a stored light snapshot (a paused environment's newest): the archive is copied, so
    * pruning the automatic one never takes the named one with it.
    */
-  copyAs(source: SnapshotRow, name: string): Promise<SnapshotRow> {
-    return this.#copy(source, source.envId, name);
+  copyAs(source: SnapshotRow, name: string, namedMax?: number): Promise<SnapshotRow> {
+    return this.#copy(source, source.envId, name, namedMax);
   }
 
   /**
@@ -118,7 +118,7 @@ export class Snapshots {
     return this.#copy(source, envId, undefined);
   }
 
-  async #copy(source: SnapshotRow, envId: string, name: string | undefined): Promise<SnapshotRow> {
+  async #copy(source: SnapshotRow, envId: string, name: string | undefined, namedMax?: number): Promise<SnapshotRow> {
     const body = await this.#o.objects.get(source.key);
     if (!body) throw new HangarError("not_found", `snapshot ${source.id} is gone from the ${this.kind} store`);
     const id = newSnapshotId();
@@ -126,7 +126,7 @@ export class Snapshots {
     await this.#o.objects.put(key, body);
     const row: SnapshotRow = { id, envId, owner: source.owner, key, size: body.length, reason: "manual", createdAt: new Date(this.#o.now()).toISOString(), ...(name ? { name } : {}), store: this.kind };
     try {
-      await this.#o.store.insertSnapshot(row);
+      await this.#o.store.insertSnapshot(row, namedMax);
     } catch (error) {
       await this.#o.objects.delete(key).catch(() => undefined);
       if ((error as { code?: string }).code === "23505") throw new HangarError("conflict", `the environment already has a snapshot named ${name}`, { path: "name" });
@@ -136,10 +136,10 @@ export class Snapshots {
   }
 
   /** A disk snapshot the provider holds: a row without an archive. */
-  async recordDisk(row: Omit<SnapshotRow, "key" | "kind">): Promise<SnapshotRow> {
+  async recordDisk(row: Omit<SnapshotRow, "key" | "kind">, namedMax?: number): Promise<SnapshotRow> {
     const full: SnapshotRow = { ...row, key: "", kind: "disk" };
     try {
-      await this.#o.store.insertSnapshot(full);
+      await this.#o.store.insertSnapshot(full, namedMax);
     } catch (error) {
       if ((error as { code?: string }).code === "23505") throw new HangarError("conflict", `the environment already has a snapshot named ${row.name}`, { path: "name" });
       throw error;
