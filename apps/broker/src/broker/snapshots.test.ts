@@ -90,6 +90,8 @@ describe("snapshots", () => {
     expect(resumed.body).toMatchObject({ template: "default", runtimes: [{ name: "control" }, { name: "echo" }], provider: "local" });
     expect(resumed.body.envId).not.toBe(created.envId);
     const second = creates(t).at(-1)!;
+    // Told a snapshot is coming, as a fork is: its restore step waits for the snapshot rather than starting empty.
+    expect(second.hangar!.restore).toBe(true);
     const restored = await t.env(second.hangar!.token)("GET", "/v1/environment/snapshot");
     expect([restored.status, restored.buffer.toString()]).toEqual([200, "archive-final"]);
     expect((await t.alice<Items<{ resumedAs?: string; resumedAsName?: string }>>("GET", "/v1/environments:resumable")).body.items[0]).toMatchObject({ resumedAs: resumed.body.envId, resumedAsName: resumed.body.name });

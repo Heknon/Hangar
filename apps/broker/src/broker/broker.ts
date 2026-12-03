@@ -1754,11 +1754,9 @@ export class Broker {
       specHashForAudit = specHash(spec);
       const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
       if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
-      const created = await this.#provision(user, { name: name ?? (await this.#freeName(user.id)), generatedName: !name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId });
+      const created = await this.#provision(user, { name: name ?? (await this.#freeName(user.id)), generatedName: !name, provider, spec, runtimes, labels: row.labels, template: row.template, requestId, restoreFrom: chosen.id });
       // As the deleted one was made: without the repo's own config when it was made without.
       if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
-      // Before the environment reaches its restore step, which asks for this.
-      await this.store.setRestoreFrom(created.envId, chosen.id);
       return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
     });
   }
