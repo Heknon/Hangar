@@ -3,7 +3,8 @@ import { HangarError, durationMs, storeLabel, type Policy, type Snapshot } from 
 import { parseSize, sha256 } from "@hangar/core";
 import { addPersonal, scrubPersonal, type Logger } from "@hangar/telemetry";
 import { StoreGone, type EnvRow, type SnapshotRow, type Store } from "./store.ts";
-import type { SnapshotStore } from "./snapshot-store.ts";
+import { Readable } from "node:stream";
+import type { ArchiveStream, SnapshotStore } from "./snapshot-store.ts";
 import { HOSTED, type SnapshotStores, type Target } from "./stores.ts";
 import type { RetentionRule } from "./retention.ts";
 
@@ -89,6 +90,14 @@ export class Snapshots {
     const body = await store.get(row.key);
     if (!body) throw new HangarError("not_found", `snapshot ${row.id} is gone from ${await this.#label(row)}`);
     return body;
+  }
+
+  /** `row`'s archive as it is read (SnapshotStore.open), or whole from a store that cannot stream. */
+  async #stream(row: SnapshotRow): Promise<ArchiveStream> {
+    const store = await this.#storeOf(row, "read");
+    const opened = store.open ? await store.open(row.key) : await store.get(row.key).then((body) => body && { body: Readable.from([body]), size: body.length });
+    if (!opened) throw new HangarError("not_found", `snapshot ${row.id} is gone from ${await this.#label(row)}`);
+    return opened;
   }
 
   async #label(row: SnapshotRow): Promise<string> {
@@ -277,20 +286,24 @@ export class Snapshots {
   }
 
   /** GET /v1/environment/snapshot: the snapshot this environment was created to restore, if any. */
-  async restoreFor(authorization: string | undefined): Promise<Buffer | undefined> {
+  /**
+   * The archive an environment restores from, as it is read: a restore holds a chunk of it at a time, not the
+   * archive (review 6a N9). Undefined when the environment has nothing to restore.
+   */
+  async restoreFor(authorization: string | undefined): Promise<ArchiveStream | undefined> {
     const env = await this.#o.envFromToken(authorization, {});
     if (!env.restoreFrom) return undefined;
     // Whose it is was checked when restoreFrom was set (a create's restoreFrom, a resume, a restore, a fork): only
     // the broker sets it, after the caller's role on the snapshot's environment allowed it.
     const row = await this.#o.store.getSnapshot(env.restoreFrom);
     if (!row) throw new RestoreGone(`the snapshot to restore (${env.restoreFrom}) was deleted`);
-    const body = await this.#archive(row).catch((error: unknown) => {
+    const archive = await this.#stream(row).catch((error: unknown) => {
       throw error instanceof HangarError && error.code === "not_found" ? new RestoreGone(error.message) : error;
     });
     // Served: a fork's starting copy may go once it has one of its own.
     if (env.restoredFrom !== row.id) await this.#o.store.setRestoredFrom(env.envId, row.id);
     this.#o.audit(`env:${env.envId}`, `snapshots.restore:${row.id}`, env.envId, "ok");
-    return body;
+    return archive;
   }
 
   list(envId: string): Promise<SnapshotRow[]> {

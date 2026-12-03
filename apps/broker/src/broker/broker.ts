@@ -509,7 +509,7 @@ export class Broker {
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
-    const traced = (store: SnapshotStore) => traceMethods(store, "snapshot-store", ["put", "get", "delete"]);
+    const traced = (store: SnapshotStore) => traceMethods(store, "snapshot-store", store.open ? ["put", "get", "open", "delete"] : ["put", "get", "delete"]);
     const hosted = options.hostedStore ?? hostedStoreFor(config, this.#env, options.fetch);
     this.stores = new SnapshotStores({
       store,

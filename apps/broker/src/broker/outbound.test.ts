@@ -19,7 +19,7 @@ beforeAll(async () => {
     const url = new URL(req.url ?? "/", "http://x");
     // A bucket's key cannot carry a query: `size-<n>` in the path says how much, too.
     const size = Number(/size-(\d+)/.exec(url.pathname)?.[1] ?? url.searchParams.get("size") ?? 0);
-    const declared = url.searchParams.get("declared") !== "no";
+    const declared = url.searchParams.get("declared") !== "no" && !url.pathname.includes("/undeclared/");
     const status = Number(url.searchParams.get("status") ?? 200);
     const name = url.pathname;
     sent[name] = 0;
@@ -88,6 +88,36 @@ describe("a bucket read through checkedFetch", () => {
     const error = await big.get(`over/size-${2 * MB}`).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(HangarError);
     expect((error as HangarError).message).toBe("the snapshot store could not be reached (GET): refused, the answer is too large");
+  });
+
+  const drain = async (body: NodeJS.ReadableStream) => {
+    let bytes = 0;
+    for await (const chunk of body) bytes += (chunk as Buffer).length;
+    return bytes;
+  };
+
+  test("an archive opened for a restore streams, at the pace it is read (review 6a N9)", async () => {
+    const opened = (await store(3 * MB).open!(`ok/size-${2 * MB}`))!;
+    expect(opened.size).toBe(2 * MB);
+    expect(await drain(opened.body)).toBe(2 * MB);
+    // A restore that reads slowly leaves the rest with the bucket, not in the broker's memory.
+    const held = (await store(64 * MB).open!(`held/undeclared/size-${32 * MB}`))!;
+    await held.body[Symbol.asyncIterator]().next();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(sent["/b/held/undeclared/size-" + 32 * MB]).toBeLessThan(16 * MB);
+    held.body.destroy();
+  });
+
+  test("an archive opened for a restore is cut at the policy's size, in the broker's words", async () => {
+    const refused = await store(3 * MB).open!(`over/size-${4 * MB}`).catch((e: unknown) => e);
+    expect((refused as HangarError).message).toBe("the snapshot store could not be reached (GET): refused, the answer is too large");
+    // Nothing said how large: it fails as it is read, once it passes the size.
+    const cut = (await store(3 * MB).open!(`cut/undeclared/size-${5 * MB}`))!;
+    expect(cut.size).toBeUndefined();
+    const error = await drain(cut.body).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HangarError);
+    expect((error as HangarError).message).toBe("the snapshot store could not be reached (GET): refused, the answer is too large");
+    expect(sent["/b/cut/undeclared/size-" + 5 * MB]).toBeLessThan(5 * MB);
   });
 
   test("an error, a write's answer and the readiness probe read only 64 KB", async () => {

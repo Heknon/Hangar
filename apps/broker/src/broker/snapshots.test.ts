@@ -6,7 +6,9 @@ import { startBroker, type RunningBroker } from "../server.ts";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { applySnapshot, downloadSnapshot, takeSnapshot, uploadSnapshot } from "../../../../packages/bundle/src/snapshot.ts";
+import { filesystemStore, type SnapshotStore } from "./snapshot-store.ts";
 import type { RepoReader } from "./repo.ts";
 import { api, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
@@ -19,12 +21,12 @@ afterEach(async () => {
   running = [];
 });
 
-async function setup(options: { enabled?: boolean; repoReader?: RepoReader; templates?: Map<string, Template>; readyAfterMs?: number } = {}) {
+async function setup(options: { enabled?: boolean; repoReader?: RepoReader; templates?: Map<string, Template>; readyAfterMs?: number; snapshotStore?: SnapshotStore } = {}) {
   const dataDir = tempDir();
   const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: options.readyAfterMs ?? 0 })));
   let now = Date.parse("2026-11-01T10:00:00Z");
   const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: options.enabled ?? true, retention: "7d", keep: 3, maxSize: "1mb" } });
-  const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: options.templates ?? testTemplates(), eventPollMs: 20, reaper: false, now: () => now, ...(options.repoReader ? { repoReader: options.repoReader } : {}) });
+  const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: options.templates ?? testTemplates(), eventPollMs: 20, reaper: false, now: () => now, ...(options.repoReader ? { repoReader: options.repoReader } : {}), ...(options.snapshotStore ? { snapshotStore: options.snapshotStore } : {}) });
   running.push(broker);
   const env = (token: string | undefined) => async (method: string, path: string, body?: Buffer) => {
     const response = await fetch(`${broker.url}${path}`, {
@@ -178,6 +180,39 @@ describe("snapshots", () => {
     expect((await t.alice("DELETE", `/v1/snapshots/${snap.id}`)).status).toBe(200);
     const gone = await t.env(token)("GET", "/v1/environment/snapshot");
     expect([gone.status, (gone.json().error as { message?: string }).message]).toEqual([410, `the snapshot to restore (${snap.id}) was deleted`]);
+  });
+
+  it("an archive is sent on to the restoring environment as it is read, never held whole (review 6a N9)", async () => {
+    const disk = filesystemStore(tempDir());
+    let release = () => {};
+    const rest = new Promise<void>((resolve) => (release = resolve));
+    // A store that hands over the first bytes, then holds the rest back until told.
+    const store: SnapshotStore = {
+      ...disk,
+      async open(key) {
+        const whole = await disk.get(key);
+        if (!whole) return undefined;
+        async function* parts() {
+          yield whole!.subarray(0, 4);
+          await rest;
+          yield whole!.subarray(4);
+        }
+        return { body: Readable.from(parts()), size: whole.length };
+      },
+    };
+    const t = await setup({ snapshotStore: store });
+    await t.alice<Environment>("POST", "/v1/environments", { template: "default" });
+    const snap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("head-and-tail"))).json() as { id: string };
+    expect((await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id })).status).toBe(202);
+    const response = await fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${creates(t).at(-1)!.hangar!.token}` } });
+    expect([response.status, response.headers.get("content-length")]).toEqual([200, "13"]);
+    const reader = response.body!.getReader();
+    const first = await Promise.race([reader.read(), new Promise<"held">((resolve) => setTimeout(() => resolve("held"), 5_000))]);
+    expect(first === "held" ? first : Buffer.from(first.value!).toString()).toBe("head");
+    release();
+    let tail = "";
+    for (let part = await reader.read(); !part.done; part = await reader.read()) tail += Buffer.from(part.value).toString();
+    expect(tail).toBe("-and-tail");
   });
 
   it("restoreFrom: only the owner's snapshots, and only when policy enables them", async () => {
