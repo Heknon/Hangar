@@ -241,6 +241,23 @@ describe("webhooks", () => {
     expect(await broker.broker.store.getWebhook(made.id)).toBeUndefined();
   });
 
+  it("are not made for an org by the deployment's admin unless they are one of its admins (E6)", async () => {
+    const root = () => broker.as(TOKENS.root);
+    await root()("GET", "/v1/me");
+    await alice()("POST", "/v1/orgs", { slug: "e6org", name: "E6" });
+    const outside = await root()<WebhookCreated>("POST", "/v1/webhooks", { url: `${hooks.url}&e6`, events: ["env.ready"], org: "e6org" });
+    const code = (response: { body: unknown }) => (response.body as { error?: { code?: string } }).error?.code;
+    expect([outside.status, code(outside)]).toEqual([404, "not_found"]);
+    expect((await broker.broker.store.webhooksOf(["org:e6org"])).length).toBe(0);
+    // A plain member who is the deployment's admin is still a plain member here.
+    await alice()("POST", "/v1/orgs/e6org/members", { user: "root" });
+    const member = await root()<WebhookCreated>("POST", "/v1/webhooks", { url: `${hooks.url}&e6`, events: ["env.ready"], org: "e6org" });
+    expect([member.status, code(member)]).toEqual([403, "forbidden"]);
+    const made = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: `${hooks.url}&e6`, events: ["env.ready"], org: "e6org" })).body;
+    expect((await root()("DELETE", `/v1/webhooks/${made.id}`)).status).toBe(403);
+    await alice()("DELETE", "/v1/orgs/e6org");
+  });
+
   it("are a webhooks:manage token's, and no narrower one's", async () => {
     const manage = (await alice()<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "hooks", scopes: ["webhooks:manage"] })).body.token;
     const read = (await alice()<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "reader", scopes: ["envs:read"] })).body.token;

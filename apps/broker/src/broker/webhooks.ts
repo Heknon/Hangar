@@ -104,7 +104,7 @@ export class Webhooks {
     addPersonal(personal(request.url));
     let owner: string | undefined;
     return this.#o.audited(user.id, "webhooks.create", async () => {
-      if (request.org !== undefined) await this.#o.orgs.require(user, request.org, "admin");
+      if (request.org !== undefined) await this.#orgAdmin(user, request.org);
       owner = request.org !== undefined ? orgOwner(request.org) : user.id;
       const theirs = await this.#o.store.webhooksOf([owner]);
       const who = request.org !== undefined ? `org ${request.org}` : "you";
@@ -365,11 +365,21 @@ export class Webhooks {
     const slug = row && orgSlugOf(row.owner);
     if (row && row.owner === user.id) return (addPersonal(personal(row.url)), row);
     if (row && slug !== undefined && (await this.#o.orgs.memberships(user.id)).has(slug)) {
-      await this.#o.orgs.require(user, slug, "admin");
+      await this.#orgAdmin(user, slug);
       addPersonal(personal(row.url));
       return row;
     }
     throw new HangarError("not_found", `no webhook ${id}`);
+  }
+
+  /**
+   * The caller is an admin or owner of org `slug` by membership. Being the deployment's admin is not enough: its
+   * webhooks are the org's admins', as list and get show, and makerChanged pauses those of a maker who is not one.
+   */
+  async #orgAdmin(user: Principal, slug: string): Promise<void> {
+    const role = (await this.#o.orgs.memberships(user.id)).get(slug);
+    if (!role) throw new HangarError("not_found", `no org ${slug}`);
+    if (role !== "owner" && role !== "admin") throw new HangarError("forbidden", `managing ${slug}'s webhooks needs the admin role in it, and you are a member`);
   }
 }
 
