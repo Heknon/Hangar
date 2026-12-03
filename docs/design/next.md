@@ -1485,6 +1485,17 @@ Found in review, not blocking, each owned by the phase named:
   - Not built: publishing the JWKS to a bucket or Vault for issuers behind a firewall, and `/docs` trust policies
     for each cloud (phase 9). Org networks are not yet a Team-only feature in cloud mode.
 
+- From the wave 6 reviews and merges (4b, 5, 6a, 7, 8), not blocking:
+  - `apps/cli` local server: `local.test.ts` "holds one data directory per local server" failed once under heavy
+    load (two racers both took the lock) and passes alone; look at the data-directory lock for a real race.
+  - Billing: an operator's bind runs its Paddle checkout closes inside the database transaction; fine for a rare
+    operator action, but move the provider calls out if binds ever become frequent.
+  - Snapshot storage: uploads and hosted-save copies still hold one whole archive in memory (restores stream).
+  - Hosted saves take an advisory lock on a separate pool (16 connections per broker); size Postgres
+    `max_connections` for the main pool + probe pool + lock pool per broker.
+  - Cost: a budget raised while spend is still above it is not alerted again until spend passes the new amount
+    (by design); the report and budget agree per currency.
+
 ## Open questions
 
 None right now. Billing questions are in billing.md.
