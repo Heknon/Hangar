@@ -105,6 +105,19 @@ describe("kubernetes probe", () => {
     expect([...fake.objects.keys()].filter((key) => key.includes("hangar-probe"))).toEqual([]);
   });
 
+  it("names its test objects apart from another probe started in the same millisecond", async () => {
+    csiCluster();
+    // Two brokers (or two replicas) probing at once, on clocks that read the same.
+    const at = (): number => 1_700_000_000_000;
+    const frozen = () => inProcessClient(kubernetesProvider({ config: { namespace: NS, bundleImage: "registry.internal/hangar-bundle:1", suspendPollMs: 5 }, client: kubeClient({ server: url, token: fake.token }), diskWaitMs: 2000, now: at }));
+    const [a, b] = await Promise.all([frozen().call("probe", {}), frozen().call("probe", {})]);
+    const all = { "fork.volume-clone": { available: true }, "fork.volume-snapshot": { available: true }, "snapshots.disk": { available: true } };
+    expect(a.results).toEqual(all);
+    expect(b.results).toEqual(all);
+    expect(posts(paths.pvcs(NS))).toBe(4);
+    expect([...fake.objects.keys()].filter((key) => key.includes("hangar-probe"))).toEqual([]);
+  });
+
   it("tries with test objects when this identity may not read storage classes", async () => {
     csiCluster();
     fake.routes.unshift(({ method, path }) => (method === "GET" && path.startsWith("/apis/storage.k8s.io/") ? { status: 403, body: { message: "storageclasses.storage.k8s.io is forbidden" } } : undefined));
