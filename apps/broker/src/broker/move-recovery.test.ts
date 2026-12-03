@@ -1,0 +1,331 @@
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
+import { Policy, type Environment } from "@hangar/protocol";
+import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
+import { memoryProvider } from "@hangar/provider-memory";
+import { silentLogger } from "@hangar/telemetry";
+import { startBroker } from "../server.ts";
+import { api, readAudit, removeContainers, spyClient, startPostgresContainer, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { postgresDb } from "./db.ts";
+
+/**
+ * A broker killed at each step of a move (review round 2, rv-w6-4b-r2): whoever holds the lease next settles it, and
+ * never deletes the only copy. On PGlite, and on a real Postgres server when Docker can run one. The crash points:
+ * P1 before the pause reaches the source; P2 after the row switched, the target's create hung; P2b the record says
+ * creating, the row is still on the source; P3 after the target's create; P4 during the source's delete; P5 the
+ * target failed and the rollback's resume of the source hung; R two brokers recovering at once; D the user deletes
+ * it after the crash; M a second move after the crash. Then a move whose old copy is still to delete (O1-O3).
+ */
+setDefaultTimeout(60_000);
+const KEY = randomBytes(32).toString("base64");
+const PG_NAME = `hangar-test-move-pg-${process.pid}`;
+const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
+const policy = () => Policy.parse({ ...testPolicy({ running: 50, total: 50 }), snapshots: { enabled: true } });
+
+type Db = ReturnType<typeof testDb>;
+interface Backend {
+  name: string;
+  /** A fresh database: how each broker gets a handle on it, and the config that names it. */
+  fresh(): Promise<{ make: () => Db; extra: Record<string, unknown>; shared: boolean }>;
+}
+const pglite: Backend = {
+  name: "pglite",
+  fresh: async () => {
+    const db = testDb();
+    return { make: () => db, extra: {}, shared: true };
+  },
+};
+let pgUrl = "";
+const postgres: Backend = {
+  name: "postgres",
+  fresh: async () => {
+    const name = `mv_${randomBytes(6).toString("hex")}`;
+    const admin = postgresDb(pgUrl, { max: 1 });
+    await admin.query(`create database ${name}`);
+    await admin.close();
+    const url = pgUrl.replace(/\/[^/]*$/, `/${name}`);
+    return { make: () => postgresDb(url) as unknown as Db, extra: { database: { url }, encryptionKey: KEY }, shared: false };
+  },
+};
+
+type Hook = { on: string | undefined; hits: number; fail?: string | undefined };
+/** A memory provider named `name` that hangs on `hook.on` (`<name>.<verb>`) and fails on `hook.fail`. */
+function hooked(name: string, hook: Hook, onPause?: () => Promise<void>) {
+  const inner = inProcessClient(memoryProvider({ readyAfterMs: 0 }));
+  const client: ProviderClient = {
+    description: inner.description,
+    call: (async (verb: string, request: unknown) => {
+      if (hook.on === `${name}.${verb}`) {
+        hook.hits++;
+        return new Promise(() => {});
+      }
+      if (hook.fail === `${name}.${verb}`) throw new Error("target refused");
+      if (verb === "pause" && onPause) await onPause();
+      return inner.call(verb as never, request as never);
+    }) as ProviderClient["call"],
+  };
+  return { inner, spy: spyClient(client) };
+}
+type Hooked = ReturnType<typeof hooked>;
+const latestToken = (spy: Hooked["spy"]) =>
+  (spy.calls.filter((c) => (c.verb === "create" || c.verb === "resume") && (c.request as { hangar?: unknown }).hangar).at(-1)!.request as { hangar: { token: string } }).hangar.token;
+async function upload(url: string, credential: string, reason: string, body: string) {
+  const response = await fetch(`${url}/v1/environment/snapshot?reason=${reason}`, { method: "PUT", headers: { authorization: `Bearer ${credential}`, "content-type": "application/gzip" }, body });
+  expect(response.status).toBe(201);
+}
+const where = (inner: ProviderClient, envId: string) => inner.call("status", { envId }).then((s) => (s as { state: string }).state, (e: { code: string }) => `gone (${e.code})`);
+const closing = (broker: { close(): Promise<void> }) => broker.close().catch(() => undefined);
+
+for (const backend of [pglite, postgres]) {
+  describe.skipIf(backend === postgres && !dockerOk)(`on ${backend.name}`, () => {
+    if (backend === postgres) {
+      beforeAll(async () => {
+        pgUrl = await startPostgresContainer(PG_NAME);
+      }, 120_000);
+      afterAll(() => removeContainers(PG_NAME));
+    }
+
+    describe(`a broker killed mid-move, on ${backend.name}`, () => {
+      /** alice's environment on a, running; a move to c hangs (or fails) where asked. Then a second broker, 5 minutes on. */
+      async function crashed(opts: { hangOn: string; fail?: string }) {
+        const hook: Hook = { on: undefined, hits: 0 };
+        const box = { url: "" };
+        // As an environment's control runtime does when it stops: a light snapshot, with its credential.
+        const a: Hooked = hooked("a", hook, async () => upload(box.url, latestToken(a.spy), "stop", "written-before-the-pause"));
+        const c = hooked("c", hook);
+        const { make, extra, shared } = await backend.fresh();
+        const dataDir = tempDir();
+        const options = { db: make(), providers: { a: a.spy, c: c.spy }, policy: policy(), templates: testTemplates(), reaper: false, failureFloorMs: 0, logger: silentLogger } as const;
+        const first = await startBroker(testConfig(dataDir, extra), options);
+        box.url = first.url;
+        const env = (await api(first.url, TOKENS.alice)<{ envId: string }>("POST", "/v1/environments", { name: "crashy", provider: "a" })).body.envId;
+        await upload(first.url, latestToken(a.spy), "manual", "older");
+        hook.on = opts.hangOn;
+        hook.fail = opts.fail;
+        void api(first.url, TOKENS.alice)("POST", `/v1/environments/${env}:move`, { provider: "c" }).catch(() => undefined);
+        const deadline = Date.now() + 15_000;
+        while (hook.hits === 0) {
+          if (Date.now() > deadline) throw new Error(`the move never reached ${opts.hangOn}`);
+          await Bun.sleep(20);
+        }
+        hook.on = undefined;
+        hook.fail = undefined;
+        const clock = Date.now() + 5 * 60_000;
+        const next = async () => {
+          const broker = await startBroker(testConfig(dataDir, extra), { ...options, db: shared ? options.db : make(), now: () => clock });
+          box.url = broker.url;
+          return broker;
+        };
+        return { a, c, env, first, next, dataDir };
+      }
+      type Crashed = Awaited<ReturnType<typeof crashed>>;
+      async function after(s: Crashed, broker: Awaited<ReturnType<typeof startBroker>>) {
+        const row = (await broker.broker.store.getEnv(s.env))!;
+        return {
+          provider: row.provider,
+          move: row.move?.phase ?? null,
+          a: await where(s.a.inner, s.env),
+          c: await where(s.c.inner, s.env),
+          settled: readAudit(s.dataDir).filter((e) => e.action === "move.settle").map((e) => e.result),
+        };
+      }
+
+      it("P1 before the pause reached the source: rolled back, the source runs", async () => {
+        const s = await crashed({ hangOn: "a.pause" });
+        const second = await s.next();
+        try {
+          await second.broker.recover();
+          expect(await after(s, second)).toEqual({ provider: "a", move: null, a: "ready", c: "gone (not_found)", settled: ["rollback"] });
+        } finally {
+          void closing(s.first);
+          await closing(second);
+        }
+      });
+
+      it("P2 the row on the target, its create hung: rolled back, the target deleted, the source runs", async () => {
+        const s = await crashed({ hangOn: "c.create" });
+        const second = await s.next();
+        try {
+          await second.broker.recover();
+          expect(await after(s, second)).toEqual({ provider: "a", move: null, a: "ready", c: "gone (not_found)", settled: ["rollback"] });
+        } finally {
+          void closing(s.first);
+          await closing(second);
+        }
+      });
+
+      it("P2b the record says creating, the row is still on the source: the source is not deleted, and runs", async () => {
+        const s = await crashed({ hangOn: "a.pause" });
+        // As a broker that died between writing `creating` and switching the row leaves it.
+        const row = (await s.first.broker.store.getEnv(s.env))!;
+        const snapshots = await s.first.broker.snapshots.list(s.env);
+        await s.first.broker.store.setMove(s.env, { ...row.move!, phase: "creating", snapshot: snapshots[0]!.id });
+        await s.first.broker.store.setState(s.env, "paused");
+        await s.a.inner.call("pause", { envId: s.env });
+        const second = await s.next();
+        try {
+          await second.broker.recover();
+          expect(await after(s, second)).toEqual({ provider: "a", move: null, a: "ready", c: "gone (not_found)", settled: ["rollback"] });
+          expect(s.a.spy.calls.filter((call) => call.verb === "delete")).toEqual([]);
+        } finally {
+          void closing(s.first);
+          await closing(second);
+        }
+      });
+
+      it("P3 after the target's create, the target ready: forward, the old copy deleted", async () => {
+        const s = await crashed({ hangOn: "c.status" });
+        const second = await s.next();
+        try {
+          await second.broker.recover();
+          expect(await after(s, second)).toEqual({ provider: "c", move: null, a: "gone (not_found)", c: "ready", settled: ["forward"] });
+        } finally {
+          void closing(s.first);
+          await closing(second);
+        }
+      });
+
+      it("P4 during the old copy's delete: recovery deletes it, the moved one stays", async () => {
+        const s = await crashed({ hangOn: "a.delete" });
+        const second = await s.next();
+        try {
+          const seen = await api(second.url, TOKENS.alice)<Environment>("GET", `/v1/environments/${s.env}`);
+          expect([seen.body.provider, seen.body.state]).toEqual(["c", "ready"]);
+          await second.broker.recover();
+          expect(await after(s, second)).toMatchObject({ provider: "c", move: null, a: "gone (not_found)", c: "ready" });
+        } finally {
+          void closing(s.first);
+          await closing(second);
+        }
+      });
+
+      it("P5 the target failed and the rollback's resume of the source hung: the source is not deleted, and runs", async () => {
+        const s = await crashed({ hangOn: "a.resume", fail: "c.create" });
+        const mid = (await s.first.broker.store.getEnv(s.env))!;
+        // The rollback put the row back on a, and says it is resuming it.
+        expect([mid.provider, mid.move?.phase]).toEqual(["a", "resuming_source"]);
+        const second = await s.next();
+        try {
+          await second.broker.recover();
+          expect(await after(s, second)).toMatchObject({ provider: "a", move: null, a: "ready", c: "gone (not_found)" });
+          expect(s.a.spy.calls.filter((call) => call.verb === "delete")).toEqual([]);
+        } finally {
+          void closing(s.first);
+          await closing(second);
+        }
+      });
+
+      it("R two brokers recovering at once settle it once", async () => {
+        const s = await crashed({ hangOn: "c.create" });
+        const b2 = await s.next();
+        const b3 = await s.next();
+        try {
+          await Promise.all([b2.broker.recover(), b3.broker.recover(), b2.broker.recover()]);
+          expect(await after(s, b2)).toEqual({ provider: "a", move: null, a: "ready", c: "gone (not_found)", settled: ["rollback"] });
+        } finally {
+          void closing(s.first);
+          await closing(b3);
+          await closing(b2);
+        }
+      });
+
+      it("D the user deletes it after the crash: neither copy is left", async () => {
+        const s = await crashed({ hangOn: "c.create" });
+        const second = await s.next();
+        try {
+          expect((await api(second.url, TOKENS.alice)("DELETE", `/v1/environments/${s.env}`)).status).toBe(200);
+          await second.broker.recover();
+          expect(await after(s, second)).toMatchObject({ a: "gone (not_found)", c: "gone (not_found)" });
+        } finally {
+          void closing(s.first);
+          await closing(second);
+        }
+      });
+
+      it("M a second move after the crash: settled first, then moved, one copy", async () => {
+        const s = await crashed({ hangOn: "c.create" });
+        const second = await s.next();
+        try {
+          expect((await api(second.url, TOKENS.alice)("POST", `/v1/environments/${s.env}:move`, { provider: "c" })).status).toBe(200);
+          expect(await after(s, second)).toEqual({ provider: "c", move: null, a: "gone (not_found)", c: "ready", settled: ["rollback"] });
+        } finally {
+          void closing(s.first);
+          await closing(second);
+        }
+      });
+    });
+
+    describe(`a move whose old copy is still to delete, on ${backend.name}`, () => {
+      /** alice's environment moved from a to c, paused, with a's delete failing: the record says source_delete. */
+      async function pending() {
+        let clock = Date.parse("2026-12-01T10:00:00Z");
+        const failing = { on: false };
+        const make = (name: string) => {
+          const inner = inProcessClient(memoryProvider({ readyAfterMs: 0 }));
+          const client: ProviderClient = {
+            description: inner.description,
+            call: ((verb: string, request: unknown) => (verb === "delete" && failing.on && name === "a" ? Promise.reject(new Error("connection reset")) : inner.call(verb as never, request as never))) as ProviderClient["call"],
+          };
+          return { inner, spy: spyClient(client) };
+        };
+        const [a, c, d] = [make("a"), make("c"), make("d")];
+        const { make: db, extra } = await backend.fresh();
+        const broker = await startBroker(testConfig(tempDir(), extra), { db: db(), providers: { a: a.spy, c: c.spy, d: d.spy }, policy: policy(), templates: testTemplates(), reaper: false, failureFloorMs: 0, logger: silentLogger, now: () => clock });
+        const alice = api(broker.url, TOKENS.alice);
+        const env = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "twohomes", provider: "a" })).body.envId;
+        await upload(broker.url, latestToken(a.spy as never), "manual", "work");
+        await alice("POST", `/v1/environments/${env}:pause`, {});
+        failing.on = true;
+        expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "c" })).status).toBe(200);
+        expect((await broker.broker.store.getEnv(env))!.move?.phase).toBe("source_delete");
+        await alice("POST", `/v1/environments/${env}:pause`, {});
+        return { a, c, d, broker, alice, env, failing, advance: (ms: number) => (clock += ms) };
+      }
+
+      it("O1 deleting it deletes the old copy too", async () => {
+        const { a, c, broker, alice, env, failing, advance } = await pending();
+        try {
+          failing.on = false;
+          expect((await alice("DELETE", `/v1/environments/${env}`)).status).toBe(200);
+          advance(60 * 60_000);
+          await broker.broker.recover();
+          expect([await where(a.inner, env), await where(c.inner, env)]).toEqual(["gone (not_found)", "gone (not_found)"]);
+        } finally {
+          await closing(broker);
+        }
+      });
+
+      it("O2 a second move deletes the old copy first, or is refused while it cannot", async () => {
+        const { a, c, d, broker, alice, env, failing } = await pending();
+        try {
+          const refused = await alice<{ error: { code: string; message: string } }>("POST", `/v1/environments/${env}:move`, { provider: "d" });
+          expect([refused.status, refused.body.error.code]).toEqual([409, "conflict"]);
+          expect(refused.body.error.message).toStartWith("twohomes's old copy on a is not deleted yet (connection reset); it moves again once that is done; Hangar tries again at ");
+          expect(await where(d.inner, env)).toBe("gone (not_found)");
+          failing.on = false;
+          expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "d" })).status).toBe(200);
+          expect([await where(a.inner, env), await where(c.inner, env), await where(d.inner, env)]).toEqual(["gone (not_found)", "gone (not_found)", "ready"]);
+          expect((await broker.broker.store.getEnv(env))!.move).toBeUndefined();
+        } finally {
+          await closing(broker);
+        }
+      });
+
+      it("O3 a move back to the old copy's provider says why it waits, then goes once the copy is gone", async () => {
+        const { a, c, broker, alice, env, failing } = await pending();
+        try {
+          const refused = await alice<{ error: { message: string } }>("POST", `/v1/environments/${env}:move`, { provider: "a" });
+          expect(refused.status).toBe(409);
+          expect(refused.body.error.message).toStartWith("twohomes's old copy on a is not deleted yet (connection reset), so it cannot move back there until it is; Hangar tries again at ");
+          failing.on = false;
+          expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "a" })).status).toBe(200);
+          expect((await broker.broker.store.getEnv(env))!.provider).toBe("a");
+          expect([await where(a.inner, env), await where(c.inner, env)]).toEqual(["ready", "gone (not_found)"]);
+        } finally {
+          await closing(broker);
+        }
+      });
+    });
+  });
+}

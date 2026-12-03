@@ -466,6 +466,9 @@ async function phaseFourB(): Promise<void> {
   writeFileSync(failDelete, "");
   await call("move", "POST", path(NAMES.moveEnv, ":move"), { provider: "leakyb" });
   await call("move-after", "GET", path(NAMES.moveEnv));
+  // A second move while the old copy is still to delete: refused, and a move back to it says it waits.
+  await call("move-again-refused", "POST", path(NAMES.moveEnv, ":move"), { provider: "leakyb" });
+  await call("move-back-refused", "POST", path(NAMES.moveEnv, ":move"), { provider: "leaky" });
   rmSync(failDelete);
   // A move a broker left unfinished: one whose source provider is gone (named after the person), which recovery
   // cannot settle; then one whose target never got it, rolled back by the next change that takes the lease.
@@ -1129,6 +1132,8 @@ const PHASE4B_STATUS: Record<string, number> = {
   "move-target-fails": 503,
   "move": 200,
   "move-after": 200,
+  "move-again-refused": 409,
+  "move-back-refused": 409,
   "move-settle-view": 200,
   "move-settle": 202,
   "move-settle-after": 200,
@@ -1293,6 +1298,8 @@ describe("leak test: secrets and personal data", () => {
     expect(readFileSync(providerLog, "utf8")).toContain("Connect failed");
     expect(responses["move-after"]).toContain('"provider":"leakyb"');
     expect(responses["move-after"]).toContain("was not deleted yet");
+    expect(responses["move-again-refused"]).toContain("it moves again once that is done");
+    expect(responses["move-back-refused"]).toContain("so it cannot move back there until it is");
     expect(brokerLogger.text()).toContain("A moved environment's old copy was not deleted");
     expect(readFileSync(providerLog, "utf8")).toContain("Delete failed");
     expect(brokerLogger.text()).toContain("Recovery could not settle a move");

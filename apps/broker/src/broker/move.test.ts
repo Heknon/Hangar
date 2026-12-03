@@ -213,6 +213,62 @@ describe("a running environment's move", () => {
       await t.close();
     }
   });
+
+  it("finds its pause's snapshot by id, not by the clock: one stamped before the pause began still counts (review round 2)", async () => {
+    // The broker that serves the upload can run behind the one that pauses: here the clock steps back a minute
+    // as the pause begins, so the snapshot's time is earlier than the pause's.
+    let clock = Date.parse("2026-12-01T10:00:00Z");
+    const state = { url: "", credential: "", body: "written-before-the-pause", skip: false };
+    const inner = pausingWithSnapshot(state);
+    const a = spyClient(wrap(inner, async (verb, _request, next) => {
+      if (verb === "pause") clock -= 60_000;
+      return next();
+    }));
+    const c = memory();
+    const t = await testBroker({ providers: { a, c }, policy: policy(), moveTimeoutMs: 1000, now: () => clock });
+    state.url = t.url;
+    try {
+      const alice = t.as(TOKENS.alice);
+      const env = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "skewed", provider: "a" })).body.envId;
+      state.credential = tokenOf(inner);
+      await upload(t.url, state.credential, "manual", "older");
+      const moved = await alice<MoveResult>("POST", `/v1/environments/${env}:move`, { provider: "c" });
+      expect(moved.status).toBe(200);
+      expect(await restored(t.url, tokenOf(c))).toBe("written-before-the-pause");
+    } finally {
+      await t.close();
+    }
+  });
+});
+
+describe("an archived environment's move", () => {
+  it("moves the snapshot it was archived with, which a resume would restore, not a newer one (review round 2)", async () => {
+    const hooks = { failCreate: false };
+    const inner = memory();
+    const a = spyClient(wrap(inner, (verb, _request, next) => (verb === "create" && hooks.failCreate ? Promise.reject(new Error("no capacity")) : next())));
+    const c = memory();
+    const t = await testBroker({ providers: { a, c }, policy: policy() });
+    try {
+      const alice = t.as(TOKENS.alice);
+      const env = (await alice<{ envId: string }>("POST", "/v1/environments", { name: "chosen", provider: "a" })).body.envId;
+      const good = await fetch(`${t.url}/v1/environment/snapshot?reason=manual`, { method: "PUT", headers: { authorization: `Bearer ${tokenOf(inner)}`, "content-type": "application/gzip" }, body: "the-chosen-one" });
+      const goodId = ((await good.json()) as { id: string }).id;
+      await Bun.sleep(5);
+      await upload(t.url, tokenOf(inner), "manual", "a-newer-one");
+      // A restore of the older one whose create fails leaves it archived on that snapshot.
+      hooks.failCreate = true;
+      await alice("POST", `/v1/environments/${env}:restore`, { snapshot: goodId });
+      hooks.failCreate = false;
+      expect((await t.broker.store.getEnv(env))!.pause?.archived?.snapshot).toBe(goodId);
+      const dry = await alice<MoveResult>("POST", `/v1/environments/${env}:move`, { provider: "c", dryRun: true });
+      expect(dry.body.notes.join(" ")).toContain(`It moves from snapshot ${goodId}, the one it was archived with`);
+      const moved = await alice<MoveResult>("POST", `/v1/environments/${env}:move`, { provider: "c" });
+      expect(moved.status).toBe(200);
+      expect(await restored(t.url, tokenOf(c))).toBe("the-chosen-one");
+    } finally {
+      await t.close();
+    }
+  });
 });
 
 describe("a move's old copy", () => {

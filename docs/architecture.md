@@ -1062,12 +1062,19 @@ without labels.
 `POST /v1/environments/{id}:move` `{provider, overrides?, dryRun?}` (`hangar move`, and Move in the console's drawer)
 moves an environment to another provider under its envId, so its name, shares, ports, network memberships and
 identity `sub` stay. Under the lifecycle lease, a running source is paused first, and the move carries the light
-snapshot that pause uploads, so what was written up to the pause comes over (one taken earlier would lose it); a
-source that is already paused carries its newest. If the pause uploads none (a runtime that could not), the move
-is refused, not retryable, and the source resumed. The broker records each step in the row's `move`
-(`pausing`, `creating`, `source_delete`) before it takes it, so a broker that dies mid-move leaves a record the next
-lease holder or the recovery loop settles: back to the source while the target is not ready, forward (delete the
-source) once it is; `move.settle` in the audit log says which. Once the target says ready, the source is deleted; if
+snapshot that pause uploads (found by id, as one that was not there before the pause, so no clock is compared), so
+what was written up to the pause comes over (one taken earlier would lose it); a source that is already paused
+carries its newest, and an archived one the snapshot it was archived with (what a resume would restore), which the
+dry run names. If the pause uploads none (a runtime that could not), the move is refused, not retryable, and the
+source resumed. The broker records each step in the row's `move` (`pausing`, `creating`, `resuming_source`,
+`source_delete`) before it takes it, so a broker that dies mid-move leaves a record the next lease holder or the
+recovery loop settles: back to the source while the target is not ready, forward (delete the source) once it is;
+`move.settle` in the audit log says which. The target is always the record's: it goes forward only from `creating`
+with the row already on the target and the target ready, and a rollback deletes the target only while the row
+points at it, so a broker that dies before the row switches, or while a rollback resumes the source
+(`resuming_source`), never has the source deleted. A move of an environment whose old copy is still to delete
+deletes it first; while it cannot, the move is refused (retryable), saying so, and a move back to the old copy's
+provider says it waits for that delete. Once the target says ready, the source is deleted; if
 it fails or is not ready within 10 minutes, the target is deleted, the row points at the source again and a source
 that ran is resumed. A source that cannot be deleted yet is tried again with backoff (30 s doubling to an hour),
 and the environment shows a retryable problem naming where its old copy is meanwhile. A provider whose capabilities

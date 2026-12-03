@@ -71,10 +71,13 @@ export interface MoveProvider {
 /**
  * A move (next.md section 19), written before the row changes and at each step, so whoever holds the lease next
  * (another broker, after this one died) finishes it: `pausing` and `creating` roll back to the source unless the
- * target is ready (then forward); `source_delete` deletes the old copy, retried by recovery until it goes.
+ * row points at the target and the target is ready (then forward); `resuming_source` (a rollback whose row is back
+ * on the source) resumes the source; `source_delete` deletes the old copy, retried by recovery until it goes. The
+ * target is always the record's, never the row's provider: a broker can die before the row moves, or after a
+ * rollback moved it back.
  */
 export interface MoveRecord {
-  phase: "pausing" | "creating" | "source_delete";
+  phase: "pausing" | "creating" | "resuming_source" | "source_delete";
   since: string;
   source: MoveProvider;
   target: MoveProvider;
