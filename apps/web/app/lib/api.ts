@@ -5,6 +5,9 @@ import {
   ConsoleSession,
   GatewayView,
   Invite,
+  MoveResult,
+  Network,
+  NetworkList,
   Org,
   RetentionView,
   ShareList,
@@ -54,6 +57,8 @@ import {
   type SnapshotKind,
 } from "@hangar/protocol";
 import { csrfToken } from "./session.ts";
+
+const PortItems = z.object({ items: z.array(z.number().int()) });
 
 /** Codes the broker sends, plus two the client produces when there is no usable response. */
 export type ApiErrorCode = ErrorCode | "network" | "bad_response";
@@ -306,6 +311,24 @@ export function createClient(options: ClientOptions = {}) {
           body: { name, ...(options.snapshot ? { snapshot: options.snapshot } : {}), ...(options.dryRun ? { dryRun: true } : {}), ...(options.personal ? { personal: true } : {}) },
           schema: ForkResponse,
         }),
+      /** To another provider (or region), keeping its envId, name, shares and networks. `dryRun` says what it carries. */
+      move: (envId: string, provider: string, options: { region?: string | undefined; dryRun?: boolean } = {}) =>
+        call("POST", `/v1/environments/${seg(envId)}:move`, {
+          body: { provider, ...(options.region ? { overrides: { region: options.region } } : {}), ...(options.dryRun ? { dryRun: true } : {}) },
+          schema: MoveResult,
+        }),
+      /** The ports its network peers may reach. */
+      networkPorts: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/network-ports`, { schema: PortItems }).then((r) => r.items),
+      exposeToNetworks: (envId: string, port: number) => call("POST", `/v1/environments/${seg(envId)}/network-ports`, { body: { port }, schema: PortItems }).then((r) => r.items),
+      unexposeFromNetworks: (envId: string, port: number) => call("DELETE", `/v1/environments/${seg(envId)}/network-ports/${port}`, { schema: PortItems }).then((r) => r.items),
+    },
+    networks: {
+      list: () => call("GET", "/v1/networks", { schema: NetworkList }).then((r) => r.items),
+      get: (ref: string) => call("GET", `/v1/networks/${seg(ref)}`, { schema: Network }),
+      create: (name: string, org?: string) => call("POST", "/v1/networks", { body: { name, ...(org ? { org } : {}) }, schema: Network }),
+      remove: (ref: string) => call("DELETE", `/v1/networks/${seg(ref)}`),
+      addMember: (ref: string, env: string) => call("POST", `/v1/networks/${seg(ref)}/members`, { body: { env }, schema: Network }),
+      removeMember: (ref: string, env: string) => call("DELETE", `/v1/networks/${seg(ref)}/members/${seg(env)}`),
     },
     snapshots: {
       remove: (id: string) => call("DELETE", `/v1/snapshots/${seg(id)}`),

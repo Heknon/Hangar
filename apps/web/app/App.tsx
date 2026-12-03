@@ -6,6 +6,7 @@ import { Icon, Logo, type IconName } from "./components/icons.tsx";
 import { cx, ToastProvider, useToast } from "./components/ui.tsx";
 import { InvitePage, Landing } from "./pages/Landing.tsx";
 import { OrgsPage } from "./pages/Orgs.tsx";
+import { NetworksPage } from "./pages/Networks.tsx";
 import { EnvironmentsPage } from "./pages/Environments.tsx";
 import { TemplatesPage } from "./pages/Templates.tsx";
 import { TemplateBuilder } from "./pages/TemplateBuilder.tsx";
@@ -80,6 +81,7 @@ const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: "/catalog", label: "Catalog", icon: "catalog" },
   { href: "/images", label: "Images", icon: "images" },
   { href: "/providers", label: "Providers", icon: "providers" },
+  { href: "/networks", label: "Networks", icon: "network" },
   { href: "/orgs", label: "Orgs", icon: "orgs" },
   { href: "/account", label: "Account", icon: "account" },
 ];
@@ -99,6 +101,8 @@ function routeFor(path: string, query: URLSearchParams = new URLSearchParams()):
   if (path === "/providers/new") return <ProviderFormPage key="new" />;
   if ((m = match("/providers/:name", path))) return <ProviderFormPage key={m.name} name={m.name!} />;
   if (path === "/account") return <AccountPage />;
+  if (path === "/networks") return <NetworksPage />;
+  if ((m = match("/networks/:ref", path))) return <NetworksPage key={m.ref} network={m.ref!} />;
   if (path === "/orgs") return <OrgsPage />;
   if ((m = match("/orgs/:slug", path))) return <OrgsPage key={m.slug} slug={m.slug!} />;
   if (path === "/approvals") return <ApprovalsPage />;
