@@ -616,5 +616,10 @@ describe("storage usage", () => {
     expect((await t.alice("GET", "/v1/storage?cursor=nonsense")).body.error?.path).toBe("cursor");
     const first = (await t.alice<StorageUsage>("GET", "/v1/storage?limit=2")).body.nextCursor!;
     expect((await t.alice("GET", `/v1/storage?sort=name&cursor=${first}`)).body.error?.path).toBe("cursor");
+    // Sealed (review 6a N7): the name it ends at cannot be read from it, and one made by hand is refused.
+    const byName = (await t.alice<StorageUsage>("GET", "/v1/storage?sort=name&limit=2")).body;
+    expect(Buffer.from(byName.nextCursor!, "base64url").toString("latin1")).not.toContain(byName.items[1]!.name);
+    const forged = Buffer.from(JSON.stringify({ s: "name", b: 0, n: byName.items[1]!.name, c: 0, l: "", e: byName.items[1]!.envId })).toString("base64url");
+    expect((await t.alice("GET", `/v1/storage?sort=name&cursor=${forged}`)).body.error?.path).toBe("cursor");
   });
 });

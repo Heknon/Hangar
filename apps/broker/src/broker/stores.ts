@@ -374,7 +374,7 @@ export class SnapshotStores {
       "query",
     );
     const { sort, limit } = parsed;
-    const cursor = parsed.cursor === undefined ? undefined : decodeCursor(parsed.cursor, sort);
+    const cursor = parsed.cursor === undefined ? undefined : decodeCursor(this.#o.store.unseal(parsed.cursor), sort);
     const orgs = await this.#o.memberships(user.id);
     const rows = (await this.#o.store.storageUsage(user.id, { all: [...orgs.keys()], admin: [...orgs].filter(([, role]) => role !== "member").map(([slug]) => slug) })).filter((row) => withinLimits(user.limits, row));
     // Their names are the user's: kept out of telemetry like any list of environments.
@@ -400,7 +400,8 @@ export class SnapshotStores {
     const from = start < 0 ? all.length : start;
     const items = all.slice(from, from + limit);
     const last = items.at(-1);
-    const nextCursor = from + limit < all.length && last ? encodeCursor(sort, last) : undefined;
+    // Sealed: it holds the last item's name, which is the caller's to see, not anyone's who reads a URL it is in.
+    const nextCursor = from + limit < all.length && last ? this.#o.store.seal(encodeCursor(sort, last)) : undefined;
     const owners = [...new Set([user.id, ...rows.map((row) => row.owner)])];
     const quotas = (await Promise.all(owners.map((owner) => this.quota(owner)))).filter((q): q is StorageQuota => !!q);
     return { items, totalBytes: all.reduce((sum, item) => sum + item.bytes, 0), quotas, defaultStore: labels.get(target.ref)!, ...(nextCursor ? { nextCursor } : {}) };
@@ -415,16 +416,19 @@ const providerSettings = (s: Omit<S3StoreOptions, "fetch" | "now" | "credentials
 
 const sameItem = (a: StorageItem, b: StorageItem) => a.envId === b.envId;
 
+/**
+ * Where a page ended: the last item's sort keys. Paging is by those keys, so an environment whose size changed between
+ * pages may be listed twice or not at all on a size sort (documented in architecture.md); the totals are always whole.
+ */
 function encodeCursor(sort: StorageSort, item: StorageItem): string {
-  const c = { s: sort, b: item.bytes, n: item.name, c: item.snapshots + item.diskSnapshots, l: item.lastSnapshotAt ?? "", e: item.envId };
-  return Buffer.from(JSON.stringify(c)).toString("base64url");
+  return JSON.stringify({ s: sort, b: item.bytes, n: item.name, c: item.snapshots + item.diskSnapshots, l: item.lastSnapshotAt ?? "", e: item.envId });
 }
 
 /** The last item of the page before, as a StorageItem that sorts where it did. */
-function decodeCursor(text: string, sort: StorageSort): StorageItem {
+function decodeCursor(text: string | undefined, sort: StorageSort): StorageItem {
   let parsed: z.infer<typeof StorageCursor> | undefined;
   try {
-    parsed = StorageCursor.parse(JSON.parse(Buffer.from(text, "base64url").toString()));
+    parsed = StorageCursor.parse(JSON.parse(text ?? ""));
   } catch {
     parsed = undefined;
   }
