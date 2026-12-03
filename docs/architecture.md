@@ -1002,7 +1002,9 @@ cookie without one (`POST /v1/auth/session`, `POST /v1/auth/invites:accept`) ref
 `envs:pause`, `envs:delete`, `snapshots:write`, `zones:request`, `webhooks:manage`, and `admin` (everything
 its user may do). `apps/broker/src/broker/scopes.ts` maps every route template and method to the scope it
 needs; a route missing there needs `admin`, so a new route is closed to narrow tokens until someone
-decides. Connect and `:run` need `envs:run`, so a token without it gets no gateway token and reaches no
+decides. The router answers only the routes `API_ROUTES` (http.ts) lists, as method and template, with not
+found before it authenticates; `authz.test.ts` has a row for each (every environment route for every role,
+org standing and scope; every other route by who may call it), and fails for a route without one. Connect and `:run` need `envs:run`, so a token without it gets no gateway token and reaches no
 runtime or control channel. Limits (`template`, `provider`,
 `name` such as `ci-*`) bind creates to them and every other call to environments that match. A `template`
 limit is the template's image and commands too: such a token's create may not carry a `spec`, nor a repo

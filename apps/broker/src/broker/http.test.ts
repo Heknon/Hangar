@@ -9,7 +9,8 @@ describe("broker HTTP robustness", () => {
   it("answers a request line that is not a path instead of crashing", async () => {
     const t = await testBroker();
     try {
-      for (const path of ["//", "//x", "/v1//environments"]) expect((await rawRequest(`${t.url}${path}`)).status, path).toBe(401);
+      // No route there: not found, before (and whether or not) the caller is signed in.
+      for (const path of ["//", "//x", "/v1//environments"]) expect((await rawRequest(`${t.url}${path}`)).status, path).toBe(404);
       expect((await rawRequest(`${t.url}//`, { headers: { authorization: `Bearer ${TOKENS.alice}` } })).status).toBe(404);
       expect((await fetch(`${t.url}/healthz`)).status).toBe(200);
     } finally {

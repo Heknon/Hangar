@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { request } from "node:http";
 import { Policy, type ApiToken, type Environment, type GatewayCreated, type TokenScope } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { api, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { api, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody } from "../testkit.ts";
 import type { AccessRole } from "@hangar/protocol";
+import { API_ROUTES, routeTemplate } from "./http.ts";
 
 /**
  * The authorization matrix (next.md section 17): every environment route, for every way of holding it (its
@@ -12,6 +14,8 @@ import type { AccessRole } from "@hangar/protocol";
  * every API token scope. A cell is right when an allowed caller gets past authorization (whatever the
  * route then answers) and a refused one gets exactly the refusal it should: not found when it has no
  * access at all (it cannot tell the environment exists), forbidden when its role or scope is too small.
+ * Every other route has a row saying who may call it. The router answers only API_ROUTES, and a route
+ * there without a row here fails "has a row for every route the router answers".
  */
 
 const STATIC: Record<string, string> = {
@@ -25,31 +29,245 @@ const STATIC: Record<string, string> = {
   grace: "grace-token-0123456789a",
 };
 
-type Action = "read" | "preview" | "connect" | "control" | "ports" | "links" | "pause" | "delete" | "share" | "rename";
+type Action = "read" | "preview" | "connect" | "control" | "ports" | "links" | "pause" | "delete" | "snapshots" | "zones" | "share" | "rename" | "restore";
 const RANK: Record<AccessRole, number> = { viewer: 1, user: 2, admin: 3, owner: 4 };
-const NEEDS: Record<Action, AccessRole> = { read: "viewer", preview: "viewer", connect: "user", control: "user", ports: "user", links: "admin", pause: "admin", delete: "admin", share: "admin", rename: "owner" };
+const NEEDS: Record<Action, AccessRole> = {
+  read: "viewer",
+  preview: "viewer",
+  connect: "user",
+  control: "user",
+  ports: "user",
+  links: "admin",
+  pause: "admin",
+  delete: "admin",
+  snapshots: "admin",
+  zones: "admin",
+  share: "admin",
+  rename: "owner",
+  restore: "owner",
+};
+
+/** What a row's preparation made for its call: a snapshot of the environment. */
+interface Made {
+  snapshot?: string;
+}
+
+/** One environment route, as one way of calling it. */
+interface Row {
+  name: string;
+  /** `METHOD template`, as API_ROUTES has it. */
+  route: string;
+  action: Action;
+  /** The token scope it needs (scopes.ts). */
+  scope: TokenScope;
+  /** One more the broker asks for. */
+  also?: TokenScope;
+  call: (ref: string, made: Made) => [string, string, unknown?];
+  /** Sent as an event stream or a WebSocket upgrade rather than a JSON request. */
+  via?: "events" | "upgrade";
+  /** What its owner does first, before each call. */
+  prepare?: (envId: string) => Promise<Made>;
+  /** Called on the environment once deleted: then only those with the owner role on it have any role. */
+  deleted?: boolean;
+  /** Who gets past authorization, when it is not by role on the environment. */
+  allows?: (who: string, org: boolean) => boolean;
+}
+
+const ZONE = "z-abc123";
 
 /** Each environment route: what it does to it, and the token scope it needs. */
-const ROUTES: { name: string; action: Action; scope: TokenScope; call: (ref: string) => [string, string, unknown?] }[] = [
-  { name: "get", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}`] },
-  { name: "list shares", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/shares`] },
-  { name: "connect", action: "connect", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:connect`, {}] },
-  { name: "run", action: "control", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:run`, { argv: ["true"] }] },
-  { name: "pause", action: "pause", scope: "envs:pause", call: (ref) => ["POST", `/v1/environments/${ref}:pause`, {}] },
-  { name: "resume", action: "pause", scope: "envs:pause", call: (ref) => ["POST", `/v1/environments/${ref}:resume`, {}] },
-  { name: "share", action: "share", scope: "admin", call: (ref) => ["POST", `/v1/environments/${ref}/shares`, { with: "grace", role: "viewer" }] },
-  { name: "rename", action: "rename", scope: "admin", call: (ref) => ["PATCH", `/v1/environments/${ref}`, { name: `renamed-${Math.random().toString(36).slice(2, 8)}` }] },
-  { name: "delete", action: "delete", scope: "envs:delete", call: (ref) => ["DELETE", `/v1/environments/${ref}`] },
+const ROUTES: Row[] = [
+  { name: "get", route: "GET /v1/environments/{id}", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}`] },
+  { name: "follow events", route: "GET /v1/environments/{id}/events", action: "read", scope: "envs:read", via: "events", call: (ref) => ["GET", `/v1/environments/${ref}/events`] },
+  { name: "list snapshots", route: "GET /v1/environments/{id}/snapshots", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/snapshots`] },
+  { name: "list shares", route: "GET /v1/environments/{id}/shares", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/shares`] },
+  { name: "connect", route: "POST /v1/environments/{id}:connect", action: "connect", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:connect`, {}] },
+  { name: "run", route: "POST /v1/environments/{id}:run", action: "control", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:run`, { argv: ["true"] }] },
+  { name: "run over a WebSocket", route: "GET /v1/environments/{id}:run", action: "control", scope: "envs:run", via: "upgrade", call: (ref) => ["GET", `/v1/environments/${ref}:run`] },
+  { name: "pause", route: "POST /v1/environments/{id}:pause", action: "pause", scope: "envs:pause", call: (ref) => ["POST", `/v1/environments/${ref}:pause`, {}] },
+  { name: "resume", route: "POST /v1/environments/{id}:resume", action: "pause", scope: "envs:pause", call: (ref) => ["POST", `/v1/environments/${ref}:resume`, {}] },
+  { name: "share", route: "POST /v1/environments/{id}/shares", action: "share", scope: "admin", call: (ref) => ["POST", `/v1/environments/${ref}/shares`, { with: "grace", role: "viewer" }] },
+  {
+    name: "unshare someone else",
+    route: "DELETE /v1/environments/{id}/shares/{id}",
+    action: "share",
+    scope: "admin",
+    prepare: async (envId) => (expect((await as("alice")("POST", `/v1/environments/${envId}/shares`, { with: "grace", role: "viewer" })).status).toBe(200), {}),
+    call: (ref) => ["DELETE", `/v1/environments/${ref}/shares/grace`],
+  },
+  { name: "rename", route: "PATCH /v1/environments/{id}", action: "rename", scope: "admin", call: (ref) => ["PATCH", `/v1/environments/${ref}`, { name: `renamed-${Math.random().toString(36).slice(2, 8)}` }] },
+  { name: "delete", route: "DELETE /v1/environments/{id}", action: "delete", scope: "envs:delete", call: (ref) => ["DELETE", `/v1/environments/${ref}`] },
+  {
+    name: "recreate once deleted",
+    route: "POST /v1/environments/{id}:recreate",
+    action: "restore",
+    scope: "envs:create",
+    deleted: true,
+    prepare: async (envId) => (expect((await as("alice")("DELETE", `/v1/environments/${envId}`)).status).toBe(200), {}),
+    call: (ref) => ["POST", `/v1/environments/${ref}:recreate`],
+  },
+  {
+    name: "resume once deleted",
+    route: "POST /v1/environments/{id}:resume",
+    action: "restore",
+    scope: "envs:pause",
+    also: "envs:create",
+    deleted: true,
+    prepare: async (envId) => (expect((await as("alice")("DELETE", `/v1/environments/${envId}`)).status).toBe(200), {}),
+    call: (ref) => ["POST", `/v1/environments/${ref}:resume`, {}],
+  },
+  // An org's admins take over what a member who left made: nobody's role on the environment lets them.
+  { name: "take over", route: "POST /v1/environments/{id}:takeover", action: "restore", scope: "admin", allows: (who, org) => org && who === "frank", call: (ref) => ["POST", `/v1/environments/${ref}:takeover`] },
   // Ports (every environment here has port 3000 exposed to links by its maker): a private preview's token is a
   // viewer's; exposing and closing a user's; anything to do with share links an admin's.
-  { name: "list ports", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/ports`] },
-  { name: "open a private preview", action: "preview", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:connect`, { runtime: "p3000" }] },
-  { name: "expose a port privately", action: "ports", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}/ports`, { port: 3001 }] },
-  { name: "expose a port to links", action: "links", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}/ports`, { port: 3002, visibility: "link" }] },
-  { name: "close a port", action: "ports", scope: "envs:run", call: (ref) => ["DELETE", `/v1/environments/${ref}/ports/3000`] },
-  { name: "make a share link", action: "links", scope: "admin", call: (ref) => ["POST", `/v1/environments/${ref}/ports/3000/links`, {}] },
-  { name: "revoke share links", action: "links", scope: "admin", call: (ref) => ["DELETE", `/v1/environments/${ref}/ports/3000/links`] },
+  { name: "list ports", route: "GET /v1/environments/{id}/ports", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/ports`] },
+  { name: "open a private preview", route: "POST /v1/environments/{id}:connect", action: "preview", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:connect`, { runtime: "p3000" }] },
+  { name: "expose a port privately", route: "POST /v1/environments/{id}/ports", action: "ports", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}/ports`, { port: 3001 }] },
+  { name: "expose a port to links", route: "POST /v1/environments/{id}/ports", action: "links", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}/ports`, { port: 3002, visibility: "link" }] },
+  { name: "close a port", route: "DELETE /v1/environments/{id}/ports/{port}", action: "ports", scope: "envs:run", call: (ref) => ["DELETE", `/v1/environments/${ref}/ports/3000`] },
+  { name: "make a share link", route: "POST /v1/environments/{id}/ports/{port}/links", action: "links", scope: "admin", call: (ref) => ["POST", `/v1/environments/${ref}/ports/3000/links`, {}] },
+  { name: "revoke share links", route: "DELETE /v1/environments/{id}/ports/{port}/links", action: "links", scope: "admin", call: (ref) => ["DELETE", `/v1/environments/${ref}/ports/3000/links`] },
+  // Zones and their apps (the zone does not exist: past authorization, its holder learns that).
+  { name: "list zones", route: "GET /v1/environments/{id}/zones", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/zones`] },
+  { name: "release a zone", route: "DELETE /v1/environments/{id}/zones/{id}", action: "zones", scope: "zones:request", call: (ref) => ["DELETE", `/v1/environments/${ref}/zones/${ZONE}`] },
+  { name: "extend a zone", route: "POST /v1/environments/{id}/zones/{id}:extend", action: "zones", scope: "zones:request", call: (ref) => ["POST", `/v1/environments/${ref}/zones/${ZONE}:extend`, {}] },
+  { name: "touch a zone", route: "POST /v1/environments/{id}/zones/{id}:touch", action: "zones", scope: "zones:request", call: (ref) => ["POST", `/v1/environments/${ref}/zones/${ZONE}:touch`, {}] },
+  { name: "list a zone's apps", route: "GET /v1/environments/{id}/zones/{id}/apps", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/zones/${ZONE}/apps`] },
+  { name: "read an app's logs", route: "GET /v1/environments/{id}/zones/{id}/apps/{id}/logs", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/zones/${ZONE}/apps/web/logs`] },
+  { name: "deploy an app", route: "POST /v1/environments/{id}/zones/{id}/apps", action: "zones", scope: "zones:request", call: (ref) => ["POST", `/v1/environments/${ref}/zones/${ZONE}/apps`, {}] },
+  { name: "remove an app", route: "DELETE /v1/environments/{id}/zones/{id}/apps/{id}", action: "zones", scope: "zones:request", call: (ref) => ["DELETE", `/v1/environments/${ref}/zones/${ZONE}/apps/web`] },
+  {
+    name: "delete a snapshot",
+    route: "DELETE /v1/snapshots/{id}",
+    action: "snapshots",
+    scope: "snapshots:write",
+    prepare: async (envId) => {
+      const row = (await broker.broker.store.getEnv(envId))!;
+      const id = `snap-${Math.random().toString(36).slice(2, 10)}`;
+      await broker.broker.store.insertSnapshot({ id, envId, owner: row.owner, key: `${envId}/${id}.tar.gz`, size: 1, reason: "manual", createdAt: new Date().toISOString() });
+      return { snapshot: id };
+    },
+    call: (_ref, made) => ["DELETE", `/v1/snapshots/${made.snapshot}`],
+  },
 ];
+
+/**
+ * Every other route: who may call it. `public`: anyone (a sign-in flow, discovery, health); `signed-in`: anyone
+ * signed in, each route then deciding by what it touches (orgs, gateways, tokens: the tests below and its own);
+ * `gateway`: the deployment's gateway secret or a registered gateway's token; `cron`: the scheduler's secret;
+ * `environment`: an environment's own credential.
+ */
+type Who = "public" | "signed-in" | "gateway" | "cron" | "environment";
+const ELSEWHERE: Record<string, Who> = {
+  "GET /.well-known/hangar": "public",
+  "GET /.well-known/jwks.json": "public",
+  "GET /healthz": "public",
+  "GET /readyz": "public",
+  "GET /v1/auth/providers": "public",
+  "POST /v1/auth/login": "public",
+  "POST /v1/auth/session": "public",
+  "POST /v1/auth/invites:accept": "public",
+  "GET /v1/auth/oidc/{id}/start": "public",
+  "GET /v1/auth/oidc/callback": "public",
+  "GET /v1/oauth/callback": "public",
+  "GET /internal/tick/{id}": "cron",
+  "POST /internal/tick/{id}": "cron",
+  "POST /v1/internal/activity": "gateway",
+  "GET /v1/internal/revocations": "gateway",
+  "GET /v1/gateway/self": "gateway",
+  "GET /v1/internal/telemetry-key": "gateway",
+  "POST /v1/internal/preview-links": "gateway",
+  "GET /v1/environment/credentials": "environment",
+  "GET /v1/environment/snapshot": "environment",
+  "PUT /v1/environment/snapshot": "environment",
+  "GET /v1/environment/forge-tokens": "environment",
+  "GET /v1/environment/zones:kinds": "environment",
+  "GET /v1/environment/zones": "environment",
+  "POST /v1/environment/zones": "environment",
+  "GET /v1/environment/zones/{id}": "environment",
+  "DELETE /v1/environment/zones/{id}": "environment",
+  "GET /v1/environment/zones/{id}/credentials": "environment",
+  "POST /v1/environment/zones/{id}:resize": "environment",
+  "POST /v1/environment/zones/{id}:extend": "environment",
+  "POST /v1/environment/zones/{id}:touch": "environment",
+  "GET /v1/environment/zones/{id}/apps": "environment",
+  "POST /v1/environment/zones/{id}/apps": "environment",
+  "DELETE /v1/environment/zones/{id}/apps/{id}": "environment",
+  "GET /v1/environment/zones/{id}/apps/{id}/logs": "environment",
+  "POST /v1/auth/logout": "signed-in",
+  "GET /v1/auth/session": "signed-in",
+  "DELETE /v1/auth/session": "signed-in",
+  "POST /v1/auth/invites": "signed-in",
+  "PUT /v1/me/password": "signed-in",
+  "GET /v1/me": "signed-in",
+  "GET /v1/me/retention": "signed-in",
+  "PUT /v1/me/retention": "signed-in",
+  "GET /v1/me/tokens": "signed-in",
+  "POST /v1/me/tokens": "signed-in",
+  "DELETE /v1/me/tokens/{id}": "signed-in",
+  "GET /v1/me/overrides": "signed-in",
+  "PUT /v1/me/overrides": "signed-in",
+  "DELETE /v1/me/overrides": "signed-in",
+  "GET /v1/me/credentials": "signed-in",
+  "PUT /v1/me/credentials/{id}": "signed-in",
+  "DELETE /v1/me/credentials/{id}": "signed-in",
+  "GET /v1/gateways": "signed-in",
+  "POST /v1/gateways": "signed-in",
+  "DELETE /v1/gateways/{id}": "signed-in",
+  "POST /v1/gateways/{id}:check": "signed-in",
+  "GET /v1/orgs": "signed-in",
+  "POST /v1/orgs": "signed-in",
+  "GET /v1/orgs/{id}": "signed-in",
+  "PATCH /v1/orgs/{id}": "signed-in",
+  "DELETE /v1/orgs/{id}": "signed-in",
+  "GET /v1/orgs/{id}/retention": "signed-in",
+  "PUT /v1/orgs/{id}/retention": "signed-in",
+  "POST /v1/orgs/{id}/members": "signed-in",
+  "DELETE /v1/orgs/{id}/members/{id}": "signed-in",
+  "GET /v1/forges": "signed-in",
+  "POST /v1/forges/{id}/oauth:start": "signed-in",
+  "PUT /v1/forges/{id}/token": "signed-in",
+  "DELETE /v1/forges/{id}": "signed-in",
+  "GET /v1/artifactory": "signed-in",
+  "DELETE /v1/artifactory": "signed-in",
+  "PUT /v1/artifactory/token": "signed-in",
+  "GET /v1/artifactory/repositories": "signed-in",
+  "GET /v1/secrets": "signed-in",
+  "GET /v1/network-profiles": "signed-in",
+  "GET /v1/storage-volumes": "signed-in",
+  "GET /v1/environments/events": "signed-in",
+  "GET /v1/zone-requests/events": "signed-in",
+  "POST /v1/hello": "signed-in",
+  "POST /v1/specs:preview": "signed-in",
+  "POST /v1/specs:check": "signed-in",
+  "GET /v1/templates": "signed-in",
+  "POST /v1/templates": "signed-in",
+  "GET /v1/templates/{id}": "signed-in",
+  "PUT /v1/templates/{id}": "signed-in",
+  "DELETE /v1/templates/{id}": "signed-in",
+  "GET /v1/catalog/templates": "signed-in",
+  "GET /v1/catalog/templates/{id}/{id}": "signed-in",
+  "POST /v1/catalog/templates/{id}/{id}:copy": "signed-in",
+  "GET /v1/images": "signed-in",
+  "POST /v1/images": "signed-in",
+  "DELETE /v1/images/{id}": "signed-in",
+  "GET /v1/providers": "signed-in",
+  "POST /v1/providers": "signed-in",
+  "POST /v1/providers:test": "signed-in",
+  "GET /v1/providers/{id}": "signed-in",
+  "PUT /v1/providers/{id}": "signed-in",
+  "DELETE /v1/providers/{id}": "signed-in",
+  "POST /v1/providers/{id}:test": "signed-in",
+  "GET /v1/zone-requests": "signed-in",
+  "POST /v1/zone-requests/{id}:approve": "signed-in",
+  "POST /v1/zone-requests/{id}:deny": "signed-in",
+  "GET /v1/environments": "signed-in",
+  "POST /v1/environments": "signed-in",
+  "GET /v1/environments:resumable": "signed-in",
+};
+
+/** A path the route template stands for. */
+const sample = (template: string) => template.replaceAll("{id}", ZONE).replaceAll("{port}", "3000");
 
 let broker: RunningBroker;
 const as = (who: string) => api(broker.url, STATIC[who] ?? who);
@@ -60,7 +278,7 @@ beforeAll(async () => {
   broker = await startBroker(testConfig(dataDir, { auth: { tokens }, gatewayUrl: "https://gw.test", gatewayHostSuffix: "envs.test" }), {
     db: testDb(),
     providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
-    policy: Policy.parse({ ...testPolicy({ running: 500, total: 500 }) }),
+    policy: Policy.parse({ ...testPolicy({ running: 2000, total: 2000 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" } }),
     templates: testTemplates(),
     eventPollMs: 20,
     reaper: false,
@@ -96,18 +314,103 @@ async function exposed(envId: string) {
   expect((await as("alice")("POST", `/v1/environments/${envId}/ports`, { port: 3000, visibility: "link" })).status).toBe(200);
 }
 
+/** A WebSocket upgrade's answer: 101, or the refusal and its body. */
+function upgrade(path: string, token: string): Promise<{ status: number; body: ApiBody }> {
+  return new Promise((resolve, reject) => {
+    const req = request(`${broker.url}${path}`, {
+      headers: { connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13", authorization: `Bearer ${token}` },
+    });
+    req.on("response", (res) => {
+      let text = "";
+      res.on("data", (chunk: Buffer) => (text += chunk.toString()));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: (text ? JSON.parse(text) : {}) as ApiBody }));
+    });
+    req.on("upgrade", (res, socket) => (socket.destroy(), resolve({ status: res.statusCode ?? 101, body: {} as ApiBody })));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+/** The row's call on environment `ref`, with `token`, after what its owner does first. */
+async function send(row: Row, ref: string, token: string): Promise<{ status: number; body: ApiBody }> {
+  const [method, path, body] = row.call(ref, row.prepare ? await row.prepare(ref) : {});
+  if (row.via === "upgrade") return upgrade(path, token);
+  if (row.via === "events") {
+    const response = await fetch(`${broker.url}${path}`, { headers: { authorization: `Bearer ${token}` } });
+    if (response.ok) return (await response.body?.cancel(), { status: response.status, body: {} as ApiBody });
+    return { status: response.status, body: (await response.json()) as ApiBody };
+  }
+  return api(broker.url, token)(method, path, body);
+}
+
 const allowed = (role: AccessRole | undefined, action: Action) => !!role && RANK[role] >= RANK[NEEDS[action]];
 
-async function expectCell(who: string, route: (typeof ROUTES)[number], ref: string, role: AccessRole | undefined) {
-  const [method, path, body] = route.call(ref);
-  const response = await as(who)(method, path, body);
-  const cell = `${who} (${role ?? "no access"}) ${route.name}`;
-  if (allowed(role, route.action)) expect([401, 403, 404], `${cell}: ${JSON.stringify(response.body)}`).not.toContain(response.status);
-  else if (!role) expect([response.status, response.body.error?.code], cell).toEqual([404, "not_found"]);
+/**
+ * One cell: `role` is what the caller holds on the environment before the row's preparation (on a deleted one
+ * only the owner role counts). Let through means anything but 401, 403 and the environment's not found.
+ */
+async function expectCell(who: string, row: Row, ref: string, role: AccessRole | undefined, org: boolean, token = STATIC[who]!) {
+  const response = await send(row, ref, token);
+  const held = row.deleted && role !== "owner" ? undefined : role;
+  const cell = `${who} (${held ?? "no access"}) ${row.name}`;
+  const through = row.allows ? row.allows(who, org) : allowed(held, row.action);
+  if (through) {
+    expect([401, 403], `${cell}: ${JSON.stringify(response.body)}`).not.toContain(response.status);
+    expect(response.body.error?.message, cell).not.toBe(`environment ${ref} not found`);
+  } else if (!held) expect([response.status, response.body.error?.code], cell).toEqual([404, "not_found"]);
   else expect([response.status, response.body.error?.code], cell).toEqual([403, "forbidden"]);
 }
 
 describe("the authorization matrix", () => {
+  it("has a row for every route the router answers, and each row calls the route it names", () => {
+    const rows = new Set([...ROUTES.map((row) => row.route), ...Object.keys(ELSEWHERE)]);
+    expect([...API_ROUTES].filter((route) => !rows.has(route)), "routes with no row").toEqual([]);
+    expect([...rows].filter((route) => !API_ROUTES.has(route)), "rows for no route").toEqual([]);
+    expect(ROUTES.map((row) => row.route).filter((route) => ELSEWHERE[route]), "rows in both").toEqual([]);
+    for (const row of ROUTES) {
+      const [method, path] = row.call("env-0000aaaa", { snapshot: "snap-0000aaaa" });
+      expect(`${method} ${routeTemplate(path)}`, row.name).toBe(row.route);
+    }
+    for (const route of Object.keys(ELSEWHERE)) {
+      const [method, template] = route.split(" ") as [string, string];
+      expect(`${method} ${routeTemplate(sample(template))}`).toBe(route);
+    }
+  });
+
+  it("answers nothing outside its routes, before asking who is calling", async () => {
+    for (const [method, path] of [["PUT", "/v1/me"], ["POST", "/v1/environments/env-0000aaaa"], ["GET", "/v1/nothing-here"], ["PATCH", "/v1/snapshots/snap-0000aaaa"]] as const) {
+      const response = await api(broker.url, undefined)(method, path, method === "GET" ? undefined : {});
+      expect([response.status, response.body.error?.message], `${method} ${path}`).toEqual([404, `no route ${method} ${path}`]);
+    }
+  });
+
+  it("each route that is not one environment's lets in only who its row says", async () => {
+    // Sign-in flows answer with redirects, to identity providers among others: they are not followed.
+    const call = async (method: string, path: string, token: string | undefined) => {
+      const body = method === "GET" || method === "DELETE" ? undefined : "{}";
+      const response = await fetch(`${broker.url}${path}`, {
+        method,
+        redirect: "manual",
+        headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { "content-type": "application/json" } : {}) },
+        ...(body ? { body } : {}),
+      });
+      const text = await response.text();
+      return { status: response.status, body: (response.headers.get("content-type")?.includes("json") && text ? JSON.parse(text) : {}) as ApiBody };
+    };
+    for (const [route, who] of Object.entries(ELSEWHERE)) {
+      const [method, template] = route.split(" ") as [string, string];
+      const path = sample(template);
+      const nobody = await call(method, path, undefined);
+      // (Signed in, an event stream would stay open: only routes that take other credentials are asked so.)
+      const asAlice = who === "public" || who === "signed-in" ? nobody : await call(method, path, STATIC.alice);
+      if (who === "public") expect(nobody.status, `${route} answers without credentials`).not.toBe(401);
+      else if (who === "signed-in") expect([nobody.status, nobody.body.error?.code], route).toEqual([401, "unauthorized"]);
+      // A user's own token is not what these take; the scheduler's tick is not there at all without its secret.
+      else if (who === "cron") expect([401, 404], route).toContain(asAlice.status);
+      else for (const response of [nobody, asAlice]) expect([response.status, response.body.error?.code], `${route} (${who})`).toEqual([401, "unauthorized"]);
+    }
+  }, 30_000);
+
   const holders: [string, AccessRole | undefined][] = [
     ["alice", "owner"],
     ["dave", "admin"],
@@ -116,21 +419,21 @@ describe("the authorization matrix", () => {
     ["erin", undefined],
     ["root", "owner"],
   ];
-  for (const route of ROUTES) {
-    it(`${route.name}: an owner, each share role, a stranger and an operator admin`, async () => {
-      for (const [who, role] of holders) await expectCell(who, route, await personal(), role);
-    });
+  for (const row of ROUTES) {
+    it(`${row.name}: an owner, each share role, a stranger and an operator admin`, async () => {
+      for (const [who, role] of holders) await expectCell(who, row, await personal(), role, false);
+    }, 30_000);
   }
 
-  for (const route of ROUTES) {
-    it(`${route.name}: an org's owner, the member who made it, other members (with and without an org share), outsiders`, async () => {
+  for (const row of ROUTES) {
+    it(`${row.name}: an org's owner, the member who made it, other members (with and without an org share), outsiders`, async () => {
       // frank owns acme; alice made it; erin is a plain member; bob is outside acme.
-      for (const [who, role] of [["frank", "owner"], ["alice", "owner"], ["erin", undefined], ["bob", undefined]] as const) await expectCell(who, route, await orgOwned(), role);
+      for (const [who, role] of [["frank", "owner"], ["alice", "owner"], ["erin", undefined], ["bob", undefined]] as const) await expectCell(who, row, await orgOwned(), role, true);
       for (const shared of ["viewer", "user"] as const) {
-        await expectCell("erin", route, await orgOwned(shared), shared);
-        await expectCell("bob", route, await orgOwned(shared), undefined);
+        await expectCell("erin", row, await orgOwned(shared), shared, true);
+        await expectCell("bob", row, await orgOwned(shared), undefined, true);
       }
-    });
+    }, 30_000);
   }
 
   const scopes: TokenScope[] = ["envs:read", "envs:create", "envs:run", "envs:pause", "envs:delete", "snapshots:write", "zones:request", "admin"];
@@ -140,19 +443,21 @@ describe("the authorization matrix", () => {
     it(`a token with ${scope} only, on its owner's environment and a viewer's`, async () => {
       const made = await as("alice")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: `t-${scope}`, scopes: [scope] });
       const viewerToken = await as("bob")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: `t-${scope}`, scopes: [scope] });
-      for (const route of ROUTES) {
-        for (const [token, role] of [[made.body.token, "owner"], [viewerToken.body.token, "viewer"]] as const) {
-          const [method, path, body] = route.call(await personal());
-          const response = await api(broker.url, token)(method, path, body);
-          const cell = `${scope} token of a ${role}: ${route.name}`;
-          if (!covers(scope, route.scope)) {
-            expect([response.status, response.body.error?.message], cell).toEqual([403, expect.stringContaining(`do not include ${route.scope}`)]);
-          } else if (allowed(role, route.action)) {
-            expect([401, 403, 404], `${cell}: ${JSON.stringify(response.body)}`).not.toContain(response.status);
-          } else {
+      for (const row of ROUTES) {
+        for (const [who, token, role] of [["alice", made.body.token, "owner"], ["bob", viewerToken.body.token, "viewer"]] as const) {
+          const ref = await personal();
+          const missing = [row.scope, ...(row.also ? [row.also] : [])].find((needed) => !covers(scope, needed));
+          if (!missing) {
             // The scope passes; the role still decides.
-            expect([response.status, response.body.error?.code], cell).toEqual([403, "forbidden"]);
+            await expectCell(who, row, ref, role, false, token);
+            continue;
           }
+          const response = await send(row, ref, token);
+          const cell = `${scope} token of a ${role}: ${row.name}`;
+          // The router asks for the route's scope; the broker for one more only once it has found the environment
+          // (it does not tell someone with no role on it that it exists).
+          if (missing === row.also && row.deleted && role !== "owner") expect([response.status, response.body.error?.code], cell).toEqual([404, "not_found"]);
+          else expect([response.status, response.body.error?.message], cell).toEqual([403, expect.stringContaining(`do not include ${missing}`)]);
         }
       }
       // A narrow token mints no tokens, and runs no orgs, gateways or retention.
@@ -170,7 +475,7 @@ describe("the authorization matrix", () => {
           expect([response.status, response.body.error?.code], `${scope} token: ${method} ${path}`).toEqual([403, "forbidden"]);
         }
       }
-    });
+    }, 120_000);
   }
 
   it("orgs, their retention and gateways: members read, admins run, outsiders learn nothing", async () => {
