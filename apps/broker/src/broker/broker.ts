@@ -2068,7 +2068,7 @@ export class Broker {
       const shared = fromScopes.length && control.direct?.length ? (await this.#directScopes(peer)).some((scope) => fromScopes.includes(scope)) : false;
       return { relay: { url: relayUrl, token, expiresAt: at }, direct: shared ? control.direct!.map((url) => ({ url, token, expiresAt: at })) : [] };
     } catch (error) {
-      this.logger.info("Could not give an environment a route to a peer; it asks again shortly", { env_id: from.envId, peer_env_id: peer.envId, error });
+      this.logger.info("Could not give an environment a route to a peer; it asks again shortly", { env_id: from.envId, error });
       return { direct: [] };
     }
   }
@@ -3295,7 +3295,7 @@ export class Broker {
         if (!(error instanceof HangarError && error.code === "not_found")) this.logger.warn("A moved environment's source was not deleted; delete it on its old provider", { env_id: row.envId, error });
       });
       this.metrics.moves.add(1, { result: "ok" });
-      this.logger.info("Moved an environment to another provider", { env_id: row.envId, seconds: Math.round((performance.now() - started) / 1000) });
+      this.logger.info("Moved an environment to another provider", { env_id: row.envId, duration_ms: Math.round(performance.now() - started) });
       return result;
     }));
   }
