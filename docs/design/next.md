@@ -1344,6 +1344,13 @@ Found in review, not blocking, each owned by the phase named:
   - A private preview tunnel's access is not rechecked while it is open (the 12 h cap ends it).
   - The control e2e runs without a `hostSuffix`.
   - The `linkChannels` cap (16) is per gateway process, not per deployment.
+- From phase 8 (billing.md "As built"), not built: owner emails about the notice and failed payments
+  (no mailer), `usage_events` and the proxy quota, upgrade prompts at the point of use in the console,
+  and the Stripe adapter. Webhooks, cost dashboards, budgets, SSO, audit export and the storage quota
+  call `entitlements.check` and `limit` when their phases build them. `billing_conflicts` has no
+  operator page or alert yet (a warning by kind only). When an org loses Team, tunnels its owners and
+  admins already hold to others' environments run until their tokens expire (15 minutes); new ones
+  are refused.
 
 ## Open questions
 

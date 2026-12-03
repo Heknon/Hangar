@@ -170,6 +170,18 @@ const IMAGE_ROUTE = /^\/v1\/images\/([^/]+)$/;
 const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test|:check)?$/;
 const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
+/** An org's plan and billing (cloud mode): the view, a checkout, the portal, its invoices and one invoice's PDF. */
+const BILLING_ROUTE = /^\/v1\/orgs\/([^/]+)\/billing(?::(checkout|portal)|\/(invoices)(?:\/([^/]+))?)?$/;
+/** A payment provider's webhooks: unauthenticated but for the provider's signature, which the billing module checks. */
+const BILLING_WEBHOOK_PATH = "/v1/billing/paddle";
+/** Paddle's default payment link: the page Paddle.js opens a checkout on (`?_ptxn=`), served with its own CSP. */
+const BILLING_PAY_PATH = "/v1/billing/paddle/pay";
+/** Operator admins (cloud mode with payments): the subscriptions Hangar's records refused, to look into. */
+const BILLING_CONFLICTS_PATH = "/v1/billing/conflicts";
+/** Operator admins: one conflict marked looked into, or a subscription bound to an org. */
+const BILLING_ADMIN_ROUTE = /^\/v1\/billing\/(?:conflicts\/([^/:]+):resolve|subscriptions\/([^/:]+):bind)$/;
+/** A webhook's largest body: Paddle's events are a few kilobytes. */
+const BILLING_WEBHOOK_LIMIT = 256 * 1024;
 
 function cookie(req: IncomingMessage, name: string): string | undefined {
   const found = cookies(req, name);
@@ -214,6 +226,7 @@ const STATIC_PATHS = new Set([
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
   "/v1/orgs", "/v1/gateways", "/v1/costs", "/v1/budgets", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
+  BILLING_WEBHOOK_PATH, BILLING_PAY_PATH, BILLING_CONFLICTS_PATH,
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -237,6 +250,8 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [BUDGET_ROUTE, () => "/v1/budgets/{id}/{id}"],
   [ORG_ROUTE, (m) => `/v1/orgs/{id}${m[2] ? `/${m[2]}` : ""}${m[3] ? "/{id}" : ""}`],
   [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
+  [BILLING_ROUTE, (m) => `/v1/orgs/{id}/billing${m[2] ? `:${m[2]}` : m[3] ? `/invoices${m[4] ? "/{id}" : ""}` : ""}`],
+  [BILLING_ADMIN_ROUTE, (m) => (m[1] !== undefined ? "/v1/billing/conflicts/{id}:resolve" : "/v1/billing/subscriptions/{id}:bind")],
 ];
 
 /**
@@ -296,6 +311,10 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/auth/invites:accept",
   "GET /v1/auth/oidc/{id}/start",
   `GET ${OIDC_CALLBACK_PATH}`,
+  // Billing (cloud mode, with a payment provider): the provider's signature is its only credential.
+  `POST ${BILLING_WEBHOOK_PATH}`,
+  // The checkout page a payer's browser lands on (Paddle's default payment link): public, it holds no account data.
+  `GET ${BILLING_PAY_PATH}`,
   // A signed-in caller's.
   "POST /v1/auth/logout",
   "GET /v1/auth/session",
@@ -333,6 +352,16 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "GET /v1/environments/{id}/cost",
   "POST /v1/orgs/{id}/members",
   "DELETE /v1/orgs/{id}/members/{id}",
+  // Billing (cloud mode): the org's owners and admins.
+  "GET /v1/orgs/{id}/billing",
+  "POST /v1/orgs/{id}/billing:checkout",
+  "POST /v1/orgs/{id}/billing:portal",
+  "GET /v1/orgs/{id}/billing/invoices",
+  "GET /v1/orgs/{id}/billing/invoices/{id}",
+  // Billing conflicts (cloud mode with payments): operator admins.
+  "GET /v1/billing/conflicts",
+  "POST /v1/billing/conflicts/{id}:resolve",
+  "POST /v1/billing/subscriptions/{id}:bind",
   "GET /v1/forges",
   "POST /v1/forges/{id}/oauth:start",
   "PUT /v1/forges/{id}/token",
@@ -411,7 +440,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
 ]);
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "cost", "costs", "budgets", "user", "org", "template", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "cost", "costs", "budgets", "user", "org", "template", "check", "zones", "apps", "logs", "snapshots", "billing", "invoices", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "subscriptions"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
 const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
@@ -553,6 +582,18 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "POST" && path === "/v1/internal/preview-links") {
       if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
       return sendJson(res, 200, await broker.redeemPreviewLink(await readJson(req)));
+    }
+    if (method === "POST" && path === BILLING_WEBHOOK_PATH) {
+      // Mounted only with a payment provider (cloud mode): otherwise there is no such route.
+      if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
+      const body = await readBody(req, BILLING_WEBHOOK_LIMIT);
+      return sendJson(res, 200, await broker.billing.webhook("paddle", req.headers, body));
+    }
+    if (method === "GET" && path === BILLING_PAY_PATH) {
+      if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
+      const page = broker.billing.payPage();
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": page.csp, "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
+      return void res.end(page.html);
     }
     if (method === "GET" && path === "/v1/environment/credentials") return sendJson(res, 200, await broker.environmentCredentials(req.headers.authorization));
     if (path === "/v1/environment/snapshot") {
@@ -717,6 +758,27 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (path === "/v1/orgs") {
       if (method === "GET") return sendJson(res, 200, { items: await broker.orgs.list(user) });
       if (method === "POST") return sendJson(res, 201, await broker.orgs.create(user, await readJson(req)));
+    }
+    const billingAdmin = BILLING_ADMIN_ROUTE.exec(path);
+    if (billingAdmin || path === BILLING_CONFLICTS_PATH) {
+      // With a payment provider only: in the beta, and self-hosted, there is no such route.
+      if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
+      const [, conflict, subscription] = billingAdmin ?? [];
+      if (path === BILLING_CONFLICTS_PATH && method === "GET") return sendJson(res, 200, { items: await broker.billing.conflicts(user, url.searchParams.get("all") === "true") });
+      if (conflict !== undefined && method === "POST") return sendJson(res, 200, await broker.billing.resolveConflict(user, decodeSegment(conflict)));
+      if (subscription !== undefined && method === "POST") return sendJson(res, 200, await broker.billing.bind(user, decodeSegment(subscription), await readJson(req)));
+    }
+    const billing = BILLING_ROUTE.exec(path);
+    if (billing) {
+      // Cloud mode only: a self-hosted broker has no billing, and no route here.
+      if (!broker.billing) throw new HangarError("not_found", `no route ${method} ${path}: billing exists only on the hosted service (cloud mode)`);
+      const [, slugRaw, verb, invoices, invoiceRaw] = billing;
+      const slug = decodeSegment(slugRaw!);
+      if (!verb && !invoices && method === "GET") return sendJson(res, 200, await broker.billing.view(user, slug));
+      if (verb === "checkout" && method === "POST") return sendJson(res, 200, await broker.billing.checkout(user, slug, await readJson(req)));
+      if (verb === "portal" && method === "POST") return sendJson(res, 200, await broker.billing.portal(user, slug));
+      if (invoices && !invoiceRaw && method === "GET") return sendJson(res, 200, { items: await broker.billing.invoices(user, slug) });
+      if (invoices && invoiceRaw && method === "GET") return sendJson(res, 200, await broker.billing.invoice(user, slug, decodeSegment(invoiceRaw)));
     }
     const org = ORG_ROUTE.exec(path);
     if (org) {

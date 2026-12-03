@@ -14,6 +14,10 @@ import {
   type TokenLimits,
   type TokenScope,
   ArtifactoryRepository,
+  BillingInvoice,
+  BillingRedirect,
+  BillingView,
+  type BillingInterval,
   ArtifactoryView,
   ConnectResponse,
   CreateApiTokenResponse,
@@ -345,6 +349,14 @@ export function createClient(options: ClientOptions = {}) {
       removeMember: (slug: string, user: string) => call("DELETE", `/v1/orgs/${seg(slug)}/members/${seg(user)}`),
       retention: (slug: string) => call("GET", `/v1/orgs/${seg(slug)}/retention`, { schema: RetentionView }),
       putRetention: (slug: string, settings: RetentionSettings) => call("PUT", `/v1/orgs/${seg(slug)}/retention`, { body: settings, schema: RetentionView }),
+    },
+    /** An org's plan, seats and invoices (cloud mode, its owners and admins); checkout and portal are Paddle's pages. */
+    billing: {
+      get: (slug: string) => call("GET", `/v1/orgs/${seg(slug)}/billing`, { schema: BillingView }),
+      checkout: (slug: string, interval: BillingInterval) => call("POST", `/v1/orgs/${seg(slug)}/billing:checkout`, { body: { interval }, schema: BillingRedirect }),
+      portal: (slug: string) => call("POST", `/v1/orgs/${seg(slug)}/billing:portal`, { schema: BillingRedirect }),
+      invoices: (slug: string) => call("GET", `/v1/orgs/${seg(slug)}/billing/invoices`, { schema: list(BillingInvoice) }).then((r) => r.items),
+      invoice: (slug: string, id: string) => call("GET", `/v1/orgs/${seg(slug)}/billing/invoices/${seg(id)}`, { schema: BillingRedirect }),
     },
     retention: {
       get: () => call("GET", "/v1/me/retention", { schema: RetentionView }),

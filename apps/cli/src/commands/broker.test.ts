@@ -537,6 +537,7 @@ describe("--json", () => {
     "provider test": "local.test.ts runs it with --json",
     "airgap mirror": "supply/bundle.test.ts runs it with --json",
     "airgap import": "supply/bundle.test.ts runs it with --json",
+    "admin billing": "commands/billing-admin.test.ts runs it with --json against a cloud-mode broker",
     login: "signing in above runs it",
     init: "writes into a repository; below",
     "environment boot": "the container's entrypoint",

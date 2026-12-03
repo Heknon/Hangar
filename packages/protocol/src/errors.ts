@@ -15,6 +15,7 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   unauthorized: 401,
   forbidden: 403,
   unsupported: 501,
+  plan_required: 402,
   internal: 500,
 };
 

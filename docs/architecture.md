@@ -648,8 +648,9 @@ state as it was, still voids the look), no other change holds the lease, and a d
 archive in progress or done. Leases are held per environment: work that holds one and calls a provider
 for another environment (or for none, such as capabilities) is not stopped by losing it.
 
-**Background work** (`jobs.ts`): `reap`, `recover`, `forge-refresh`, `offboarding` and `retention` are
-plain functions that each do one bounded batch (`background.batch`) and say what they did. Each runs at
+**Background work** (`jobs.ts`): `reap`, `recover`, `forge-refresh`, `offboarding`, `retention` and, in
+cloud mode with a payment provider, `billing-sync` (seats, the subscription reconcile and pending payments)
+are plain functions that each do one bounded batch (`background.batch`) and say what they did. Each runs at
 most once per its interval however many brokers ask: the claim is a row in `jobs`, taken in one
 conditional update on the database's clock, holding a cursor for jobs that walk a long list in turns.
 A claim lasts 10 minutes and its broker renews it every 2 while the pass runs, so a long pass is never
@@ -1516,6 +1517,39 @@ A bare template name means the caller's own template, then a shared one of that 
 means the caller's own or a public one. User templates reach the resolver as `author/name`, so they
 never collide with names the operator keys warm pools on. Environments store the resolved spec, so
 editing, unpublishing or deleting a template never changes existing environments.
+
+## Plans and billing (cloud mode)
+
+Design and decisions: [design/billing.md](design/billing.md). The broker asks one interface,
+`Entitlements` (`check(subject, feature)` and `limit(subject, quota)`, in `broker/entitlements.ts`),
+before a gated action: sharing through an org and zone requests and approvals so far. A denial is
+`plan_required` (HTTP 402).
+
+- **Self-hosted** (the default) binds `allowAll`: every feature allowed, every limit `Infinity`, no
+  database read, no network. `broker.ts` reaches `billing/` through one dynamic import taken only when
+  `mode` is `cloud`; `offline.test.ts` checks that statically and runs a self-hosted broker with every
+  way out blocked.
+- **Cloud** loads `billing/index.ts`: the plan entitlements (status per org from `subscriptions`, the
+  notice date from `billing_switches`, Enterprise orgs from config), the billing routes, the
+  `billing-sync` job (debounced, prorated seat changes and the reconcile) and, with
+  `payments.provider: paddle`, the Paddle webhook route.
+- **Payment providers** implement `PaymentProvider` (`billing/provider.ts`): checkout and portal URLs,
+  seats, invoices, webhook verification into provider-neutral events, and `listChangedSince` for the
+  reconcile. `billing/paddle.ts` is Paddle Billing v2 over the SSRF-guarded HTTP client;
+  `billing/paddle-fake.ts` is a fake of its API (signed webhooks, failures on demand) that the tests,
+  the leak test and `dev-real` (`HANGAR_DEV_BILLING=beta|notice|paddle`) use. The sandbox e2e runs
+  only with `HANGAR_PADDLE_SANDBOX_*` set.
+- **Webhooks** (`POST /v1/billing/paddle`) carry no session: the HMAC, compared in constant time
+  within a timestamp tolerance (5 s), is the only check. Each event is recorded by id and applied in
+  one transaction, under the subscription row's lock, in `occurred_at` order per subscription. A
+  subscription is bound to an org only through a checkout transaction Hangar recorded
+  (`billing_checkouts`), never by its buyer-set custom data; what does not fit goes to
+  `billing_conflicts` (billing.md).
+- **The console** shows Billing (`/orgs/{slug}/billing`) to owners and admins when
+  `/.well-known/hangar` says `cloud`; checkout and the portal are Paddle's hosted pages, so no card
+  data or payment script reaches the console. Paddle's default payment link is the broker's
+  `GET /v1/billing/paddle/pay`, a page of its own (with its own CSP) that loads Paddle.js and opens
+  the checkout's transaction.
 
 ## Cost
 

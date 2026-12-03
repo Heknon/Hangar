@@ -27,6 +27,11 @@ export const ErrorCode = z.enum([
    * request, and checks the scope again.
    */
   "unsupported",
+  /**
+   * The action is part of a plan the caller's org is not on (cloud mode only, billing.md). Not retryable: the
+   * message names the feature and where an owner or admin subscribes.
+   */
+  "plan_required",
   "internal",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;

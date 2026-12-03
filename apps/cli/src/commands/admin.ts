@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { capabilityLabel, parseRuntimeRef, ProbeResult, ProviderTestResult, ProviderView } from "@hangar/protocol";
+import { BillingConflict, capabilityLabel, parseRuntimeRef, ProbeResult, ProviderTestResult, ProviderView } from "@hangar/protocol";
 import { clientFor } from "../api.ts";
 import { parse, parseSeconds, positionals, splitDashDash } from "../args.ts";
 import { interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -124,6 +124,63 @@ async function providerTest(argv: string[], ctx: Ctx): Promise<number> {
   return failed ? 1 : 0;
 }
 
+const billingUsage = `usage: hangar admin billing conflicts [--all] [--json]
+       hangar admin billing bind <subscription> <org> [--json]
+       hangar admin billing resolve <conflict> [--json]
+
+For this Hangar's operator admins, on the hosted service with payments on:
+what the payment provider said that Hangar's records refused. That is a
+subscription no checkout of Hangar's made (support made it in Paddle's
+dashboard, say), a second one for an org, one for an org deleted since (it
+is canceled and refunded), or one at a price that is not Team's.
+
+  conflicts   list them, newest first; open ones unless --all
+  bind        bind a subscription to an org, once Hangar has checked it at
+              the payment provider: live, at a Team price, no other org's,
+              and the org has no live one; its conflicts are resolved
+  resolve     mark a conflict looked into
+`;
+
+const Conflicts = z.object({ items: z.array(BillingConflict.loose()) });
+
+async function adminBilling(argv: string[], ctx: Ctx): Promise<number> {
+  const [verb, ...rest] = argv;
+  const client = clientFor(ctx);
+  if (verb === "conflicts") {
+    const { values, positionals: extra } = parse(rest, { all: { type: "boolean" }, json: { type: "boolean" } }, billingUsage);
+    positionals(extra, [], billingUsage);
+    const { items } = await client.json(Conflicts, "GET", `/v1/billing/conflicts${values.all ? "?all=true" : ""}`);
+    if (values.json) ctx.out(json({ items }));
+    else if (!items.length) ctx.err(values.all ? "no billing conflicts\n" : "no open billing conflicts\n");
+    else {
+      ctx.out(
+        table(
+          ["id", "kind", "subscription", "org", "at", "refund", "resolved"],
+          items.map((c) => [c.id, c.kind, c.subscription, c.org ?? "-", c.at.slice(0, 16).replace("T", " "), c.refund ?? "-", c.resolvedAt ? `${c.resolvedAt.slice(0, 10)} by ${c.resolvedBy ?? "?"}` : "-"]),
+        ) + next("hangar admin billing bind <subscription> <org>, or hangar admin billing resolve <id>"),
+      );
+    }
+    return 0;
+  }
+  if (verb === "bind") {
+    const { values, positionals: extra } = parse(rest, { json: { type: "boolean" } }, billingUsage);
+    const [subscription, org] = positionals(extra, ["subscription", "org"], billingUsage);
+    const bound = await client.json(z.object({ org: z.string(), subscription: z.string(), status: z.string() }).loose(), "POST", `/v1/billing/subscriptions/${encodeURIComponent(subscription!)}:bind`, { body: { org } });
+    if (values.json) ctx.out(json(bound));
+    else ctx.out(`${bound.subscription} is ${bound.org}'s (${bound.status}); its conflicts are resolved\n`);
+    return 0;
+  }
+  if (verb === "resolve") {
+    const { values, positionals: extra } = parse(rest, { json: { type: "boolean" } }, billingUsage);
+    const [id] = positionals(extra, ["conflict"], billingUsage);
+    const resolved = await client.json(BillingConflict.loose(), "POST", `/v1/billing/conflicts/${encodeURIComponent(id!)}:resolve`, { body: {} });
+    if (values.json) ctx.out(json(resolved));
+    else ctx.out(`conflict ${resolved.id} (${resolved.kind}) is resolved\n`);
+    return 0;
+  }
+  throw new UsageError(verb ? `hangar admin billing has no ${verb}: conflicts, bind or resolve` : "missing what to do: conflicts, bind or resolve", billingUsage);
+}
+
 async function airgapMirror(argv: string[], ctx: Ctx): Promise<number> {
   const { mirror } = await import("../supply/bundle.ts");
   return mirror(argv, ctx);
@@ -137,6 +194,7 @@ async function airgapImport(argv: string[], ctx: Ctx): Promise<number> {
 export const adminGroups = {
   provider: "where environments run",
   airgap: "carry a release across an air gap",
+  admin: "the operator's own tasks",
 };
 
 export const adminCommands: Command[] = [
@@ -147,6 +205,7 @@ export const adminCommands: Command[] = [
   { path: ["provider", "test"], args: "-- <command...>", section: "Administration", summary: "run the conformance suite on a provider", usage: providerTestUsage, run: providerTest },
   { path: ["airgap", "mirror"], section: "Administration", summary: "fetch a release into one bundle file", usage: mirrorUsage, run: airgapMirror },
   { path: ["airgap", "import"], args: "<bundle.tar>", section: "Administration", summary: "verify a bundle and publish it inside", usage: importUsage, run: airgapImport },
+  { path: ["admin", "billing"], args: "<conflicts|bind|resolve>", section: "Administration", summary: "subscriptions the payment provider has that Hangar refused", usage: billingUsage, run: adminBilling },
   planned(["webhook", "add"], "Administration", "5", "webhooks"),
   planned(["webhook", "list"], "Administration", "5", "webhooks"),
   planned(["webhook", "test"], "Administration", "5", "webhooks"),

@@ -4,7 +4,8 @@
  * Vite, seeded with environments, zones, apps, approvals and snapshots. Sign in as alice, bob (an approver)
  * or root (admin); the password is `hangar`. `local` and `eu-small` price from AWS's bundled sheet (Costs), with
  * a month of ledger and a budget past its 80% threshold; `us-arm` prices nothing. HANGAR_DEV_COSTS=empty seeds
- * no ledger history or budget (the Costs page's empty state).
+ * no ledger history or budget (the Costs page's empty state). HANGAR_DEV_BILLING=beta or =paddle
+ * runs it in cloud mode (dev/billing.ts).
  */
 import { existsSync } from "node:fs";
 import { createServer } from "vite";
@@ -16,6 +17,7 @@ import { dockerProvider } from "../../../providers/docker/src/index.ts";
 import { startBroker } from "../../broker/src/server.ts";
 import { tempDir, testConfig, testDb, testPolicy } from "../../broker/src/testkit.ts";
 import { silentLogger } from "../../../packages/telemetry/src/index.ts";
+import { billingConfig, seedBilling } from "./billing.ts";
 import { linkIdentities } from "./link-identities.ts";
 
 const port = Number(process.env.BROKER_PORT ?? 8788);
@@ -113,6 +115,8 @@ const bundleManifest = new URL("../../../packages/bundle/dist/manifest.json", im
 // Previews on hostnames of their own (gatewayHostSuffix), so share links can be made.
 const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), gatewayHostSuffix: "preview.hangar.test", listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, corsOrigins: ["*", `http://127.0.0.1:${process.env.PORT ?? 5173}`], environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
 // With HANGAR_DEV_USER_PROVIDERS=1, users can add their own clusters (Providers): a cluster's probe shows there.
+// With HANGAR_DEV_BILLING=beta or =paddle, cloud mode: the free beta, or payments against the fake of Paddle's API.
+const paddle = await billingConfig(config, port);
 if (process.env.HANGAR_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "hangar-bundle:dev" };
 const passwordBackend = {
   async verify(username: string, password: string) {
@@ -219,6 +223,9 @@ if (process.env.HANGAR_DEV_COSTS !== "empty") {
   await b.create(alice, { requestId: "seed-org", name: "acme-api", template: "default", org: "acme", runtimes: ["t3-server"] } as never);
 }
 
+// Billing (HANGAR_DEV_BILLING): its orgs, acme included, and their subscriptions at the fake Paddle.
+await seedBilling(b, paddle);
+
 process.env.HANGAR_BROKER_URL = `http://127.0.0.1:${port}`;
 const vite = await createServer({ configFile: new URL("../vite.config.ts", import.meta.url).pathname, server: { port: Number(process.env.PORT ?? 5173), host: "127.0.0.1" } });
 await vite.listen();
@@ -226,5 +233,6 @@ vite.printUrls();
 process.on("SIGTERM", async () => {
   await vite.close();
   await broker.close();
+  await paddle?.close();
   process.exit(0);
 });

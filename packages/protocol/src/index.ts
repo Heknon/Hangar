@@ -13,4 +13,5 @@ export * from "./control.ts";
 export * from "./fork.ts";
 export * from "./access.ts";
 export * from "./ports.ts";
+export * from "./billing.ts";
 export * from "./cost.ts";

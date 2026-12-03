@@ -625,6 +625,94 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       primary key (provider, env_id, day)
     )`,
   ],
+  // 38 (phase 8, billing.md): an org's subscription, by Hangar's org id, with the payment provider's own ids as opaque
+  // strings; `state_at` and `payment_at` are when the provider said what is recorded, so an older event never undoes
+  // a newer one; `seats_dirty_at` debounces seat changes. Webhook events are recorded once by their id. Billing
+  // switches: when this deployment first saw each payment provider on, which starts the owners' notice period.
+  // Only cloud mode reads or writes them.
+  [
+    `create table subscriptions (
+      org_id text primary key,
+      payment_provider text not null,
+      customer_ref text,
+      subscription_ref text unique,
+      status text not null check (status in ('active', 'trialing', 'past_due', 'paused', 'canceled')),
+      plan text not null default 'team',
+      seats integer not null,
+      interval text not null check (interval in ('month', 'year')),
+      current_period_end timestamptz,
+      cancel_at_period_end boolean not null default false,
+      grace_until timestamptz,
+      state_at timestamptz not null,
+      payment_at timestamptz,
+      seats_dirty_at timestamptz,
+      updated_at timestamptz not null default now()
+    )`,
+    `create index subscriptions_seats_dirty on subscriptions (seats_dirty_at) where seats_dirty_at is not null`,
+    `create table billing_webhook_events (
+      payment_provider text not null,
+      event_id text not null,
+      type text not null,
+      occurred_at timestamptz,
+      received_at timestamptz not null default now(),
+      processed_at timestamptz,
+      error text,
+      subscription_ref text,
+      pending boolean not null default false,
+      primary key (payment_provider, event_id)
+    )`,
+    `create index billing_webhook_events_pending on billing_webhook_events (occurred_at) where pending`,
+    // The checkouts Hangar opened, by the provider's transaction id: the only way a subscription is bound to an org
+    // (a checkout's custom data is the buyer's to set). Closed once paid, or canceled at the provider.
+    // `opened_by`: the admin it was opened for, the only one it is handed to again; it is closed if they lose the role.
+    `create table billing_checkouts (
+      payment_provider text not null,
+      transaction_ref text not null,
+      org_id text not null,
+      opened_by text not null,
+      interval text not null check (interval in ('month', 'year')),
+      url text not null,
+      created_at timestamptz not null,
+      closed_at timestamptz,
+      subscription_ref text,
+      primary key (payment_provider, transaction_ref)
+    )`,
+    `create index billing_checkouts_open on billing_checkouts (org_id) where closed_at is null`,
+    // An org whose checkouts are being opened or closed at the provider: held across the provider's call instead of
+    // a row lock, released by its holder's token; one older than a minute was left by a broker that stopped, and is taken over.
+    `create table billing_checkout_locks (org_id text primary key, at timestamptz not null, holder text not null)`,
+    // What a provider said that Hangar's records refuse (a subscription no checkout of Hangar's made, a second one for
+    // an org, one for a deleted org, one at a price that is not Team's): kept once per subscription and kind for an
+    // operator, who sees the kind in the logs and binds or resolves it (hangar admin billing). `refund`: a deleted org's
+    // purchase, what was asked of the provider and its answers so far; `refund_open`: some of it still awaits them;
+    // `refund_refused`: the payments whose refund the provider refused (JSON), never asked again.
+    `create table billing_conflicts (
+      id bigserial primary key,
+      payment_provider text not null,
+      kind text not null,
+      org_id text,
+      subscription_ref text not null,
+      detail text not null,
+      at timestamptz not null default now(),
+      refund text,
+      refund_open boolean not null default false,
+      refund_refused text,
+      resolved_at timestamptz,
+      resolved_by text
+    )`,
+    `create unique index billing_conflicts_once on billing_conflicts (payment_provider, kind, subscription_ref)`,
+    // Orgs whose Team has lapsed or ended, once billing-sync has cut what others than each environment's maker opened
+    // (broker.cutTeamAccess); gone again once the org has Team, so a later lapse cuts again.
+    `create table billing_team_lapses (org_id text primary key, at timestamptz not null)`,
+    // When this deployment saw each provider on (since it was last off), when it was switched off, and the latest
+    // day Team was announced to need a subscription, which a later start or a config edit never brings earlier.
+    `create table billing_switches (
+      payment_provider text primary key,
+      first_seen_at timestamptz not null default now(),
+      off_at timestamptz,
+      announced_required_from timestamptz
+    )`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

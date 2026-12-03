@@ -109,7 +109,7 @@ import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { failedProbe, forkCapability, PROBE_MAX_AGE_MS, ProbeStore, probes, scopeKey, usableMethods, withoutSecrets, type ProbeKey } from "./probes.ts";
 import { ACTIVE_STATES, NamedQuotaFull, settled, Store, type EnvRow, type Offboarding, type PauseRecord, type RecoveryRecord, type Revocation, type ShareRow, type SnapshotRow } from "./store.ts";
-import { allows, highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
+import { allows, doing, highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
 import { forRole } from "./viewer-spec.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
 import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
@@ -125,6 +125,7 @@ import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 import { Jobs } from "./jobs.ts";
+import { allowAll, planRequired, requireFeature, type BillingService, type Entitlements, type Subject } from "./entitlements.ts";
 import { Costs, personalAmounts, providerSettingsDigest, type BudgetNotifier, type Priced } from "./costs.ts";
 import { costExplorer, type BilledSource } from "./billed.ts";
 import { allowList } from "./outbound.ts";
@@ -230,6 +231,8 @@ export interface BrokerOptions {
   logger?: Logger;
   /** Overrides broker.yaml's `snapshots.store` (tests). */
   snapshotStore?: SnapshotStore;
+  /** Replaces the configured payment provider in cloud mode (tests): a `PaymentProvider` from ../billing/provider.ts. */
+  paymentProvider?: unknown;
   /** Delivers budget alerts (track 5's webhooks plug in here); without it they are a log line, a metric and the console's banner. */
   budgetNotifier?: BudgetNotifier;
   /** Overrides broker.yaml's `cost.billed` (tests). */
@@ -302,6 +305,23 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
     const store = await Store.open(tracedDb(db), box);
     const broker = new Broker({ ...options, telemetryKey }, store, await loadSigner(store, config.publicUrl));
     await broker.accounts.init();
+    // Billing exists only in cloud mode (billing.md): a self-hosted broker never evaluates the module.
+    if (config.mode === "cloud") {
+      const { loadBilling } = await import("../billing/index.ts");
+      broker.attachBilling(
+        await loadBilling({
+          config,
+          db: store.db,
+          requireOrgRole: (user, slug, role) => broker.orgs.require(user, slug, role),
+          audited: broker.audited,
+          logger: broker.logger,
+          env,
+          now: options.now ?? Date.now,
+          onTeamLost: (slug) => broker.cutTeamAccess(slug),
+          ...(options.paymentProvider ? { provider: options.paymentProvider as never } : {}),
+        }),
+      );
+    }
     return broker;
   } catch (error) {
     await db.close().catch(() => undefined);
@@ -330,6 +350,8 @@ function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv)
   registerSecret(fromEnv(config.telemetry.metrics.tokenEnv));
   registerSecret(fromEnv(config.background.cronSecretEnv));
   for (const sink of config.audit.sinks) if (sink.kind === "http") registerSecret(fromEnv(sink.tokenEnv));
+  const payments = config.billing.payments;
+  if (payments.provider === "paddle") for (const name of [payments.paddle.apiKeyEnv, payments.paddle.webhookSecretEnv]) registerSecret(fromEnv(name));
   if (config.database.url && URL.canParse(config.database.url)) registerSecret(decodeURIComponent(new URL(config.database.url).password) || undefined);
 }
 
@@ -442,6 +464,10 @@ export class Broker {
   readonly retention: Retention;
   readonly costs: Costs;
   readonly gateways: Gateways;
+  /** Plans and payments: cloud mode only (attachBilling); a self-hosted broker never loads them. */
+  billing: BillingService | undefined;
+  /** Every gated action asks this: `allowAll` unless cloud mode bound plan-based entitlements. */
+  entitlements: Entitlements = allowAll;
   /** The deployment's telemetry key, for GET /v1/internal/telemetry-key (the operator's standalone gateways). */
   readonly telemetryKey: Buffer | undefined;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
@@ -496,7 +522,20 @@ export class Broker {
     });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
-    this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), onJoin: (slug, member) => this.#onboard(slug, member), onChange: (slug, users) => this.#orgChanging(slug, users), reserved: (id) => this.accounts.reserved(id) });
+    this.orgs = new Orgs({
+      store,
+      audited: this.#audited,
+      // Members are seats: in cloud mode the org's subscription follows them (billing.md).
+      onLeave: async (slug, member) => (await this.#offboard(slug, member), await this.billing?.seatsChanged(slug)),
+      onJoin: async (slug, member) => (await this.#onboard(slug, member), await this.billing?.seatsChanged(slug)),
+      // A role lost or a member gone: their access goes, and so does a checkout they opened (billing.md).
+      onChange: async (slug, users) => {
+        const changed = await this.#orgChanging(slug, users);
+        return async () => (await changed(), await this.billing?.rolesChanged(slug, users));
+      },
+      beforeDelete: async (slug) => this.billing?.beforeOrgDelete(slug),
+      reserved: (id) => this.accounts.reserved(id),
+    });
     this.telemetryKey = options.telemetryKey;
     this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, logger: this.logger, allowPrivate: config.gateways.allowPrivate });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
@@ -543,6 +582,8 @@ export class Broker {
       zoneProviders: { ...this.providers.shared, ...(options.zoneProviders ?? providerClients(config.zoneProviders)) },
       // Zones follow their environment: in use while it is meant to run (a crash being recovered included).
       envActive: (env) => env.desiredState === "running",
+      // Zones are a Team feature in cloud mode: checked when one is requested and when one is approved.
+      entitled: (owner, createdBy) => requireFeature(this.entitlements, Broker.subjectOf(owner, createdBy), "zones"),
       onDecided: (seconds, decision) => this.metrics.approvalWait.record(seconds, { decision }),
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
       logger: this.logger,
@@ -747,7 +788,29 @@ export class Broker {
       apiBase: `${this.config.publicUrl.replace(/\/$/, "")}/v1`,
       auth: oidc ? { kind: "oidc", issuer: oidc.issuer, clientId: oidc.clientId, password } : { kind: "token", password },
       mode: this.config.mode,
+      ...(this.billing ? { billing: { payments: this.billing.payments } } : {}),
     };
+  }
+
+  /** The audit wrapper, for modules that live outside the broker (billing). */
+  get audited(): Audited {
+    return this.#audited;
+  }
+
+  /** Cloud mode: binds plan-based entitlements and, with a payment provider, the `billing-sync` job. */
+  attachBilling(billing: BillingService): void {
+    this.billing = billing;
+    this.entitlements = billing.entitlements;
+    if (billing.sync) {
+      const sync = billing.sync;
+      this.jobs.register({ name: "billing-sync", everyMs: sync.everyMs, run: (batch, cursor) => sync.run(batch, cursor) });
+    }
+  }
+
+  /** Whose plan covers what `owner` (a user id, or `org:<slug>`) does. */
+  static subjectOf(owner: string, userId: string = owner): Subject {
+    const slug = orgSlugOf(owner);
+    return slug ? { userId, org: slug } : { userId: owner };
   }
 
   async hello(user: Principal, body: unknown): Promise<HelloResponse> {
@@ -1853,7 +1916,7 @@ export class Broker {
       if (row.state === "deleted") throw new HangarError("conflict", `${ref} is deleted`);
       // Opening a port to share links is the admin role's; exposing privately, or making a port private, a user's.
       if ((body as { visibility?: unknown } | null)?.visibility === "link") {
-        requireRole(this.#roles.get(row) ?? "owner", "links", ref);
+        this.#require(row, "links", ref);
         await this.#linksServed(row);
       }
       return this.ports.expose(row.envId, user.id, body);
@@ -1892,11 +1955,42 @@ export class Broker {
     addSecrets([request.link]);
     const link = await this.ports.redeem(request.envId, request.port, request.link);
     const row = link && (await this.store.getEnv(request.envId));
-    if (!link || !row || row.state === "deleted" || (await this.#registeredGateway(row))) throw new HangarError("unauthorized", "the share link is not valid: it expired, was revoked, or is for another preview");
+    if (!link || !row || row.state === "deleted" || (await this.#registeredGateway(row)) || !(await this.#linkMakerMay(row, link.createdBy))) throw new HangarError("unauthorized", "the share link is not valid: it expired, was revoked, or is for another preview");
     if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", "the environment is paused; its owner can resume it");
     const tokenExpiresAt = new Date(Math.min(this.#now() + LINK_TOKEN_TTL_MS, Date.parse(link.expiresAt)));
     const token = await this.#previewToken(row, `link:${link.id}`, request.port, tokenExpiresAt);
     return { token, tokenExpiresAt: tokenExpiresAt.toISOString(), expiresAt: link.expiresAt };
+  }
+
+  /**
+   * A share link opens its preview only while the person who made it may still make one: their role on the
+   * environment (a share, an org role) allows links, and in an org without Team that role is not only an org's
+   * (#lapsedOrgRole). Its owner's and maker's links always may.
+   */
+  async #linkMakerMay(row: EnvRow, maker: string): Promise<boolean> {
+    if (maker === row.owner || maker === row.createdBy) return true;
+    const person: Principal = { id: maker, admin: (await this.store.getUser(maker))?.admin ?? false, via: "session" };
+    if (!allows(await this.#roleFor(person, row), "links")) return false;
+    return !(await this.#lapsedOrgRole(person, row));
+  }
+
+  /**
+   * An org lost Team (billing-sync, once per lapse): on each of its environments, what anyone but its maker opened
+   * goes. Ports they exposed close, share links they made (or that open those ports) are revoked, and the gateways
+   * cut the tunnels and refuse the tokens of every member but the maker (they reconnect if their role still lets
+   * them). Its owners and admins keep what #lapsedOrgRole leaves them.
+   */
+  async cutTeamAccess(slug: string): Promise<number> {
+    const org = await this.store.orgBySlug(slug);
+    if (!org) return 0;
+    const members = await this.store.orgMembers(org.id);
+    const lost: Revocation[] = [];
+    for (const row of await this.store.liveEnvsOf(orgOwner(slug))) {
+      for (const id of await this.ports.cutNotMadeBy(row.envId, row.createdBy)) lost.push({ envId: row.envId, user: `link:${id}`, scope: "all" });
+      for (const member of members) if (member.user !== row.createdBy) lost.push({ envId: row.envId, user: member.user, scope: "all" });
+    }
+    await this.store.addRevocations(lost);
+    return lost.length;
   }
 
   /**
@@ -2286,7 +2380,7 @@ export class Broker {
     const request = parseOrThrow(ShareRequest, body, "share");
     return this.#verb(user, "share", ref, async (row) => {
       const role = this.#roles.get(row) ?? "owner";
-      requireRole(role, "share", ref);
+      this.#require(row, "share", ref);
       const sharing = this.policy.sharing;
       if (!sharing.enabled) throw new HangarError("policy_denied", "sharing is turned off by policy (sharing.enabled)");
       if (!atMost(request.role, sharing.maxRole)) {
@@ -2295,6 +2389,7 @@ export class Broker {
       if (role !== "owner" && request.role === "admin") throw new HangarError("forbidden", `as an admin of ${ref} you can share it up to user; its owner can make someone an admin`, { path: "role" });
       const target = await this.#shareTarget(request.with, row, { sharer: user });
       if (target.kind === "user" && target.subject === row.owner) throw new HangarError("invalid_spec", `${request.with} owns ${ref}`, { path: "with" });
+      await this.#shareEntitled(user, row, target);
       // Sharing an org's environment with that org is how its plain members get a role in it: only its maker and
       // the org's owners and admins have one otherwise.
       if (role !== "owner") {
@@ -2320,6 +2415,7 @@ export class Broker {
       if (!current) throw new HangarError("not_found", `${ref} is not shared with ${subject}`);
       const own = target.kind === "user" && target.subject === user.id;
       if (!own) {
+        // By role alone, even in an org without Team (#lapsedOrgRole): taking a share away is offboarding.
         requireRole(role, "share", ref);
         if (role !== "owner" && current.role === "admin") throw new HangarError("forbidden", `${subject} is an admin of ${ref}; only its owner can remove that`);
       }
@@ -2327,6 +2423,26 @@ export class Broker {
       await this.#revokeLost([row.envId], await this.#people(target));
       return { items: (await this.store.listShares(row.envId)).map(shareView), notes: [] };
     });
+  }
+
+  /**
+   * Cloud mode: a share goes through an org (the environment's, or one its owner and the person share), and one of
+   * those orgs must have Team (`shared_envs`). Self-hosted: `allowAll`, nothing to look up.
+   */
+  async #shareEntitled(user: Principal, row: EnvRow, target: { kind: "user" | "org"; subject: string }): Promise<void> {
+    if (this.entitlements === allowAll) return;
+    const through = await this.#shareOrgs(row, target);
+    for (const org of through) if ((await this.entitlements.check({ userId: user.id, org }, "shared_envs")).allowed) return;
+    await requireFeature(this.entitlements, { userId: user.id, org: through[0] }, "shared_envs");
+  }
+
+  /** The orgs a share of `row` with `target` goes through. */
+  async #shareOrgs(row: EnvRow, target: { kind: "user" | "org"; subject: string }): Promise<string[]> {
+    const slug = orgSlugOf(row.owner);
+    if (slug) return [slug];
+    if (target.kind === "org") return [target.subject];
+    const theirs = await this.orgs.memberships(target.subject);
+    return [...(await this.orgs.memberships(row.owner)).keys()].filter((each) => theirs.has(each)).sort();
   }
 
   /** Who a share is with: the user, or the org's members. */
@@ -2423,19 +2539,20 @@ export class Broker {
    * up), within a token's limits, as every environment route is. One they cannot see, or whose environment's row
    * is gone, is not found; one they can see without the role is refused.
    */
-  async #snapshotFor(user: Principal, id: string, details: { path?: string } = {}) {
+  async #snapshotFor(user: Principal, id: string, details: { path?: string } = {}, verb?: "snapshot.delete") {
     const snapshot = await this.snapshots.get(id);
     const missing = new HangarError("not_found", `snapshot ${id} not found`, details);
     if (!snapshot) throw missing;
     const row = await this.#access(user, snapshot.envId, { includeDeleted: true }).catch((error: unknown) => {
       throw error instanceof HangarError && error.code === "not_found" ? missing : error;
     });
-    requireRole(this.#roles.get(row)!, "snapshots", snapshot.envId);
+    this.#require(row, "snapshots", snapshot.envId, verb);
     return snapshot;
   }
 
   async deleteSnapshot(user: Principal, id: string): Promise<void> {
-    const snapshot = await this.#snapshotFor(user, id);
+    // In an org without Team its owners and admins may still delete others' snapshots: it only lowers cost.
+    const snapshot = await this.#snapshotFor(user, id, {}, "snapshot.delete");
     // An environment starting from it has not restored it yet: deleting it now would leave it to start empty.
     const restoring = await this.store.restoringFrom(id);
     if (restoring) {
@@ -2462,7 +2579,7 @@ export class Broker {
     if (row.state !== "deleted") return this.#resumePaused(user, row.envId);
     // A deleted environment comes back as a new one of its owner's (a person's, or an org's), by whoever has the
     // owner role on it: its owner, or for an org's, the org's owners and admins and the member who made it.
-    requireRole(this.#roles.get(row)!, "restore", ref);
+    this.#require(row, "restore", ref);
     const owner = row.owner;
     requireScope(user, "envs:create", "bringing back a deleted environment");
     const envId = row.envId;
@@ -3456,13 +3573,44 @@ export class Broker {
    */
   async #access(user: Principal, ref: string, options: { includeDeleted?: boolean; resume?: boolean; action?: EnvAction } = {}): Promise<EnvRow> {
     const found = await this.#find(user, ref, options);
-    const role = this.#roles.get(found)!;
-    requireRole(role, options.action ?? "read", ref);
+    this.#require(found, options.action ?? "read", ref);
     return found;
   }
 
   /** The caller's role on each environment it may see (`#access` records it here). */
   readonly #roles = new WeakMap<EnvRow, AccessRole>();
+  /** Each one the caller's role on comes from an org role in an org without Team (#lapsedOrgRole), and why. */
+  readonly #lapsed = new WeakMap<EnvRow, (doing: string) => HangarError>();
+
+  /**
+   * Refuses `action` on `row` unless the caller's role (#find recorded it) allows it, and their org's plan does.
+   * `verb` names the request more narrowly than its action, where an org without Team tells them apart (a resume is
+   * the `pause` action, closing a port the `ports` one).
+   */
+  #require(row: EnvRow, action: EnvAction, ref: string, verb?: string): void {
+    requireRole(this.#roles.get(row) ?? "owner", action, ref);
+    const refuse = this.#lapsed.get(row);
+    if (refuse && !lapsedOrgMay(action, verb)) throw refuse(verb === "resume" ? "resuming it" : doing(action));
+  }
+
+  /**
+   * Cloud mode: an org environment someone else made, reached through the caller's owner or admin role in an org
+   * without Team (never subscribed past the notice, lapsed, canceled). Sharing is Team's, and an org role is how an
+   * org shares: so its owners and admins keep what running the org needs (see it, pause, delete: cost control and
+   * offboarding), not its use (billing.md, "Grace and downgrade"). Undefined when nothing is withheld.
+   */
+  async #lapsedOrgRole(user: Principal, row: EnvRow): Promise<((doing: string) => HangarError) | undefined> {
+    if (this.entitlements === allowAll || user.admin || row.owner === user.id || row.createdBy === user.id) return undefined;
+    const slug = orgSlugOf(row.owner);
+    if (!slug) return undefined;
+    const role = (await this.orgs.memberships(user.id)).get(slug);
+    if (role !== "owner" && role !== "admin") return undefined;
+    const subject = { userId: user.id, org: slug };
+    const decision = await this.entitlements.check(subject, "shared_envs");
+    if (decision.allowed) return undefined;
+    const why = planRequired("shared_envs", decision, subject).message;
+    return (what) => new HangarError("plan_required", `${what} needs Team when someone else in ${slug} made ${row.name}: ${slug}'s owners and admins can see it, pause it, close its ports and revoke its share links, delete its snapshots and delete it, and only its maker can use it. ${why}`);
+  }
 
   /**
    * The caller's role on `row`: owner (or an operator admin), else the highest a share gives them. A deleted
@@ -3481,7 +3629,12 @@ export class Broker {
     // outlives an org membership in the table; it gives nothing once they are not).
     let ownerOrgs: Set<string> | undefined;
     if (this.policy.sharing.sameOrg || this.config.mode === "cloud") ownerOrgs = slug ? new Set([slug]) : orgs.size ? new Set((await this.orgs.memberships(row.owner)).keys()) : new Set();
-    const shareOrgs = [...orgs.keys()].filter((each) => !ownerOrgs || ownerOrgs.has(each));
+    let shareOrgs = [...orgs.keys()].filter((each) => !ownerOrgs || ownerOrgs.has(each));
+    // Cloud mode, once an org's Team has lapsed or ended: what it shared is reachable by its owners only (billing.md).
+    if (this.entitlements !== allowAll && shareOrgs.length) {
+      const allowed = await Promise.all(shareOrgs.map(async (org) => (await this.entitlements.check({ userId: user.id, org }, "shared_envs")).allowed));
+      shareOrgs = shareOrgs.filter((_, i) => allowed[i]);
+    }
     const viaOrgs = shareOrgs.length ? ((await this.store.shareRoles([row.envId], "", shareOrgs)).get(row.envId) ?? []) : [];
     let direct = (await this.store.shareRoles([row.envId], user.id)).get(row.envId) ?? [];
     if (direct.length && ownerOrgs && !shareOrgs.length) direct = [];
@@ -3523,6 +3676,9 @@ export class Broker {
       if (row && !withinLimits(user.limits, row)) return false;
       const role = row && (await this.#roleFor(user, row));
       if (role) this.#roles.set(row!, role);
+      const lapsed = role ? await this.#lapsedOrgRole(user, row!) : undefined;
+      if (lapsed) this.#lapsed.set(row!, lapsed);
+      else if (row) this.#lapsed.delete(row);
       return !!role;
     };
     const byId = await this.store.getEnv(ref);
@@ -3700,7 +3856,7 @@ export class Broker {
       hash = row.specHash;
       envId = row.envId;
       // Refused for its role, the audit still names the environment it saw.
-      if (user !== "system") requireRole(this.#roles.get(row)!, envAction!, ref);
+      if (user !== "system") this.#require(row, envAction!, ref, action);
       return { result: await fn(row), envId: row.envId };
     }, {}, () => envId);
   }
@@ -3757,6 +3913,14 @@ const VERB_ACTIONS: Record<string, EnvAction> = {
   "snapshot.restore": "snapshots",
   fork: "snapshots",
 };
+
+/**
+ * What an org's owners and admins keep on others' environments in an org without Team (#lapsedOrgRole): seeing
+ * them, and what lowers cost or exposure (pause but not resume, close a port, revoke share links, delete a snapshot,
+ * delete). `verb` is the request's own name where its action covers more than that.
+ */
+const LAPSED_ORG_VERBS: ReadonlySet<string> = new Set(["pause", "delete", "ports.close", "ports.revoke", "snapshot.delete"]);
+const lapsedOrgMay = (action: EnvAction, verb: string | undefined): boolean => (verb === undefined ? action === "read" || action === "pause" || action === "delete" : action === "read" || LAPSED_ORG_VERBS.has(verb));
 
 function runtimeRef(runtime: RuntimeRequest): string {
   return runtime.version ? `${runtime.name}@${runtime.version}` : runtime.name;

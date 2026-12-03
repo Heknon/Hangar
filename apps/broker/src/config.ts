@@ -245,6 +245,80 @@ const Telemetry = z.strictObject({
   metrics: MetricsListener,
 });
 
+/** A price as a decimal string in the plan's currency: `"5.00"`. */
+const Price = z.string().regex(/^\d{1,6}(\.\d{2})?$/, "a decimal price like 5.00");
+const Cidr = z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8");
+
+/** Paddle Billing (API v2): the account's API key and webhook secret come from the environment, never broker.yaml. */
+const PaddleConfig = z.strictObject({
+  /** `sandbox` (sandbox-api.paddle.com, free test account) or `live` (api.paddle.com). */
+  environment: z.enum(["sandbox", "live"]).default("sandbox"),
+  /** Another API address (a fake of Paddle's API in tests); the environment's otherwise. */
+  apiUrl: z.url({ protocol: /^https?$/ }).optional(),
+  apiKeyEnv: z.string().default("PADDLE_API_KEY"),
+  /** The notification destination's secret key, which signs every webhook (Paddle-Signature). */
+  webhookSecretEnv: z.string().default("PADDLE_WEBHOOK_SECRET"),
+  /** The Paddle price ids of the Team seat, billed monthly and yearly (mirroring `plans.team`). */
+  prices: z.strictObject({ month: z.string().regex(/^pri_[a-z0-9]+$/), year: z.string().regex(/^pri_[a-z0-9]+$/) }),
+  /** How old a webhook's signed timestamp may be: a replay of a captured one is refused after this (Paddle's SDKs: 5). */
+  toleranceSeconds: z.number().int().min(1).max(3600).default(5),
+  /**
+   * The client-side token (`test_…` or `live_…`, public by design) the payment link page loads Paddle.js with. Paddle
+   * opens a checkout on the account's default payment link, which must be this Hangar's /v1/billing/paddle/pay on a
+   * domain approved in Paddle (billing.md, "Turning payments on").
+   */
+  clientToken: z.string().regex(/^(test|live)_[A-Za-z0-9]{8,64}$/, "a Paddle client-side token: test_… or live_…").optional(),
+  /** Non-public addresses apiUrl may resolve to (a fake on 127.0.0.1/32): refused otherwise, like any outbound call. */
+  allowPrivate: z.array(Cidr).default([]),
+});
+
+const BILLING_DEFAULTS = {
+  payments: { provider: "none" as const },
+  noticeDays: 30,
+  graceDays: 7,
+  plans: {
+    currency: "USD",
+    team: { monthly: "5.00", yearlyPerMonth: "4.00", hostedStorageGbPerSeat: 25 },
+    personal: { hostedStorageGb: 1, webhookEndpoints: 2 },
+  },
+  enterpriseOrgs: [],
+  seatSyncDelaySeconds: 60,
+  syncSeconds: 300,
+};
+
+/**
+ * Plans and payments (billing.md), for `cloud` mode. Without a payment provider (`payments.provider: none`,
+ * the default) the hosted service is a free beta: everyone has Team, nobody is asked for a card. Turning
+ * payments on is this section plus a Paddle account, never a release.
+ */
+const Billing = z.strictObject({
+  payments: z
+    .discriminatedUnion("provider", [z.strictObject({ provider: z.literal("none") }), z.strictObject({ provider: z.literal("paddle"), paddle: PaddleConfig })])
+    .default({ provider: "none" }),
+  /**
+   * With payments on: the day Team features need a subscription. Owners get at least `noticeDays` from the
+   * day this broker first saw payments on, whatever this says: an earlier date is moved to that.
+   */
+  requireSubscriptionFrom: z.union([z.iso.date(), z.iso.datetime({ offset: true })]).optional(),
+  noticeDays: z.number().int().min(30).default(30),
+  /** How long Team keeps working after a failed payment. */
+  graceDays: z.number().int().min(1).default(7),
+  /** Prices (shown, and mirrored to the provider's prices) and quotas. */
+  plans: z
+    .strictObject({
+      currency: z.string().regex(/^[A-Z]{3}$/).default("USD"),
+      team: z.strictObject({ monthly: Price.default("5.00"), yearlyPerMonth: Price.default("4.00"), hostedStorageGbPerSeat: z.number().positive().default(25) }).default(BILLING_DEFAULTS.plans.team),
+      personal: z.strictObject({ hostedStorageGb: z.number().positive().default(1), webhookEndpoints: z.number().int().min(0).default(2) }).default(BILLING_DEFAULTS.plans.personal),
+    })
+    .default(BILLING_DEFAULTS.plans),
+  /** Orgs (by slug) on a custom Enterprise agreement: every feature, no quota. */
+  enterpriseOrgs: z.array(z.string()).default([]),
+  /** A change of members waits this long before the subscription's quantity follows, so a bulk invite is one change. */
+  seatSyncDelaySeconds: z.number().int().min(0).default(60),
+  /** How often `billing-sync` runs: seat changes, and the reconcile in case a webhook was lost. */
+  syncSeconds: z.number().positive().default(300),
+});
+
 export const GatewaySection = z.strictObject({
   listen: Listen.default({ host: "0.0.0.0", port: 8081 }),
   /** Where the gateway reaches the broker (JWKS, activity); defaults to publicUrl. */
@@ -310,6 +384,8 @@ export const BrokerConfig = z.strictObject({
    * cloud mode, sharing is between members of the same org.
    */
   mode: z.enum(["self-hosted", "cloud"]).default("self-hosted"),
+  /** Plans and payments (billing.md): read in `cloud` mode only; a self-hosted broker never loads billing. */
+  billing: Billing.default(BILLING_DEFAULTS),
   /**
    * Background work: the reaper, recovery, forge token refresh, retention. Each job runs at most once per
    * its interval across every broker. `in-process`: each broker's own timers ask. `external`: nothing runs
