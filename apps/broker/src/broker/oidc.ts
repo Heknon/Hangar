@@ -152,6 +152,9 @@ export class OidcProvider {
   async verify(token: string, options: { audiences: string[]; nonce?: string }): Promise<OidcIdentity> {
     let payload: JWTPayload;
     try {
+      // An access token (RFC 9068, typ at+jwt) is for an API, not proof of who signed in, whatever its audience.
+      const typ = String(decodeProtectedHeader(token).typ ?? "").toLowerCase();
+      if (typ === "at+jwt" || typ === "application/at+jwt") throw new HangarError("unauthorized", `invalid ID token from sign-in provider ${this.id}: it is an access token (typ ${typ})`);
       ({ payload } = await jwtVerify(token, await this.#keys(), {
         issuer: this.config.issuer,
         audience: options.audiences,
@@ -171,6 +174,8 @@ export class OidcProvider {
     const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
     if (audiences.length > 1 && !options.audiences.includes(String(payload.azp))) throw invalid("several audiences and azp is not this client");
     if (payload.azp !== undefined && !options.audiences.includes(String(payload.azp))) throw invalid("azp is another client");
+    // A client_id claim is an access token's (RFC 9068): one for another client is never this sign-in's.
+    if (payload.client_id !== undefined && !options.audiences.includes(String(payload.client_id))) throw invalid("client_id is another client");
     if (options.nonce !== undefined && payload.nonce !== options.nonce) throw invalid("the nonce does not match this sign-in");
     if (typeof payload.sub !== "string" || !payload.sub) throw invalid("no subject");
     const email = typeof payload.email === "string" ? payload.email : undefined;

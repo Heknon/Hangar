@@ -249,6 +249,14 @@ describe("identities", () => {
     expect((await t.as(await t.idp.idToken({ exp: Math.floor(Date.now() / 1000) - 600 }))("GET", "/v1/me")).status).toBe(401);
     t.idp.tamper = { alg: "none" };
     expect((await t.as(await t.idp.idToken())("GET", "/v1/me")).status).toBe(401);
+    // An access token is not an ID token, whatever its audience: refused by its type, or by the client it names.
+    t.idp.tamper = { typ: "at+jwt" };
+    expect((await t.as(await t.idp.idToken())("GET", "/v1/me")).status).toBe(401);
+    t.idp.tamper = { typ: "application/at+JWT" };
+    expect((await t.as(await t.idp.idToken())("GET", "/v1/me")).status).toBe(401);
+    t.idp.tamper = {};
+    expect((await t.as(await t.idp.idToken({ client_id: "some-other-app" }))("GET", "/v1/me")).status).toBe(401);
+    expect((await t.as(await t.idp.idToken({ client_id: "hangar-cli" }))("GET", "/v1/me")).status).toBe(200);
   });
 });
 

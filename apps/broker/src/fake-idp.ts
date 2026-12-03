@@ -23,7 +23,7 @@ export interface FakeIdp {
   issuer: string;
   person: FakeIdpPerson;
   /** Changes to the next ID tokens' claims or header; `null` removes a claim. */
-  tamper: { claims?: Record<string, unknown>; alg?: "none"; issuerInDiscovery?: string; noS256?: boolean };
+  tamper: { claims?: Record<string, unknown>; alg?: "none"; typ?: string; issuerInDiscovery?: string; noS256?: boolean };
   /** What the token endpoint was sent, for assertions. */
   tokenRequests: URLSearchParams[];
   /** An ID token for the CLI's client (device flow stands in: tests mint it directly). */
@@ -105,5 +105,5 @@ async function sign(key: CryptoKey, issuer: string, audience: string, claims: Re
     const enc = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
     return `${enc({ alg: "none", typ: "JWT" })}.${enc(payload)}.`;
   }
-  return new SignJWT(payload).setProtectedHeader({ alg: "ES256", kid: "k1", typ: "JWT" }).sign(key);
+  return new SignJWT(payload).setProtectedHeader({ alg: "ES256", kid: "k1", typ: tamper.typ ?? "JWT" }).sign(key);
 }
