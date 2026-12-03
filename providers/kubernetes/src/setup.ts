@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PERMISSIONS, rbacResource, type Permission } from "./access.ts";
 
@@ -429,9 +429,29 @@ export function setupFiles(): Record<string, string> {
 /** The repository root, from this file. */
 export const REPO_ROOT = join(import.meta.dirname, "..", "..", "..");
 
-/** The generated files whose text on disk differs from what setupFiles renders (missing ones included). */
+/** The directories setupFiles generates whole: every file in them is generated. */
+export const SETUP_DIRS = ["deploy/helm/hangar-kubernetes", "deploy/terraform/hangar-kubernetes"];
+
+/** Files under SETUP_DIRS that setupFiles does not render: a hand-added template would grant what the list does not. */
+export function extraSetupFiles(root = REPO_ROOT): string[] {
+  const generated = new Set(Object.keys(setupFiles()));
+  const walk = (dir: string): string[] => {
+    let entries;
+    try {
+      entries = readdirSync(join(root, dir), { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    return entries.flatMap((entry) => (entry.isDirectory() ? walk(`${dir}/${entry.name}`) : [`${dir}/${entry.name}`]));
+  };
+  return SETUP_DIRS.flatMap(walk)
+    .filter((path) => !generated.has(path))
+    .sort();
+}
+
+/** The generated files whose text on disk differs from what setupFiles renders (missing ones included), and any file there that is not generated. */
 export function staleSetupFiles(root = REPO_ROOT): string[] {
-  return Object.entries(setupFiles())
+  const stale = Object.entries(setupFiles())
     .filter(([path, text]) => {
       try {
         return readFileSync(join(root, path), "utf8") !== text;
@@ -440,9 +460,11 @@ export function staleSetupFiles(root = REPO_ROOT): string[] {
       }
     })
     .map(([path]) => path);
+  return [...stale, ...extraSetupFiles(root)];
 }
 
 if (import.meta.main) {
+  for (const path of extraSetupFiles()) rmSync(join(REPO_ROOT, path));
   for (const [path, text] of Object.entries(setupFiles())) {
     mkdirSync(dirname(join(REPO_ROOT, path)), { recursive: true });
     writeFileSync(join(REPO_ROOT, path), text);

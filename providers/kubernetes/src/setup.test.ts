@@ -34,4 +34,18 @@ describe("setup artifacts (the Terraform module and Helm chart in deploy/)", () 
     }
     expect(staleSetupFiles(copy)).toEqual([path]);
   });
+
+  it("finds a file added by hand next to the generated ones (review 6a S10)", () => {
+    const copy = mkdtempSync(join(tmpdir(), "hangar-setup-"));
+    for (const [name, text] of Object.entries(setupFiles())) {
+      mkdirSync(dirname(join(copy, name)), { recursive: true });
+      writeFileSync(join(copy, name), text);
+    }
+    expect(staleSetupFiles(copy)).toEqual([]);
+    // A template granting cluster-admin, and a Terraform file beside the module's: neither is generated.
+    writeFileSync(join(copy, "deploy/helm/hangar-kubernetes/templates/admin.yaml"), "kind: ClusterRoleBinding\nroleRef: { kind: ClusterRole, name: cluster-admin }\n");
+    mkdirSync(join(copy, "deploy/terraform/hangar-kubernetes/extra"), { recursive: true });
+    writeFileSync(join(copy, "deploy/terraform/hangar-kubernetes/extra/admin.tf"), "# more\n");
+    expect(staleSetupFiles(copy)).toEqual(["deploy/helm/hangar-kubernetes/templates/admin.yaml", "deploy/terraform/hangar-kubernetes/extra/admin.tf"]);
+  });
 });
