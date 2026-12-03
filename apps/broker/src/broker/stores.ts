@@ -65,6 +65,8 @@ export interface SnapshotStoresOptions {
 export interface Target {
   ref: string;
   store: SnapshotStore;
+  /** A bucket's settings as the archive is put with them: it is recorded only while they are still the bucket's. */
+  settings?: SnapshotStoreRow["settings"];
 }
 
 export class SnapshotStores {
@@ -93,12 +95,12 @@ export class SnapshotStores {
       if (bucket) {
         const { credentials, ...settings } = bucket;
         const row = await this.#o.store.providerSnapshotStore(env.providerOwner, env.provider, providerSettings(settings), credentials());
-        return { ref: bucketRef(row.id), store: this.#bucket(row) };
+        return { ref: bucketRef(row.id), store: this.#bucket(row), settings: row.settings };
       }
     }
     if (this.#o.config.snapshots.stores.enabled) {
       const [bucket] = await this.#o.store.listSnapshotStores([env.owner]);
-      if (bucket) return { ref: bucketRef(bucket.id), store: this.#bucket(bucket) };
+      if (bucket) return { ref: bucketRef(bucket.id), store: this.#bucket(bucket), settings: bucket.settings };
     }
     if (this.hostedEnabled) return { ref: HOSTED, store: this.#o.hosted! };
     return { ref: this.ownRef, store: this.#o.own };
@@ -300,16 +302,20 @@ export class SnapshotStores {
         forcePathStyle: input.forcePathStyle ?? row.settings.forcePathStyle,
       };
       const credentials = { accessKeyId: input.accessKeyId ?? row.credentials.accessKeyId, secretAccessKey: input.secretAccessKey ?? row.credentials.secretAccessKey };
-      const held = (await this.#o.store.snapshotsInStores([bucketRef(row.id)])).get(bucketRef(row.id));
-      if (held?.snapshots && (settings.bucket !== row.settings.bucket || settings.prefix !== row.settings.prefix)) {
-        throw new HangarError("conflict", `bucket ${name} holds ${held.snapshots} snapshot${held.snapshots === 1 ? "" : "s"}, so its bucket and prefix stay; delete them first, or add the new place as another owner's bucket`, { path: input.bucket !== undefined && settings.bucket !== row.settings.bucket ? "bucket" : "prefix", retryable: false });
-      }
+      // Where its archives are: none of it changes while it holds any, or they could no longer be read. Checked here,
+      // and again under a lock on its row as it is saved.
+      const moved = PLACE.find((key) => settings[key] !== row.settings[key]);
+      const holds = (count: number) => {
+        if (count && moved) throw new HangarError("conflict", `bucket ${name} holds ${count} snapshot${count === 1 ? "" : "s"}, so where it is (endpoint, region, bucket, folder, path style) stays; delete them first, or add the new place as another owner's bucket`, { path: moved, retryable: false });
+      };
+      holds((await this.#o.store.snapshotsInStores([bucketRef(row.id)])).get(bucketRef(row.id))?.snapshots ?? 0);
       const result = await this.#test({ ...settings, ...credentials });
       if (!result.ok) throw new HangarError("invalid_spec", `the bucket did not work, so nothing changed: ${result.checks.find((c) => !c.ok)?.message ?? "a check failed"}`, { path: "bucket" });
-      const updated = await this.#o.store.updateSnapshotStore(row.id, settings, credentials);
+      const updated = await this.#o.store.updateSnapshotStore(row.id, row.settings, settings, credentials, holds);
       if (!updated) throw new HangarError("not_found", `no bucket ${name}`);
+      if (updated === "changed") throw new HangarError("conflict", `bucket ${name} was changed by someone else meanwhile; nothing changed: try again`, { retryable: true });
       await this.#o.store.clearUnreachable(bucketRef(row.id));
-      return this.#view(updated, held);
+      return this.#view(updated, (await this.#o.store.snapshotsInStores([bucketRef(row.id)])).get(bucketRef(row.id)));
     });
   }
 
@@ -395,6 +401,9 @@ export class SnapshotStores {
     return { items, totalBytes: all.reduce((sum, item) => sum + item.bytes, 0), quotas, defaultStore: labels.get(target.ref)!, ...(nextCursor ? { nextCursor } : {}) };
   }
 }
+
+/** What says where a bucket's archives are: fixed while it holds any. */
+const PLACE = ["endpoint", "region", "bucket", "prefix", "forcePathStyle"] as const;
 
 /** A provider bucket's settings as a store row keeps them (the same shape, so equal settings compare equal). */
 const providerSettings = (s: Omit<S3StoreOptions, "fetch" | "now" | "credentials">): SnapshotStoreRow["settings"] => ({ endpoint: s.endpoint.replace(/\/$/, ""), region: s.region, bucket: s.bucket, prefix: s.prefix ?? "", forcePathStyle: s.forcePathStyle ?? true });

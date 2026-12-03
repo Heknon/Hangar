@@ -4,7 +4,7 @@ import { parseSize, sha256 } from "@hangar/core";
 import { addPersonal, scrubPersonal, type Logger } from "@hangar/telemetry";
 import { StoreGone, type EnvRow, type SnapshotRow, type Store } from "./store.ts";
 import type { SnapshotStore } from "./snapshot-store.ts";
-import { HOSTED, type SnapshotStores } from "./stores.ts";
+import { HOSTED, type SnapshotStores, type Target } from "./stores.ts";
 import type { RetentionRule } from "./retention.ts";
 
 /** gzip of incompressible data is slightly larger than its input. */
@@ -167,7 +167,7 @@ export class Snapshots {
     const target = await this.#o.stores.choose(env);
     await target.store.put(key, body);
     const row: SnapshotRow = { id, envId: env.envId, owner: env.owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), store: target.ref };
-    await this.#record(row, target.store);
+    await this.#record(row, target);
     this.#o.audit(`env:${env.envId}`, `snapshots.upload:${id}`, env.envId, "ok");
     // Keep each environment to its newest `keep` automatic ones at once (named ones are kept until deleted);
     // age-based expiry is the reaper's. One just taken for a name the broker is about to give it is kept too.
@@ -193,12 +193,12 @@ export class Snapshots {
    * Records an archive just put in `store`. Its bucket deleted meanwhile (which counts what it holds under a lock on
    * its row), it is refused and the archive goes again, rather than a row pointing at a bucket no longer set up.
    */
-  async #record(row: SnapshotRow, store: SnapshotStore, namedMax?: number): Promise<void> {
+  async #record(row: SnapshotRow, target: Target, namedMax?: number): Promise<void> {
     try {
-      await this.#o.store.insertSnapshot(row, namedMax);
+      await this.#o.store.insertSnapshot(row, namedMax, target.settings);
     } catch (error) {
-      await store.delete(row.key).catch(() => undefined);
-      if (error instanceof StoreGone) throw new HangarError("conflict", "the snapshot's bucket was removed while the snapshot was being stored; it was not kept", { retryable: true });
+      await target.store.delete(row.key).catch(() => undefined);
+      if (error instanceof StoreGone) throw new HangarError("conflict", `the snapshot's bucket was ${error.changed ? "changed" : "removed"} while the snapshot was being stored; it was not kept`, { retryable: true });
       throw error;
     }
   }
@@ -256,7 +256,7 @@ export class Snapshots {
     await target.store.put(key, body);
     const row: SnapshotRow = { id, envId, owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), ...(name ? { name } : {}), store: target.ref };
     try {
-      await this.#record(row, target.store, namedMax);
+      await this.#record(row, target, namedMax);
     } catch (error) {
       if ((error as { code?: string }).code === "23505") throw new HangarError("conflict", `the environment already has a snapshot named ${name}`, { path: "name" });
       throw error;

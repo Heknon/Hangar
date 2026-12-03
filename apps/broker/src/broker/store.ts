@@ -78,10 +78,12 @@ export function settled(off: Offboarding): Offboarding {
   return rest;
 }
 
-/** A snapshot recorded in a bucket that was deleted while its archive was being put there. */
+/** A snapshot recorded in a bucket that was deleted, or whose settings changed, while its archive was being put there. */
 export class StoreGone extends Error {
-  constructor() {
-    super("the snapshot's bucket was deleted while the snapshot was being stored");
+  readonly changed: boolean;
+  constructor(changed = false) {
+    super(changed ? "the snapshot's bucket settings changed while the snapshot was being stored" : "the snapshot's bucket was deleted while the snapshot was being stored");
+    this.changed = changed;
   }
 }
 
@@ -1887,20 +1889,22 @@ export class Store {
    * counted under a lock on the owner, so saves at the same moment never pass the quota together: it throws
    * NamedQuotaFull otherwise.
    */
-  async insertSnapshot(row: SnapshotRow, namedMax?: number): Promise<void> {
-    if (namedMax !== undefined && row.name) return this.#withinNamedQuota(row.owner, namedMax, (tx) => this.#insertSnapshot(tx, row));
-    if (row.store?.startsWith("bucket:")) return this.db.transaction((tx) => this.#insertSnapshot(tx, row));
+  async insertSnapshot(row: SnapshotRow, namedMax?: number, storeSettings?: SnapshotStoreRow["settings"]): Promise<void> {
+    if (namedMax !== undefined && row.name) return this.#withinNamedQuota(row.owner, namedMax, (tx) => this.#insertSnapshot(tx, row, storeSettings));
+    if (row.store?.startsWith("bucket:")) return this.db.transaction((tx) => this.#insertSnapshot(tx, row, storeSettings));
     await this.#insertSnapshot(this.db, row);
   }
 
   /**
-   * In a bucket, it goes in only while that bucket is still set up, checked under a lock on its row in the same
-   * transaction: a bucket deleted meanwhile (which locks its row to count what it holds) throws StoreGone instead.
+   * In a bucket, it goes in only while that bucket is still set up, and, given `storeSettings` (those its archive was
+   * put with), while they are still the bucket's: checked under a lock on its row in the same transaction. A bucket
+   * deleted or changed meanwhile (which locks its row to count what it holds) throws StoreGone instead.
    */
-  async #insertSnapshot(db: Pick<Db, "query">, row: SnapshotRow): Promise<void> {
+  async #insertSnapshot(db: Pick<Db, "query">, row: SnapshotRow, storeSettings?: SnapshotStoreRow["settings"]): Promise<void> {
     if (row.store?.startsWith("bucket:")) {
-      const { rows } = await db.query("select id from snapshot_stores where id = $1 for share", [row.store.slice("bucket:".length)]);
+      const { rows } = await db.query<{ same: boolean }>("select ($2::jsonb is null or settings = $2::jsonb) as same from snapshot_stores where id = $1 for share", [row.store.slice("bucket:".length), storeSettings ? jsonb(storeSettings) : null]);
       if (!rows.length) throw new StoreGone();
+      if (!rows[0]!.same) throw new StoreGone(true);
     }
     await db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name, kind, store, handle, pending) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", [
       row.id,
@@ -2049,10 +2053,27 @@ export class Store {
     return rows.map((raw) => this.#storeFrom(raw));
   }
 
-  /** New settings or keys for a store. */
-  async updateSnapshotStore(id: string, settings: SnapshotStoreRow["settings"], credentials: SnapshotStoreRow["credentials"]): Promise<SnapshotStoreRow | undefined> {
-    const raw = await this.#one("update snapshot_stores set settings = $2, credentials = $3 where id = $1 returning *", [id, jsonb(settings), this.#box.encrypt(JSON.stringify(credentials))]);
-    return raw && this.#storeFrom(raw);
+  /**
+   * New settings or keys for a store, if its settings are still `before`. Its row is locked while `check` is given how
+   * many snapshots it holds (and may throw), so a snapshot being recorded at the same moment is either counted or finds
+   * the new settings and is refused. Undefined when the store is gone; `changed` when its settings moved meanwhile.
+   */
+  async updateSnapshotStore(
+    id: string,
+    before: SnapshotStoreRow["settings"],
+    settings: SnapshotStoreRow["settings"],
+    credentials: SnapshotStoreRow["credentials"],
+    check: (held: number) => void,
+  ): Promise<SnapshotStoreRow | "changed" | undefined> {
+    return this.db.transaction(async (tx) => {
+      const { rows } = await tx.query<{ same: boolean }>("select settings = $2::jsonb as same from snapshot_stores where id = $1 for update", [id, jsonb(before)]);
+      if (!rows.length) return undefined;
+      if (!rows[0]!.same) return "changed" as const;
+      const held = await tx.query<{ n: unknown }>("select count(*) as n from snapshots where store = $1", [`bucket:${id}`]);
+      check(Number(held.rows[0]?.n ?? 0));
+      const { rows: updated } = await tx.query("update snapshot_stores set settings = $2, credentials = $3 where id = $1 returning *", [id, jsonb(settings), this.#box.encrypt(JSON.stringify(credentials))]);
+      return updated[0] && this.#storeFrom(updated[0]);
+    });
   }
 
   /**

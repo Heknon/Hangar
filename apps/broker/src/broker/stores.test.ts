@@ -323,6 +323,51 @@ describe.skipIf(!dockerOk)("buckets of your own, on a real S3-compatible server"
     expect((await object("alice-snaps", `hangar/${namedRow.key}`))?.toString()).toBe("keep me");
   }, MINIO_MS);
 
+  it("a bucket holding snapshots keeps where it is; a change racing an upload refuses the upload and takes its archive back (review 6a N2)", async () => {
+    const t = await setup({ allowPrivate: ["127.0.0.1/32"] });
+    expect((await t.alice("POST", "/v1/stores", bucketInput())).status).toBe(201);
+    const env = (await t.alice<Environment>("POST", "/v1/environments", { name: "app" })).body;
+    const held = await t.upload(env.envId, "on the first endpoint");
+    for (const [change, path] of [
+      [{ endpoint: "http://127.0.0.1:1" }, "endpoint"],
+      [{ region: "eu-elsewhere-1" }, "region"],
+      [{ forcePathStyle: false }, "forcePathStyle"],
+      [{ bucket: "acme-snaps" }, "bucket"],
+    ] as const) {
+      const refused = await t.alice("PATCH", "/v1/stores/mine", change);
+      expect([refused.status, refused.body.error?.path]).toEqual([409, path]);
+    }
+    expect((await t.alice<StoreView>("GET", "/v1/stores")).body).toMatchObject({ items: [{ endpoint, region: "us-east-1", bucket: "alice-snaps" }] });
+    expect(await t.restore((await t.alice<Environment>("POST", "/v1/environments", { name: "again", restoreFrom: held.id })).body.envId)).toBe("on the first endpoint");
+
+    // Bob's holds nothing, so it may move: an upload that chose it before the move, and records after, is refused.
+    expect((await t.bob("POST", "/v1/stores", bucketInput({ prefix: "race/" }))).status).toBe(201);
+    const bobs = (await t.bob<Environment>("POST", "/v1/environments", { name: "app" })).body;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let putting!: () => void;
+    const started = new Promise<void>((resolve) => (putting = resolve));
+    const stores = t.broker.stores;
+    const choose = stores.choose.bind(stores);
+    let key = "";
+    stores.choose = async (e) => {
+      const target = await choose(e);
+      return { ...target, store: { ...target.store, put: async (k: string, b: Buffer) => ((key = k), putting(), await gate, target.store.put(k, b)) } };
+    };
+    try {
+      const upload = t.uploadRaw(bobs.envId, "racing");
+      await started;
+      expect((await t.bob("PATCH", "/v1/stores/mine", { bucket: "acme-snaps" })).status).toBe(200);
+      release();
+      const answer = await upload;
+      expect([answer.status, ((await answer.json()) as { error: { message: string } }).error.message]).toEqual([409, "the snapshot's bucket was changed while the snapshot was being stored; it was not kept"]);
+    } finally {
+      stores.choose = choose;
+    }
+    expect(await t.broker.store.listSnapshots(bobs.envId)).toEqual([]);
+    expect(await object("alice-snaps", `race/${key}`)).toBeUndefined();
+  }, MINIO_MS);
+
   it("an org's bucket is set by its admins and takes the org's environments' snapshots", async () => {
     const t = await setup({ allowPrivate: ["127.0.0.1/32"] });
     expect((await t.carol("POST", "/v1/orgs", { slug: "acme", name: "Acme" })).status).toBe(201);
