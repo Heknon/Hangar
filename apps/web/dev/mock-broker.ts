@@ -332,6 +332,7 @@ const providers: StoredProvider[] = [
     insecureSkipTlsVerify: false,
     imagePullSecrets: [],
     environments: 0,
+    adoptsEnvId: true,
   },
   {
     name: "prod-k8s",
@@ -348,6 +349,7 @@ const providers: StoredProvider[] = [
     createdAt: ago(60 * 24 * 30),
     updatedAt: ago(60 * 24 * 2),
     environments: 0,
+    adoptsEnvId: true,
     lastTest: { ok: true, testedAt: ago(60 * 3), checks: passingChecks("kubernetes") },
   },
   {
@@ -361,6 +363,7 @@ const providers: StoredProvider[] = [
     authMethod: "kubeconfig",
     insecureSkipTlsVerify: false,
     imagePullSecrets: [],
+    adoptsEnvId: true,
     createdAt: ago(60 * 24 * 6),
     updatedAt: ago(60 * 24 * 1),
     environments: 0,
@@ -911,6 +914,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     const to = providers.find((p) => p.name === input.provider);
     if (!to) return fail("invalid_spec", `no provider ${input.provider}`, "provider");
     if (to.name === e.provider) return fail("conflict", `${e.name} is already on ${e.provider}`, "provider");
+    if (to.adoptsEnvId === false) return fail("invalid_spec", `${to.name} cannot start an environment under an id it did not choose, so nothing can be moved onto it`, "provider");
     const result = { envId: e.envId, name: e.name, from: e.provider, to: to.name, fidelity: "workspace", notes: to.name === "ocp-lab" ? ["ocp-lab runs it as the user OpenShift assigns: peers' names go in HANGAR_PEERS, not /etc/hosts."] : [] };
     if (input.dryRun) return send(res, 200, { ...result, dryRun: true });
     e.provider = to.name;

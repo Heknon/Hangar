@@ -37,7 +37,7 @@ mock.module("../lib/api.ts", () => ({
     ...realApi.api,
     networks: { ...realApi.api.networks, get, addMember },
     environments: { ...realApi.api.environments, list: async () => ({ items: [] }), exposeToNetworks: expose, move },
-    providers: { ...realApi.api.providers, list: async () => [{ name: "docker" }, { name: "k8s" }, { name: "ocp" }] },
+    providers: { ...realApi.api.providers, list: async () => [{ name: "docker" }, { name: "k8s" }, { name: "ssh", adoptsEnvId: false }, { name: "ocp", adoptsEnvId: true }] },
   },
 }));
 const { NetworksPage } = await import("./Networks.tsx");
@@ -115,13 +115,16 @@ describe("a network's page", () => {
 });
 
 describe("moving an environment", () => {
-  it("offers the other providers, shows a dry run first, and moves only when asked", async () => {
+  it("offers the other providers that can keep its id, shows a dry run first, and moves only once its name is typed", async () => {
     const moved = mock(() => {});
     await render(<MovePanel envId="env-a" envName="api" provider="docker" onClose={() => {}} onMoved={moved} />);
     const select = host.querySelector<HTMLSelectElement>("select")!;
+    // ssh cannot start it under its own id: it is not offered (review S7).
     expect([...select.options].map((o) => o.value)).toEqual(["k8s", "ocp"]);
+    expect(host.querySelector(".fork-plan p")!.textContent).toBe("Not offered: ssh, which can't keep its id.");
     expect(move).toHaveBeenCalledWith("env-a", "k8s", { dryRun: true });
-    expect(text(host.querySelector(".fork-plan dl"))).toBe("From docker To k8s Carries The workspace and what its agents keep Keeps Its id env-a , name, shares, ports and networks");
+    // As the page reads it: no space before the comma after the id.
+    expect(host.querySelector(".fork-plan dd:last-of-type")!.textContent).toBe("Its id env-a, name, shares, ports and networks");
     await act(async () => {
       select.value = "ocp";
       select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -129,8 +132,19 @@ describe("moving an environment", () => {
     });
     expect(text(host.querySelector(".fork-plan"))).toContain("peers' names go in HANGAR_PEERS");
     expect(move).toHaveBeenCalledTimes(2);
+    // Like the CLI, it asks for the name: Move does nothing until it is typed.
+    expect(button("Move").disabled).toBe(true);
+    const name = host.querySelector<HTMLInputElement>(".rename-form input")!;
+    await type(name, "ap");
+    expect(button("Move").disabled).toBe(true);
+    await submit(name.form!);
+    expect(move).toHaveBeenCalledTimes(2);
+    await type(name, "api");
+    expect(button("Move").disabled).toBe(false);
     await act(async () => (button("Move").click(), await wait(10)));
     expect(move).toHaveBeenLastCalledWith("env-a", "ocp");
     expect(moved).toHaveBeenCalledTimes(1);
+    // Said once it is done, in the past tense.
+    expect(text(document.querySelector(".toast-message"))).toBe("Moved api to ocp; it kept its id, shares and networks");
   });
 });

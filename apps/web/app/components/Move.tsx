@@ -2,18 +2,23 @@ import { useEffect, useId, useState } from "react";
 import type { MoveResult } from "@hangar/protocol";
 import { api, describeError } from "../lib/api.ts";
 import { useResource } from "../lib/hooks.ts";
-import { Button, Callout, Loading, Select, useToast } from "./ui.tsx";
+import { Button, Callout, Loading, Select, TextInput, useToast } from "./ui.tsx";
 
 /**
  * Move in place, in the drawer (next.md section 19): another provider, what the move carries (a dry run, so the
- * user sees before it starts that running programs stop and only the workspace comes over), then Move. The
- * environment keeps its envId, name, shares, ports and networks; if the target fails, it stays where it was.
+ * user sees before it starts that running programs stop and only the workspace comes over), then the name typed
+ * to confirm, as the CLI asks, and Move. The environment keeps its envId, name, shares, ports and networks; if
+ * the target fails, it stays where it was. Providers that cannot take an environment under its own id (ssh) are
+ * not offered.
  */
 export function MovePanel({ envId, envName, provider, onClose, onMoved }: { envId: string; envName: string; provider: string; onClose: () => void; onMoved: () => void }) {
   const id = useId();
   const providers = useResource(() => api.providers.list(), []);
-  const others = (providers.data ?? []).filter((p) => p.name !== provider);
+  const elsewhere = (providers.data ?? []).filter((p) => p.name !== provider);
+  const others = elsewhere.filter((p) => p.adoptsEnvId !== false);
+  const cannot = elsewhere.filter((p) => p.adoptsEnvId === false).map((p) => p.name);
   const [target, setTarget] = useState("");
+  const [typed, setTyped] = useState("");
   const [plan, setPlan] = useState<MoveResult>();
   const [planError, setPlanError] = useState<unknown>();
   const [moving, setMoving] = useState(false);
@@ -38,7 +43,7 @@ export function MovePanel({ envId, envName, provider, onClose, onMoved }: { envI
     setMoving(true);
     try {
       const answer = await api.environments.move(envId, chosen);
-      toast.ok(`Moving ${envName} to ${answer.to}; it keeps its id, shares and networks`);
+      toast.ok(`Moved ${envName} to ${answer.to}; it kept its id, shares and networks`);
       onMoved();
     } catch (cause) {
       toast.error(cause);
@@ -62,14 +67,16 @@ export function MovePanel({ envId, envName, provider, onClose, onMoved }: { envI
       ) : !providers.data ? (
         <Loading label="Listing providers" />
       ) : others.length === 0 ? (
-        <Callout tone="info">There is no other provider to move it to.</Callout>
+        <Callout tone="info">
+          There is no other provider to move it to.{cannot.length > 0 && ` ${cannot.join(", ")} can't keep its id, so can't take it.`}
+        </Callout>
       ) : (
         <>
           <form
             className="rename-form"
             onSubmit={(event) => {
               event.preventDefault();
-              void move();
+              if (plan && typed === envName) void move();
             }}
           >
             <label className="sr-only" htmlFor={`${id}-to`}>
@@ -82,7 +89,19 @@ export function MovePanel({ envId, envName, provider, onClose, onMoved }: { envI
                 </option>
               ))}
             </Select>
-            <Button size="sm" type="submit" variant="primary" busy={moving} disabled={!plan}>
+            <label className="sr-only" htmlFor={`${id}-name`}>
+              Type {envName} to confirm
+            </label>
+            <TextInput
+              id={`${id}-name`}
+              className="input-sm mono"
+              placeholder={`Type ${envName} to confirm`}
+              value={typed}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => setTyped(e.target.value)}
+            />
+            <Button size="sm" type="submit" variant="primary" busy={moving} disabled={!plan || typed !== envName}>
               Move
             </Button>
             <Button size="sm" onClick={onClose}>
@@ -95,6 +114,7 @@ export function MovePanel({ envId, envName, provider, onClose, onMoved }: { envI
             </p>
           ) : plan ? (
             <div className="fork-plan stack-xs" aria-live="polite">
+              {cannot.length > 0 && <p className="muted small">Not offered: {cannot.join(", ")}, which can't keep its id.</p>}
               <dl className="facts">
                 <dt>From</dt>
                 <dd>{plan.from}</dd>
