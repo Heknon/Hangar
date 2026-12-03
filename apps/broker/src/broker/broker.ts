@@ -1858,9 +1858,10 @@ export class Broker {
         throw new HangarError("quota_exceeded", `you have ${used.count} named snapshots, the most policy allows (snapshots.named.max); delete one first: hangar snapshot list ${row.name}`);
       }
       const saved = request.kind === "disk" ? await this.#saveDisk(row, request.name) : await this.#saveLight(row, request.name);
-      // A light snapshot's size is known only once it is in: over the byte quota, it goes again.
+      // A light snapshot's size is known only once it is in: over the byte quota, it goes again. The quota is for
+      // archives in the broker's store; a disk snapshot is the provider's and counts toward `max` only.
       const after = await this.store.namedSnapshotUsage(row.owner);
-      if (after.bytes > parseSize(quota.maxBytes)) {
+      if (saved.kind !== "disk" && after.bytes > parseSize(quota.maxBytes)) {
         await this.snapshots.remove(saved).catch(() => undefined);
         throw new HangarError("quota_exceeded", `named snapshots would take ${formatBytes(after.bytes)}, over the ${quota.maxBytes} policy allows (snapshots.named.maxBytes); free ${formatBytes(after.bytes - parseSize(quota.maxBytes))} by deleting one: hangar snapshot list ${row.name}`);
       }

@@ -54,7 +54,7 @@ export const Policy = z.strictObject({
       retention: Duration.default("30d"),
       keep: z.number().int().min(1).default(3),
       maxSize: z.string().default("256mb"),
-      /** Named snapshots per user: never pruned, so they have a quota of their own. */
+      /** Named snapshots per user: never pruned, so they have a quota of their own. `maxBytes` counts archives in the broker's store; disk ones (the provider's) count toward `max` only. */
       named: z
         .strictObject({ max: z.number().int().min(0).default(20), maxBytes: z.string().default("5gb") })
         .default({ max: 20, maxBytes: "5gb" }),

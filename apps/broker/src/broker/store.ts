@@ -1246,9 +1246,9 @@ export class Store {
     return raw && snapshotFrom(raw);
   }
 
-  /** A user's named snapshots: how many, and their bytes, for the quota. */
+  /** A user's named snapshots: how many, and the bytes of their archives (disk ones are the provider's), for the quota. */
   async namedSnapshotUsage(owner: string): Promise<{ count: number; bytes: number }> {
-    const { rows } = await this.db.query("select count(*) as n, coalesce(sum(size), 0) as bytes from snapshots where owner = $1 and name is not null", [owner]);
+    const { rows } = await this.db.query("select count(*) as n, coalesce(sum(size) filter (where kind = 'light'), 0) as bytes from snapshots where owner = $1 and name is not null", [owner]);
     return { count: Number(rows[0]?.n ?? 0), bytes: Number(rows[0]?.bytes ?? 0) };
   }
 

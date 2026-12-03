@@ -739,8 +739,9 @@ provider's `handle` and no archive, and `pending` while the provider is still ta
 
 **Named.** `POST /v1/environments/{id}/snapshots` `{name, kind}` saves one; names follow the environment-name
 rules and are unique per environment. Named snapshots are never pruned, are not counted in `keep`, and
-count against `policy.snapshots.named` (`max`, default 20 per user, and `maxBytes`, default 5 GB). Deleting an
-environment deletes its named snapshots unless `?keepSnapshots=1` (`hangar delete --keep-snapshots`);
+count against `policy.snapshots.named` (`max`, default 20 per user, checked before one is taken, and `maxBytes`,
+default 5 GB, for the archives in the broker's store: disk snapshots are the provider's and count toward `max`
+only). Deleting an environment deletes its named snapshots unless `?keepSnapshots=1` (`hangar delete --keep-snapshots`);
 automatic ones stay for resume either way. Names are personal data, like environment names: the broker
 registers them (and the `snapshot` field of restore and fork) before anything can log them.
 

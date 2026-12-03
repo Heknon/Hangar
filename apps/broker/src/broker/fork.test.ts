@@ -274,6 +274,17 @@ describe("named snapshots", () => {
     expect((await t.alice("DELETE", "/v1/environments/app")).status).toBe(200);
     expect(t.provider.calls.filter((c) => c.verb === "snapshotDelete").map((c) => (c.request as { handle: string }).handle)).toEqual([handle]);
 
+    // The archive-bytes quota is for archives in the broker's store: a 10 GB disk (a Kubernetes default) is
+    // the provider's, counted by number only, and the count is checked before the provider is asked.
+    const big = await setup({ disk: { methods: ["volume-snapshot"], snapshots: true }, named: { max: 2, maxBytes: "5gb" } });
+    await big.create("app");
+    hooks.diskSize = 10_000_000_000;
+    expect((await big.alice("POST", "/v1/environments/app/snapshots", { name: "whole", kind: "disk" })).status).toBe(201);
+    expect((await big.alice("POST", "/v1/environments/app/snapshots", { name: "light-one" })).status).toBe(201);
+    const third = await big.alice("POST", "/v1/environments/app/snapshots", { name: "whole-two", kind: "disk" });
+    expect([third.status, third.body.error?.code]).toEqual([429, "quota_exceeded"]);
+    expect(big.verbs().filter((v) => v.startsWith("snapshot"))).toEqual(["snapshotCreate"]);
+
     // A provider without disk snapshots says so, and names the light one instead.
     const light = await setup();
     await light.create("plain");
