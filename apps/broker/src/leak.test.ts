@@ -1407,12 +1407,26 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     await pause();
     await tick("tick-refund-retry");
 
+    // Round 4: the shelf is deleted with its bound subscription live, and billing-sync's sweep meets Paddle failing on
+    // it (the error naming the buyer and the subscription), then cancels and refunds it. Paddle then approves one
+    // refund and rejects the others, by adjustment.updated.
+    await billingDb.query("update orgs set deleted_at = now() where slug = $1", [SHELF_ORG]);
+    paddle.failures.push({ match: /^GET \/subscriptions\/[^/]+$/, status: 500, error: { type: "api_error", code: "internal_error", detail: `subscription of ${email} (${dashboard.id})` } });
+    paddle.failures.push({ match: /^GET \/subscriptions$/, status: 503, error: { type: "api_error", code: "service_unavailable", detail: `list for ${email}` } });
+    await pause();
+    await tick("tick-sweep-fails");
+    await pause();
+    await tick("tick-sweep");
+    await paddle.settled();
+    for (const [i, adjustment] of paddle.adjustments.entries()) await paddle.settleRefund(adjustment.id, i === 0 ? "approved" : "rejected");
+    await root("conflicts-refunds", "GET", "/v1/billing/conflicts?all=true");
+
     // A checkout of an admin made a member while another broker holds the org's checkout lock: billing-sync closes
     // it, Paddle failing once.
     await ada("org-lab", "POST", "/v1/orgs", { slug: LAB_ORG, name: `${displayName}'s lab` });
     await ada("lab-bob", "POST", `/v1/orgs/${LAB_ORG}/members`, { user: "bob", role: "admin" });
     await bob("lab-checkout", "POST", `/v1/orgs/${LAB_ORG}/billing:checkout`, { interval: "month" });
-    await billingDb.query("insert into billing_checkout_locks (org_id, at) values ($1, $2)", [await orgIdOf(LAB_ORG), new Date(clock).toISOString()]);
+    await billingDb.query("insert into billing_checkout_locks (org_id, at, holder) values ($1, $2, 'another broker')", [await orgIdOf(LAB_ORG), new Date(clock).toISOString()]);
     await ada("lab-bob-member", "POST", `/v1/orgs/${LAB_ORG}/members`, { user: "bob", role: "member" });
     await billingDb.query("delete from billing_checkout_locks");
     paddle.failures.push({ match: /^GET \/transactions\/[^/]+$/, status: 500, error: { type: "api_error", code: "internal_error", detail: `checkout of ${email}` } });
@@ -1466,8 +1480,15 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     expect(billingResponses.resolve).toMatch(/^200 .*"resolvedBy":"root"/);
     expect(billingResponses["tick-refund"]).toMatch(/"reconciled":[1-9]/);
     expect(billingResponses["tick-refund-retry"]).toMatch(/"refunds":1/);
-    expect(paddle.adjustments.length).toBe(2);
     expect(billingLogger.text()).toContain("A deleted org's purchase could not be refunded yet");
+    // Round 4: the sweep's failure, logged for its row; refunds approved and rejected.
+    expect(billingResponses["tick-sweep-fails"]).toMatch(/"failed":2/);
+    expect(billingResponses["tick-sweep-fails"]).not.toMatch(/"deletedOrgs"/);
+    expect(billingLogger.text()).toContain("A deleted org's subscription could not be canceled yet");
+    expect(billingResponses["tick-sweep"]).toMatch(/"deletedOrgs":1/);
+    expect(paddle.adjustments.map((a) => a.status)).toEqual(["approved", "rejected", "rejected"]);
+    expect(billingResponses["conflicts-refunds"]).toMatch(/refunded in full: 1 payment .*refund rejected by the provider: 1 payment/);
+    expect(billingResponses["conflicts-refunds"]).toMatch(/refund rejected by the provider: 1 payment \(txn_[a-z0-9]+\); refund it by hand/);
     expect(billingResponses["lab-bob-member"]).toMatch(/^200 /);
     expect(billingLogger.text()).toContain("A checkout of someone who is no longer an org's admin could not be closed yet");
     expect(billingResponses["tick-stale-fails"]).toMatch(/"failed":1/);
