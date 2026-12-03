@@ -1958,12 +1958,16 @@ export class Broker {
     return counts;
   }
 
-  /** POST /v1/environments/{id}:takeover: an org admin makes an environment theirs, ending its offboarding. */
+  /**
+   * POST /v1/environments/{id}:takeover: an org admin makes an environment whose maker left theirs, ending its
+   * offboarding. Only then: while its maker is a member it stays theirs (the org's admins have it anyway).
+   */
   async takeover(user: Principal, ref: string): Promise<Environment> {
     return this.#verb(user, "takeover", ref, async (row) => {
       const slug = orgSlugOf(row.owner);
       const role = slug ? (await this.orgs.memberships(user.id)).get(slug) : undefined;
       if (!slug || !(role === "owner" || role === "admin" || user.admin)) throw new HangarError("forbidden", `only an admin of the org that owns ${ref} can take it over`);
+      if (!row.offboarding) throw new HangarError("conflict", `${ref} is not being offboarded: its maker is still a member of ${slug}, and it stays theirs`);
       await this.store.setOffboarding(row.envId, undefined, user.id);
       return { ...(await this.#view((await this.store.getEnv(row.envId))!)), access: "owner" as const };
     });

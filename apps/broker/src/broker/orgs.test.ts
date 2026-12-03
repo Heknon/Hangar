@@ -93,6 +93,10 @@ describe("orgs", () => {
     const kept = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "kept", org: "acme" })).body;
     const gone = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "gone", org: "acme" })).body;
     const personal = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "personal" })).body;
+    // While its maker is a member, it stays theirs: there is nothing to take over (admins have it anyway).
+    const early = await t.carol("POST", env("acme/kept", ":takeover"));
+    expect([early.status, early.body.error?.code]).toEqual([409, "conflict"]);
+    expect([(await t.broker.store.getEnv(kept.envId))!.createdBy, (await t.alice<Environment>("GET", env("acme/kept"))).body.access]).toEqual(["alice", "owner"]);
     expect((await t.carol("DELETE", "/v1/orgs/acme/members/alice")).status).toBe(200);
     const state = async (id: string) => (await t.broker.store.getEnv(id))!;
     expect((await state(kept.envId)).desiredState).toBe("paused");

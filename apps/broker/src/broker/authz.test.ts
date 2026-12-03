@@ -200,7 +200,8 @@ describe("the authorization matrix", () => {
     const env = await orgOwned("user");
     expect((await as("erin")("POST", `/v1/environments/${env}:takeover`)).status).toBe(403);
     expect((await as("bob")("POST", `/v1/environments/${env}:takeover`)).status).toBe(404);
-    expect((await as("frank")("POST", `/v1/environments/${env}:takeover`)).status).toBe(200);
+    // An admin is let through, and told there is nothing to take over while its maker is a member.
+    expect((await as("frank")("POST", `/v1/environments/${env}:takeover`)).status).toBe(409);
   });
 
   it("nothing answers without credentials but what is public, and internal routes want their own secret", async () => {
