@@ -14,7 +14,7 @@ import { RestoreGone } from "./snapshots.ts";
 import { actingAs } from "./audit.ts";
 import { requiredScope, requireScope } from "./scopes.ts";
 import { orgOwner } from "./orgs.ts";
-import type { Duplex } from "node:stream";
+import { pipeline, Transform, type Duplex } from "node:stream";
 
 export interface HttpOptions {
   /** How often the events stream polls the provider. */
@@ -652,13 +652,22 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (!archive) return (res.writeHead(204, { "cache-control": "no-store" }), void res.end());
         res.writeHead(200, { "content-type": "application/gzip", ...(archive.size === undefined ? {} : { "content-length": String(archive.size) }), "cache-control": "no-store" });
         // As it is read (review 6a N9): the broker holds the streams' buffers, not the archive. A store that fails
-        // partway cuts the answer short, which the environment's restore sees as a broken archive. Once all of it is
-        // handed on, it is recorded as served before the answer ends, so the environment never sees it done first.
-        const { body } = archive;
-        body.once("error", () => res.destroy());
-        res.once("close", () => body.destroy());
-        body.once("end", () => void archive.served().catch(() => undefined).finally(() => res.end()));
-        return void body.pipe(res, { end: false });
+        // partway cuts the answer short, which the environment's restore sees as a broken archive, and nothing is
+        // recorded. The last chunk is held back until the store's stream has ended and the restore is recorded as
+        // served: with content-length set, the environment has its archive at its last byte, not at the answer's
+        // end, so an upload it makes right after must find the restore already recorded.
+        let held: Buffer | undefined;
+        const holdLast = new Transform({
+          transform(chunk: Buffer, _encoding, done) {
+            const previous = held;
+            held = chunk;
+            done(null, previous);
+          },
+          flush(done) {
+            void archive.served().catch(() => undefined).then(() => done(null, held));
+          },
+        });
+        return void pipeline(archive.body, holdLast, res, () => undefined);
       }
     }
     const appRoute = APP_ROUTE.exec(path);

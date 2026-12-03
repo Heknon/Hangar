@@ -186,7 +186,8 @@ describe("snapshots", () => {
     const disk = filesystemStore(tempDir());
     let release = () => {};
     const rest = new Promise<void>((resolve) => (release = resolve));
-    // A store that hands over the first bytes, then holds the rest back until told.
+    // A store that hands over the first bytes, then holds the rest back until told. The broker keeps the latest part
+    // until the next one comes (the last goes only once the restore is recorded), so two parts come before the wait.
     const store: SnapshotStore = {
       ...disk,
       async open(key) {
@@ -194,8 +195,9 @@ describe("snapshots", () => {
         if (!whole) return undefined;
         async function* parts() {
           yield whole!.subarray(0, 4);
+          yield whole!.subarray(4, 8);
           await rest;
-          yield whole!.subarray(4);
+          yield whole!.subarray(8);
         }
         return { body: Readable.from(parts()), size: whole.length };
       },
@@ -239,10 +241,9 @@ describe("snapshots", () => {
     expect(await restore()).toStartWith("cut off");
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect((await t.broker.store.getEnv(restoring.envId))!.restoredFrom).toBeUndefined();
-    // Asked again, it goes whole, and only now is it served.
+    // Asked again, it goes whole, and only now is it served: recorded by the time the environment has the last byte.
     cut = false;
     expect(await restore()).toBe("head-and-tail");
-    for (let i = 0; i < 50 && !(await t.broker.store.getEnv(restoring.envId))!.restoredFrom; i++) await new Promise((resolve) => setTimeout(resolve, 20));
     expect((await t.broker.store.getEnv(restoring.envId))!.restoredFrom).toBe(snap.id);
   });
 
