@@ -15,6 +15,16 @@ import type { S3StoreOptions } from "./snapshot-store.ts";
 
 export { kubeIdentity } from "./provider-kinds.ts";
 
+/**
+ * An edit that would move a kubeconfig provider to another API server (its context now pointing elsewhere, in a
+ * pasted kubeconfig) is refused unless the context was chosen in this edit: environments and their disks live there.
+ */
+function keepsItsCluster(current: Pick<ProviderRow, "settings" | "auth">, next: KindDefinition, typed: Record<string, unknown> | undefined): void {
+  const before = current.settings.apiServer;
+  if (current.auth.method !== "kubeconfig" || next.auth.method !== "kubeconfig" || !before || next.settings.apiServer === before || typed?.context !== undefined) return;
+  throw new HangarError("conflict", `this kubeconfig's context ${String(next.auth.context ?? "")} is ${String(next.settings.apiServer)}, not ${String(before)} as before: choose the context to use explicitly`, { path: "auth.context", retryable: false });
+}
+
 /** What the provider list needs of probing (next.md section 6): stored results to show, and a probe to run on save and test. */
 export interface ProviderProbes {
   list(key: ProbeKey): Promise<ProbeResult[]>;
@@ -349,6 +359,7 @@ export class Providers {
       const input = parseOrThrow(ProviderUpdate, body, "provider");
       const current = await this.#own(user, name);
       const definition = this.#definition(input, mergedAuth(input.auth, current.auth));
+      keepsItsCluster(current, definition, input.auth);
       if (input.gateway && input.gateway !== current.settings.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.updateProvider({ owner: user.id, name, description: input.description, ...definition });
       if (!row) throw new HangarError("not_found", `provider ${name} not found`);
@@ -383,6 +394,7 @@ export class Providers {
       if (edits) {
         const input = parseOrThrow(ProviderUpdate, body, "provider");
         const definition = this.#definition(input, mergedAuth(input.auth, row.auth));
+        keepsItsCluster(row, definition, input.auth);
         const unsaved = { ...row, ...definition, updatedAt: `unsaved:${Date.now()}` };
         return this.#withProbe(await this.#test(unsaved), undefined, () => this.#instance(unsaved, { cache: false }));
       }
@@ -460,8 +472,9 @@ export class Providers {
     const values = formValues(kind, { settings: rest, auth: { ...(auth ?? {}), ...((typed as ProviderAuthRow | undefined) ?? {}) } });
     addSecrets(values.secrets);
     addPersonal(values.personal);
-    checkInput(kind.view, rest, auth, typed as Record<string, unknown> | undefined);
-    const { settings, auth: stored } = kind.define(rest, auth, this.#context);
+    // A value for a field that does not apply (`when`) is checked, then dropped: define never sees it.
+    const checked = checkInput(kind.view, rest, auth, typed as Record<string, unknown> | undefined);
+    const { settings, auth: stored } = kind.define(checked.settings, checked.auth as ProviderAuthRow | undefined, this.#context);
     return { kind: kindName, settings: { ...(gateway ? { gateway } : {}), ...settings }, auth: stored };
   }
 

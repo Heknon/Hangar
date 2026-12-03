@@ -31,10 +31,13 @@ const update = mock(async (name: string, input: Record<string, unknown>) => ({ n
 const testDraft = mock(async (_input?: unknown) => ({ ok: true, testedAt: new Date().toISOString(), checks: [{ name: "reachable", ok: true, message: "reached nomad" }] }));
 const SAVED: ProviderView = { name: "lab", kind: "nomad", scope: "user", authMethod: "acl", address: "https://nomad.lab:4646", region: "eu-west", datacenters: ["dc1", "dc2"], skipVerify: false, environments: 0 } as ProviderView;
 
+/** What the API lists: Nomad alone, unless a test adds a kind with a kubeconfig. */
+let KINDS: ProviderKindView[] = [NOMAD];
+let LIST: ProviderView[] = [SAVED];
 const realApi = { ...(await import("../lib/api.ts")) };
 mock.module("../lib/api.ts", () => ({
   ...realApi,
-  api: { ...realApi.api, providers: { kinds: async () => [NOMAD], list: async () => [SAVED], create, update, testDraft, testSaved: testDraft } },
+  api: { ...realApi.api, providers: { kinds: async () => KINDS, list: async () => LIST, create, update, testDraft, testSaved: testDraft } },
 }));
 const { ProviderFormPage } = await import("./ProviderForm.tsx");
 
@@ -125,6 +128,55 @@ describe("the provider wizard, for a kind it was never told about", () => {
     await settle();
     expect(update.mock.calls.at(-1)![1]).toMatchObject({ auth: { method: "acl", secretId: "new-token" } });
     unmount();
+  });
+});
+
+describe("an edit choosing the kubeconfig's current context (review 6a N4)", () => {
+  const KUBE: ProviderKindView = {
+    kind: "kube",
+    label: "Kube",
+    description: "A namespace.",
+    fields: [
+      { key: "auth.method", label: "Authentication", type: "choice", default: "kubeconfig", options: [{ value: "kubeconfig", label: "Kubeconfig" }] },
+      { key: "auth.kubeconfig", label: "Kubeconfig", type: "multiline", required: true, when: { key: "auth.method", in: ["kubeconfig"] } },
+      { key: "auth.context", label: "Context", type: "text", when: { key: "auth.method", in: ["kubeconfig"] }, choicesFrom: { key: "auth.kubeconfig", read: "kubeconfigContexts" } },
+      { key: "namespace", label: "Namespace", type: "text", required: true },
+    ],
+    permissions: [],
+  };
+  const kubeconfig = `apiVersion: v1
+kind: Config
+current-context: b
+clusters:
+  - { name: ca, cluster: { server: "https://a.example:6443" } }
+  - { name: cb, cluster: { server: "https://b.example:6443" } }
+users:
+  - { name: u, user: { token: "t" } }
+contexts:
+  - { name: a, context: { cluster: ca, user: u } }
+  - { name: b, context: { cluster: cb, user: u } }
+`;
+  it("offers it beside keeping the stored one, and sends it as an empty context", async () => {
+    KINDS = [KUBE];
+    LIST = [{ name: "kc", kind: "kube", scope: "user", authMethod: "kubeconfig", namespace: "ns-a", environments: 0 } as ProviderView];
+    try {
+      const { host, byLabel, button, unmount } = await mount("kc");
+      await type(byLabel("Kubeconfig") as unknown as HTMLTextAreaElement, kubeconfig);
+      const select = byLabel("Context") as unknown as HTMLSelectElement;
+      expect([...select.options].map((o) => o.textContent)).toEqual(["Keep the stored one", "The kubeconfig's current context", "a (https://a.example:6443)", "b (https://b.example:6443), current"]);
+      await act(async () => {
+        select.value = select.options[1]!.value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await act(async () => button("Save").click());
+      await settle();
+      expect(update.mock.calls.at(-1)).toEqual(["kc", { kind: "kube", namespace: "ns-a", auth: { method: "kubeconfig", kubeconfig, context: "" } }]);
+      expect(host.textContent).not.toContain("not in this kubeconfig");
+      unmount();
+    } finally {
+      KINDS = [NOMAD];
+      LIST = [SAVED];
+    }
   });
 });
 

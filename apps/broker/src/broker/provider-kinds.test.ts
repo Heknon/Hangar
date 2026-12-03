@@ -118,7 +118,8 @@ function laxKind(seen: unknown[]): ProviderKindDefinition {
         { key: "mode", label: "Mode", type: "choice", options: [{ value: "a", label: "A" }, { value: "b", label: "B" }] },
         { key: "tags", label: "Tags", type: "list" },
         { key: "verify", label: "Verify", type: "boolean" },
-        { key: "zone", label: "Zone", type: "text", required: true, when: { key: "mode", in: ["b"] } },
+        { key: "zone", label: "Zone", type: "text", required: true, pattern: { regex: "^[a-z]{1,8}$", message: "a short zone" }, when: { key: "mode", in: ["b"] } },
+        { key: "auth.zoneKey", label: "Zone key", type: "secret", when: { key: "mode", in: ["b"] } },
       ],
       permissions: [],
     },
@@ -179,6 +180,81 @@ describe("input checked against the kind's fields (review 6a S7, S11)", () => {
     // The console sends only the credential typed (the PIN): the keys stay.
     expect((await alice("PUT", "/v1/providers/lax2", { kind: "lax", region: "lab-1", auth: { pin: "pin-two" } })).status).toBe(200);
     expect((await t.broker.store.getProvider("alice", "lax2"))!.auth).toEqual({ keys: ["key-a"], pin: "pin-two" });
+  });
+
+  it("checks a value for a field that does not apply, then drops it: define and the stored row never see it (review 6a N3)", async () => {
+    const seen: { input: Record<string, unknown>; auth: Record<string, unknown> }[] = [];
+    const t = await testBroker({ config: { userProviders: { enabled: true } }, providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, providerKinds: [laxKind(seen)] });
+    closers.push(t.close);
+    const alice = t.as(TOKENS.alice);
+    const good = { name: "hid", kind: "lax", region: "lab-1", mode: "a", auth: { keys: ["k1"] } };
+    for (const [body, path] of [
+      [{ ...good, zone: { nested: "x".repeat(200_000) } }, "zone"],
+      [{ ...good, zone: "z".repeat(5_000) }, "zone"],
+      [{ ...good, zone: "Not A Zone" }, "zone"],
+      [{ ...good, auth: { keys: ["k1"], zoneKey: { deep: ["x"] } } }, "auth.zoneKey"],
+    ] as const) {
+      const refused = await alice("POST", "/v1/providers", body);
+      expect([refused.status, refused.body.error?.path]).toEqual([400, path]);
+    }
+    expect(seen).toEqual([]);
+    expect((await alice("POST", "/v1/providers", { ...good, zone: "east", auth: { keys: ["k1"], zoneKey: "zone-secret-0123" } })).status).toBe(201);
+    expect(seen.at(-1)).toEqual({ input: { region: "lab-1", mode: "a" }, auth: { keys: ["k1"] } });
+    const row = (await t.broker.store.getProvider("alice", "hid"))!;
+    expect([row.settings.zone, row.auth.zoneKey]).toEqual([undefined, undefined]);
+  });
+
+  it("leaves an empty list out of an edit, as empty text is, so a credential list stays when only another is typed (review 6a N5)", async () => {
+    const t = await testBroker({ config: { userProviders: { enabled: true } }, providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, providerKinds: [laxKind([])] });
+    closers.push(t.close);
+    const alice = t.as(TOKENS.alice);
+    expect((await alice("POST", "/v1/providers", { name: "lax3", kind: "lax", region: "lab-1", tags: ["t1"], auth: { keys: ["key-a"], pin: "pin-one" } })).status).toBe(201);
+    const fields = laxKind([]).view.fields;
+    // What the console sends with the keys box left empty and a new PIN typed.
+    const sent = providerInputFrom(fields, { "auth.keys": "", "auth.pin": "pin-two", region: "lab-1", tags: "" });
+    expect(sent).toEqual({ region: "lab-1", verify: false, auth: { pin: "pin-two" } });
+    expect((await alice("PUT", "/v1/providers/lax3", { kind: "lax", ...sent })).status).toBe(200);
+    expect((await t.broker.store.getProvider("alice", "lax3"))!.auth).toEqual({ keys: ["key-a"], pin: "pin-two" });
+    // Through the API too: an empty list typed is not a change.
+    expect((await alice("PUT", "/v1/providers/lax3", { kind: "lax", region: "lab-1", auth: { keys: [], pin: "pin-three" } })).status).toBe(200);
+    expect((await t.broker.store.getProvider("alice", "lax3"))!.auth).toEqual({ keys: ["key-a"], pin: "pin-three" });
+  });
+
+  it("keeps the kubeconfig context a provider was made with, by name; a pasted kubeconfig that would move it to another cluster is refused unless the context is chosen (review 6a N4)", async () => {
+    const t = await setup({ enabled: true, allowInsecureTls: true });
+    const kubeconfig = (current: string, token: string, a = "ca") => `apiVersion: v1
+kind: Config
+current-context: ${current}
+clusters:
+  - name: ca
+    cluster: { server: "https://a.example:6443" }
+  - name: cb
+    cluster: { server: "https://b.example:6443" }
+users:
+  - name: u
+    user: { token: "${token}" }
+contexts:
+  - name: a
+    context: { cluster: ${a}, user: u }
+  - name: b
+    context: { cluster: cb, user: u }
+`;
+    const made = await t.alice<ProviderView>("POST", "/v1/providers", { name: "kc", kind: "kubernetes", namespace: "ns-a", auth: { method: "kubeconfig", kubeconfig: kubeconfig("a", "tok-0123456789abcdef") } });
+    expect([made.status, made.body.apiServer]).toEqual([201, "https://a.example:6443"]);
+    expect((await t.broker.store.getProvider("alice", "kc"))!.auth).toMatchObject({ context: "a" });
+    const fields = (await t.alice<{ items: ProviderKindView[] }>("GET", "/v1/provider-kinds")).body.items.find((k) => k.kind === "kubernetes")!.fields;
+    // Rotated, its current context now b: the context it was made with (a) is kept.
+    const rotated = providerInputFrom(fields, { "auth.method": "kubeconfig", "auth.kubeconfig": kubeconfig("b", "tok-rotated-0123456789"), "auth.context": "", namespace: "ns-a" });
+    const put = await t.alice<ProviderView>("PUT", "/v1/providers/kc", { kind: "kubernetes", ...rotated });
+    expect([put.status, put.body.apiServer]).toEqual([200, "https://a.example:6443"]);
+    // Its context a now points at another cluster: refused unless the context is chosen.
+    const moved = await t.alice("PUT", "/v1/providers/kc", { kind: "kubernetes", namespace: "ns-a", auth: { method: "kubeconfig", kubeconfig: kubeconfig("b", "tok-moved-0123456789", "cb") } });
+    expect([moved.status, moved.body.error?.path]).toEqual([409, "auth.context"]);
+    expect(moved.body.error?.message).toBe("this kubeconfig's context a is https://b.example:6443, not https://a.example:6443 as before: choose the context to use explicitly");
+    // "" chosen is the kubeconfig's current context, stored by its name.
+    const current = await t.alice<ProviderView>("PUT", "/v1/providers/kc", { kind: "kubernetes", namespace: "ns-a", auth: { method: "kubeconfig", kubeconfig: kubeconfig("b", "tok-moved-0123456789", "cb"), context: "" } });
+    expect([current.status, current.body.apiServer]).toEqual([200, "https://b.example:6443"]);
+    expect((await t.broker.store.getProvider("alice", "kc"))!.auth).toMatchObject({ context: "b" });
   });
 
   it("keeps a kubeconfig's chosen context when a rotated kubeconfig is pasted", async () => {

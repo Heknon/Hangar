@@ -110,11 +110,13 @@ function ProviderForm({ kinds, existing }: { kinds: ProviderKindView[]; existing
   /** On edit, credentials are write-only: they are sent only when new ones were typed. */
   const keepCredentials = !!existing && sameMethod && !credentialTyped;
 
-  const input = () => ({
-    kind: kind.kind,
-    ...(description.trim() ? { description: description.trim() } : {}),
-    ...providerInputFrom(kind.fields, values, { withAuth: !keepCredentials }),
-  });
+  const input = () => {
+    const built = providerInputFrom(kind.fields, values, { withAuth: !keepCredentials });
+    // "The kubeconfig's current context", chosen on an edit, is sent as "" (empty alone keeps the stored one).
+    const auth = built.auth as Record<string, unknown> | undefined;
+    for (const [key, value] of Object.entries(auth ?? {})) if (value === CURRENT_CHOICE) auth![key] = "";
+    return { kind: kind.kind, ...(description.trim() ? { description: description.trim() } : {}), ...built };
+  };
 
   const validate = (): Problem | undefined => {
     if (!existing && !NAME.test(name)) return { path: "name", message: "Use lowercase letters, digits and dashes." };
@@ -279,6 +281,9 @@ function ProviderForm({ kinds, existing }: { kinds: ProviderKindView[]; existing
 
 const hasValue = (value: unknown) => (Array.isArray(value) ? value.length > 0 : value !== undefined && value !== "" && value !== false);
 
+/** The value of "the kubeconfig's current context" chosen on an edit: sent as "", which the broker reads as that. */
+export const CURRENT_CHOICE = ":current";
+
 /** The most text read for a field's choices (a kubeconfig): one larger is not read, and the field is a text box. */
 const CHOICES_MAX = 256 * 1024;
 
@@ -306,12 +311,13 @@ function FieldInput({ id, field, value, values, onChange, error, stored }: { id:
       <Field label={field.label} htmlFor={id} error={error} hint={field.hint} optional={optional}>
         <Select id={id} className={field.code ? "mono" : undefined} value={text} onChange={(e) => onChange(e.target.value)}>
           <option value="">{stored ? "Keep the stored one" : "The kubeconfig's current context"}</option>
+          {stored && <option value={CURRENT_CHOICE}>The kubeconfig's current context</option>}
           {choices.map((c) => (
             <option key={c.value} value={c.value}>
               {c.label}
             </option>
           ))}
-          {text && !choices.some((c) => c.value === text) && <option value={text}>{text} (not in this kubeconfig)</option>}
+          {text && text !== CURRENT_CHOICE && !choices.some((c) => c.value === text) && <option value={text}>{text} (not in this kubeconfig)</option>}
         </Select>
       </Field>
     );

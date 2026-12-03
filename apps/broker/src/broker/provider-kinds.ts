@@ -76,7 +76,12 @@ const LIST_MAX = 64;
  * input's own `auth`) that no field declares. `auth` is what will be stored: on an edit, the stored credentials
  * with the typed ones over them. Its messages name the field, never its value.
  */
-export function checkInput(view: ProviderKindView, input: Record<string, unknown>, auth: Record<string, unknown> | undefined, typed: Record<string, unknown> | undefined): void {
+export function checkInput(
+  view: ProviderKindView,
+  input: Record<string, unknown>,
+  auth: Record<string, unknown> | undefined,
+  typed: Record<string, unknown> | undefined,
+): { settings: Record<string, unknown>; auth: Record<string, unknown> | undefined } {
   const invalid = (path: string, message: string) => new HangarError("invalid_spec", message, { path });
   const value = (key: string) => (key.startsWith("auth.") ? auth?.[key.slice(5)] : input[key]);
   const values: Record<string, unknown> = {};
@@ -85,31 +90,42 @@ export function checkInput(view: ProviderKindView, input: Record<string, unknown
   const credentials = new Set(view.fields.filter((f) => f.key.startsWith("auth.")).map((f) => f.key.slice(5)));
   for (const key of Object.keys(input)) if (!settings.has(key)) throw invalid(key, `${key} is not a setting of ${view.label} providers`);
   for (const key of Object.keys(typed ?? {})) if (!credentials.has(key)) throw invalid(`auth.${key}`, `${key} is not a credential of ${view.label} providers`);
+  const kept = { settings: { ...input }, auth: auth && { ...auth } };
   for (const field of view.fields) {
     const given = value(field.key);
-    if (!fieldShown(field, values)) continue;
+    const shown = fieldShown(field, values);
     const empty = given === undefined || given === null || given === "" || (Array.isArray(given) && given.length === 0);
     if (empty) {
-      if (field.required) throw invalid(field.key, `${field.label} is needed`);
+      if (shown && field.required) throw invalid(field.key, `${field.label} is needed`);
       continue;
     }
-    const max = FIELD_MAX[field.type];
-    const matches = (text: string) => !field.pattern || new RegExp(field.pattern.regex).test(text);
-    if (field.type === "boolean") {
-      if (typeof given !== "boolean") throw invalid(field.key, `${field.label} must be true or false`);
-    } else if (field.type === "list") {
-      if (!Array.isArray(given) || !given.every((item) => typeof item === "string")) throw invalid(field.key, `${field.label} must be a list of text`);
-      if (given.length > LIST_MAX) throw invalid(field.key, `${field.label} can hold at most ${LIST_MAX} items`);
-      for (const item of given as string[]) {
-        if (item.length > max) throw invalid(field.key, `each of ${field.label} can be at most ${max} characters`);
-        if (!matches(item)) throw invalid(field.key, field.pattern!.message);
-      }
-    } else {
-      if (typeof given !== "string") throw invalid(field.key, `${field.label} must be text`);
-      if (given.length > max) throw invalid(field.key, `${field.label} can be at most ${max} characters`);
-      if (field.type === "choice" && !field.options?.some((option) => option.value === given)) throw invalid(field.key, `${field.label} must be one of ${(field.options ?? []).map((o) => o.value).join(", ")}`);
-      if (!matches(given)) throw invalid(field.key, field.pattern!.message);
+    // Every value given is checked, shown or not; one for a field that does not apply then goes no further.
+    checkValue(field, given, invalid);
+    if (!shown) {
+      if (field.key.startsWith("auth.")) delete kept.auth?.[field.key.slice(5)];
+      else delete kept.settings[field.key];
     }
+  }
+  return kept;
+}
+
+function checkValue(field: ProviderKindView["fields"][number], given: unknown, invalid: (path: string, message: string) => HangarError): void {
+  const max = FIELD_MAX[field.type];
+  const matches = (text: string) => !field.pattern || new RegExp(field.pattern.regex).test(text);
+  if (field.type === "boolean") {
+    if (typeof given !== "boolean") throw invalid(field.key, `${field.label} must be true or false`);
+  } else if (field.type === "list") {
+    if (!Array.isArray(given) || !given.every((item) => typeof item === "string")) throw invalid(field.key, `${field.label} must be a list of text`);
+    if (given.length > LIST_MAX) throw invalid(field.key, `${field.label} can hold at most ${LIST_MAX} items`);
+    for (const item of given as string[]) {
+      if (item.length > max) throw invalid(field.key, `each of ${field.label} can be at most ${max} characters`);
+      if (!matches(item)) throw invalid(field.key, field.pattern!.message);
+    }
+  } else {
+    if (typeof given !== "string") throw invalid(field.key, `${field.label} must be text`);
+    if (given.length > max) throw invalid(field.key, `${field.label} can be at most ${max} characters`);
+    if (field.type === "choice" && !field.options?.some((option) => option.value === given)) throw invalid(field.key, `${field.label} must be one of ${(field.options ?? []).map((o) => o.value).join(", ")}`);
+    if (!matches(given)) throw invalid(field.key, field.pattern!.message);
   }
 }
 
@@ -121,7 +137,25 @@ export function checkInput(view: ProviderKindView, input: Record<string, unknown
 export function mergedAuth(typed: Record<string, unknown> | undefined, stored: ProviderAuthRow): ProviderAuthRow {
   if (!typed) return stored;
   const method = (auth: Record<string, unknown>) => auth.method;
-  return method(typed) === undefined || method(typed) === method(stored) ? ({ ...stored, ...typed } as ProviderAuthRow) : (typed as ProviderAuthRow);
+  if (method(typed) !== undefined && method(typed) !== method(stored)) return typed as ProviderAuthRow;
+  // An empty list is left out like empty text (review 6a N5): what is stored stays. A context of "" is a choice, though:
+  // the kubeconfig's current one.
+  const given = Object.fromEntries(Object.entries(typed).filter(([, v]) => !(Array.isArray(v) && v.length === 0)));
+  return { ...stored, ...given } as ProviderAuthRow;
+}
+
+/**
+ * The context a kubeconfig is used with: the one chosen, or (none, or "") its current one, by name, so a rotated
+ * kubeconfig whose current context moved does not move the provider to another cluster.
+ */
+function resolvedContext(kubeconfig: string | undefined, chosen: string | undefined): string | undefined {
+  if (chosen) return chosen;
+  try {
+    const current = (parseYaml(kubeconfig ?? "") as { "current-context"?: unknown } | null)?.["current-context"];
+    return typeof current === "string" && current ? current : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // ---- Kubernetes and OpenShift ----
@@ -214,7 +248,7 @@ function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
       type: "text",
       code: true,
       when: { key: "auth.method", in: ["kubeconfig"] },
-      hint: "Leave empty for the kubeconfig's current context. Kept when you paste a rotated kubeconfig.",
+      hint: "Empty is the kubeconfig's current context. The context used is kept by name, so a rotated kubeconfig never moves the provider to another cluster.",
       choicesFrom: { key: "auth.kubeconfig", read: "kubeconfigContexts" },
     },
     {
@@ -312,7 +346,12 @@ function kubernetesKind(kind: "kubernetes" | "openshift"): ProviderKindDefinitio
       const { allowInsecureTls } = ctx.config.userProviders;
       const s = parseOrThrow(KubernetesProviderSettings, input, "provider");
       if (!given) throw new HangarError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
-      const auth = parseOrThrow(ClusterAuth, given, "auth");
+      const chosen = (given as { context?: unknown }).context;
+      const auth = parseOrThrow(ClusterAuth, chosen === "" ? { ...given, context: undefined } : given, "auth");
+      if (auth.method === "kubeconfig") {
+        const context = resolvedContext(auth.kubeconfig, auth.context);
+        if (context) (auth as { context?: string }).context = context;
+      }
       if (s.insecureSkipTlsVerify && !allowInsecureTls) throw new HangarError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "insecureSkipTlsVerify" });
       const settings: ProviderSettingsRow = {
         namespace: s.namespace,
