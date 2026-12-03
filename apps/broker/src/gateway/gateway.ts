@@ -404,7 +404,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       entry.cut();
       cut++;
     }
-    if (cut) logger.info("Cut the connections of someone whose access to the environment was taken away", { env_id: item.envId, connections: cut });
+    if (cut) logger.info("Cut the connections of someone whose access to the environment was taken away", { env_id: item.envId, count: cut });
   };
   let since: string | undefined;
   let checking = false;
