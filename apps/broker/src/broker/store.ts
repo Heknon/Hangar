@@ -1,4 +1,4 @@
-import { HangarError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type ClusterAuth, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import { HangarError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
 import { parseDuration } from "@hangar/core";
 import { probe, type Db, type Queryable } from "./db.ts";
 import { heldLease, leaseLost } from "./lease.ts";
@@ -311,26 +311,24 @@ const gatewayFrom = (r: Record<string, unknown>): GatewayRow => ({
   lastError: (r.last_error as string | null) ?? undefined,
 });
 
+/** A user provider's settings: its kind's own (as its form names them), and the gateway every kind may name. */
 export interface ProviderSettingsRow {
   /** A registered gateway (POST /v1/gateways) its environments are reached through instead of the broker's. */
   gateway?: string | undefined;
-  apiServer?: string | undefined;
-  namespace: string;
-  caCertificate?: string | undefined;
-  insecureSkipTlsVerify: boolean;
-  bundleImage?: string | undefined;
-  storageClass?: string | undefined;
-  runtimeClassName?: string | undefined;
-  imagePullSecrets: string[];
+  [setting: string]: unknown;
 }
+
+/** A user provider's credentials, stored encrypted: its kind's `auth.*` fields, with `method` when the kind has methods. */
+export type ProviderAuthRow = Record<string, unknown> & { method?: string | undefined };
 
 export interface ProviderRow {
   owner: string;
   name: string;
-  kind: "kubernetes" | "openshift";
+  /** One of the kinds the broker offers (provider-kinds.ts). */
+  kind: string;
   description: string | undefined;
   settings: ProviderSettingsRow;
-  auth: ClusterAuth;
+  auth: ProviderAuthRow;
   createdAt: string;
   updatedAt: string;
   lastTest: ProviderTestResult | undefined;
@@ -1553,7 +1551,7 @@ export class Store {
     kind: r.kind as ProviderRow["kind"],
     description: str(r.description),
     settings: r.settings as ProviderSettingsRow,
-    auth: JSON.parse(this.#box.decrypt(String(r.auth))) as ClusterAuth,
+    auth: JSON.parse(this.#box.decrypt(String(r.auth))) as ProviderAuthRow,
     createdAt: iso(r.created_at),
     updatedAt: iso(r.updated_at),
     lastTest: (r.last_test ?? undefined) as ProviderTestResult | undefined,
@@ -1572,7 +1570,7 @@ export class Store {
     const raw = await unique(`you already have a provider named ${row.name}`, () =>
       this.#one(
         "insert into providers (owner, name, kind, description, settings, auth_method, auth) values ($1, $2, $3, $4, $5, $6, $7) returning *",
-        [row.owner, row.name, row.kind, row.description ?? null, jsonb(row.settings), row.auth.method, this.#box.encrypt(JSON.stringify(row.auth))],
+        [row.owner, row.name, row.kind, row.description ?? null, jsonb(row.settings), row.auth.method ?? "none", this.#box.encrypt(JSON.stringify(row.auth))],
       ),
     );
     return this.#providerFrom(raw!);
@@ -1583,7 +1581,7 @@ export class Store {
     const raw = await this.#one(
       `update providers set kind = $3, description = $4, settings = $5, auth_method = $6, auth = $7, last_test = null, updated_at = now()
        where owner = $1 and name = $2 returning *`,
-      [row.owner, row.name, row.kind, row.description ?? null, jsonb(row.settings), row.auth.method, this.#box.encrypt(JSON.stringify(row.auth))],
+      [row.owner, row.name, row.kind, row.description ?? null, jsonb(row.settings), row.auth.method ?? "none", this.#box.encrypt(JSON.stringify(row.auth))],
     );
     return raw && this.#providerFrom(raw);
   }

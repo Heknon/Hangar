@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  ProviderKindView,
   ApiToken,
   AuthProviderInfo,
   ConsoleSession,
@@ -383,11 +384,14 @@ export function createClient(options: ClientOptions = {}) {
       remove: (id: string) => call("DELETE", `/v1/images/${seg(id)}`),
     },
     providers: {
+      /** The kinds a user may add here, each with its form and setup steps (rendered from data: no kind is built in). */
+      kinds: () => call("GET", "/v1/provider-kinds", { schema: list(ProviderKindView) }).then((r) => r.items),
       list: () => call("GET", "/v1/providers", { schema: list(ProviderView) }).then((r) => r.items),
       create: (input: ProviderInput) => call("POST", "/v1/providers", { body: input, schema: ProviderView }),
       update: (name: string, input: ProviderUpdate) => call("PUT", `/v1/providers/${seg(name)}`, { body: input, schema: ProviderView }),
       remove: (name: string) => call("DELETE", `/v1/providers/${seg(name)}`),
-      testSaved: (name: string) => call("POST", `/v1/providers/${seg(name)}:test`, { schema: ProviderTestResult }),
+      /** Tests the saved provider, or with `edits`, its unsaved edits (with the stored credentials when they have none). */
+      testSaved: (name: string, edits?: ProviderUpdate) => call("POST", `/v1/providers/${seg(name)}:test`, { ...(edits ? { body: edits } : {}), schema: ProviderTestResult }),
       /** Probe again: what works for disk snapshots and fork, checked for real. */
       check: (name: string) => call("POST", `/v1/providers/${seg(name)}:check`, { schema: z.object({ probe: ProbeResult.nullable() }) }).then((r) => r.probe ?? undefined),
       /** Test an unsaved form. Needs `auth`: stored credentials are write-only, so edits without a new one use testSaved. */

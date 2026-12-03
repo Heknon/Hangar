@@ -298,6 +298,7 @@ const ELSEWHERE: Record<string, Who> = {
   "GET /v1/images": "signed-in",
   "POST /v1/images": "signed-in",
   "DELETE /v1/images/{id}": "signed-in",
+  "GET /v1/provider-kinds": "signed-in",
   "GET /v1/providers": "signed-in",
   "POST /v1/providers": "signed-in",
   "POST /v1/providers:test": "signed-in",

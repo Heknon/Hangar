@@ -499,6 +499,23 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table snapshots add column checked_at timestamptz`,
     `create index snapshots_failed_recheck on snapshots (created_at) where failed is not null and handle is not null`,
   ],
+  // 37 (phase 6a): provider kinds are data (provider-kinds.ts), so the kinds and credential methods are whatever the
+  // broker offers, checked as a provider is saved; buckets people and orgs add for their snapshots; and the hosted
+  // store's use per owner, summed from the snapshots in it.
+  [
+    `alter table providers drop constraint if exists providers_kind_check, drop constraint if exists providers_auth_method_check`,
+    `create table snapshot_stores (
+      owner text not null,
+      name text not null,
+      kind text not null check (kind in ('s3')),
+      settings jsonb not null,
+      credentials text not null,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      primary key (owner, name)
+    )`,
+    `create index snapshots_owner_store on snapshots (owner, store)`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

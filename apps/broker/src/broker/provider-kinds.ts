@@ -1,0 +1,303 @@
+import { X509Certificate } from "node:crypto";
+import { parse as parseYaml } from "yaml";
+import { ClusterAuth, HangarError, KubernetesProviderSettings, type ProviderKindView, type ProviderTestResult } from "@hangar/protocol";
+import { parseOrThrow } from "@hangar/core";
+import type { Provider } from "@hangar/provider-kit";
+import { clusterRoleYaml, kubeAuthFromValues, kubernetesProvider, OPENSHIFT_DEFAULTS, permissionViews, roleYaml, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
+import type { BrokerConfig } from "../config.ts";
+import { testCluster } from "./provider-test.ts";
+import type { ProviderAuthRow, ProviderRow, ProviderSettingsRow } from "./store.ts";
+import type { S3StoreOptions } from "./snapshot-store.ts";
+
+/**
+ * Provider kinds as data (next.md section 9). A kind says what its settings are (the form clients render,
+ * ProviderKindView), checks and stores them, tests a connection, and builds the provider. The broker knows no
+ * kind beyond this list: Providers, the routes and the clients work from it, so a kind is one entry here
+ * (or one passed to the broker in its options) with no other change.
+ */
+
+/** What a kind's definition needs from the broker. */
+export interface KindContext {
+  config: BrokerConfig;
+  now: () => number;
+  kubeClient: (auth: KubeAuth) => KubeClient;
+  /** The IP egress environments always need (the broker, the OTLP endpoint), for providers with egress control. */
+  brokerEgress: () => { cidr: string; ports: number[] }[];
+}
+
+/** A provider's definition as stored: its kind, its settings, and its credentials. */
+export type KindDefinition = Pick<ProviderRow, "kind" | "settings" | "auth">;
+
+export interface ProviderKindDefinition {
+  view: ProviderKindView;
+  /**
+   * Checks the kind's own fields of an input (everything but name, kind, description and gateway) and returns
+   * what is stored: the settings, and the credentials (`auth`: the input's, or on an edit without one, the stored
+   * ones). Throws an `invalid_spec` HangarError naming the field (`path`) that is wrong.
+   */
+  define(input: Record<string, unknown>, auth: ProviderAuthRow | undefined, ctx: KindContext): { settings: ProviderSettingsRow; auth: ProviderAuthRow };
+  /** Names (beyond the form's own values) that identify the user behind it: kept out of telemetry. */
+  identity?(row: Pick<ProviderRow, "owner" | "name" | "settings" | "auth">): string[];
+  /** Tests a connection: reachable, signed in, and allowed what the provider needs. */
+  test(definition: KindDefinition, ctx: KindContext): Promise<ProviderTestResult>;
+  /** The provider itself. */
+  provider(row: KindDefinition, ctx: KindContext): Provider;
+  /** The provider's own bucket for its environments' snapshots, when it has one (next.md section 9). */
+  snapshotBucket?(row: KindDefinition): Omit<S3StoreOptions, "fetch" | "now"> | undefined;
+}
+
+/**
+ * Names and secrets in a definition, from its kind's form: every credential value is a secret, and every other
+ * value a person typed (a namespace, a URL, a project) is personal. Choices and switches are the form's own words.
+ */
+export function formValues(kind: ProviderKindDefinition | undefined, row: Pick<ProviderRow, "settings" | "auth">): { personal: string[]; secrets: string[] } {
+  const personal: string[] = [];
+  const secrets: string[] = [];
+  for (const field of kind?.view.fields ?? []) {
+    if (field.type === "choice" || field.type === "boolean") continue;
+    const credential = field.key.startsWith("auth.");
+    const value = credential ? row.auth[field.key.slice(5)] : row.settings[field.key];
+    for (const each of Array.isArray(value) ? value : [value]) if (typeof each === "string" && each) (credential ? secrets : personal).push(each);
+  }
+  return { personal, secrets };
+}
+
+// ---- Kubernetes and OpenShift ----
+
+/**
+ * What names the user behind a user-defined cluster: its namespace, the provider's name and owner, and
+ * the kube identity (kubeconfig context and user names, a client certificate's subject, a service
+ * account token's subject). Kubernetes errors echo these (`namespaces "x" is forbidden: User "…"`).
+ */
+export function kubeIdentity(row: Pick<ProviderRow, "owner" | "name" | "settings" | "auth">): string[] {
+  const names: unknown[] = [row.owner, row.name, row.settings.namespace];
+  const auth = row.auth as { method: string; kubeconfig?: string; context?: string; token?: string; certificate?: string };
+  if (auth.kubeconfig) {
+    try {
+      const config = parseYaml(auth.kubeconfig) as { contexts?: { name?: string; context?: { user?: string; namespace?: string; cluster?: string } }[]; users?: { name?: string }[] };
+      for (const context of config?.contexts ?? []) names.push(context.name, context.context?.user, context.context?.namespace, context.context?.cluster);
+      for (const user of config?.users ?? []) names.push(user.name);
+    } catch {
+      // A kubeconfig that does not parse names nobody.
+    }
+    names.push(auth.context);
+  }
+  if (auth.certificate) {
+    try {
+      const subject = new X509Certificate(auth.certificate).subject;
+      for (const match of subject.matchAll(/(?:^|\n)(?:CN|O|OU)=([^\n]+)/g)) names.push(match[1], ...match[1]!.split(":"));
+    } catch {
+      // Not a certificate we can read.
+    }
+  }
+  const payload = auth.token?.split(".")[1];
+  if (payload) {
+    try {
+      const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { sub?: string };
+      if (typeof claims.sub === "string") names.push(claims.sub, ...claims.sub.split(":"));
+    } catch {
+      // An opaque token has no subject to read.
+    }
+  }
+  return names.filter((name): name is string => typeof name === "string" && !/^(system|serviceaccount|default)$/.test(name));
+}
+
+type KubeSettings = ReturnType<typeof KubernetesProviderSettings.parse>;
+
+function kubeAuth(settings: ProviderSettingsRow, auth: ProviderAuthRow): KubeAuth {
+  const s = settings as Partial<KubeSettings>;
+  const a = auth as ClusterAuth;
+  return kubeAuthFromValues({
+    ...(a.method === "kubeconfig" ? { kubeconfig: a.kubeconfig, context: a.context } : { server: s.apiServer }),
+    ca: s.caCertificate,
+    insecureSkipTlsVerify: s.insecureSkipTlsVerify,
+    ...(a.method === "token" ? { token: a.token } : {}),
+    ...(a.method === "clientCertificate" ? { certificate: a.certificate, key: a.key } : {}),
+  });
+}
+
+const NAMESPACE = { regex: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", message: "A namespace name: lowercase letters, digits and dashes." };
+
+function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
+  return [
+    {
+      key: "auth.method",
+      label: "Authentication",
+      type: "choice",
+      default: "token",
+      options: [
+        { value: "token", label: "Service account token" },
+        { value: "clientCertificate", label: "Client certificate" },
+        { value: "kubeconfig", label: "Kubeconfig" },
+      ],
+    },
+    { key: "auth.token", label: "Token", type: "secret", required: true, code: true, when: { key: "auth.method", in: ["token"] }, hint: `From ${cli} create token, see the steps beside the form.`, placeholder: "eyJhbGciOiJSUzI1NiIsImtpZCI6…" },
+    { key: "auth.certificate", label: "Client certificate", type: "multiline", required: true, code: true, file: true, when: { key: "auth.method", in: ["clientCertificate"] }, placeholder: "-----BEGIN CERTIFICATE-----" },
+    { key: "auth.key", label: "Private key", type: "multiline", required: true, code: true, file: true, masked: true, when: { key: "auth.method", in: ["clientCertificate"] }, placeholder: "-----BEGIN EC PRIVATE KEY-----" },
+    {
+      key: "auth.kubeconfig",
+      label: "Kubeconfig",
+      type: "multiline",
+      required: true,
+      code: true,
+      file: true,
+      masked: true,
+      when: { key: "auth.method", in: ["kubeconfig"] },
+      hint: "Prefer a kubeconfig for a service account: personal ones expire, and the broker cannot run sign-in plugins (exec, auth-provider).",
+      placeholder: "apiVersion: v1\nkind: Config\nclusters: …",
+    },
+    { key: "auth.context", label: "Context", type: "text", code: true, when: { key: "auth.method", in: ["kubeconfig"] }, hint: "Leave empty for the kubeconfig's current context." },
+    {
+      key: "apiServer",
+      label: "API server",
+      type: "url",
+      required: true,
+      code: true,
+      when: { key: "auth.method", in: ["token", "clientCertificate"] },
+      pattern: { regex: "^https://.+", message: "An https:// URL, e.g. https://api.cluster.example:6443" },
+      hint: `${cli} cluster-info shows it`,
+      placeholder: "https://api.cluster.example:6443",
+    },
+    { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: NAMESPACE, hint: "Environments, their secrets and disks live here", placeholder: "hangar-envs" },
+    { key: "caCertificate", label: "CA certificate", type: "multiline", code: true, file: true, hint: "For clusters with a private CA. Leave empty to use the system trust store (and the kubeconfig's CA, if any).", placeholder: "-----BEGIN CERTIFICATE-----" },
+    {
+      key: "insecureSkipTlsVerify",
+      label: "Skip TLS verification",
+      type: "boolean",
+      hint: "Not recommended.",
+      caution: { title: "Credentials can be intercepted", text: "Without verification, anyone between the broker and the cluster can impersonate the API server and capture the token. Paste the cluster's CA certificate instead." },
+    },
+    {
+      key: "bundleImage",
+      label: "Bundle image",
+      type: "text",
+      code: true,
+      advanced: true,
+      hint: "Where the cluster pulls Hangar's runtime bundle; defaults to the broker's. On an air-gapped cluster, mirror it into your own registry.",
+      placeholder: "registry.internal/hangar/bundle:0.1.0",
+    },
+    { key: "storageClass", label: "Storage class", type: "text", code: true, advanced: true, hint: "For persistent disks; the cluster's default when empty", placeholder: "gp3" },
+    { key: "runtimeClassName", label: "Runtime class", type: "text", code: true, advanced: true, hint: "e.g. gvisor or kata for sandboxed isolation", placeholder: "gvisor" },
+    {
+      key: "imagePullSecrets",
+      label: "Image pull secrets",
+      type: "list",
+      code: true,
+      advanced: true,
+      hint: "Secret names in the namespace, comma separated, for images from a private registry; the test checks that each exists.",
+      placeholder: "artifactory-pull",
+    },
+  ];
+}
+
+function kubeSetup(cli: "kubectl" | "oc"): NonNullable<ProviderKindView["setup"]> {
+  const account = `apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: hangar\n  namespace: {{namespace}}\n---\n`;
+  const binding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: hangar\n  namespace: {{namespace}}\nsubjects:\n  - kind: ServiceAccount\n    name: hangar\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: hangar\n`;
+  return {
+    title: "Create a service account",
+    defaults: { namespace: "hangar-envs" },
+    steps: [
+      {
+        text: "Hangar needs an identity of its own in one namespace, not yours. Save this as hangar-rbac.yaml: a service account, and a Role with exactly what Hangar uses there (pods, their disks, secrets, services and network policies, and exec into pods).",
+        code: `${account}${roleYaml("{{namespace}}", "hangar")}${binding}`,
+        copy: "Copy YAML",
+      },
+      {
+        text: "Then create the namespace, apply it, and mint a token to paste here:",
+        code: `${cli === "oc" ? "oc new-project {{namespace}}" : "kubectl create namespace {{namespace}}"}\n${cli} apply -f hangar-rbac.yaml\n${cli} create token hangar -n {{namespace}} --duration=8760h`,
+        copy: "Copy commands",
+      },
+      {
+        text: "Optional, by a cluster admin: these cluster-wide reads let the test tell why a disk cannot be copied, without a test copy. Bind the ClusterRole to the service account.",
+        code: clusterRoleYaml("hangar-{{namespace}}-reads"),
+        copy: "Copy YAML",
+      },
+    ],
+    note:
+      cli === "oc"
+        ? "Nothing needs installing on the cluster. On OpenShift the default restricted-v2 SCC is enough. The Helm chart and Terraform module hangar-kubernetes create the same objects."
+        : "Nothing needs installing on the cluster and no cluster admin is needed for the Role. The Helm chart and Terraform module hangar-kubernetes create the same objects.",
+  };
+}
+
+/** The kubernetes and openshift kinds: one namespace of a cluster, reached with the user's own credentials. */
+function kubernetesKind(kind: "kubernetes" | "openshift"): ProviderKindDefinition {
+  const openshift = kind === "openshift";
+  const cli = openshift ? "oc" : "kubectl";
+  return {
+    view: {
+      kind,
+      label: openshift ? "OpenShift" : "Kubernetes",
+      description: openshift
+        ? "An OpenShift project. Environments run under the restricted security context: a random non-root user, no privilege escalation. Images must work without root; remoteUser is ignored and root-only runtimes like sshd are skipped."
+        : "A namespace of any conformant Kubernetes cluster (EKS, GKE, AKS, k3s and others). Environments run as the template's remoteUser.",
+      fields: kubeFields(cli),
+      setup: kubeSetup(cli),
+      permissions: permissionViews(),
+    },
+    define(input, given, ctx) {
+      const { allowInsecureTls } = ctx.config.userProviders;
+      const s = parseOrThrow(KubernetesProviderSettings, input, "provider");
+      if (!given) throw new HangarError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
+      const auth = parseOrThrow(ClusterAuth, given, "auth");
+      if (s.insecureSkipTlsVerify && !allowInsecureTls) throw new HangarError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "insecureSkipTlsVerify" });
+      const settings: ProviderSettingsRow = {
+        namespace: s.namespace,
+        insecureSkipTlsVerify: s.insecureSkipTlsVerify,
+        imagePullSecrets: s.imagePullSecrets,
+        ...(s.apiServer ? { apiServer: s.apiServer.replace(/\/$/, "") } : {}),
+        ...(s.caCertificate ? { caCertificate: s.caCertificate } : {}),
+        ...(s.bundleImage ? { bundleImage: s.bundleImage } : {}),
+        ...(s.storageClass ? { storageClass: s.storageClass } : {}),
+        ...(s.runtimeClassName ? { runtimeClassName: s.runtimeClassName } : {}),
+      };
+      const kubeconfig = auth.method === "kubeconfig";
+      let resolved: KubeAuth;
+      try {
+        resolved = kubeAuth(settings, auth);
+      } catch (error) {
+        if (!(error instanceof HangarError)) throw error;
+        throw new HangarError("invalid_spec", error.message, { path: kubeconfig ? "auth.kubeconfig" : (error.path ?? "auth") });
+      }
+      let url: URL;
+      try {
+        url = new URL(resolved.server);
+      } catch {
+        throw new HangarError("invalid_spec", `${resolved.server} is not a URL`, { path: kubeconfig ? "auth.kubeconfig" : "apiServer" });
+      }
+      if (url.protocol !== "https:" && !(allowInsecureTls && url.protocol === "http:")) {
+        throw new HangarError("invalid_spec", "the API server must be an https:// URL", { path: kubeconfig ? "auth.kubeconfig" : "apiServer" });
+      }
+      if (resolved.insecureSkipTlsVerify && !allowInsecureTls) throw new HangarError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "auth.kubeconfig" });
+      if (kubeconfig) settings.apiServer = resolved.server;
+      return { settings, auth };
+    },
+    identity: kubeIdentity,
+    test(definition, ctx) {
+      const s = definition.settings as KubeSettings;
+      return testCluster(ctx.kubeClient(kubeAuth(definition.settings, definition.auth)), s.namespace, ctx.now, s.imagePullSecrets ?? []);
+    },
+    provider(row, ctx) {
+      const s = row.settings as KubeSettings;
+      const up = ctx.config.userProviders;
+      return kubernetesProvider({
+        config: {
+          namespace: s.namespace,
+          bundleImage: s.bundleImage ?? up.bundleImage,
+          imagePullSecrets: s.imagePullSecrets ?? [],
+          gateway: up.gateway,
+          networkProfiles: up.networkProfiles,
+          // Environments reach the broker and, when set, the OTLP endpoint they send bootstrap traces to.
+          brokerEgress: [...up.brokerEgress, ...ctx.brokerEgress()],
+          ...(s.storageClass ? { storageClass: s.storageClass } : {}),
+          ...(s.runtimeClassName ? { isolation: "sandboxed", runtimeClassName: s.runtimeClassName } : {}),
+          ...(openshift ? OPENSHIFT_DEFAULTS : {}),
+        },
+        client: ctx.kubeClient(kubeAuth(row.settings, row.auth)),
+      });
+    },
+  };
+}
+
+/** The kinds every broker offers. Tests and embedders add their own through BrokerOptions.providerKinds. */
+export const BUILT_IN_KINDS: readonly ProviderKindDefinition[] = [kubernetesKind("kubernetes"), kubernetesKind("openshift")];

@@ -209,7 +209,7 @@ const STATIC_PATHS = new Set([
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
-  "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
+  "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test", "/v1/provider-kinds",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
   "/v1/orgs", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
 ]);
@@ -351,6 +351,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "GET /v1/images",
   "POST /v1/images",
   "DELETE /v1/images/{id}",
+  "GET /v1/provider-kinds",
   "GET /v1/providers",
   "POST /v1/providers",
   "POST /v1/providers:test",
@@ -783,6 +784,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const image = IMAGE_ROUTE.exec(path);
       if (image && method === "DELETE") return (await images.delete(user, decodeSegment(image[1]!)), sendJson(res, 200, {}));
 
+      if (method === "GET" && path === "/v1/provider-kinds") return sendJson(res, 200, { items: providers.kinds() });
       if (path === "/v1/providers") {
         if (method === "GET") return sendJson(res, 200, { items: await providers.list(user) });
         if (method === "POST") return sendJson(res, 201, await providers.create(user, await readJson(req)));

@@ -102,6 +102,7 @@ import { postgresDb, tracedDb, type Db } from "./db.ts";
 import { loadSigner, type Signer } from "./keys.ts";
 import type { PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
+import type { ProviderKindDefinition } from "./provider-kinds.ts";
 import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
@@ -221,6 +222,8 @@ export interface BrokerOptions {
   failureFloorMs?: number;
   /** Builds API clients for user-defined clusters. */
   kubeClient?: (auth: KubeAuth) => KubeClient;
+  /** Provider kinds users may add beyond the built-in ones (tests; an embedder's own). */
+  providerKinds?: readonly ProviderKindDefinition[];
   fetch?: typeof fetch;
   /** Defaults to JSON lines on stderr as `hangar-broker`. */
   logger?: Logger;
@@ -461,6 +464,7 @@ export class Broker {
       shared: options.providers ?? providerClients(config.providers),
       attachGateway: (user, id) => this.gateways.attachable(user, id),
       ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}),
+      ...(options.providerKinds ? { kinds: options.providerKinds } : {}),
       probes: {
         list: (key) => this.probes.list(key),
         run: (key, client) => (key ? this.probe(key, client) : this.#probeUnsaved(client)),

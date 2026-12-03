@@ -28,6 +28,7 @@ const ROUTES: Record<string, TokenScope | "any"> = {
   "GET /v1/catalog/templates": "envs:read",
   "GET /v1/catalog/templates/{id}/{id}": "envs:read",
   "GET /v1/images": "envs:read",
+  "GET /v1/provider-kinds": "envs:read",
   "GET /v1/providers": "envs:read",
   "GET /v1/providers/{id}": "envs:read",
   "GET /v1/me/overrides": "envs:read",

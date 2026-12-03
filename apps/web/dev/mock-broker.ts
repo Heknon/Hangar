@@ -19,6 +19,7 @@ import {
   type ApiToken,
   type Environment,
   type ImageView,
+  type ProviderKindView,
   type ProviderTestResult,
   type ProviderView,
   type Spec,
@@ -285,6 +286,36 @@ const images: (ImageView & { owner?: string })[] = [
 ];
 
 type StoredProvider = ProviderView & { owner?: string; secret?: unknown };
+
+/**
+ * GET /v1/provider-kinds: an abbreviated copy of the broker's kubernetes and openshift kinds (the real ones are in
+ * apps/broker/src/broker/provider-kinds.ts; dev-real shows them as they are). The console renders whatever this says.
+ */
+const kubeKind = (kind: "kubernetes" | "openshift", label: string, cli: string): ProviderKindView => ({
+  kind,
+  label,
+  description: kind === "openshift" ? "An OpenShift project. Environments run under the restricted security context." : "A namespace of any conformant Kubernetes cluster (EKS, GKE, AKS, k3s and others).",
+  fields: [
+    { key: "auth.method", label: "Authentication", type: "choice", default: "token", options: [{ value: "token", label: "Service account token" }, { value: "clientCertificate", label: "Client certificate" }, { value: "kubeconfig", label: "Kubeconfig" }] },
+    { key: "auth.token", label: "Token", type: "secret", required: true, code: true, when: { key: "auth.method", in: ["token"] }, hint: `From ${cli} create token`, placeholder: "eyJhbGciOiJSUzI1NiIsImtpZCI6…" },
+    { key: "auth.certificate", label: "Client certificate", type: "multiline", required: true, code: true, file: true, when: { key: "auth.method", in: ["clientCertificate"] } },
+    { key: "auth.key", label: "Private key", type: "multiline", required: true, code: true, file: true, masked: true, when: { key: "auth.method", in: ["clientCertificate"] } },
+    { key: "auth.kubeconfig", label: "Kubeconfig", type: "multiline", required: true, code: true, file: true, masked: true, when: { key: "auth.method", in: ["kubeconfig"] } },
+    { key: "apiServer", label: "API server", type: "url", required: true, code: true, when: { key: "auth.method", in: ["token", "clientCertificate"] }, pattern: { regex: "^https://.+", message: "An https:// URL" }, placeholder: "https://api.cluster.example:6443" },
+    { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: { regex: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", message: "A namespace name" }, placeholder: "hangar-envs" },
+    { key: "caCertificate", label: "CA certificate", type: "multiline", code: true, file: true },
+    { key: "insecureSkipTlsVerify", label: "Skip TLS verification", type: "boolean", hint: "Not recommended.", caution: { title: "Credentials can be intercepted", text: "Paste the cluster's CA certificate instead." } },
+    { key: "storageClass", label: "Storage class", type: "text", code: true, advanced: true, placeholder: "gp3" },
+    { key: "imagePullSecrets", label: "Image pull secrets", type: "list", code: true, advanced: true, placeholder: "artifactory-pull" },
+  ],
+  setup: {
+    title: "Create a service account",
+    defaults: { namespace: "hangar-envs" },
+    steps: [{ text: "Create the namespace and a service account with a Role in it, then mint a token:", code: `${cli} create namespace {{namespace}}\n${cli} apply -f hangar-rbac.yaml\n${cli} create token hangar -n {{namespace}}`, copy: "Copy commands" }],
+  },
+  permissions: [{ name: "pods", need: "required", why: "Each environment is a pod.", scope: "namespace", group: "", resource: "pods", verbs: ["create", "get", "list", "patch", "delete"] }],
+});
+const PROVIDER_KINDS: ProviderKindView[] = [kubeKind("kubernetes", "Kubernetes", "kubectl"), kubeKind("openshift", "OpenShift", "oc")];
 const passingChecks = (kind: string) => [
   { name: "API server reachable", ok: true, message: "TLS verified, Kubernetes v1.31.4" },
   { name: "Credentials accepted", ok: true, message: "authenticated as system:serviceaccount:hangar-envs:hangar" },
@@ -1026,6 +1057,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   }
 
   // Providers
+  if (path === "/v1/provider-kinds" && method === "GET") return send(res, 200, { items: PROVIDER_KINDS });
   if (path === "/v1/providers" && method === "GET") return send(res, 200, { items: providers.filter((p) => p.scope === "shared" || p.owner === user).map(providerView) });
   if (path === "/v1/providers:test" && method === "POST") {
     const input = await body(req);
