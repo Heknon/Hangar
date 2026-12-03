@@ -2,7 +2,7 @@
  * `bun run --filter @hangar/web dev:real`: the real broker (embedded Postgres, the memory provider, with
  * HANGAR_DEV_KUBECONFIG a real cluster too, and with HANGAR_DEV_USER_PROVIDERS=1 users' own clusters) behind
  * Vite, seeded with environments, zones, apps, approvals and snapshots. Sign in as alice, bob (an approver)
- * or root (admin); the password is `hangar`.
+ * or root (admin); the password is `hangar`. HANGAR_DEV_BILLING=beta or =paddle runs it in cloud mode (dev/billing.ts).
  */
 import { existsSync } from "node:fs";
 import { createServer } from "vite";
@@ -14,6 +14,7 @@ import { dockerProvider } from "../../../providers/docker/src/index.ts";
 import { startBroker } from "../../broker/src/server.ts";
 import { tempDir, testConfig, testDb, testPolicy } from "../../broker/src/testkit.ts";
 import { silentLogger } from "../../../packages/telemetry/src/index.ts";
+import { billingConfig, seedBilling } from "./billing.ts";
 
 const port = Number(process.env.BROKER_PORT ?? 8788);
 const tokens = new Map<string, string>();
@@ -109,6 +110,8 @@ const bundleManifest = new URL("../../../packages/bundle/dist/manifest.json", im
 // Previews on hostnames of their own (gatewayHostSuffix), so share links can be made.
 const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), gatewayHostSuffix: "preview.hangar.test", listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, corsOrigins: ["*", `http://127.0.0.1:${process.env.PORT ?? 5173}`], environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
 // With HANGAR_DEV_USER_PROVIDERS=1, users can add their own clusters (Providers): a cluster's probe shows there.
+// With HANGAR_DEV_BILLING=beta or =paddle, cloud mode: the free beta, or payments against the fake of Paddle's API.
+const paddle = await billingConfig(config, port);
 if (process.env.HANGAR_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "hangar-bundle:dev" };
 const passwordBackend = {
   async verify(username: string, password: string) {
@@ -195,6 +198,8 @@ await b.saveSnapshot(alice, perf.envId, { name: "before-cache", kind: "disk" });
 // One whose provider cannot copy disks: its fork plan is light, with the reasons.
 await b.create(alice, { requestId: "seed-small", name: "payments-spike", template: "default", provider: "eu-small", runtimes: ["t3-server"] } as never);
 
+await seedBilling(b, paddle);
+
 process.env.HANGAR_BROKER_URL = `http://127.0.0.1:${port}`;
 const vite = await createServer({ configFile: new URL("../vite.config.ts", import.meta.url).pathname, server: { port: Number(process.env.PORT ?? 5173), host: "127.0.0.1" } });
 await vite.listen();
@@ -202,5 +207,6 @@ vite.printUrls();
 process.on("SIGTERM", async () => {
   await vite.close();
   await broker.close();
+  await paddle?.close();
   process.exit(0);
 });
