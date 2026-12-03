@@ -10,6 +10,7 @@ import { OAUTH_COOKIE } from "./forges.ts";
 import type { StaticHandler } from "./static.ts";
 import { statusClass } from "./metrics.ts";
 import { runUpgrade, streamRun } from "./run.ts";
+import { RestoreGone } from "./snapshots.ts";
 import type { Duplex } from "node:stream";
 
 export interface HttpOptions {
@@ -240,7 +241,12 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         return sendJson(res, 201, await broker.snapshots.upload(req.headers.authorization, url.searchParams.get("reason") ?? "manual", body));
       }
       if (method === "GET") {
-        const archive = await broker.snapshots.restoreFor(req.headers.authorization);
+        const archive = await broker.snapshots.restoreFor(req.headers.authorization).catch((error: unknown) => {
+          if (!(error instanceof RestoreGone)) throw error;
+          sendJson(res, 410, { error: { ...error.toBody(), message: redactSecrets(error.message) } }, { "cache-control": "no-store" });
+          return null;
+        });
+        if (archive === null) return;
         if (!archive) return (res.writeHead(204, { "cache-control": "no-store" }), void res.end());
         res.writeHead(200, { "content-type": "application/gzip", "content-length": String(archive.length), "cache-control": "no-store" });
         return void res.end(archive);

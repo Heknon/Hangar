@@ -791,7 +791,10 @@ otherwise with the fork's retention; a snapshot of the user's own that an enviro
 removed this way) and
 named as its `restoreFrom` before its credential works. Both are recorded only once the provider's create
 has said the envId, so the create's `hangar.restore` tells the environment a snapshot is coming: its restore
-step asks again on 401, 204 or 404 for up to 2 minutes (a create with `restoreFrom`, and the resume of a deleted environment, likewise). A disk method is `create` with
+step asks again on 401, 204 or 404 for up to 2 minutes (a create with `restoreFrom`, and the resume of a deleted environment, likewise).
+A snapshot it is to restore that is gone (its row deleted, or its archive missing from the store) answers 410
+with why: the restore step stops at once and reports the broker's words. A snapshot an environment that is
+still starting has not been served yet cannot be deleted (409, naming that environment). A disk method is `create` with
 `source: {method, envId | handle}`. The answer says `method`, `fidelity` (`disk` or `workspace`), the
 methods it `skipped` and why (in the provider's words, with credentials redacted), and `notes`; `dryRun`
 returns only that, which is what the CLI and console show before a fork that is not a whole-disk copy.

@@ -456,12 +456,17 @@ beforeAll(async () => {
   // The S3 store here is unreachable (its errors are a path of their own), so the light fork's copy of the
   // snapshot it starts from is stood in for: a row under the fork, as the copy makes.
   const snapshots = broker.broker.snapshots;
+  let forkCopy = "";
   snapshots.copyTo = async (source, envId) => {
-    const row = { ...source, id: `snap-leakcopy${envId.slice(-4)}`, envId, key: `k-${envId}`, reason: "manual" };
+    const row = { ...source, id: `snap-leakcopy${envId.slice(-4)}`, envId, key: `k-${envId}`, reason: "fork" };
     await broker.broker.store.insertSnapshot(row);
+    forkCopy = row.id;
     return row;
   };
   await call("fork-falls-back", "POST", path(NAMES.forkSource, ":fork"), { name: NAMES.forkName });
+  // The copy the fork is still to restore is not deleted under it: refused, naming the fork.
+  await db.query("update environments set state = 'provisioning' where restore_from = $1", [forkCopy]);
+  await call("snapshot-delete-restoring", "DELETE", `/v1/snapshots/${forkCopy}`);
   rmSync(failSource);
   await broker.broker.probesSettled();
   await call("fork-taken", "POST", path(NAMES.forkSource, ":fork"), { name: NAMES.forkName });
@@ -735,6 +740,8 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["provider-error"]).toContain("provider failed");
     expect(responses["fork-taken"]).toContain(NAMES.forkName);
     expect(responses["restore-missing"]).toContain(NAMES.snapshotName);
+    expect(responses["snapshot-delete-restoring"]).toMatch(/^409 /);
+    expect(responses["snapshot-delete-restoring"]).toContain(NAMES.forkName);
   });
 
   it("carries the same pseudonym for the same user and one hash for the client address on one day", () => {

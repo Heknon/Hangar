@@ -34,6 +34,16 @@ export const snapshotView = (row: SnapshotRow): Snapshot => ({
   ...(row.failed ? { failed: row.failed } : {}),
 });
 
+/**
+ * The snapshot an environment was created to restore will never come: its row or its archive is gone. Answered
+ * 410, so the environment's restore step stops asking at once and says why, rather than wait for it.
+ */
+export class RestoreGone extends HangarError {
+  constructor(message: string) {
+    super("not_found", message, { retryable: false });
+  }
+}
+
 /** A new snapshot id: never shaped like a name (names cannot start with `snap-`). */
 export const newSnapshotId = () => `snap-${randomBytes(9).toString("base64url").replace(/[-_]/g, "x")}`;
 
@@ -180,8 +190,10 @@ export class Snapshots {
     const env = await this.#o.envFromToken(authorization, {});
     if (!env.restoreFrom) return undefined;
     const row = await this.#o.store.getSnapshot(env.restoreFrom);
-    if (!row || row.owner !== env.owner) return undefined;
-    const body = await this.#archive(row);
+    if (!row || row.owner !== env.owner) throw new RestoreGone(`the snapshot to restore (${env.restoreFrom}) was deleted`);
+    const body = await this.#archive(row).catch((error: unknown) => {
+      throw error instanceof HangarError && error.code === "not_found" ? new RestoreGone(error.message) : error;
+    });
     // Served: a fork's starting copy may go once it has one of its own.
     if (env.restoredFrom !== row.id) await this.#o.store.setRestoredFrom(env.envId, row.id);
     this.#o.audit(`env:${env.envId}`, `snapshots.restore:${row.id}`, env.envId, "ok");

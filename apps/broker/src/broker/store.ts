@@ -1237,6 +1237,15 @@ export class Store {
     await this.#updateEnv(envId, "update environments set restore_from = $2 where env_id = $1", [envId, snapshotId ?? null]);
   }
 
+  /** The name of an environment still starting that is to restore `snapshotId` and has not been served it yet. */
+  async restoringFrom(snapshotId: string): Promise<string | undefined> {
+    const raw = await this.#one(
+      "select name from environments where restore_from = $1 and restored_from is distinct from $1 and state in ('pending', 'provisioning', 'bootstrapping') limit 1",
+      [snapshotId],
+    );
+    return raw ? String(raw.name) : undefined;
+  }
+
   async setRestoredFrom(envId: string, snapshotId: string): Promise<void> {
     await this.#updateEnv(envId, "update environments set restored_from = $2 where env_id = $1", [envId, snapshotId]);
   }

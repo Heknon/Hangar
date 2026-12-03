@@ -19,9 +19,9 @@ afterEach(async () => {
   running = [];
 });
 
-async function setup(options: { enabled?: boolean; repoReader?: RepoReader; templates?: Map<string, Template> } = {}) {
+async function setup(options: { enabled?: boolean; repoReader?: RepoReader; templates?: Map<string, Template>; readyAfterMs?: number } = {}) {
   const dataDir = tempDir();
-  const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0 })));
+  const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: options.readyAfterMs ?? 0 })));
   let now = Date.parse("2026-11-01T10:00:00Z");
   const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: options.enabled ?? true, retention: "7d", keep: 3, maxSize: "1mb" } });
   const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: options.templates ?? testTemplates(), eventPollMs: 20, reaper: false, now: () => now, ...(options.repoReader ? { repoReader: options.repoReader } : {}) });
@@ -151,6 +151,22 @@ describe("snapshots", () => {
     await t.alice("DELETE", `/v1/environments/${env.envId}`);
     await t.broker.reap();
     expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items).toEqual([]);
+  });
+
+  it("restoreFrom that is gone answers 410 with why; one an environment is still to restore cannot be deleted", async () => {
+    const t = await setup({ readyAfterMs: 60_000 });
+    await t.alice<Environment>("POST", "/v1/environments", { template: "default" });
+    const snap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("x"))).json() as { id: string };
+    const booting = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id })).body;
+    const token = creates(t).at(-1)!.hangar!.token;
+    // Still to be restored by an environment that is starting: refused, naming it.
+    const refused = await t.alice("DELETE", `/v1/snapshots/${snap.id}`);
+    expect([refused.status, (refused.body as { error?: { message?: string } }).error?.message]).toEqual([409, expect.stringContaining(booting.name)]);
+    // Once it has been served, it can go; the environment asking again is told it will never come.
+    expect((await t.env(token)("GET", "/v1/environment/snapshot")).status).toBe(200);
+    expect((await t.alice("DELETE", `/v1/snapshots/${snap.id}`)).status).toBe(200);
+    const gone = await t.env(token)("GET", "/v1/environment/snapshot");
+    expect([gone.status, (gone.json().error as { message?: string }).message]).toEqual([410, `the snapshot to restore (${snap.id}) was deleted`]);
   });
 
   it("restoreFrom: only the owner's snapshots, and only when policy enables them", async () => {

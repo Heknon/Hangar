@@ -327,6 +327,18 @@ export async function uploadSnapshot(access: HangarAccess, archive: Buffer, reas
   return typeof stored.id === "string" ? { id: stored.id } : {};
 }
 
+/** What the broker said: its error's message, else the start of its answer. */
+async function brokerSaid(response: Response): Promise<string> {
+  const text = await response.text().catch(() => "");
+  try {
+    const message = (JSON.parse(text) as { error?: { message?: unknown } }).error?.message;
+    if (typeof message === "string") return message;
+  } catch {
+    // Not JSON: the text itself.
+  }
+  return text.slice(0, 200);
+}
+
 /** How long an environment told to expect a snapshot (`access.restore`) waits for the broker to have it. */
 export const RESTORE_WAIT_MS = 120_000;
 
@@ -334,6 +346,7 @@ export const RESTORE_WAIT_MS = 120_000;
  * The snapshot the broker chose to restore into this environment, or undefined (204). One told to expect a
  * snapshot (`access.restore`) may ask before the broker has recorded its credential (401) or the snapshot
  * (204, 404): it asks again every `pollMs` for up to `waitMs`, then fails rather than start empty unawares.
+ * 410 is the broker saying it will never come (the snapshot was deleted): it fails at once, in the broker's words.
  */
 export async function downloadSnapshot(
   access: HangarAccess & { restore?: boolean | undefined },
@@ -351,7 +364,8 @@ export async function downloadSnapshot(
       continue;
     }
     if (response.status === 204 || response.status === 404) return undefined;
-    if (!response.ok) throw new HangarError("backend_unavailable", `downloading the snapshot failed: ${response.status} ${(await response.text()).slice(0, 200)}`);
+    if (response.status === 410) throw new HangarError("not_found", await brokerSaid(response), { retryable: false });
+    if (!response.ok) throw new HangarError("backend_unavailable", `downloading the snapshot failed: ${response.status} ${await brokerSaid(response)}`);
     return Buffer.from(await response.arrayBuffer());
   }
 }

@@ -48,6 +48,19 @@ describe("download", () => {
     await expect(downloadSnapshot({ ...access, restore: true }, never.fetchImpl, { pollMs: 1, waitMs: 20 })).rejects.toThrow("the snapshot to restore was not there within 0 s (last answer 401)");
   });
 
+  it("stops at once, in the broker's words, when the broker says the snapshot will never come", async () => {
+    const asked: number[] = [];
+    const gone = (async () => {
+      asked.push(410);
+      return Response.json({ error: { code: "not_found", message: "the snapshot to restore (snap-x) was deleted" } }, { status: 410 });
+    }) as unknown as typeof fetch;
+    await expect(downloadSnapshot({ ...access, restore: true }, gone, { pollMs: 1, waitMs: 60_000 })).rejects.toThrow(/^the snapshot to restore \(snap-x\) was deleted$/);
+    expect(asked).toEqual([410]);
+    // Other refusals keep the broker's message too, not its JSON.
+    const refused = (async () => Response.json({ error: { code: "conflict", message: "snapshot snap-y is in the s3 store" } }, { status: 409 })) as unknown as typeof fetch;
+    await expect(downloadSnapshot(access, refused)).rejects.toThrow("downloading the snapshot failed: 409 snapshot snap-y is in the s3 store");
+  });
+
   it("without one to expect, takes no snapshot as none, at once", async () => {
     const none = answers(204);
     expect(await downloadSnapshot(access, none.fetchImpl)).toBeUndefined();

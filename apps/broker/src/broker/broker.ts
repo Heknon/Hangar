@@ -1719,6 +1719,9 @@ export class Broker {
   async deleteSnapshot(user: Principal, id: string): Promise<void> {
     const snapshot = await this.snapshots.get(id);
     if (!snapshot || !(user.admin || snapshot.owner === user.id)) throw new HangarError("not_found", `snapshot ${id} not found`);
+    // An environment starting from it has not restored it yet: deleting it now would leave it to start empty.
+    const restoring = await this.store.restoringFrom(id);
+    if (restoring) throw new HangarError("conflict", `${restoring} is starting and has not restored snapshot ${id} yet; delete it once ${restoring} is ready`, { retryable: true });
     await this.#audited(user.id, `snapshots.delete:${id}`, () => this.snapshots.remove(snapshot));
   }
 
