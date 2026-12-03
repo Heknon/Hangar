@@ -205,7 +205,7 @@ describe("the deletedOrgs sweep, row by row (round 4, item 1)", () => {
     await acme(t);
     const sub = await t.subscribe("month");
     await t.fake.settled();
-    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "bob", role: "member" })).status).toBe(200);
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "dave" })).status).toBe(200);
     await t.query("update orgs set deleted_at = now() where slug = 'acme'");
     t.advance(120_000);
     await t.sync();
@@ -214,22 +214,26 @@ describe("the deletedOrgs sweep, row by row (round 4, item 1)", () => {
 });
 
 describe("a refund is requested until Paddle approves it (round 4, item 4)", () => {
-  const refundOf = async (t: Billed) => (await t.query("select refund, refund_open from billing_conflicts where kind = 'deleted-org'"))[0];
+  // The note as an operator reads it, then whether billing-sync still reads it again (refund_open).
+  const refundOf = async (t: Billed) => (await conflictOf(t)).find((c) => c.kind === "deleted-org")?.refund;
+  const open = async (t: Billed) => (await t.query("select refund_open from billing_conflicts where kind = 'deleted-org'"))[0]!.refund_open;
 
   it("one Paddle rejects is recorded for support, not reported refunded, and not asked again", async () => {
     const t = await setup();
     const { txns } = await unboundThenDeleted(t, 0);
     await t.sync();
     await t.fake.settled();
-    expect(await refundOf(t)).toEqual({ refund: `refund requested, awaiting the provider's approval: 1 payment (${txns[0]})`, refund_open: true });
+    expect(await refundOf(t)).toBe(`refund requested, awaiting the provider's approval: 1 payment (${txns[0]})`);
+    expect(await open(t)).toBe(true);
     await t.fake.settleRefund(t.fake.adjustments[0]!.id, "rejected");
-    expect(await refundOf(t)).toEqual({ refund: `refund rejected by the provider: 1 payment (${txns[0]}); refund it by hand`, refund_open: false });
+    expect(await refundOf(t)).toBe(`refund rejected by the provider: 1 payment (${txns[0]}); refund it by hand`);
+    expect(await open(t)).toBe(false);
     for (let i = 0; i < 3; i++) {
       t.advance(60_000);
       await t.sync();
     }
     expect(posts(t)).toEqual(txns);
-    expect((await refundOf(t))!.refund).toStartWith("refund rejected by the provider");
+    expect(await refundOf(t)).toStartWith("refund rejected by the provider");
   });
 
   it("one Paddle approves reads refunded in full, from its adjustment.updated webhook", async () => {
@@ -238,7 +242,8 @@ describe("a refund is requested until Paddle approves it (round 4, item 4)", () 
     await t.sync();
     await t.fake.settled();
     await t.fake.settleRefund(t.fake.adjustments[0]!.id, "approved");
-    expect(await refundOf(t)).toEqual({ refund: `refunded in full: 1 payment (${txns[0]})`, refund_open: false });
+    expect(await refundOf(t)).toBe(`refunded in full: 1 payment (${txns[0]})`);
+    expect(await open(t)).toBe(false);
   });
 
   it("with its webhook lost, billing-sync reads it again, for a week", async () => {
@@ -251,7 +256,8 @@ describe("a refund is requested until Paddle approves it (round 4, item 4)", () 
     t.advance(60_000);
     expect(await t.sync()).toMatchObject({ counts: { refunds: 1 } });
     const [approved, pending] = [t.fake.adjustments[0]!.transaction_id, t.fake.adjustments[1]!.transaction_id];
-    expect(await refundOf(t)).toEqual({ refund: `refunded in full: 1 payment (${approved}); refund requested, awaiting the provider's approval: 1 payment (${pending})`, refund_open: true });
+    expect(await refundOf(t)).toBe(`refunded in full: 1 payment (${approved}); refund requested, awaiting the provider's approval: 1 payment (${pending})`);
+    expect(await open(t)).toBe(true);
     expect([...txns].sort()).toEqual([approved, pending].sort());
     // Still pending after a week: left as requested, for support.
     t.advance(8 * 86_400_000);
@@ -264,7 +270,8 @@ describe("a refund is requested until Paddle approves it (round 4, item 4)", () 
     const { sub, txns } = await unboundThenDeleted(t, 0);
     t.fake.adjustments.push({ id: "adj_01partial", action: "refund", type: "partial", transaction_id: txns[0]!, subscription_id: sub.id, status: "approved", reason: "goodwill" });
     await t.sync();
-    expect(await refundOf(t)).toEqual({ refund: `partly refunded by support before: 1 payment (${txns[0]}); refund the rest by hand`, refund_open: false });
+    expect(await refundOf(t)).toBe(`partly refunded by support before: 1 payment (${txns[0]}); refund the rest by hand`);
+    expect(await open(t)).toBe(false);
     expect(posts(t)).toEqual([]);
   });
 
@@ -281,7 +288,7 @@ describe("a refund is requested until Paddle approves it (round 4, item 4)", () 
     t.advance(5000);
     await t.sync();
     expect(posts(t)).toHaveLength(32);
-    expect((await refundOf(t))!.refund).toStartWith("refund requested, awaiting the provider's approval: 32 payments");
+    expect(await refundOf(t)).toStartWith("refund requested, awaiting the provider's approval: 32 payments");
   });
 
   it("the fake lists transactions in the order asked, a page at a time (nit)", async () => {
