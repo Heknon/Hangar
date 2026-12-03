@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request, type IncomingHttpHeaders, type Server as HttpServer } from "node:http";
 import { createServer } from "node:net";
@@ -142,6 +143,8 @@ const NAMES = {
   webhookDbFail: "fulmar-hook-dbfail",
   webhookMeta: "gannetry-metadata-hook",
   webhookEnv: "tern-webhook-env",
+  webhookStoredPath: "shearwater-stored-hook",
+  webhookStoredQuery: "petrelline-stored-query",
 } as const;
 const generated: Record<string, string> = {};
 /** Ids the control runtime gave (a shell's session): never telemetry. Share links the broker made: secrets. */
@@ -614,6 +617,18 @@ async function phaseFive(): Promise<void> {
   await call("webhook-get", "GET", `/v1/webhooks/${id}`);
   await call("webhook-test", "POST", `/v1/webhooks/${id}:test`);
   await call("webhook-test-refused", "POST", `/v1/webhooks/${String(refused.id)}:test`);
+  // A webhook only the delivery path knows, as a restarted broker finds one: written to the store, never through the
+  // API, so its URL and secret are registered for scrubbing by sending to it, and by nothing else. It fails, so the
+  // failure is logged too.
+  const storedSecret = `whsec_${randomBytes(24).toString("base64url")}`;
+  remember("webhookStoredSecret", storedSecret);
+  const stored = await broker.broker.store.insertWebhook({ id: "wh-leakstored", owner: String(hook.owner), url: `${base}/${NAMES.webhookStoredPath}?team=${NAMES.webhookStoredQuery}`, events: ["env.ready"], enabled: true, createdBy: String(hook.owner) }, storedSecret);
+  await broker.broker.store.insertDeliveries([{ id: "whd-leakstored", webhookId: stored.id, eventId: "evt-leakstored", type: "env.ready", payload: JSON.stringify({ id: "evt-leakstored", type: "env.ready", data: { name: NAMES.webhookEnv } }) }], new Date(Date.now() + skew).toISOString());
+  answer = 500;
+  await tick();
+  answer = 200;
+  if (!webhookBodies.some((body) => body.includes("evt-leakstored"))) throw new Error("the stored webhook was not sent to");
+  await broker.broker.store.deleteWebhook(stored.id);
   // An environment's events: made ready, then deleted while the receiver fails, so the delivery waits to be retried.
   await call("webhook-env", "POST", "/v1/environments", { template: "default", name: NAMES.webhookEnv });
   for (let i = 0; i < 50 && !webhookBodies.some((body) => body.includes('"env.ready"')); i++) {
