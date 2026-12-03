@@ -52,7 +52,17 @@ export type StoreInput = z.input<typeof StoreInput>;
  * changed bucket is tested again (a put, get and delete) before anything is saved. The bucket and prefix of one that
  * holds snapshots cannot change: those snapshots are where they are.
  */
-export const StoreUpdate = StoreInput.pick({ endpoint: true, region: true, bucket: true, prefix: true, forcePathStyle: true, accessKeyId: true, secretAccessKey: true })
+export const StoreUpdate = z
+  .object({
+    endpoint: StoreInput.shape.endpoint,
+    // Without their defaults: one left out stays as it is.
+    region: StoreInput.shape.region.unwrap(),
+    bucket: StoreInput.shape.bucket,
+    prefix: StoreInput.shape.prefix.unwrap(),
+    forcePathStyle: StoreInput.shape.forcePathStyle.unwrap(),
+    accessKeyId: StoreInput.shape.accessKeyId,
+    secretAccessKey: StoreInput.shape.secretAccessKey,
+  })
   .partial()
   .strict();
 export type StoreUpdate = z.input<typeof StoreUpdate>;
