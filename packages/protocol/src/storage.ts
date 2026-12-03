@@ -6,14 +6,14 @@ import { ChosenName } from "./console.ts";
  * "Storage usage").
  *
  * A snapshot's store is chosen per environment, in this order: its provider's bucket, when the provider has
- * one; its owner's bucket (a person's, or their org's); the hosted store, in cloud mode; else the broker's own
- * (`snapshots.store` in broker.yaml). Each snapshot records the store it went to (`Snapshot.store`), so a later
- * change never strands an archive. Store references:
+ * one and the environment is its owner's; its owner's bucket (a person's, or their org's); the hosted store, in cloud
+ * mode; else the broker's own (`snapshots.store` in broker.yaml). Each snapshot records the store it went to
+ * (`Snapshot.store`). Store references:
  *
  * - `filesystem`, `s3`: the broker's own store, by its kind;
  * - `hosted`: the hosted store (cloud mode), with a quota per owner;
- * - `bucket:<owner>/<name>`: a bucket a person or an org added (POST /v1/stores);
- * - `provider:<owner>/<name>`: the bucket of the user provider an environment runs on.
+ * - `bucket:<id>`: a bucket a person or an org added (POST /v1/stores), or a provider's bucket as it was when a
+ *   snapshot went to it. Ids are never reused: a new bucket of the same name holds none of an old one's snapshots.
  */
 
 /**
@@ -31,8 +31,13 @@ export const StoreInput = z.object({
   }, "an endpoint is an address, without a query, a fragment or credentials"),
   region: z.string().min(1).max(64).default("us-east-1"),
   bucket: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, "an S3 bucket name: 3 to 63 lowercase letters, digits, dots and dashes"),
-  /** Put before every key, e.g. `hangar/`. */
-  prefix: z.string().regex(/^([A-Za-z0-9._-]+\/)*$/, "folders ending in /, like hangar/snapshots/").max(200).default(""),
+  /** Put before every key, e.g. `hangar/`. No `.` or `..` folders: a key never leaves the bucket's own path. */
+  prefix: z
+    .string()
+    .regex(/^([A-Za-z0-9._-]+\/)*$/, "folders ending in /, like hangar/snapshots/")
+    .refine((value) => !value.split("/").some((part) => part === "." || part === ".."), "no . or .. folders")
+    .max(200)
+    .default(""),
   /** The bucket in the path (MinIO, Ceph) rather than in the host name (AWS). */
   forcePathStyle: z.boolean().default(true),
   accessKeyId: z.string().min(1).max(256),
@@ -42,13 +47,25 @@ export const StoreInput = z.object({
 });
 export type StoreInput = z.input<typeof StoreInput>;
 
+/**
+ * PATCH /v1/stores/{name}[?org=]: new keys (rotated at the bucket), or new settings. Left out, a value stays. The
+ * changed bucket is tested again (a put, get and delete) before anything is saved. The bucket and prefix of one that
+ * holds snapshots cannot change: those snapshots are where they are.
+ */
+export const StoreUpdate = StoreInput.pick({ endpoint: true, region: true, bucket: true, prefix: true, forcePathStyle: true, accessKeyId: true, secretAccessKey: true })
+  .partial()
+  .strict();
+export type StoreUpdate = z.input<typeof StoreUpdate>;
+
 /** GET /v1/stores → { items: StoreView[] }: yours, and those of the orgs you administer. Keys are never returned. */
 export const StoreView = z.object({
+  /** Never reused. */
+  id: z.string().optional(),
   name: z.string(),
   kind: z.literal("s3"),
   /** `alice`, or `org:lab` for an org's. */
   owner: z.string(),
-  /** The reference snapshots record (`bucket:<owner>/<name>`). */
+  /** The reference snapshots record (`bucket:<id>`). */
   ref: z.string(),
   endpoint: z.string(),
   region: z.string(),
@@ -85,6 +102,8 @@ export const StorageItem = z.object({
   /** Which stores hold them, as people read them ("Hosted", "Bucket team-archive", "This Hangar's store"). */
   stores: z.array(z.string()),
   lastSnapshotAt: z.string().optional(),
+  /** Snapshots kept because their store could not be reached as they were to be deleted (Snapshot.unreachable). */
+  unreachable: z.number().int().optional(),
 });
 export type StorageItem = z.infer<typeof StorageItem>;
 
@@ -99,8 +118,9 @@ export const StorageQuota = z.object({
 export type StorageQuota = z.infer<typeof StorageQuota>;
 
 /**
- * GET /v1/storage[?sort=size|name|snapshots|last]: every environment you own or administer (live, paused,
- * archived, or deleted with snapshots kept), largest first by default.
+ * GET /v1/storage[?sort=size|name|snapshots|last][&limit=][&cursor=]: every environment you own or administer (live,
+ * paused, archived, or deleted with snapshots kept), largest first by default, a page at a time (`nextCursor`).
+ * `totalBytes` and `quotas` are for all of them, on every page.
  */
 export const StorageUsage = z.object({
   items: z.array(StorageItem),
@@ -108,6 +128,8 @@ export const StorageUsage = z.object({
   quotas: z.array(StorageQuota),
   /** Where a new snapshot of yours would go now. */
   defaultStore: z.string(),
+  /** More environments: ask again with `cursor`. */
+  nextCursor: z.string().optional(),
 });
 export type StorageUsage = z.infer<typeof StorageUsage>;
 export const StorageSort = z.enum(["size", "name", "snapshots", "last"]);
@@ -131,6 +153,8 @@ export function storeLabel(ref: string | undefined): string {
   if (ref === "provider") return "Provider disk";
   const bucket = /^bucket:(?:[^/]+)\/(.+)$/.exec(ref);
   if (bucket) return `Bucket ${bucket[1]}`;
+  // By id: the broker names it (its rows know the bucket's name); without them, just a bucket.
+  if (ref.startsWith("bucket:")) return "Bucket";
   const provider = /^provider:(?:[^/]*)\/(.+)$/.exec(ref);
   if (provider) return `Provider ${provider[1]}'s bucket`;
   return ref;
