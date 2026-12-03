@@ -14,6 +14,7 @@ import { CHECK_AUDIENCE, CHECK_PATH, checkProof } from "../broker/gateways.ts";
 import { OIDC_COOKIES, SESSION_COOKIES } from "../broker/accounts.ts";
 import { OAUTH_COOKIES } from "../broker/forges.ts";
 import { ChannelError, linkRedeemer, previewChannel, type ChannelStream } from "./preview.ts";
+import { directAddress, guarded } from "../broker/http.ts";
 
 export const TOKEN_COOKIE = "hangar_token";
 const TOKEN_PARAM = "hangar_token";
@@ -222,7 +223,7 @@ function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, 
   headers.host = target.host;
   headers["x-forwarded-host"] = req.headers.host;
   headers["x-forwarded-proto"] = forwardedProto(req);
-  headers["x-forwarded-for"] = [req.headers["x-forwarded-for"], req.socket.remoteAddress].filter(Boolean).join(", ");
+  headers["x-forwarded-for"] = [req.headers["x-forwarded-for"], directAddress(req)].filter(Boolean).join(", ");
   // A share link's visitor is nobody the environment knows: the app gets no identity for them.
   if (!isLink(verified.source)) {
     headers["x-hangar-assertion"] = verified.token;
@@ -690,6 +691,8 @@ export function createGateway(options: GatewayOptions): Gateway {
   };
 
   const onRequest = (req: IncomingMessage, res: ServerResponse) => {
+    // Now, while the connection is there: a response's close handler may run after Bun has let go of it.
+    directAddress(req);
     if (req.url === CHECK_PATH && !routeOf(req, options.hostSuffix)) return answerCheck(req, res);
     if (req.url === "/healthz" && !routeOf(req, options.hostSuffix)) {
       res.writeHead(200, { "content-type": "application/json" });
@@ -791,13 +794,16 @@ export function createGateway(options: GatewayOptions): Gateway {
     const cutResponse = () => (upstreamReq.destroy(), channel()?.destroy(), res.destroy());
     const unwatch = watchPreview(route, verified, cutResponse);
     const forget = opened(route, verified, cutResponse);
-    res.once("close", () => {
-      unwatch();
-      forget();
-      if (res.writableFinished) return;
-      upstreamReq.destroy();
-      channel()?.destroy();
-    });
+    res.once(
+      "close",
+      guarded((error) => logger.error("Ending a proxied request failed", { error }), () => {
+        unwatch();
+        forget();
+        if (res.writableFinished) return;
+        upstreamReq.destroy();
+        channel()?.destroy();
+      }),
+    );
     req.pipe(upstreamReq);
     await done;
   };
@@ -954,8 +960,22 @@ export function createGateway(options: GatewayOptions): Gateway {
     }
   };
 
-  const server = createServer((req, res) => void onRequest(req, res));
-  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => void onUpgrade(req, socket, head));
+  // Nothing a request does may take the process down: a failure no handler caught is logged, and the request ends.
+  const server = createServer((req, res) =>
+    void onRequest(req, res).catch((error: unknown) => {
+      logger.error("A gateway request failed", { error });
+      if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" }).end('{"error":{"code":"internal","message":"the request failed","retryable":true}}');
+      else res.destroy();
+    }),
+  );
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) =>
+    void Promise.resolve()
+      .then(() => onUpgrade(req, socket, head))
+      .catch((error: unknown) => {
+        logger.error("A gateway upgrade failed", { error });
+        socket.destroy();
+      }),
+  );
   const timer = setInterval(() => void flushActivity(), options.activityIntervalMs ?? 30_000);
   timer.unref();
   const revocationTimer = setInterval(() => void checkRevocations(), revocationCheckMs);

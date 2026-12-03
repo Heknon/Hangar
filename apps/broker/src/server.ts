@@ -87,6 +87,21 @@ export function sharedCookieParent(publicUrl: string, hostSuffix: string | undef
   return ours.slice(0, common).reverse().join(".");
 }
 
+let processGuarded = false;
+
+/**
+ * The server process's last resort: an exception nothing caught, or a rejection nothing handled, is logged and the
+ * process keeps serving everyone else, instead of exiting on one request's failure. Each request's own handling
+ * catches its failures first (process.test.ts checks none gets here); this is for the one that slips through.
+ * `hangar server start` and `hangar gateway start` install it once, for the process; a library leaves it alone.
+ */
+export function guardProcess(logger: Logger): void {
+  if (processGuarded) return;
+  processGuarded = true;
+  process.on("uncaughtException", (error) => logger.error("Uncaught exception; the server keeps serving", { error }));
+  process.on("unhandledRejection", (error) => logger.error("Uncaught rejection; the server keeps serving", { error }));
+}
+
 export async function startBroker(config: BrokerConfig, options: StartBrokerOptions = {}): Promise<RunningBroker> {
   const { eventPollMs, reaper, ...brokerOptions } = options;
   const logger = brokerOptions.logger ?? createLogger({ service: "hangar-broker" });

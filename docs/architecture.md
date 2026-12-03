@@ -1034,6 +1034,12 @@ cookie without one (`POST /v1/auth/session`, `POST /v1/auth/invites:accept`) ref
 A JSON body is read up to 1 MiB and refused past it (413) without reading the rest, signed in or not, and a
 sign-in's password is at most 1024 characters. A call's secrets longer than 64 KiB (none is) are matched for
 redaction in parts, so no body can make the redaction pattern too large to compile.
+No request ends the process. The broker and the gateway note a request's client address when it starts, since a
+response that closes early (a refused chunked body) may have lost its connection by the time its close handler
+runs. Their event handlers log what they throw rather than throwing it. `hangar server start` and
+`hangar gateway start` also log any exception or rejection that nothing caught (`Uncaught exception; the server
+keeps serving`) and go on serving. `apps/broker/src/process.test.ts` runs both as a process of their own and
+checks that this last resort is never reached.
 
 **API tokens** are `hgr_` (random 32 bytes, stored as SHA-256) with a required expiry (at most
 `tokens.maxExpiry` in policy), scopes and optional limits. Scopes: `envs:read`, `envs:create`, `envs:run`,

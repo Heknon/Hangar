@@ -84,8 +84,9 @@ async function serverStart(argv: string[], ctx: Ctx): Promise<number> {
   const localOnly = (["port", "data", "bundle"] as const).find((flag) => values[flag] !== undefined);
   if (localOnly) throw new UsageError(`--${localOnly} goes with --local`, serverStartUsage);
   if (!values.config) throw new UsageError("missing --config <broker.yaml> (or --local, to run Hangar on this machine)", serverStartUsage);
-  const { defaultUiDir, loadBrokerConfig, startBroker, startGateway } = await import("@hangar/broker");
+  const { defaultUiDir, guardProcess, loadBrokerConfig, startBroker, startGateway } = await import("@hangar/broker");
   const { createLogger, initTracing } = await import("@hangar/telemetry");
+  guardProcess(createLogger({ service: "hangar-broker" }));
   const loaded = loadBrokerConfig(resolve(ctx.cwd, values.config));
   // The compiled binary carries the console: written out under dataDir, unless broker.yaml names one.
   const ui = loaded.ui.dir ?? defaultUiDir() ?? (await embeddedConsoleDir(loaded.dataDir));
@@ -280,7 +281,9 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     const user = localOwner(ctx.env);
     const bridge = dockerBridge();
     const publicUrl = `http://127.0.0.1:${port}`;
-    const { BrokerConfig, adaptPglite, defaultUiDir, startBroker, startGateway } = await import("@hangar/broker");
+    const { BrokerConfig, adaptPglite, defaultUiDir, guardProcess, startBroker, startGateway } = await import("@hangar/broker");
+    const { createLogger, initTracing } = await import("@hangar/telemetry");
+    guardProcess(createLogger({ service: "hangar-broker" }));
     const { openLocalDb } = await import("./local-db.ts");
     const uiDir = defaultUiDir() ?? (await embeddedConsoleDir(dataDir));
     const config = BrokerConfig.parse({
@@ -307,7 +310,6 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
       gateway: { listen: { host: "127.0.0.1", port: port + 1 } },
       ...(uiDir ? { ui: { dir: uiDir } } : {}),
     });
-    const { createLogger, initTracing } = await import("@hangar/telemetry");
     const tracing = await initTracing({ service: "hangar-broker" });
     running.push({ close: () => tracing.shutdown() });
     const db = adaptPglite(await openLocalDb(join(dataDir, "postgres")));
@@ -368,8 +370,9 @@ async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { config: { type: "string" }, broker: { type: "string" }, listen: { type: "string" } }, gatewayStartUsage);
   positionals(rest, [], gatewayStartUsage);
   if (!values.config === !values.broker) throw new UsageError("give either --config <gateway.yaml> or --broker <url>", gatewayStartUsage);
-  const { loadGatewayConfig, startGateway, startRegisteredGateway } = await import("@hangar/broker");
+  const { guardProcess, loadGatewayConfig, startGateway, startRegisteredGateway } = await import("@hangar/broker");
   const { createLogger, initTracing } = await import("@hangar/telemetry");
+  guardProcess(createLogger({ service: "hangar-gateway" }));
   let listenAt = { host: "0.0.0.0", port: 8081 };
   if (values.listen !== undefined) {
     const match = /^(.*):(\d+)$/.exec(values.listen);

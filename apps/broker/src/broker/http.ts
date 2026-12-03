@@ -103,12 +103,29 @@ async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/** Each request's connection address, as it was when the request started. */
+const directAddresses = new WeakMap<IncomingMessage, string>();
+
+/**
+ * The address of the connection a request came on, noted the first time it is asked for, which handlers do as the
+ * request starts: once the request is over (a response's close handler) Bun's node:http may have let go of
+ * `req.socket`, and then the address is the one noted.
+ */
+export function directAddress(req: IncomingMessage): string {
+  let address = directAddresses.get(req);
+  if (address === undefined) {
+    address = (req.socket as IncomingMessage["socket"] | null | undefined)?.remoteAddress ?? "";
+    directAddresses.set(req, address);
+  }
+  return address;
+}
+
 /**
  * The client's address: the connection's, or with `hops` trusted proxies in front, the entry they appended
  * to X-Forwarded-For (`hops` from the right). Entries further left are the client's own claim and never used.
  */
 export function clientAddress(req: IncomingMessage, hops: number): string {
-  const direct = req.socket.remoteAddress ?? "";
+  const direct = directAddress(req);
   if (hops <= 0) return direct;
   const header = req.headers["x-forwarded-for"];
   const entries = (Array.isArray(header) ? header.join(",") : (header ?? "")).split(",").map((entry) => entry.trim()).filter(Boolean);
@@ -905,13 +922,19 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const traceparent = header("traceparent");
       const caller = contextFromCarrier(traceparent ? { traceparent } : undefined);
       const started = performance.now();
-      // "close" fires for every response, including event streams the client hangs up on.
-      res.once("close", () => {
-        const code = (res as WithCode)[ERROR_CODE];
-        if (route !== "ui") broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method, status_class: statusClass(res.statusCode), code: code ?? "ok" });
-        if (QUIET_ROUTES.has(route)) return;
-        context.with(caller, () => withContext({ request_id: requestId }, () => logger.info("Request", { method, route, status: res.statusCode, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: clientAddress(req, broker.config.trustedProxyHops) })));
-      });
+      // Now, while the connection is there: by the time the response closes it may not be.
+      const clientIp = clientAddress(req, broker.config.trustedProxyHops);
+      // "close" fires for every response, including event streams the client hangs up on. An exception thrown in
+      // an event handler is nobody's to catch, and would end the process: this one keeps its own.
+      res.once(
+        "close",
+        guarded((error) => logger.error("Logging a request failed", { error }), () => {
+          const code = (res as WithCode)[ERROR_CODE];
+          if (route !== "ui") broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method, status_class: statusClass(res.statusCode), code: code ?? "ok" });
+          if (QUIET_ROUTES.has(route)) return;
+          context.with(caller, () => withContext({ request_id: requestId }, () => logger.info("Request", { method, route, status: res.statusCode, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: clientIp })));
+        }),
+      );
       await context.with(caller, () =>
         withContext({ request_id: requestId }, () => {
           // Ids are already out (pathNames); what is left is names, id-shaped or not.
@@ -977,6 +1000,24 @@ async function streamAll(broker: Broker, user: Principal, req: IncomingMessage, 
   res.end();
 }
 
+/**
+ * An event handler that logs what it throws instead of throwing it: nothing catches an exception thrown in an
+ * event handler, so it would end the process.
+ */
+export function guarded<A extends unknown[]>(onError: (error: unknown) => void, handler: (...args: A) => void): (...args: A) => void {
+  return (...args) => {
+    try {
+      handler(...args);
+    } catch (error) {
+      try {
+        onError(error);
+      } catch {
+        // A logger that throws has nowhere left to say so.
+      }
+    }
+  };
+}
+
 export function listen(server: Server, port: number, host: string): Promise<Server> {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -996,6 +1037,7 @@ export function createUpgradeHandler(broker: Broker, options: HttpOptions) {
     const match = ENV_ROUTE.exec(path);
     const requestId = randomUUID();
     const started = performance.now();
+    const clientIp = clientAddress(req, broker.config.trustedProxyHops);
     socket.on("error", () => socket.destroy());
     void withContext({ request_id: requestId }, async () => {
       const chosen = pathNames(path);
@@ -1020,8 +1062,8 @@ export function createUpgradeHandler(broker: Broker, options: HttpOptions) {
         socket.end(`HTTP/1.1 ${status} ${code}\r\ncontent-type: application/json\r\nx-hangar-error-code: ${code}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
       }
       broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method: "GET", status_class: statusClass(status), code: code ?? "ok" });
-      logger.info("Request", { method: "GET", route, status, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: clientAddress(req, broker.config.trustedProxyHops) });
-    });
+      logger.info("Request", { method: "GET", route, status, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: clientIp });
+    }).catch((error: unknown) => logger.error("An upgrade failed after its answer", { error }));
   };
 }
 
