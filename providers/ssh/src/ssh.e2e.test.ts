@@ -90,7 +90,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
 
   afterAll(() => {
     for (const { port } of hosts) spawnSync("ssh", ["-o", `ControlPath=${join(dir, "cm", "%C")}`, "-O", "exit", "-p", String(port), "root@127.0.0.1"], { stdio: "ignore" });
-    for (const id of docker("ps", "-aq", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) docker("rm", "-f", id);
+    for (const id of docker("ps", "-aq", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) docker("rm", "-fv", id);
     for (const v of docker("volume", "ls", "-q", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) docker("volume", "rm", "-f", v);
     rmSync(dir, { recursive: true, force: true });
   });

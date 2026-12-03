@@ -6,7 +6,7 @@ import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startFakeIdp } from "../fake-idp.ts";
 import { startBroker } from "../server.ts";
-import { api, startPostgresContainer, tempDir, testConfig, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { api, removeContainers, startPostgresContainer, tempDir, testConfig, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import { postgresDb } from "./db.ts";
 import { brokerMetrics } from "./metrics.ts";
 import { MIGRATIONS } from "./migrations.ts";
@@ -26,7 +26,17 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
   }, 120_000);
 
   afterAll(() => {
-    docker("rm", "-f", NAME);
+    removeContainers(NAME);
+  });
+
+  it("removes a test container with its anonymous volumes, so test runs fill no disk", () => {
+    // The Postgres image declares a volume: a container made from it has one, even before it starts.
+    const name = `${NAME}-volume`;
+    expect(docker("create", "--name", name, "mirror.gcr.io/library/postgres:16").status).toBe(0);
+    const volumes = docker("inspect", "-f", "{{range .Mounts}}{{.Name}} {{end}}", name).stdout.trim().split(" ").filter(Boolean);
+    expect(volumes).toHaveLength(1);
+    removeContainers(name);
+    expect(docker("volume", "inspect", volumes[0]!).status).not.toBe(0);
   });
 
   it("migrates once from concurrent replicas, refuses a wrong key, and runs the broker", async () => {

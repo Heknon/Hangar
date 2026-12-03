@@ -133,9 +133,9 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
     for (const child of processes) child.kill("SIGTERM");
     for (const kind of [["ps", "-aq"], ["volume", "ls", "-q"]] as const) {
       const ids = spawnSync("docker", [...kind, "--filter", `name=${PREFIX}`], { encoding: "utf8" }).stdout.trim();
-      if (ids) spawnSync("docker", [kind[0] === "ps" ? "rm" : "volume", ...(kind[0] === "ps" ? ["-f"] : ["rm", "-f"]), ...ids.split("\n")]);
+      if (ids) spawnSync("docker", [kind[0] === "ps" ? "rm" : "volume", ...(kind[0] === "ps" ? ["-fv"] : ["rm", "-f"]), ...ids.split("\n")]);
     }
-    spawnSync("docker", ["rm", "-f", POSTGRES]);
+    spawnSync("docker", ["rm", "-fv", POSTGRES]);
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 

@@ -86,7 +86,7 @@ const env = { TEST_LDAP_BIND_PASSWORD: "adminpass" };
 
 describe.skipIf(!dockerOk)("LDAP against a real OpenLDAP server", () => {
   beforeAll(async () => {
-    docker("rm", "-f", NAME);
+    docker("rm", "-fv", NAME);
     const run = docker(
       "run", "-d", "--name", NAME, "-p", "127.0.0.1::1389",
       "-e", `LDAP_ROOT=${BASE}`, "-e", "LDAP_ADMIN_USERNAME=admin", "-e", "LDAP_ADMIN_PASSWORD=adminpass",
@@ -99,7 +99,7 @@ describe.skipIf(!dockerOk)("LDAP against a real OpenLDAP server", () => {
   }, 120_000);
 
   afterAll(() => {
-    docker("rm", "-f", NAME);
+    docker("rm", "-fv", NAME);
   });
 
   for (const mode of ["memberOf", "group search"] as const) {

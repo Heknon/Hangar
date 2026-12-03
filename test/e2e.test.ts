@@ -162,10 +162,10 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     for (const child of processes) child.kill("SIGTERM");
     forgeApi?.close();
     const leftovers = spawnSync("docker", ["ps", "-aq", "--filter", `name=${PREFIX}`], { encoding: "utf8" }).stdout.trim();
-    if (leftovers) spawnSync("docker", ["rm", "-f", ...leftovers.split("\n")]);
+    if (leftovers) spawnSync("docker", ["rm", "-fv", ...leftovers.split("\n")]);
     const volumes = spawnSync("docker", ["volume", "ls", "-q", "--filter", `name=${PREFIX}`], { encoding: "utf8" }).stdout.trim();
     if (volumes) spawnSync("docker", ["volume", "rm", "-f", ...volumes.split("\n")]);
-    spawnSync("docker", ["rm", "-f", POSTGRES]);
+    spawnSync("docker", ["rm", "-fv", POSTGRES]);
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 

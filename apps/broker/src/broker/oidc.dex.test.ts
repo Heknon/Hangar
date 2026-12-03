@@ -48,7 +48,7 @@ describe.skipIf(!dockerOk)("OIDC against a real Dex", () => {
     // Dex runs as a user of its own: it must be able to read the directory.
     chmodSync(dir, 0o755);
     chmodSync(join(dir, "config.yaml"), 0o644);
-    docker("rm", "-f", NAME);
+    docker("rm", "-fv", NAME);
     const run = docker("run", "-d", "--name", NAME, "-p", `127.0.0.1:${port}:5556`, "-v", `${dir}:/etc/dex/cfg:ro`, IMAGE, "dex", "serve", "/etc/dex/cfg/config.yaml");
     if (run.status !== 0) throw new Error(`could not start ${IMAGE}: ${run.stderr}`);
     for (let i = 0; i < 60; i++) {
@@ -59,7 +59,7 @@ describe.skipIf(!dockerOk)("OIDC against a real Dex", () => {
   }, 120_000);
 
   afterAll(() => {
-    docker("rm", "-f", NAME);
+    docker("rm", "-fv", NAME);
   });
 
   it("signs the console in through Dex's login form, with PKCE, state and nonce checked", async () => {

@@ -40,7 +40,7 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
   let broker: RunningBroker | undefined;
   afterAll(async () => {
     await broker?.close();
-    for (const id of execFileSync("docker", ["ps", "-aq", "--filter", `name=${prefix}`], { encoding: "utf8" }).split("\n").filter(Boolean)) spawnSync("docker", ["rm", "-f", id]);
+    for (const id of execFileSync("docker", ["ps", "-aq", "--filter", `name=${prefix}`], { encoding: "utf8" }).split("\n").filter(Boolean)) spawnSync("docker", ["rm", "-fv", id]);
   });
   const until = async <T>(what: string, fn: () => Promise<T | undefined>, timeoutMs = 180_000): Promise<T> => {
     const deadline = Date.now() + timeoutMs;

@@ -201,10 +201,15 @@ export async function shareEnv(store: { putShare(row: { envId: string; kind: "us
   for (const subject of users) await store.putShare({ envId, kind: "user", subject, role, grantedBy: "test" });
 }
 
-/** Starts `mirror.gcr.io/library/postgres:16` as container `name` and returns its URL once it accepts connections. Remove it with `docker rm -f name`. */
+/** Removes test containers by name or id, with their anonymous volumes. */
+export function removeContainers(...names: string[]): void {
+  if (names.length) spawnSync("docker", ["rm", "-fv", ...names], { stdio: "ignore" });
+}
+
+/** Starts `mirror.gcr.io/library/postgres:16` as container `name` and returns its URL once it accepts connections. Remove it with `removeContainers(name)`. */
 export async function startPostgresContainer(name: string): Promise<string> {
   const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
-  docker("rm", "-f", name);
+  removeContainers(name);
   const run = docker("run", "-d", "--name", name, "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=hangar", "-e", "POSTGRES_DB=hangar", "mirror.gcr.io/library/postgres:16");
   if (run.status !== 0) throw new Error(`could not start postgres: ${run.stderr}`);
   const url = `postgres://postgres:hangar@${docker("port", name, "5432").stdout.trim().split("\n")[0]}/hangar`;
