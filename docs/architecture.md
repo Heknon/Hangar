@@ -783,9 +783,11 @@ so and to `hangar resume` it. An archived environment has no disk to restore ont
 envId, disk, credentials and secrets; zones are not copied. The broker picks the best method the provider
 advertises in `capabilities.fork.methods` (`volume-clone`, then `volume-snapshot`) whose stored probe result
 for the environment's scope says available, else `light`: a snapshot taken now (or the newest, when the
-source is not running), or the named `snapshot`, copied to the new environment as its own unnamed snapshot
-(so nothing the source prunes or deletes takes it away; it goes once the fork uploads a snapshot of its own,
-the one taken as it is deleted included, and otherwise with the fork's retention) and
+source is not running), or the named `snapshot`, copied to the new environment as its own unnamed snapshot,
+reason `fork` (so nothing the source prunes or deletes takes it away; once the fork's restore step has been
+served it, it goes when the fork uploads a snapshot of its own, the one taken as it is deleted included, and
+otherwise with the fork's retention; a snapshot of the user's own that an environment restored is never
+removed this way) and
 named as its `restoreFrom` before its credential works. Both are recorded only once the provider's create
 has said the envId, so the create's `hangar.restore` tells the environment a snapshot is coming: its restore
 step asks again on 401, 204 or 404 for up to 2 minutes (a create with `restoreFrom`, and the resume of a deleted environment, likewise). A disk method is `create` with

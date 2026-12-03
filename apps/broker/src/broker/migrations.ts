@@ -304,6 +304,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       primary key (provider_scope, provider_owner, provider, request_scope)
     )`,
   ],
+  // (phase 3) the snapshot an environment's restore step was served: a light fork's starting copy goes only once
+  // the fork has restored it.
+  [`alter table environments add column restored_from text`],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

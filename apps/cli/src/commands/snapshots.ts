@@ -6,7 +6,7 @@ import type { Command } from "../registry.ts";
 import { confirmByName, describe, envArg, waitFor, workNext } from "./common.ts";
 
 const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.ceil(bytes / 1e3)} KB`);
-const WHY: Record<string, string> = { pause: "paused", periodic: "while active", manual: "saved" };
+const WHY: Record<string, string> = { pause: "paused", periodic: "while active", manual: "saved", fork: "forked" };
 /** What a kind of snapshot keeps, in words a user already knows. */
 const KEEPS = { light: "the repository's files and uncommitted work, and agent history", disk: "the whole disk" } as const;
 

@@ -50,6 +50,8 @@ export interface EnvRow {
   readyWait?: ReadyWait | undefined;
   /** The snapshot this environment restores on its fresh disk, when it was created from one. */
   restoreFrom?: string | undefined;
+  /** The snapshot its restore step was last served (GET /v1/environment/snapshot answered with it). */
+  restoredFrom?: string | undefined;
   /** While paused (or pausing): the level it went to and the broker's bookkeeping for it. */
   pause?: PauseRecord | undefined;
   deletedAt?: string | undefined;
@@ -321,6 +323,7 @@ const envFrom = (r: Raw): EnvRow => ({
   recovery: (r.recovery ?? undefined) as RecoveryRecord | undefined,
   readyWait: (r.ready_wait ?? undefined) as ReadyWait | undefined,
   restoreFrom: str(r.restore_from),
+  restoredFrom: str(r.restored_from),
   pause: (r.pause ?? undefined) as PauseRecord | undefined,
   deletedAt: isoOpt(r.deleted_at),
   deletedBy: str(r.deleted_by),
@@ -1232,6 +1235,10 @@ export class Store {
 
   async setRestoreFrom(envId: string, snapshotId: string | undefined): Promise<void> {
     await this.#updateEnv(envId, "update environments set restore_from = $2 where env_id = $1", [envId, snapshotId ?? null]);
+  }
+
+  async setRestoredFrom(envId: string, snapshotId: string): Promise<void> {
+    await this.#updateEnv(envId, "update environments set restored_from = $2 where env_id = $1", [envId, snapshotId]);
   }
 
   /**

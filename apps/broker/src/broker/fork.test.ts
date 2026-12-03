@@ -519,13 +519,43 @@ describe("fork", () => {
     // The fork's copy is its own: listed under it, unnamed, so its own retention removes it in time.
     const forkSnapshots = async () => (await t.alice<Items<Snapshot>>("GET", `/v1/environments/${forked.envId}/snapshots`)).body.items;
     const copy = (await forkSnapshots())[0]!;
-    expect((await forkSnapshots()).map((s) => [s.envId, s.name])).toEqual([[forked.envId, undefined]]);
+    expect((await forkSnapshots()).map((s) => [s.envId, s.name, s.reason])).toEqual([[forked.envId, undefined, "fork"]]);
     // Once the fork has a snapshot of its own, the copy goes: it does not sit outside any quota.
     t.advance(60_000);
     const own = await fetch(`${t.url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(forked.envId!)}` }, body: "the fork's own" });
     expect(own.status).toBe(201);
     expect((await forkSnapshots()).map((s) => s.id)).toEqual([((await own.json()) as { id: string }).id]);
     expect((await forkSnapshots()).map((s) => s.id)).not.toContain(copy.id);
+  });
+
+  it("removes a fork's copy only once the fork has restored it, and never a snapshot of the user's own it restored", async () => {
+    const t = await setup({ keep: 5 });
+    await t.create("app");
+    const put = (envId: string, reason: string, body: string) =>
+      fetch(`${t.url}/v1/environment/snapshot?reason=${reason}`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(envId)}` }, body });
+    const listed = async (envId: string) => (await t.alice<Items<Snapshot>>("GET", `/v1/environments/${envId}/snapshots`)).body.items.map((s) => s.id);
+
+    // A fork whose restore never happened (its restore step never asked) keeps its copy through its own uploads.
+    const forked = (await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy" })).body;
+    const [copy] = await listed(forked.envId!);
+    t.advance(60_000);
+    expect((await put(forked.envId!, "periodic", "the fork's own")).status).toBe(201);
+    expect(await listed(forked.envId!)).toContain(copy!);
+    expect(await t.restoreFor(forked.envId!)).toMatch(/^archive of /);
+    // Once it has, the next one of its own replaces it.
+    t.advance(60_000);
+    expect((await put(forked.envId!, "periodic", "and again")).status).toBe(201);
+    expect(await listed(forked.envId!)).not.toContain(copy!);
+
+    // A user's own unnamed snapshot, restored by id, stays: it is theirs, not a copy the broker made.
+    const own = await t.create("own");
+    t.advance(60_000);
+    const mine = ((await (await put(own.envId, "manual", "my own state")).json()) as { id: string }).id;
+    expect((await t.alice("POST", "/v1/environments/own:restore", { snapshot: mine })).status).toBe(202);
+    expect(await t.restoreFor(own.envId)).toBe("my own state");
+    t.advance(60_000);
+    expect((await put(own.envId, "periodic", "after the restore")).status).toBe(201);
+    expect(await listed(own.envId)).toContain(mine);
   });
 
   it("whose snapshot copy fails leaves nothing behind, not even a deleted environment", async () => {

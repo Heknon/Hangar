@@ -122,11 +122,12 @@ export class Snapshots {
     // A manual one is the broker's request for a named snapshot or a fork: it does not take an automatic one's place.
     const pruned = all.slice(reason === "manual" ? this.#o.policy.snapshots.keep : this.#o.policy.snapshots.keep - 1);
     for (const old of pruned) await this.#remove(old);
-    // A light fork's starting copy (its restoreFrom: unnamed, manual, its own) was the source's state; once
-    // the fork has one of its own (the one taken as it is deleted included), it goes, rather than sit outside
-    // any quota for the retention period. A fork deleted before any keeps it as its only point to resume from.
-    const start = env.restoreFrom && env.restoreFrom !== id && !pruned.some((s) => s.id === env.restoreFrom) ? all.find((s) => s.id === env.restoreFrom) : undefined;
-    if (start && start.reason === "manual" && start.createdAt <= row.createdAt) await this.#remove(start);
+    // A light fork's starting copy (its restoreFrom, reason `fork`) was the source's state; once the fork has
+    // restored it and then has one of its own (the one taken as it is deleted included), it goes, rather than
+    // sit outside any quota for the retention period. A fork that never restored it, or was deleted before any
+    // of its own, keeps it as its only point to resume from. Any other snapshot it restored is the user's own.
+    const start = env.restoreFrom && env.restoreFrom === env.restoredFrom && !pruned.some((s) => s.id === env.restoreFrom) ? all.find((s) => s.id === env.restoreFrom) : undefined;
+    if (start && start.reason === "fork" && start.createdAt <= row.createdAt) await this.#remove(start);
     return snapshotView(row);
   }
 
@@ -135,7 +136,7 @@ export class Snapshots {
    * pruning the automatic one never takes the named one with it.
    */
   copyAs(source: SnapshotRow, name: string, namedMax?: number): Promise<SnapshotRow> {
-    return this.#copy(source, source.envId, name, namedMax);
+    return this.#copy(source, source.envId, "manual", name, namedMax);
   }
 
   /**
@@ -143,15 +144,15 @@ export class Snapshots {
    * prunes or deletes, the fork still restores it, and the fork's retention removes it in time.
    */
   copyTo(source: SnapshotRow, envId: string): Promise<SnapshotRow> {
-    return this.#copy(source, envId, undefined);
+    return this.#copy(source, envId, "fork", undefined);
   }
 
-  async #copy(source: SnapshotRow, envId: string, name: string | undefined, namedMax?: number): Promise<SnapshotRow> {
+  async #copy(source: SnapshotRow, envId: string, reason: "manual" | "fork", name: string | undefined, namedMax?: number): Promise<SnapshotRow> {
     const body = await this.#archive(source);
     const id = newSnapshotId();
     const key = `${sha256(source.owner).slice(0, 16)}/${envId}/${id}.tar.gz`;
     await this.#o.objects.put(key, body);
-    const row: SnapshotRow = { id, envId, owner: source.owner, key, size: body.length, reason: "manual", createdAt: new Date(this.#o.now()).toISOString(), ...(name ? { name } : {}), store: this.kind };
+    const row: SnapshotRow = { id, envId, owner: source.owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), ...(name ? { name } : {}), store: this.kind };
     try {
       await this.#o.store.insertSnapshot(row, namedMax);
     } catch (error) {
@@ -181,6 +182,8 @@ export class Snapshots {
     const row = await this.#o.store.getSnapshot(env.restoreFrom);
     if (!row || row.owner !== env.owner) return undefined;
     const body = await this.#archive(row);
+    // Served: a fork's starting copy may go once it has one of its own.
+    if (env.restoredFrom !== row.id) await this.#o.store.setRestoredFrom(env.envId, row.id);
     this.#o.audit(`env:${env.envId}`, `snapshots.restore:${row.id}`, env.envId, "ok");
     return body;
   }
