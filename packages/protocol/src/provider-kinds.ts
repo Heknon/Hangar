@@ -141,7 +141,8 @@ export function providerInputFrom(fields: readonly ProviderFormField[], values: 
     else if (field.type === "list") value = typeof value === "string" ? value.split(/[\s,]+/).filter(Boolean) : Array.isArray(value) ? value : [];
     else if (typeof value === "string") value = field.type === "multiline" ? (value.trim() ? value : undefined) : value.trim() || undefined;
     else if (value === undefined && field.default !== undefined) value = field.default;
-    if (value === undefined) continue;
+    // An empty list is left out like empty text: on an edit, what is stored stays (review 6a N5).
+    if (value === undefined || (Array.isArray(value) && value.length === 0)) continue;
     if (credential) auth[field.key.slice(5)] = value;
     else input[field.key] = value;
   }

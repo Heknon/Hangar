@@ -47,7 +47,7 @@ describe("provider kinds as data", () => {
   it("builds a provider's input from a form: credentials under auth, lists split, fields that do not apply left out", () => {
     const fields = sandboxKind().view.fields;
     expect(providerInputFrom(fields, { "auth.accessKey": " k ", region: " lab-1 ", zones: "a, b c" })).toEqual({ region: "lab-1", zones: ["a", "b", "c"], auth: { accessKey: "k" } });
-    expect(providerInputFrom(fields, { "auth.accessKey": "k", region: "lab-1" }, { withAuth: false })).toEqual({ region: "lab-1", zones: [] });
+    expect(providerInputFrom(fields, { "auth.accessKey": "k", region: "lab-1" }, { withAuth: false })).toEqual({ region: "lab-1" });
     const kube: ProviderKindView["fields"][number] = { key: "auth.token", label: "Token", type: "secret", when: { key: "auth.method", in: ["token"] } };
     expect(fieldShown(kube, { "auth.method": "token" })).toBe(true);
     expect(fieldShown(kube, { "auth.method": "kubeconfig" })).toBe(false);
