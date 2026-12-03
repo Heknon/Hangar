@@ -174,10 +174,15 @@ export class Providers {
     return this.#config.userProviders.enabled;
   }
 
+  /** The shared provider a create that names none uses. */
+  get defaultName(): string | undefined {
+    return this.#config.defaultProvider ?? Object.keys(this.shared)[0];
+  }
+
   /** The user's own provider of that name first, then a shared one; no name means the default shared provider. */
   async resolve(user: Principal, name: string | undefined): Promise<ResolvedProvider> {
     if (name === undefined) {
-      const fallback = this.#config.defaultProvider ?? Object.keys(this.shared)[0];
+      const fallback = this.defaultName;
       if (!fallback) throw new HangarError("invalid_spec", "no provider given and this broker has no shared provider", { path: "provider" });
       return { scope: "shared", owner: "", name: fallback, client: this.shared[fallback]! };
     }
@@ -359,8 +364,9 @@ export class Providers {
       if (input.gateway && input.gateway !== current.settings.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.updateProvider({ owner: user.id, name, description: input.description, ...definition });
       if (!row) throw new HangarError("not_found", `provider ${name} not found`);
-      // Its config or credentials changed: what was found before no longer holds.
+      // Its config or credentials changed: what was found before no longer holds, nor what it could not price.
       await this.#probes?.forget(userKey(row));
+      await this.#store.forgetUnpriced("user", user.id, name);
       this.#probeSoon(userKey(row), this.#instance(row));
       return this.#view(row, await this.#store.liveEnvsOnUserProvider(user.id, name));
     });

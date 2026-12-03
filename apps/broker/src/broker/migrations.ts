@@ -499,7 +499,133 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table snapshots add column checked_at timestamptz`,
     `create index snapshots_failed_recheck on snapshots (created_at) where failed is not null and handle is not null`,
   ],
-  // Phase 8 (billing.md): an org's subscription, by Hangar's org id, with the payment provider's own ids as opaque
+  // 37 (phase 7): cost. Each environment's prices (`cost`, from its estimate: rates per hour and per GB-hour,
+  // per pause level), and the ledger: one row per state interval with its rates, which a trigger keeps as the
+  // row's state, pause level, prices or owner change, so every way an environment changes is counted. A
+  // change within a second of the interval it would close replaces that interval instead (a pause writes its
+  // state, then its level, one statement after the other): at most a second at the newer rate. Live prices
+  // cached a day; budgets, the thresholds each has warned at this month (and at which amount); what clouds
+  // billed, synced daily. An environment nothing prices says why (`unpriced`), and under which settings.
+  [
+    `alter table environments add column cost jsonb`,
+    `alter table environments add column unpriced jsonb`,
+    `create table cost_ledger (
+      id bigserial primary key,
+      env_id text not null,
+      owner text not null,
+      created_by text not null,
+      provider text not null,
+      template text,
+      state text not null,
+      level text,
+      started_at timestamptz not null,
+      ended_at timestamptz,
+      compute_rate double precision not null,
+      storage_rate double precision not null,
+      disk_gb double precision not null,
+      source text not null,
+      currency text not null
+    )`,
+    `create unique index cost_ledger_open on cost_ledger (env_id) where ended_at is null`,
+    `create index cost_ledger_env on cost_ledger (env_id, started_at desc)`,
+    `create index cost_ledger_owner on cost_ledger (owner, started_at)`,
+    `create index cost_ledger_template on cost_ledger (template, started_at) where template is not null`,
+    `create index cost_ledger_ended on cost_ledger (ended_at) where ended_at is not null`,
+    `create function environments_cost_interval() returns trigger language plpgsql as $$
+     declare
+       c jsonb := new.cost;
+       lvl text;
+       compute double precision;
+       storage double precision;
+       disk double precision;
+       open_row cost_ledger%rowtype;
+     begin
+       if c is null or new.state = 'deleted' then
+         update cost_ledger set ended_at = greatest(started_at, now()) where env_id = new.env_id and ended_at is null;
+         return null;
+       end if;
+       storage := coalesce((c->>'storageGbHourly')::double precision, 0);
+       disk := coalesce((c->>'diskGb')::double precision, 0);
+       compute := coalesce((c->>'computeHourly')::double precision, 0);
+       if new.state = 'paused' and new.pause is not null and new.pause ? 'archived' then
+         lvl := 'archive';
+         compute := 0;
+         storage := coalesce((c->>'snapshotGbHourly')::double precision, 0);
+         disk := coalesce((select s.size from snapshots s where s.id = new.pause->'archived'->>'snapshot'), 0) / 1e9;
+       elsif new.state = 'paused' and new.pause is not null then
+         lvl := coalesce(new.pause->'archive'->'under'->>'level', new.pause->>'level');
+         if c->'levels' ? lvl then
+           compute := coalesce((c->'levels'->lvl->>'computeHourly')::double precision, 0);
+           disk := coalesce((c->'levels'->lvl->>'diskGb')::double precision, 0);
+         else
+           compute := case when new.pause->>'billing' = 'compute' then compute else 0 end;
+           disk := case when new.pause->>'billing' = 'none' or new.pause->>'survives' = 'snapshot' then 0 else disk end;
+         end if;
+       elsif new.state in ('paused', 'failed') then
+         compute := 0;
+       end if;
+       select * into open_row from cost_ledger where env_id = new.env_id and ended_at is null for update;
+       if found and open_row.state = new.state and open_row.level is not distinct from lvl and open_row.compute_rate = compute
+          and open_row.storage_rate = storage and open_row.disk_gb = disk and open_row.source = c->>'source'
+          and open_row.currency = c->>'currency' and open_row.owner = new.owner and open_row.created_by = new.created_by then
+         return null;
+       end if;
+       if found and open_row.started_at >= now() - interval '1 second' then
+         update cost_ledger set state = new.state, level = lvl, compute_rate = compute, storage_rate = storage, disk_gb = disk,
+           source = c->>'source', currency = c->>'currency', owner = new.owner, created_by = new.created_by where id = open_row.id;
+         return null;
+       end if;
+       if found then
+         update cost_ledger set ended_at = now() where id = open_row.id;
+       end if;
+       insert into cost_ledger (env_id, owner, created_by, provider, template, state, level, started_at, compute_rate, storage_rate, disk_gb, source, currency)
+         values (new.env_id, new.owner, new.created_by, new.provider, new.template, new.state, lvl, now(), compute, storage, disk, c->>'source', c->>'currency');
+       return null;
+     end $$`,
+    `create trigger environments_cost_insert after insert on environments for each row execute function environments_cost_interval()`,
+    `create trigger environments_cost_update after update of state, pause, cost, owner, created_by on environments for each row
+       when (new.state is distinct from old.state or new.pause is distinct from old.pause or new.cost is distinct from old.cost
+         or new.owner is distinct from old.owner or new.created_by is distinct from old.created_by)
+       execute function environments_cost_interval()`,
+    `create table price_cache (
+      provider_key text not null,
+      spec_hash text not null,
+      source text not null,
+      estimate jsonb not null,
+      fetched_at timestamptz not null default now(),
+      primary key (provider_key, spec_hash, source)
+    )`,
+    `create table budgets (
+      kind text not null check (kind in ('user', 'org', 'template')),
+      subject text not null,
+      amount double precision not null check (amount > 0),
+      currency text not null,
+      thresholds integer[] not null,
+      hard_cap boolean not null default false,
+      updated_by text not null,
+      updated_at timestamptz not null default now(),
+      primary key (kind, subject)
+    )`,
+    `create table budget_alerts (
+      kind text not null,
+      subject text not null,
+      month text not null,
+      threshold integer not null,
+      amount double precision,
+      at timestamptz not null default now(),
+      primary key (kind, subject, month, threshold)
+    )`,
+    `create table billed_costs (
+      provider text not null,
+      env_id text not null,
+      day date not null,
+      amount double precision not null,
+      currency text not null,
+      synced_at timestamptz not null default now(),
+      primary key (provider, env_id, day)
+    )`,
+  ],
+  // 38 (phase 8, billing.md): an org's subscription, by Hangar's org id, with the payment provider's own ids as opaque
   // strings; `state_at` and `payment_at` are when the provider said what is recorded, so an older event never undoes
   // a newer one; `seats_dirty_at` debounces seat changes. Webhook events are recorded once by their id. Billing
   // switches: when this deployment first saw each payment provider on, which starts the owners' notice period.

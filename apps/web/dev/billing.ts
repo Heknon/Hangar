@@ -50,7 +50,10 @@ export async function seedBilling(b: Broker, fake: FakePaddle | undefined): Prom
     await b.store.upsertUser({ id, name, email: `${id}@example.test`, admin: false, source: "password" }, false);
   }
   const org = async (slug: string, name: string, members: string[]) => {
-    await b.orgs.create(alice, { slug, name });
+    // The cost seed (dev-real.ts) may have made acme already, as alice: kept, and given these members.
+    await b.orgs.create(alice, { slug, name }).catch((error: { code?: string }) => {
+      if (error.code !== "conflict") throw error;
+    });
     for (const user of members) await b.orgs.putMember(alice, slug, { user: user === "bob" ? bob : user, role: user === "bob" ? "admin" : "member" });
   };
   await org("acme", "Acme", ["bob", "carol", "dave"]);

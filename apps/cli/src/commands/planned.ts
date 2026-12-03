@@ -5,6 +5,7 @@ import { shareCommands } from "./sharing.ts";
 import { shellCommand } from "./shell.ts";
 import { sshCommand } from "./ssh.ts";
 import { portCommands } from "./ports.ts";
+import { costCommands } from "./cost.ts";
 
 /**
  * Section 2 commands whose backend does not exist yet. Each is one line: the phase that builds the backend
@@ -36,8 +37,7 @@ export const plannedCommands: Command[] = [
   // Sharing (phase 4).
   ...shareCommands,
 
-  planned(["cost"], "Cost and storage", "7", "cost"),
+  // Cost and budgets (phase 7).
+  ...costCommands,
   planned(["storage"], "Cost and storage", "6a", "storage usage"),
-  planned(["budget", "list"], "Cost and storage", "7", "budgets"),
-  planned(["budget", "set"], "Cost and storage", "7", "budgets"),
 ];

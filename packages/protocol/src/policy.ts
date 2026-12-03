@@ -6,6 +6,47 @@ import { ZonePolicy } from "./zones.ts";
 
 const Glob = z.string();
 
+/**
+ * A rate card (next.md section 10, `ratecard`): what the operator charges back for on-prem capacity, per
+ * provider. Amounts are in the policy's currency. A provider with none and no `estimate` of its own shows no cost.
+ */
+export const RateCard = z.strictObject({
+  /** Provider names (globs) it prices: `local`, `k8s-*`, `*`. The first card that matches wins. */
+  providers: z.array(Glob).min(1),
+  /** Shown with every amount it priced, e.g. "Platform team chargeback, 2026". */
+  name: z.string().min(1).max(100),
+  cpuHourly: z.number().nonnegative().default(0),
+  memoryGbHourly: z.number().nonnegative().default(0),
+  diskGbMonthly: z.number().nonnegative().default(0),
+  /** Archived environments' light snapshots, per GB-month. */
+  snapshotGbMonthly: z.number().nonnegative().default(0),
+});
+export type RateCard = z.infer<typeof RateCard>;
+
+/** Cost settings (next.md section 10): which pricing sources to use in which order, rate cards, and what a budget's cap does. */
+export const CostPolicy = z.strictObject({
+  currency: z.string().regex(/^[A-Z]{3}$/).default("USD"),
+  /** The order sources are tried in: the first that works prices a spec. Leave one out to never use it. */
+  sources: z.array(z.enum(["live", "bundled", "ratecard"])).min(1).default(["live", "bundled", "ratecard"]),
+  ratecards: z.array(RateCard).default([]),
+  /** The size priced when a spec names none, so an estimate is never made up silently (it says it assumed these). */
+  defaultSize: z
+    .strictObject({ cpus: z.number().positive().default(2), memory: z.string().default("4gb"), disk: z.string().default("10gb") })
+    .default({ cpus: 2, memory: "4gb", disk: "10gb" }),
+  budgets: z
+    .strictObject({
+      /** A reached hard cap pauses its running environments too (by default it only refuses creates and resumes). */
+      pauseAtCap: z.boolean().default(false),
+    })
+    .default({ pauseAtCap: false }),
+  /**
+   * Raise it to have every environment nothing priced asked again (the cost-refresh job): for prices that
+   * changed with nothing Hangar can see, such as a provider's own price list.
+   */
+  repriceEpoch: z.number().int().nonnegative().default(0),
+});
+export type CostPolicy = z.infer<typeof CostPolicy>;
+
 /** policy.yaml: operator-owned; a spec can request capabilities, only policy grants them. */
 export const Policy = z.strictObject({
   apiVersion: z.literal("hangar/1"),
@@ -137,6 +178,8 @@ export const Policy = z.strictObject({
       auditDays: z.strictObject({ min: z.number().int().positive().optional(), max: z.number().int().positive().optional(), default: z.number().int().positive().default(400) }).default({ default: 400 }),
     })
     .default({ deletedDays: { default: 30 }, costLedgerDays: { default: 400 }, auditDays: { default: 400 } }),
+  /** Pricing sources, rate cards and budgets (next.md section 10). */
+  cost: CostPolicy.default(CostPolicy.parse({})),
   /** What leaving an org does to the environments the person made in it: paused at once, then archived, then deleted. */
   orgs: z
     .strictObject({ offboarding: z.strictObject({ archiveAfter: Duration.default("7d"), deleteAfter: Duration.default("30d") }).default({ archiveAfter: "7d", deleteAfter: "30d" }) })

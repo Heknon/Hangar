@@ -36,6 +36,7 @@ import {
   type EnvironmentForgeToken,
   type HangarAccess,
   type Environment,
+  type EnvironmentCostDetail,
   type EnvironmentPage,
   type HelloResponse,
   type PauseDescriptor,
@@ -125,6 +126,9 @@ import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 import { Jobs } from "./jobs.ts";
 import { allowAll, planRequired, requireFeature, type BillingService, type Entitlements, type Subject } from "./entitlements.ts";
+import { Costs, personalAmounts, providerSettingsDigest, type BudgetNotifier, type Priced } from "./costs.ts";
+import { costExplorer, type BilledSource } from "./billed.ts";
+import { allowList } from "./outbound.ts";
 
 /** What a light fork brings over, and what it does not: said with every light fork. */
 const LIGHT_FORK_NOTE = "A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.";
@@ -229,6 +233,28 @@ export interface BrokerOptions {
   snapshotStore?: SnapshotStore;
   /** Replaces the configured payment provider in cloud mode (tests): a `PaymentProvider` from ../billing/provider.ts. */
   paymentProvider?: unknown;
+  /** Delivers budget alerts (track 5's webhooks plug in here); without it they are a log line, a metric and the console's banner. */
+  budgetNotifier?: BudgetNotifier;
+  /** Overrides broker.yaml's `cost.billed` (tests). */
+  billed?: BilledSource[];
+}
+
+/** broker.yaml's billing sources (`cost.billed`), each reading its credentials from the broker's environment when it syncs. */
+function billedSources(config: BrokerConfig, env: NodeJS.ProcessEnv): BilledSource[] {
+  return config.cost.billed.map((source) => {
+    const credential = (name: string) => {
+      const value = env[name];
+      if (!value) throw new HangarError("backend_unavailable", `Cost Explorer needs ${name} in the broker's environment`);
+      return value;
+    };
+    return costExplorer({
+      provider: source.provider,
+      endpoint: source.endpoint,
+      region: source.region,
+      allow: allowList(source.allowPrivate),
+      credentials: () => ({ accessKeyId: credential(source.accessKeyIdEnv), secretAccessKey: credential(source.secretAccessKeyEnv), sessionToken: env[source.sessionTokenEnv] || undefined }),
+    });
+  });
 }
 
 function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined): SnapshotStore {
@@ -436,6 +462,7 @@ export class Broker {
   readonly jobs: Jobs;
   readonly orgs: Orgs;
   readonly retention: Retention;
+  readonly costs: Costs;
   readonly gateways: Gateways;
   /** Plans and payments: cloud mode only (attachBilling); a self-hosted broker never loads them. */
   billing: BillingService | undefined;
@@ -512,6 +539,20 @@ export class Broker {
     this.telemetryKey = options.telemetryKey;
     this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, logger: this.logger, allowPrivate: config.gateways.allowPrivate });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
+    this.costs = new Costs({
+      db: store.db,
+      policy: () => this.policy,
+      logger: this.logger,
+      audited: this.#audited,
+      requireOrg: (user, slug, role) => this.orgs.require(user, slug, role),
+      archive: () => this.snapshots.enabled,
+      notify: options.budgetNotifier,
+      billed: options.billed ?? billedSources(config, this.#env),
+      onAlert: (kind, level) => this.metrics.budgetAlerts.add(1, { kind, level }),
+      onEstimate: (source) => this.metrics.estimates.add(1, { source }),
+      onSync: (kind, result) => this.metrics.costSyncs.add(1, { kind, result }),
+      pricingSettings: providerSettingsDigest(config.providers),
+    });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
@@ -580,7 +621,21 @@ export class Broker {
     this.jobs.register({ name: "forge-refresh", everyMs: background.forgeRefreshSeconds * 1000, run: async () => void (await this.forges.refreshDue()) });
     this.jobs.register({ name: "offboarding", everyMs: background.reapSeconds * 1000, run: async (batch) => ({ counts: await this.offboardingTick(batch) }) });
     this.jobs.register({ name: "retention", everyMs: background.retentionSeconds * 1000, run: async () => ({ counts: await this.prune() }) });
-    traceMethods(this as Broker, "broker", ["reap", "recover", "prune"]);
+    // Cost (phase 7): budgets' thresholds and caps, prices for environments not priced yet or on live prices, and billed cost.
+    this.jobs.register({ name: "budgets", everyMs: config.cost.budgetSeconds * 1000, run: async () => ({ counts: await this.budgetTick() }) });
+    this.jobs.register({
+      name: "cost-refresh",
+      everyMs: config.cost.repriceSeconds * 1000,
+      run: async (batch, after) => {
+        const { due, next } = await this.costs.toReprice(batch, after, (provider) => this.#pricingKeyOf(provider));
+        let priced = 0;
+        for (const envId of due) priced += (await this.#price(envId).catch(() => false)) ? 1 : 0;
+        return { counts: { priced }, next };
+      },
+    });
+    if (this.costs.billedSources.length) this.jobs.register({ name: "cost-sync", everyMs: config.cost.syncSeconds * 1000, run: async () => ({ counts: await this.costs.sync(this.#now()) }) });
+    traceMethods(this as Broker, "broker", ["reap", "recover", "prune", "budgetTick"]);
+    traceMethods(this.costs, "cost", ["estimate", "report", "tick", "sync"]);
 
     // Gauges that count rows are read from a cache refreshed in the background, so a scrape never waits on Postgres.
     void this.metrics.refresh().catch(() => undefined);
@@ -869,6 +924,9 @@ export class Broker {
       error = { code: cause.code, message: cause.message, ...(cause.path ? { path: cause.path } : {}) };
     }
     const targets = request.provider === undefined ? await this.#usableProviders(user) : [await this.providers.resolve(user, request.provider)];
+    // What a create naming no provider would use: a token's own provider (its limits), or the default.
+    const limited = user.limits?.provider ? await this.providers.resolve(user, user.limits.provider).catch(() => undefined) : undefined;
+    const usedByDefault = (target: { name: string; scope: string }) => (limited ? target.name === limited.name && target.scope === limited.scope : target.scope === "shared" && target.name === this.providers.defaultName);
     const providers = spec
       ? await Promise.all(
           targets.map(async (target): Promise<SpecCheckProvider> => {
@@ -882,7 +940,17 @@ export class Broker {
               return { ...base, ok: false, unsupported: [], error: "Hangar could not reach this provider to ask what it can run. Try again shortly, or pick another provider." };
             }
             const unsupported = unmetFields(spec!, capabilities, target.name, this.#unmetOptions);
-            return { ...base, ok: unsupported.length === 0, unsupported, ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }) };
+            // Its price, from the first pricing source that answers: New Environment shows it per provider.
+            const priced = unsupported.length ? {} : await this.#estimate(target, spec!).catch(() => ({}) as Priced);
+            return {
+              ...base,
+              ok: unsupported.length === 0,
+              unsupported,
+              ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }),
+              ...(priced.estimate ? { estimate: priced.estimate } : priced.unpriced ? { unpriced: priced.unpriced.reason } : {}),
+              // What a create naming no provider would use: its estimate is the one to show.
+              ...(usedByDefault(target) ? { default: true } : {}),
+            };
           }),
         )
       : [];
@@ -965,6 +1033,10 @@ export class Broker {
     const who = owner === user.id ? `user ${user.id}` : `org ${orgSlugOf(owner)}`;
     if (used.total >= limits.total) throw new HangarError("quota_exceeded", `${who} already has ${used.total} of ${limits.total} environments`);
     if (used.running >= limits.running) throw new HangarError("quota_exceeded", `${who} already has ${used.running} of ${limits.running} running environments`);
+    // A budget's hard cap refuses what would spend more in its scope (next.md section 10).
+    await this.costs.refuseOverCap(user, { owner, template: input.template });
+    const priced = await this.#estimate(provider, spec).catch((error: unknown) => (this.logger.warn("Pricing a new environment failed; the cost-refresh job tries again", { error }), {}) as Priced);
+    const estimate = priced.estimate;
 
     const hash = specHash(spec);
     const { secrets, git } = await this.#secrets(user.id, spec);
@@ -1014,6 +1086,7 @@ export class Broker {
       lastActiveAt: at,
       idleTimeout: lifecycle?.idleTimeout,
       ttl: lifecycle?.ttl,
+      ...(estimate ? { cost: this.costs.stored(estimate) } : priced.unpriced ? { unpriced: priced.unpriced } : {}),
     });
     await insert(input.name);
     let row = await this.store.findByRequest(owner, requestId);
@@ -1333,6 +1406,7 @@ export class Broker {
   async #resumePaused(user: Principal, ref: string): Promise<Environment> {
     return this.#verb(user, "resume", ref, (found) => this.#leased(found.envId, async (row) => {
       const envId = row.envId;
+      if (!ACTIVE.has(row.state) || row.pause?.archived) await this.costs.refuseOverCap(user, { owner: row.owner, template: row.template });
       if (row.pause?.archived) return this.#resumeArchived(row, row.pause.archived.snapshot);
       // Its provider was asked to delete it, and the archive has not recorded the answer yet.
       if (row.pause?.archive?.deleting) throw new HangarError("conflict", `environment ${row.name} is being archived; resume it again in a moment`, { retryable: true });
@@ -1426,10 +1500,82 @@ export class Broker {
   }
 
   /** A provider's levels for one environment: a warning on those that keep a disk its spec wipes. */
-  #rowLevels(row: EnvRow, levels: PauseDescriptor[]): PauseDescriptor[] {
+  #rowLevels(row: EnvRow, offered: PauseDescriptor[]): PauseDescriptor[] {
+    // What each costs an hour for this environment's spec (next.md section 5), carried into the pause record.
+    const levels = this.costs.levelsWithCost(row.cost, offered);
     if (row.spec.customizations.hangar.lifecycle?.persistent !== false) return levels;
     const wiped = { severity: "warning" as const, text: "This environment's disk is wiped when it pauses (lifecycle.persistent: false)." };
     return levels.map((level) => (level.survives === "disk" ? { ...level, notes: [...level.notes, wiped] } : level));
+  }
+
+  /** An estimate of `spec` on `provider` (policy's sources in order), with every level it can pause at. */
+  async #estimate(provider: { name: string; scope: string; owner: string; client: ProviderClient }, spec: ResolvedSpec): Promise<Priced> {
+    const capabilities = await this.providers.capabilities(provider.client);
+    const levels = [...capabilities.pause, ...(this.snapshots.enabled ? [ARCHIVE] : [])];
+    return this.costs.price({ key: `${provider.scope}:${provider.owner}:${provider.name}`, name: provider.name, client: provider.client }, capabilities, forProvider(spec), levels);
+  }
+
+  /**
+   * Prices an environment again (the cost-refresh job): new prices start a new ledger interval. When nothing
+   * prices it now (policy changed currency, or its sources), its old prices stop: the ledger's open interval
+   * ends, and it says why, not asked again until the pricing settings change.
+   */
+  async #price(envId: string): Promise<boolean> {
+    const row = await this.store.getEnv(envId);
+    if (!row || row.state === "deleted") return false;
+    const client = await this.providers.forEnv(row);
+    const priced = await this.#estimate({ name: row.provider, scope: row.providerScope, owner: row.providerOwner, client }, row.spec);
+    if (priced.unpriced) await this.store.setUnpriced(envId, priced.unpriced);
+    if (!priced.estimate) return false;
+    await this.store.setCost(envId, this.costs.stored(priced.estimate));
+    return true;
+  }
+
+  /** The pricing settings an environment on this provider would be priced under now (`Costs.pricingKey`); undefined when it cannot say. */
+  async #pricingKeyOf(provider: { scope: string; owner: string; name: string }): Promise<string | undefined> {
+    return this.providers
+      .forKey({ providerScope: provider.scope as ProbeKey["providerScope"], providerOwner: provider.owner, provider: provider.name })
+      .then((client) => this.providers.capabilities(client))
+      .then((capabilities) => this.costs.pricingKey(capabilities))
+      .catch(() => undefined);
+  }
+
+  /** Environments, each with its cost so far (the ledger), for any response that shows them. */
+  async withCost<E extends Environment>(environments: E[]): Promise<E[]> {
+    if (!environments.length) return environments;
+    const rows = await this.store.costsOf(environments.map((environment) => environment.envId));
+    return this.costs.decorate(rows, environments);
+  }
+
+  /** GET /v1/environments/{id}/cost: its ledger and its estimate, for anyone who may see it (viewer and up). */
+  async envCost(user: Principal, ref: string): Promise<EnvironmentCostDetail> {
+    const row = await this.#access(user, ref, { includeDeleted: true });
+    // Nothing priced it under today's pricing settings: asked again only by the cost-refresh job once they change.
+    const settled = !row.cost && !!row.unpriced?.key && row.unpriced.key === (await this.#pricingKeyOf({ scope: row.providerScope, owner: row.providerOwner, name: row.provider }));
+    const estimate =
+      row.state === "deleted" || settled
+        ? undefined
+        : await this.providers
+            .forEnv(row)
+            .then((client) => this.#estimate({ name: row.provider, scope: row.providerScope, owner: row.providerOwner, client }, row.spec))
+            .then((priced) => priced.estimate)
+            .catch(() => undefined);
+    const detail = await this.costs.detail(row, estimate);
+    personalAmounts(detail.soFar, detail.month, detail.hourly);
+    return detail;
+  }
+
+  /** The `budgets` job: alerts, and with policy's pauseAtCap, pausing what runs under a capped budget. */
+  async budgetTick(): Promise<{ alerts: number; paused: number }> {
+    const { alerts, toPause } = await this.costs.tick();
+    let paused = 0;
+    for (const envId of toPause) {
+      await this.pause("system", envId).then(
+        () => paused++,
+        (error: unknown) => this.logger.warn("Pausing an environment at its budget's cap failed; the next pass tries again", { env_id: envId, error }),
+      );
+    }
+    return { alerts, paused };
   }
 
   /**
@@ -1449,7 +1595,7 @@ export class Broker {
     const chosen = choosePauseLevel(levels, { requested, policyDefault: this.policy.lifecycle.defaultPauseLevel });
     if (!chosen) {
       const offered = levels.map((level) => level.level).join(", ") || "none";
-      throw new HangarError("unsupported_field", requested ? `environment ${envId} cannot pause at level ${requested}; its levels: ${offered}` : `environment ${envId} has no pause level`, { path: "level" });
+      throw new HangarError("unsupported_field", requested ? `environment ${envId} cannot pause at level ${requested}; its levels: ${offered}` : `environment ${envId} has no pause level`);
     }
     await this.#pauseTo(row, chosen, step);
     const paused = (await this.store.getEnv(envId))!;
@@ -1482,7 +1628,7 @@ export class Broker {
         under = was;
       } else {
         const own = choosePauseLevel((await this.#pauseLevels(row)).filter((l) => l.level !== "archive"), { policyDefault: this.policy.lifecycle.defaultPauseLevel });
-        if (!own) throw new HangarError("unsupported_field", `environment ${row.envId} has no pause level to archive from`, { path: "level" });
+        if (!own) throw new HangarError("unsupported_field", `environment ${row.envId} has no pause level to archive from`);
         await this.store.setState(row.envId, (await provider.call("pause", { envId: row.envId, level: own.level })).state);
         const { default: ____, ...ran } = own;
         under = { ...ran, since };
@@ -3117,15 +3263,17 @@ export class Broker {
    * log keeps their history) and the audit table's entries older than they keep those; also ended sign-in
    * sessions and failure windows. Returns how many environments and audit entries went.
    */
-  async prune(): Promise<{ environments: number; audit: number }> {
+  async prune(): Promise<{ environments: number; audit: number; ledger: number }> {
     await this.accounts.cleanup().catch((error: unknown) => this.logger.warn("Forgetting ended sessions failed; the next retention pass tries again", { error }));
     const pruned = await this.retention.prune();
+    const ledger = await this.costs.prune(new Date(this.#now()).toISOString(), this.retention.rule("costLedgerDays"));
+    if (ledger) this.metrics.reaperActions.add(ledger, { action: "prune_cost_ledger" });
     if (pruned.environments) this.metrics.reaperActions.add(pruned.environments, { action: "prune_environment" });
     if (pruned.audit) this.metrics.reaperActions.add(pruned.audit, { action: "prune_audit" });
     if (pruned.environments || pruned.audit) {
       this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "retention.prune", envId: null, specHash: null, result: "ok", count: pruned.environments, auditCount: pruned.audit });
     }
-    return pruned;
+    return { ...pruned, ledger };
   }
 
   /**

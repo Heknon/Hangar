@@ -17,6 +17,7 @@ import { ProviderFormPage } from "./pages/ProviderForm.tsx";
 import { AccountPage } from "./pages/Account.tsx";
 import { ApprovalsPage } from "./pages/Approvals.tsx";
 import { OpenPage } from "./pages/Open.tsx";
+import { CostsPage } from "./pages/Costs.tsx";
 
 export function App() {
   return (
@@ -77,6 +78,7 @@ function Root() {
 
 const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: "/environments", label: "Environments", icon: "environments" },
+  { href: "/costs", label: "Costs", icon: "costs" },
   { href: "/templates", label: "Templates", icon: "templates" },
   { href: "/catalog", label: "Catalog", icon: "catalog" },
   { href: "/images", label: "Images", icon: "images" },
@@ -90,6 +92,7 @@ function routeFor(path: string, query: URLSearchParams = new URLSearchParams()):
   let m: Record<string, string> | undefined;
   if ((m = match("/open/:envId/:runtime", path))) return <OpenPage key={`${m.envId}/${m.runtime}`} envId={m.envId!} runtime={m.runtime!} path={query.get("path")} />;
   if ((m = match("/environments/:envId", path))) return <EnvironmentsPage envId={m.envId!} />;
+  if (path === "/costs") return <CostsPage />;
   if (path === "/templates") return <TemplatesPage />;
   if (path === "/templates/new") return <TemplateBuilder key="new" />;
   if ((m = match("/templates/:name", path))) return <TemplateBuilder key={m.name} name={m.name!} />;

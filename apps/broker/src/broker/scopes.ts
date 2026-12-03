@@ -83,6 +83,12 @@ const ROUTES: Record<string, TokenScope | "any"> = {
   "GET /v1/me/retention": "envs:read",
   "GET /v1/orgs/{id}/retention": "envs:read",
   "GET /v1/gateways": "envs:read",
+
+  // Cost: reading it is reading environments; setting a budget is not, so only a token that may do everything
+  // its user may (admin, by being absent here) sets or removes one.
+  "GET /v1/costs": "envs:read",
+  "GET /v1/budgets": "envs:read",
+  "GET /v1/environments/{id}/cost": "envs:read",
 };
 
 /** The scope `method` on `route` (a route template) needs; `any`: every authenticated caller. */

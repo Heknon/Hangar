@@ -406,6 +406,34 @@ export const BrokerConfig = z.strictObject({
       retentionSeconds: z.number().positive().default(600),
     })
     .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600 }),
+  /**
+   * Cost (next.md section 10). Pricing sources, rate cards and budgets' policy are in policy.yaml (`cost`); here
+   * is how often the broker checks budgets and prices environments again, and the billing sources it syncs
+   * what the clouds charged from (AWS Cost Explorer), each for one provider's environments, by their tags.
+   */
+  cost: z
+    .strictObject({
+      budgetSeconds: z.number().positive().default(300),
+      repriceSeconds: z.number().positive().default(3600),
+      syncSeconds: z.number().positive().default(86_400),
+      billed: z
+        .array(
+          z.strictObject({
+            /** The provider (broker.yaml's name) whose environments it bills. */
+            provider: z.string().min(1),
+            kind: z.literal("aws-cost-explorer"),
+            endpoint: z.url().default("https://ce.us-east-1.amazonaws.com"),
+            region: z.string().default("us-east-1"),
+            accessKeyIdEnv: z.string().default("AWS_ACCESS_KEY_ID"),
+            secretAccessKeyEnv: z.string().default("AWS_SECRET_ACCESS_KEY"),
+            sessionTokenEnv: z.string().default("AWS_SESSION_TOKEN"),
+            /** CIDRs allowed though not public (a fake endpoint in tests); the real endpoint is public. */
+            allowPrivate: z.array(z.string()).default([]),
+          }),
+        )
+        .default([]),
+    })
+    .default({ budgetSeconds: 300, repriceSeconds: 3600, syncSeconds: 86_400, billed: [] }),
   /** The runtimes environments may ask for. Default: `bundleManifest`'s when it is set, else DEFAULT_RUNTIMES. */
   runtimes: z.array(RuntimeInfo).optional(),
   /** The bundle's manifest.json (packages/bundle/dist/manifest.json once built): the runtimes it carries, with their sizes. */

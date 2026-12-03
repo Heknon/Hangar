@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { EnvRow } from "./store.ts";
-import { HangarError } from "@hangar/protocol";
+import { HangarError, type Environment } from "@hangar/protocol";
 import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, telemetryKey, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
@@ -144,7 +144,9 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover|fork|restore)|\/(events|snapshots|shares))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover|fork|restore)|\/(events|snapshots|shares|cost))?$/;
+/** A budget: `/v1/budgets/{user|org|template}/{subject}`. */
+const BUDGET_ROUTE = /^\/v1\/budgets\/([^/]+)\/([^/]+)$/;
 /** An org, its members, one member: `/v1/orgs/{slug}[/members[/{user}]]`. */
 /** A registered gateway: `/v1/gateways/{id}[:check]`. */
 const GATEWAY_ROUTE = /^\/v1\/gateways\/([^/:]+)(?::(check))?$/;
@@ -223,7 +225,7 @@ const STATIC_PATHS = new Set([
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
-  "/v1/orgs", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
+  "/v1/orgs", "/v1/gateways", "/v1/costs", "/v1/budgets", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
   BILLING_WEBHOOK_PATH, BILLING_PAY_PATH, BILLING_CONFLICTS_PATH,
 ]);
 /** Every route with variable parts, and its template. */
@@ -245,6 +247,7 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
   [TICK_ROUTE, () => "/internal/tick/{id}"],
   [GATEWAY_ROUTE, (m) => `/v1/gateways/{id}${m[2] ? ":check" : ""}`],
+  [BUDGET_ROUTE, () => "/v1/budgets/{id}/{id}"],
   [ORG_ROUTE, (m) => `/v1/orgs/{id}${m[2] ? `/${m[2]}` : ""}${m[3] ? "/{id}" : ""}`],
   [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
   [BILLING_ROUTE, (m) => `/v1/orgs/{id}/billing${m[2] ? `:${m[2]}` : m[3] ? `/invoices${m[4] ? "/{id}" : ""}` : ""}`],
@@ -341,6 +344,12 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /v1/orgs/{id}",
   "GET /v1/orgs/{id}/retention",
   "PUT /v1/orgs/{id}/retention",
+  // Cost (phase 7): an owner's month, budgets, and an environment's ledger.
+  "GET /v1/costs",
+  "GET /v1/budgets",
+  "PUT /v1/budgets/{id}/{id}",
+  "DELETE /v1/budgets/{id}/{id}",
+  "GET /v1/environments/{id}/cost",
   "POST /v1/orgs/{id}/members",
   "DELETE /v1/orgs/{id}/members/{id}",
   // Billing (cloud mode): the org's owners and admins.
@@ -431,7 +440,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
 ]);
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "billing", "invoices", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "subscriptions"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "cost", "costs", "budgets", "user", "org", "template", "check", "zones", "apps", "logs", "snapshots", "billing", "invoices", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "subscriptions"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
 const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
@@ -862,11 +871,23 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
 
       if (method === "GET" && path === "/v1/environments:resumable") return sendJson(res, 200, { items: await broker.resumable(user) });
       if (path === "/v1/environments") {
-        if (method === "POST") return sendJson(res, 202, await broker.create(user, await readJson(req)));
+        if (method === "POST") return sendJson(res, 202, (await broker.withCost([await broker.create(user, await readJson(req))]))[0]);
         if (method === "GET") {
           const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label") };
-          return sendJson(res, 200, await broker.list(user, query));
+          const page = await broker.list(user, query);
+          return sendJson(res, 200, { ...page, items: await broker.withCost(page.items) });
         }
+      }
+      if (method === "GET" && path === "/v1/costs") {
+        const q = (name: string) => url.searchParams.get(name) ?? undefined;
+        return sendJson(res, 200, await broker.costs.report(user, { owner: q("owner"), org: q("org"), month: q("month") }));
+      }
+      if (method === "GET" && path === "/v1/budgets") return sendJson(res, 200, { items: await broker.costs.list(user, user.admin ? new Map() : await broker.orgs.memberships(user.id)) });
+      const budget = BUDGET_ROUTE.exec(path);
+      if (budget) {
+        const [kind, subject] = [decodeSegment(budget[1]!), decodeSegment(budget[2]!)];
+        if (method === "PUT") return sendJson(res, 200, await broker.costs.put(user, kind, subject, await readJson(req)));
+        if (method === "DELETE") return (await broker.costs.remove(user, kind, subject), sendJson(res, 200, {}));
       }
       if (path === "/v1/me/overrides") {
         if (method === "GET") return sendJson(res, 200, await broker.getOverrides(user));
@@ -888,23 +909,25 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         const [, , action, sub] = env;
         const events = sub === "events" ? sub : undefined;
         if (method === "GET" && sub === "snapshots") return sendJson(res, 200, { items: await broker.listSnapshots(user, envId) });
+        if (method === "GET" && sub === "cost") return sendJson(res, 200, await broker.envCost(user, envId));
         if (method === "GET" && sub === "shares") return sendJson(res, 200, await broker.shares(user, envId));
         if (method === "POST" && sub === "shares") return sendJson(res, 200, await broker.share(user, envId, await readJson(req)));
         if (method === "POST" && sub === "snapshots") return sendJson(res, 201, await broker.saveSnapshot(user, envId, await readJson(req)));
         if (method === "POST" && action === "fork") {
           const body = await readJson(req);
           const dryRun = (body as { dryRun?: unknown } | undefined)?.dryRun === true;
-          return sendJson(res, dryRun ? 200 : 202, await broker.fork(user, envId, body));
+          const forked = await broker.fork(user, envId, body);
+          return sendJson(res, dryRun ? 200 : 202, forked.environment ? { ...forked, environment: (await broker.withCost([forked.environment]))[0] } : forked);
         }
         if (method === "POST" && action === "restore") return sendJson(res, 202, await broker.restoreSnapshot(user, envId, await readJson(req)));
-        if (method === "POST" && action === "resume") return sendJson(res, 202, await broker.resume(user, envId, await readJson(req)));
-        if (method === "POST" && action === "pause") return sendJson(res, 202, await broker.pause(user, envId, await readJson(req)));
+        if (method === "POST" && action === "resume") return sendJson(res, 202, (await broker.withCost([await broker.resume(user, envId, await readJson(req))]))[0]);
+        if (method === "POST" && action === "pause") return sendJson(res, 202, (await broker.withCost([await broker.pause(user, envId, await readJson(req))]))[0]);
         if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
         if (method === "POST" && action === "run") return streamRun(broker, user, envId, await readJson(req), req, res);
         if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
       if (method === "POST" && action === "takeover") return sendJson(res, 200, await broker.takeover(user, envId));
         if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
-        if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
+        if (method === "GET" && !action) return sendJson(res, 200, (await broker.withCost([await broker.get(user, envId)]))[0]);
         if (method === "PATCH" && !action && !sub) return sendJson(res, 200, await broker.rename(user, envId, await readJson(req)));
         if (method === "DELETE" && !action) {
           const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
@@ -1049,6 +1072,17 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
   };
 }
 
+/**
+ * Each environment a stream sends, with its cost so far, written in the order they came whatever each lookup
+ * takes; without its cost if the ledger cannot be read just then.
+ */
+function costed(broker: Broker, write: (environment: Environment) => void): (environment: Environment) => void {
+  let chain = Promise.resolve();
+  return (environment) => {
+    chain = chain.then(() => broker.withCost([environment]).then(([withCost]) => void write(withCost!), () => void write(environment)));
+  };
+}
+
 async function streamEvents(broker: Broker, user: Principal, ref: string, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
   // A name resolves once: the stream follows that environment through a rename.
   const { envId } = await broker.get(user, ref);
@@ -1060,7 +1094,7 @@ async function streamEvents(broker: Broker, user: Principal, ref: string, req: I
   await broker.watch(
     user,
     envId,
-    (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`),
+    costed(broker, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`)),
     abort.signal,
     pollMs,
     (zones) => res.write(`event: zones\ndata: ${JSON.stringify({ items: zones })}\n\n`),
@@ -1082,7 +1116,7 @@ async function streamAll(broker: Broker, user: Principal, req: IncomingMessage, 
   const abort = new AbortController();
   req.on("close", () => abort.abort());
   res.on("close", () => abort.abort());
-  await broker.watchAll(user, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`), abort.signal, pollMs);
+  await broker.watchAll(user, costed(broker, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`)), abort.signal, pollMs);
   res.end();
 }
 

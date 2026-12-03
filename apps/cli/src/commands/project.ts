@@ -8,6 +8,7 @@ import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
+import { money, SOURCE } from "./common.ts";
 
 /** This machine's user name: $USER or $LOGNAME, else the account's (Bun says `unknown` where it cannot tell). */
 export function localOwner(env: Record<string, string | undefined>): string {
@@ -127,15 +128,21 @@ async function specCommand(argv: string[], ctx: Ctx): Promise<number> {
   ctx.out("the spec resolves and policy allows it\n");
   for (const note of answer.notes) ctx.out(`${note.severity}: ${note.text}\n`);
   if (answer.providers.length) {
+    // What it would cost an hour on each, before anything is created (always an estimate).
+    // The column shows only where something prices environments.
+    const priced = answer.providers.some((p) => p.estimate);
+    const estimate = (p: (typeof answer.providers)[number]) => (p.estimate ? [`${money(p.estimate.costHourly, p.estimate.currency, 4)}/hr`] : priced ? [p.ok ? "not priced" : ""] : []);
     ctx.out(
       `\n${table(
-        ["provider", "runs it", "why not"],
+        ["provider", "runs it", ...(priced ? ["estimate"] : []), "why not"],
         answer.providers.flatMap((p) => {
           const reasons = p.error ? [p.error] : p.unsupported.map((u) => `${u.field}: ${u.reason}`);
-          return [[p.provider, p.ok ? "yes" : "no", reasons[0] ?? ""], ...reasons.slice(1).map((reason) => ["", "", reason])];
+          return [[p.provider, p.ok ? "yes" : "no", ...estimate(p), reasons[0] ?? ""], ...reasons.slice(1).map((reason) => ["", "", ...(priced ? [""] : []), reason])];
         }),
       )}`,
     );
+    const labels = [...new Set(answer.providers.flatMap((p) => (p.estimate ? [p.estimate.label ?? SOURCE[p.estimate.pricingSource]] : [])))];
+    if (labels.length) ctx.out(`estimates: ${labels.join("; ")}\n`);
   }
   const runs = answer.providers.find((p) => p.ok);
   ctx.out(next(runs ? `hangar new <name>${values.template ? ` --template ${values.template}` : ""}${repo ? ` --repo ${repo.url}` : ""}${values.provider ? ` --provider ${runs.provider}` : ""}` : undefined));

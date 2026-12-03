@@ -104,6 +104,8 @@ const ROUTES: Row[] = [
   { name: "follow events", route: "GET /v1/environments/{id}/events", action: "read", scope: "envs:read", via: "events", call: (ref) => ["GET", `/v1/environments/${ref}/events`] },
   { name: "list snapshots", route: "GET /v1/environments/{id}/snapshots", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/snapshots`] },
   { name: "list shares", route: "GET /v1/environments/{id}/shares", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/shares`] },
+  // Its cost is seen with it: status, logs and cost are a viewer's (next.md section 17).
+  { name: "read its cost", route: "GET /v1/environments/{id}/cost", action: "read", scope: "envs:read", call: (ref) => ["GET", `/v1/environments/${ref}/cost`] },
   { name: "connect", route: "POST /v1/environments/{id}:connect", action: "connect", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:connect`, {}] },
   { name: "run", route: "POST /v1/environments/{id}:run", action: "control", scope: "envs:run", call: (ref) => ["POST", `/v1/environments/${ref}:run`, { argv: ["true"] }] },
   { name: "run over a WebSocket", route: "GET /v1/environments/{id}:run", action: "control", scope: "envs:run", via: "upgrade", call: (ref) => ["GET", `/v1/environments/${ref}:run`] },
@@ -270,6 +272,11 @@ const ELSEWHERE: Record<string, Who> = {
   "DELETE /v1/orgs/{id}": "signed-in",
   "GET /v1/orgs/{id}/retention": "signed-in",
   "PUT /v1/orgs/{id}/retention": "signed-in",
+  // Cost: each decides by whose it is (one's own, an org's admins, operator admins), costs.test.ts and below.
+  "GET /v1/costs": "signed-in",
+  "GET /v1/budgets": "signed-in",
+  "PUT /v1/budgets/{id}/{id}": "signed-in",
+  "DELETE /v1/budgets/{id}/{id}": "signed-in",
   "POST /v1/orgs/{id}/members": "signed-in",
   "DELETE /v1/orgs/{id}/members/{id}": "signed-in",
   // Cloud mode only (not found here): the org's owners and admins, cells in billing.test.ts.
@@ -550,7 +557,7 @@ describe("the authorization matrix", () => {
           else expect([response.status, response.body.error?.message], cell).toEqual([403, expect.stringContaining(`do not include ${missing}`)]);
         }
       }
-      // A narrow token mints no tokens, and runs no orgs, gateways or retention.
+      // A narrow token mints no tokens, and runs no orgs, gateways, retention or budgets.
       if (scope !== "admin") {
         const narrow = api(broker.url, made.body.token);
         for (const [method, path, body] of [
@@ -559,6 +566,8 @@ describe("the authorization matrix", () => {
           ["POST", "/v1/orgs/acme/members", { user: "grace" }],
           ["POST", "/v1/gateways", { url: "https://gw.example.test" }],
           ["PUT", "/v1/me/retention", { deletedDays: 5 }],
+          ["PUT", "/v1/budgets/user/alice", { amount: 5 }],
+          ["DELETE", "/v1/budgets/user/alice", undefined],
           ["DELETE", "/v1/me/tokens/whatever", undefined],
         ] as const) {
           const response = await narrow(method, path, body);
@@ -568,7 +577,7 @@ describe("the authorization matrix", () => {
     }, 120_000);
   }
 
-  it("orgs, their retention and gateways: members read, admins run, outsiders learn nothing", async () => {
+  it("orgs, their retention, cost and budgets, and gateways: members read, admins run, outsiders learn nothing", async () => {
     const cases: [string, string, string, unknown, number][] = [
       ["bob", "GET", "/v1/orgs/acme", undefined, 404],
       ["erin", "GET", "/v1/orgs/acme", undefined, 200],
@@ -583,6 +592,18 @@ describe("the authorization matrix", () => {
       ["erin", "POST", "/v1/gateways", { url: "https://gw.example.test", org: "acme" }, 403],
       ["bob", "POST", "/v1/gateways", { url: "https://gw.example.test", org: "acme" }, 404],
       ["root", "GET", "/v1/orgs/acme", undefined, 200],
+      // An org's cost is its owners' and admins' (next.md section 17), not every member's.
+      ["frank", "GET", "/v1/costs?org=acme", undefined, 200],
+      ["erin", "GET", "/v1/costs?org=acme", undefined, 403],
+      ["bob", "GET", "/v1/costs?org=acme", undefined, 404],
+      ["root", "GET", "/v1/costs?org=acme", undefined, 200],
+      ["bob", "GET", "/v1/costs?owner=alice", undefined, 404],
+      ["erin", "PUT", "/v1/budgets/org/acme", { amount: 5 }, 403],
+      ["bob", "PUT", "/v1/budgets/org/acme", { amount: 5 }, 404],
+      ["erin", "PUT", "/v1/budgets/user/alice", { amount: 5 }, 403],
+      ["erin", "PUT", "/v1/budgets/template/default", { amount: 5 }, 403],
+      ["frank", "PUT", "/v1/budgets/org/acme", { amount: 5000 }, 200],
+      ["frank", "DELETE", "/v1/budgets/org/acme", undefined, 200],
     ];
     for (const [who, method, path, body, status] of cases) expect((await as(who)(method, path, body)).status, `${who} ${method} ${path}`).toBe(status);
     // A gateway is its owner's (or its org admins') to check and remove.
@@ -612,6 +633,9 @@ describe("the authorization matrix", () => {
       ["GET", "/v1/orgs/acme"],
       ["GET", "/v1/gateways"],
       ["GET", "/v1/me/retention"],
+      ["GET", "/v1/costs"],
+      ["GET", "/v1/budgets"],
+      ["GET", "/v1/environments/env-00000000/cost"],
       ["GET", "/v1/me/tokens"],
       ["POST", "/v1/auth/invites"],
       ["GET", "/v1/providers"],

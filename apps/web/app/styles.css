@@ -3541,3 +3541,76 @@ a.cell-main:hover {
 .billing-actions p.muted {
   margin: 0;
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* Costs */
+
+.cost-amount {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.cost-table td.num,
+.cost-table th.num,
+.ledger-table td.num,
+.ledger-table th.num {
+  text-align: right;
+}
+.section-head .segmented {
+  flex: none;
+}
+.budget {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 560px;
+}
+.budget-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.meter {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+.meter > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--ok);
+}
+.meter-warn > span {
+  background: var(--warn);
+}
+.meter-bad > span {
+  background: var(--bad);
+}
+.meter > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--muted);
+}
+.budget-none {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 68ch;
+}
+.budget-form {
+  max-width: 560px;
+}
+@media (max-width: 640px) {
+  .cell-sub .show-sm {
+    display: inline;
+  }
+}
