@@ -707,6 +707,11 @@ export class Store {
     await this.db.query("update environments set cost = null, unpriced = $2::jsonb where env_id = $1", [envId, jsonb(unpriced)]);
   }
 
+  /** A provider's config changed: what nothing priced on it is asked again (the cost-refresh job), its reason kept until then. */
+  async forgetUnpriced(scope: ProviderScope, owner: string, provider: string): Promise<void> {
+    await this.db.query("update environments set unpriced = unpriced - 'key' where provider_scope = $1 and provider_owner = $2 and provider = $3 and unpriced is not null", [scope, owner, provider]);
+  }
+
   /** The owner's environment with this name that is not deleted. */
   async liveEnvByName(owner: string, name: string): Promise<EnvRow | undefined> {
     const raw = await this.#one("select * from environments where owner = $1 and name = $2 and state <> 'deleted'", [owner, name]);

@@ -91,7 +91,7 @@ import {
 import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
 import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
 import { WebSocket as WsWebSocket } from "ws";
-import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
+import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, HANGAR_VERSION, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
 import { DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -512,6 +512,7 @@ export class Broker {
       onAlert: (kind, level) => this.metrics.budgetAlerts.add(1, { kind, level }),
       onEstimate: (source) => this.metrics.estimates.add(1, { source }),
       onSync: (kind, result) => this.metrics.costSyncs.add(1, { kind, result }),
+      pricingSettings: sha256(JSON.stringify({ version: HANGAR_VERSION, providers: config.providers })),
     });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });

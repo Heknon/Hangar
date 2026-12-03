@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type ApiToken, type BudgetStatus, type CostReport, type Environment, type EnvironmentCostDetail, type SpecCheckResponse } from "@hangar/protocol";
+import { Policy, type ApiToken, type BudgetStatus, type CostReport, type Environment, type EnvironmentCostDetail, type ResolvedSpec, type SpecCheckResponse } from "@hangar/protocol";
 import { accrued, BUNDLED_LABEL, bundledSheet, httpLivePricing } from "@hangar/pricing";
 import { startPriceServer } from "@hangar/pricing/testing";
 import { inProcessClient } from "@hangar/provider-kit";
@@ -11,6 +11,7 @@ import { capturingLogger } from "@hangar/telemetry/testing";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, shareEnv, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import type { BudgetAlert } from "./costs.ts";
+import type { Db } from "./db.ts";
 
 const TOKEN = { ...TOKENS, frank: "frank-token-0123456789a", erin: "erin-token-0123456789ab" };
 /** us-east-1's bundled sample prices for what the default template asks for: 2 CPUs, 4 GB, 10 GB (t3.medium). */
@@ -35,13 +36,16 @@ async function setup(
     providers?: Record<string, ReturnType<typeof inProcessClient>>;
     logger?: ReturnType<typeof capturingLogger>;
     memory?: Parameters<typeof memoryProvider>[0];
+    /** Another broker's database and data directory (its keys), as several brokers share them. */
+    database?: Db;
+    dataDir?: string;
   } = {},
 ) {
-  const dataDir = tempDir();
+  const dataDir = options.dataDir ?? tempDir();
   const memory = memoryProvider({ readyAfterMs: 0, ...options.memory, ...(options.pricing === false ? {} : { pricing: { cloud: "aws", region: "us-east-1", ...(options.live ? { live: options.live } : {}) } }) });
   const tokens = Object.fromEntries(Object.entries(TOKEN).map(([user, token]) => [token, { user, ...(user === "root" ? { admin: true } : {}) }]));
   const broker = await startBroker(testConfig(dataDir, { auth: { tokens }, ...options.config }), {
-    db: testDb(),
+    db: options.database ?? testDb(),
     providers: { local: inProcessClient(memory), ...options.providers },
     policy: Policy.parse({ ...testPolicy({ running: 10, total: 20 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" }, ...options.policy }),
     templates: testTemplates(),
@@ -775,5 +779,45 @@ describe("review round 2", () => {
     const refused = await t.as("alice")("POST", `/v1/environments/${env.envId}:pause`, { level: "park" });
     expect(refused.status).toBe(400);
     expect(refused.body.error!.path).toBeUndefined();
+  });
+});
+
+/** A provider pricing like `local`, counting what it is asked to estimate. */
+function countingProvider(counter: { calls: number }) {
+  const inner = inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } }));
+  return { description: inner.description, call: ((verb: string, request: unknown) => (verb === "estimate" && counter.calls++, (inner.call as (v: string, r: unknown) => Promise<unknown>)(verb, request))) as typeof inner.call };
+}
+
+/** Hours from now to the first of next month (UTC). */
+const hoursLeft = () => {
+  const now = new Date();
+  return (Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - Date.now()) / 3_600_000;
+};
+/** `offset` days from today, never before this month began. */
+const dayInMonth = (offset: number) => {
+  const day = new Date(Date.now() + offset * DAY).toISOString().slice(0, 10);
+  return day.startsWith(thisMonth()) ? day : `${thisMonth()}-01`;
+};
+const EURO_POLICY = () => Policy.parse({ ...testPolicy({ running: 10, total: 20 }), cost: { currency: "EUR", ratecards: [{ providers: ["local"], name: "eur", cpuHourly: 0.01 }] } });
+
+describe("follow-up", () => {
+  it("asks no broker again about an environment nothing priced, however many brokers share the database (1)", async () => {
+    const counter = { calls: 0 };
+    const [database, dataDir] = [testDb(), tempDir()];
+    const a = await setup({ database, dataDir, policy: { cost: { currency: "EUR" } }, providers: { euro: countingProvider(counter) } });
+    for (let i = 0; i < 3; i++) expect((await a.create("alice", { provider: "euro", name: `e${i}` })).unpriced).toBe("priced in USD; policy is EUR");
+    // Another broker on the same database (another process): the same policy and providers' config.
+    const b = await setup({ database: { ...database, close: async () => undefined }, dataDir, policy: { cost: { currency: "EUR" } }, providers: { euro: countingProvider(counter) } });
+    counter.calls = 0;
+    for (let round = 0; round < 3; round++) {
+      for (const t of [b, a]) expect(await reprice(t)).toMatchObject({ ran: true });
+    }
+    expect(counter.calls).toBe(0);
+    // Its provider's config changed (a user's provider, updated): asked once again, then not.
+    await a.broker.broker.store.forgetUnpriced("shared", "", "euro");
+    expect(await reprice(b)).toMatchObject({ ran: true });
+    expect(counter.calls).toBe(3);
+    expect(await reprice(a)).toMatchObject({ ran: true });
+    expect(counter.calls).toBe(3);
   });
 });

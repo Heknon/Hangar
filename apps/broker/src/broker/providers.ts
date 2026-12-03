@@ -364,8 +364,9 @@ export class Providers {
       if (input.gateway && input.gateway !== current.settings.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.updateProvider({ owner: user.id, name, description: input.description, ...definition });
       if (!row) throw new HangarError("not_found", `provider ${name} not found`);
-      // Its config or credentials changed: what was found before no longer holds.
+      // Its config or credentials changed: what was found before no longer holds, nor what it could not price.
       await this.#probes?.forget(userKey(row));
+      await this.#store.forgetUnpriced("user", user.id, name);
       this.#probeSoon(userKey(row), this.#instance(row));
       return this.#view(row, await this.#store.liveEnvsOnUserProvider(user.id, name));
     });

@@ -20,7 +20,7 @@ import {
   type PricingSource,
   type ResolvedSpec,
 } from "@hangar/protocol";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { globAny, parseOrThrow, specHash } from "@hangar/core";
 import { HOURS_PER_MONTH, rateCardEstimate } from "@hangar/pricing";
 import type { ProviderClient } from "@hangar/provider-kit";
@@ -56,6 +56,11 @@ export interface CostsOptions {
   onAlert?: (kind: string, level: "warning" | "exceeded") => void;
   onEstimate?: (source: PricingSource | "none") => void;
   onSync?: (kind: string, result: string) => void;
+  /**
+   * What else decides what providers price, the same for every broker of a deployment: a digest of the
+   * providers' config and Hangar's version (a provider's own prices change only with them).
+   */
+  pricingSettings?: string;
 }
 
 /** The rate of an interval, per hour: compute, plus storage per GB-hour times the GB it kept. */
@@ -151,8 +156,6 @@ export class Costs {
   readonly #logger: Logger;
   readonly #audited: Audited;
   readonly #options: CostsOptions;
-  /** This process: providers' own prices can change only with a restart (their config), so an environment nothing priced is asked again after one. */
-  readonly #boot = randomUUID();
   /** What was warned about under the policy in force: each source in another currency once, not per environment. */
   #warned: { policy?: Policy; keys: Set<string> } = { keys: new Set() };
 
@@ -179,12 +182,13 @@ export class Costs {
   }
 
   /**
-   * The pricing settings an environment's "not priced" was decided under: policy's cost section, and this
-   * process (a provider's own prices change only with its config, so with a restart). Not asked again until
-   * they change.
+   * The pricing settings an environment's "not priced" was decided under: policy's cost section, the
+   * providers' config and Hangar's version. Every broker of a deployment has the same, so none asks again
+   * what another decided; an environment is asked again once they change (or its own provider's config does,
+   * a user's provider: `Store.forgetUnpriced`).
    */
   get pricingKey(): string {
-    return createHash("sha256").update(`${JSON.stringify(this.#policy().cost)}\0${this.#boot}`).digest("hex").slice(0, 24);
+    return createHash("sha256").update(`${JSON.stringify(this.#policy().cost)}\0${this.#options.pricingSettings ?? ""}`).digest("hex").slice(0, 24);
   }
 
   /** As `estimate`, with why there is none: a source in another currency (`priced in USD; policy is EUR`), or none at all. */
@@ -713,7 +717,7 @@ export class Costs {
   async toReprice(limit: number, after: string | undefined): Promise<string[]> {
     const { rows } = await this.#db.query<{ env_id: string }>(
       `select env_id from environments where state <> 'deleted'
-         and ((cost is null and (unpriced is null or unpriced->>'key' <> $3)) or cost->>'source' = 'live' or cost->>'currency' <> $4)
+         and ((cost is null and (unpriced->>'key') is distinct from $3) or cost->>'source' = 'live' or cost->>'currency' <> $4)
          and env_id > $1 order by env_id limit $2`,
       [after ?? "", limit, this.pricingKey, this.#policy().cost.currency],
     );
