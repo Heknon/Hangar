@@ -1,6 +1,6 @@
 import { X509Certificate } from "node:crypto";
 import { parse as parseYaml } from "yaml";
-import { ClusterAuth, HangarError, KubernetesProviderSettings, type ProviderKindView, type ProviderTestResult } from "@hangar/protocol";
+import { ClusterAuth, fieldShown, HangarError, KubernetesProviderSettings, type ProviderFormField, type ProviderKindView, type ProviderTestResult } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import type { Provider } from "@hangar/provider-kit";
 import { clusterRoleYaml, kubeAuthFromValues, kubernetesProvider, OPENSHIFT_DEFAULTS, permissionViews, roleYaml, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
@@ -46,20 +46,82 @@ export interface ProviderKindDefinition {
   snapshotBucket?(row: KindDefinition): Omit<S3StoreOptions, "fetch" | "now"> | undefined;
 }
 
+/** Every string in a value, however deep: a list's items, an object's values. */
+const leaves = (value: unknown): string[] =>
+  typeof value === "string" ? (value ? [value] : []) : Array.isArray(value) ? value.flatMap(leaves) : value && typeof value === "object" ? Object.values(value).flatMap(leaves) : [];
+
 /**
- * Names and secrets in a definition, from its kind's form: every credential value is a secret, and every other
- * value a person typed (a namespace, a URL, a project) is personal. Choices and switches are the form's own words.
+ * Names and secrets in a definition, from its kind's form: every credential value is a secret (lists and nested
+ * values too, and credentials no field names), and every other value a person typed (a namespace, a URL, a
+ * project) is personal, however deep. Choices and switches are the form's own words.
  */
 export function formValues(kind: ProviderKindDefinition | undefined, row: Pick<ProviderRow, "settings" | "auth">): { personal: string[]; secrets: string[] } {
-  const personal: string[] = [];
-  const secrets: string[] = [];
-  for (const field of kind?.view.fields ?? []) {
-    if (field.type === "choice" || field.type === "boolean") continue;
-    const credential = field.key.startsWith("auth.");
-    const value = credential ? row.auth[field.key.slice(5)] : row.settings[field.key];
-    for (const each of Array.isArray(value) ? value : [value]) if (typeof each === "string" && each) (credential ? secrets : personal).push(each);
-  }
+  const fields = kind?.view.fields ?? [];
+  const own = (field: ProviderFormField) => field.type === "choice" || field.type === "boolean";
+  const personal = fields.filter((field) => !own(field) && !field.key.startsWith("auth.")).flatMap((field) => leaves(row.settings[field.key]));
+  const words = new Set(fields.filter((field) => own(field) && field.key.startsWith("auth.")).map((field) => field.key.slice(5)));
+  const secrets = Object.entries(row.auth ?? {}).flatMap(([key, value]) => (words.has(key) ? [] : leaves(value)));
   return { personal, secrets };
+}
+
+/** The most a field's value may hold, by type: a kubeconfig or a certificate chain, a token, a line, a list's item. */
+const FIELD_MAX: Record<ProviderFormField["type"], number> = { multiline: 64 * 1024, secret: 16 * 1024, url: 2048, text: 1024, list: 1024, choice: 256, boolean: 0 };
+/** The most items a list field may hold. */
+const LIST_MAX = 64;
+
+/**
+ * Checks a kind's own input (its settings, and its credentials under `auth`) against the fields its form declares,
+ * before its `define` sees it: each value's type, the required ones that apply (`when`), patterns, choices, list
+ * items, and a size per field; a setting no field declares is refused, as is a credential typed (`typed`, the
+ * input's own `auth`) that no field declares. `auth` is what will be stored: on an edit, the stored credentials
+ * with the typed ones over them. Its messages name the field, never its value.
+ */
+export function checkInput(view: ProviderKindView, input: Record<string, unknown>, auth: Record<string, unknown> | undefined, typed: Record<string, unknown> | undefined): void {
+  const invalid = (path: string, message: string) => new HangarError("invalid_spec", message, { path });
+  const value = (key: string) => (key.startsWith("auth.") ? auth?.[key.slice(5)] : input[key]);
+  const values: Record<string, unknown> = {};
+  for (const field of view.fields) values[field.key] = value(field.key) ?? field.default;
+  const settings = new Set(view.fields.filter((f) => !f.key.startsWith("auth.")).map((f) => f.key));
+  const credentials = new Set(view.fields.filter((f) => f.key.startsWith("auth.")).map((f) => f.key.slice(5)));
+  for (const key of Object.keys(input)) if (!settings.has(key)) throw invalid(key, `${key} is not a setting of ${view.label} providers`);
+  for (const key of Object.keys(typed ?? {})) if (!credentials.has(key)) throw invalid(`auth.${key}`, `${key} is not a credential of ${view.label} providers`);
+  for (const field of view.fields) {
+    const given = value(field.key);
+    if (!fieldShown(field, values)) continue;
+    const empty = given === undefined || given === null || given === "" || (Array.isArray(given) && given.length === 0);
+    if (empty) {
+      if (field.required) throw invalid(field.key, `${field.label} is needed`);
+      continue;
+    }
+    const max = FIELD_MAX[field.type];
+    const matches = (text: string) => !field.pattern || new RegExp(field.pattern.regex).test(text);
+    if (field.type === "boolean") {
+      if (typeof given !== "boolean") throw invalid(field.key, `${field.label} must be true or false`);
+    } else if (field.type === "list") {
+      if (!Array.isArray(given) || !given.every((item) => typeof item === "string")) throw invalid(field.key, `${field.label} must be a list of text`);
+      if (given.length > LIST_MAX) throw invalid(field.key, `${field.label} can hold at most ${LIST_MAX} items`);
+      for (const item of given as string[]) {
+        if (item.length > max) throw invalid(field.key, `each of ${field.label} can be at most ${max} characters`);
+        if (!matches(item)) throw invalid(field.key, field.pattern!.message);
+      }
+    } else {
+      if (typeof given !== "string") throw invalid(field.key, `${field.label} must be text`);
+      if (given.length > max) throw invalid(field.key, `${field.label} can be at most ${max} characters`);
+      if (field.type === "choice" && !field.options?.some((option) => option.value === given)) throw invalid(field.key, `${field.label} must be one of ${(field.options ?? []).map((o) => o.value).join(", ")}`);
+      if (!matches(given)) throw invalid(field.key, field.pattern!.message);
+    }
+  }
+}
+
+/**
+ * The credentials an edit stores: the ones typed over the stored ones while the method is the same (a rotated
+ * token, a new kubeconfig keeps its chosen context), or only the typed ones for another method; the stored ones
+ * when none were typed.
+ */
+export function mergedAuth(typed: Record<string, unknown> | undefined, stored: ProviderAuthRow): ProviderAuthRow {
+  if (!typed) return stored;
+  const method = (auth: Record<string, unknown>) => auth.method;
+  return method(typed) === undefined || method(typed) === method(stored) ? ({ ...stored, ...typed } as ProviderAuthRow) : (typed as ProviderAuthRow);
 }
 
 // ---- Kubernetes and OpenShift ----
@@ -154,7 +216,8 @@ function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
       required: true,
       code: true,
       when: { key: "auth.method", in: ["token", "clientCertificate"] },
-      pattern: { regex: "^https://.+", message: "An https:// URL, e.g. https://api.cluster.example:6443" },
+      // http:// only where broker.yaml allows insecure TLS: define says so; the form asks for https.
+      pattern: { regex: "^https?://.+", message: "An https:// URL, e.g. https://api.cluster.example:6443" },
       hint: `${cli} cluster-info shows it`,
       placeholder: "https://api.cluster.example:6443",
     },

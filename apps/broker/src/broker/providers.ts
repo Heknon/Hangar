@@ -7,7 +7,7 @@ import { kubeClient, type KubeAuth, type KubeClient } from "@hangar/provider-kub
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
-import { BUILT_IN_KINDS, formValues, type KindContext, type KindDefinition, type ProviderKindDefinition } from "./provider-kinds.ts";
+import { BUILT_IN_KINDS, checkInput, formValues, mergedAuth, type KindContext, type KindDefinition, type ProviderKindDefinition } from "./provider-kinds.ts";
 import type { EnvRow, ProviderAuthRow, ProviderRow, ProviderScope, ProviderSettingsRow, Store } from "./store.ts";
 import { assertLeaseHeld } from "./lease.ts";
 import type { ProbeKey } from "./probes.ts";
@@ -348,7 +348,7 @@ export class Providers {
       this.#requireEnabled();
       const input = parseOrThrow(ProviderUpdate, body, "provider");
       const current = await this.#own(user, name);
-      const definition = this.#definition(input, (input.auth as ProviderAuthRow | undefined) ?? current.auth);
+      const definition = this.#definition(input, mergedAuth(input.auth, current.auth));
       if (input.gateway && input.gateway !== current.settings.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.updateProvider({ owner: user.id, name, description: input.description, ...definition });
       if (!row) throw new HangarError("not_found", `provider ${name} not found`);
@@ -382,7 +382,7 @@ export class Providers {
       const edits = body !== null && typeof body === "object" && Object.keys(body).length > 0;
       if (edits) {
         const input = parseOrThrow(ProviderUpdate, body, "provider");
-        const definition = this.#definition(input, (input.auth as ProviderAuthRow | undefined) ?? row.auth);
+        const definition = this.#definition(input, mergedAuth(input.auth, row.auth));
         const unsaved = { ...row, ...definition, updatedAt: `unsaved:${Date.now()}` };
         return this.#withProbe(await this.#test(unsaved), undefined, () => this.#instance(unsaved, { cache: false }));
       }
@@ -448,12 +448,19 @@ export class Providers {
     return this.#kind(row.kind).test(row, this.#context);
   }
 
-  /** Validates input against its kind and what this broker allows, and returns what is stored. */
+  /**
+   * Validates input against its kind's fields (checkInput), then its kind and what this broker allows, and returns
+   * what is stored. `auth` is what will be stored: the input's, or on an edit, the stored ones under it (mergedAuth).
+   */
   #definition(input: Record<string, unknown>, auth: ProviderAuthRow | undefined): KindDefinition {
-    const { name: _name, kind: kindName, description: _description, gateway, auth: _auth, ...rest } = input as Record<string, unknown> & { kind: string; gateway?: string };
+    const { name: _name, kind: kindName, description: _description, gateway, auth: typed, ...rest } = input as Record<string, unknown> & { kind: string; gateway?: string };
     const kind = this.#kind(kindName);
-    // What the user typed is kept out of telemetry before anything (a refusal's log) can name it.
-    if (auth) addSecrets(Object.values(auth).filter((v): v is string => typeof v === "string" && v !== auth.method));
+    // What the user typed is kept out of telemetry before anything (a refusal's log, a define that throws) can name
+    // it: every credential, however nested, as a secret; every other value they typed as personal.
+    const values = formValues(kind, { settings: rest, auth: { ...(auth ?? {}), ...((typed as ProviderAuthRow | undefined) ?? {}) } });
+    addSecrets(values.secrets);
+    addPersonal(values.personal);
+    checkInput(kind.view, rest, auth, typed as Record<string, unknown> | undefined);
     const { settings, auth: stored } = kind.define(rest, auth, this.#context);
     return { kind: kindName, settings: { ...(gateway ? { gateway } : {}), ...settings }, auth: stored };
   }

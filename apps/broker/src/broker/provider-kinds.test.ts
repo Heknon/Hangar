@@ -4,6 +4,7 @@ import { PERMISSIONS } from "@hangar/provider-kubernetes";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { sandboxKind, testBroker, TOKENS } from "../testkit.ts";
+import type { ProviderKindDefinition } from "./provider-kinds.ts";
 
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -94,5 +95,118 @@ describe("provider kinds as data", () => {
 
     expect((await t.alice<Environment>("DELETE", `/v1/environments/${env.body.envId}`)).body.state).toBe("deleted");
     expect((await t.alice("DELETE", "/v1/providers/lab")).status).toBe(200);
+  });
+});
+
+/** A kind whose define trusts its input (review 6a S7): the broker checks what its fields declare first. */
+function laxKind(seen: unknown[]): ProviderKindDefinition {
+  return {
+    ...sandboxKind(),
+    view: {
+      kind: "lax",
+      label: "Lax",
+      description: "A kind whose define trusts the form.",
+      fields: [
+        { key: "auth.keys", label: "Keys", type: "list", required: true },
+        { key: "auth.pin", label: "PIN", type: "secret" },
+        { key: "region", label: "Region", type: "text", required: true, pattern: { regex: "^[a-z]+-[0-9]$", message: "like lab-1" } },
+        { key: "mode", label: "Mode", type: "choice", options: [{ value: "a", label: "A" }, { value: "b", label: "B" }] },
+        { key: "tags", label: "Tags", type: "list" },
+        { key: "verify", label: "Verify", type: "boolean" },
+        { key: "zone", label: "Zone", type: "text", required: true, when: { key: "mode", in: ["b"] } },
+      ],
+      permissions: [],
+    },
+    define(input, auth) {
+      seen.push({ input, auth });
+      return { settings: input, auth: auth ?? {} };
+    },
+    async test() {
+      return { ok: true, testedAt: new Date().toISOString(), checks: [] };
+    },
+  };
+}
+
+describe("input checked against the kind's fields (review 6a S7, S11)", () => {
+  it("refuses wrong types, missing required fields, bad patterns and choices, oversized values and unknown keys before define", async () => {
+    const seen: unknown[] = [];
+    const t = await testBroker({ config: { userProviders: { enabled: true } }, providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, providerKinds: [laxKind(seen)] });
+    closers.push(t.close);
+    const alice = t.as(TOKENS.alice);
+    const good = { name: "lax1", kind: "lax", region: "lab-1", auth: { keys: ["k1"] } };
+    const refused = async (body: Record<string, unknown>) => {
+      const r = await alice("POST", "/v1/providers", body);
+      return [r.status, r.body.error?.path, r.body.error?.message];
+    };
+    expect(await refused({ name: "lax1", kind: "lax", auth: { keys: ["k1"] } })).toEqual([400, "region", "Region is needed"]);
+    expect(await refused({ ...good, auth: {} })).toEqual([400, "auth.keys", "Keys is needed"]);
+    expect(await refused({ ...good, region: "Lab 1" })).toEqual([400, "region", "like lab-1"]);
+    expect(await refused({ ...good, mode: "zzz" })).toEqual([400, "mode", "Mode must be one of a, b"]);
+    expect(await refused({ ...good, tags: 42 })).toEqual([400, "tags", "Tags must be a list of text"]);
+    expect(await refused({ ...good, tags: ["ok", 7] })).toEqual([400, "tags", "Tags must be a list of text"]);
+    expect(await refused({ ...good, verify: "yes" })).toEqual([400, "verify", "Verify must be true or false"]);
+    expect(await refused({ ...good, auth: { keys: ["k1"], pin: 7 } })).toEqual([400, "auth.pin", "PIN must be text"]);
+    expect(await refused({ ...good, colour: "x".repeat(100_000) })).toEqual([400, "colour", "colour is not a setting of Lax providers"]);
+    expect(await refused({ ...good, auth: { keys: ["k1"], extra: "x" } })).toEqual([400, "auth.extra", "extra is not a credential of Lax providers"]);
+    expect(await refused({ ...good, auth: { keys: ["k1"], pin: "p".repeat(20_000) } })).toEqual([400, "auth.pin", "PIN can be at most 16384 characters"]);
+    expect(await refused({ ...good, tags: Array.from({ length: 65 }, (_, i) => `t${i}`) })).toEqual([400, "tags", "Tags can hold at most 64 items"]);
+    // Required only while it applies (`when`).
+    expect(await refused({ ...good, mode: "b" })).toEqual([400, "zone", "Zone is needed"]);
+    expect(seen).toEqual([]);
+    expect((await alice("POST", "/v1/providers", { ...good, mode: "a", tags: ["x"], verify: true })).status).toBe(201);
+    expect(seen).toHaveLength(1);
+
+    // The Kubernetes kinds too: an unknown setting, and values far larger than any real one.
+    const kube = { name: "k1", kind: "kubernetes", apiServer: "https://127.0.0.1:1", namespace: "ns-a", auth: { method: "token", token: "tok-0123456789abcdef" } };
+    expect(await refused({ ...kube, colour: "red" })).toEqual([400, "colour", "colour is not a setting of Kubernetes providers"]);
+    expect((await refused({ ...kube, caCertificate: "y".repeat(900_000) })).slice(0, 2)).toEqual([400, "caCertificate"]);
+    expect((await refused({ ...kube, bundleImage: "b".repeat(50_000) })).slice(0, 2)).toEqual([400, "bundleImage"]);
+    expect((await refused({ ...kube, auth: { method: "token", token: "t".repeat(900_000) } })).slice(0, 2)).toEqual([400, "auth.token"]);
+    expect((await refused({ ...kube, auth: { method: "ssh", token: "t" } })).slice(0, 2)).toEqual([400, "auth.method"]);
+  });
+
+  it("merges an edit's credentials with the stored ones while the method is the same", async () => {
+    const seen: unknown[] = [];
+    const t = await testBroker({ config: { userProviders: { enabled: true } }, providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, providerKinds: [laxKind(seen)] });
+    closers.push(t.close);
+    const alice = t.as(TOKENS.alice);
+    expect((await alice("POST", "/v1/providers", { name: "lax2", kind: "lax", region: "lab-1", auth: { keys: ["key-a"], pin: "pin-one" } })).status).toBe(201);
+    // The console sends only the credential typed (the PIN): the keys stay.
+    expect((await alice("PUT", "/v1/providers/lax2", { kind: "lax", region: "lab-1", auth: { pin: "pin-two" } })).status).toBe(200);
+    expect((await t.broker.store.getProvider("alice", "lax2"))!.auth).toEqual({ keys: ["key-a"], pin: "pin-two" });
+  });
+
+  it("keeps a kubeconfig's chosen context when a rotated kubeconfig is pasted", async () => {
+    const t = await setup({ enabled: true, allowInsecureTls: true });
+    const kubeconfig = (token: string) => `apiVersion: v1
+kind: Config
+current-context: a
+clusters:
+  - name: ca
+    cluster: { server: "https://a.example:6443" }
+  - name: cb
+    cluster: { server: "https://b.example:6443" }
+users:
+  - name: u
+    user: { token: "${token}" }
+contexts:
+  - name: a
+    context: { cluster: ca, user: u }
+  - name: b
+    context: { cluster: cb, user: u }
+`;
+    const made = await t.alice<ProviderView>("POST", "/v1/providers", { name: "kc", kind: "kubernetes", namespace: "ns-a", auth: { method: "kubeconfig", kubeconfig: kubeconfig("tok-0123456789abcdef"), context: "b" } });
+    expect([made.status, made.body.apiServer]).toEqual([201, "https://b.example:6443"]);
+    // The edit form leaves the context empty (credentials are write-only): what it sends is the new kubeconfig alone.
+    const kinds = (await t.alice<{ items: ProviderKindView[] }>("GET", "/v1/provider-kinds")).body.items;
+    const fields = kinds.find((k) => k.kind === "kubernetes")!.fields;
+    const sent = providerInputFrom(fields, { "auth.method": "kubeconfig", "auth.kubeconfig": kubeconfig("tok-rotated-0123456789"), "auth.context": "", namespace: "ns-a", insecureSkipTlsVerify: false, apiServer: "https://b.example:6443", caCertificate: "", imagePullSecrets: "" });
+    const put = await t.alice<ProviderView>("PUT", "/v1/providers/kc", { kind: "kubernetes", ...sent });
+    expect([put.status, put.body.apiServer]).toEqual([200, "https://b.example:6443"]);
+    expect((await t.broker.store.getProvider("alice", "kc"))!.auth).toMatchObject({ method: "kubeconfig", context: "b" });
+    // Another method replaces them all.
+    const token = await t.alice<ProviderView>("PUT", "/v1/providers/kc", { kind: "kubernetes", namespace: "ns-a", apiServer: "https://c.example:6443", auth: { method: "token", token: "tok-new-0123456789" } });
+    expect(token.status).toBe(200);
+    expect((await t.broker.store.getProvider("alice", "kc"))!.auth).toEqual({ method: "token", token: "tok-new-0123456789" });
   });
 });

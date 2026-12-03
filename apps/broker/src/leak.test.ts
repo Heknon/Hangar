@@ -149,6 +149,9 @@ const NAMES = {
   kindProvider: "sedge-own-sandbox",
   kindRegion: "tamarindgrove-7",
   kindZone: "quillwort-zone-a",
+  // Credentials in a list, with no shape a scrubber knows: only registering them stops them.
+  kindListKeyA: "lichenmoor-listed-key-4471",
+  kindListKeyB: "sorrelbank-listed-key-9902",
   kindEnv: "wren-kind-env",
 } as const;
 const generated: Record<string, string> = {};
@@ -324,6 +327,8 @@ const FAIL_REGION = "eu-leak-fail-9";
 let failBucketRow = false;
 /** Phase 6a: the given kind's provider fails every create, repeating its settings and key, while set. */
 let failKindCreate = false;
+/** Phase 6a: the given kind's define throws a plain error repeating its input and its credentials, while set. */
+let throwKindDefine = false;
 /** Phase 6a: each environment's credential, from the given kind's create. */
 const kindTokens = new Map<string, string>();
 /**
@@ -334,6 +339,12 @@ function leakKind(): ProviderKindDefinition {
   const base = sandboxKind({ key: LEAK_SECRETS.secretValue, onCreate: (envId, token) => void (token && kindTokens.set(envId, token)) });
   return {
     ...base,
+    // Credentials in a list too.
+    view: { ...base.view, fields: [...base.view.fields, { key: "auth.keys", label: "Keys", type: "list" }] },
+    define(input, auth, ctx) {
+      if (throwKindDefine) throw new Error(`cannot use keys ${JSON.stringify(auth)} in ${String(input.region)} ${JSON.stringify(input.zones)}`);
+      return base.define(input, auth, ctx);
+    },
     provider(row, ctx) {
       const inner = base.provider(row, ctx);
       return {
@@ -389,6 +400,10 @@ async function phaseStorage(): Promise<void> {
   // A provider of the given kind: a test with the wrong key (its answer names the region), then one that works.
   const kind = { name: NAMES.kindProvider, kind: "sandbox", region: NAMES.kindRegion, zones: [NAMES.kindZone] };
   await call("kind-provider-test-refused", "POST", "/v1/providers:test", { ...kind, auth: { accessKey: LEAK_SECRETS.googleOauth } });
+  // A define that throws a plain error naming list credentials and a value nested in a list: each was registered first.
+  throwKindDefine = true;
+  await call("kind-define-throws", "POST", "/v1/providers:test", { ...kind, auth: { accessKey: LEAK_SECRETS.secretValue, keys: [NAMES.kindListKeyA, NAMES.kindListKeyB] } });
+  throwKindDefine = false;
   await call("kind-provider", "POST", "/v1/providers", { ...kind, auth: { accessKey: LEAK_SECRETS.secretValue } });
   await call("kind-providers", "GET", "/v1/providers");
   const envId = String((await call("kind-env", "POST", "/v1/environments", { template: "default", provider: NAMES.kindProvider, name: NAMES.kindEnv })).envId ?? "");
@@ -1227,6 +1242,8 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["store-create-again"]).toMatch(/^409/);
     expect(responses["store-list"]).toMatch(new RegExp(`^200 .*${NAMES.storeBucket}`));
     expect(responses["kind-provider-test-refused"]).toMatch(new RegExp(`^200 .*region ${NAMES.kindRegion} refused the access key`));
+    expect(responses["kind-define-throws"]).toMatch(/^500/);
+    expect(brokerLogger.lines.find((line) => line.includes('"msg":"Request failed"') && line.includes("cannot use keys"))).toBeDefined();
     expect(responses["kind-provider"]).toMatch(/^201/);
     expect(responses["kind-env"]).toMatch(/^202/);
     expect(responses["kind-env-create-fails"]).toMatch(/^503/);
