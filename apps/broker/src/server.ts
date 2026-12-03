@@ -70,17 +70,21 @@ export function sharedCookieHost(publicUrl: string, gatewayUrl: string | undefin
  */
 export function sharedCookieParent(publicUrl: string, hostSuffix: string | undefined): string | undefined {
   if (!hostSuffix) return undefined;
+  // Both as a browser has them: punycode and lowercase (URL's hostname), without the trailing dot of a full name.
+  const hostname = (name: string) => new URL(`http://${name}`).hostname.replace(/\.+$/, "");
   let host: string;
+  let suffix: string;
   try {
     const url = new URL(publicUrl);
     if (url.protocol !== "http:") return undefined;
-    host = url.hostname.toLowerCase();
+    host = hostname(url.host);
+    suffix = hostname(hostSuffix.replace(/^\.+/, ""));
   } catch {
     return undefined;
   }
   if (isIP(host.replace(/^\[|\]$/g, ""))) return undefined;
   const ours = host.split(".").reverse();
-  const theirs = hostSuffix.toLowerCase().replace(/^\.+|\.+$/g, "").split(".").reverse();
+  const theirs = suffix.split(".").reverse();
   let common = 0;
   while (common < ours.length && common < theirs.length && ours[common] === theirs[common]) common++;
   if (!common || (common < 2 && common < ours.length)) return undefined;

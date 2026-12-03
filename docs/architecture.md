@@ -558,6 +558,8 @@ List, which makes browsers refuse such cookies outright. On https the console's 
 no other host can set; on a plain-http `publicUrl` they are not, so the broker refuses to start when the
 console's host and the preview hosts share a parent domain (`hangar.example.com` and `apps.example.com` share
 `example.com`; `localhost` and `localhost` share `localhost`) unless `allowSharedHost` is set, and then warns.
+Names are compared the way a browser holds them: in punycode, lowercase, without a trailing dot (`app.bücher.test`
+and `preview.bücher.test` share `xn--bcher-kva.test`; `app.rv.test.` and `preview.rv.test` share `rv.test`).
 
 **Activity and limits.** A preview's bytes, both ways, are the gateway's client traffic for the idle reaper, and
 the control runtime's channel touches the busy signal as any tcp channel does. Each request is a tcp channel, so

@@ -415,6 +415,14 @@ describe("the console's cookie and the gateway's host", () => {
     expect(sharedCookieParent("http://hangar.corp.example", "apps.other.example")).toBeUndefined();
     expect(sharedCookieParent("http://127.0.0.1:8080", "localhost")).toBeUndefined();
     expect(sharedCookieParent("http://hangar.example.com", undefined)).toBeUndefined();
+    // Host names compare as a browser has them: in punycode, lowercase, without a trailing dot (round 4).
+    expect(sharedCookieParent("http://app.bücher.test", "preview.bücher.test")).toBe("xn--bcher-kva.test");
+    expect(sharedCookieParent("http://app.xn--bcher-kva.test", "preview.bücher.test")).toBe("xn--bcher-kva.test");
+    expect(sharedCookieParent("http://app.bücher.test", "preview.xn--bcher-kva.test")).toBe("xn--bcher-kva.test");
+    expect(sharedCookieParent("http://app.rv.test.", "preview.rv.test")).toBe("rv.test");
+    expect(sharedCookieParent("http://app.rv.test", "preview.rv.test.")).toBe("rv.test");
+    expect(sharedCookieParent("http://APP.RV.test", "Preview.rv.TEST")).toBe("rv.test");
+    expect(sharedCookieParent("http://app.bücher.test", "preview.bucher.test")).toBeUndefined();
     const local = await Bun.file(new URL("../../../../examples/local/broker.yaml", import.meta.url)).text();
     const field = (name: string) => new RegExp(`^${name}:\\s*(\\S+)`, "m").exec(local)![1]!;
     expect(sharedCookieParent(field("publicUrl"), field("gatewayHostSuffix"))).toBeUndefined();
@@ -429,6 +437,16 @@ describe("the console's cookie and the gateway's host", () => {
     const allowed = await testBroker({ config: { ...shared, allowSharedHost: true } });
     closers.push(allowed.close);
     expect((await fetch(`${allowed.url}/healthz`)).status).toBe(200);
+    for (const config of [
+      { publicUrl: "http://app.bücher.test:8080", gatewayUrl: "ws://gw.bücher.test:8081", gatewayHostSuffix: "preview.bücher.test" },
+      { publicUrl: "http://app.rv.test.:8080", gatewayUrl: "ws://gw.rv.test:8081", gatewayHostSuffix: "preview.rv.test" },
+    ]) {
+      const started = await testBroker({ config }).then(
+        (t) => (closers.push(t.close), "started"),
+        (error: Error) => error.message,
+      );
+      expect(started).toContain("allowSharedHost");
+    }
   });
 
   it("is one per request: two session or flow cookies are refused, not one picked (round 2, N-a)", async () => {
