@@ -404,8 +404,10 @@ export const BrokerConfig = z.strictObject({
       forgeRefreshSeconds: z.number().positive().default(60),
       /** Retention: deleted environments, snapshots, sessions, audit entries. */
       retentionSeconds: z.number().positive().default(600),
+      /** Webhook deliveries that are due (new ones, and retries whose backoff is over). */
+      webhookSeconds: z.number().positive().default(5),
     })
-    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600 }),
+    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600, webhookSeconds: 5 }),
   /**
    * Cost (next.md section 10). Pricing sources, rate cards and budgets' policy are in policy.yaml (`cost`); here
    * is how often the broker checks budgets and prices environments again, and the billing sources it syncs
@@ -455,6 +457,24 @@ export const BrokerConfig = z.strictObject({
       allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
     })
     .default({ allowPrivate: [] }),
+  /**
+   * Webhooks (`POST /v1/webhooks`): deliveries go only to public addresses (after DNS resolution, at the address
+   * checked), unless one is in `allowPrivate` (CIDRs, as for gateways). Each attempt is over `timeoutSeconds` after
+   * it starts. A user or an org has at most `maxPerOwner` webhooks (one per URL), and asks for at most
+   * `testsPerMinute` test deliveries and redeliveries together, counted in each broker process. After a rotation, deliveries are signed with the
+   * old secret too for `rotationOverlapHours` (0: the old one stops at once). A webhook is paused, saying why, once
+   * `disableAfterFailedEvents` events in a row failed every attempt (0: never).
+   */
+  webhooks: z
+    .strictObject({
+      allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+      timeoutSeconds: z.number().positive().max(60).default(10),
+      maxPerOwner: z.number().int().positive().max(1000).default(25),
+      testsPerMinute: z.number().int().positive().max(600).default(6),
+      rotationOverlapHours: z.number().min(0).max(720).default(24),
+      disableAfterFailedEvents: z.number().int().min(0).max(1000).default(3),
+    })
+    .default({ allowPrivate: [], timeoutSeconds: 10, maxPerOwner: 25, testsPerMinute: 6, rotationOverlapHours: 24, disableAfterFailedEvents: 3 }),
   userProviders: UserProviders.default({
     enabled: false,
     bundleImage: "ghcr.io/heknon/hangar-bundle:0.1.0",

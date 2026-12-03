@@ -3524,6 +3524,57 @@ a.cell-main:hover {
 .role-select {
   max-width: 160px;
 }
+/* Webhooks */
+.link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.link-button:hover {
+  text-decoration: underline;
+}
+.webhook-url {
+  display: block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+/* Why Hangar paused a webhook: the people who manage it read this before enabling it again. */
+.webhook-paused {
+  color: var(--warn);
+  max-width: 60ch;
+}
+.event-grid {
+  padding-left: 0;
+}
+.delivery-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.delivery {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.delivery-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.delivery .cell-sub {
+  grid-column: 1;
+}
+.delivery > .btn {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
 
 /* Environment networks (next.md section 19) */
 .net-add-form {

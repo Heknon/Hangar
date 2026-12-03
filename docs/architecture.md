@@ -22,6 +22,9 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | `packages/bundle` | What runs inside an environment: init (`hangar environment boot`), bootstrap, the materializer, the control runtime (`hangar environment control`), `hangar package` and `hangar zone`, runtime manifests, and the bundle build (which compiles the slim CLI into the bundle's one program). |
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
 | `apps/broker` | The Hangar API, accounts, template catalog, user-defined providers, policy, audit log, idle reaper, the gateway, and serving the web console. |
+| `packages/sdk` | `@hangar/sdk`, the TypeScript SDK: generated types and operations, a hand-written layer, and webhook verification. See [The API document and the SDKs](#the-api-document-and-the-sdks). |
+| `sdks/python`, `sdks/terraform` | The Python SDK (`hangar-sdk`, standard library only) and the `hangar/hangar` Terraform provider (Go). |
+| `examples/webhooks` | Webhook receivers in TypeScript, Python and Go that check the signature, run by its test against a broker. |
 | `apps/cli` | The one `hangar` binary: the command tree and its registry, `server start` (broker and gateway), `gateway start`, `provider serve <kind>`, `airgap`, and its builds (one executable per platform, and the slim one the bundle ships). See [The CLI](#the-cli). |
 
 Everything runs on Bun (see [Runtime](#runtime-bun)).
@@ -1754,6 +1757,141 @@ A bare template name means the caller's own template, then a shared one of that 
 means the caller's own or a public one. User templates reach the resolver as `author/name`, so they
 never collide with names the operator keys warm pools on. Environments store the resolved spec, so
 editing, unpublishing or deleting a template never changes existing environments.
+
+## The API document and the SDKs
+
+`apps/broker/src/openapi` turns the broker's route table into an OpenAPI 3.1 document. `API_ROUTES`
+(http.ts) is the list of every route the broker answers; `ROUTE_DOCS` (openapi/routes.ts) gives each one
+its operation id, summary, tag, and the Zod schemas of its body, query and answer (or what it streams:
+NDJSON, SSE, gzip, a redirect, a WebSocket). Nothing about paths is written twice: a route added to
+`API_ROUTES` appears in the document at once, as `x-hangar-undocumented` with a derived id and its method
+and path as the summary until it is described; the test lists such routes without failing. Path parameters
+are named after the word before them (`/v1/orgs/{org}/members/{member}`; a word with no entry is made
+singular, and a name the path already has gets a number, so `/v1/budgets/{id}/{id}` is
+`{budget}/{budget2}`). Each operation's security comes from `routeAuth` (broker/route-auth.ts), the table
+the router itself follows: it answers every route that is not `signed-in` before asking who is calling, and
+refuses with an internal error if one gets past that point. GET under `/.well-known/` is public by rule. So
+the document says what the broker enforces: a bearer token with the scope `scopes.ts` requires (also as
+`x-hangar-scope`), a console session (cookie, plus the CSRF header on unsafe methods), the gateway or cron
+secret, an environment credential, or nothing. The authz test checks the table against its matrix, naming
+each route that differs, and calls every route without credentials.
+
+Schemas are emitted with `z.toJSONSchema` (draft 2020-12). A schema that reads differently as input and
+output (defaults, transforms) is emitted twice, `X` for answers and `XInput` for requests. Answers are
+open (no `additionalProperties: false`), so a client generated today keeps working when the broker adds a
+field; requests stay closed, as the broker parses them. Every operation has the shared `ErrorResponse`
+as its default answer.
+
+`openapi/codegen.ts` reads only the document (not the Zod schemas) and writes the TypeScript types and
+operation table (`packages/sdk/src/generated.ts`), Python `TypedDict`s and operations
+(`sdks/python/hangar_sdk/_generated.py`), and Go structs and `Op` constants for the components the
+Terraform provider uses (`sdks/terraform/internal/client/generated.go`, gofmt-clean). `bun run generate`
+writes all four files; a test fails when any committed file differs from what it would write, so
+`bun run check` catches drift. The broker serves the document at `GET /v1/openapi.json`, without
+credentials (it describes routes, not data), built once per process, with the broker's package version
+as `info.version`, the same as the committed copy. Routes only the deployment's own gateway and scheduler
+call (`/v1/internal/*`, `/internal/tick/*`) are left out of the published document; tests build a copy
+with them (`internal: true`) to check their security. The environment list's query comes from the
+protocol's own `ListEnvironmentsQuery`, where `label` and `state` repeat. A route answering a second
+success status (a fork's dry run answers 200, not 202) lists it marked `x-hangar-also`, and the SDKs keep
+the first.
+
+The SDKs are a thin layer over that: a client with a base URL and a token, a generic call by operation
+id, and named methods for what people do most (create and wait, run and stream, pause and resume, fork,
+snapshot, share, preview). Errors carry the broker's code, `retryable`, the field path and the request id.
+The TypeScript and Python SDKs and the Terraform provider's Go client behave alike on a bad network: each
+attempt has 30 s in all, from connecting to the answer's last byte however slowly it comes (a stream, once
+started, is not limited), and a GET, HEAD, PUT or DELETE is tried twice more when the broker cannot be reached
+or answers a retryable error or a 5xx, after 250 ms then 500 ms, or the Retry-After it sent. A POST or PATCH is
+sent once; a timeout and a 409 are not retried, and a Retry-After over 10 s is returned at once, saying when to
+try. (Bun's fetch may itself send a GET once more when a reused connection closes before the answer; never a
+POST or PATCH.) When the broker gives no answer the error has status 0 and code `unreachable` (the cause kept)
+or `timeout`; `waitFor` running out is `timeout` too. Neither SDK depends on anything outside its language's standard library and `fetch`. Both have
+`verifyWebhook`, the same check as the examples.
+
+## Webhooks
+
+A webhook belongs to a user, or to an org (`owner` is `org:<slug>`; its admins and owners by membership
+manage it, and a deployment admin outside the org can neither see nor make one). It has a URL, a set of
+event types, an optional description, `enabled`, who made it (`createdBy`), and a secret stored encrypted
+and shown only by create and rotate. Others read it as not found. An owner has at most
+`webhooks.maxPerOwner` (25) webhooks and one per URL, so an event goes to a URL once. A create counts and
+checks under the owner's lock (`pg_advisory_xact_lock`) in the transaction that inserts, as a URL change
+does, so creates racing on any number of brokers never pass the cap. URLs are compared as one however they
+are spelled (host case, default port, `.` segments, an empty `?`, repeated slashes in the path); a
+different query is a different URL. Deliveries someone asks for, tests and redeliveries together, are
+limited to `webhooks.testsPerMinute` (6) per owner, counted in each broker process (with several brokers, a
+caller can get that many from each). A test delivery is not redelivered: a new test is sent instead. A
+delivery being sent (held by a pass on any broker) is not redelivered either: that is a retryable 409.
+
+Rotating a secret keeps the old one signing beside the new one for `webhooks.rotationOverlapHours` (24):
+the header then has two `v1=`, new first, and a receiver accepts a match with either, so it can switch
+without refusing a delivery (`previousSecretExpiresAt` says until when). Rotating again during the
+overlap keeps only the secret it replaced.
+
+Hangar pauses a webhook itself, saying why in `paused` (shown on the console's webhooks page, which also
+has a notice; no email is sent): when the admin who made an org's webhook leaves the org or is no longer
+an admin (its URL is theirs), and when `webhooks.disableAfterFailedEvents` (3) events in a row failed
+every attempt. A delivered event starts that count over, and enabling it again clears the pause and the
+count. A paused webhook gets no deliveries, retries included, until it is enabled again. The maker's
+reasons win: a webhook already paused (by someone, or for failing) when its maker leaves gets the maker's
+reason, and stays paused; pausing it again keeps that reason. Only its maker, an admin again, can enable it; another admin who wants the org's
+events sent there deletes it and makes a webhook for that URL themselves, so the URL is an admin's.
+
+Events are written where the change is recorded: `Broker.#event` for environments (ready, resumed,
+paused with its level, archived, failed, deleted with why, snapshot, forked) and zones (requested,
+approved, released). `Webhooks.emit` writes one delivery row per enabled webhook of the owner that asked
+for that type, all with the same event id and payload, and starts a delivery pass. It never throws: a
+failed write is logged and the change it reports stands. The `webhooks` background job runs a pass too,
+so a delivery survives a broker restart, and with several brokers `takeDueDeliveries` gives each due
+delivery to one of them (one update takes it and holds it, `held_until`, for three times an attempt's
+deadline; recording the attempt ends the hold). A webhook with a delivery held, by any broker, has none
+taken, so its deliveries go one at a time and in order across brokers, and different webhooks go side
+by side, up to 16 at once per broker: a pass takes only what it can send now, so a slow receiver holds up
+only its own deliveries. A delivery waiting for a retry does not hold up the webhook's later events. The
+secret a rotation replaced is forgotten (set to null) by the first pass after its overlap ends.
+
+Each attempt POSTs the payload (`{ id, type, createdAt, owner, org?, data }`) through `checkedRequest`
+(outbound.ts): the URL's host is resolved, every address checked against the public ranges (or
+`webhooks.allowPrivate`), and the connection made to the address that was checked, so a DNS answer
+cannot change between the check and the dial. Redirects are not followed, and only the answer's status
+is read (its body is dropped). Each attempt has a hard deadline of `webhooks.timeoutSeconds` from its
+start, DNS included, however slowly the receiver answers. A 2xx is delivered; anything else is retried
+after 30 s, doubling to 6 h, for 14 attempts, then failed. A test delivery is tried once. The outcome
+(status, `refused`, `no-answer`, `timeout` or `status`, and how long it took) is stored on the row and
+shown in the delivery log, which keeps 30 days. Redeliver sends a failed or waiting delivery again now.
+
+Telemetry gets the outcome and counts, never the URL (personal data: the scrubber is told its host, path
+and query), the payload or the secret (registered as a secret when it is made and before each
+attempt). The leak test covers a webhook URL with personal data in its path and query, a failed
+database write, a URL that is refused (the cloud metadata address), and an environment's name carried in
+a payload, a delivery signed with two secrets after a rotation, and a webhook Hangar pauses after its
+deliveries failed.
+
+## The Terraform provider
+
+`sdks/terraform` is the `hangar/hangar` provider, on terraform-plugin-framework. Its client is the
+generated Go types and `Op` constants plus `client.Do(ctx, op, params, body, out)`, which fills the path
+parameters (escaped) and maps a refusal to `*client.Error` with the broker's code. Each resource reads
+itself back on refresh, and a 404 removes it from the state, so a change or deletion made elsewhere
+shows in the plan. What cannot change in place (a token, a gateway, an org's slug, a template's name)
+is replaced. Secrets the broker shows once are kept in the state from create and are null after an
+import. Everything else is read back, so importing a resource into the configuration that made it plans
+nothing: a token's `expires_in_days` comes from its expiry, a gateway's `org` from its owner. Optional
+strings refuse `""` (leave them out), since the API keeps no empty values and `""` would read back as null.
+`hangar_provider`'s credential is never read back. On Terraform 1.11 and later give it write-only
+(`token_wo`, `kubeconfig_wo`, `client_certificate_wo` with `client_key_wo`): it is sent on create and again
+when `credentials_wo_version` changes, never stored, and an import plans nothing. The sensitive form
+(`token`, `kubeconfig`, `client_certificate`) works on any Terraform; it is kept in the state, and an
+imported provider plans one update that sends it.
+
+The acceptance tests (`internal/provider/provider_test.go`, terraform-plugin-testing) take each resource
+through create, import (with the state compared), an import into the same configuration with an import
+block (the plan must be the import alone), a change made through the API that the next plan must show, an
+apply that puts it right, a deletion made through the API that the next plan must make again, and an
+update in place where there is one. `sdks/terraform/acceptance.test.ts` starts the broker they run
+against (memory provider, a fake Kubernetes API for `hangar_provider` and its probe, a local webhook
+receiver) when `HANGAR_TF_ACC=1` and a Terraform binary are given.
 
 ## Plans and billing (cloud mode)
 

@@ -9,6 +9,7 @@
  * mode), its snapshots in a hosted store with a 500 kB quota, so the Storage page shows the quota bar.
  */
 import { existsSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "vite";
 import { Policy, type Template, type VerbRequest } from "@hangar/protocol";
 import { inProcessClient, type ProviderClient } from "../../../packages/provider-kit/src/index.ts";
@@ -120,6 +121,8 @@ const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundle
 // With HANGAR_DEV_BILLING=beta or =paddle, cloud mode: the free beta, or payments against the fake of Paddle's API.
 const paddle = await billingConfig(config, port);
 if (process.env.HANGAR_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "hangar-bundle:dev" };
+// Webhooks go to a receiver on this machine (below): one path takes them, the other answers 503.
+config.webhooks = { ...config.webhooks, allowPrivate: ["127.0.0.1/32"] };
 // With HANGAR_DEV_HOSTED=1, the hosted service's snapshot store: a quota of 500 kB, which the seeded snapshots pass 80% of.
 const hosted = process.env.HANGAR_DEV_HOSTED ? { ...filesystemStore(tempDir()), kind: "hosted" } : undefined;
 if (hosted) config.mode = "cloud";
@@ -207,6 +210,19 @@ await b.saveSnapshot(alice, perf.envId, { name: "before-cache", kind: "disk" });
 }
 // One whose provider cannot copy disks: its fork plan is light, with the reasons.
 await b.create(alice, { requestId: "seed-small", name: "payments-spike", template: "default", provider: "eu-small", runtimes: ["t3-server"] } as never);
+// Webhooks: one whose receiver takes them, one whose receiver is down, and a paused one.
+{
+  const receiver = createHttpServer((req, res) => (req.resume(), req.on("end", () => res.writeHead(req.url === "/ci" ? 204 : 503).end())));
+  await new Promise<void>((done) => receiver.listen(0, "127.0.0.1", done));
+  const at = `http://127.0.0.1:${(receiver.address() as { port: number }).port}`;
+  const ci = await b.webhooks.create(alice, { url: `${at}/ci`, events: ["env.ready", "env.failed", "env.deleted"], description: "CI pipeline" });
+  await b.webhooks.test(alice, ci.id);
+  const chat = await b.webhooks.create(alice, { url: `${at}/chat`, events: ["env.failed", "zone.requested", "zone.approved", "budget.warning", "budget.exceeded"], description: "Team chat" });
+  await b.webhooks.test(alice, chat.id);
+  await b.webhooks.test(alice, chat.id);
+  const audit = await b.webhooks.create(alice, { url: "https://audit.example.com/hangar/events", events: ["env.deleted"], enabled: false });
+  void audit;
+}
 
 // Signing in with a password is the same user the seed made (not a new alice-2): the directory's identity is linked.
 // It stops here, with the reason, if one cannot be linked.

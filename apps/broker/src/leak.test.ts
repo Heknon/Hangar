@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request, type IncomingHttpHeaders, type Server as HttpServer } from "node:http";
 import { createServer } from "node:net";
@@ -16,6 +17,7 @@ import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
 import type { Db, Queryable } from "./broker/db.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
+import { MAX_ATTEMPTS } from "./broker/webhooks.ts";
 import { startFakeIdp, type FakeIdp } from "./fake-idp.ts";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
@@ -147,6 +149,14 @@ const NAMES = {
   gwProvider: "gannet-own-gateway",
   gwEnv: "puffin-behind-gateway",
   gwRenamed: "puffin-renamed-behind",
+  /** Phase 5: a webhook's URL (its path and query are the person's), one whose insert fails, one at a refused address, and an environment it reports on. */
+  webhookPath: "kittiwake-hook-path",
+  webhookQuery: "skua-hook-query",
+  webhookDbFail: "fulmar-hook-dbfail",
+  webhookMeta: "gannetry-metadata-hook",
+  webhookEnv: "tern-webhook-env",
+  webhookStoredPath: "shearwater-stored-hook",
+  webhookStoredQuery: "petrelline-stored-query",
   /** Phase 6a: a bucket of the person's own (its name in Hangar, the bucket, its folder), one whose save fails, and a private endpoint refused. */
   storeName: "kelp-bucket-label",
   storeFailName: "kelp-failing-label",
@@ -339,7 +349,9 @@ function leaky(db: Queryable): Queryable["query"] {
     // A named snapshot whose insert fails, the error repeating the row (its name).
     (/insert into snapshots/.test(text) && params?.includes(NAMES.snapshotName)) ||
     // Looking one up by the name a restore or a fork gave fails the same way.
-    (/from snapshots where env_id = \$1 and \(id = \$2 or name = \$2\)/.test(text) && params?.includes(NAMES.snapshotRef))
+    (/from snapshots where env_id = \$1 and \(id = \$2 or name = \$2\)/.test(text) && params?.includes(NAMES.snapshotRef)) ||
+    // A webhook whose insert fails, the error repeating the row (its URL).
+    (/insert into webhooks/.test(text) && params?.some((param) => typeof param === "string" && param.includes(NAMES.webhookDbFail)))
       ? Promise.reject(new Error(`could not store ${params!.filter((param) => typeof param === "string" && param.length < 64).join(" / ")}`))
       : // A bucket's save, and a snapshot's row in a bucket, fail repeating every value: settings, endpoint, key, store.
         (/insert into snapshot_stores/.test(text) && params?.includes(NAMES.storeFailName)) ||
@@ -494,6 +506,8 @@ function start(db: Db) {
       telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
       // The gateway the person runs listens on loopback, which broker.yaml must allow by name.
       gateways: { allowPrivate: ["127.0.0.1/32"] },
+      // The person's webhook receiver listens on loopback too; one event failing every attempt pauses a webhook.
+      webhooks: { allowPrivate: ["127.0.0.1/32"], disableAfterFailedEvents: 1 },
       userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] } } },
       // Buckets of people's own may be on loopback here (the S3 server phase 6a runs), as broker.yaml must allow by name.
       snapshots: { store: { kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "snapshots" }, stores: { allowPrivate: ["127.0.0.1/32"] } },
@@ -909,6 +923,116 @@ async function phaseFour(): Promise<void> {
   skew = 0;
 }
 
+/** What the person's webhook receiver was sent. */
+const webhookBodies: string[] = [];
+
+/**
+ * Phase 5's paths: webhooks (made, listed, changed, rotated, tested, removed), deliveries of an environment's events,
+ * signed and retried while the receiver fails, sent again, refused by the outbound guard, and their log. The URL's
+ * path and query are the person's; the receiver answers with personal data and a secret; the payloads name the
+ * environment. None of it is telemetry.
+ */
+async function phaseFive(): Promise<void> {
+  const path = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
+  let answer = 200;
+  const receiver = createHttpServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => (body += String(chunk)));
+    req.on("end", () => {
+      webhookBodies.push(body);
+      res.writeHead(answer, { "content-type": "text/plain" }).end(`${email} ${LEAK_SECRETS.secretValue}`);
+    });
+  });
+  const port = await new Promise<number>((done) => receiver.listen(0, "127.0.0.1", () => done((receiver.address() as { port: number }).port)));
+  const base = `http://127.0.0.1:${port}`;
+  const tick = () => call("tick-webhooks", "POST", "/internal/tick/webhooks", undefined, { authorization: `Bearer ${CRON_SECRET}` });
+  const hook = await call("webhook-create", "POST", "/v1/webhooks", { url: `${base}/${NAMES.webhookPath}?team=${NAMES.webhookQuery}`, events: ["env.ready", "env.deleted"], description: `${displayName} <${email}>` });
+  remember("webhookSecret", hook.secret);
+  // Its host is the person's choice too: the URL redactor keeps hosts, so only the webhook's own scrubbing hides it.
+  await call("webhook-create-db-error", "POST", "/v1/webhooks", { url: `https://${NAMES.webhookDbFail}.example.test/`, events: ["env.ready"] });
+  await call("webhook-create-invalid", "POST", "/v1/webhooks", { url: `https://${username}:${LEAK_SECRETS.secretValue}@hooks.example/${NAMES.webhookPath}`, events: ["env.ready"] });
+  const refused = await call("webhook-create-refused", "POST", "/v1/webhooks", { url: `http://169.254.169.254/${NAMES.webhookMeta}`, events: ["env.deleted"] });
+  remember("webhookSecretRefused", refused.secret);
+  const id = String(hook.id);
+  await call("webhook-list", "GET", "/v1/webhooks");
+  await call("webhook-get", "GET", `/v1/webhooks/${id}`);
+  await call("webhook-test", "POST", `/v1/webhooks/${id}:test`);
+  await call("webhook-test-refused", "POST", `/v1/webhooks/${String(refused.id)}:test`);
+  // A webhook only the delivery path knows, as a restarted broker finds one: written to the store, never through the
+  // API, so its URL and secret are registered for scrubbing by sending to it, and by nothing else. It fails, so the
+  // failure is logged too.
+  const storedSecret = `whsec_${randomBytes(24).toString("base64url")}`;
+  remember("webhookStoredSecret", storedSecret);
+  const stored = await broker.broker.store.insertWebhook({ id: "wh-leakstored", owner: String(hook.owner), url: `${base}/${NAMES.webhookStoredPath}?team=${NAMES.webhookStoredQuery}`, events: ["env.ready"], enabled: true, createdBy: String(hook.owner) }, storedSecret);
+  await broker.broker.store.insertDeliveries([{ id: "whd-leakstored", webhookId: stored.id, eventId: "evt-leakstored", type: "env.ready", payload: JSON.stringify({ id: "evt-leakstored", type: "env.ready", data: { name: NAMES.webhookEnv } }) }], new Date(Date.now() + skew).toISOString());
+  answer = 500;
+  await tick();
+  answer = 200;
+  if (!webhookBodies.some((body) => body.includes("evt-leakstored"))) throw new Error("the stored webhook was not sent to");
+  await broker.broker.store.deleteWebhook(stored.id);
+  // An environment's events: made ready, then deleted while the receiver fails, so the delivery waits to be retried.
+  await call("webhook-env", "POST", "/v1/environments", { template: "default", name: NAMES.webhookEnv });
+  for (let i = 0; i < 50 && !webhookBodies.some((body) => body.includes('"env.ready"')); i++) {
+    await call("webhook-env-get", "GET", path(NAMES.webhookEnv));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  answer = 500;
+  await call("webhook-env-delete", "DELETE", path(NAMES.webhookEnv));
+  for (let i = 0; i < 50 && !webhookBodies.some((body) => body.includes('"env.deleted"')); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  await tick();
+  const log = await call("webhook-deliveries", "GET", `/v1/webhooks/${id}/deliveries`);
+  const waiting = (log.items as { id: string; state: string }[]).find((each) => each.state === "pending");
+  answer = 200;
+  await call("webhook-redeliver", "POST", `/v1/webhooks/${id}/deliveries/${waiting?.id ?? "none"}:redeliver`);
+  await call("webhook-redeliver-again", "POST", `/v1/webhooks/${id}/deliveries/${waiting?.id ?? "none"}:redeliver`);
+  remember("webhookSecretRotated", (await call("webhook-rotate", "POST", `/v1/webhooks/${id}:rotate`)).secret);
+  await call("webhook-update", "PATCH", `/v1/webhooks/${id}`, { url: `${base}/${NAMES.webhookPath}/moved?team=${NAMES.webhookQuery}`, description: email });
+  // Signed with the new secret and the rotated one, both secrets of the request.
+  await call("webhook-test-moved", "POST", `/v1/webhooks/${id}:test`);
+  // An event its receiver fails every attempt at, a day and more of retries: Hangar pauses it, saying why.
+  answer = 500;
+  await broker.broker.webhooks.emit(String(hook.owner), "env.ready", { environment: { name: NAMES.webhookEnv } });
+  for (let i = 0; i <= MAX_ATTEMPTS; i++) {
+    skew += 7 * 3600_000;
+    await tick();
+  }
+  skew = 0;
+  const paused = await call("webhook-get-paused", "GET", `/v1/webhooks/${id}`);
+  if ((paused.paused as { reason?: string } | undefined)?.reason !== "failing") throw new Error(`the failing webhook was not paused: ${JSON.stringify(paused)}`);
+  answer = 200;
+  await call("webhook-enable", "PATCH", `/v1/webhooks/${id}`, { enabled: true });
+  await call("webhook-delete", "DELETE", `/v1/webhooks/${id}`);
+  await call("webhook-delete-refused", "DELETE", `/v1/webhooks/${String(refused.id)}`);
+  await call("webhook-gone", "GET", `/v1/webhooks/${id}`);
+  await new Promise((resolve) => receiver.close(resolve));
+}
+
+/** Phase 5's calls and what each answers. */
+const PHASE5_STATUS: Record<string, number> = {
+  "webhook-create": 201,
+  "webhook-create-db-error": 500,
+  "webhook-create-invalid": 400,
+  "webhook-create-refused": 201,
+  "webhook-list": 200,
+  "webhook-get": 200,
+  "webhook-test": 200,
+  "webhook-test-refused": 200,
+  "webhook-env": 202,
+  "webhook-env-delete": 200,
+  "tick-webhooks": 200,
+  "webhook-deliveries": 200,
+  "webhook-redeliver": 200,
+  "webhook-redeliver-again": 409,
+  "webhook-rotate": 200,
+  "webhook-update": 200,
+  "webhook-test-moved": 200,
+  "webhook-get-paused": 200,
+  "webhook-enable": 200,
+  "webhook-delete": 200,
+  "webhook-delete-refused": 200,
+  "webhook-gone": 404,
+};
+
 beforeAll(async () => {
   forgetSecrets();
   setTelemetryKey(Buffer.alloc(32, 9));
@@ -1098,6 +1222,7 @@ beforeAll(async () => {
   await phaseFour();
   await phaseFourB();
   await phaseSeven();
+  await phaseFive();
 
   // A user's own cluster: a 5xx whose message names its namespace and service account.
   await call("user-cluster", "POST", "/v1/providers", { name: "own-cluster", kind: "kubernetes", apiServer: kubeUrl, namespace: environmentName, auth: { method: "token", token: kube.token } });
@@ -1631,6 +1756,17 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).not.toMatch(new RegExp(`amount\\W+${SHORT_BUDGET}\\b`));
     expect(responses["budget-list"]).toContain(NAMES.budgetAmount);
     expect(brokerLogger.text()).toContain("A budget alert could not be delivered");
+    // Phase 5: every webhook route ran, an environment's events reached the receiver, a delivery failed and waited.
+    for (const [name, status] of Object.entries(PHASE5_STATUS)) expect(responses[name], name).toMatch(new RegExp(`^${status} `));
+    expect(responses["webhook-test"]).toContain('"state":"delivered"');
+    expect(responses["webhook-test-refused"]).toContain('"error":"refused"');
+    expect(responses["webhook-redeliver"]).toContain('"state":"delivered"');
+    expect(responses["webhook-create-db-error"]).toContain(NAMES.webhookDbFail);
+    expect(webhookBodies.some((body) => body.includes('"env.ready"') && body.includes(NAMES.webhookEnv))).toBe(true);
+    expect(webhookBodies.some((body) => body.includes('"env.deleted"'))).toBe(true);
+    expect(brokerLogger.text()).toContain("A webhook delivery failed");
+    expect(brokerLogger.lines.find((line) => line.includes('"msg":"Request failed"') && line.includes("could not store wh-"))).toBeDefined();
+    expect(metricsText).toContain("hangar_webhook_deliveries");
     expect(heads["oidc-callback"]?.location).toBe(`/environments/${environmentName}`);
     expect(heads["oidc-replayed"]?.location).toStartWith("/?signin_error=");
     expect(heads["oidc-tampered-callback"]?.location).toStartWith("/?signin_error=");

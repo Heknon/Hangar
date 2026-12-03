@@ -190,7 +190,7 @@ environment are listed only there.
 | --- | --- |
 | `hangar provider add <kind>` / `list` / `check <name>` / `remove <name>` | user and operator providers; `check` re-runs the probe (section 6) |
 | `hangar provider test <command…>` | run the conformance suite against any provider |
-| `hangar webhook add <url> --events env.ready,env.failed` / `list` / `test <id>` / `remove <id>` | section 12 |
+| `hangar webhook add <url> --events env.ready,env.failed` / `list` / `test <id>` / `deliveries <id>` / `redeliver <id> <delivery>` / `rotate <id>` / `remove <id>` | section 12 |
 | `hangar airgap mirror <manifest>` / `hangar airgap import <archive>` | carry a release across an air gap |
 | `hangar server start [--local]` | run the broker and gateway (`--local`: on this machine with Docker, the quickstart) |
 | `hangar gateway start --broker <url>` | run a gateway on its own (section 11) |
@@ -808,19 +808,40 @@ keys.
 
 ## 12. SDKs and webhooks
 
-- **OpenAPI 3.1** is generated from the `@hangar/protocol` Zod schemas, and CI fails when the
-  committed spec drifts.
-- **`@hangar/sdk` (TypeScript):** a hand-written ergonomic layer over the protocol types:
-  `hangar.create(name, opts)`, `env.run()`, `env.shell()`, `env.fork()`, `env.preview(port)`, `env.forward(port)`,
-  `env.snapshot()`, `env.move()`, `env.stop()`, `env.resume()`, `env.delete()`, `env.zones`,
-  `hangar.networks`.
-- **`hangar-sdk` (Python):** sync and async clients (`httpx`), with `pydantic` models generated from
-  the OpenAPI spec and the same ergonomic layer on top.
-- **Webhooks:** per user (personal) or per org. Each one has a URL, an event filter, and a secret.
-  Deliveries are signed `X-Hangar-Signature: t=<ts>,v1=<hmac-sha256(secret, ts.body)>`, retried with
-  exponential backoff for 24 h, and logged. Events: `env.ready`, `env.paused` (with the level), `env.resumed`, `env.archived`,
-  `env.failed`, `env.deleted`, `env.snapshot`, `env.forked`, `env.moved`, `network.path_changed`, `zone.requested`, `zone.approved`,
-  `zone.released`, `budget.warning`, `budget.exceeded`, `storage.warning`. Payloads never contain secrets.
+- **OpenAPI 3.1** (`docs/api/openapi.json`) is generated from the broker's route table (`API_ROUTES`) and
+  the `@hangar/protocol` Zod schemas: no path is written by hand. Each route's auth (bearer token with its
+  scope, console session plus CSRF header, gateway or cron secret, environment credential, or none) comes
+  from the same code that enforces it. The broker serves the document at `GET /v1/openapi.json`, without
+  credentials. `bun run generate` writes it and the generated SDK code; `bun run check` fails when any of
+  them drifts (`bun run generate:check` alone).
+- **`@hangar/sdk` (TypeScript, `packages/sdk`):** `new Hangar({ url, token })`, with `environments`
+  (`create`, `list`, `get`, `run`, `runStream`, `waitFor`, `pause`, `resume`, `fork`, `snapshot`, `restore`,
+  `share`, `preview`, `ports`, ...), `zones`, `webhooks`, `templates` and `providers`, a typed `call(operation,
+  args)` for every other route, `HangarError` (status, code, retryable, path, request id), and
+  `verifyWebhook`. The types and the operation table are generated from the document; the layer on top is
+  hand-written. `env.shell()`, `env.forward(port)`, `env.move()` and `hangar.networks` are not built (they
+  need the control channel's WebSocket and phase 4b).
+- **`hangar-sdk` (Python, `sdks/python`):** `Hangar` and `AsyncHangar`, the same layer, standard library
+  only (`urllib`; the async client runs it in a thread), with `TypedDict`s generated from the document.
+  No `httpx` or `pydantic`: one less thing to pin in CI images and air gaps.
+- **Webhooks:** per user (personal) or per org (its admins manage it, and it gets the org's events). Each
+  one has a URL, an event filter, and a secret (`whsec_...`, shown when it is made or rotated, never
+  again). Deliveries are signed `X-Hangar-Signature: t=<ts>,v1=<hmac-sha256(secret, ts.body)>` and carry
+  `X-Hangar-Event`, `X-Hangar-Delivery` and `X-Hangar-Webhook`. A delivery that does not get a 2xx is
+  retried with exponential backoff (30 s doubling to 6 h, 14 attempts, a little over a day); a test
+  delivery (`webhook.test`) is sent once. Each attempt is logged (kept 30 days), and a failed or waiting
+  delivery can be sent again by hand. Deliveries go only to public addresses, checked after DNS and
+  dialled at the address checked, unless broker.yaml allows a range (`webhooks.allowPrivate`). Events:
+  `env.ready`, `env.paused` (with the level), `env.resumed`, `env.archived`, `env.failed`, `env.deleted`,
+  `env.snapshot`, `env.forked`, `env.moved`, `network.path_changed`, `zone.requested`, `zone.approved`,
+  `zone.released`, `budget.warning`, `budget.exceeded`, `storage.warning`. Payloads never contain
+  secrets. `examples/webhooks` has receivers in TypeScript, Python and Go that check the signature and
+  say to drop a repeated event id. After a rotation the old secret signs too (a second `v1=`) for
+  `webhooks.rotationOverlapHours` (24 h). A webhook whose last 3 events (`webhooks.disableAfterFailedEvents`)
+  failed every attempt is paused, saying why on the console's Webhooks page; so is an org's whose maker
+  left the org or is no longer an admin. At most 25 per owner (`webhooks.maxPerOwner`), one per URL.
+- **Managed from** `hangar webhook` (section 2), the console's Webhooks page, the SDKs and
+  `hangar_webhook` (section 18).
 
 ## 13. Observability (`packages/telemetry`)
 
@@ -1066,7 +1087,20 @@ Resources:
 Data sources: `hangar_provider_probe`, so a plan can fail when a needed capability is missing;
 `hangar_template`; `hangar_user`.
 
-- Every resource supports `terraform import` by name.
+Built in phase 5 (`sdks/terraform`, terraform-plugin-framework, its client generated from the OpenAPI
+document): `hangar_template`, `hangar_provider`, `hangar_token`, `hangar_share`, `hangar_org`,
+`hangar_org_member`, `hangar_webhook` and `hangar_gateway`, and the data sources `hangar_environment`,
+`hangar_template`, `hangar_user` and `hangar_provider_probe`. Not built, each waiting for what it manages:
+`hangar_policy` (policy is a file the operator deploys; there is no policy API), `hangar_storage_volume`
+(no volume API), `hangar_zone_rule` (zone rules live in policy), `hangar_budget` (phase 7),
+`hangar_network` and `hangar_network_member` (phase 4b). Tokens and gateways cannot be changed, so any
+change makes a new one; secrets (a token, a webhook's secret, a gateway token) are in the state when
+Terraform makes them and null after an import. A provider's credentials are never read back, so a
+credential changed outside Terraform is not seen as drift. An org deleted outside Terraform cannot be
+made again under the same slug (slugs are not reused), so the plan shows it and the apply is refused.
+
+- Every resource supports `terraform import`: by name (template, provider), slug (org), id (token,
+  webhook, gateway), or `<org>/<user>` and `<environment>/<with>` (org member, share).
 - Every resource is read back from the API on refresh, so changes made in the console show up as
   drift.
 - In cloud mode, resources respect entitlements. A `hangar_zone_rule` on a Personal account fails at
@@ -1100,6 +1134,29 @@ resource "hangar_provider" "prod_k8s" {
 data "hangar_provider_probe" "prod_k8s" {
   provider_id = hangar_provider.prod_k8s.id
   require     = ["fork.volume-clone", "pause.stop"]
+}
+```
+
+As built, `hangar_provider` takes the connection as attributes (`api_server`, `namespace`,
+`ca_certificate`, and one of `token`, `kubeconfig` or `client_certificate` with `client_key`) until the
+module exists (phase 6a), and warm pools are not settable. `hangar_provider_probe` takes `provider_name`
+and answers `available` (a set) and `unavailable` (each with its reason); a plan that needs a
+capability checks it with a `precondition`:
+
+```hcl
+data "hangar_provider_probe" "lab" {
+  provider_name = hangar_provider.lab.name
+}
+
+resource "hangar_template" "ci" {
+  name   = "ci"
+  source = file("ci.devcontainer.json")
+  lifecycle {
+    precondition {
+      condition     = contains(data.hangar_provider_probe.lab.available, "fork.volume-clone")
+      error_message = lookup(data.hangar_provider_probe.lab.unavailable, "fork.volume-clone", "the probe did not report fork.volume-clone")
+    }
+  }
 }
 ```
 
@@ -1244,7 +1301,7 @@ protections against AI slop, verification).
 | 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities; the `probe` verb and stored results per scope; the `unsupported` safety net; Kubernetes VolumeSnapshot and PVC clone | probe on a cluster without VolumeSnapshot reports it unavailable with a reason, and fork picks light without a failed attempt; revoking RBAC after a probe still forks via fallback and triggers a re-probe |
 | 4 | Auth providers (OIDC, password, LDAP), sharing roles, scoped tokens, optional orgs, retention settings, state moved from memory to Postgres, deployment modes, external ticks, bring-your-own gateway | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
 | 4b | Environment networks, workload identity, `move` and cross-provider fork, the cross-provider conformance suite (section 19) | an environment on docker and one on kubernetes in one network reach each other by name, directly and through the relay, and an open connection survives a gateway restart; `move` from docker to kubernetes keeps the envId, shares and network; an identity token assumes a role on the fake AWS |
-| 5 | OpenAPI generation, TS and Python SDKs, the `hangar/hangar` Terraform provider, webhooks | SDK e2e tests against the docker provider; the Terraform provider's acceptance tests create, import and drift-check every resource; signature verification examples tested |
+| 5 | OpenAPI generation, TS and Python SDKs, the `hangar/hangar` Terraform provider (the resources whose APIs exist, section 18), webhooks (API, `hangar webhook`, the console's Webhooks page) | SDK e2e tests against the docker provider; the Terraform provider's acceptance tests create, import and drift-check every resource; signature verification examples tested |
 | 6a | Generalized user providers (schema-driven wizard), the permission lists as data, the generated Kubernetes Terraform module and Helm chart, snapshot store routing (the S3-compatible adapter only), hosted store and storage usage | the wizard adds a provider kind with no console change; the module and chart applied to k3s give exactly the access the probe requires, and CI fails on drift; the Storage page lists and sorts real snapshots |
 | 6b | `aws` in full: EC2 + EBS, every verb and pause level, snapshots and fork, spot with fallback, placement, the probe, live pricing, the IAM permission list, its Terraform module and CloudFormation template | conformance green on the fake, including the cross-provider part paired with docker; opt-in real e2e passes when credentials are given; the module and CloudFormation template are generated from the same list |
 | 7 | `estimate`, pricing sources, ledger, budgets, Costs UI, Cost Explorer (AWS) | `so far` matches the ledger; the offline suite shows `bundled` prices |
@@ -1258,6 +1315,22 @@ stay, so nothing built now closes them off.
 ## Known follow-ups
 
 Found in review, not blocking, each owned by the phase named:
+
+- Phase 5: `env.moved`, `network.path_changed`, `budget.warning`, `budget.exceeded` and `storage.warning` are
+  events a webhook can ask for, but nothing sends them yet: they come with `move` and networks (4b), budgets
+  (7) and storage usage (6a). An event is written once per webhook that wants it, in the request that caused
+  it; a broker that dies between the change and that write loses the event (no outbox).
+- Phase 5: the OpenAPI document describes NDJSON and SSE streams, the gzip snapshot upload and the WebSocket
+  routes by their media type only; their messages are in `@hangar/protocol`, not in the document.
+  Responses are open (`additionalProperties` is not false) so new fields do not break generated clients;
+  requests are closed. The SDKs have no `shell()` or `forward()` (they need the control channel's
+  WebSocket, which the CLI has).
+- Phase 5: the Terraform provider is not published to the registry, and `hangar airgap mirror` does not
+  carry it yet. Its acceptance tests are opt-in (`HANGAR_TF_ACC=1` with a Terraform binary; they fetch Go
+  modules) and run against the memory provider and a fake Kubernetes API, not a real cluster.
+- Phase 5: the console's Webhooks page has no edit form for a webhook's URL, events or description (pause,
+  resume, rotate, test and remove are there); `hangar webhook` has none either. The API, the SDKs and
+  Terraform change them.
 
 - Phase 3, not built: `hangar new` does not print the snapshot and fork fidelity ahead of time (section 6);
   `hangar fork` and the console's fork do, from a dry run. `ForkRequest.overrides` (section 6, Fork API) is
@@ -1305,8 +1378,8 @@ Found in review, not blocking, each owned by the phase named:
   `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
   `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
-- CLI (from 2c), not built yet, each with its phase: `webhook`. (`provider add` and `storage` came with phase 6a;
-  the hourly rate in `new` and `pause`, `cost` and `budget` with phase 7; `fork`, `snapshot save|restore|delete`
+- CLI (from 2c): every command listed is built. (`webhook` came with phase 5; `provider add` and `storage` with
+  phase 6a; the hourly rate in `new` and `pause`, `cost` and `budget` with phase 7; `fork`, `snapshot save|restore|delete`
   and `delete --keep-snapshots` with phase 3; `move`, `network`, `fork --provider`, and inside an environment
   `network hosts` and `identity token`, with phase 4b.) `hangar init` asks only for
   the image and the user.

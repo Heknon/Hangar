@@ -15,6 +15,8 @@ import { actingAs } from "./audit.ts";
 import { requiredScope, requireScope } from "./scopes.ts";
 import { orgOwner } from "./orgs.ts";
 import { pipeline, Transform, type Duplex } from "node:stream";
+import { openApiDocument } from "../openapi/spec.ts";
+import { routeAuth } from "./route-auth.ts";
 
 export interface HttpOptions {
   /** How often the events stream polls the provider. */
@@ -175,6 +177,8 @@ const STORE_ROUTE = /^\/v1\/stores\/([^/:]+)$/;
 const PROVIDER_ROUTE = /^\/v1\/providers\/([^/:]+)(:test|:check)?$/;
 const FORGE_ROUTE = /^\/v1\/forges\/([^/]+?)(\/oauth:start|\/token)?$/;
 const OIDC_START_ROUTE = /^\/v1\/auth\/oidc\/([^/]+)\/start$/;
+/** A webhook, its verbs, its delivery log and one delivery: `/v1/webhooks/{id}[:test|:rotate][/deliveries[/{id}:redeliver]]`. */
+const WEBHOOK_ROUTE = /^\/v1\/webhooks\/([^/:]+)(?::(test|rotate)|\/(deliveries)(?:\/([^/:]+):(redeliver))?)?$/;
 /** An org's plan and billing (cloud mode): the view, a checkout, the portal, its invoices and one invoice's PDF. */
 const BILLING_ROUTE = /^\/v1\/orgs\/([^/]+)\/billing(?::(checkout|portal)|\/(invoices)(?:\/([^/]+))?)?$/;
 /** A payment provider's webhooks: unauthenticated but for the provider's signature, which the billing module checks. */
@@ -232,7 +236,7 @@ const STATIC_PATHS = new Set([
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
   "/v1/orgs", "/v1/costs", "/v1/budgets", "/v1/networks", "/v1/environment/network", "/v1/environment/network/paths", "/v1/environment/identity-token",
   "/.well-known/openid-configuration", "/.well-known/identity-jwks.json", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
-  BILLING_WEBHOOK_PATH, BILLING_PAY_PATH, BILLING_CONFLICTS_PATH,
+  BILLING_WEBHOOK_PATH, BILLING_PAY_PATH, BILLING_CONFLICTS_PATH, "/v1/webhooks", "/v1/openapi.json",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -259,6 +263,7 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [BUDGET_ROUTE, () => "/v1/budgets/{id}/{id}"],
   [ORG_ROUTE, (m) => `/v1/orgs/{id}${m[2] ? `/${m[2]}` : ""}${m[3] ? "/{id}" : ""}`],
   [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
+  [WEBHOOK_ROUTE, (m) => `/v1/webhooks/{id}${m[2] ? `:${m[2]}` : m[3] ? `/deliveries${m[4] ? "/{id}:redeliver" : ""}` : ""}`],
   [BILLING_ROUTE, (m) => `/v1/orgs/{id}/billing${m[2] ? `:${m[2]}` : m[3] ? `/invoices${m[4] ? "/{id}" : ""}` : ""}`],
   [BILLING_ADMIN_ROUTE, (m) => (m[1] !== undefined ? "/v1/billing/conflicts/{id}:resolve" : "/v1/billing/subscriptions/{id}:bind")],
 ];
@@ -292,6 +297,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "GET /.well-known/identity-jwks.json",
   "GET /healthz",
   "GET /readyz",
+  "GET /v1/openapi.json",
   "GET /internal/tick/{id}",
   "POST /internal/tick/{id}",
   "POST /v1/internal/activity",
@@ -470,13 +476,23 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /v1/environments/{id}/zones/{id}/apps/{id}",
   "GET /v1/environments/{id}/zones/{id}/apps/{id}/logs",
   "DELETE /v1/snapshots/{id}",
+  // Webhooks: the caller's own, or an org's they administer (webhooks.ts).
+  "GET /v1/webhooks",
+  "POST /v1/webhooks",
+  "GET /v1/webhooks/{id}",
+  "PATCH /v1/webhooks/{id}",
+  "DELETE /v1/webhooks/{id}",
+  "POST /v1/webhooks/{id}:test",
+  "POST /v1/webhooks/{id}:rotate",
+  "GET /v1/webhooks/{id}/deliveries",
+  "POST /v1/webhooks/{id}/deliveries/{id}:redeliver",
 ]);
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json", "cost", "costs", "budgets", "user", "org", "template", "billing", "invoices", "subscriptions"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json", "cost", "costs", "budgets", "user", "org", "template", "billing", "invoices", "subscriptions", "webhooks", "deliveries"]));
 
-/** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
-const HANGAR_ID = /^(env|snap|z|net)-[a-z0-9-]+$/;
+/** Ids Hangar gave (environments, snapshots, zones, networks, webhooks and their deliveries): never something a user chose, and what errors name. */
+const HANGAR_ID = /^(env|snap|z|net|wh|whd)-[a-z0-9-]+$/;
 
 /**
  * The names a user chose in a path (a template, a provider, a credential, an environment), decoded; they
@@ -502,7 +518,7 @@ export function pathNames(path: string): string[] {
 }
 
 /** Route words an id follows. */
-const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests", "networks"]);
+const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests", "networks", "webhooks", "deliveries"]);
 
 /** Where a failed request's error code is kept for its log line, span and metric. */
 const ERROR_CODE = Symbol("hangar error code");
@@ -552,7 +568,9 @@ function sendSession(res: ServerResponse, broker: Broker, started: StartedSessio
 
 /** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
 export function createBrokerHandler(broker: Broker, options: HttpOptions) {
-  const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  /** Built on first ask: the routes do not change while the broker runs. */
+  let openApi: ReturnType<typeof openApiDocument> | undefined;
+  const route =async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const appRoutes = async (zones: Broker["zones"], env: EnvRow, zoneId: string, app: string | undefined, logs: string | undefined, actor: string) => {
       const method = req.method ?? "GET";
       if (!app && method === "GET") return sendJson(res, 200, { items: await zones.apps(env, zoneId) });
@@ -575,6 +593,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/.well-known/openid-configuration") return sendJson(res, 200, broker.identity.discovery(), { "cache-control": "public, max-age=300" });
     if (method === "GET" && path === "/.well-known/identity-jwks.json") return sendJson(res, 200, await broker.identity.jwks(), { "cache-control": "public, max-age=300" });
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
+    // The API's own description, generated from these routes (openapi/spec.ts); public, like the docs it feeds.
+    if (method === "GET" && path === "/v1/openapi.json") return sendJson(res, 200, (openApi ??= openApiDocument(API_ROUTES)));
     if (method === "GET" && path === "/readyz") {
       // Details (which check, why) only for whoever holds the metrics token; everyone else gets ok or failed.
       const token = broker.metricsToken;
@@ -759,6 +779,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       return void res.end();
     }
 
+    // Every route route-auth.ts does not call `signed-in` was answered above, before asking who is calling.
+    const template = routeTemplate(path);
+    const who = routeAuth(`${method} ${template}`);
+    if (who !== "signed-in") throw new HangarError("internal", `${method} ${template} is ${who} in route-auth.ts, but the router has no answer for it before sign-in`);
     // The console's session cookie stands in for a bearer token, only when there is none and only for an `hgc_`
     // console session; a console session is never taken as a bearer token (accounts.ts, CONSOLE_SESSION_PREFIX).
     const fromCookie = req.headers.authorization ? undefined : cookie(req, sessionCookieName(broker.config.publicUrl));
@@ -773,7 +797,6 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       broker.accounts.checkCsrf(cookieSession, typeof header === "string" ? header : undefined);
     }
     // An API token does only what its scopes allow, here, before any route runs: a route nobody listed needs `admin`.
-    const template = routeTemplate(path);
     requireScope(user, requiredScope(method, template), `${method} ${template}`);
     // Every audit entry this request causes names the token that acted.
     return actingAs(user.tokenId, async () => {
@@ -943,7 +966,9 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (path === "/v1/environments") {
         if (method === "POST") return sendJson(res, 202, (await broker.withCost([await broker.create(user, await readJson(req))]))[0]);
         if (method === "GET") {
-          const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label") };
+          // `label` and `state` may each be repeated; `state` also takes commas.
+          const states = url.searchParams.getAll("state").join(",");
+          const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label"), ...(states ? { state: states } : {}) };
           const page = await broker.list(user, query);
           return sendJson(res, 200, { ...page, items: await broker.withCost(page.items) });
         }
@@ -1055,6 +1080,22 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       }
       const snapshot = SNAPSHOT_ROUTE.exec(path);
       if (snapshot && method === "DELETE") return sendJson(res, 200, await broker.deleteSnapshot(user, decodeSegment(snapshot[1]!), { forget: url.searchParams.get("forget") === "true" }));
+      if (path === "/v1/webhooks") {
+        if (method === "GET") return sendJson(res, 200, { items: await broker.webhooks.list(user) });
+        if (method === "POST") return sendJson(res, 201, await broker.webhooks.create(user, await readJson(req)));
+      }
+      const webhook = WEBHOOK_ROUTE.exec(path);
+      if (webhook) {
+        const [, rawId, verb, deliveries, deliveryId] = webhook;
+        const id = decodeSegment(rawId!);
+        if (verb === "test" && method === "POST") return sendJson(res, 200, await broker.webhooks.test(user, id));
+        if (verb === "rotate" && method === "POST") return sendJson(res, 200, await broker.webhooks.rotate(user, id));
+        if (deliveries && !deliveryId && method === "GET") return sendJson(res, 200, { items: await broker.webhooks.deliveries(user, id) });
+        if (deliveries && deliveryId && method === "POST") return sendJson(res, 200, await broker.webhooks.redeliver(user, id, decodeSegment(deliveryId)));
+        if (!verb && !deliveries && method === "GET") return sendJson(res, 200, await broker.webhooks.get(user, id));
+        if (!verb && !deliveries && method === "PATCH") return sendJson(res, 200, await broker.webhooks.update(user, id, await readJson(req)));
+        if (!verb && !deliveries && method === "DELETE") return (await broker.webhooks.delete(user, id), sendJson(res, 200, {}));
+      }
       throw new HangarError("not_found", `no route ${method} ${path}`);
     });
   };

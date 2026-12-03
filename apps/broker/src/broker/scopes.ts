@@ -100,6 +100,17 @@ const ROUTES: Record<string, TokenScope | "any"> = {
   "GET /v1/orgs/{id}/retention": "envs:read",
   "GET /v1/gateways": "envs:read",
 
+  // Webhooks: their URLs, secrets and delivery logs are all a webhooks:manage token's (reading too: a URL is a secret's
+  // neighbour, often carrying the receiver's own token in its query).
+  "GET /v1/webhooks": "webhooks:manage",
+  "POST /v1/webhooks": "webhooks:manage",
+  "GET /v1/webhooks/{id}": "webhooks:manage",
+  "PATCH /v1/webhooks/{id}": "webhooks:manage",
+  "DELETE /v1/webhooks/{id}": "webhooks:manage",
+  "POST /v1/webhooks/{id}:test": "webhooks:manage",
+  "POST /v1/webhooks/{id}:rotate": "webhooks:manage",
+  "GET /v1/webhooks/{id}/deliveries": "webhooks:manage",
+  "POST /v1/webhooks/{id}/deliveries/{id}:redeliver": "webhooks:manage",
   // Cost: reading it is reading environments; setting a budget is not, so only a token that may do everything
   // its user may (admin, by being absent here) sets or removes one.
   "GET /v1/costs": "envs:read",

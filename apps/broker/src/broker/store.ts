@@ -394,6 +394,72 @@ const gatewayFrom = (r: Record<string, unknown>): GatewayRow => ({
   lastError: (r.last_error as string | null) ?? undefined,
 });
 
+export interface WebhookRow {
+  id: string;
+  owner: string;
+  url: string;
+  events: string[];
+  description?: string | undefined;
+  enabled: boolean;
+  createdBy: string;
+  createdAt: string;
+  /** Why Hangar paused it, and when (cleared when someone enables or pauses it themselves). */
+  paused?: { reason: string; at: string } | undefined;
+  /** Until when the secret a rotation replaced still signs deliveries, beside the new one. */
+  previousSecretUntil?: string | undefined;
+  /** Events in a row whose delivery failed every attempt (0 after one is delivered, or when it is enabled again). */
+  failedInARow: number;
+}
+
+const webhookFrom = (r: Record<string, unknown>): WebhookRow => ({
+  id: String(r.id),
+  owner: String(r.owner),
+  url: String(r.url),
+  events: r.events as string[],
+  description: (r.description as string | null) ?? undefined,
+  enabled: Boolean(r.enabled),
+  createdBy: String(r.created_by),
+  createdAt: iso(r.created_at),
+  ...(r.paused_reason ? { paused: { reason: String(r.paused_reason), at: iso(r.paused_at) } } : {}),
+  ...(r.previous_until ? { previousSecretUntil: iso(r.previous_until) } : {}),
+  failedInARow: Number(r.failed_in_a_row ?? 0),
+});
+
+export interface WebhookDeliveryRow {
+  id: string;
+  /** The order deliveries were written in. */
+  seq: number;
+  webhookId: string;
+  eventId: string;
+  type: string;
+  payload: string;
+  state: "pending" | "delivered" | "failed";
+  attempts: number;
+  createdAt: string;
+  nextAt?: string | undefined;
+  lastAt?: string | undefined;
+  statusCode?: number | undefined;
+  error?: string | undefined;
+  durationMs?: number | undefined;
+}
+
+const deliveryFrom = (r: Record<string, unknown>): WebhookDeliveryRow => ({
+  id: String(r.id),
+  seq: Number(r.seq),
+  webhookId: String(r.webhook_id),
+  eventId: String(r.event_id),
+  type: String(r.type),
+  payload: String(r.payload),
+  state: r.state as WebhookDeliveryRow["state"],
+  attempts: Number(r.attempts),
+  createdAt: iso(r.created_at),
+  nextAt: isoOpt(r.next_at),
+  lastAt: isoOpt(r.last_at),
+  statusCode: r.status_code === null || r.status_code === undefined ? undefined : Number(r.status_code),
+  error: (r.error as string | null) ?? undefined,
+  durationMs: r.duration_ms === null || r.duration_ms === undefined ? undefined : Number(r.duration_ms),
+});
+
 /** A user provider's settings: its kind's own (as its form names them), and the gateway every kind may name. */
 export interface ProviderSettingsRow {
   /** A registered gateway (POST /v1/gateways) its environments are reached through instead of the broker's. */
@@ -1096,6 +1162,205 @@ export class Store {
     );
   }
 
+  // Webhooks
+
+  /**
+   * A webhook, its secret encrypted with the broker's key: delivering needs it back, so it is not hashed. `check`
+   * is given the owner's webhooks first and throws to refuse (a cap, a URL they have): both run in one transaction
+   * holding the owner's webhook lock, so creates racing on any broker are counted one after another.
+   */
+  async insertWebhook(row: Omit<WebhookRow, "createdAt" | "paused" | "previousSecretUntil" | "failedInARow">, secret: string, check?: (theirs: WebhookRow[]) => void): Promise<WebhookRow> {
+    return this.#withinWebhooksOf(row.owner, async (tx, theirs) => {
+      check?.(theirs);
+      const { rows } = await tx.query<Record<string, unknown>>(
+        "insert into webhooks (id, owner, url, events, description, enabled, secret, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8) returning *",
+        [row.id, row.owner, row.url, jsonb(row.events), row.description ?? null, row.enabled, this.#box.encrypt(secret), row.createdBy],
+      );
+      return webhookFrom(rows[0]!);
+    });
+  }
+
+  /** `fn` in a transaction holding owner's webhook lock (taken by creates and URL changes on every broker), given their webhooks. */
+  async #withinWebhooksOf<T>(owner: string, fn: (tx: Pick<Db, "query">, theirs: WebhookRow[]) => Promise<T>): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`hangar.webhooks:${owner}`]);
+      const { rows } = await tx.query<Record<string, unknown>>("select * from webhooks where owner = $1 order by created_at, id", [owner]);
+      return fn(tx as Pick<Db, "query">, rows.map(webhookFrom));
+    });
+  }
+
+  async getWebhook(id: string): Promise<WebhookRow | undefined> {
+    const raw = await this.#one("select * from webhooks where id = $1", [id]);
+    return raw && webhookFrom(raw);
+  }
+
+  async webhooksOf(owners: readonly string[]): Promise<WebhookRow[]> {
+    return (await this.db.query("select * from webhooks where owner = any($1::text[]) order by created_at, id", [owners])).rows.map(webhookFrom);
+  }
+
+  /** The enabled webhooks of `owner` that asked for events of `type`. */
+  async webhooksFor(owner: string, type: string): Promise<WebhookRow[]> {
+    return (await this.db.query("select * from webhooks where owner = $1 and enabled and events ? $2", [owner, type])).rows.map(webhookFrom);
+  }
+
+  /**
+   * Changes webhook `id`. A new URL is checked by `guard.check` (given its owner's webhooks) under the owner's lock, as a create is.
+   * Enabling or pausing it forgets why Hangar paused it, except that pausing one paused for its maker (they left, or are no
+   * longer an admin) keeps that reason, so only its maker may enable it again.
+   */
+  async updateWebhook(id: string, change: Partial<Pick<WebhookRow, "url" | "events" | "description" | "enabled">>, guard?: { owner: string; check: (theirs: WebhookRow[]) => void }): Promise<WebhookRow | undefined> {
+    if (guard) {
+      return this.#withinWebhooksOf(guard.owner, async (tx, theirs) => {
+        guard.check(theirs);
+        return this.#updateWebhook(tx, id, change);
+      });
+    }
+    return this.#updateWebhook(this.db, id, change);
+  }
+
+  async #updateWebhook(db: Pick<Db, "query">, id: string, change: Partial<Pick<WebhookRow, "url" | "events" | "description" | "enabled">>): Promise<WebhookRow | undefined> {
+    const { rows } = await db.query<Record<string, unknown>>(
+      `update webhooks set url = coalesce($2, url), events = coalesce($3::jsonb, events), description = case when $4::boolean then $5 else description end,
+         enabled = coalesce($6, enabled),
+         paused_reason = case when $6::boolean is null or (not $6::boolean and paused_reason in ('maker_left', 'maker_not_admin')) then paused_reason end,
+         paused_at = case when $6::boolean is null or (not $6::boolean and paused_reason in ('maker_left', 'maker_not_admin')) then paused_at end,
+         failed_in_a_row = case when $6::boolean is null then failed_in_a_row else 0 end
+       where id = $1 returning *`,
+      [id, change.url ?? null, change.events ? jsonb(change.events) : null, "description" in change, change.description ?? null, change.enabled ?? null],
+    );
+    return rows[0] && webhookFrom(rows[0]);
+  }
+
+  /**
+   * Pauses `owner`'s webhooks that `createdBy` made, saying why; their ids. Those paused already (by someone, or for
+   * failing) get this reason too: it is the one their managers must see before sending there again.
+   */
+  async pauseWebhooksMadeBy(owner: string, createdBy: string, reason: string, at: string): Promise<string[]> {
+    const { rows } = await this.db.query(
+      "update webhooks set enabled = false, paused_reason = $3, paused_at = $4 where owner = $1 and created_by = $2 and paused_reason is distinct from $3 returning id",
+      [owner, createdBy, reason, at],
+    );
+    return rows.map((r) => String(r.id));
+  }
+
+  /** Pauses webhook `id` if it is enabled, saying why; whether it did. */
+  async pauseWebhook(id: string, reason: string, at: string): Promise<boolean> {
+    return (await this.db.query("update webhooks set enabled = false, paused_reason = $2, paused_at = $3 where id = $1 and enabled returning id", [id, reason, at])).rows.length > 0;
+  }
+
+  /** Counts an event's delivery to webhook `id` as failed (every attempt) or delivered; the failures in a row now. */
+  async countWebhookOutcome(id: string, failed: boolean): Promise<number> {
+    const raw = await this.#one("update webhooks set failed_in_a_row = case when $2 then failed_in_a_row + 1 else 0 end where id = $1 returning failed_in_a_row", [id, failed]);
+    return Number(raw?.failed_in_a_row ?? 0);
+  }
+
+  async deleteWebhook(id: string): Promise<boolean> {
+    return (await this.db.query("delete from webhooks where id = $1 returning id", [id])).rows.length > 0;
+  }
+
+  async webhookSecret(id: string): Promise<string | undefined> {
+    const raw = await this.#one("select secret from webhooks where id = $1", [id]);
+    return raw && this.#box.decrypt(String(raw.secret));
+  }
+
+  /** The secrets that sign webhook `id`'s deliveries at `at`: its own, then the one it replaced while that still signs. */
+  async webhookSecrets(id: string, at: string): Promise<string[] | undefined> {
+    const raw = await this.#one("select secret, previous_secret, previous_until > $2::timestamptz as previous_signs from webhooks where id = $1", [id, at]);
+    if (!raw) return undefined;
+    return [this.#box.decrypt(String(raw.secret)), ...(raw.previous_secret && raw.previous_signs ? [this.#box.decrypt(String(raw.previous_secret))] : [])];
+  }
+
+  /** Forgets the secrets rotations replaced whose overlap is over at `at`; how many. */
+  async forgetRotatedSecrets(at: string): Promise<number> {
+    return (await this.db.query("update webhooks set previous_secret = null, previous_until = null where previous_until <= $1 returning id", [at])).rows.length;
+  }
+
+  /** A new secret for webhook `id`; the one it replaces keeps signing beside it until `previousUntil`, if given. */
+  async setWebhookSecret(id: string, secret: string, previousUntil?: string): Promise<WebhookRow | undefined> {
+    const raw = previousUntil
+      ? await this.#one("update webhooks set previous_secret = secret, previous_until = $3, secret = $2 where id = $1 returning *", [id, this.#box.encrypt(secret), previousUntil])
+      : await this.#one("update webhooks set previous_secret = null, previous_until = null, secret = $2 where id = $1 returning *", [id, this.#box.encrypt(secret)]);
+    return raw && webhookFrom(raw);
+  }
+
+  async insertDeliveries(rows: readonly Pick<WebhookDeliveryRow, "id" | "webhookId" | "eventId" | "type" | "payload">[], at: string): Promise<void> {
+    for (const row of rows) {
+      await this.db.query("insert into webhook_deliveries (id, webhook_id, event_id, type, payload, created_at, next_at) values ($1, $2, $3, $4, $5, $6, $6)", [row.id, row.webhookId, row.eventId, row.type, row.payload, at]);
+    }
+  }
+
+  async deliveriesOf(webhookId: string, limit: number): Promise<WebhookDeliveryRow[]> {
+    return (await this.db.query("select * from webhook_deliveries where webhook_id = $1 order by created_at desc, seq desc limit $2", [webhookId, limit])).rows.map(deliveryFrom);
+  }
+
+  async getDelivery(webhookId: string, id: string): Promise<WebhookDeliveryRow | undefined> {
+    const raw = await this.#one("select * from webhook_deliveries where webhook_id = $1 and id = $2", [webhookId, id]);
+    return raw && deliveryFrom(raw);
+  }
+
+  /** The newest delivery of each webhook. */
+  async lastDeliveries(webhookIds: readonly string[]): Promise<Map<string, WebhookDeliveryRow>> {
+    const { rows } = await this.db.query("select distinct on (webhook_id) * from webhook_deliveries where webhook_id = any($1::text[]) order by webhook_id, created_at desc, seq desc", [webhookIds]);
+    return new Map(rows.map((r) => [String(r.webhook_id), deliveryFrom(r)]));
+  }
+
+  /**
+   * Up to `limit` pending deliveries whose time has come, at most one per webhook (its oldest), each held for
+   * `holdMs` as it is taken, so a broker that dies mid-attempt leaves it to be tried again then rather than lost or
+   * sent twice at once. A webhook with a delivery held (being sent, by any broker) has none taken, so it gets them
+   * one at a time and in order. Paused webhooks' deliveries wait, and so do those of the webhooks in `except`. `id`
+   * takes that one delivery, paused or not: a test or a redelivery someone asked for.
+   */
+  async takeDueDeliveries(now: string, limit: number, holdMs: number, options: { id?: string; except?: readonly string[] } = {}): Promise<WebhookDeliveryRow[]> {
+    // The state, time and hold are asked again of the row as it is updated: a pass that took it meanwhile has held it.
+    const { rows } = await this.db.query(
+      `update webhook_deliveries set held_until = $1::timestamptz + make_interval(secs => $3::double precision / 1000)
+       where id in (
+         select id from (
+           select distinct on (d.webhook_id) d.id, d.next_at, d.seq from webhook_deliveries d join webhooks w on w.id = d.webhook_id
+           where d.state = 'pending' and d.next_at <= $1::timestamptz and (d.held_until is null or d.held_until <= $1::timestamptz)
+             and (w.enabled or $4::text is not null) and ($4::text is null or d.id = $4)
+             and not (d.webhook_id = any($5::text[]))
+             and ($4::text is not null or not exists (
+               select 1 from webhook_deliveries h where h.webhook_id = d.webhook_id and h.state = 'pending' and h.held_until > $1::timestamptz))
+           order by d.webhook_id, d.seq
+         ) oldest order by next_at, seq limit $2)
+         and state = 'pending' and next_at <= $1::timestamptz and (held_until is null or held_until <= $1::timestamptz)
+       returning *`,
+      [now, limit, holdMs, options.id ?? null, [...(options.except ?? [])]],
+    );
+    return rows.map(deliveryFrom).sort((a, b) => a.seq - b.seq);
+  }
+
+  async recordAttempt(id: string, outcome: { state: WebhookDeliveryRow["state"]; at: string; nextAt: string | undefined; statusCode: number | undefined; error: string | undefined; durationMs: number }): Promise<void> {
+    await this.db.query(
+      "update webhook_deliveries set state = $2, attempts = attempts + 1, last_at = $3, next_at = $4, held_until = null, status_code = $5, error = $6, duration_ms = $7 where id = $1",
+      [id, outcome.state, outcome.at, outcome.nextAt ?? null, outcome.statusCode ?? null, outcome.error ?? null, outcome.durationMs],
+    );
+  }
+
+  /**
+   * Asks for a delivery to be tried again now: a failed one starts over, a pending one goes first. Not one being
+   * sent (held by a pass, on any broker): whether it was asked.
+   */
+  async redeliver(webhookId: string, id: string, now: string): Promise<boolean> {
+    const { rows } = await this.db.query(
+      "update webhook_deliveries set state = 'pending', attempts = 0, next_at = $3, held_until = null where webhook_id = $1 and id = $2 and state <> 'delivered' and (held_until is null or held_until <= $3::timestamptz) returning id",
+      [webhookId, id, now],
+    );
+    return rows.length > 0;
+  }
+
+  /** Lets go of delivery `id`, taken but not sent, so the next pass can take it. */
+  async releaseDelivery(id: string): Promise<void> {
+    await this.db.query("update webhook_deliveries set held_until = null where id = $1", [id]);
+  }
+
+  /** Forgets finished deliveries older than `before`. */
+  async pruneDeliveries(before: string): Promise<number> {
+    return (await this.db.query("delete from webhook_deliveries where state <> 'pending' and created_at < $1 returning id", [before])).rows.length;
+  }
+
   /** Detaches gateway `id` from every provider attached to it. */
   async detachGateway(id: string): Promise<void> {
     await this.db.query("update providers set settings = settings - 'gateway', updated_at = now() where settings->>'gateway' = $1", [id]);
@@ -1598,7 +1863,7 @@ export class Store {
 
   /**
    * Deletes the org: its members, its shares with others, every share on its environments (deleted ones,
-   * which can come back), its retention choice and its gateways (detached from what they served). The row
+   * which can come back), its retention choice, its gateways (detached from what they served) and its webhooks. The row
    * stays as a tombstone, its slug taken, until `purgeOrgTombstones` finds nothing kept under it.
    */
   async deleteOrg(id: string): Promise<void> {
@@ -1612,6 +1877,7 @@ export class Store {
       await tx.query("delete from retention where owner = $1", [owner]);
       await tx.query("update providers set settings = settings - 'gateway', updated_at = now() where settings->>'gateway' in (select id from gateways where owner = $1)", [owner]);
       await tx.query("delete from gateways where owner = $1", [owner]);
+      await tx.query("delete from webhooks where owner = $1", [owner]);
     });
   }
 

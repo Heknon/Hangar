@@ -14,6 +14,7 @@ import { TemplateBuilder } from "./pages/TemplateBuilder.tsx";
 import { CatalogPage } from "./pages/Catalog.tsx";
 import { ImagesPage } from "./pages/Images.tsx";
 import { ProvidersPage } from "./pages/Providers.tsx";
+import { WebhooksPage } from "./pages/Webhooks.tsx";
 import { ProviderFormPage } from "./pages/ProviderForm.tsx";
 import { StoragePage } from "./pages/Storage.tsx";
 import { AccountPage } from "./pages/Account.tsx";
@@ -88,6 +89,7 @@ const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: "/networks", label: "Networks", icon: "network" },
   { href: "/storage", label: "Storage", icon: "storage" },
   { href: "/orgs", label: "Orgs", icon: "orgs" },
+  { href: "/webhooks", label: "Webhooks", icon: "webhook" },
   { href: "/account", label: "Account", icon: "account" },
 ];
 
@@ -114,6 +116,7 @@ function routeFor(path: string, query: URLSearchParams = new URLSearchParams()):
   if ((m = match("/orgs/:slug", path))) return <OrgsPage key={m.slug} slug={m.slug!} />;
   if ((m = match("/orgs/:slug/billing", path))) return <BillingPage key={m.slug} slug={m.slug!} />;
   if (path === "/approvals") return <ApprovalsPage />;
+  if (path === "/webhooks") return <WebhooksPage />;
   return (
     <div className="page">
       <h1>Not found</h1>

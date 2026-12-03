@@ -794,6 +794,48 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `create index snapshots_owner_store on snapshots (owner, store)`,
     `alter table snapshots add column unreachable text`,
   ],
+  // 43 (phase 5): webhooks, per user or org, with their signing secret encrypted (and the one it replaced, which
+  // signs too until previous_until), how many events in a row failed; and each event sent to each, with its
+  // retries and outcome (the delivery log its managers read), held_until while a broker is sending it.
+  [
+    `create table webhooks (
+      id text primary key,
+      owner text not null,
+      url text not null,
+      events jsonb not null,
+      description text,
+      enabled boolean not null default true,
+      secret text not null,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      paused_reason text,
+      paused_at timestamptz,
+      previous_secret text,
+      previous_until timestamptz,
+      failed_in_a_row integer not null default 0
+    )`,
+    `create index webhooks_owner on webhooks (owner)`,
+    `create unique index webhooks_owner_url on webhooks (owner, url)`,
+    `create table webhook_deliveries (
+      id text primary key,
+      seq bigserial,
+      webhook_id text not null references webhooks (id) on delete cascade,
+      event_id text not null,
+      type text not null,
+      payload text not null,
+      state text not null default 'pending' check (state in ('pending', 'delivered', 'failed')),
+      attempts integer not null default 0,
+      created_at timestamptz not null default now(),
+      next_at timestamptz,
+      held_until timestamptz,
+      last_at timestamptz,
+      status_code integer,
+      error text,
+      duration_ms integer
+    )`,
+    `create index webhook_deliveries_due on webhook_deliveries (next_at) where state = 'pending'`,
+    `create index webhook_deliveries_webhook on webhook_deliveries (webhook_id, created_at desc, seq desc)`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

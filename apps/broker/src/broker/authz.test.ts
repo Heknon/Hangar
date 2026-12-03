@@ -7,6 +7,7 @@ import { startBroker, type RunningBroker } from "../server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody } from "../testkit.ts";
 import type { AccessRole } from "@hangar/protocol";
 import { API_ROUTES, routeTemplate } from "./http.ts";
+import { routeAuth } from "../openapi/spec.ts";
 
 /**
  * The authorization matrix (next.md section 17): every environment route, for every way of holding it (its
@@ -249,6 +250,7 @@ const ELSEWHERE: Record<string, Who> = {
   "GET /.well-known/jwks.json": "public",
   "GET /healthz": "public",
   "GET /readyz": "public",
+  "GET /v1/openapi.json": "public",
   "GET /v1/auth/providers": "public",
   "POST /v1/auth/login": "public",
   "POST /v1/auth/session": "public",
@@ -392,6 +394,16 @@ const ELSEWHERE: Record<string, Who> = {
   "GET /v1/environments": "signed-in",
   "POST /v1/environments": "signed-in",
   "GET /v1/environments:resumable": "signed-in",
+  // Webhooks: the caller's own, an org's admins' (webhooks.test.ts).
+  "GET /v1/webhooks": "signed-in",
+  "POST /v1/webhooks": "signed-in",
+  "GET /v1/webhooks/{id}": "signed-in",
+  "PATCH /v1/webhooks/{id}": "signed-in",
+  "DELETE /v1/webhooks/{id}": "signed-in",
+  "POST /v1/webhooks/{id}:test": "signed-in",
+  "POST /v1/webhooks/{id}:rotate": "signed-in",
+  "GET /v1/webhooks/{id}/deliveries": "signed-in",
+  "POST /v1/webhooks/{id}/deliveries/{id}:redeliver": "signed-in",
 };
 
 /** A path the route template stands for. */
@@ -505,6 +517,11 @@ describe("the authorization matrix", () => {
     }
   });
 
+  it("says who may call each route as the OpenAPI document does", () => {
+    const rows: Record<string, Who> = { ...Object.fromEntries(ROUTES.map((row) => [row.route, "signed-in" as const])), ...ELSEWHERE };
+    for (const [route, who] of Object.entries(rows)) expect(routeAuth(route), `${route} is ${who} here but ${routeAuth(route)} in route-auth.ts, which the router and the OpenAPI document follow`).toBe(who);
+  });
+
   it("answers nothing outside its routes, before asking who is calling", async () => {
     for (const [method, path] of [["PUT", "/v1/me"], ["POST", "/v1/environments/env-0000aaaa"], ["GET", "/v1/nothing-here"], ["PATCH", "/v1/snapshots/snap-0000aaaa"]] as const) {
       const response = await api(broker.url, undefined)(method, path, method === "GET" ? undefined : {});
@@ -531,7 +548,7 @@ describe("the authorization matrix", () => {
       const nobody = await call(method, path, undefined);
       // (Signed in, an event stream would stay open: only routes that take other credentials are asked so.)
       const asAlice = who === "public" || who === "signed-in" ? nobody : await call(method, path, STATIC.alice);
-      if (who === "public") expect(nobody.status, `${route} answers without credentials`).not.toBe(401);
+      if (who === "public") expect([401, 500], `${route} answers without credentials: ${JSON.stringify(nobody.body)}`).not.toContain(nobody.status);
       else if (who === "signed-in") expect([nobody.status, nobody.body.error?.code], route).toEqual([401, "unauthorized"]);
       // A user's own token is not what these take; the scheduler's tick is not there at all without its secret.
       else if (who === "cron") expect([401, 404], route).toContain(asAlice.status);
@@ -623,6 +640,8 @@ describe("the authorization matrix", () => {
           ["POST", "/v1/orgs", { slug: `x${made.body.id.slice(-6).toLowerCase()}`, name: "X" }],
           ["POST", "/v1/orgs/acme/members", { user: "grace" }],
           ["POST", "/v1/gateways", { url: "https://gw.example.test" }],
+          ["POST", "/v1/webhooks", { url: "https://hooks.example.test", events: ["env.ready"] }],
+          ["GET", "/v1/webhooks", undefined],
           ["PUT", "/v1/me/retention", { deletedDays: 5 }],
           ["PUT", "/v1/budgets/user/alice", { amount: 5 }],
           ["DELETE", "/v1/budgets/user/alice", undefined],

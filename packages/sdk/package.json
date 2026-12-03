@@ -1,0 +1,9 @@
+{
+  "name": "@hangar/sdk",
+  "version": "0.1.0",
+  "description": "A typed client for the Hangar API, generated from its OpenAPI document.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

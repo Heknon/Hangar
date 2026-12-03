@@ -30,6 +30,7 @@ export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
     identityTokens: metrics.counter("hangar_identity_tokens", "Workload identity tokens issued to environments (no labels: audiences are what people chose)"),
     moves: metrics.counter("hangar_moves", "Moves between providers by result (ok, or the error code)"),
     forks: metrics.counter("hangar_forks", "Fork attempts by method (volume-clone, volume-snapshot, light) and result (ok, unsupported, or the error code)"),
+    webhookDeliveries: metrics.counter("hangar_webhook_deliveries", "Webhook delivery attempts by result (delivered, retrying, failed) and reason (status, refused, no-answer, timeout)"),
     // Cost (phase 7): counts only, by bounded labels. No amount is ever a metric: an amount tied to a person is personal.
     budgetAlerts: metrics.counter("hangar_budget_alerts", "Budget thresholds passed, by budget kind (user, org, template) and level (warning, exceeded)"),
     estimates: metrics.counter("hangar_estimates", "Environments priced, by the pricing source that answered (live, bundled, ratecard, none)"),

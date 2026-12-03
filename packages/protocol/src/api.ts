@@ -242,19 +242,22 @@ const flag = z.preprocess((value) => value === "1" || value === "true" || value 
 export const ListEnvironmentsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   /** Opaque: the previous page's `nextCursor`. */
-  cursor: z.string().min(1).optional(),
-  state: z.preprocess(csv, z.array(State)).default([]),
+  cursor: z.string().min(1).optional().describe("The previous page's nextCursor."),
+  state: z.preprocess(csv, z.array(State)).default([]).describe("Only these states: repeat the parameter, or separate them with commas."),
   template: z.string().min(1).optional(),
   provider: z.string().min(1).optional(),
-  label: z.preprocess((v) => (typeof v === "string" ? [v] : v), z.array(z.string().regex(/^[^=]+=/, "label filters are key=value"))).default([]),
+  label: z
+    .preprocess((v) => (typeof v === "string" ? [v] : v), z.array(z.string().regex(/^[^=]+=/, "label filters are key=value")))
+    .default([])
+    .describe("key=value; repeat the parameter for more than one (all must match)."),
   /** Substring of the name, the envId, a label key or value, or the template. */
-  q: z.string().min(1).optional(),
+  q: z.string().min(1).optional().describe("A substring of the name, the envId, a label key or value, or the template."),
   /** Everyone's environments (admins). */
-  all: flag.default(false),
+  all: flag.default(false).describe("Everyone's environments (admins)."),
   /** `own`: the caller's and their orgs'; `shared`: those shared with the caller; `any` (default): both. */
-  scope: z.enum(["own", "shared", "any"]).default("any"),
+  scope: z.enum(["own", "shared", "any"]).default("any").describe("own: yours and your orgs'; shared: those shared with you; any: both."),
   /** Recently deleted environments instead of live ones, newest deletion first. */
-  deleted: flag.default(false),
+  deleted: flag.default(false).describe("Recently deleted environments instead of live ones, newest deletion first."),
 });
 export type ListEnvironmentsQuery = z.infer<typeof ListEnvironmentsQuery>;
 
