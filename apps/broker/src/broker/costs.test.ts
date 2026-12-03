@@ -1020,4 +1020,24 @@ describe("follow-up 2", () => {
     expect(digest(cli({ API_KEY: "one" }))).not.toBe(digest(cli({ OTHER_KEY: "one" })));
     expect(digest(http("token-one"))).not.toBe(digest({ remote: { http: "https://other.internal", token: "token-one" } }));
   });
+
+  it("reports an environment priced in two currencies this month once per currency, as its budget counts it (X1)", async () => {
+    const t = await setup();
+    const env = await t.create("alice");
+    await t.age(env.envId, 24);
+    Object.assign(t.broker.broker, { policy: Policy.parse({ ...testPolicy({ running: 10, total: 20 }), cost: { currency: "EUR", ratecards: [{ providers: ["local"], name: "eur", cpuHourly: 100 }] } }) });
+    expect(await reprice(t)).toMatchObject({ ran: true });
+    await t.age(env.envId, 1);
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1_000_000 });
+    const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
+    const budget = (await t.as("alice")<{ items: BudgetStatus[] }>("GET", "/v1/budgets")).body.items[0]!;
+    expect(report.currency).toBe("EUR");
+    expect(report.byEnvironment).toHaveLength(1);
+    // Its euro hour (2 CPUs at 100 an hour), not its dollar day added in.
+    expect(report.byEnvironment[0]!.accrued).toBeCloseTo(200, 0);
+    expect(report.accrued).toBeCloseTo(budget.spent, 2);
+    // Its dollar day apart, as before.
+    expect(report.otherCurrencies!.map((other) => other.currency)).toEqual(["USD"]);
+    expect(report.otherCurrencies![0]!.accrued).toBeCloseTo(24 * RUNNING, 2);
+  });
 });

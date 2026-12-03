@@ -422,13 +422,15 @@ export class Costs {
     const from = "($2::date::timestamp at time zone 'UTC')";
     const to = `least(now(), (($2::date + interval '1 month')::timestamp at time zone 'UTC'))`;
     type Row = { env_id: string; provider: string; template: string | null; created_by: string; name: string | null; state: string | null; label: string | null; accrued: number; hourly: number; source: string | null; currency: string; billedOnly?: boolean };
+    // One row per environment and currency: an environment priced in two currencies this month (policy changed
+    // currency) has its amounts in each kept apart, as its budget counts only the budget's own.
     const { rows } = await this.#db.query<Row>(
       `select l.env_id, max(l.provider) as provider, max(l.template) as template, max(l.created_by) as created_by, max(e.name) as name, max(e.state) as state, max(e.cost->>'label') as label,
          sum(${HOURS(from, to)} * ${RATE}) as accrued, sum(case when l.ended_at is null then ${RATE} else 0 end) as hourly,
-         max(l.source) as source, max(l.currency) as currency
+         max(l.source) as source, l.currency
        from cost_ledger l left join environments e on e.env_id = l.env_id
        where l.owner = $1 and l.started_at < (($2::date + interval '1 month')::timestamp at time zone 'UTC') and coalesce(l.ended_at, now()) > ${from}
-       group by l.env_id`,
+       group by l.env_id, l.currency`,
       params,
     );
     const { rows: clock } = await this.#db.query<{ left_hours: number }>(
