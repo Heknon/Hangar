@@ -63,8 +63,16 @@ export interface Offboarding {
   since: string;
   archiveAt: string;
   deleteAt: string;
-  /** The next step's time: archiveAt, then deleteAt. */
+  /** The next step's time: archiveAt, then deleteAt; sooner while a pause that failed is retried. */
   next: string;
+  /** How many times pausing it has failed since its maker left: the job retries, waiting longer each time. */
+  pauseFailures?: number;
+}
+
+/** An offboarding with no pause left to retry. */
+export function settled(off: Offboarding): Offboarding {
+  const { pauseFailures: _, ...rest } = off;
+  return rest;
 }
 
 export interface SnapshotRow {

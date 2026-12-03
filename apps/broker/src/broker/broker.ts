@@ -94,7 +94,7 @@ import { holding, type HeldLease } from "./lease.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
-import { ACTIVE_STATES, Store, type EnvRow, type PauseRecord, type RecoveryRecord, type ShareRow } from "./store.ts";
+import { ACTIVE_STATES, settled, Store, type EnvRow, type Offboarding, type PauseRecord, type RecoveryRecord, type ShareRow } from "./store.ts";
 import { highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
 import { Orgs, orgOwner, orgSlugOf } from "./orgs.ts";
@@ -1886,10 +1886,28 @@ export class Broker {
     const now = this.#now();
     for (const row of await this.store.envsMadeBy(orgOwner(slug), member)) {
       const archiveAt = new Date(now + parseDuration(archiveAfter)).toISOString();
-      await this.store.setOffboarding(row.envId, { member, since: new Date(now).toISOString(), archiveAt, deleteAt: new Date(now + parseDuration(deleteAfter)).toISOString(), next: archiveAt });
-      if (row.desiredState === "running") {
-        await this.pause("system", row.envId).catch((error: unknown) => this.logger.warn("Could not pause an environment whose maker left its org; the offboarding job tries again", { env_id: row.envId, error }));
-      }
+      const off: Offboarding = { member, since: new Date(now).toISOString(), archiveAt, deleteAt: new Date(now + parseDuration(deleteAfter)).toISOString(), next: archiveAt };
+      await this.store.setOffboarding(row.envId, off);
+      if (row.desiredState === "running") await this.#offboardingPause(row.envId, off);
+    }
+  }
+
+  /**
+   * Pauses what someone who left made. One that fails is tried again by the offboarding job, a minute later,
+   * then twice as long each time up to an hour, never later than its archive step (which pauses it too): it
+   * should not run on for days as the work of someone who is gone.
+   */
+  async #offboardingPause(envId: string, off: Offboarding): Promise<boolean> {
+    try {
+      await this.pause("system", envId);
+      if (off.pauseFailures) await this.store.setOffboarding(envId, { ...settled(off), next: off.archiveAt });
+      return true;
+    } catch (error) {
+      const failures = (off.pauseFailures ?? 0) + 1;
+      const retryAt = new Date(this.#now() + Math.min(60_000 * 2 ** (failures - 1), 3_600_000)).toISOString();
+      this.logger.warn("Could not pause an environment whose maker left its org; the offboarding job tries again", { env_id: envId, error, attempt: failures });
+      await this.store.setOffboarding(envId, { ...off, pauseFailures: failures, next: retryAt < off.archiveAt ? retryAt : off.archiveAt });
+      return false;
     }
   }
 
@@ -1910,6 +1928,12 @@ export class Broker {
     for (const row of await this.store.offboardingDue(now, batch)) {
       const off = row.offboarding!;
       try {
+        // A pause that failed, retried before the archive step is due.
+        if (off.pauseFailures && off.archiveAt > now && off.deleteAt > now) {
+          if (row.desiredState !== "running") await this.store.setOffboarding(row.envId, { ...settled(off), next: off.archiveAt });
+          else await this.#offboardingPause(row.envId, off);
+          continue;
+        }
         if (off.deleteAt <= now) {
           await this.#verb("system", "offboard.delete", row.envId, async (held) =>
             this.#leased(held.envId, async (leased) => {
@@ -1924,7 +1948,7 @@ export class Broker {
           const levels = await this.#pauseLevels(row);
           if (levels.some((level) => level.level === "archive") && !row.pause?.archived) await this.pause("system", row.envId, { level: "archive" });
           else if (row.desiredState === "running") await this.pause("system", row.envId);
-          await this.store.setOffboarding(row.envId, { ...off, next: off.deleteAt });
+          await this.store.setOffboarding(row.envId, { ...settled(off), next: off.deleteAt });
           counts.archived++;
         }
       } catch (error) {

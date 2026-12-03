@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type Me, type Org, type ShareList } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
+import { HangarError, Policy, type Environment, type Me, type Org, type ShareList } from "@hangar/protocol";
+import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
@@ -13,7 +13,7 @@ afterEach(async () => {
   running = [];
 });
 
-async function setup(options: { policy?: Record<string, unknown>; mode?: "cloud" } = {}) {
+async function setup(options: { policy?: Record<string, unknown>; mode?: "cloud"; provider?: ProviderClient } = {}) {
   const dataDir = tempDir();
   const clock = { now: Date.now() };
   const policy = Policy.parse({ ...testPolicy({ running: 10, total: 20 }), ...options.policy });
@@ -21,7 +21,7 @@ async function setup(options: { policy?: Record<string, unknown>; mode?: "cloud"
     ...(options.mode ? { mode: options.mode } : {}),
     auth: { tokens: { [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "bob" }, [CAROL]: { user: "carol" }, [DAVE]: { user: "dave" }, [TOKENS.root]: { user: "root", admin: true } } },
   });
-  const broker = await startBroker(config, { db: testDb(), providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => clock.now });
+  const broker = await startBroker(config, { db: testDb(), providers: { local: options.provider ?? inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => clock.now });
   running.push(broker);
   const [alice, bob, carol, dave] = [api(broker.url, TOKENS.alice), api(broker.url, TOKENS.bob), api(broker.url, CAROL), api(broker.url, DAVE)];
   for (const as of [alice, bob, carol, dave]) await as("GET", "/v1/me");
@@ -112,6 +112,40 @@ describe("orgs", () => {
     expect((await state(gone.envId)).state).toBe("deleted");
     expect((await state(kept.envId)).state).not.toBe("deleted");
     expect(readAudit(t.dataDir).filter((e) => e.action === "offboard.delete").map((e) => [e.envId, e.result])).toEqual([[gone.envId, "ok"]]);
+  });
+
+  it("retry a pause that failed when its maker left, soon and then less often, not at the archive step", async () => {
+    const inner = inProcessClient(memoryProvider({ readyAfterMs: 0 }));
+    const failing = { pauses: 0, failures: 2 };
+    const provider: ProviderClient = {
+      description: inner.description,
+      call(verb, request) {
+        if (verb === "pause" && (failing.pauses++, failing.failures-- > 0)) return Promise.reject(new HangarError("backend_unavailable", "the provider is down"));
+        return inner.call(verb, request);
+      },
+    };
+    const t = await setup({ provider, policy: { orgs: { offboarding: { archiveAfter: "7d", deleteAfter: "30d" } } } });
+    await acme(t);
+    const app = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "app", org: "acme" })).body;
+    expect((await t.carol("DELETE", "/v1/orgs/acme/members/alice")).status).toBe(200);
+    const row = async () => (await t.broker.store.getEnv(app.envId))!;
+    expect([(await row()).desiredState, failing.pauses]).toEqual(["running", 1]);
+    // Due again within minutes, not in seven days.
+    const left = t.clock.now;
+    const next = Date.parse((await row()).offboarding!.next);
+    expect(next - t.clock.now).toBeLessThanOrEqual(5 * 60_000);
+    t.clock.now = next;
+    await t.broker.offboardingTick(10);
+    expect([(await row()).desiredState, failing.pauses]).toEqual(["running", 2]);
+    // Each failure waits longer before the next try.
+    const later = Date.parse((await row()).offboarding!.next);
+    expect(later - t.clock.now).toBeGreaterThan(next - left);
+    t.clock.now = later;
+    await t.broker.offboardingTick(10);
+    expect([(await row()).desiredState, failing.pauses]).toEqual(["paused", 3]);
+    // Paused: the next step is the archive, on its own schedule, and nothing is archived before it.
+    expect((await row()).offboarding!.next).toBe((await row()).offboarding!.archiveAt);
+    expect(await t.broker.offboardingTick(10)).toEqual({ archived: 0, deleted: 0 });
   });
 
   it("stop offboarding what a member made when they are added back before it is deleted", async () => {

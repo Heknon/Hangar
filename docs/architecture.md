@@ -1026,7 +1026,8 @@ are unambiguous: an org cannot take a user's id, and a new identity, an invite o
 org's slug; `slug/name` resolves to the org's environment first) and members with `owner`, `admin` or `member`. Environments made with `org` set are owned
 by `org:<slug>`; the org's owners and admins have the owner role on all of them, and so does the member
 who made one while they are a member; other members have only what is shared with the org. Nobody outside an org learns anything about it. When a member leaves or is removed,
-what they made in the org is paused at once, archived after `orgs.offboarding.archiveAfter` (7 days) and
+what they made in the org is paused at once (a pause that fails is retried by the job a minute later, then
+twice as long each time up to an hour), archived after `orgs.offboarding.archiveAfter` (7 days) and
 deleted after `deleteAfter` (30 days) by the `offboarding` job, unless an admin takes it over first, or
 they are added back (then it is theirs again, still paused).
 
