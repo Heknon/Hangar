@@ -144,7 +144,7 @@ function secretMatches(header: string | undefined, secret: string): boolean {
   return presented.length === expected.length && timingSafeEqual(presented, expected);
 }
 
-const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover|fork|restore)|\/(events|snapshots|shares))?$/;
+const ENV_ROUTE = /^\/v1\/environments\/([^/:]+)(?::(pause|connect|resume|recreate|run|takeover|fork|restore|move)|\/(events|snapshots|shares))?$/;
 /** An org, its members, one member: `/v1/orgs/{slug}[/members[/{user}]]`. */
 /** A registered gateway: `/v1/gateways/{id}[:check]`. */
 const GATEWAY_ROUTE = /^\/v1\/gateways\/([^/:]+)(?::(check))?$/;
@@ -154,6 +154,10 @@ const SHARE_ROUTE = /^\/v1\/environments\/([^/:]+)\/shares\/([^/]+)$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
 /** An environment's exposed ports, one port, and its share links. */
 const PORT_ROUTE = /^\/v1\/environments\/([^/:]+)\/ports(?:\/([0-9]{1,5})(\/links)?)?$/;
+/** A network (by id, name, or `org/name` with the slash encoded), its members, one member. */
+const NETWORK_ROUTE = /^\/v1\/networks\/([^/:]+)(?:\/(members)(?:\/([^/]+))?)?$/;
+/** The ports an environment publishes to its networks, and one of them. */
+const NETWORK_PORT_ROUTE = /^\/v1\/environments\/([^/:]+)\/network-ports(?:\/([0-9]{1,5}))?$/;
 /** The environment credential's own zones: list/request, one zone, its verbs, its credentials. */
 const ENV_ZONE_ROUTE = /^\/v1\/environment\/zones(?:\/(z-[a-z0-9]+)(?::(resize|extend|touch)|\/(credentials))?)?$/;
 /** A zone's apps, the same for an environment's credential and for its owner. */
@@ -211,7 +215,8 @@ const STATIC_PATHS = new Set([
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test",
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
-  "/v1/orgs", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
+  "/v1/orgs", "/v1/networks", "/v1/environment/network", "/v1/environment/network/paths", "/v1/environment/identity-token",
+  "/.well-known/openid-configuration", "/.well-known/identity-jwks.json", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -232,6 +237,8 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
   [TICK_ROUTE, () => "/internal/tick/{id}"],
   [GATEWAY_ROUTE, (m) => `/v1/gateways/{id}${m[2] ? ":check" : ""}`],
+  [NETWORK_ROUTE, (m) => `/v1/networks/{id}${m[2] ? "/members" : ""}${m[3] ? "/{id}" : ""}`],
+  [NETWORK_PORT_ROUTE, (m) => `/v1/environments/{id}/network-ports${m[2] ? "/{port}" : ""}`],
   [ORG_ROUTE, (m) => `/v1/orgs/{id}${m[2] ? `/${m[2]}` : ""}${m[3] ? "/{id}" : ""}`],
   [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
 ];
@@ -260,6 +267,9 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   // Public, or with credentials of their own (a gateway's, the scheduler's, an environment's, a sign-in flow's).
   "GET /.well-known/hangar",
   "GET /.well-known/jwks.json",
+  // The workload identity issuer's discovery and keys, for clouds (next.md section 19).
+  "GET /.well-known/openid-configuration",
+  "GET /.well-known/identity-jwks.json",
   "GET /healthz",
   "GET /readyz",
   "GET /internal/tick/{id}",
@@ -286,6 +296,10 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/environment/zones/{id}/apps",
   "DELETE /v1/environment/zones/{id}/apps/{id}",
   "GET /v1/environment/zones/{id}/apps/{id}/logs",
+  "GET /v1/environment/network",
+  "PUT /v1/environment/network",
+  "POST /v1/environment/network/paths",
+  "POST /v1/environment/identity-token",
   "GET /v1/oauth/callback",
   "POST /v1/auth/login",
   "GET /v1/auth/providers",
@@ -324,6 +338,12 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "PUT /v1/orgs/{id}/retention",
   "POST /v1/orgs/{id}/members",
   "DELETE /v1/orgs/{id}/members/{id}",
+  "GET /v1/networks",
+  "POST /v1/networks",
+  "GET /v1/networks/{id}",
+  "DELETE /v1/networks/{id}",
+  "POST /v1/networks/{id}/members",
+  "DELETE /v1/networks/{id}/members/{id}",
   "GET /v1/forges",
   "POST /v1/forges/{id}/oauth:start",
   "PUT /v1/forges/{id}/token",
@@ -385,11 +405,15 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/environments/{id}:takeover",
   "POST /v1/environments/{id}:fork",
   "POST /v1/environments/{id}:restore",
+  "POST /v1/environments/{id}:move",
   "GET /v1/environments/{id}/ports",
   "POST /v1/environments/{id}/ports",
   "DELETE /v1/environments/{id}/ports/{port}",
   "POST /v1/environments/{id}/ports/{port}/links",
   "DELETE /v1/environments/{id}/ports/{port}/links",
+  "GET /v1/environments/{id}/network-ports",
+  "POST /v1/environments/{id}/network-ports",
+  "DELETE /v1/environments/{id}/network-ports/{port}",
   "GET /v1/environments/{id}/zones",
   "DELETE /v1/environments/{id}/zones/{id}",
   "POST /v1/environments/{id}/zones/{id}:extend",
@@ -402,10 +426,10 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
 ]);
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json"]));
 
 /** Ids Hangar gave (environments, snapshots, zones): never something a user chose, and what errors name. */
-const HANGAR_ID = /^(env|snap|z)-[a-z0-9-]+$/;
+const HANGAR_ID = /^(env|snap|z|net)-[a-z0-9-]+$/;
 
 /**
  * The names a user chose in a path (a template, a provider, a credential, an environment), decoded; they
@@ -417,7 +441,7 @@ export function pathNames(path: string): string[] {
   return segments
     // An id only where the route puts ids (after environments, snapshots, zones): a template or provider
     // named like one before that was refused is still a name.
-    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")) && !(segments[i - 1] === "ports" && /^[0-9]+$/.test(segment)))
+    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")) && !((segments[i - 1] === "ports" || segments[i - 1] === "network-ports") && /^[0-9]+$/.test(segment)))
     .flatMap((segment) => {
       try {
         const decoded = decodeURIComponent(segment);
@@ -431,7 +455,7 @@ export function pathNames(path: string): string[] {
 }
 
 /** Route words an id follows. */
-const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests"]);
+const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests", "networks"]);
 
 /** Where a failed request's error code is kept for its log line, span and metric. */
 const ERROR_CODE = Symbol("hangar error code");
@@ -501,6 +525,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (!API_ROUTES.has(`${method} ${routeTemplate(path)}`)) throw new HangarError("not_found", `no route ${method} ${path}`);
     if (method === "GET" && path === "/.well-known/hangar") return sendJson(res, 200, broker.wellKnown());
     if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
+    if (method === "GET" && path === "/.well-known/openid-configuration") return sendJson(res, 200, broker.identity.discovery(), { "cache-control": "public, max-age=300" });
+    if (method === "GET" && path === "/.well-known/identity-jwks.json") return sendJson(res, 200, await broker.identity.jwks(), { "cache-control": "public, max-age=300" });
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
     if (method === "GET" && path === "/readyz") {
       // Details (which check, why) only for whoever holds the metrics token; everyone else gets ok or failed.
@@ -546,6 +572,11 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       return sendJson(res, 200, await broker.redeemPreviewLink(await readJson(req)));
     }
     if (method === "GET" && path === "/v1/environment/credentials") return sendJson(res, 200, await broker.environmentCredentials(req.headers.authorization));
+    // Environment networks and workload identity: the environment's own credential, never a user's.
+    if (method === "GET" && path === "/v1/environment/network") return sendJson(res, 200, await broker.environmentNetwork(req.headers.authorization), { "cache-control": "no-store" });
+    if (method === "PUT" && path === "/v1/environment/network") return sendJson(res, 200, await broker.joinEnvironmentNetwork(req.headers.authorization, await readJson(req)));
+    if (method === "POST" && path === "/v1/environment/network/paths") return sendJson(res, 200, await broker.reportEnvironmentPaths(req.headers.authorization, await readJson(req)));
+    if (method === "POST" && path === "/v1/environment/identity-token") return sendJson(res, 200, await broker.environmentIdentityToken(req.headers.authorization, await readJson(req)), { "cache-control": "no-store" });
     if (path === "/v1/environment/snapshot") {
       // The environment's own credential, like forge-tokens: never a user's.
       if (method === "PUT") {
@@ -840,6 +871,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
         if (method === "POST" && action === "run") return streamRun(broker, user, envId, await readJson(req), req, res);
         if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
+        if (method === "POST" && action === "move") return sendJson(res, 200, await broker.move(user, envId, await readJson(req)));
       if (method === "POST" && action === "takeover") return sendJson(res, 200, await broker.takeover(user, envId));
         if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
         if (method === "GET" && !action) return sendJson(res, 200, await broker.get(user, envId));
@@ -852,6 +884,23 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       }
       const share = SHARE_ROUTE.exec(path);
       if (share && method === "DELETE") return sendJson(res, 200, await broker.unshare(user, decodeSegment(share[1]!), decodeSegment(share[2]!)));
+      const networkPort = NETWORK_PORT_ROUTE.exec(path);
+      if (networkPort) {
+        const envId = decodeSegment(networkPort[1]!);
+        if (networkPort[2] === undefined && method === "GET") return sendJson(res, 200, await broker.listNetworkPorts(user, envId));
+        if (networkPort[2] === undefined && method === "POST") return sendJson(res, 200, await broker.publishNetworkPort(user, envId, await readJson(req)));
+        if (networkPort[2] !== undefined && method === "DELETE") return sendJson(res, 200, await broker.unpublishNetworkPort(user, envId, Number(networkPort[2])));
+      }
+      if (path === "/v1/networks" && method === "GET") return sendJson(res, 200, await broker.listNetworks(user));
+      if (path === "/v1/networks" && method === "POST") return sendJson(res, 201, await broker.createNetwork(user, await readJson(req)));
+      const network = NETWORK_ROUTE.exec(path);
+      if (network) {
+        const ref = decodeSegment(network[1]!);
+        if (!network[2] && method === "GET") return sendJson(res, 200, await broker.getNetwork(user, ref));
+        if (!network[2] && method === "DELETE") return (await broker.deleteNetwork(user, ref), sendJson(res, 200, {}));
+        if (network[2] && !network[3] && method === "POST") return sendJson(res, 200, await broker.addNetworkMember(user, ref, await readJson(req)));
+        if (network[2] && network[3] && method === "DELETE") return (await broker.removeNetworkMember(user, ref, decodeSegment(network[3])), sendJson(res, 200, {}));
+      }
       const portRoute = PORT_ROUTE.exec(path);
       if (portRoute) {
         const envId = decodeSegment(portRoute[1]!);

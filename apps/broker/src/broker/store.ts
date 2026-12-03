@@ -1081,6 +1081,15 @@ export class Store {
   }
 
   /** The level an environment paused at, and when the reaper next looks at it; undefined clears both (a resume). */
+  /** A move (next.md section 19): the environment is now on this provider, with this spec (a region override). */
+  async setProvider(envId: string, provider: { scope: ProviderScope; owner: string; name: string }, spec: ResolvedSpec, hash: string): Promise<void> {
+    await this.#updateEnv(
+      envId,
+      "update environments set provider_scope = $2, provider_owner = $3, provider = $4, spec = $5, spec_hash = $6, generation = generation + 1 where env_id = $1",
+      [envId, provider.scope, provider.owner, provider.name, jsonb(spec), hash],
+    );
+  }
+
   async setUseRepoConfig(envId: string, use: boolean): Promise<void> {
     await this.#updateEnv(envId, "update environments set use_repo_config = $2 where env_id = $1", [envId, use]);
   }
@@ -1971,6 +1980,30 @@ export class Store {
     await this.db.query("insert into signing_keys (id, jwk) values ('primary', $1) on conflict do nothing", [this.#box.encrypt(await generate())]);
     const raw = await this.#one("select jwk from signing_keys order by created_at, id limit 1", []);
     return this.#box.decrypt(String(raw!.jwk));
+  }
+
+  /** The workload identity issuer's keys, newest first, decrypted: current ones and retired ones still verifying. */
+  async identityKeys(): Promise<{ kid: string; privateJwk: string; createdAt: string; retiredAt?: string }[]> {
+    const { rows } = await this.db.query<Record<string, unknown>>("select * from identity_keys order by created_at desc, kid desc");
+    return rows.map((r) => ({
+      kid: String(r.kid),
+      privateJwk: this.#box.decrypt(String(r.private_jwk)),
+      createdAt: new Date(String(r.created_at)).toISOString(),
+      ...(r.retired_at ? { retiredAt: new Date(String(r.retired_at)).toISOString() } : {}),
+    }));
+  }
+
+  /** Adds a key (encrypted), retiring the ones before it at `at`; keys retired before `dropBefore` are deleted. */
+  async rotateIdentityKey(kid: string, privateJwk: string, at: string, dropBefore: string, unlessNewerThan?: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      await tx.query("lock table identity_keys in share row exclusive mode");
+      // Another replica rotated meanwhile: its key serves.
+      if (unlessNewerThan && (await tx.query("select 1 from identity_keys where created_at > $1 limit 1", [unlessNewerThan])).rows.length) return false;
+      await tx.query("update identity_keys set retired_at = $1 where retired_at is null", [at]);
+      await tx.query("insert into identity_keys (kid, private_jwk, created_at) values ($1, $2, $3)", [kid, this.#box.encrypt(privateJwk), at]);
+      await tx.query("delete from identity_keys where retired_at is not null and retired_at < $1", [dropBefore]);
+      return true;
+    });
   }
 
   async insertZone(row: ZoneRow): Promise<void> {

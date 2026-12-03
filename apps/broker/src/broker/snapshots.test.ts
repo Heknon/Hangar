@@ -23,7 +23,7 @@ async function setup(options: { enabled?: boolean; repoReader?: RepoReader; temp
   const dataDir = tempDir();
   const provider = spyClient(inProcessClient(memoryProvider({ readyAfterMs: options.readyAfterMs ?? 0 })));
   let now = Date.parse("2026-11-01T10:00:00Z");
-  const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: options.enabled ?? true, retention: "7d", keep: 3, maxSize: "1mb" } });
+  const policy = Policy.parse({ ...testPolicy({ running: 5, total: 20 }), snapshots: { enabled: options.enabled ?? true, retention: "7d", keep: 3, maxSize: "1mb" }, ...(options.enabled === false ? { networks: { enabled: false }, identity: { enabled: false } } : {}) });
   const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates: options.templates ?? testTemplates(), eventPollMs: 20, reaper: false, now: () => now, ...(options.repoReader ? { repoReader: options.repoReader } : {}) });
   running.push(broker);
   const env = (token: string | undefined) => async (method: string, path: string, body?: Buffer) => {
@@ -200,7 +200,7 @@ describe("snapshots", () => {
 
     const off = await setup({ enabled: false });
     const plain = (await off.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
-    // Without snapshots (and without forges) environments get no credential at all.
+    // Without snapshots (and without forges, networks or workload identity) environments get no credential at all.
     expect(creates(off).at(-1)!.hangar).toBeUndefined();
     expect((await off.alice("POST", "/v1/environments", { template: "default", restoreFrom: "snap-x" })).status).toBe(403);
   });

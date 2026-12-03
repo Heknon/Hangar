@@ -499,6 +499,40 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table snapshots add column checked_at timestamptz`,
     `create index snapshots_failed_recheck on snapshots (created_at) where failed is not null and handle is not null`,
   ],
+  // Phase 4b: environment networks. A network is named per owner (a person, or org:<slug>); members are envIds, so a
+  // move keeps them; published ports are each environment's own; a member's control runtime registers its Noise key
+  // and where its peers' names are; each environment numbers its peers' loopback addresses; the dialing side reports
+  // each pair's path. And the workload identity issuer's keys (current and the ones still verifying).
+  [
+    `create table networks (
+      id text primary key,
+      name text not null,
+      owner text not null,
+      created_by text not null,
+      created_at timestamptz not null default now()
+    )`,
+    `create unique index networks_owner_name on networks (owner, name)`,
+    `create table network_members (
+      network_id text not null references networks (id) on delete cascade,
+      env_id text not null,
+      added_by text not null,
+      added_at timestamptz not null default now(),
+      primary key (network_id, env_id)
+    )`,
+    `create index network_members_env on network_members (env_id)`,
+    `create table network_ports (env_id text not null, port integer not null, created_by text not null, created_at timestamptz not null default now(), primary key (env_id, port))`,
+    `create table network_keys (env_id text primary key, key text not null, names text not null, joined_at timestamptz not null)`,
+    `create table network_addresses (
+      env_id text not null,
+      peer_env_id text not null,
+      network_id text not null references networks (id) on delete cascade,
+      idx integer not null,
+      primary key (env_id, peer_env_id, network_id),
+      unique (env_id, idx)
+    )`,
+    `create table network_paths (from_env text not null, to_env text not null, path text not null, latency_ms double precision, reason text, at timestamptz not null, primary key (from_env, to_env))`,
+    `create table identity_keys (kid text primary key, private_jwk text not null, created_at timestamptz not null default now(), retired_at timestamptz)`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

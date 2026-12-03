@@ -12,6 +12,25 @@ import {
   ListEnvironmentsQuery,
   PauseRequest,
   PREVIEW_CONTROL_SCOPE,
+  PEER_CONTROL_SCOPE,
+  peerSubject,
+  peerHost,
+  CONTROL_PORT,
+  CreateNetworkRequest,
+  AddNetworkMemberRequest,
+  PublishNetworkPortRequest,
+  EnvironmentNetworkJoin,
+  EnvironmentPathReport,
+  IdentityTokenRequest,
+  identitySubject,
+  MoveRequest,
+  type MoveResult,
+  type Network,
+  type NetworkList,
+  type EnvironmentNetwork,
+  type EnvironmentPeer,
+  type PeerRoute,
+  type IdentityTokenResponse,
   PROTOCOL,
   previewPort,
   RedeemPreviewLinkRequest,
@@ -120,6 +139,8 @@ import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.t
 import { newSnapshotId, SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { Zones } from "./zones.ts";
 import { checkForwardPorts, notExposed, Ports } from "./ports.ts";
+import { Networks, type NetworkRow } from "./networks.ts";
+import { IdentityIssuer } from "./identity.ts";
 import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
@@ -194,6 +215,12 @@ const CREDENTIAL_NAME = /^[A-Za-z0-9_.-]+$/;
 export const ENV_TOKEN_PREFIX = "hgv_";
 /** Environments fetch tokens every few minutes; this leaves room for retries and restarts. */
 const ENV_TOKEN_FETCHES_PER_MINUTE = 30;
+/** A control runtime asks for its network this often; its peers' tokens last TOKEN_TTL_MS. */
+const NETWORK_REFRESH_SECONDS = 15;
+/** Each environment's network calls a minute (a refresh, its path reports, a retry or two). */
+const NETWORK_CALLS_PER_MINUTE = 30;
+/** How long a peer's control endpoint, asked of its provider, is reused for its peers' routes. */
+const NETWORK_ENDPOINT_CACHE_MS = 30_000;
 
 export interface BrokerOptions {
   config: BrokerConfig;
@@ -214,6 +241,8 @@ export interface BrokerOptions {
   leaseMs?: number;
   /** How long a user's change waits for the lifecycle lease before it is a retryable conflict (default 3 s). */
   leaseWaitMs?: number;
+  /** How long a move waits for its target to be ready before it is undone (default 10 min). */
+  moveTimeoutMs?: number;
   /** For `env:` secrets and the LDAP service password. */
   env?: NodeJS.ProcessEnv;
   /** Replaces the LDAP provider's directory (tests). */
@@ -391,6 +420,12 @@ export class Broker {
   readonly zones: Zones;
   readonly artifactory: Artifactory;
   readonly ports: Ports;
+  readonly networks: Networks;
+  /** The workload identity issuer (OIDC): its discovery, JWKS and environments' tokens. */
+  readonly identity: IdentityIssuer;
+  readonly #networkLimiter: EnvRateLimiter;
+  /** Peers' control endpoints, by envId, for NETWORK_ENDPOINT_CACHE_MS while their generation holds. */
+  readonly #peerEndpoints = new Map<string, { at: number; generation: number; endpoint: Extract<Endpoint, { kind: "ws" }> | undefined }>();
   /** The runtimes environments may ask for: the config's, else the bundle manifest's, else DEFAULT_RUNTIMES. */
   readonly runtimes: RuntimeInfo[];
   readonly #repoReader: RepoReader;
@@ -403,6 +438,7 @@ export class Broker {
   readonly #leaseAt: (() => string) | undefined;
   readonly #leaseMs: number;
   readonly #leaseWaitMs: number;
+  readonly #moveTimeoutMs: number;
   readonly #env: NodeJS.ProcessEnv;
   readonly logger: Logger;
   /** Environments a list left out whose status then failed, and until when not to ask again. */
@@ -439,6 +475,7 @@ export class Broker {
     this.#leaseAt = driven ? () => new Date(driven()).toISOString() : undefined;
     this.#leaseMs = options.leaseMs ?? LEASE_MS;
     this.#leaseWaitMs = options.leaseWaitMs ?? LEASE_WAIT_MS;
+    this.#moveTimeoutMs = options.moveTimeoutMs ?? 600_000;
     this.#env = options.env ?? process.env;
     const sinks = options.audit ? { log: options.audit, close: async () => {} } : auditSinks(config, { env: this.#env, logger: this.logger, store, onDrop: () => this.metrics.auditDropped.add(1), ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#audit = sinks.log;
@@ -493,6 +530,9 @@ export class Broker {
       deletedRule: () => this.retention.rule("deletedDays"),
     });
     this.ports = new Ports({ db: store.db, policy: this.policy, now: this.#now, gatewayUrl: (envId, runtime) => this.#servedAt(envId, runtime), hostRouting: !!config.gatewayHostSuffix });
+    this.networks = new Networks({ db: store.db, now: this.#now });
+    this.identity = new IdentityIssuer({ store, issuer: config.identityIssuer ?? config.publicUrl, now: this.#now });
+    this.#networkLimiter = new EnvRateLimiter(NETWORK_CALLS_PER_MINUTE, 60_000, this.#now);
     this.zones = new Zones({
       store,
       policy: this.policy,
@@ -1587,6 +1627,8 @@ export class Broker {
       await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
       // Its previews and share links go with it.
       await this.ports.forget(envId);
+      // And its networks: memberships, published ports, key. (Ones deleted by the reaper are left out of every network view.)
+      await this.networks.forget(envId);
       return this.#toEnvironment(row, { state: "deleted" });
     }));
   }
@@ -1733,6 +1775,334 @@ export class Broker {
       if (!(await this.ports.get(row.envId, port))) throw notExposed(ref, port);
       return { revoked: await this.ports.revokeLinks(row.envId, port) };
     });
+  }
+
+  // ---- Environment networks (next.md section 19; docs/architecture.md, "Environment networks") ----
+
+  /** The owners whose networks the caller sees: themselves and each org they are in. */
+  async #networkOwners(user: Principal): Promise<string[]> {
+    return [user.id, ...[...(await this.orgs.memberships(user.id)).keys()].map(orgOwner)];
+  }
+
+  /**
+   * A network by id, by the caller's name for it, or `org/name`; not found for anyone who cannot see it (its
+   * owner, the members of the org that owns it). Changing one is its owner's, or for an org's, an org admin's.
+   */
+  async #network(user: Principal, ref: string, manage: boolean): Promise<NetworkRow> {
+    const slash = ref.indexOf("/");
+    const row =
+      (/^net-[0-9a-f]{16}$/.test(ref) ? await this.networks.get(ref) : undefined) ??
+      (slash === -1 ? await this.networks.byName(user.id, ref) : await this.networks.byName(orgOwner(ref.slice(0, slash)), ref.slice(slash + 1)));
+    const slug = row && orgSlugOf(row.owner);
+    const role = !row ? undefined : user.admin ? "owner" : slug ? (await this.orgs.memberships(user.id)).get(slug) : row.owner === user.id ? "owner" : undefined;
+    if (!row || !role) throw new HangarError("not_found", `no network ${ref}`);
+    addEnvironmentNames([row.name]);
+    if (manage && role === "member") throw new HangarError("forbidden", `changing network ${row.name} needs the admin role in ${slug}, and you are a member`);
+    return row;
+  }
+
+  async #networkView(network: NetworkRow, withPairs: boolean): Promise<Network> {
+    const members = await this.networks.members(network.id);
+    const ids = members.map((m) => m.envId);
+    const [rows, ports, keys] = await Promise.all([Promise.all(ids.map((id) => this.store.getEnv(id))), this.networks.portsOf(ids), this.networks.keys(ids)]);
+    const slug = orgSlugOf(network.owner);
+    const shown = members.flatMap((m, i) => {
+      const env = rows[i];
+      if (!env || env.state === "deleted") return [];
+      const key = keys.get(m.envId);
+      const owner = orgSlugOf(env.owner) ?? env.owner;
+      return [{
+        envId: m.envId,
+        name: env.name,
+        ref: env.owner === network.owner ? env.name : `${owner}/${env.name}`,
+        host: peerHost(env.name, network.name),
+        ports: ports.get(m.envId) ?? [],
+        provider: env.provider,
+        joined: !!key,
+        ...(key ? { names: key.names } : {}),
+        addedAt: m.addedAt,
+      }];
+    });
+    addEnvironmentNames([network.name, ...shown.map((m) => m.name)]);
+    return {
+      id: network.id,
+      name: network.name,
+      owner: network.owner,
+      ...(slug ? { org: slug } : {}),
+      createdAt: network.createdAt,
+      members: shown,
+      ...(withPairs ? { pairs: await this.networks.pairs(shown.map((m) => m.envId)) } : {}),
+    };
+  }
+
+  #networksOn(): void {
+    if (!this.policy.networks.enabled) throw new HangarError("forbidden", "environment networks are turned off here (policy networks.enabled)");
+  }
+
+  /** GET /v1/networks */
+  async listNetworks(user: Principal): Promise<NetworkList> {
+    const rows = await this.networks.ownedBy(await this.#networkOwners(user));
+    return { items: await Promise.all(rows.map((row) => this.#networkView(row, false))) };
+  }
+
+  /** GET /v1/networks/{id}: with each pair's path. */
+  async getNetwork(user: Principal, ref: string): Promise<Network> {
+    return this.#networkView(await this.#network(user, ref, false), true);
+  }
+
+  /** POST /v1/networks: the caller's, or with `org`, that org's (its admin role). */
+  async createNetwork(user: Principal, body: unknown): Promise<Network> {
+    this.#networksOn();
+    const request = parseOrThrow(CreateNetworkRequest, body, "network");
+    addEnvironmentNames([request.name]);
+    return this.#audited(user.id, "networks.create", async () => {
+      if (request.org !== undefined) await this.orgs.require(user, request.org, "admin");
+      const owner = request.org !== undefined ? orgOwner(request.org) : user.id;
+      return this.#networkView(await this.networks.create(owner, user.id, request.name), false);
+    });
+  }
+
+  /** DELETE /v1/networks/{id}: its members stop reaching each other (gateways cut their relayed connections). */
+  async deleteNetwork(user: Principal, ref: string): Promise<void> {
+    return this.#audited(user.id, "networks.delete", async () => {
+      const network = await this.#network(user, ref, true);
+      const members = await this.networks.delete(network.id);
+      await this.#peersLost(members, members);
+    });
+  }
+
+  /**
+   * POST /v1/networks/{id}/members: the caller needs to be able to change the network and the admin role on the
+   * environment. Org data stays in its org: an org's environment joins another owner's network only by an admin
+   * of that org (policy `networks.sameOrg` refuses it outright), and `networks.crossProvider: false` keeps a
+   * network to one provider.
+   */
+  async addNetworkMember(user: Principal, ref: string, body: unknown): Promise<Network> {
+    this.#networksOn();
+    const network = await this.#network(user, ref, true);
+    const { env } = parseOrThrow(AddNetworkMemberRequest, body, "member");
+    return this.#verb(user, "network.add", env, async (row) => {
+      if (row.state === "deleted") throw new HangarError("conflict", `${env} is deleted`);
+      const envSlug = orgSlugOf(row.owner);
+      const netSlug = orgSlugOf(network.owner);
+      if (this.policy.networks.sameOrg && envSlug !== netSlug) {
+        throw new HangarError("forbidden", envSlug ? `${row.name} is org ${envSlug}'s, and policy keeps networks to one org's environments: add it to a network of ${envSlug}'s` : `policy keeps networks to one org's environments, and ${row.name} is not ${netSlug}'s`);
+      }
+      if (envSlug && row.owner !== network.owner) {
+        const role = user.admin ? "owner" : (await this.orgs.memberships(user.id)).get(envSlug);
+        if (role !== "admin" && role !== "owner") {
+          throw new HangarError("forbidden", `${row.name} is org ${envSlug}'s, and org data stays in ${envSlug}: putting it in a network that is not ${envSlug}'s needs ${envSlug}'s admin role; ask an admin of ${envSlug}, or use a network of ${envSlug}'s`);
+        }
+      }
+      if (!this.policy.networks.crossProvider) {
+        for (const other of await this.networks.members(network.id)) {
+          const peer = await this.store.getEnv(other.envId);
+          if (peer && peer.envId !== row.envId && peer.state !== "deleted" && `${peer.providerScope}/${peer.providerOwner}/${peer.provider}` !== `${row.providerScope}/${row.providerOwner}/${row.provider}`) {
+            throw new HangarError("forbidden", `policy keeps each network to one provider (networks.crossProvider: false), and ${network.name}'s environments are on ${peer.provider}`);
+          }
+        }
+      }
+      await this.networks.add(network.id, row.envId, user.id);
+      return this.#networkView(network, false);
+    });
+  }
+
+  /**
+   * DELETE /v1/networks/{id}/members/{env}: whoever may change the network, or anyone with the admin role on the
+   * environment (taking one's own environment out). Pairs that no longer share a network are cut at the gateways.
+   */
+  async removeNetworkMember(user: Principal, ref: string, env: string): Promise<void> {
+    const network = await this.#network(user, ref, false);
+    const manage = await this.#network(user, ref, true).then(() => true, () => false);
+    const members = await this.networks.members(network.id);
+    const named = async () => {
+      for (const m of members) {
+        const row = await this.store.getEnv(m.envId);
+        if (row && (m.envId === env || row.name === env || `${orgSlugOf(row.owner) ?? row.owner}/${row.name}` === env)) return row;
+      }
+      return undefined;
+    };
+    const remove = async (row: EnvRow) => {
+      if (!(await this.networks.remove(network.id, row.envId))) throw new HangarError("not_found", `${env} is not in network ${network.name}`);
+      await this.#peersLost([row.envId], members.map((m) => m.envId));
+      return { result: undefined, envId: row.envId };
+    };
+    if (manage) {
+      const row = await named();
+      if (!row) throw new HangarError("not_found", `${env} is not in network ${network.name}`);
+      return this.#auditedEnv(user.id, "network.remove", row.envId, () => row.specHash, () => remove(row));
+    }
+    return this.#verb(user, "network.remove", env, async (row) => (await remove(row)).result);
+  }
+
+  /**
+   * Pairs among `a` x `b` that share no network any more: their relayed connections are cut and their tokens
+   * refused at the gateways (subject `env:<envId>`), as a person's are when they lose access. Direct connections
+   * stop at the next refresh of the peer's control runtime, which then refuses that key.
+   */
+  async #peersLost(a: readonly string[], b: readonly string[]): Promise<void> {
+    const lost: Revocation[] = [];
+    for (const x of new Set(a)) {
+      const still = new Set((await this.networks.membersOf((await this.networks.of(x)).map((n) => n.id))).map((m) => m.envId));
+      for (const y of new Set(b)) {
+        if (x === y || still.has(y)) continue;
+        lost.push({ envId: x, user: peerSubject(y), scope: "all" }, { envId: y, user: peerSubject(x), scope: "all" });
+      }
+    }
+    if (lost.length) await this.store.addRevocations(lost);
+  }
+
+  /** GET /v1/environments/{id}/network-ports */
+  async listNetworkPorts(user: Principal, ref: string): Promise<{ items: number[] }> {
+    return this.#verb(user, "network.ports", ref, async (row) => ({ items: await this.networks.ports(row.envId) }));
+  }
+
+  /** POST /v1/environments/{id}/network-ports: its networks' other members may reach this port (admin role). */
+  async publishNetworkPort(user: Principal, ref: string, body: unknown): Promise<{ items: number[] }> {
+    const { port } = parseOrThrow(PublishNetworkPortRequest, body, "port");
+    return this.#verb(user, "network.publish", ref, async (row) => {
+      if (row.state === "deleted") throw new HangarError("conflict", `${ref} is deleted`);
+      if (port === CONTROL_PORT) throw new HangarError("invalid_spec", `port ${CONTROL_PORT} is the control runtime's own`, { path: "port" });
+      await this.networks.publish(row.envId, port, user.id);
+      return { items: await this.networks.ports(row.envId) };
+    });
+  }
+
+  /** DELETE /v1/environments/{id}/network-ports/{port} */
+  async unpublishNetworkPort(user: Principal, ref: string, port: number): Promise<{ items: number[] }> {
+    return this.#verb(user, "network.publish", ref, async (row) => {
+      if (!(await this.networks.unpublish(row.envId, port))) throw new HangarError("not_found", `port ${port} of ${ref} is not published to its networks`);
+      return { items: await this.networks.ports(row.envId) };
+    });
+  }
+
+  /** The environment credential's environment, for its networks' calls: their own allowance, apart from tokens'. */
+  async #networkEnv(authorization: string | undefined): Promise<EnvRow> {
+    const row = await this.#envFromToken(authorization, {});
+    const retryAfterSeconds = this.#networkLimiter.take(row.envId);
+    if (retryAfterSeconds > 0) throw Object.assign(new HangarError("quota_exceeded", `too many network requests from ${row.envId}; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
+    return row;
+  }
+
+  /** PUT /v1/environment/network: a starting control runtime's Noise key, and where it puts its peers' names. */
+  async joinEnvironmentNetwork(authorization: string | undefined, body: unknown): Promise<{ ok: true }> {
+    const row = await this.#networkEnv(authorization);
+    const request = parseOrThrow(EnvironmentNetworkJoin, body, "network");
+    await this.networks.join(row.envId, request.key, request.names);
+    return { ok: true };
+  }
+
+  /**
+   * GET /v1/environment/network: the environment's networks, its published ports, and each peer: its name, the
+   * loopback address it has here, its published ports and key, and routes to its control runtime, each with a
+   * token that opens only a peer channel, for this environment (subject `env:<envId>`).
+   */
+  async environmentNetwork(authorization: string | undefined): Promise<EnvironmentNetwork> {
+    const row = await this.#networkEnv(authorization);
+    const networks = this.policy.networks.enabled ? await this.networks.of(row.envId) : [];
+    const byId = new Map(networks.map((n) => [n.id, n]));
+    const members = (await this.networks.membersOf(networks.map((n) => n.id))).filter((m) => m.envId !== row.envId);
+    const ids = [...new Set(members.map((m) => m.envId))];
+    const [rows, ports, keys, addresses] = await Promise.all([
+      Promise.all(ids.map((id) => this.store.getEnv(id))),
+      this.networks.portsOf(ids),
+      this.networks.keys(ids),
+      this.networks.addresses(row.envId, members.map((m) => ({ peer: m.envId, network: m.networkId }))),
+    ]);
+    const envs = new Map(rows.filter((r): r is EnvRow => !!r && r.state !== "deleted").map((r) => [r.envId, r]));
+    const scopes = await this.#directScopes(row);
+    const routes = new Map(await Promise.all([...envs.values()].map(async (peer) => [peer.envId, await this.#peerRoutes(row, peer, scopes)] as const)));
+    const peers: EnvironmentPeer[] = members.flatMap((m) => {
+      const peer = envs.get(m.envId);
+      const network = byId.get(m.networkId)!;
+      if (!peer) return [];
+      const key = keys.get(m.envId);
+      return [{
+        envId: m.envId,
+        network: network.name,
+        host: peerHost(peer.name, network.name),
+        address: addresses.get(`${m.envId} ${m.networkId}`)!,
+        ports: ports.get(m.envId) ?? [],
+        ...(key ? { key: key.key } : {}),
+        ...routes.get(m.envId),
+        direct: routes.get(m.envId)?.direct ?? [],
+      }];
+    });
+    return { envId: row.envId, networks: networks.map((n) => n.name), published: await this.networks.ports(row.envId), peers, refreshSeconds: NETWORK_REFRESH_SECONDS };
+  }
+
+  /** POST /v1/environment/network/paths: how the environment reached each peer it dialed, kept for `network status`. */
+  async reportEnvironmentPaths(authorization: string | undefined, body: unknown): Promise<{ ok: true }> {
+    const row = await this.#networkEnv(authorization);
+    const { items } = parseOrThrow(EnvironmentPathReport, body, "paths");
+    const peers = new Set((await this.networks.membersOf((await this.networks.of(row.envId)).map((n) => n.id))).map((m) => m.envId));
+    await this.networks.reportPaths(row.envId, items.filter((item) => item.envId !== row.envId && peers.has(item.envId)));
+    return { ok: true };
+  }
+
+  /** The private networks the environment's provider says its environments are on (capabilities.network.direct). */
+  async #directScopes(row: EnvRow): Promise<string[]> {
+    try {
+      return (await this.providers.capabilities(await this.providers.forEnv(row))).network?.direct ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Routes from `from` to `peer`'s control runtime: the relay through the gateway that serves the peer, and its
+   * direct addresses when both providers name a private network in common. Only for a peer meant to be running;
+   * its endpoints are asked of its provider at most every NETWORK_ENDPOINT_CACHE_MS.
+   */
+  async #peerRoutes(from: EnvRow, peer: EnvRow, fromScopes: readonly string[]): Promise<{ relay?: PeerRoute; direct: PeerRoute[] }> {
+    if (peer.desiredState !== "running" || peer.pause?.archived) return { direct: [] };
+    try {
+      const control = await this.#peerEndpoint(peer);
+      if (!control) return { direct: [] };
+      const gateway = await this.#gatewayFor(peer).catch(() => undefined);
+      const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
+      const token = await this.signer.sign({ envId: peer.envId, user: peerSubject(from.envId), upstream: control.url, runtime: CONTROL_RUNTIME, control: PEER_CONTROL_SCOPE, ...(gateway ? { gw: gateway.id } : {}) }, expiresAt);
+      const base = gateway ? undefined : this.config.environmentGatewayUrl;
+      const relayUrl = base ? `${base.replace(/\/$/, "")}/e/${peer.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(peer.envId, CONTROL_RUNTIME, gateway);
+      const at = expiresAt.toISOString();
+      const shared = fromScopes.length && control.direct?.length ? (await this.#directScopes(peer)).some((scope) => fromScopes.includes(scope)) : false;
+      return { relay: { url: relayUrl, token, expiresAt: at }, direct: shared ? control.direct!.map((url) => ({ url, token, expiresAt: at })) : [] };
+    } catch (error) {
+      this.logger.info("Could not give an environment a route to a peer; it asks again shortly", { env_id: from.envId, peer_env_id: peer.envId, error });
+      return { direct: [] };
+    }
+  }
+
+  async #peerEndpoint(peer: EnvRow): Promise<Extract<Endpoint, { kind: "ws" }> | undefined> {
+    const cached = this.#peerEndpoints.get(peer.envId);
+    if (cached && cached.generation === peer.generation && this.#now() - cached.at < NETWORK_ENDPOINT_CACHE_MS) return cached.endpoint;
+    const { endpoints } = await (await this.providers.forEnv(peer)).call("connect", { envId: peer.envId });
+    const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
+    if (this.#peerEndpoints.size > 10_000) this.#peerEndpoints.clear();
+    this.#peerEndpoints.set(peer.envId, { at: this.#now(), generation: peer.generation, endpoint });
+    return endpoint;
+  }
+
+  // ---- Workload identity (next.md section 19; docs/architecture.md, "Workload identity") ----
+
+  /**
+   * POST /v1/environment/identity-token: a token for the environment, for `audience`, from the broker's OIDC
+   * issuer. Its subject is `env:<owner>/<name>`, which names no provider, so trust policies survive a move.
+   */
+  async environmentIdentityToken(authorization: string | undefined, body: unknown): Promise<IdentityTokenResponse> {
+    const row = await this.#environmentRow(authorization);
+    if (!this.policy.identity.enabled) throw new HangarError("forbidden", "workload identity is turned off here (policy identity.enabled)");
+    const { audience } = parseOrThrow(IdentityTokenRequest, body ?? {}, "identity");
+    const slug = orgSlugOf(row.owner);
+    const networks = (await this.networks.of(row.envId)).map((n) => n.name);
+    const answer = await this.identity.mint(
+      { sub: identitySubject(row.owner, row.name), env_id: row.envId, owner: row.owner, ...(slug ? { org: slug } : {}), ...(row.template ? { template: row.template } : {}), networks },
+      audience,
+    );
+    addSecrets([answer.token]);
+    this.metrics.identityTokens.add(1);
+    this.logger.debug("Issued an environment an identity token", { env_id: row.envId });
+    return answer;
   }
 
   /**
@@ -2743,7 +3113,16 @@ export class Broker {
       if (await this.store.nameTaken(owner, name)) throw new HangarError("conflict", org ? `${org} already has an environment named ${name}` : `you already have an environment named ${name}`, { path: "name" });
       const client = await this.providers.forEnv(row);
       const from = request.snapshot ? await this.#snapshotOf(row, request.snapshot) : undefined;
-      const plan = await this.#forkPlan(row, client, from);
+      // Onto another provider (next.md section 19): a light fork, as a disk cannot cross providers.
+      const target = request.provider === undefined ? undefined : await this.providers.resolve(user, request.provider);
+      const cross = !!target && (target.scope !== row.providerScope || target.owner !== row.providerOwner || target.name !== row.provider);
+      if (target) await this.#placeable(user, owner, target, `${name}, a fork of ${row.name},`);
+      // A region of its own, likewise: a disk stays where it is.
+      const relocate = cross || !!request.overrides?.region;
+      if (relocate) this.snapshots.mustBeEnabled();
+      const plan = relocate
+        ? { methods: ["light"] as ForkMethod[], skipped: [], notes: [cross ? `A fork onto another provider (${target!.name}) is light: a disk cannot cross providers.` : "A fork into another region is light: a disk stays in its region."] }
+        : await this.#forkPlan(row, client, from);
       const skipped: { method: ForkMethod; reason: string }[] = [...plan.skipped];
       const describe = (method: ForkMethod) => ({
         name,
@@ -2755,10 +3134,15 @@ export class Broker {
       });
       if (request.dryRun) return describe(plan.methods[0]!);
 
-      const provider = await this.providers.resolve(user, row.provider);
-      if (provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
+      const provider = target ?? (await this.providers.resolve(user, row.provider));
+      if (!target && provider.scope !== row.providerScope) throw new HangarError("invalid_spec", `provider ${row.provider} is no longer available`, { path: "provider" });
+      if (!withinLimits(user.limits, { template: row.template, provider: provider.name, name })) {
+        throw new HangarError("forbidden", `this token's limits do not allow environments on provider ${provider.name}`, { path: "provider" });
+      }
       const runtimes = this.#rowRuntimes(row);
-      const spec = withSpanSync("check policy", {}, () => checkPolicy(withoutRepoCredentials(unstamp(row.spec, this.policy)), this.policy, { user: user.id, runtimes }));
+      const checked = withSpanSync("check policy", {}, () => checkPolicy(withoutRepoCredentials(unstamp(row.spec, this.policy)), this.policy, { user: user.id, runtimes }));
+      // "A copy, but changed": a region of its own, checked against what the provider can meet.
+      const spec = target || request.overrides ? await this.#overridden(checked, request.overrides, provider) : checked;
       const base = { name, provider, spec, runtimes, labels: row.labels, template: row.template };
       for (const method of plan.methods) {
         const started = performance.now();
@@ -2790,6 +3174,142 @@ export class Broker {
       }
       throw new HangarError("unsupported", `${row.name} cannot be forked: ${skipped.map((s) => `${s.method}: ${s.reason}`).join("; ")}`);
     });
+  }
+
+  /**
+   * Whether an environment owned by `owner` may be placed on `target`: org data stays in its org, so an org's
+   * environment goes onto a person's own provider (their infrastructure, not Hangar's or the org's) only by an
+   * admin of that org, as moving it out of the org is.
+   */
+  async #placeable(user: Principal, owner: string, target: Awaited<ReturnType<Providers["resolve"]>>, what: string): Promise<void> {
+    const slug = orgSlugOf(owner);
+    if (!slug || target.scope !== "user" || target.owner === owner) return;
+    const role = user.admin ? "owner" : (await this.orgs.memberships(user.id)).get(slug);
+    if (role === "admin" || role === "owner") return;
+    throw new HangarError("forbidden", `${what} is org ${slug}'s, and org data stays in ${slug}: putting it on your own provider ${target.name} needs ${slug}'s admin role; use one of Hangar's providers, or ask an admin of ${slug}`, { path: "provider" });
+  }
+
+  /** `spec` with the overrides a fork or move asked for (a region), checked against what `target` can meet. */
+  async #overridden(spec: ResolvedSpec, overrides: { region?: string | undefined } | undefined, target: Awaited<ReturnType<Providers["resolve"]>>): Promise<ResolvedSpec> {
+    const hangar = spec.customizations.hangar;
+    const changed: ResolvedSpec = overrides?.region ? { ...spec, customizations: { ...spec.customizations, hangar: { ...hangar, region: overrides.region } } } : spec;
+    const unmet = unmetFields(changed, await this.providers.capabilities(target.client), target.name, this.#unmetOptions);
+    if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
+    return changed;
+  }
+
+  /**
+   * POST /v1/environments/{id}:move (next.md section 19): to another provider, keeping the envId, name, shares,
+   * exposed and published ports, network memberships and identity subject (everything Hangar keys by envId). A
+   * light snapshot is taken (of a running one; a paused one moves from its newest), the source is paused so
+   * nothing more is written there, and the target is created under the same envId to restore it. Only once the
+   * target is ready is the source's compute and disk deleted; if the target fails, it is deleted, the row points
+   * at the source again, and a source that ran is resumed. Under the lifecycle lease, so nothing else changes it
+   * meanwhile.
+   */
+  async move(user: Principal, ref: string, body: unknown): Promise<MoveResult> {
+    const request = parseOrThrow(MoveRequest, body ?? {}, "move");
+    return this.#verb(user, "move", ref, (found) => this.#leased(found.envId, async (row) => {
+      if (row.state === "deleted") throw new HangarError("not_found", `environment ${ref} not found`);
+      const target = await this.providers.resolve(user, request.provider);
+      if (target.scope === row.providerScope && target.owner === row.providerOwner && target.name === row.provider) {
+        throw new HangarError("conflict", `${row.name} is already on ${row.provider}; a region of the same provider is a fork: hangar fork ${row.name} <name> --region <region>`, { path: "provider" });
+      }
+      if (!withinLimits(user.limits, { template: row.template, provider: target.name, name: row.name })) {
+        throw new HangarError("forbidden", `this token's limits do not allow environments on provider ${target.name}`, { path: "provider" });
+      }
+      await this.#placeable(user, row.owner, target, row.name);
+      const runtimes = this.#rowRuntimes(row);
+      const spec = await this.#overridden(row.spec, request.overrides, target);
+      const notes = [
+        "A move carries the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.",
+        "Memory and running processes do not move: its runtimes start fresh on the new provider.",
+        "Its envId, name, shares, ports, networks and identity token subject stay the same.",
+      ];
+      const result: MoveResult = { envId: row.envId, name: row.name, from: row.provider, to: target.name, fidelity: "workspace", notes, ...(request.dryRun ? { dryRun: true } : {}) };
+      if (request.dryRun) {
+        this.snapshots.mustBeEnabled();
+        return result;
+      }
+      const source = { scope: row.providerScope, owner: row.providerOwner, name: row.provider };
+      const sourceClient = await this.providers.forEnv(row);
+      const running = ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived;
+      const snapshot = await this.#lightSource(row);
+      // Nothing more is written on the source: paused at its provider's default level (an archived one is gone already).
+      if (running) await sourceClient.call("pause", { envId: row.envId });
+      const resumeSource = async () => {
+        if (!running) return;
+        const start = await this.#startRequest(row);
+        await sourceClient.call("resume", start).catch((error: unknown) => this.logger.error("A move failed and its source could not be resumed; resume it by hand", { env_id: row.envId, error }));
+      };
+      // Under the same envId: what the gateway, shares, ports and networks know it by. Its peers see the new
+      // provider at once (the generation changes), and its new control runtime registers a new key.
+      const hash = specHash(spec);
+      await this.store.setProvider(row.envId, target, spec, hash);
+      await this.networks.leave(row.envId);
+      const moved = (await this.store.getEnv(row.envId))!;
+      const since = new Date(this.#now()).toISOString();
+      const started = performance.now();
+      try {
+        const { secrets, git } = await this.#secrets(row.owner, spec);
+        const access = this.#envAccess();
+        await this.store.setRestoreFrom(row.envId, snapshot.id);
+        if (access) await this.store.setEnvToken(row.envId, access.hash);
+        const created = await target.client.call("create", {
+          requestId: sha256(`${row.owner}\0move:${row.envId}:${since}`).slice(0, 32),
+          envId: row.envId,
+          owner: row.owner,
+          spec: forProvider(spec),
+          specHash: hash,
+          labels: row.labels,
+          runtimes: withControl(runtimes),
+          secrets,
+          assertion: this.#assertion(),
+          ...(git ? { git } : {}),
+          ...(access ? { hangar: { ...access.hangar, restore: true } } : {}),
+          ...this.#telemetry(),
+          context: this.#context(row.name),
+        });
+        if (created.envId !== row.envId) {
+          await target.client.call("delete", { envId: created.envId }).catch(() => undefined);
+          throw new HangarError("unsupported", `provider ${target.name} did not keep envId ${row.envId}, so it cannot take a moved environment`);
+        }
+        await this.store.setState(row.envId, created.state);
+        await this.#moveReady(moved, target.client);
+        await this.store.setDesired(row.envId, "running");
+        await this.store.setPause(row.envId, undefined, undefined);
+        await this.store.setRecovery(row.envId, undefined);
+        await this.store.touch([row.envId], new Date(this.#now()).toISOString());
+      } catch (error) {
+        // The target never became this environment: it goes, and the row points at the source again.
+        await target.client.call("delete", { envId: row.envId }).catch(() => undefined);
+        await this.store.setProvider(row.envId, source, row.spec, row.specHash);
+        await this.store.setRestoreFrom(row.envId, undefined);
+        await this.store.setState(row.envId, row.state);
+        await resumeSource();
+        this.metrics.moves.add(1, { result: HangarError.wrap(error).code });
+        throw error;
+      }
+      // The target is ready: the source's compute and disk go.
+      await sourceClient.call("delete", { envId: row.envId }).catch((error: unknown) => {
+        if (!(error instanceof HangarError && error.code === "not_found")) this.logger.warn("A moved environment's source was not deleted; delete it on its old provider", { env_id: row.envId, error });
+      });
+      this.metrics.moves.add(1, { result: "ok" });
+      this.logger.info("Moved an environment to another provider", { env_id: row.envId, seconds: Math.round((performance.now() - started) / 1000) });
+      return result;
+    }));
+  }
+
+  /** Waits for a moved environment to be ready on its new provider (its status says so), or refuses on failure. */
+  async #moveReady(row: EnvRow, client: ProviderClient): Promise<void> {
+    const deadline = Date.now() + this.#moveTimeoutMs;
+    for (;;) {
+      const status = await client.call("status", { envId: row.envId }).catch(() => undefined);
+      if (status?.state === "ready") return;
+      if (status?.state === "failed" || status?.state === "deleted") throw new HangarError("backend_unavailable", `${row.name} did not start on ${row.provider}${status.message ? `: ${redactSecrets(status.message)}` : ""}; it stays where it was`);
+      if (Date.now() >= deadline) throw new HangarError("backend_unavailable", `${row.name} was not ready on ${row.provider} in time; it stays where it was`, { retryable: true });
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
   }
 
   /** The light snapshot a fork starts from: one taken now if the source runs, else its newest. */
@@ -3187,9 +3707,9 @@ export class Broker {
     await this.recordActivity(rows.filter((row) => row.providerScope === "user" && attached.has(`${row.providerOwner}/${row.provider}`)).map((row) => row.envId));
   }
 
-  /** A fresh environment credential, when there are forge or Artifactory tokens to fetch. Only its hash is stored. */
+  /** A fresh environment credential, when there is anything for it to fetch (tokens, snapshots, zones, networks, identity). Only its hash is stored. */
   #envAccess(): { hangar: HangarAccess; hash: string } | undefined {
-    if (!this.config.forges.length && !this.policy.artifactory && !this.snapshots.enabled && !this.zones.possible) return undefined;
+    if (!this.config.forges.length && !this.policy.artifactory && !this.snapshots.enabled && !this.zones.possible && !this.policy.networks.enabled && !this.policy.identity.enabled) return undefined;
     const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     addSecrets([token]);
     return { hangar: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
@@ -3608,6 +4128,13 @@ const VERB_ACTIONS: Record<string, EnvAction> = {
   "snapshot.save": "snapshots",
   "snapshot.restore": "snapshots",
   fork: "snapshots",
+  // Environment networks (phase 4b): joining one lets its other members reach the ports it publishes, the admin
+  // role's, as share links are; seeing what it publishes is anyone's who sees it.
+  "network.add": "network",
+  "network.remove": "network",
+  "network.publish": "network",
+  "network.ports": "read",
+  move: "move",
 };
 
 function runtimeRef(runtime: RuntimeRequest): string {

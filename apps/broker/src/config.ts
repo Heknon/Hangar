@@ -387,6 +387,14 @@ export const BrokerConfig = z.strictObject({
   forges: z.array(ForgeConfig).default([]).refine((f) => new Set(f.map((x) => x.host)).size === f.length, "forge hosts must be unique"),
   /** The broker URL environments reach for their forge tokens; defaults to publicUrl. */
   environmentBrokerUrl: z.url().optional(),
+  /**
+   * The gateway URL environments relay their networks' connections through (next.md section 19), at its path
+   * form (`/e/<envId>/control/`); defaults to gatewayUrl. Set it when environments reach the gateway at another
+   * address than people do.
+   */
+  environmentGatewayUrl: z.url().optional(),
+  /** The workload identity issuer URL (tokens' `iss`; clouds fetch its discovery document); defaults to publicUrl. */
+  identityIssuer: z.url().optional(),
   /** Base images the console's builder offers to everyone. */
   images: z.array(z.strictObject({ ref: z.string().min(1), label: z.string().min(1), description: z.string().optional(), defaultUser: z.string().optional() })).default([]),
   /**
