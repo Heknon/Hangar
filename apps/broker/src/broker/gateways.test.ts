@@ -11,6 +11,7 @@ import { startGateway, startRegisteredGateway, type RunningGateway } from "../se
 import { silentLogger } from "@hangar/telemetry";
 import { readAudit, testBroker, TOKENS } from "../testkit.ts";
 import { GATEWAY_CHECK_FAILED } from "./gateways.ts";
+import { allowList, isPublic, resolveAllowed } from "./outbound.ts";
 
 let fake: FakeKubeApi;
 const closers: (() => Promise<void> | void)[] = [];
@@ -322,5 +323,15 @@ describe("gateways people run", () => {
     expect((await report(gw.token)).status).toBe(200);
     expect(await before(served.envId)).not.toBe(servedAt);
     expect(await before(other.envId)).toBe(otherAt);
+  });
+});
+
+describe("the addresses a registered gateway may be at", () => {
+  it("are not IPv4 carried in IPv6: compatible, mapped or translated, in any spelling (round 2, N4)", async () => {
+    for (const address of ["::127.0.0.1", "::7f00:1", "::a00:1", "::8.8.8.8", "::ffff:127.0.0.1", "::ffff:7f00:1", "0:0:0:0:0:ffff:7f00:1", "::ffff:0:7f00:1", "::ffff:0:808:808"]) {
+      expect([address, isPublic(address)]).toEqual([address, false]);
+      expect(await resolveAllowed(address, allowList([])).then(() => "dialled", () => "refused")).toBe("refused");
+    }
+    for (const address of ["8.8.8.8", "2606:4700::1111"]) expect([address, isPublic(address)]).toEqual([address, true]);
   });
 });

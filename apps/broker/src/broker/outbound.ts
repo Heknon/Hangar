@@ -30,7 +30,8 @@ for (const [network, prefix] of [
   NOT_PUBLIC.addSubnet(network, prefix, "ipv4");
 }
 for (const [network, prefix] of [
-  ["::", 128],
+  // Unspecified, loopback and IPv4-compatible (::a.b.c.d, which a host may route to IPv4).
+  ["::", 96],
   ["::1", 128],
   ["64:ff9b::", 96],
   ["64:ff9b:1::", 48],
@@ -45,6 +46,15 @@ for (const [network, prefix] of [
 ] as const) {
   NOT_PUBLIC.addSubnet(network, prefix, "ipv6");
 }
+
+/**
+ * IPv4 carried in IPv6 in a spelling `unmapped` does not read: mapped (::ffff:0:0/96) and translated
+ * (::ffff:0:0:0/96). A host may route either to IPv4, so neither is public. Kept apart from NOT_PUBLIC because a
+ * BlockList checks every IPv4 address against ::ffff:0:0/96 too, which would refuse them all.
+ */
+const IPV4_IN_IPV6 = new BlockList();
+IPV4_IN_IPV6.addSubnet("::ffff:0:0", 96, "ipv6");
+IPV4_IN_IPV6.addSubnet("::ffff:0:0:0", 96, "ipv6");
 
 /** Addresses broker.yaml allows though they are not public (`10.0.0.0/8`, `127.0.0.1/32`, `fd00::/8`). */
 export function allowList(cidrs: readonly string[]): BlockList {
@@ -73,6 +83,7 @@ function unmapped(address: string): { address: string; family: 4 | 6 } {
 
 export function isPublic(address: string): boolean {
   const { address: plain, family } = unmapped(address);
+  if (family === 6 && IPV4_IN_IPV6.check(plain, "ipv6")) return false;
   return !NOT_PUBLIC.check(plain, family === 4 ? "ipv4" : "ipv6");
 }
 

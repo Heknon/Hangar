@@ -346,7 +346,7 @@ which only it and the broker know. Until a check has worked, and after one fails
 `backend_unavailable` and names the gateway and what to do. Since anyone may register a URL, the check is
 no way into the broker's network (`outbound.ts`): a registered URL is an address and a path (no query,
 fragment or credentials); the check resolves it and refuses loopback, link-local, private and other
-reserved ranges (IPv4-mapped included) unless broker.yaml's `gateways.allowPrivate` names their CIDR,
+reserved ranges (IPv4 carried in IPv6 included: compatible, mapped and translated) unless broker.yaml's `gateways.allowPrivate` names their CIDR,
 connects to the address it checked (no second lookup to rebind), follows no redirect, and reads at most
 64 KB. Every failure reads the same to the caller; the broker's log says which by gateway id. The broker's
 own dials to a registered gateway (`:run`, its WebSocket form, and the rename pushed to a running
