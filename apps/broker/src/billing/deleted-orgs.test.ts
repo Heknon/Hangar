@@ -210,6 +210,8 @@ describe("the deletedOrgs sweep, row by row (round 4, item 1)", () => {
     t.advance(120_000);
     await t.sync();
     expect(t.fake.requests.filter((r) => r.method === "PATCH" && r.path === `/subscriptions/${sub.id}`)).toEqual([]);
+    // The sweep's cancel sends its webhooks after answering: delivered before the broker closes.
+    await t.fake.settled();
   });
 });
 

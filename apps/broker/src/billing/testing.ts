@@ -28,6 +28,9 @@ let fakes: FakePaddle[] = [];
 
 /** Closes every broker and fake the test started. */
 export async function cleanup(): Promise<void> {
+  // Webhooks a fake still has to send for API calls it answered (a cancel, a refund) go before the brokers close,
+  // so none lands as an unhandled error in the next test. One the broker refuses is the test's own business.
+  await Promise.all(fakes.map((f) => f.settled().catch(() => undefined)));
   await Promise.all(running.map((r) => r.close()));
   await Promise.all(fakes.map((f) => f.close()));
   running = [];
