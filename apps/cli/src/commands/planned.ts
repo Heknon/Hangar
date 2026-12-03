@@ -5,6 +5,7 @@ import { shareCommands } from "./sharing.ts";
 import { shellCommand } from "./shell.ts";
 import { sshCommand } from "./ssh.ts";
 import { storageCommand } from "./storage.ts";
+import { bucketCommands } from "./buckets.ts";
 import { portCommands } from "./ports.ts";
 
 /**
@@ -39,6 +40,7 @@ export const plannedCommands: Command[] = [
 
   planned(["cost"], "Cost and storage", "7", "cost"),
   storageCommand,
+  ...bucketCommands,
   planned(["budget", "list"], "Cost and storage", "7", "budgets"),
   planned(["budget", "set"], "Cost and storage", "7", "budgets"),
 ];

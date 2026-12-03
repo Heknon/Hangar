@@ -544,6 +544,7 @@ describe("--json", () => {
     "environment control": "the control runtime, started by the environment",
     storage: "commands/storage.test.ts runs it with --json against a real broker",
     "provider add": "commands/storage.test.ts runs it with --json against a real broker",
+    "bucket update": "commands/buckets.test.ts runs it with --json against a real broker and bucket",
     run: "commands/work.test.ts runs it with --json against a real control runtime",
     shell: "a terminal session: --json is a usage error (commands/work.test.ts)",
     "share add": "commands/access.test.ts runs it with --json against a real broker",

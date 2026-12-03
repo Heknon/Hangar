@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { fieldShown, fillSetup, ProviderKindList, providerInputFrom, ProviderTestResult, ProviderView, type ProviderFormField, type ProviderKindView } from "@hangar/protocol";
+import { fieldShown, fillSetup, ProviderKindList, providerInputFrom, ProviderTestResult, ProviderView, switchValue, type ProviderFormField, type ProviderKindView } from "@hangar/protocol";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -24,7 +24,7 @@ shows how to prepare one). Hangar tests the connection, then saves it.
   --from-file <file>    the fields as a YAML or JSON object (--set wins)
   --description <text>  a description
   --setup               print the kind's fields, setup steps and permissions,
-                        and stop
+                        and stop (with --json: the kind, its steps filled in)
   -y, --yes             ask for nothing: what is missing is an error
   --json                print the saved provider
 `;
@@ -56,17 +56,27 @@ function setupText(kind: ProviderKindView, values: Record<string, unknown>): str
   return text;
 }
 
+/** A file named with `@`: one that cannot be read is a usage error, naming it. */
+function readNamed(path: string, ctx: Ctx): string {
+  try {
+    return readFileSync(resolve(ctx.cwd, path), "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw new UsageError(`cannot read ${path}: ${code === "ENOENT" ? "no such file" : code === "EISDIR" ? "it is a directory" : code === "EACCES" ? "permission denied" : "it could not be read"}`, providerAddUsage);
+  }
+}
+
 /** `key=value`; a value of `@path` is the file's contents. */
 function setValue(pair: string, ctx: Ctx): [string, string] {
   const at = pair.indexOf("=");
   if (at < 1) throw new UsageError(`--set takes <key>=<value>, not ${pair}`, providerAddUsage);
   const value = pair.slice(at + 1);
-  return [pair.slice(0, at), value.startsWith("@") ? readFileSync(resolve(ctx.cwd, value.slice(1)), "utf8") : value];
+  return [pair.slice(0, at), value.startsWith("@") ? readNamed(value.slice(1), ctx) : value];
 }
 
 /** A file's fields, with `auth: { token }` read as `auth.token`. */
 function fileValues(path: string, ctx: Ctx): Record<string, unknown> {
-  const parsed: unknown = parseYaml(readFileSync(resolve(ctx.cwd, path), "utf8"));
+  const parsed: unknown = parseYaml(readNamed(path, ctx));
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new UsageError(`${path} is not an object of fields`, providerAddUsage);
   const values: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(parsed)) {
@@ -78,13 +88,15 @@ function fileValues(path: string, ctx: Ctx): Record<string, unknown> {
 
 /** Asks for one field at the terminal: its label, hint and default; a secret is not echoed. */
 async function ask(ctx: Ctx, field: ProviderFormField, fallback: string | undefined): Promise<unknown> {
-  const options = field.type === "choice" ? ` (${(field.options ?? []).map((o) => o.value).join(", ")})` : field.type === "boolean" ? " (y/N)" : "";
+  // A switch's default is the answer an empty line gives, and the capital letter shows which.
+  const on = switchValue(field.default, false);
+  const options = field.type === "choice" ? ` (${(field.options ?? []).map((o) => o.value).join(", ")})` : field.type === "boolean" ? (on ? " (Y/n)" : " (y/N)") : "";
   const question = `${field.label}${options}${fallback ? ` [${fallback}]` : ""}${field.hint ? `\n  ${field.hint}\n ` : ""}: `;
   const secret = field.type === "secret" || field.masked;
   let answer = (secret ? await ctx.promptSecret(question) : await ctx.prompt(question)).trim();
   if (!answer && fallback) answer = fallback;
-  if (field.file && answer.startsWith("@")) answer = readFileSync(resolve(ctx.cwd, answer.slice(1)), "utf8");
-  if (field.type === "boolean") return /^(y|yes|true)$/i.test(answer);
+  if (field.file && answer.startsWith("@")) answer = readNamed(answer.slice(1), ctx);
+  if (field.type === "boolean") return switchValue(answer, on);
   return answer || undefined;
 }
 
@@ -122,7 +134,8 @@ async function providerAdd(argv: string[], ctx: Ctx): Promise<number> {
   const unknown = Object.keys(values).filter((key) => !known.has(key));
   if (unknown.length) throw new UsageError(`${kind.kind} has no field ${unknown.join(", ")}; its fields are ${kind.fields.map((f) => f.key).join(", ")}`, providerAddUsage);
   if (flags.setup) {
-    ctx.out(setupText(kind, values));
+    const filled = kind.setup && { ...kind.setup, steps: kind.setup.steps.map((step) => ({ ...step, text: fillSetup(step.text, values, kind.setup?.defaults), ...(step.code ? { code: fillSetup(step.code, values, kind.setup?.defaults) } : {}) })) };
+    ctx.out(flags.json ? json({ ...kind, ...(filled ? { setup: filled } : {}) }) : setupText(kind, values));
     return 0;
   }
 

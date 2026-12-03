@@ -30,7 +30,15 @@ async function storage(argv: string[], ctx: Ctx): Promise<number> {
   positionals(rest, [], storageUsage);
   const sort = StorageSort.safeParse(values.sort ?? "size");
   if (!sort.success) throw new UsageError(`--sort is one of ${StorageSort.options.join(", ")}`, storageUsage);
-  const usage = await clientFor(ctx).json(StorageUsage, "GET", "/v1/storage", { query: { sort: sort.data } });
+  const client = clientFor(ctx);
+  // A page at a time: totals and quotas are on every page; the items are each page's.
+  const usage = await client.json(StorageUsage, "GET", "/v1/storage", { query: { sort: sort.data } });
+  for (let cursor = usage.nextCursor; cursor; ) {
+    const page = await client.json(StorageUsage, "GET", "/v1/storage", { query: { sort: sort.data, cursor } });
+    usage.items.push(...page.items);
+    cursor = page.nextCursor;
+  }
+  delete usage.nextCursor;
   if (values.json) {
     ctx.out(json(usage));
     return 0;
@@ -48,14 +56,21 @@ async function storage(argv: string[], ctx: Ctx): Promise<number> {
         usage.items.map((item) => [
           showOwner ? `${item.owner}/${item.name}` : item.name,
           item.state,
-          String(item.snapshots) + (item.diskSnapshots ? ` (+${item.diskSnapshots} disk)` : ""),
+          String(item.snapshots) + (item.diskSnapshots ? ` (+${item.diskSnapshots} disk)` : "") + (item.unreachable ? ` (${item.unreachable} unreachable)` : ""),
           bytesText(item.bytes),
           item.stores.join(", ") || "-",
           item.lastSnapshotAt?.slice(0, 10) ?? "-",
         ]),
       ) +
       `\n${bytesText(usage.totalBytes)} in all; new snapshots go to ${usage.defaultStore}\n` +
-      next(usage.quotas.some((q) => q.level !== "ok") ? "hangar snapshot delete <env> <snapshot>, or hangar delete <env> (with its snapshots)" : undefined),
+      (usage.items.some((item) => item.unreachable) ? "unreachable: kept because their store could not be reached to delete them\n" : "") +
+      next(
+        usage.items.some((item) => item.unreachable)
+          ? "hangar bucket update <bucket> with keys that work, then delete them again; or hangar snapshot delete <env> <snapshot> --forget"
+          : usage.quotas.some((q) => q.level !== "ok")
+            ? "hangar snapshot delete <env> <snapshot>, or hangar delete <env> (with its snapshots)"
+            : undefined,
+      ),
   );
   return 0;
 }
