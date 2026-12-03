@@ -544,6 +544,39 @@ describe("fork", () => {
     expect((await t.bob("POST", `/v1/environments/${source.envId}:fork`, { name: "mine" })).status).toBe(404);
   });
 
+  it("by someone it is shared with: an admin saves (on its owner's quota), restores and forks (the fork and its copy theirs); a user or viewer none", async () => {
+    const t = await setup({ named: { max: 1, maxBytes: "1mb" } });
+    const env = await t.create("app");
+    const share = async (role: string) => expect((await t.alice("POST", `/v1/environments/${env.envId}/shares`, { with: "bob", role })).status).toBe(200);
+    for (const role of ["viewer", "user"]) {
+      await share(role);
+      for (const [method, path, body] of [
+        ["POST", `/v1/environments/${env.envId}/snapshots`, { name: "mine" }],
+        ["POST", `/v1/environments/${env.envId}:fork`, { name: "bobs-copy" }],
+        ["POST", `/v1/environments/${env.envId}:restore`, { snapshot: "whatever" }],
+      ] as const) {
+        const refused = await t.bob(method, path, body);
+        expect([refused.status, refused.body.error?.code], `${role}: ${path}`).toEqual([403, "forbidden"]);
+      }
+    }
+    await share("admin");
+    // Saved by bob, it is alice's: on her quota (one named snapshot), and the next is refused naming its owner.
+    const saved = await t.bob<Snapshot>("POST", `/v1/environments/${env.envId}/snapshots`, { name: "by-bob" });
+    expect([saved.status, saved.body.owner]).toEqual([201, "alice"]);
+    expect(await t.broker.store.namedSnapshotUsage("alice")).toMatchObject({ count: 1 });
+    const over = await t.bob("POST", `/v1/environments/${env.envId}/snapshots`, { name: "again" });
+    expect([over.status, over.body.error?.message]).toEqual([429, expect.stringContaining("its owner has 1 named snapshots")]);
+    expect((await t.bob("POST", `/v1/environments/${env.envId}:restore`, { snapshot: "by-bob" })).status).toBe(202);
+    // A fork is bob's own environment, and so is the copy it starts from, which its restore step is served.
+    const forked = await t.bob<ForkResponse>("POST", `/v1/environments/${env.envId}:fork`, { name: "bobs-copy" });
+    expect(forked.status).toBe(202);
+    expect(forked.body.environment).toMatchObject({ owner: "bob", name: "bobs-copy" });
+    const copies = (await t.bob<Items<Snapshot>>("GET", `/v1/environments/${forked.body.envId}/snapshots`)).body.items;
+    expect(copies.map((c) => [c.owner, c.reason])).toEqual([["bob", "fork"]]);
+    expect(await t.restoreFor(forked.body.envId!)).toMatch(/^archive of /);
+    expect((await t.alice("GET", `/v1/environments/${forked.body.envId}`)).status).toBe(404);
+  });
+
   it("keeps the snapshot a light fork starts from as the fork's own, whatever the source prunes or deletes", async () => {
     const t = await setup({ keep: 2 });
     const source = await t.create("app");
