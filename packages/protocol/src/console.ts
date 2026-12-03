@@ -141,6 +141,8 @@ export const ProviderView = ProviderSettings.extend({
   probes: z.array(ProbeResult).optional(),
   /** Where it can run environments (regions, architectures), when it answered quickly enough to say. */
   placement: PlacementCapabilities.optional(),
+  /** Whether an environment can be moved onto it (its capabilities' `adoptsEnvId`), when it answered quickly enough to say. */
+  adoptsEnvId: z.boolean().optional(),
   /** The registered gateway its environments are reached through, when it is not the broker's own. */
   gateway: z.string().optional(),
 });

@@ -166,6 +166,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
     connectKinds: ["ssh"],
     maxResources: {},
     persistentDisk: true,
+    adoptsEnvId: true,
     pause: PAUSE,
     placement: { regions: [], arch: [], capacity: ["on-demand"] },
     zoneKinds: [],

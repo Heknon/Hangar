@@ -152,7 +152,7 @@ export class Providers {
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
   /** Per provider: the placement it last gave, and until when not to wait for it because it was slow. */
-  readonly #placements = new Map<string, { value?: Capabilities["placement"] | undefined; slowUntil?: number | undefined }>();
+  readonly #placements = new Map<string, { value?: Pick<Capabilities, "placement" | "adoptsEnvId"> | undefined; slowUntil?: number | undefined }>();
 
   constructor(options: ProvidersOptions) {
     this.#onCall = options.onCall;
@@ -292,14 +292,15 @@ export class Providers {
   async #placed(view: ProviderListItem, key: string, client: () => ProviderClient): Promise<ProviderListItem> {
     const known = this.#placements.get(key) ?? {};
     this.#placements.set(key, known);
-    const placed = (placement: Capabilities["placement"] | undefined) => (placement ? { ...view, placement } : view);
+    const placed = (said: Pick<Capabilities, "placement" | "adoptsEnvId"> | undefined) =>
+      said ? { ...view, placement: said.placement, ...(said.adoptsEnvId !== undefined ? { adoptsEnvId: said.adoptsEnvId } : {}) } : view;
     const asked = Promise.resolve()
       .then(() => this.capabilities(client()))
       .then(
         (capabilities) => {
-          known.value = capabilities.placement;
+          known.value = { placement: capabilities.placement, ...(capabilities.adoptsEnvId !== undefined ? { adoptsEnvId: capabilities.adoptsEnvId } : {}) };
           known.slowUntil = undefined;
-          return capabilities.placement;
+          return known.value;
         },
         () => known.value,
       );

@@ -148,6 +148,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     connectKinds: ["ws"],
     maxResources: {},
     persistentDisk: true,
+    adoptsEnvId: true,
     root: options.root ?? true,
     zoneKinds: options.zones === false ? [] : ["namespace"],
     zoneTargets: options.zones === false ? [] : ["dynamic", "fixed"],

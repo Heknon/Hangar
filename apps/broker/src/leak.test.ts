@@ -167,6 +167,7 @@ const failPause = join(dir, "fail-pause");
 const failSource = join(dir, "fail-source");
 const failProbe = join(dir, "fail-probe");
 const failConnect = join(dir, "fail-connect");
+const failDelete = join(dir, "fail-delete");
 const controlUrl = join(dir, "control-url");
 /** The gateway's port, known before the broker starts: the broker dials it for `:run`. */
 let gatewayPort = 0;
@@ -338,6 +339,7 @@ function start(db: Db) {
             LEAK_FAIL_START: failStart,
             LEAK_FAIL_CREATE: failCreate,
             LEAK_FAIL_PAUSE: failPause,
+            LEAK_FAIL_DELETE: failDelete,
             LEAK_FAIL_SOURCE: failSource,
             LEAK_FAIL_PROBE: failProbe,
             LEAK_FAIL_CONNECT: failConnect,
@@ -460,8 +462,23 @@ async function phaseFourB(): Promise<void> {
   writeFileSync(failCreate, "");
   await call("move-target-fails", "POST", path(NAMES.moveFails, ":move"), { provider: "leakyb" });
   rmSync(failCreate);
+  // Moved, but its old copy's delete fails, repeating its record: kept as a problem, retried by recovery.
+  writeFileSync(failDelete, "");
   await call("move", "POST", path(NAMES.moveEnv, ":move"), { provider: "leakyb" });
   await call("move-after", "GET", path(NAMES.moveEnv));
+  rmSync(failDelete);
+  // A move a broker left unfinished: one whose source provider is gone (named after the person), which recovery
+  // cannot settle; then one whose target never got it, rolled back by the next change that takes the lease.
+  const store = broker.broker.store;
+  const row = (await store.getEnv(failing))!;
+  const record = { phase: "creating" as const, since: new Date().toISOString(), target: { scope: "shared" as const, owner: "", name: "leakyb" }, spec: row.spec, specHash: row.specHash, state: row.state, running: false };
+  await store.setMove(failing, { ...record, source: { scope: "shared", owner: "", name: `${username}-gone` } });
+  await broker.broker.recover();
+  await store.setProvider(failing, { scope: "shared", owner: "", name: "leakyb" }, row.spec, row.specHash);
+  await store.setMove(failing, { ...record, source: { scope: "shared", owner: "", name: "leaky" } });
+  await call("move-settle-view", "GET", path(NAMES.moveFails));
+  await call("move-settle", "POST", path(NAMES.moveFails, ":pause"), {});
+  await call("move-settle-after", "GET", path(NAMES.moveFails));
 }
 
 /** Phase 4's paths, on the restarted broker. */
@@ -1112,6 +1129,9 @@ const PHASE4B_STATUS: Record<string, number> = {
   "move-target-fails": 503,
   "move": 200,
   "move-after": 200,
+  "move-settle-view": 200,
+  "move-settle": 202,
+  "move-settle-after": 200,
 };
 
 const PHASE4_STATUS: Record<string, number> = {
@@ -1272,6 +1292,13 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).toContain("Moved an environment to another provider");
     expect(readFileSync(providerLog, "utf8")).toContain("Connect failed");
     expect(responses["move-after"]).toContain('"provider":"leakyb"');
+    expect(responses["move-after"]).toContain("was not deleted yet");
+    expect(brokerLogger.text()).toContain("A moved environment's old copy was not deleted");
+    expect(readFileSync(providerLog, "utf8")).toContain("Delete failed");
+    expect(brokerLogger.text()).toContain("Recovery could not settle a move");
+    expect(responses["move-settle-view"]).toContain('"phase":"moving"');
+    expect(brokerLogger.text()).toContain("A move left unfinished was rolled back to its source");
+    expect(responses["move-settle-after"]).toContain('"provider":"leaky"');
     expect(responses["net-status"]).toContain(ipv4);
     expect(heads["oidc-callback"]?.location).toBe(`/environments/${environmentName}`);
     expect(heads["oidc-replayed"]?.location).toStartWith("/?signin_error=");

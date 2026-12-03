@@ -349,6 +349,11 @@ export const Verbs = {
        * `direct` addresses before the gateway's relay. Absent or empty: relay only.
        */
       network: z.object({ direct: z.array(z.string().min(1).max(64)).max(16).default([]) }).optional(),
+      /**
+       * Whether `create` takes an envId another provider gave, so a move can land here keeping it (absent: it
+       * cannot, and a move to it is refused before anything happens; a fork still can).
+       */
+      adoptsEnvId: z.boolean().optional(),
     }),
   },
   create: {

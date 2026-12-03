@@ -7,7 +7,8 @@
  * OTEL_EXPORTER_OTLP_ENDPOINT. Files switch failures on: LEAK_FAIL_STATUS (status throws),
  * LEAK_STATUS_FAILED (status reports the environment failed), LEAK_FAIL_START (start throws),
  * LEAK_FAIL_CREATE (create throws), LEAK_FAIL_PAUSE (pause throws), LEAK_FAIL_SOURCE (a create from a disk
- * answers `unsupported`, as one whose RBAC was revoked after its probe would), LEAK_FAIL_PROBE (probe throws).
+ * answers `unsupported`, as one whose RBAC was revoked after its probe would), LEAK_FAIL_PROBE (probe throws),
+ * LEAK_FAIL_DELETE (delete throws).
  * Its pretend disks can be cloned and snapshotted, and its probe's reasons repeat personal data. It remembers
  * each environment's name (LEAK_NAMES) and repeats it in every error, as a backend that keeps it would.
  */
@@ -113,6 +114,13 @@ const provider = defineProvider("leaky", {
     const file = process.env.LEAK_CONTROL_URL;
     if (!file || !existsSync(file)) return { endpoints };
     return { endpoints: [...endpoints.filter((each) => each.runtime !== "control"), { runtime: "control", kind: "ws" as const, url: readFileSync(file, "utf8").trim() }] };
+  },
+  delete: async (request) => {
+    if (on("LEAK_FAIL_DELETE")) {
+      logger.error("Delete failed", { error: `delete of ${JSON.stringify(request)} failed | ${noise}` });
+      throw new HangarError("backend_unavailable", `delete of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
+    }
+    return inner.delete(request);
   },
   resume: async (request) => {
     if (on("LEAK_FAIL_START")) {

@@ -683,6 +683,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       connectKinds: ["ws"],
       maxResources: { gpu: false },
       persistentDisk: true,
+      adoptsEnvId: true,
       // init starts as root and runs everything but root-only runtimes as remoteUser.
       root: true,
       pause: DOCKER_PAUSE,

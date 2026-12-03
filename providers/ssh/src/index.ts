@@ -132,6 +132,8 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
       provider: { name: "ssh", version: "0.1.0" },
       connectKinds: config.caKey ? ["ws", "ssh"] : ["ws"],
       placement: { regions: unique(all.flatMap((p) => p.regions)), arch: unique(all.flatMap((p) => p.arch)), capacity: unique(all.flatMap((p) => p.capacity)) },
+      // Its envIds name their host (env-<host>-<id>): it cannot keep one another provider gave, so nothing moves here.
+      adoptsEnvId: false,
     };
   };
 

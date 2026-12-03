@@ -313,6 +313,39 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
   }, 900_000);
 });
 
+describe.skipIf(!dockerOk)("a running environment moved between docker providers", () => {
+  it("keeps what it wrote until its pause, as the move pauses it first and moves the snapshot that pause took (review B3)", async () => {
+    let source = "";
+    const inner = inProcessClient(dockerProvider({ namePrefix: `${prefix}-ma`, bundleDir, networks: { e2e: "bridge" } } as never, { logger: silentLogger }));
+    // Something written in the environment as the move runs, right before its source stops.
+    const a: ProviderClient = {
+      description: inner.description,
+      call: (async (verb: string, request: unknown) => {
+        if (verb === "pause" && source) expect((await inContainer(source)("echo written-during-move > ~/notes/late.txt")).code).toBe(0);
+        return inner.call(verb as never, request as never);
+      }) as ProviderClient["call"],
+    };
+    const b = inProcessClient(dockerProvider({ namePrefix: `${prefix}-mb`, bundleDir, networks: { e2e: "bridge" } } as never, { logger: silentLogger }));
+    const s = await system({ a, b });
+    try {
+      const env = await ready(s, "mv", "a");
+      source = `${prefix}-ma-${env.envId}`;
+      expect((await inContainer(source)("mkdir -p ~/notes && echo before > ~/notes/before.txt")).code).toBe(0);
+      const moved = await s.alice<MoveResult>("POST", `/v1/environments/${env.envId}:move`, { provider: "b" });
+      expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+      await until("ready on b", async () => {
+        const { body } = await s.alice<Environment>("GET", `/v1/environments/${env.envId}`);
+        return body.provider === "b" && body.state === "ready" ? true : undefined;
+      });
+      const target = inContainer(`${prefix}-mb-${env.envId}`);
+      expect((await target("cat ~/notes/before.txt ~/notes/late.txt")).out).toBe("before\nwritten-during-move\n");
+      expect(spawnSync("docker", ["inspect", source], { stdio: "ignore" }).status).not.toBe(0);
+    } finally {
+      await s.close();
+    }
+  }, 900_000);
+});
+
 /** The kubernetes provider, naming the node as its private network, with each pod's control port forwarded here. */
 function kubernetesClient(): ProviderClient {
   const kube = kubeClient(() => loadKubeAuth({ kubeconfig: kubeconfig! }));

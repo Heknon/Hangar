@@ -126,7 +126,7 @@ import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type R
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
 import { failedProbe, forkCapability, PROBE_MAX_AGE_MS, ProbeStore, probes, scopeKey, usableMethods, withoutSecrets, type ProbeKey } from "./probes.ts";
-import { ACTIVE_STATES, NamedQuotaFull, settled, Store, type EnvRow, type Offboarding, type PauseRecord, type RecoveryRecord, type Revocation, type ShareRow, type SnapshotRow } from "./store.ts";
+import { ACTIVE_STATES, NamedQuotaFull, settled, Store, type EnvRow, type MoveRecord, type Offboarding, type PauseRecord, type RecoveryRecord, type Revocation, type ShareRow, type SnapshotRow } from "./store.ts";
 import { allows, highest, requireRole, shareNote, type EnvAction } from "./roles.ts";
 import { forRole } from "./viewer-spec.ts";
 import { requireScope, withinLimits } from "./scopes.ts";
@@ -3200,12 +3200,19 @@ export class Broker {
 
   /**
    * POST /v1/environments/{id}:move (next.md section 19): to another provider, keeping the envId, name, shares,
-   * exposed and published ports, network memberships and identity subject (everything Hangar keys by envId). A
-   * light snapshot is taken (of a running one; a paused one moves from its newest), the source is paused so
-   * nothing more is written there, and the target is created under the same envId to restore it. Only once the
-   * target is ready is the source's compute and disk deleted; if the target fails, it is deleted, the row points
-   * at the source again, and a source that ran is resumed. Under the lifecycle lease, so nothing else changes it
-   * meanwhile.
+   * exposed and published ports, network memberships and identity subject (everything Hangar keys by envId).
+   *
+   * What is refused, the dry run included: a target that cannot keep a foreign envId (`adoptsEnvId`), one that
+   * would break `networks.crossProvider: false`, a person's environment onto someone else's own provider, one with
+   * zones (they stay on the old provider), and a paused one with no snapshot to move from.
+   *
+   * Then, under the lifecycle lease: a move record (MoveRecord) is written before anything changes, and again at
+   * each step. A running source is paused first and the target restores the snapshot that pause took (none: the
+   * move fails and the source runs again), so nothing written before the pause is lost; a paused one moves from its
+   * newest. The row then points at the target, created under the same envId; once it is ready, the source's
+   * compute and disk go (a failed delete stays recorded, shown as a problem, and recovery retries it). A failure
+   * rolls back to the source. A broker that dies midway leaves the record: whoever holds the lease next settles it
+   * (#settleMove), forward if the target is ready, else back.
    */
   async move(user: Principal, ref: string, body: unknown): Promise<MoveResult> {
     const request = parseOrThrow(MoveRequest, body ?? {}, "move");
@@ -3213,56 +3220,84 @@ export class Broker {
       if (row.state === "deleted") throw new HangarError("not_found", `environment ${ref} not found`);
       const target = await this.providers.resolve(user, request.provider);
       if (target.scope === row.providerScope && target.owner === row.providerOwner && target.name === row.provider) {
-        throw new HangarError("conflict", `${row.name} is already on ${row.provider}; a region of the same provider is a fork: hangar fork ${row.name} <name> --region <region>`, { path: "provider" });
+        throw new HangarError("conflict", `${row.name} is already on ${row.provider}; a region of the same provider is a fork: hangar fork ${row.name} <name> --region <region>`, { path: "provider", retryable: false });
       }
       if (!withinLimits(user.limits, { template: row.template, provider: target.name, name: row.name })) {
         throw new HangarError("forbidden", `this token's limits do not allow environments on provider ${target.name}`, { path: "provider" });
       }
       await this.#placeable(user, row.owner, target, row.name);
-      const runtimes = this.#rowRuntimes(row);
+      // A person's environment stays on infrastructure its owner chose: Hangar's providers, or the owner's own.
+      if (!orgSlugOf(row.owner) && target.scope === "user" && target.owner !== row.owner) {
+        throw new HangarError("forbidden", `${row.name} is ${row.owner}'s, and ${target.name} is your own provider: only its owner moves it onto a provider of their own. Move it to one of Hangar's providers, or ask ${row.owner}`, { path: "provider" });
+      }
+      if (!(await this.providers.capabilities(target.client)).adoptsEnvId) {
+        throw new HangarError("unsupported", `provider ${target.name} cannot take a moved environment: it cannot keep ${row.name}'s envId, which its shares, ports, networks and identity hang on. Fork it there instead: hangar fork ${row.name} <name> --provider ${target.name}`, { path: "provider", retryable: false });
+      }
+      await this.#movableWithin(row, target);
+      const zones = (await this.store.zonesOfEnv(row.envId)).filter((zone) => !["released", "denied", "failed"].includes(zone.state));
+      if (zones.length) {
+        throw new HangarError("conflict", `${row.name} has ${zones.length === 1 ? "a zone" : `${zones.length} zones`} (${zones.map((z) => z.zoneId).join(", ")}) on ${row.provider}, which a move cannot take along; release ${zones.length === 1 ? "it" : "them"} first (hangar zone release <zone>, inside it), then move it`, { retryable: false });
+      }
       const spec = await this.#overridden(row.spec, request.overrides, target);
+      this.snapshots.mustBeEnabled();
+      const running = ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived;
+      // Paused: it moves from its newest light snapshot; running: from the one its pause takes.
+      const newest = running ? undefined : await this.#newestLight(row, "move");
       const notes = [
         "A move carries the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.",
+        running ? "It is paused first, and moves from the snapshot it takes as it pauses." : "It moves from its newest snapshot, taken when it paused.",
         "Memory and running processes do not move: its runtimes start fresh on the new provider.",
         "Its envId, name, shares, ports, networks and identity token subject stay the same.",
       ];
       const result: MoveResult = { envId: row.envId, name: row.name, from: row.provider, to: target.name, fidelity: "workspace", notes, ...(request.dryRun ? { dryRun: true } : {}) };
-      if (request.dryRun) {
-        this.snapshots.mustBeEnabled();
-        return result;
-      }
-      const source = { scope: row.providerScope, owner: row.providerOwner, name: row.provider };
+      if (request.dryRun) return result;
+
       const sourceClient = await this.providers.forEnv(row);
-      const running = ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived;
-      const snapshot = await this.#lightSource(row);
-      // Nothing more is written on the source: paused at its provider's default level (an archived one is gone already).
-      if (running) await sourceClient.call("pause", { envId: row.envId });
-      const resumeSource = async () => {
-        if (!running) return;
-        const start = await this.#startRequest(row);
-        await sourceClient.call("resume", start).catch((error: unknown) => this.logger.error("A move failed and its source could not be resumed; resume it by hand", { env_id: row.envId, error }));
+      const record: MoveRecord = {
+        phase: "pausing",
+        since: new Date(this.#now()).toISOString(),
+        source: { scope: row.providerScope, owner: row.providerOwner, name: row.provider },
+        target: { scope: target.scope, owner: target.owner, name: target.name },
+        spec: row.spec,
+        specHash: row.specHash,
+        state: row.state,
+        running,
       };
+      await this.store.setMove(row.envId, record);
+      const started = performance.now();
+      const failed = async (error: unknown) => {
+        await this.#rollBackMove(row, record, sourceClient, record.phase === "creating" ? target.client : undefined);
+        this.metrics.moves.add(1, { result: HangarError.wrap(error).code });
+        return error;
+      };
+      let snapshot: SnapshotRow;
+      try {
+        snapshot = newest ?? (await this.#pauseForMove(row, sourceClient));
+      } catch (error) {
+        throw await failed(error);
+      }
       // Under the same envId: what the gateway, shares, ports and networks know it by. Its peers see the new
       // provider at once (the generation changes), and its new control runtime registers a new key.
+      record.phase = "creating";
+      record.snapshot = snapshot.id;
+      await this.store.setMove(row.envId, record);
       const hash = specHash(spec);
       await this.store.setProvider(row.envId, target, spec, hash);
       await this.networks.leave(row.envId);
       const moved = (await this.store.getEnv(row.envId))!;
-      const since = new Date(this.#now()).toISOString();
-      const started = performance.now();
       try {
         const { secrets, git } = await this.#secrets(row.owner, spec);
         const access = this.#envAccess();
         await this.store.setRestoreFrom(row.envId, snapshot.id);
         if (access) await this.store.setEnvToken(row.envId, access.hash);
         const created = await target.client.call("create", {
-          requestId: sha256(`${row.owner}\0move:${row.envId}:${since}`).slice(0, 32),
+          requestId: sha256(`${row.owner}\0move:${row.envId}:${record.since}`).slice(0, 32),
           envId: row.envId,
           owner: row.owner,
           spec: forProvider(spec),
           specHash: hash,
           labels: row.labels,
-          runtimes: withControl(runtimes),
+          runtimes: withControl(this.#rowRuntimes(row)),
           secrets,
           assertion: this.#assertion(),
           ...(git ? { git } : {}),
@@ -3272,32 +3307,139 @@ export class Broker {
         });
         if (created.envId !== row.envId) {
           await target.client.call("delete", { envId: created.envId }).catch(() => undefined);
-          throw new HangarError("unsupported", `provider ${target.name} did not keep envId ${row.envId}, so it cannot take a moved environment`);
+          throw new HangarError("unsupported", `provider ${target.name} did not keep envId ${row.envId}, so it cannot take a moved environment`, { retryable: false });
         }
         await this.store.setState(row.envId, created.state);
         await this.#moveReady(moved, target.client);
-        await this.store.setDesired(row.envId, "running");
-        await this.store.setPause(row.envId, undefined, undefined);
-        await this.store.setRecovery(row.envId, undefined);
-        await this.store.touch([row.envId], new Date(this.#now()).toISOString());
       } catch (error) {
-        // The target never became this environment: it goes, and the row points at the source again.
-        await target.client.call("delete", { envId: row.envId }).catch(() => undefined);
-        await this.store.setProvider(row.envId, source, row.spec, row.specHash);
-        await this.store.setRestoreFrom(row.envId, undefined);
-        await this.store.setState(row.envId, row.state);
-        await resumeSource();
-        this.metrics.moves.add(1, { result: HangarError.wrap(error).code });
-        throw error;
+        throw await failed(error);
       }
-      // The target is ready: the source's compute and disk go.
-      await sourceClient.call("delete", { envId: row.envId }).catch((error: unknown) => {
-        if (!(error instanceof HangarError && error.code === "not_found")) this.logger.warn("A moved environment's source was not deleted; delete it on its old provider", { env_id: row.envId, error });
-      });
+      await this.#moveForward(moved, record);
       this.metrics.moves.add(1, { result: "ok" });
       this.logger.info("Moved an environment to another provider", { env_id: row.envId, duration_ms: Math.round(performance.now() - started) });
       return result;
     }));
+  }
+
+  /** `networks.crossProvider: false`: every network `row` is in stays on one provider, `target`. */
+  async #movableWithin(row: EnvRow, target: Awaited<ReturnType<Providers["resolve"]>>): Promise<void> {
+    if (this.policy.networks.crossProvider) return;
+    const key = `${target.scope}/${target.owner}/${target.name}`;
+    for (const network of await this.networks.of(row.envId)) {
+      for (const other of await this.networks.members(network.id)) {
+        if (other.envId === row.envId) continue;
+        const peer = await this.store.getEnv(other.envId);
+        if (peer && peer.state !== "deleted" && `${peer.providerScope}/${peer.providerOwner}/${peer.provider}` !== key) {
+          throw new HangarError("forbidden", `policy keeps each network to one provider (networks.crossProvider: false), and ${row.name}'s network ${network.name} has environments on ${peer.provider}; take it out first (hangar network remove ${network.name} ${row.name}), or move them all`, { path: "provider" });
+        }
+      }
+    }
+  }
+
+  /** A paused environment's newest light snapshot, what a move or fork of it starts from; refused when there is none. */
+  async #newestLight(row: EnvRow, what: "move" | "fork"): Promise<SnapshotRow> {
+    const newest = (await this.snapshots.list(row.envId)).find((s) => (s.kind ?? "light") === "light" && !s.failed);
+    if (newest) return newest;
+    throw new HangarError(
+      "conflict",
+      what === "move"
+        ? `${row.name} is ${row.state} and has no snapshot to move from; resume it (hangar resume ${row.name}) and move it while it runs: the move pauses it and moves what it had then`
+        : `${row.name} is ${row.state} and has no snapshot to fork from; resume it so one can be taken: hangar resume ${row.name}`,
+      { retryable: false },
+    );
+  }
+
+  /**
+   * Pauses a running source for a move and returns the light snapshot that pause took (an environment uploads one
+   * as it stops): what it wrote until then moves too. None in time: the move fails, and is rolled back.
+   */
+  async #pauseForMove(row: EnvRow, client: ProviderClient): Promise<SnapshotRow> {
+    const since = new Date(this.#now()).toISOString();
+    await client.call("pause", { envId: row.envId });
+    const deadline = Date.now() + Math.min(this.#moveTimeoutMs, 60_000);
+    for (;;) {
+      const taken = (await this.snapshots.list(row.envId)).find((s) => (s.kind ?? "light") === "light" && s.reason === "pause" && s.createdAt >= since && !s.failed);
+      if (taken) return taken;
+      if (Date.now() >= deadline) {
+        throw new HangarError("conflict", `${row.name} took no snapshot as it paused, so moving it would lose what it wrote last; it stays on ${row.provider} and runs again. Its logs may say why (hangar logs ${row.name})`, { retryable: false });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  /** `row` as it is on the move's source: its provider and spec there. */
+  #onSource(row: EnvRow, record: MoveRecord): EnvRow {
+    return { ...row, providerScope: record.source.scope, providerOwner: record.source.owner, provider: record.source.name, spec: record.spec, specHash: record.specHash };
+  }
+
+  /** A move that did not happen: the target goes, the row points at the source again, and a source that ran is resumed. */
+  async #rollBackMove(row: EnvRow, record: MoveRecord, sourceClient: ProviderClient, targetClient: ProviderClient | undefined): Promise<void> {
+    if (record.phase === "creating") {
+      await targetClient?.call("delete", { envId: row.envId }).catch(() => undefined);
+      await this.store.setProvider(row.envId, record.source, record.spec, record.specHash);
+      await this.store.setRestoreFrom(row.envId, undefined);
+    }
+    await this.store.setState(row.envId, record.state);
+    if (record.running) {
+      const start = await this.#startRequest(this.#onSource(row, record));
+      await sourceClient.call("resume", start).catch((error: unknown) => this.logger.error("A move failed and its source could not be resumed; resume it by hand", { env_id: row.envId, error }));
+    }
+    await this.store.setMove(row.envId, undefined);
+  }
+
+  /** The target is ready: the row says so, and the source's compute and disk go (#deleteMoveSource). */
+  async #moveForward(row: EnvRow, record: MoveRecord): Promise<void> {
+    await this.store.setState(row.envId, "ready");
+    await this.store.setDesired(row.envId, "running");
+    await this.store.setPause(row.envId, undefined, undefined);
+    await this.store.setRecovery(row.envId, undefined);
+    await this.store.touch([row.envId], new Date(this.#now()).toISOString());
+    const next: MoveRecord = { ...record, phase: "source_delete" };
+    await this.store.setMove(row.envId, next);
+    await this.#deleteMoveSource(row, next);
+  }
+
+  /**
+   * Deletes a moved environment's old copy. Until it goes, the record stays (the environment shows it as a
+   * problem) and recovery tries again, waiting longer each time.
+   */
+  async #deleteMoveSource(row: EnvRow, record: MoveRecord): Promise<boolean> {
+    try {
+      const client = await this.providers.forEnv(this.#onSource(row, record));
+      await client.call("delete", { envId: row.envId }).catch((error: unknown) => {
+        if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+      });
+      await this.store.setMove(row.envId, undefined);
+      return true;
+    } catch (error) {
+      const attempts = (record.attempts ?? 0) + 1;
+      const retryAt = new Date(this.#now() + Math.min(30_000 * 2 ** (attempts - 1), 3_600_000)).toISOString();
+      await this.store.setMove(row.envId, { ...record, error: redactSecrets(HangarError.wrap(error).message), attempts, retryAt });
+      this.logger.warn("A moved environment's old copy was not deleted; recovery tries again", { env_id: row.envId, attempt: attempts, error });
+      return false;
+    }
+  }
+
+  /**
+   * A move record found by whoever holds the lease next: its broker died or lost the lease midway, or (phase
+   * `source_delete`) the old copy is still to delete. Forward if the target is ready, else back to the source.
+   * The row as it is after.
+   */
+  async #settleMove(row: EnvRow): Promise<EnvRow> {
+    const record = row.move!;
+    if (record.phase === "source_delete") {
+      if (!record.retryAt || Date.parse(record.retryAt) <= this.#now()) await this.#deleteMoveSource(row, record);
+    } else {
+      const sourceClient = await this.providers.forEnv(this.#onSource(row, record));
+      const targetClient = record.phase === "creating" ? await this.providers.forEnv(row).catch(() => undefined) : undefined;
+      const status = targetClient && (await targetClient.call("status", { envId: row.envId }).catch(() => undefined));
+      const forward = status?.state === "ready";
+      this.logger.warn(forward ? "A move left unfinished went forward: its target is ready" : "A move left unfinished was rolled back to its source", { env_id: row.envId });
+      this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "move.settle", envId: row.envId, specHash: row.specHash, result: forward ? "forward" : "rollback" });
+      if (forward) await this.#moveForward(row, record);
+      else await this.#rollBackMove(row, record, sourceClient, targetClient);
+    }
+    return (await this.store.getEnv(row.envId)) ?? row;
   }
 
   /** Waits for a moved environment to be ready on its new provider (its status says so), or refuses on failure. */
@@ -3321,9 +3463,7 @@ export class Broker {
       if (!taken) throw new HangarError("conflict", `the snapshot ${row.name} just took is gone already; fork again`, { retryable: true });
       return taken;
     }
-    const newest = (await this.snapshots.list(row.envId)).find((s) => (s.kind ?? "light") === "light");
-    if (!newest) throw new HangarError("conflict", `${row.name} is ${row.state} and has no snapshot to fork from; resume it so one can be taken: hangar resume ${row.name}`);
-    return newest;
+    return this.#newestLight(row, "fork");
   }
 
   /** /v1/environment/zones…: an environment's agent manages its own zones with the environment credential. */
@@ -3553,6 +3693,12 @@ export class Broker {
         return false;
       });
       if (did) restarted.push(candidate.envId);
+    }
+    // A move whose broker died, or a moved environment's old copy still to delete: the lease holder settles it.
+    for (const candidate of await this.store.moving()) {
+      await this.#withLease(candidate.envId, async () => true, { background: true }).catch((error: unknown) => {
+        this.logger.warn("Recovery could not settle a move; the next pass tries again", { env_id: candidate.envId, error });
+      });
     }
     for (const candidate of await this.store.pausedCandidates()) {
       await this.#withLease(candidate.envId, (row) => this.#repairDrift(row), { background: true }).catch((error: unknown) => {
@@ -3939,7 +4085,8 @@ export class Broker {
    * An archive deletes the environment on its provider on purpose, and a delete whose answer was lost leaves
    * it gone before the record says archived: gone is then the archive in progress, never a deletion.
    */
-  #archiving<S extends { state: State }>(row: EnvRow, status: S | undefined): S | { state: "paused" } | undefined {
+  #archiving<S extends { state: State }>(row: EnvRow, status: S | undefined): S | { state: State } | undefined {
+    if (status?.state === "deleted" && row.move && row.move.phase !== "source_delete") return { state: row.state === "deleted" ? "paused" : row.state };
     return row.pause?.archive && status?.state === "deleted" ? { state: "paused" } : status;
   }
 
@@ -3969,9 +4116,14 @@ export class Broker {
     // A busy runtime counts as activity: show the later of the broker's and the provider's clocks while it runs.
     const lastActiveAt = (ACTIVE.has(status.state) ? latest(row.lastActiveAt, status.lastActiveAt) : undefined) ?? row.lastActiveAt;
     const { recovery, gaveUp } = status.state === "deleted" ? {} : this.#recoveryView(row);
-    const problem = gaveUp ?? status.problem ?? recovery?.lastProblem;
+    // Moved, but its old copy is still to delete: recovery retries, and the environment says so meanwhile.
+    const leftBehind: Problem | undefined = row.move?.phase === "source_delete" && row.move.error
+      ? { code: "backend_unavailable", message: `Moved to ${row.provider}, but its old copy on ${row.move.source.name} was not deleted yet; Hangar tries again`, retryable: true, phase: "move", since: row.move.since, detail: row.move.error }
+      : undefined;
+    const problem = gaveUp ?? leftBehind ?? status.problem ?? recovery?.lastProblem;
     // An archive waiting for its snapshot is still pausing, whatever the provider says.
     const archiving = !!row.pause?.archive && (status.state === "paused" || status.state === "pausing");
+    const moving = !!row.move && row.move.phase !== "source_delete";
     const state = gaveUp ? "failed" : archiving ? "pausing" : status.state;
     const { step: _, archive: __, archived: ___, ...pause } = row.pause ?? ({} as PauseRecord);
     return {
@@ -3981,7 +4133,7 @@ export class Broker {
       owner: orgSlugOf(row.owner) ?? row.owner,
       ...(orgSlugOf(row.owner) ? { org: orgSlugOf(row.owner)! } : {}),
       state,
-      ...(archiving ? { phase: "archiving" } : status.phase ? { phase: status.phase } : {}),
+      ...(moving ? { phase: "moving" } : archiving ? { phase: "archiving" } : status.phase ? { phase: status.phase } : {}),
       ...(status.message ? { message: status.message } : {}),
       ...(problem ? { problem } : {}),
       ...(status.diagnostics ? { diagnostics: status.diagnostics } : {}),
@@ -4048,7 +4200,7 @@ export class Broker {
     }, this.#leaseMs / 3);
     heartbeat.unref?.();
     try {
-      return await holding(lease, () => fn(row));
+      return await holding(lease, async () => fn(row.move ? await this.#settleMove(row) : row));
     } finally {
       clearInterval(heartbeat);
       await this.store.releaseLease(envId, token).catch((error: unknown) => this.logger.warn("Releasing a lifecycle lease failed; it runs out on its own", { env_id: envId, error }));

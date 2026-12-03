@@ -419,6 +419,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     connectKinds: ["ws"],
     maxResources: {},
     persistentDisk: true,
+    adoptsEnvId: true,
     // Restricted (OpenShift's SCC, Pod Security restricted): the image's or the assigned user, never root.
     root: !config.restricted,
     pause: PAUSE,

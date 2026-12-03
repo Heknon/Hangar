@@ -140,7 +140,7 @@ export type ForkRequest = z.input<typeof ForkRequest>;
  * `dryRun` says what would be carried over without moving.
  */
 export const MoveRequest = z.object({
-  provider: z.string().min(1),
+  provider: z.string().min(1).max(128),
   overrides: SpecOverrides.optional(),
   dryRun: z.boolean().default(false),
 });

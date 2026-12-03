@@ -58,6 +58,38 @@ export interface EnvRow {
   createdBy: string;
   /** Its maker left the org that owns it: when it is archived, then deleted, unless an admin takes it over. */
   offboarding?: Offboarding | undefined;
+  /** A move to another provider in progress, or a moved environment's old copy still to delete. */
+  move?: MoveRecord | undefined;
+}
+
+export interface MoveProvider {
+  scope: ProviderScope;
+  owner: string;
+  name: string;
+}
+
+/**
+ * A move (next.md section 19), written before the row changes and at each step, so whoever holds the lease next
+ * (another broker, after this one died) finishes it: `pausing` and `creating` roll back to the source unless the
+ * target is ready (then forward); `source_delete` deletes the old copy, retried by recovery until it goes.
+ */
+export interface MoveRecord {
+  phase: "pausing" | "creating" | "source_delete";
+  since: string;
+  source: MoveProvider;
+  target: MoveProvider;
+  /** What the row had on the source, to put back on a rollback. */
+  spec: ResolvedSpec;
+  specHash: string;
+  state: State;
+  /** It ran on the source: a rollback resumes it there. */
+  running: boolean;
+  /** The light snapshot the target restores. */
+  snapshot?: string | undefined;
+  /** The last failure deleting the source, and when it is tried again. */
+  error?: string | undefined;
+  attempts?: number | undefined;
+  retryAt?: string | undefined;
 }
 
 export interface Offboarding {
@@ -449,6 +481,7 @@ const envFrom = (r: Raw): EnvRow => ({
   generation: Number(r.generation ?? 0),
   createdBy: String(r.created_by ?? r.owner),
   offboarding: (r.offboarding ?? undefined) as Offboarding | undefined,
+  move: (r.move ?? undefined) as MoveRecord | undefined,
 });
 
 const zoneFrom = (r: Raw): ZoneRow => ({
@@ -857,7 +890,7 @@ export class Store {
          env_token_hash = case when $3 = 'deleted' then null else env_token_hash end
        where env_id = $1 and state = $2 and generation = $7
          and (lease_until is null or lease_until <= coalesce($5::timestamptz, now()) or lease_token = $6)
-         and ($3 <> 'deleted' or (pause->'archive' is null and pause->'archived' is null))
+         and ($3 <> 'deleted' or (pause->'archive' is null and pause->'archived' is null and move is null))
        returning env_id`,
       [envId, seen.state, next, at, leaseAt ?? null, heldLease(envId)?.token ?? null, seen.generation],
     );
@@ -1080,7 +1113,6 @@ export class Store {
     await this.#updateEnv(envId, "update environments set state = $2 where env_id = $1", [envId, state]);
   }
 
-  /** The level an environment paused at, and when the reaper next looks at it; undefined clears both (a resume). */
   /** A move (next.md section 19): the environment is now on this provider, with this spec (a region override). */
   async setProvider(envId: string, provider: { scope: ProviderScope; owner: string; name: string }, spec: ResolvedSpec, hash: string): Promise<void> {
     await this.#updateEnv(
@@ -1094,6 +1126,17 @@ export class Store {
     await this.#updateEnv(envId, "update environments set use_repo_config = $2 where env_id = $1", [envId, use]);
   }
 
+  /** A move's record (MoveRecord), written before each step; undefined once it is done. */
+  async setMove(envId: string, move: MoveRecord | undefined): Promise<void> {
+    await this.#updateEnv(envId, "update environments set move = $2 where env_id = $1", [envId, move === undefined ? null : jsonb(move)]);
+  }
+
+  /** Environments with a move record: a move whose broker died, or a moved one's source still to delete. */
+  async moving(): Promise<EnvRow[]> {
+    return (await this.db.query("select * from environments where move is not null order by env_id")).rows.map(envFrom);
+  }
+
+  /** The level an environment paused at, and when the reaper next looks at it; undefined clears both (a resume). */
   async setPause(envId: string, pause: PauseRecord | undefined, escalateAt: string | undefined): Promise<void> {
     await this.#updateEnv(envId, "update environments set pause = $2, escalate_at = $3 where env_id = $1", [envId, pause === undefined ? null : jsonb(pause), escalateAt ?? null]);
   }

@@ -533,6 +533,12 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `create table network_paths (from_env text not null, to_env text not null, path text not null, latency_ms double precision, reason text, at timestamptz not null, primary key (from_env, to_env))`,
     `create table identity_keys (kid text primary key, private_jwk text not null, created_at timestamptz not null default now(), retired_at timestamptz)`,
   ],
+  // Phase 4b, review round 1: a move in progress (or a moved environment's source still to delete), written before
+  // the row changes, so a broker that dies mid-move leaves what the next one needs to roll it back or forward.
+  [
+    `alter table environments add column move jsonb`,
+    `create index environments_moving on environments (env_id) where move is not null`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"
