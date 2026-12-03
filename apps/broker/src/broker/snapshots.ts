@@ -206,7 +206,10 @@ export class Snapshots {
     try {
       await this.#o.store.insertSnapshot(row, namedMax, target.settings);
     } catch (error) {
-      await target.store.delete(row.key).catch(() => undefined);
+      await target.store.delete(row.key).catch((cleanup: unknown) => {
+        // Its record failed and its archive could not be taken back: it stays in the store with no row (review 6a r3).
+        this.#o.logger?.warn("A snapshot's archive could not be deleted after its record failed; it remains in its store", { snapshot_ids: [row.id], env_id: row.envId, error_code: HangarError.wrap(cleanup).code });
+      });
       if (error instanceof StoreGone) throw new HangarError("conflict", `the snapshot's bucket was ${error.changed ? "changed" : "removed"} while the snapshot was being stored; it was not kept`, { retryable: true });
       throw error;
     }

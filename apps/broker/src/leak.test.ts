@@ -364,12 +364,14 @@ function leakKind(): ProviderKindDefinition {
  */
 const s3Objects = new Map<string, Buffer>();
 let s3Deny = false;
+/** Refuses only deletes: an archive put, its row failed, then its delete refused, stays in the bucket. */
+let s3DenyDelete = false;
 const s3Server = createHttpServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", (chunk: Buffer) => chunks.push(chunk));
   req.on("end", () => {
     const path = decodeURIComponent(new URL(req.url ?? "/", "http://s3").pathname);
-    if (s3Deny) {
+    if (s3Deny || (s3DenyDelete && req.method === "DELETE")) {
       const akid = /Credential=([^/]+)/.exec(String(req.headers.authorization))?.[1] ?? "";
       res.writeHead(403, { "content-type": "application/xml" }).end(`<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>Access Denied to ${path} for ${akid}</Message><Resource>${path}</Resource><AWSAccessKeyId>${akid}</AWSAccessKeyId></Error>`);
       return;
@@ -421,6 +423,11 @@ async function phaseStorage(): Promise<void> {
   s3Deny = false;
   failBucketRow = true;
   await call("store-upload-db-error", "PUT", "/v1/environment/snapshot?reason=periodic", `${email} state`, asEnv);
+  // And its archive cannot be taken back: logged, with ids only.
+  s3DenyDelete = true;
+  await call("store-upload-orphan", "PUT", "/v1/environment/snapshot?reason=periodic", `${email} state`, asEnv);
+  s3DenyDelete = false;
+  if (!brokerLogger.text().includes("could not be deleted after its record failed")) throw new Error("an archive left behind was not logged");
   failBucketRow = false;
   await call("storage-usage", "GET", "/v1/storage?sort=name");
   await call("storage-usage-bad-sort", "GET", `/v1/storage?sort=${encodeURIComponent(email)}`);
