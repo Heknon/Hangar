@@ -27,6 +27,8 @@ export type TickResult =
 
 /** How long a claim lasts: a broker that dies mid-job holds it at most this long. */
 const CLAIM_MS = 10 * 60_000;
+/** How often a broker running a job renews its claim: well within its length, so a long pass keeps it. */
+const HEARTBEAT_MS = CLAIM_MS / 5;
 
 export const JOB_NAME = /^[a-z][a-z-]{0,31}$/;
 
@@ -37,8 +39,10 @@ export class Jobs {
   readonly #batch: number;
   /** Stands in for the database's clock where a test drives it. */
   readonly #at: (() => string) | undefined;
+  readonly #heartbeatMs: number;
 
-  constructor(options: { db: Db; logger: Logger; batch: number; at?: () => string }) {
+  constructor(options: { db: Db; logger: Logger; batch: number; at?: () => string; heartbeatMs?: number }) {
+    this.#heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
     this.#db = options.db;
     this.#logger = options.logger;
     this.#batch = options.batch;
@@ -71,6 +75,10 @@ export class Jobs {
     const started = performance.now();
     let counts: Record<string, number> = {};
     let next: string | undefined;
+    // A pass may outlast the claim: renewed while it runs, so no other broker takes the job over meanwhile and
+    // runs it a second time. A renewal that finds the claim gone (this broker stalled past it) says so.
+    const heartbeat = setInterval(() => void this.#renew(name, holder), this.#heartbeatMs);
+    heartbeat.unref();
     try {
       const out = (await spec.run(this.#batch, claim.cursor)) ?? {};
       counts = out.counts ?? {};
@@ -80,11 +88,23 @@ export class Jobs {
       counts = { failed: 1 };
       next = claim.cursor;
     } finally {
+      clearInterval(heartbeat);
       await this.#db
         .query("update jobs set holder = null, held_until = null, last_finished_at = now(), cursor = $3 where name = $1 and holder = $2", [name, holder, next ?? null])
         .catch((error: unknown) => this.#logger.warn("Releasing a background job's claim failed; it runs out on its own", { job: name, error }));
     }
     return { job: name, ran: true, counts, durationMs: Math.round(performance.now() - started) };
+  }
+
+  /** Extends `holder`'s claim on `name` by another claim's length, if it still holds it. */
+  async #renew(name: string, holder: string): Promise<void> {
+    const now = this.#at ? "$4::timestamptz" : "now()";
+    try {
+      const { rows } = await this.#db.query(`update jobs set held_until = ${now} + make_interval(secs => $3::double precision / 1000) where name = $1 and holder = $2 returning name`, [name, holder, CLAIM_MS, ...(this.#at ? [this.#at()] : [])]);
+      if (!rows.length) this.#logger.warn("A background job's claim ran out while it ran; another broker may run it too", { job: name });
+    } catch (error) {
+      this.#logger.warn("Renewing a background job's claim failed; the next renewal tries again", { job: name, error });
+    }
   }
 
   async #claim(spec: JobSpec, holder: string): Promise<{ cursor: string | undefined } | { reason: "busy" | "too-soon"; nextInSeconds?: number }> {

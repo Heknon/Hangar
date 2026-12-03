@@ -628,6 +628,8 @@ for another environment (or for none, such as capabilities) is not stopped by lo
 plain functions that each do one bounded batch (`background.batch`) and say what they did. Each runs at
 most once per its interval however many brokers ask: the claim is a row in `jobs`, taken in one
 conditional update on the database's clock, holding a cursor for jobs that walk a long list in turns.
+A claim lasts 10 minutes and its broker renews it every 2 while the pass runs, so a long pass is never
+taken over and run twice; a broker that dies lets it run out.
 With `background.mode: in-process` (default) every broker's timers ask; with `external` none do, and a
 scheduler calls `POST|GET /internal/tick/<job>` with `Authorization: Bearer $CRON_SECRET` (the variable
 `background.cronSecretEnv` names; without it the endpoint answers 404). A tick answers the job's counts,

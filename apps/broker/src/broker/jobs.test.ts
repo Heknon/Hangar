@@ -42,6 +42,38 @@ describe("background jobs", () => {
     await expect(first.tick("nope")).rejects.toMatchObject({ code: "not_found" });
   });
 
+  it("keeps a long pass's claim alive past the claim's length, so no other broker runs it a second time (J1)", async () => {
+    const db = testDb();
+    let at = Date.parse("2026-12-01T00:00:00Z");
+    const clock = () => new Date(at).toISOString();
+    await (await import("./migrations.ts")).migrate(db);
+    const first = new Jobs({ db, logger: silentLogger, batch: 10, at: clock, heartbeatMs: 20 });
+    const second = new Jobs({ db, logger: silentLogger, batch: 10, at: clock, heartbeatMs: 20 });
+    let runs = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    // Only the first pass waits: a second one (the bug) would finish at once.
+    const spec = { name: "reap", everyMs: 60_000, run: async () => (++runs === 1 && (await held), { counts: { acted: 1 } }) };
+    first.register(spec);
+    second.register(spec);
+
+    const running = first.tick("reap");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The pass takes longer than a claim lasts (10 minutes): its broker renews the claim while it runs.
+    for (let minute = 0; minute < 25; minute++) {
+      at += 60_000;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    expect(await second.tick("reap")).toEqual({ job: "reap", ran: false, reason: "busy" });
+    release();
+    expect(await running).toMatchObject({ ran: true });
+    expect(runs).toBe(1);
+    // Once it is done, the claim is let go, and nothing renews it any more.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const row = (await db.query<{ holder: string | null }>("select holder from jobs where name = 'reap'")).rows[0];
+    expect(row?.holder).toBeNull();
+  });
+
   it("walks a long list in turns: each tick starts where the last one stopped", async () => {
     const db = testDb();
     await (await import("./migrations.ts")).migrate(db);
