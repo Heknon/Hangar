@@ -30,8 +30,12 @@ export interface HangarOptions {
   timeoutMs?: number;
   /**
    * How many times a GET, HEAD, PUT or DELETE is tried again (default 2) when the broker could not be reached or
-   * answered a retryable error or a 5xx, after 250 ms, then 500 ms (or the Retry-After it sent, up to 10 s). Never a
-   * POST or PATCH, and never after a timeout. 0 turns it off.
+   * answered a retryable error or a 5xx, after 250 ms, then 500 ms, or the Retry-After it sent. Never a POST or
+   * PATCH, never after a timeout or a 409 (a conflict asking again does not settle), and not when Retry-After asks
+   * for more than 10 s: the error is thrown at once, its `retryAfterMs` saying when to try. 0 turns it off.
+   *
+   * Bun's fetch itself may send a GET once more when the connection it reused closes before the answer, so a GET
+   * can reach the broker one time more than this says; it never does so for a POST or PATCH.
    */
   retries?: number;
 }
@@ -41,6 +45,13 @@ export const DEFAULT_TIMEOUT_MS = 30_000;
 export const DEFAULT_RETRIES = 2;
 const IDEMPOTENT = new Set(["GET", "HEAD", "PUT", "DELETE", "OPTIONS"]);
 const MAX_RETRY_AFTER_MS = 10_000;
+
+/** Whether asking again may help: not after a timeout or a 409, nor when the broker asks to wait too long. */
+function worthRetrying(error: HangarError): boolean {
+  if (error.code === "timeout" || error.status === 409) return false;
+  if (error.retryAfterMs !== undefined && error.retryAfterMs > MAX_RETRY_AFTER_MS) return false;
+  return error.retryable || error.status >= 500;
+}
 
 /**
  * An error the broker answered: its code (`not_found`, `forbidden`, ...), status and whether retrying may help. With
@@ -127,9 +138,8 @@ export class Hangar {
         return await this.#attempt(op.method, url, args, read);
       } catch (error) {
         if (!(error instanceof HangarError) || attempt >= retries || args.signal?.aborted) throw error;
-        if (error.code === "timeout" || !(error.retryable || error.status >= 500)) throw error;
-        const wait = error.retryAfterMs ?? 250 * 2 ** attempt;
-        await new Promise((resolve) => setTimeout(resolve, Math.min(wait, MAX_RETRY_AFTER_MS)));
+        if (!worthRetrying(error)) throw error;
+        await new Promise((resolve) => setTimeout(resolve, error.retryAfterMs ?? 250 * 2 ** attempt));
       }
     }
   }

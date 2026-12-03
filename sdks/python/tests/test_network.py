@@ -28,6 +28,15 @@ class Misbehaving(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/hang"):
             stop.wait(10)
             return
+        if self.path.startswith("/trickle") or self.path.startswith("/slowhead"):
+            self._trickle(self.path.startswith("/slowhead"))
+            return
+        if self.path.startswith("/toolong"):
+            self._json(429, {"error": {"code": "quota_exceeded", "message": "later", "retryable": True}}, {"retry-after": "3600"})
+            return
+        if self.path.startswith("/taken"):
+            self._json(409, {"error": {"code": "conflict", "message": "taken", "retryable": True}})
+            return
         if self.path.startswith("/once") and hits[key] == 1 or self.path.startswith("/always") or self.path.startswith("/later") and hits[key] == 1:
             self._json(503, {"error": {"code": "backend_unavailable", "message": "busy", "retryable": True}}, {"retry-after": "1"} if self.path.startswith("/later") else {})
         elif self.path.startswith("/refuse"):
@@ -36,6 +45,25 @@ class Misbehaving(http.server.BaseHTTPRequestHandler):
             self._json(200, {"envId": "env-1", "name": "web", "state": "pending"})
         else:
             self._json(200, {"id": "alice"})
+
+    def _trickle(self, headers_too: bool) -> None:
+        """A byte every 0.2 s, for 10 s: of the body after its headers, or of a header that never ends."""
+        try:
+            if headers_too:
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nx-drip: ")
+            else:
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", "50")
+                self.end_headers()
+            self.wfile.flush()
+            for _ in range(50):
+                if stop.wait(0.2):
+                    return
+                self.wfile.write(b" ")
+                self.wfile.flush()
+        except OSError:
+            return
 
     def _json(self, status: int, body: object, headers: dict[str, str] | None = None) -> None:
         data = json.dumps(body).encode()
@@ -103,6 +131,29 @@ class OnABadNetwork(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 2)
         self.assertEqual((caught.exception.status, caught.exception.code, caught.exception.retryable), (0, "timeout", True))
         self.assertEqual(hits["GET hang"], 1)
+
+    def test_times_out_an_answer_that_trickles_at_the_deadline_however_often_bytes_come(self) -> None:
+        for prefix in ("trickle", "slowhead"):
+            started = time.monotonic()
+            with self.assertRaises(HangarError) as caught:
+                self.at(prefix, timeout=1.5).me()
+            took = time.monotonic() - started
+            self.assertEqual((caught.exception.status, caught.exception.code), (0, "timeout"), prefix)
+            self.assertLess(took, 3, prefix)
+            self.assertGreaterEqual(took, 1.4, prefix)
+            self.assertEqual(hits[f"GET {prefix}"], 1, prefix)
+
+    def test_gives_up_at_once_when_asked_to_wait_too_long_and_never_retries_a_409(self) -> None:
+        started = time.monotonic()
+        with self.assertRaises(HangarError) as caught:
+            self.at("toolong").me()
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, 3600.0))
+        self.assertEqual(hits["GET toolong"], 1)
+        with self.assertRaises(HangarError) as conflict:
+            self.at("taken").webhooks.delete("wh-1")
+        self.assertEqual((conflict.exception.status, conflict.exception.retryable), (409, True))
+        self.assertEqual(hits["DELETE taken"], 1)
 
     def test_unreachable_is_a_hangar_error(self) -> None:
         with self.assertRaises(HangarError) as caught:

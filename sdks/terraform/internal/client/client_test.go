@@ -127,6 +127,41 @@ func TestGivesUpAfterItsRetriesAndHonoursRetryAfter(t *testing.T) {
 	}
 }
 
+func TestGivesUpOnALongRetryAfterAndNeverRetriesA409(t *testing.T) {
+	var mu sync.Mutex
+	hits := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.Method]++
+		mu.Unlock()
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"conflict","message":"taken","retryable":true}}`))
+			return
+		}
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":"quota_exceeded","message":"later","retryable":true}}`))
+	}))
+	t.Cleanup(server.Close)
+	c := New(server.URL, "t", "test")
+	started := time.Now()
+	err := c.Do(context.Background(), OpGetOrg, []string{"infra"}, nil, nil)
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.Status != 429 || apiErr.RetryAfter != time.Hour || time.Since(started) > time.Second {
+		t.Fatalf("got %#v after %v", err, time.Since(started))
+	}
+	err = c.Do(context.Background(), OpDeleteOrg, []string{"infra"}, nil, nil)
+	if !errors.As(err, &apiErr) || apiErr.Status != 409 || !apiErr.Retryable {
+		t.Fatalf("got %#v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits["GET"] != 1 || hits["DELETE"] != 1 {
+		t.Fatalf("sent %v, want each once", hits)
+	}
+}
+
 func TestTimeoutAndUnreachableAreErrors(t *testing.T) {
 	server, hits := misbehaving(t, 0, "")
 	c := New(server.URL+"/hang", "t", "test")

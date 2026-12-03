@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import http.client
 import json
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -46,10 +48,13 @@ __all__ = [
 __version__ = "0.1.0"
 
 DEFAULT_TIMEOUT = 30.0
-"""Seconds one attempt waits for the broker's answer (the TypeScript SDK and the Terraform client wait as long)."""
+"""Seconds one attempt may take in all, from connecting to the last byte of the answer, however slowly it comes
+(the TypeScript SDK and the Terraform client wait as long)."""
 DEFAULT_RETRIES = 2
 """How many times a GET, HEAD, PUT or DELETE is tried again when the broker could not be reached or answered a
-retryable error or a 5xx: after 0.25 s, then 0.5 s, or the Retry-After it sent (up to 10 s). Never after a timeout."""
+retryable error or a 5xx: after 0.25 s, then 0.5 s, or the Retry-After it sent. Never after a timeout or a 409
+(a conflict that asking again does not settle), and not when Retry-After asks for more than 10 s: the error is
+raised at once, with `retry_after` saying when to try."""
 _IDEMPOTENT = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
 _MAX_RETRY_AFTER = 10.0
 
@@ -126,21 +131,26 @@ class Hangar:
             try:
                 return self._attempt(method, self.url(operation_id, params, query), body)
             except HangarError as error:
-                if attempt >= retries or error.code == "timeout" or not (error.retryable or error.status >= 500):
+                if attempt >= retries or not _worth_retrying(error):
                     raise
-                time.sleep(min(error.retry_after if error.retry_after is not None else 0.25 * 2**attempt, _MAX_RETRY_AFTER))
+                time.sleep(error.retry_after if error.retry_after is not None else 0.25 * 2**attempt)
                 attempt += 1
 
     def _attempt(self, method: str, url: str, body: Any):
+        """One attempt: the answer once its headers are in, with its deadline (`_deadline`) still running."""
         data = None
         headers = dict(self._headers)
         if body is not None or method in ("POST", "PUT", "PATCH"):
             data = json.dumps(body if body is not None else {}).encode()
             headers["content-type"] = "application/json"
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
+        deadline = _Deadline(self.timeout)
         try:
-            return urllib.request.urlopen(request, timeout=self.timeout)
+            response = deadline.opener().open(request, timeout=self.timeout)
+            response._deadline = deadline
+            return response
         except urllib.error.HTTPError as error:
+            deadline.cancel()
             raw = error.read().decode("utf8", "replace")
             try:
                 detail = json.loads(raw).get("error") or {}
@@ -156,22 +166,30 @@ class Hangar:
                 detail.get("path"),
                 float(after) if after and after.isdigit() else None,
             ) from None
-        except (TimeoutError, socket.timeout) as error:
-            raise HangarError(0, "timeout", f"{method} {url} had no answer within {self.timeout} s", True) from error
-        except (urllib.error.URLError, OSError) as error:
-            if isinstance(getattr(error, "reason", None), (TimeoutError, socket.timeout)):
+        except Exception as error:
+            deadline.cancel()
+            if deadline.expired or isinstance(error, (TimeoutError, socket.timeout)) or isinstance(getattr(error, "reason", None), (TimeoutError, socket.timeout)):
                 raise HangarError(0, "timeout", f"{method} {url} had no answer within {self.timeout} s", True) from error
-            raise HangarError(0, "unreachable", f"could not reach {url}: {getattr(error, 'reason', error)}", True) from error
+            if isinstance(error, (urllib.error.URLError, OSError, http.client.HTTPException)):
+                raise HangarError(0, "unreachable", f"could not reach {url}: {getattr(error, 'reason', error)}", True) from error
+            raise
 
     def call(self, operation_id: str, params: Mapping[str, Any] | None = None, query: Query | None = None, body: Any = None) -> Any:
-        """Calls any operation in the API by its operation id and answers its JSON."""
+        """Calls any operation in the API by its operation id and answers its JSON, within the client's timeout."""
         with self._open(operation_id, params, query, body) as response:
-            if OPERATIONS[operation_id][5] != "json":
-                return None
+            deadline: _Deadline = response._deadline
             try:
+                if OPERATIONS[operation_id][5] != "json":
+                    return None
                 raw = response.read()
-            except (TimeoutError, socket.timeout) as error:
-                raise HangarError(0, "timeout", f"{operation_id} had no answer within {self.timeout} s", True) from error
+                if deadline.expired:
+                    raise TimeoutError
+            except Exception as error:
+                if deadline.expired or isinstance(error, (TimeoutError, socket.timeout)):
+                    raise HangarError(0, "timeout", f"{operation_id} had no answer within {self.timeout} s", True) from error
+                raise
+            finally:
+                deadline.cancel()
             return json.loads(raw or b"null")
 
     def stream(self, operation_id: str, params: Mapping[str, Any] | None = None, body: Any = None, timeout: float | None = None) -> Iterator[Any]:
@@ -181,6 +199,7 @@ class Hangar:
         command runs. Until the answer starts, the client's own timeout applies.
         """
         with self._open(operation_id, params, None, body) as response:
+            response._deadline.cancel()
             _set_read_timeout(response, timeout)
             for line in response:
                 if line.strip():
@@ -188,6 +207,72 @@ class Hangar:
 
     def me(self) -> types.Me:
         return self.call("me")
+
+
+def _worth_retrying(error: HangarError) -> bool:
+    """Whether asking again may help: not after a timeout or a 409, nor when the broker asks to wait too long."""
+    if error.code == "timeout" or error.status == 409:
+        return False
+    if error.retry_after is not None and error.retry_after > _MAX_RETRY_AFTER:
+        return False
+    return error.retryable or error.status >= 500
+
+
+class _Deadline:
+    """One attempt's deadline over its connection, as a whole: at `seconds` its socket is shut, whatever it waits for.
+
+    A socket timeout alone bounds each wait, so an answer trickling a byte at a time would never time out.
+    """
+
+    def __init__(self, seconds: float):
+        self.expired = False
+        self._sockets: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            for sock in self._sockets:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def _track(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._sockets.append(sock)
+            expired = self.expired
+        if expired:
+            self._expire()
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+
+    def opener(self) -> urllib.request.OpenerDirector:
+        deadline = self
+
+        class Connection(http.client.HTTPConnection):
+            def connect(self) -> None:
+                super().connect()
+                deadline._track(self.sock)
+
+        class SecureConnection(http.client.HTTPSConnection):
+            def connect(self) -> None:
+                super().connect()
+                deadline._track(self.sock)
+
+        class Handler(urllib.request.HTTPHandler):
+            def http_open(self, req: urllib.request.Request) -> Any:
+                return self.do_open(Connection, req)
+
+        class SecureHandler(urllib.request.HTTPSHandler):
+            def https_open(self, req: urllib.request.Request) -> Any:
+                return self.do_open(SecureConnection, req, context=self._context)
+
+        return urllib.request.build_opener(Handler, SecureHandler)
 
 
 def _set_read_timeout(response: Any, timeout: float | None) -> None:

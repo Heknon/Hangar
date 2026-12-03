@@ -24,6 +24,8 @@ beforeAll(async () => {
     if (path.startsWith("/once") && busy(1)) return;
     if (path.startsWith("/later") && busy(1, { "retry-after": "1" })) return;
     if (path.startsWith("/always") && busy(Infinity)) return;
+    if (path.startsWith("/toolong")) return void res.writeHead(429, { "content-type": "application/json", "retry-after": "3600" }).end(JSON.stringify({ error: { code: "quota_exceeded", message: "later", retryable: true } }));
+    if (path.startsWith("/taken")) return void res.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: "conflict", message: "taken", retryable: true } }));
     if (path.startsWith("/refuse")) return void res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: "invalid_spec", message: "no", retryable: false } }));
     if (path.startsWith("/pending")) return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ envId: "env-1", name: "web", state: "pending" }));
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "alice", envId: "env-1", name: "web" }));
@@ -92,6 +94,17 @@ describe("@hangar/sdk on a bad network", () => {
     expect((error as Error).message).toContain("could not reach http://127.0.0.1:1/v1/me");
     expect((error as Error).cause).toBeDefined();
     expect(calls).toBe(1 + DEFAULT_RETRIES);
+  });
+
+  it("gives up at once when Retry-After asks for too long, and never retries a 409 (round 2)", async () => {
+    const started = Date.now();
+    const error = (await at("toolong").me().catch((e: unknown) => e)) as HangarError;
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect([error.status, error.retryAfterMs]).toEqual([429, 3_600_000]);
+    expect(hits["GET toolong"]).toBe(1);
+    const conflict = (await at("taken").webhooks.delete("wh-1").catch((e: unknown) => e)) as HangarError;
+    expect([conflict.status, conflict.retryable]).toEqual([409, true]);
+    expect(hits["DELETE taken"]).toBe(1);
   });
 
   it("leaves the caller's own abort as it is", async () => {

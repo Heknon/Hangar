@@ -18,7 +18,9 @@ import (
 
 // The SDKs' defaults (packages/sdk, sdks/python): each attempt waits 30 s for the broker's answer, and a GET, HEAD,
 // PUT or DELETE is tried twice more when the broker could not be reached or answered a retryable error or a 5xx,
-// after 250 ms then 500 ms (or the Retry-After it sent, up to 10 s). Never a POST or PATCH, never after a timeout.
+// after 250 ms then 500 ms, or the Retry-After it sent. Never a POST or PATCH, never after a timeout or a 409 (a
+// conflict asking again does not settle), and not when Retry-After asks for more than 10 s: the error is returned
+// at once, its RetryAfter saying when to try.
 const (
 	DefaultTimeout = 30 * time.Second
 	DefaultRetries = 2
@@ -115,7 +117,7 @@ func (c *Client) Do(ctx context.Context, op string, params []string, body, out a
 	for attempt := 0; ; attempt++ {
 		err = c.attempt(ctx, method, path, body != nil, encoded, out)
 		var apiErr *Error
-		if err == nil || attempt >= retries || !errors.As(err, &apiErr) || apiErr.Code == "timeout" || !(apiErr.Retryable || apiErr.Status >= 500) {
+		if err == nil || attempt >= retries || !errors.As(err, &apiErr) || !worthRetrying(apiErr) {
 			return err
 		}
 		wait := apiErr.RetryAfter
@@ -125,9 +127,18 @@ func (c *Client) Do(ctx context.Context, op string, params []string, body, out a
 		select {
 		case <-ctx.Done():
 			return err
-		case <-time.After(min(wait, maxRetryAfter)):
+		case <-time.After(wait):
 		}
 	}
+}
+
+// worthRetrying says whether asking again may help: not after a timeout or a 409, nor when the broker asks to wait
+// longer than maxRetryAfter.
+func worthRetrying(err *Error) bool {
+	if err.Code == "timeout" || err.Status == http.StatusConflict || err.RetryAfter > maxRetryAfter {
+		return false
+	}
+	return err.Retryable || err.Status >= 500
 }
 
 func (c *Client) attempt(ctx context.Context, method, path string, hasBody bool, encoded []byte, out any) error {

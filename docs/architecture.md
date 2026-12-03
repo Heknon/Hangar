@@ -1561,10 +1561,12 @@ The SDKs are a thin layer over that: a client with a base URL and a token, a gen
 id, and named methods for what people do most (create and wait, run and stream, pause and resume, fork,
 snapshot, share, preview). Errors carry the broker's code, `retryable`, the field path and the request id.
 The TypeScript and Python SDKs and the Terraform provider's Go client behave alike on a bad network: each
-attempt waits 30 s for an answer (a stream, once started, is not limited), and a GET, HEAD, PUT or DELETE
-is tried twice more when the broker cannot be reached or answers a retryable error or a 5xx, after 250 ms
-then 500 ms, or the Retry-After it sent (up to 10 s). A POST or PATCH is sent once, and a timeout is not
-retried. When the broker gives no answer the error has status 0 and code `unreachable` (the cause kept)
+attempt has 30 s in all, from connecting to the answer's last byte however slowly it comes (a stream, once
+started, is not limited), and a GET, HEAD, PUT or DELETE is tried twice more when the broker cannot be reached
+or answers a retryable error or a 5xx, after 250 ms then 500 ms, or the Retry-After it sent. A POST or PATCH is
+sent once; a timeout and a 409 are not retried, and a Retry-After over 10 s is returned at once, saying when to
+try. (Bun's fetch may itself send a GET once more when a reused connection closes before the answer; never a
+POST or PATCH.) When the broker gives no answer the error has status 0 and code `unreachable` (the cause kept)
 or `timeout`; `waitFor` running out is `timeout` too. Neither SDK depends on anything outside its language's standard library and `fetch`. Both have
 `verifyWebhook`, the same check as the examples.
 
