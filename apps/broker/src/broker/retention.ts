@@ -77,7 +77,7 @@ export class Retention {
       }
       await this.#store.putRetention(owner, settings, actor);
       return this.view(owner);
-    });
+    }, () => owner);
   }
 
   /** When something of `owner`'s deleted at `deletedAt` stops being resumable. */

@@ -889,9 +889,9 @@ export class Store {
     );
   }
 
-  /** One audit entry, owned by the owner of the environment it is about, else by whoever acted. */
-  async insertAudit(entry: { ts: string; user: string; envId: string | null }, json: unknown): Promise<void> {
-    await this.db.query("insert into audit_entries (ts, owner, env_id, entry) values ($1, coalesce((select owner from environments where env_id = $2), $3), $2, $4)", [entry.ts, entry.envId, entry.user, jsonb(json)]);
+  /** One audit entry, owned by the owner of the environment it is about, else by the owner it names (an org), else by whoever acted. */
+  async insertAudit(entry: { ts: string; user: string; envId: string | null; owner?: string }, json: unknown): Promise<void> {
+    await this.db.query("insert into audit_entries (ts, owner, env_id, entry) values ($1, coalesce((select owner from environments where env_id = $2), $3), $2, $4)", [entry.ts, entry.envId, entry.owner ?? entry.user, jsonb(json)]);
   }
 
   /** The owner's audit entries, newest first. */

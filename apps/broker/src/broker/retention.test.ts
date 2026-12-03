@@ -106,4 +106,25 @@ describe("retention", () => {
     t.clock.now += 6 * DAY;
     expect((await t.broker.prune()).environments).toBe(1);
   });
+
+  it("keeps what is done to an org in the org's audit, kept as long as the org says; an outsider's refused try stays theirs", async () => {
+    const t = await setup();
+    await t.carol("POST", "/v1/orgs", { slug: "acme", name: "Acme" });
+    await t.carol("POST", "/v1/orgs/acme/members", { user: "alice" });
+    await t.carol("PATCH", "/v1/orgs/acme", { name: "Acme Inc" });
+    await t.carol("PUT", "/v1/orgs/acme/retention", { auditDays: 1 });
+    await t.carol("POST", "/v1/gateways", { url: "https://gw.acme.example", hostSuffix: "acme.example", org: "acme" });
+    expect((await t.bob("POST", "/v1/orgs/acme/members", { user: "bob" })).status).toBe(404);
+    await t.alice("DELETE", "/v1/orgs/acme/members/alice");
+    await Bun.sleep(100);
+    const actions = async (owner: string) => (await t.broker.store.auditOf(owner, 50)).map((e) => (e as { action: string }).action).sort();
+    expect(await actions("org:acme")).toEqual(["gateways.create", "orgs.create:acme", "orgs.member:acme", "orgs.remove:acme", "orgs.rename:acme", "retention.set"]);
+    expect(await actions("carol")).toEqual([]);
+    expect(await actions("alice")).toEqual([]);
+    expect(await actions("bob")).toEqual(["orgs.member:acme"]);
+    // The org's own window, not carol's (400 days by default), forgets them.
+    t.clock.now += 2 * DAY;
+    await t.broker.prune();
+    expect(await actions("org:acme")).toEqual([]);
+  });
 });

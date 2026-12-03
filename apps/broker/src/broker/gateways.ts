@@ -36,9 +36,10 @@ export class Gateways {
 
   async create(user: Principal, body: unknown): Promise<GatewayCreated> {
     const request = parseOrThrow(GatewayRequest, body, "gateway");
+    let owner: string | undefined;
     return this.#o.audited(user.id, "gateways.create", async () => {
       if (request.org !== undefined) await this.#o.orgs.require(user, request.org, "admin");
-      const owner = request.org !== undefined ? orgOwner(request.org) : user.id;
+      owner = request.org !== undefined ? orgOwner(request.org) : user.id;
       const token = `${GATEWAY_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
       addSecrets([token]);
       const row = await this.#o.store.insertGateway({
@@ -51,7 +52,7 @@ export class Gateways {
       });
       const broker = this.#o.publicUrl.replace(/\/$/, "");
       return { ...view(row), token, command: `HANGAR_GATEWAY_TOKEN=<token> hangar gateway start --broker ${broker} --listen 0.0.0.0:8081` };
-    });
+    }, () => owner);
   }
 
   /** The caller's gateways and those of the orgs they are in. */
@@ -61,12 +62,14 @@ export class Gateways {
   }
 
   async delete(user: Principal, id: string): Promise<void> {
+    let owner: string | undefined;
     await this.#o.audited(user.id, `gateways.delete:${id}`, async () => {
       const row = await this.#manage(user, id);
+      owner = row.owner;
       const providers = await this.#o.store.providersOnGateway(row.id);
       if (providers.length) throw new HangarError("conflict", `gateway ${id} is attached to provider${providers.length === 1 ? "" : "s"} ${providers.join(", ")}; detach ${providers.length === 1 ? "it" : "them"} first`);
       await this.#o.store.deleteGateway(row.id);
-    });
+    }, () => owner);
   }
 
   /**
@@ -75,8 +78,10 @@ export class Gateways {
    * the nonce keyed by its own token. Either side failing leaves the gateway unused until a check works.
    */
   async check(user: Principal, id: string): Promise<GatewayView> {
+    let owner: string | undefined;
     return this.#o.audited(user.id, `gateways.check:${id}`, async () => {
       const row = await this.#manage(user, id);
+      owner = row.owner;
       const nonce = randomBytes(16).toString("base64url");
       const token = await this.#o.signer.sign({ envId: CHECK_AUDIENCE, user: user.id, upstream: "http://check.invalid", runtime: "check", gw: row.id, nonce }, new Date(this.#o.now() + 60_000));
       let error: string | undefined;
@@ -92,7 +97,7 @@ export class Gateways {
       }
       await this.#o.store.setGatewayCheck(row.id, new Date(this.#o.now()).toISOString(), error);
       return view((await this.#o.store.getGateway(row.id))!);
-    });
+    }, () => owner);
   }
 
   /** The gateway a token belongs to (a gateway's own calls: activity, self). */

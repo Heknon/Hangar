@@ -24,6 +24,11 @@ export interface AuditEntry {
   auditCount?: number;
   /** The API token that acted, when one did (next.md section 17: every entry records which token acted). */
   token?: string;
+  /**
+   * Whose entry it is, when not the environment's owner's or the actor's: `org:<slug>` for what was done to an
+   * org (kept, and forgotten, as the org says), once the actor was found to act for it.
+   */
+  owner?: string;
 }
 
 const acting = new AsyncLocalStorage<{ token: string }>();
@@ -171,12 +176,19 @@ export function auditSinks(
   };
 }
 
-/** Runs `fn` and records `action` with its outcome (`ok` or the error code). Never put secret values in `action`. */
-export type Audited = <T>(user: string, action: string, fn: () => Promise<T>) => Promise<T>;
+/**
+ * Runs `fn` and records `action` with its outcome (`ok` or the error code). Never put secret values in `action`.
+ * `owner`, read once `fn` is done, says whose entry it is when not the actor's (an org's, once `fn` found the
+ * actor acts for it: a refused try by an outsider stays the outsider's).
+ */
+export type Audited = <T>(user: string, action: string, fn: () => Promise<T>, owner?: () => string | undefined) => Promise<T>;
 
 export function auditor(log: AuditLog, now: () => number): Audited {
-  return async (user, action, fn) => {
-    const entry = (result: string) => log({ ts: new Date(now()).toISOString(), user, action, envId: null, specHash: null, result });
+  return async (user, action, fn, owner) => {
+    const entry = (result: string) => {
+      const whose = owner?.();
+      log({ ts: new Date(now()).toISOString(), user, action, envId: null, specHash: null, result, ...(whose && whose !== user ? { owner: whose } : {}) });
+    };
     try {
       const out = await fn();
       entry("ok");

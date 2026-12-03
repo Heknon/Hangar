@@ -49,6 +49,7 @@ export class Orgs {
 
   async create(user: Principal, body: unknown): Promise<Org> {
     const request = parseOrThrow(CreateOrgRequest, body, "org");
+    let owner: string | undefined;
     return this.#audited(user.id, `orgs.create:${request.slug}`, async () => {
       // A slug is what `slug/name` addresses an org's environments by, as a user id addresses theirs: never both.
       // That includes the ids broker.yaml names (static tokens' users, auth.admins), before anyone has used them.
@@ -58,27 +59,32 @@ export class Orgs {
         throw new HangarError("conflict", `${request.slug} is taken; choose another`, { path: "slug" });
       }
       await this.#store.putOrgMember(id, user.id, "owner");
+      owner = orgOwner(request.slug);
       return this.get(user, request.slug);
-    });
+    }, () => owner);
   }
 
   async rename(user: Principal, slug: string, body: unknown): Promise<Org> {
     const name = parseOrThrow(CreateOrgRequest.shape.name, (body as { name?: unknown } | null)?.name, "name");
+    let owner: string | undefined;
     return this.#audited(user.id, `orgs.rename:${slug}`, async () => {
       const { org } = await this.#member(user, slug, "admin");
+      owner = orgOwner(slug);
       await this.#store.renameOrg(org.id, name);
       return this.get(user, slug);
-    });
+    }, () => owner);
   }
 
   /** Only its owners delete it, and only once it owns no environments. */
   async delete(user: Principal, slug: string): Promise<void> {
+    let owner: string | undefined;
     await this.#audited(user.id, `orgs.delete:${slug}`, async () => {
       const { org } = await this.#member(user, slug, "owner");
+      owner = orgOwner(slug);
       const live = await this.#store.liveEnvsOf(orgOwner(slug));
       if (live.length) throw new HangarError("conflict", `${slug} still owns ${live.length} environment${live.length === 1 ? "" : "s"}; delete them first`);
       await this.#store.deleteOrg(org.id);
-    });
+    }, () => owner);
   }
 
   /**
@@ -87,8 +93,10 @@ export class Orgs {
    */
   async putMember(user: Principal, slug: string, body: unknown): Promise<Org> {
     const request = parseOrThrow(OrgMemberRequest, body, "member");
+    let owner: string | undefined;
     return this.#audited(user.id, `orgs.member:${slug}`, async () => {
       const { org, role } = await this.#member(user, slug, "admin");
+      owner = orgOwner(slug);
       if (!(await this.#store.getUser(request.user))) {
         throw new HangarError("not_found", `nobody called ${request.user} has signed in to this Hangar yet; they need to sign in once before they can join`, { path: "user" });
       }
@@ -97,7 +105,7 @@ export class Orgs {
       if (current === "owner" && request.role !== "owner" && (await this.#owners(org.id)) <= 1) throw new HangarError("conflict", `${request.user} is the last owner of ${slug}; make someone else an owner first`);
       await this.#store.putOrgMember(org.id, request.user, request.role);
       return this.get(user, slug);
-    });
+    }, () => owner);
   }
 
   /**
@@ -106,16 +114,18 @@ export class Orgs {
    * it over first.
    */
   async removeMember(user: Principal, slug: string, member: string): Promise<void> {
+    let owner: string | undefined;
     await this.#audited(user.id, `orgs.remove:${slug}`, async () => {
       const own = member === user.id;
       const { org, role } = await this.#member(user, slug, own ? "member" : "admin");
+      owner = orgOwner(slug);
       const theirs = (await this.#store.membershipsOf(member)).get(slug);
       if (!theirs) throw new HangarError("not_found", `${member} is not a member of ${slug}`);
       if (!own && theirs === "owner" && role !== "owner") throw new HangarError("forbidden", `only an owner of ${slug} can remove an owner`);
       if (theirs === "owner" && (await this.#owners(org.id)) <= 1) throw new HangarError("conflict", `${member} is the last owner of ${slug}; make someone else an owner first`);
       await this.#store.removeOrgMember(org.id, member);
       await this.#onLeave(slug, member);
-    });
+    }, () => owner);
   }
 
   /** Throws unless the caller is in the org with at least `needed` (not found when not in it at all). */

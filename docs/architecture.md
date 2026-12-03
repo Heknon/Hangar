@@ -1447,8 +1447,10 @@ removed from its action and result. The OTLP sink sends only to its endpoint, wi
 `OTEL_EXPORTER_OTLP_*` settings (headers, certificates) the collector uses. The HTTP sink sends in order,
 retries with backoff, and holds at most 1000 entries, dropping the oldest; what is still queued five seconds
 into shutdown is dropped too; both are counted in `hangar_audit_dropped_total`. The `postgres` sink writes
-to the broker's own `audit_entries` table, each entry owned by the owner of the environment it is about (else
-by whoever acted), and is the one sink that follows the retention owners choose.
+to the broker's own `audit_entries` table, each entry owned by the owner of the environment it is about, else
+by the org it is about (`org:<slug>`: its members, retention and gateways, once the actor was found to act for
+it; an outsider's refused try stays the outsider's), else by whoever acted, and is the one sink that follows
+the retention owners choose.
 
 **Retention** is each owner's choice (next.md section 17). `GET/PUT /v1/me/retention`, and
 `/v1/orgs/{slug}/retention` for an org's (its members read it, its admins set it), hold `deletedDays` (how
