@@ -924,7 +924,10 @@ snapshots cannot be removed (its row is locked while that is checked, and an upl
 transaction that records the snapshot), nor can a provider whose bucket does. Adding a bucket tests it first (a
 put, get and delete of a probe object) and saves nothing on a failure; `PATCH /v1/stores/{name}` (`hangar
 bucket update`, the Storage page's Edit) changes its keys or settings the same way, tested before anything is
-saved, and refuses to change the bucket or folder while it holds snapshots.
+saved, and refuses to change where it is (endpoint, region, bucket, folder, path style) while it holds snapshots:
+the row is locked and its snapshots counted in the transaction that saves the change, and an upload records its
+snapshot only if the bucket's settings are still the ones it wrote with, else deletes the archive and says the
+bucket changed.
 
 What a store holds can still become unreachable: keys revoked, the bucket deleted outside Hangar. Then a
 snapshot delete that the store refuses keeps the row, marked `unreachable` with the reason, and says so
@@ -932,11 +935,17 @@ snapshot delete that the store refuses keeps the row, marked `unreachable` with 
 on past it, each snapshot on its own, logging only ids and an error code. Fixing the bucket's keys and deleting
 again removes it properly; `DELETE /v1/snapshots/{id}?forget=true` (`hangar snapshot delete --forget`, the
 console's Forget, each confirmed first) drops the row without reaching the store, saying its archive may
-remain there. Every endpoint a person chose is dialled through `checkedFetch` in
+remain there. Forgetting is only for a snapshot whose store failed it: one marked `unreachable`, or one in a
+bucket that is no longer set up. A snapshot in the hosted store or the broker's own store is never forgotten
+(Hangar deletes from those itself, so forgetting would free quota while the archive stays), and only the
+environment's owner, or an admin of its org for an org's environment, may forget. Every endpoint a person chose is dialled through `checkedFetch` in
 [`outbound.ts`](../apps/broker/src/broker/outbound.ts): public addresses only, unless
 `snapshots.stores.allowPrivate` names them, with the checked address pinned for the dial; an answer is
 streamed and capped (64 KiB by default, an archive's GET at the policy's `snapshots.maxSize`), and one whose
-`content-length` is over the cap is refused before its body is read. Bucket names, endpoints, prefixes and keys
+`content-length` is over the cap is refused before its body is read. A restore (`GET /v1/environment/snapshot`)
+streams the archive from its store to the environment (`SnapshotStore.open`) at the pace the environment reads
+it, so each restore holds only the streams' buffers, not the archive; an upload and a hosted save's copy still
+hold one whole archive (up to `snapshots.maxSize`) each while they run. Bucket names, endpoints, prefixes and keys
 are registered as personal or secret before any span or log can see them, and an upload's error is scrubbed of
 the owner's and environment's names.
 
@@ -945,10 +954,15 @@ members), or `BrokerOptions.hostedLimit` (the entitlements module's `limit(subje
 From 80% the owner sees a warning; at 100% nothing saved is deleted, automatic snapshots keep only the newest
 per environment, and named saves and the `archive` pause level are refused with `quota_exceeded`, which says
 how much to free. A hosted save checks the quota against what is used plus the archive's size before it
-copies, checks again after, and runs one at a time per owner. `GET /v1/storage` lists each environment the
+copies, checks again after, and runs one at a time per owner, also across brokers sharing a database (a Postgres
+advisory lock on the owner, taken on a connection of its own, so each save waiting on another broker's holds one
+pool connection). `GET /v1/storage` lists each environment the
 caller owns or administers (any state, deleted ones with snapshots kept) with its snapshot count, compressed
 size, store, unreachable count and last snapshot, sortable, plus the hosted quotas, a page at a time (`limit`,
-and `nextCursor` to pass back as `cursor`), within the token's limits; the console's Storage page and `hangar
+and `nextCursor` to pass back as `cursor`: sealed with the broker's key, so the name it ends at cannot be read
+from it and one made by hand is refused), within the token's limits. Pages follow the last item's sort keys, so an
+environment whose size or snapshot count changes between pages can be listed twice or skipped on that sort; the
+totals are computed whole each time; the console's Storage page and `hangar
 storage` read every page.
 
 ## Named snapshots, restore and fork
@@ -1422,7 +1436,9 @@ artifacts, and the permissions. The console's wizard and `hangar provider add <k
 it, and the broker validates, tests and builds providers through the definition, so a new kind needs no
 console or CLI change (`ProviderForm.test.tsx` renders one only the broker knows). Every value a person
 typed into a kind's form is personal, and every `auth.` value secret (`formValues`), so a new kind is kept out
-of telemetry without code of its own. The built-in kinds are
+of telemetry without code of its own. Every value given is checked against its field's type, size, pattern and
+choices, shown or not, and values for fields a condition hides are dropped before the kind sees them. An edit
+leaves out empty text and empty lists, so the stored values stay. The built-in kinds are
 `kubernetes` and `openshift`; `BrokerOptions.providerKinds` adds more.
 
 ## User-defined providers
@@ -1436,7 +1452,10 @@ has environments.
 The broker connects to URLs users type in, so: API servers must be `https://` and TLS verification
 cannot be skipped unless the operator sets `allowInsecureTls`; kubeconfigs may not reference local
 files (a `tokenFile` would send the broker's own service account token to the user's server); exec
-plugins are not supported. Users can still point the broker at internal HTTPS endpoints; filter the
+plugins are not supported. A kubeconfig provider keeps the context it used by name (the kubeconfig's current
+context unless one is chosen; `context: ""` asks for the current one), so a rotated kubeconfig never moves it to
+another cluster: an edit whose kubeconfig would point it at another API server is refused unless the context is
+chosen explicitly (the console offers "the kubeconfig's current context" as a choice). Users can still point the broker at internal HTTPS endpoints; filter the
 broker's egress if that matters. The connection test uses access reviews, so it needs no rights beyond
 what the provider itself uses.
 

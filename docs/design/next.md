@@ -700,6 +700,9 @@ owns the environment, otherwise the owner's bucket, otherwise the hosted store i
 row, so a later config change does not move existing archives. A store can still stop answering
 (keys revoked, a bucket deleted outside Hangar): its snapshots are then kept and marked unreachable
 until the keys are fixed, or until someone forgets them, confirming that the archive may remain.
+A restore streams its archive from the store; an upload and a hosted save's copy still hold one
+whole archive (up to `snapshots.maxSize`) in the broker's memory each. Streaming those too (an
+upload straight to its store, a copy store to store) is left for later.
 Credentials for provider buckets come from the provider's own credentials, never from the broker's
 keys.
 
