@@ -754,7 +754,9 @@ and resumes. An archived environment has no disk to restore onto, so the answer 
 envId, disk, credentials and secrets; zones are not copied. The broker picks the best method the provider
 advertises in `capabilities.fork.methods` (`volume-clone`, then `volume-snapshot`) whose stored probe result
 for the environment's scope says available, else `light`: a snapshot taken now (or the newest, when the
-source is not running) and `restoreFrom` on a new create. A disk method is `create` with
+source is not running), or the named `snapshot`, copied to the new environment as its own unnamed snapshot
+(so nothing the source prunes or deletes takes it away, and the fork's retention removes it in time) and
+named as its `restoreFrom` before its credential works. A disk method is `create` with
 `source: {method, envId | handle}`. The answer says `method`, `fidelity` (`disk` or `workspace`), the
 methods it `skipped` and why (in the provider's words, with credentials redacted), and `notes`; `dryRun`
 returns only that, which is what the CLI and console show before a fork that is not a whole-disk copy.

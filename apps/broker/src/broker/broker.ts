@@ -766,7 +766,7 @@ export class Broker {
   /** Quotas, secrets, the provider's create and the row: what creating and recreating share once policy has passed. */
   async #provision(
     user: Principal,
-    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string; source?: DiskSource },
+    input: { name: string; generatedName?: boolean; provider: Awaited<ReturnType<Providers["resolve"]>>; spec: ResolvedSpec; runtimes: RuntimeRequest[]; labels: Record<string, string>; template: string | undefined; requestId: string; source?: DiskSource; restore?: SnapshotRow },
   ): Promise<EnvRow> {
     const { provider, spec, runtimes, labels, requestId } = input;
     // The name (given, generated, or carried over from a deleted environment) and labels reach the provider in
@@ -839,6 +839,17 @@ export class Broker {
       // Someone took the name while the provider created this: it goes again rather than linger unrecorded.
       await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
       throw new HangarError("conflict", `you already have an environment named ${input.name}`, { path: "name" });
+    }
+    if (input.restore) {
+      // Its own copy, named before its credential works, so its restore step never asks before there is one.
+      try {
+        const copy = await this.snapshots.copyTo(input.restore, created.envId);
+        await this.store.setRestoreFrom(created.envId, copy.id);
+      } catch (error) {
+        await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
+        await this.store.markDeleted(created.envId, user.id, "gone", new Date(this.#now()).toISOString());
+        throw error;
+      }
     }
     if (access) await this.store.setEnvToken(created.envId, access.hash);
     await this.store.awaitReady(created.envId, "create", since);
@@ -2066,9 +2077,8 @@ export class Broker {
         try {
           let created: EnvRow;
           if (method === "light") {
-            const snapshot = from?.id ?? (await this.#lightSource(row));
-            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}` });
-            await this.store.setRestoreFrom(created.envId, snapshot);
+            const restore = from ?? (await this.#lightSource(row));
+            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, restore });
           } else {
             const source = from?.kind === "disk" ? { method, handle: from.handle! } : { method, envId: row.envId };
             created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, source });
@@ -2095,12 +2105,17 @@ export class Broker {
   }
 
   /** The light snapshot a fork starts from: one taken now if the source runs, else its newest. */
-  async #lightSource(row: EnvRow): Promise<string> {
+  async #lightSource(row: EnvRow): Promise<SnapshotRow> {
     this.snapshots.mustBeEnabled();
-    if (ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived) return this.#takeLight(row);
+    if (ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived) {
+      const id = await this.#takeLight(row);
+      const taken = await this.snapshots.get(id);
+      if (!taken) throw new HangarError("conflict", `the snapshot ${row.name} just took is gone already; fork again`, { retryable: true });
+      return taken;
+    }
     const newest = (await this.snapshots.list(row.envId)).find((s) => (s.kind ?? "light") === "light");
     if (!newest) throw new HangarError("conflict", `${row.name} is ${row.state} and has no snapshot to fork from; resume it so one can be taken: hangar resume ${row.name}`);
-    return newest.id;
+    return newest;
   }
 
   /** /v1/environment/zones…: an environment's agent manages its own zones with the environment credential. */

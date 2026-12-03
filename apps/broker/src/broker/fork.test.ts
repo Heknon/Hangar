@@ -320,6 +320,23 @@ describe("fork", () => {
     expect((await t.bob("POST", `/v1/environments/${source.envId}:fork`, { name: "mine" })).status).toBe(404);
   });
 
+  it("keeps the snapshot a light fork starts from as the fork's own, whatever the source prunes or deletes", async () => {
+    const t = await setup({ keep: 2 });
+    const source = await t.create("app");
+    const forked = (await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy" })).body;
+    // The source takes its periodic snapshots and keeps its newest two: the one the fork was taken from goes.
+    const put = () => fetch(`${t.url}/v1/environment/snapshot?reason=periodic`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(source.envId)}` }, body: "auto" });
+    for (let i = 0; i < 3; i++) (t.advance(60_000), expect((await put()).status).toBe(201));
+    expect(await t.restoreFor(forked.envId!)).toBe(`archive of ${source.envId} #1`);
+    // From a named snapshot the source then deletes, likewise.
+    const base = (await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "base" })).body;
+    const fromNamed = (await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy-two", snapshot: "base" })).body;
+    expect((await t.alice("DELETE", `/v1/snapshots/${base.id}`)).status).toBeLessThan(300);
+    expect(await t.restoreFor(fromNamed.envId!)).toBe(`archive of ${source.envId} #2`);
+    // The fork's copy is its own: listed under it, unnamed, so its own retention removes it in time.
+    expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${forked.envId}/snapshots`)).body.items.map((s) => [s.envId, s.name])).toEqual([[forked.envId, undefined]]);
+  });
+
   it("refuses when snapshots are off and the provider copies no disks, and says why", async () => {
     const t = await setup({ snapshots: false });
     await t.create("app");

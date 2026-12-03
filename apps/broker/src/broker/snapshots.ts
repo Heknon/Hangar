@@ -105,13 +105,25 @@ export class Snapshots {
    * A named copy of a stored light snapshot (a paused environment's newest): the archive is copied, so
    * pruning the automatic one never takes the named one with it.
    */
-  async copyAs(source: SnapshotRow, name: string): Promise<SnapshotRow> {
+  copyAs(source: SnapshotRow, name: string): Promise<SnapshotRow> {
+    return this.#copy(source, source.envId, name);
+  }
+
+  /**
+   * A light fork's starting point, copied to the fork as its own unnamed snapshot: whatever the source then
+   * prunes or deletes, the fork still restores it, and the fork's retention removes it in time.
+   */
+  copyTo(source: SnapshotRow, envId: string): Promise<SnapshotRow> {
+    return this.#copy(source, envId, undefined);
+  }
+
+  async #copy(source: SnapshotRow, envId: string, name: string | undefined): Promise<SnapshotRow> {
     const body = await this.#o.objects.get(source.key);
     if (!body) throw new HangarError("not_found", `snapshot ${source.id} is gone from the ${this.kind} store`);
     const id = newSnapshotId();
-    const key = `${sha256(source.owner).slice(0, 16)}/${source.envId}/${id}.tar.gz`;
+    const key = `${sha256(source.owner).slice(0, 16)}/${envId}/${id}.tar.gz`;
     await this.#o.objects.put(key, body);
-    const row: SnapshotRow = { id, envId: source.envId, owner: source.owner, key, size: body.length, reason: "manual", createdAt: new Date(this.#o.now()).toISOString(), name, store: this.kind };
+    const row: SnapshotRow = { id, envId, owner: source.owner, key, size: body.length, reason: "manual", createdAt: new Date(this.#o.now()).toISOString(), ...(name ? { name } : {}), store: this.kind };
     try {
       await this.#o.store.insertSnapshot(row);
     } catch (error) {
