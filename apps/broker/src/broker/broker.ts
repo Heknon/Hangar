@@ -945,16 +945,21 @@ export class Broker {
   /** PATCH /v1/environments/{id}: a new name, unique among the owner's environments. The envId, and share links, stay. */
   async rename(user: Principal, ref: string, body: unknown): Promise<Environment> {
     const { name } = parseOrThrow(RenameEnvironmentRequest, body, "rename");
-    return this.#verb(user, "rename", ref, async (row) => {
+    return this.#verb(user, "rename", ref, async (found) => {
       // The name is the owner's to choose (the role check: rename needs the owner); others address it as owner/name.
-      if (name !== row.name) {
+      // Under the lifecycle lease, as every lifecycle change is: a delete (or recreate, resume) in progress reads
+      // and keeps the name it started with, and a rename waits for it, then finds a deleted one not there.
+      const renamed = await this.#leased(found.envId, async (row) => {
+        if (row.state === "deleted") throw new HangarError("not_found", `environment ${ref} not found`);
+        if (name === row.name) return undefined;
         await this.store.rename(row.envId, name);
         // What the row says after the rename (another may have come between), with the version kept with it: the
         // row's counter grows past the database's clock, so neither a broker's clock nor a restore sets it back.
-        const renamed = (await this.store.getEnv(row.envId)) ?? row;
-        await this.#pushName(renamed, renamed.name, renamed.renameVersion ?? 0);
-      }
-      return this.#view((await this.store.getEnv(row.envId))!);
+        return (await this.store.getEnv(row.envId)) ?? row;
+      });
+      // Told to the environment after the lease is let go: a slow answer holds up no pause or delete.
+      if (renamed) await this.#pushName(renamed, renamed.name, renamed.renameVersion ?? 0);
+      return this.#view((await this.store.getEnv(found.envId))!);
     });
   }
 

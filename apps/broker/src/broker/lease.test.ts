@@ -235,6 +235,21 @@ describe("the lifecycle lease", () => {
     expect(t.calls("resume", pausing.envId)).toHaveLength(0);
   });
 
+  it("keeps a rename off an environment being deleted, and a renamed name off a deleted one (X1)", async () => {
+    const t = await setup();
+    const env = await t.create({ name: "before" });
+    const deleting = t.hold("delete");
+    const deleted = t.alice("DELETE", `/v1/environments/${env.envId}`);
+    await deleting.arrived;
+    const renamed = await t.alice<{ error?: { code: string; retryable: boolean } }>("PATCH", `/v1/environments/${env.envId}`, { name: "after" });
+    expect([renamed.status, renamed.body.error?.code, renamed.body.error?.retryable]).toEqual([409, "conflict", true]);
+    deleting.release();
+    expect((await deleted).status).toBe(200);
+    // Deleted under the name it had; a rename now finds nothing to rename.
+    expect((await t.broker.store.getEnv(env.envId))!.name).toBe("before");
+    expect((await t.alice("PATCH", `/v1/environments/${env.envId}`, { name: "after" })).status).toBe(404);
+  });
+
   it("never marks an environment deleted from a look that started before an archive deleted it on purpose (E1)", async () => {
     const t = await setup();
     const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
