@@ -1,4 +1,4 @@
-import { HangarError, HelloResponse, PROTOCOL, type Environment, type State } from "@hangar/protocol";
+import { HangarError, HelloResponse, PROTOCOL, type Environment, type EnvironmentCost, type PricingSource, type State } from "@hangar/protocol";
 import type { BrokerClient } from "../broker.ts";
 import type { ApiEnvironment, Environments } from "../api.ts";
 import { isAvailable } from "../available.ts";
@@ -154,11 +154,27 @@ export const madeLine = (env: ApiEnvironment) => [sizeLine(env), placementLine(e
 const SURVIVES = { memory: "memory and disk kept", disk: "disk kept", snapshot: "files kept in a snapshot" } as const;
 const BILLING = { none: "not billed", storage: "billed for storage", compute: "billed as if running" } as const;
 
-/** `paused (Park) · disk kept · billed for storage`. */
+/** `$1.23` for US dollars, `EUR 1.23` otherwise. Hourly rates take 4 decimals: a small machine is a few cents an hour. */
+export function money(amount: number, currency: string, digits = 2): string {
+  const text = amount.toFixed(digits);
+  return currency === "USD" ? `$${text}` : `${currency} ${text}`;
+}
+
+export const SOURCE: Record<PricingSource, string> = { live: "live prices", bundled: "bundled prices", ratecard: "rate card" };
+
+/** `$0.0416/hr (estimate, sample prices as of 2026-11-01)`: the rate, always labelled an estimate, with its source (its label, where it has one). */
+export function hourlyLine(cost: Pick<EnvironmentCost, "hourly" | "currency" | "pricingSource" | "label">): string {
+  return `${money(cost.hourly, cost.currency, 4)}/hr (estimate, ${cost.label ?? SOURCE[cost.pricingSource]})`;
+}
+
+/** `$0.12 so far, $0.10 this month (estimate)`, for `hangar status`. */
+export const soFarLine = (cost: EnvironmentCost) => `${money(cost.soFar, cost.currency)} so far, ${money(cost.month, cost.currency)} this month (estimate)`;
+
+/** `paused (Park) · disk kept · billed for storage · $0.0080/hr`. */
 export function pauseLine(env: Environment): string {
   const pause = env.pause;
   if (!pause) return `${env.name} ${stateText(env)}`;
-  return `${env.name} paused (${pause.label}) · ${SURVIVES[pause.survives]} · ${BILLING[pause.billing]}${pause.costHourly !== undefined ? ` · $${pause.costHourly.toFixed(4)}/hr` : ""}`;
+  return `${env.name} paused (${pause.label}) · ${SURVIVES[pause.survives]} · ${BILLING[pause.billing]}${pause.costHourly !== undefined ? ` · ${money(pause.costHourly, env.cost?.currency ?? "USD", 4)}/hr` : ""}`;
 }
 
 /** Problem, recovery and diagnostics, for `hangar status`. */
@@ -203,6 +219,7 @@ export function renderEnvironment(env: ApiEnvironment, now = Date.now()): string
       ["owner", env.owner],
       ["provider", env.provider],
       ["size", sizeLine(env)],
+      ["cost", env.cost ? `${hourlyLine(env.cost)}; ${soFarLine(env.cost)}` : undefined],
       ["runs on", placementLine(env)],
       ["template", env.template],
       ["repo", env.repo ? `${env.repo.url}${env.repo.ref ? ` (${env.repo.ref})` : ""}` : undefined],

@@ -8,7 +8,7 @@ import { parse, parseLabels, parseSeconds, positionals, splitCommand } from "../
 import { age, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
 import { previewLines } from "./ports.ts";
-import { confirmByName, describe, envArg, madeLine, nextForState, pauseLine, renderEnvironment, stateText, waitFor, workNext } from "./common.ts";
+import { confirmByName, describe, envArg, hourlyLine, madeLine, nextForState, pauseLine, renderEnvironment, stateText, waitFor, workNext } from "./common.ts";
 
 const newUsage = `usage: hangar new [<name>] [options]
 
@@ -100,7 +100,7 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
   if (values.json) ctx.out(json(env));
   else {
     const size = madeLine(env);
-    ctx.out(`${env.name} is ready on ${env.provider}${size ? ` (${size})` : ""}\n${await previewLines(api.client, env.name)}${next(await workNext(env, api.client))}`);
+    ctx.out(`${env.name} is ready on ${env.provider}${size ? ` (${size})` : ""}\n${env.cost ? `cost: ${hourlyLine(env.cost)}\n` : ""}${await previewLines(api.client, env.name)}${next(await workNext(env, api.client))}`);
   }
   return 0;
 }

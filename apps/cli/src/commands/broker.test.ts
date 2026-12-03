@@ -552,6 +552,10 @@ describe("--json", () => {
     "port list": "commands/ports.test.ts runs it with --json",
     "port close": "commands/ports.test.ts runs it with --json",
     "port forward": "a session: --json is a usage error (commands/ports.test.ts)",
+    cost: "commands/cost.test.ts runs it with --json against a real broker",
+    "budget list": "commands/cost.test.ts runs it with --json against a real broker",
+    "budget set": "commands/cost.test.ts runs it with --json against a real broker",
+    "budget remove": "commands/cost.test.ts runs it with --json against a real broker",
   };
 
   it("prints only JSON on stdout for every command, the API's object or a small result", async () => {
