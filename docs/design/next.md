@@ -1258,6 +1258,14 @@ Found in review, not blocking, each owned by the phase named:
   until their owner deletes them and count toward the quota meanwhile; deleting an account must delete them
   (archives and provider disk snapshots) with the deleted environments' rows they keep. A list of a user's
   kept snapshots across environments (beyond `environments:resumable`) would help a quota-full user.
+- Phase 6a, not built: the zone ClusterRole and NetworkPolicy of section 18 (the generated chart and module
+  hold the provider's namespaced Role and its optional read-only ClusterRole only); the `storage.warning`
+  webhook (phase 5: the 80% level is in `GET /v1/storage` and on the Storage page, not a console-wide
+  banner); snapshot sizes in an environment's detail view next to its cost (phase 7); the wizard's
+  kubeconfig context is a text field, not a list read from the pasted kubeconfig. A bucket is per owner
+  (one for a person, one per org). A provider's own bucket comes from its kind's `snapshotBucket`, which no
+  built-in kind has yet (6b's cloud kinds will). The hosted quota is broker.yaml's until phase 8's
+  `limit(subject, "hosted_storage_bytes")` is passed as `hostedLimit`.
 
 - Phase 2d: the sshd runtime needs root, so a restricted environment has no sshd for `hangar ssh`
   (phase 2b tests it against an sshd the user starts); sshd also refuses an assigned uid without a
@@ -1276,8 +1284,8 @@ Found in review, not blocking, each owned by the phase named:
   `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
   `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
-- CLI (from 2c), not built yet, each with its phase: the hourly rate in `new` and `pause` (7); `provider add`
-  (6a); `move` (4b), `network`, `cost`, `storage`, `budget`, `webhook`, `identity token`. (`fork`,
+- CLI (from 2c), not built yet, each with its phase: the hourly rate in `new` and `pause` (7); `move` (4b),
+  `network`, `cost`, `budget`, `webhook`, `identity token`. (`provider add` and `storage` came with phase 6a; `fork`,
   `snapshot save|restore|delete` and `delete --keep-snapshots` came with phase 3.) `hangar init` asks only for
   the image and the user.
   `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console
