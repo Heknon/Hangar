@@ -183,6 +183,8 @@ export interface UserRow {
   name: string | undefined;
   email: string | undefined;
   admin: boolean;
+  /** Whether `email` was verified (by its identity provider, or the operator); only then does it link a sign-in. */
+  emailVerified?: boolean;
 }
 
 export type UserSource = "ldap" | "oidc" | "static" | "password";
@@ -452,7 +454,7 @@ const snapshotFrom = (r: Raw): SnapshotRow => ({
   createdAt: iso(r.created_at),
 });
 
-const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true });
+const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true, emailVerified: r.email_verified === true });
 
 const tokenFrom = (r: Raw): ApiTokenRow => ({
   scopes: (r.scopes ?? ["admin"]) as TokenScope[],
@@ -1022,12 +1024,14 @@ export class Store {
     return this.#box.mac(value);
   }
 
+  /** Without `emailVerified`, an unchanged email keeps its verification and a changed one has none. */
   async upsertUser(user: UserRow & { source: UserSource }, login: boolean): Promise<void> {
     await this.db.query(
-      `insert into users (id, name, email, admin, source, last_login_at) values ($1, $2, $3, $4, $5, case when $6 then now() end)
+      `insert into users (id, name, email, admin, source, last_login_at, email_verified) values ($1, $2, $3, $4, $5, case when $6 then now() end, coalesce($7, false))
        on conflict (id) do update set name = excluded.name, email = excluded.email, admin = excluded.admin, source = excluded.source,
-         last_login_at = case when $6 then now() else users.last_login_at end`,
-      [user.id, user.name ?? null, user.email ?? null, user.admin, user.source, login],
+         last_login_at = case when $6 then now() else users.last_login_at end,
+         email_verified = coalesce($7, users.email_verified and users.email is not distinct from excluded.email)`,
+      [user.id, user.name ?? null, user.email ?? null, user.admin, user.source, login, user.emailVerified ?? null],
     );
   }
 
@@ -1045,9 +1049,9 @@ export class Store {
     return raw && userFrom(raw);
   }
 
-  /** Users with this email, compared without case. */
+  /** Users with this email, verified, compared without case. */
   async usersByEmail(email: string): Promise<UserRow[]> {
-    return (await this.db.query("select * from users where lower(email) = lower($1)", [email])).rows.map(userFrom);
+    return (await this.db.query("select * from users where lower(email) = lower($1) and email_verified", [email])).rows.map(userFrom);
   }
 
   /** The user an identity at a sign-in provider belongs to, marking it signed in. */

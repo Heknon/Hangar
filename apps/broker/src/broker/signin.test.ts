@@ -223,6 +223,19 @@ describe("identities", () => {
     expect(((await (await withCookie(t, other.session!.value)("GET", "/v1/me")).json()) as Me).id).toBe("lin-2");
   });
 
+  it("never links to an account whose email was itself never verified (no pre-account takeover)", async () => {
+    const t = await setup({ oidc: { linkByEmail: true }, person: { sub: "mallory-sub", preferred_username: "mallory", email: "victim@corp.test", email_verified: false } });
+    // Mallory signs up at the IdP with the victim's address, unverified: her account holds that email, unverified.
+    const mallory = ((await (await withCookie(t, (await browserSignIn(t)).session!.value)("GET", "/v1/me")).json()) as Me).id;
+    expect(mallory).toBe("mallory");
+    // The address's real owner signs in later, verified: a user of their own, not Mallory's.
+    t.idp.person = { sub: "victim-sub", preferred_username: "victim", email: "victim@corp.test", email_verified: true };
+    const victim = ((await (await withCookie(t, (await browserSignIn(t)).session!.value)("GET", "/v1/me")).json()) as Me).id;
+    expect(victim).toBe("victim");
+    const rows = (await t.broker.store.db.query<{ id: string; email_verified: boolean }>("select id, email_verified from users where id in ('mallory', 'victim') order by id")).rows;
+    expect(rows).toEqual([{ id: "mallory", email_verified: false }, { id: "victim", email_verified: true }]);
+  });
+
   it("accepts the CLI's ID tokens as bearer tokens, for the CLI's client only", async () => {
     const t = await setup();
     const wellKnown = (await (await fetch(`${t.url}/.well-known/hangar`)).json()) as { auth: unknown; mode: string };

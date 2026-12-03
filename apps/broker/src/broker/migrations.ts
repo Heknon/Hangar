@@ -449,6 +449,12 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     )`,
     `create index gateways_owner on gateways (owner)`,
   ],
+  // 29: whether a user's email was verified, by its identity provider or by the operator (an invite, the
+  // directory). Only a verified one links a new sign-in by email. OIDC emails from before are not known to be.
+  [
+    `alter table users add column email_verified boolean not null default false`,
+    `update users set email_verified = true where email is not null and source in ('ldap', 'password', 'static')`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

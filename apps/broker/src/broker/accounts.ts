@@ -271,6 +271,11 @@ export class Accounts {
     return identity.source !== "oidc" && this.#adminIds.has(userId);
   }
 
+  /** An identity provider vouches for an email by `email_verified`; for a directory or a local account, the operator does. */
+  #emailVerified(identity: VerifiedIdentity): boolean {
+    return identity.source === "ldap" || identity.source === "password" ? !!identity.email : identity.emailVerified && !!identity.email;
+  }
+
   /** Whether `candidate` cannot be a new user's id for `identity`. */
   async #taken(candidate: string, identity: VerifiedIdentity): Promise<boolean> {
     if (this.#staticUsers.has(candidate) || (await this.#store.getUser(candidate)) || (await this.#store.orgBySlug(candidate))) return true;
@@ -352,7 +357,7 @@ export class Accounts {
       userId ??= await this.#freeUserId(identity);
       const existing = await this.#store.getUser(userId);
       const admin = (existing?.admin ?? false) || identity.admin || this.#configuredAdmin(userId, identity);
-      if (!existing) await this.#store.upsertUser({ id: userId, name: identity.name, email: identity.email, admin, source: identity.source }, true);
+      if (!existing) await this.#store.upsertUser({ id: userId, name: identity.name, email: identity.email, emailVerified: this.#emailVerified(identity), admin, source: identity.source }, true);
       if (!(await this.#store.insertIdentity(identity.providerId, identity.subject, userId))) {
         // Another broker (or tab) signed this identity in first: use the user it made.
         userId = (await this.#store.identityUser(identity.providerId, identity.subject))!;
@@ -362,7 +367,8 @@ export class Accounts {
     const admin = identity.admin || this.#configuredAdmin(userId, identity) || (identity.source === "password" && (existing?.admin ?? false));
     const name = identity.name ?? existing?.name;
     const email = identity.email ?? existing?.email;
-    await this.#store.upsertUser({ id: userId, name, email, admin, source: identity.source }, true);
+    // An email the identity does not vouch for keeps what was known of the stored one only if it is the same address.
+    await this.#store.upsertUser({ id: userId, name, email, admin, source: identity.source, ...(identity.email ? { emailVerified: this.#emailVerified(identity) } : {}) }, true);
     return { id: userId, name, email, admin, via: "session" };
   }
 
@@ -541,7 +547,8 @@ export class Accounts {
       const invite = await this.#store.takeInvite(sha256Hex(request.token), this.#iso());
       if (!invite) throw unknown();
       const existing = await this.#store.getUser(invite.userId);
-      await this.#store.upsertUser({ id: invite.userId, name: invite.name ?? existing?.name, email: invite.email ?? existing?.email, admin: invite.admin || (existing?.admin ?? false), source: "password" }, false);
+      // An admin's invite names the email: the operator vouches for it.
+      await this.#store.upsertUser({ id: invite.userId, name: invite.name ?? existing?.name, email: invite.email ?? existing?.email, ...(invite.email ? { emailVerified: true } : {}), admin: invite.admin || (existing?.admin ?? false), source: "password" }, false);
       await this.#store.setPasswordHash(invite.userId, await hashPassword(request.password));
       await this.#store.insertIdentity(provider.id, invite.userId, invite.userId);
       await this.#store.deleteSessionsOf(invite.userId);
