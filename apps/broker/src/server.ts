@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { isIP, type AddressInfo } from "node:net";
 import type { BrokerConfig, GatewayFileConfig } from "./config.ts";
 import { createBroker, metricsToken, type Broker, type BrokerOptions } from "./broker/broker.ts";
 import { createBrokerServer, listen } from "./broker/http.ts";
@@ -62,6 +62,31 @@ export function sharedCookieHost(publicUrl: string, gatewayUrl: string | undefin
   }
 }
 
+/**
+ * On a plain-http publicUrl, the domain that the console's host and the preview hosts (`<...>.<gatewayHostSuffix>`)
+ * share, if any: a preview's page may set a cookie for it (Domain=, through document.cookie) that the console then
+ * receives. On https the console's cookies are `__Host-`, which no other host can set. Without a public suffix list,
+ * a shared domain is one of at least two labels, or the console's host itself (`localhost` under `localhost`).
+ */
+export function sharedCookieParent(publicUrl: string, hostSuffix: string | undefined): string | undefined {
+  if (!hostSuffix) return undefined;
+  let host: string;
+  try {
+    const url = new URL(publicUrl);
+    if (url.protocol !== "http:") return undefined;
+    host = url.hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+  if (isIP(host.replace(/^\[|\]$/g, ""))) return undefined;
+  const ours = host.split(".").reverse();
+  const theirs = hostSuffix.toLowerCase().replace(/^\.+|\.+$/g, "").split(".").reverse();
+  let common = 0;
+  while (common < ours.length && common < theirs.length && ours[common] === theirs[common]) common++;
+  if (!common || (common < 2 && common < ours.length)) return undefined;
+  return ours.slice(0, common).reverse().join(".");
+}
+
 export async function startBroker(config: BrokerConfig, options: StartBrokerOptions = {}): Promise<RunningBroker> {
   const { eventPollMs, reaper, ...brokerOptions } = options;
   const logger = brokerOptions.logger ?? createLogger({ service: "hangar-broker" });
@@ -73,7 +98,14 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
       `the gateway (gatewayUrl) and the console (publicUrl) share the host name ${shared}, and cookies ignore ports: an environment's app could be sent the console's session cookie. Give the gateway its own host name, as examples/local does with localhost against 127.0.0.1, or set allowSharedHost: true if nobody signs in to the console`,
     );
   }
+  const parent = sharedCookieParent(config.publicUrl, config.gatewayHostSuffix);
+  if (parent && !config.allowSharedHost) {
+    throw new Error(
+      `on plain http, the preview hosts (gatewayHostSuffix ${config.gatewayHostSuffix}) and the console (publicUrl) are both under ${parent}: an environment's page could set a cookie for ${parent} that the console takes as its own. Serve the console over https (its cookies are then __Host-, which no other host can set), give the previews a domain of their own, or set allowSharedHost: true if nobody signs in to the console`,
+    );
+  }
   const broker = await createBroker({ ...brokerOptions, logger, config });
+  if (parent) logger.warn("On plain http, the preview hosts share a parent domain with the console, allowed by allowSharedHost: an environment's page could set cookies the console takes as its own", { domain: parent });
   if (shared) logger.warn("The gateway shares a host name with the console (publicUrl), allowed by allowSharedHost: an environment's app could be sent the console's session cookie", { host: shared });
   const uiDir = config.ui.dir ?? defaultUiDir();
   const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir) : undefined };

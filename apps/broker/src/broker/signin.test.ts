@@ -403,6 +403,34 @@ describe("the console's cookie and the gateway's host", () => {
     expect((await fetch(`${allowed.url}/healthz`)).status).toBe(200);
   });
 
+  it("on plain http, refuses preview hosts under the console's parent domain unless allowSharedHost (round 3, H1)", async () => {
+    const { sharedCookieParent } = await import("../server.ts");
+    // Without __Host- cookies, a preview's page could set a cookie for the parent domain the console is under.
+    expect(sharedCookieParent("http://hangar.example.com", "apps.example.com")).toBe("example.com");
+    expect(sharedCookieParent("http://example.com:8080", "apps.example.com")).toBe("example.com");
+    expect(sharedCookieParent("http://localhost:8080", "localhost")).toBe("localhost");
+    // On https the console's cookies are __Host-, which no sibling can set; elsewhere, or on an address, none is shared.
+    expect(sharedCookieParent("https://hangar.example.com", "apps.example.com")).toBeUndefined();
+    expect(sharedCookieParent("http://hangar.example.com", "apps.example.net")).toBeUndefined();
+    expect(sharedCookieParent("http://hangar.corp.example", "apps.other.example")).toBeUndefined();
+    expect(sharedCookieParent("http://127.0.0.1:8080", "localhost")).toBeUndefined();
+    expect(sharedCookieParent("http://hangar.example.com", undefined)).toBeUndefined();
+    const local = await Bun.file(new URL("../../../../examples/local/broker.yaml", import.meta.url)).text();
+    const field = (name: string) => new RegExp(`^${name}:\\s*(\\S+)`, "m").exec(local)![1]!;
+    expect(sharedCookieParent(field("publicUrl"), field("gatewayHostSuffix"))).toBeUndefined();
+
+    const shared = { publicUrl: "http://hangar.example.test:8080", gatewayUrl: "ws://gw.example.test:8081", gatewayHostSuffix: "apps.example.test" };
+    const refused = await testBroker({ config: shared }).then(
+      (t) => (closers.push(t.close), "started"),
+      (error: Error) => error.message,
+    );
+    expect(refused).toContain("example.test");
+    expect(refused).toContain("allowSharedHost");
+    const allowed = await testBroker({ config: { ...shared, allowSharedHost: true } });
+    closers.push(allowed.close);
+    expect((await fetch(`${allowed.url}/healthz`)).status).toBe(200);
+  });
+
   it("is one per request: two session or flow cookies are refused, not one picked (round 2, N-a)", async () => {
     const t = await setup({ password: true });
     const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "carol" });

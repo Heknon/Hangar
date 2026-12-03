@@ -554,7 +554,10 @@ the app's cookies (an app on `<envId>--p3000.<suffix>` cannot set one for every 
 like its own. A page's script can still set a cookie for the whole suffix itself, which every other preview then
 receives (enough of them make requests too large, 431). So `gatewayHostSuffix` must be a domain the operator
 owns and uses for nothing else (not the console's), ideally registered as a private entry in the Public Suffix
-List, which makes browsers refuse such cookies outright.
+List, which makes browsers refuse such cookies outright. On https the console's cookies are `__Host-`, which
+no other host can set; on a plain-http `publicUrl` they are not, so the broker refuses to start when the
+console's host and the preview hosts share a parent domain (`hangar.example.com` and `apps.example.com` share
+`example.com`; `localhost` and `localhost` share `localhost`) unless `allowSharedHost` is set, and then warns.
 
 **Activity and limits.** A preview's bytes, both ways, are the gateway's client traffic for the idle reaper, and
 the control runtime's channel touches the busy signal as any tcp channel does. Each request is a tcp channel, so
