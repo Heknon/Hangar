@@ -17,6 +17,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@hangar/core": "workspace:*",
+        "@hangar/pricing": "workspace:*",
         "@hangar/protocol": "workspace:*",
         "@hangar/provider-kit": "workspace:*",
         "@hangar/provider-kubernetes": "workspace:*",
