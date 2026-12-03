@@ -133,4 +133,38 @@ describe("migrations", () => {
     expect(await migrate(db)).toEqual([]);
     await pg.close();
   });
+
+  // Phase 3's migrations come after everything master had when it merged: a database at master's newest (just
+  // before them) and one from before ports and sharing both take them on, keeping environments and snapshots.
+  const phase3 = MIGRATIONS.findIndex((statements) => statements.some((statement) => statement.includes("create table probe_results")));
+  for (const [label, at] of [["master's newest", phase3], ["17, before ports and sharing", 17]] as const) {
+    it(`takes a database at ${label} on to named snapshots, disk snapshots and probes`, async () => {
+      expect(phase3).toBeGreaterThan(17);
+      const pg = new PGlite();
+      const db = adaptPglite(pg);
+      await db.query("create table schema_migrations (version integer primary key, applied_at timestamptz not null default now())");
+      for (const [index, statements] of MIGRATIONS.slice(0, at).entries()) {
+        for (const statement of statements) await db.query(statement);
+        await db.query("insert into schema_migrations (version) values ($1)", [index + 1]);
+      }
+      // Who made it is recorded from orgs on; before, there is no such column.
+      const madeBy = (await db.query("select 1 from information_schema.columns where table_name = 'environments' and column_name = 'created_by'")).rows.length > 0;
+      await db.query(
+        `insert into environments (env_id, name, provider_scope, provider, owner, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at, restore_from${madeBy ? ", created_by" : ""})
+         values ('env-s', 'app', 'shared', 'local', 'alice', 'r', 'h', '{}', '[]', '{}', 'ready', now(), now(), 'snap-old'${madeBy ? ", 'alice'" : ""})`,
+      );
+      await db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at) values ('snap-old', 'env-s', 'alice', 'k', 3, 'pause', now())");
+
+      expect(await migrate(db)).toEqual(from(at + 1));
+      const { rows } = await db.query<Record<string, unknown>>("select id, name, kind, store, handle, pending, failed, checked_at from snapshots");
+      expect(rows).toEqual([{ id: "snap-old", name: null, kind: "light", store: null, handle: null, pending: false, failed: null, checked_at: null }]);
+      expect((await db.query("select restore_from, restored_from from environments")).rows).toEqual([{ restore_from: "snap-old", restored_from: null }]);
+      // A named one, and a second of that name refused.
+      await db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name) values ('snap-n', 'env-s', 'alice', 'k2', 1, 'manual', now(), 'base')");
+      await expect(db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name) values ('snap-m', 'env-s', 'alice', 'k3', 1, 'manual', now(), 'base')")).rejects.toThrow();
+      await db.query("insert into probe_results (provider_scope, provider_owner, provider, request_scope, scope, checked_at, results) values ('shared', '', 'local', '{}', '{}', now(), '{}')");
+      expect(await migrate(db)).toEqual([]);
+      await pg.close();
+    });
+  }
 });
