@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { CONTROL_RUNTIME, HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type DiskMethod, type DiskSource, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
 import { placementFor } from "@hangar/core";
 import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
+import { cloudEstimate, type LivePricing } from "@hangar/pricing";
 
 interface Record_ {
   status: Omit<Status, "state" | "phase"> & { state: State };
@@ -64,6 +65,12 @@ export interface MemoryProviderOptions {
    * available until `revoke` takes one away (as RBAC revoked after a probe would). None by default.
    */
   disk?: { methods?: DiskMethod[]; snapshots?: boolean };
+  /**
+   * Price environments as a cloud would (the `estimate` verb): `cloud` and `region` pick the bundled sheet,
+   * `live` a live source tried first. With it, its pause level bills storage, as a stopped cloud VM's disk does.
+   * None by default, so it advertises no estimate and the broker falls back to a rate card.
+   */
+  pricing?: { cloud: string; region: string; live?: LivePricing };
 }
 
 /**
@@ -134,7 +141,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
   };
 
   const supported = [...REQUIRED_FIELDS, "forwardPorts"];
-  const pause: PauseDescriptor[] = [{ level: "stop", default: true, label: "Stop", billing: "none", survives: "disk", resumeSeconds: { typical: 1 }, notes: [] }];
+  const pause: PauseDescriptor[] = [{ level: "stop", default: true, label: "Stop", billing: options.pricing ? "storage" : "none", survives: "disk", resumeSeconds: { typical: 1 }, notes: [] }];
 
   const capabilities = (): Capabilities => ({
     provider: { name: "memory", version: "0.1.0" },
@@ -151,6 +158,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     placement: { regions: options.regions ?? [], arch: options.arch ?? [], capacity: ["on-demand"] },
     ...(options.disk?.methods?.length ? { fork: { methods: options.disk.methods } } : {}),
     ...(options.disk?.snapshots ? { snapshots: { disk: true } } : {}),
+    ...(options.pricing ? { estimate: { sources: options.pricing.live ? (["live", "bundled"] as const).slice() : ["bundled" as const] } } : {}),
   });
   /** Throws `unsupported` when `capability` was revoked: the provider finding out at the call, as a real one would. */
   const usable = (store: Store, capability: string) => {
@@ -195,9 +203,15 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       }
     : {};
 
+  const pricing = options.pricing;
+  const costVerbs = pricing
+    ? { estimate: ({ spec, sources }: { spec: Parameters<typeof cloudEstimate>[0]["spec"]; sources: ("live" | "bundled")[] }) => cloudEstimate({ cloud: pricing.cloud, region: pricing.region, live: pricing.live, spec, sources, levels: pause, now }) }
+    : {};
+
   const provider = defineProvider("memory", {
     capabilities,
     ...diskVerbs,
+    ...costVerbs,
     // Zones are records too: a "namespace" named after the zone (or the fixed one), with fake credentials.
     zoneCreate: ({ zoneId, envId, target, size, env }) => {
       const store = load();
